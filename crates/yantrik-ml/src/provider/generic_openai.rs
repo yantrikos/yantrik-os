@@ -1,4 +1,4 @@
-//! GenericOpenAIBackend — a single reusable backend for all OpenAI-compatible providers.
+//! GenericOpenAIBackend â€” a single reusable backend for all OpenAI-compatible providers.
 //!
 //! Covers: Ollama, OpenAI, DeepSeek, OpenRouter, Groq, Together, Fireworks,
 //! Mistral, HuggingFace, xAI, and any custom OpenAI-compatible endpoint.
@@ -121,11 +121,11 @@ impl GenericOpenAIBackend {
     /// Create a new GenericOpenAIBackend.
     ///
     /// # Arguments
-    /// * `base_url` — API base URL (e.g. "https://api.openai.com/v1")
-    /// * `api_key` — Optional API key
-    /// * `model` — Model name/identifier
-    /// * `auth_style` — "bearer" or "none"
-    /// * `presets` — Provider-specific behavior presets
+    /// * `base_url` â€” API base URL (e.g. "https://api.openai.com/v1")
+    /// * `api_key` â€” Optional API key
+    /// * `model` â€” Model name/identifier
+    /// * `auth_style` â€” "bearer" or "none"
+    /// * `presets` â€” Provider-specific behavior presets
     pub fn new(
         base_url: impl Into<String>,
         api_key: Option<String>,
@@ -236,6 +236,8 @@ impl GenericOpenAIBackend {
     fn build_agent(&self) -> ureq::Agent {
         ureq::Agent::new_with_config(
             ureq::config::Config::builder()
+                .timeout_resolve(Some(std::time::Duration::from_secs(2)))
+                .timeout_connect(Some(std::time::Duration::from_secs(3)))
                 .timeout_global(Some(std::time::Duration::from_secs(300)))
                 .build()
         )
@@ -255,7 +257,7 @@ impl GenericOpenAIBackend {
         headers
     }
 
-    // ── Ollama native API (/api/chat) ──
+    // â”€â”€ Ollama native API (/api/chat) â”€â”€
 
     fn ollama_base_url(&self) -> String {
         let base = self.base_url.trim_end_matches('/');
@@ -429,7 +431,7 @@ impl GenericOpenAIBackend {
         })
     }
 
-    // ── OpenAI-compatible API (/v1/chat/completions) ──
+    // â”€â”€ OpenAI-compatible API (/v1/chat/completions) â”€â”€
 
     fn build_openai_body(
         &self,
@@ -512,6 +514,8 @@ impl GenericOpenAIBackend {
         // A refusal is read, not thrown: its status and rate-limit headers are what tells the
         // caller how long to wait, and ureq's error-on-status would drop them.
         let mut config = ureq::config::Config::builder()
+            .timeout_resolve(Some(std::time::Duration::from_secs(2)))
+            .timeout_connect(Some(std::time::Duration::from_secs(3)))
             .timeout_global(Some(std::time::Duration::from_secs(300)))
             .http_status_as_error(false);
         if self.strict {
@@ -736,7 +740,7 @@ impl LLMBackend for GenericOpenAIBackend {
     }
 
     fn count_tokens(&self, text: &str) -> Result<usize> {
-        // Approximate: 1 token ≈ 4 chars
+        // Approximate: 1 token â‰ˆ 4 chars
         Ok(text.len() / 4)
     }
 

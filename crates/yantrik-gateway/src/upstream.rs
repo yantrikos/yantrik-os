@@ -39,7 +39,7 @@ impl Default for Http {
     fn default() -> Self {
         // A thinking model can be silent for minutes before its first token; the connect is quick.
         let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
+            .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(600))
             .try_proxy_from_env(true)
             // A redirect is passed back, never followed: the account's address is the only place

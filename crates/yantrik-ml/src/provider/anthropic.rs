@@ -1,4 +1,4 @@
-//! AnthropicBackend — direct Anthropic Messages API backend.
+//! AnthropicBackend â€” direct Anthropic Messages API backend.
 //!
 //! Uses the Anthropic Messages API (not OpenAI-compatible) with:
 //! - `x-api-key` header authentication
@@ -60,6 +60,8 @@ impl AnthropicBackend {
     fn build_agent(&self) -> ureq::Agent {
         ureq::Agent::new_with_config(
             ureq::config::Config::builder()
+                .timeout_resolve(Some(std::time::Duration::from_secs(2)))
+                .timeout_connect(Some(std::time::Duration::from_secs(3)))
                 .timeout_global(Some(std::time::Duration::from_secs(300)))
                 .build()
         )
@@ -148,7 +150,7 @@ impl AnthropicBackend {
                     }));
                 }
                 _ => {
-                    // Unknown role — treat as user
+                    // Unknown role â€” treat as user
                     anthropic_messages.push(serde_json::json!({
                         "role": "user",
                         "content": msg.content,

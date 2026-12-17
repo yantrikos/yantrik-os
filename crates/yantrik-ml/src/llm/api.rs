@@ -1,4 +1,4 @@
-//! API-based LLM backend — sends requests to OpenAI-compatible HTTP endpoints.
+//! API-based LLM backend â€” sends requests to OpenAI-compatible HTTP endpoints.
 //!
 //! Supports both OpenAI `/v1/chat/completions` and Ollama native `/api/chat`.
 //! Auto-detects Ollama by URL pattern and uses native endpoint for proper
@@ -28,7 +28,7 @@ pub struct ApiLLM {
     base_url: String,
     api_key: Option<String>,
     model: String,
-    /// True when talking to Ollama — use native /api/chat for think control.
+    /// True when talking to Ollama â€” use native /api/chat for think control.
     is_ollama: bool,
     /// Model family for family-aware template selection.
     family: ModelFamily,
@@ -49,11 +49,11 @@ pub struct ApiLLM {
 ///
 /// It matters because the two paths are not equivalent: Ollama's native `/api/chat` carries the
 /// `think` control, and the OpenAI-compatible `/v1` path silently discards it. Getting this wrong
-/// is not an error, it is a slower answer — measured on the sibling project at 188s against 86s
+/// is not an error, it is a slower answer â€” measured on the sibling project at 188s against 86s
 /// for the same prompt, a 2.2x penalty with no log line to explain it.
 ///
 /// The old rule was `base_url.contains(":11434")`, which is wrong for the deployment we actually
-/// recommend. A TLS gateway in front of Ollama — `https://aig.mycluster.cyou` — is better
+/// recommend. A TLS gateway in front of Ollama â€” `https://aig.mycluster.cyou` â€” is better
 /// transport than a plaintext LAN port, and it has no `:11434` in it, so following the advice
 /// turned off the fast path. The documented best practice defeated the detection.
 ///
@@ -136,6 +136,8 @@ impl ApiLLM {
     /// backend can be cut, its sockets are the cut's to close.
     fn agent(&self) -> ureq::Agent {
         let config = ureq::config::Config::builder()
+            .timeout_resolve(Some(std::time::Duration::from_secs(2)))
+            .timeout_connect(Some(std::time::Duration::from_secs(3)))
             .timeout_global(Some(std::time::Duration::from_secs(300)))
             .http_status_as_error(false)
             .build();
@@ -145,7 +147,7 @@ impl ApiLLM {
         }
     }
 
-    /// Say which kind of provider this is (`custom`, `llamacpp`, `groq`, …), so the request can
+    /// Say which kind of provider this is (`custom`, `llamacpp`, `groq`, â€¦), so the request can
     /// carry the switches that provider's servers read. Without it nothing provider-specific is
     /// sent, which is the safe default for a hosted service.
     pub fn for_provider(self, provider_type: &str) -> Self {
@@ -208,7 +210,7 @@ impl ApiLLM {
         msg
     }
 
-    // ── Ollama native API (/api/chat) ──
+    // â”€â”€ Ollama native API (/api/chat) â”€â”€
 
     /// Build request body for Ollama native /api/chat endpoint.
     fn build_ollama_body(
@@ -424,7 +426,7 @@ impl ApiLLM {
                     if in_think {
                         think_buf.push_str(content);
                         if think_buf.contains("</think>") {
-                            // Thinking block complete — discard it, emit any text after </think>
+                            // Thinking block complete â€” discard it, emit any text after </think>
                             if let Some(after) = think_buf.split("</think>").last() {
                                 let after = after.trim_start();
                                 if !after.is_empty() {
@@ -436,7 +438,7 @@ impl ApiLLM {
                             think_buf.clear();
                         }
                     } else if content.contains("<think>") {
-                        // Start of think block — buffer any partial content after <think>
+                        // Start of think block â€” buffer any partial content after <think>
                         if let Some(before) = content.split("<think>").next() {
                             if !before.is_empty() {
                                 on_token(before);
@@ -464,7 +466,7 @@ impl ApiLLM {
                 }
             }
 
-            // Tool calls — Ollama sends them in a done:false chunk, not the final one
+            // Tool calls â€” Ollama sends them in a done:false chunk, not the final one
             let tc = Self::parse_api_tool_calls(&chunk["message"]);
             if !tc.is_empty() {
                 api_tool_calls = tc;
@@ -497,7 +499,7 @@ impl ApiLLM {
         })
     }
 
-    // ── OpenAI-compatible API (/v1/chat/completions) ──
+    // â”€â”€ OpenAI-compatible API (/v1/chat/completions) â”€â”€
 
     fn build_openai_body(
         &self,
@@ -1011,6 +1013,16 @@ mod flavor_tests {
     use super::*;
 
     #[test]
+    fn connection_setup_is_short_but_a_connected_model_can_think() {
+        use std::time::Duration;
+        let agent = ApiLLM::new("https://provider.invalid", None, "demo").agent();
+        let timeouts = agent.config().timeouts();
+        assert_eq!(timeouts.resolve, Some(Duration::from_secs(2)));
+        assert_eq!(timeouts.connect, Some(Duration::from_secs(3)));
+        assert_eq!(timeouts.global, Some(Duration::from_secs(300)));
+    }
+
+    #[test]
     fn a_plain_lan_ollama_is_recognised() {
         assert!(looks_like_ollama("http://192.168.4.35:11434/v1"));
         assert!(looks_like_ollama("http://localhost:11434"));
@@ -1019,7 +1031,7 @@ mod flavor_tests {
     #[test]
     fn a_tls_gateway_in_front_of_ollama_is_not_recognised_by_url_alone() {
         // The case that motivated `with_flavor`. This gateway *is* an Ollama, and no amount of
-        // looking at the URL can establish that — the name says nothing about the backend.
+        // looking at the URL can establish that â€” the name says nothing about the backend.
         // Documented as a limitation rather than papered over with a longer pattern list, because
         // the next gateway will have a different name again.
         assert!(!looks_like_ollama("https://aig.mycluster.cyou"));
@@ -1116,7 +1128,7 @@ mod thinking_tests {
     #[test]
     fn a_reply_that_is_all_reasoning_content_is_a_failure_without_streaming_too() {
         let reply = serde_json::json!({
-            "choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "Okay, the user wants…"},
+            "choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "Okay, the user wantsâ€¦"},
                          "finish_reason": "length"}]
         });
         let err = custom_qwen().read_openai_reply(&reply).unwrap_err();

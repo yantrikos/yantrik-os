@@ -1,4 +1,4 @@
-//! GoogleGeminiBackend — Google Gemini REST API backend.
+//! GoogleGeminiBackend â€” Google Gemini REST API backend.
 //!
 //! Uses the Gemini `generateContent` endpoint (not OpenAI-compatible):
 //! - API key via query parameter (`?key=<key>`)
@@ -55,6 +55,8 @@ impl GoogleGeminiBackend {
     fn build_agent(&self) -> ureq::Agent {
         ureq::Agent::new_with_config(
             ureq::config::Config::builder()
+                .timeout_resolve(Some(std::time::Duration::from_secs(2)))
+                .timeout_connect(Some(std::time::Duration::from_secs(3)))
                 .timeout_global(Some(std::time::Duration::from_secs(300)))
                 .build()
         )
@@ -436,7 +438,7 @@ impl LLMBackend for GoogleGeminiBackend {
     }
 
     fn count_tokens(&self, text: &str) -> Result<usize> {
-        // Approximate: 1 token ≈ 4 chars
+        // Approximate: 1 token â‰ˆ 4 chars
         Ok(text.len() / 4)
     }
 
