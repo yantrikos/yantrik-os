@@ -1,10 +1,12 @@
 # Yantrik's labwc
 
-Debian's labwc 0.8.3-1 with three patches:
+Debian's labwc 0.8.3-1 carries five patches.
 
 - **window switcher renderer**, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849);
 - **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`);
 - **window motion**, so windows open from and close into their dock icon, minimise, restore and change box in the compositor (design: `design/motion-and-light-2026-12-10.md`, #1597).
+- **desktop protection** keeps the startup desktop visible when a client requests minimization (#1790).
+- **window placement** staggers floating apps and keeps ordinary focus changes still (#1795).
 
 | File | What it is |
 |---|---|
@@ -50,12 +52,18 @@ Debian's labwc 0.8.3-1 with three patches:
 | Minimise | 260 ms | 260 ms | Travel |
 | Restore | 260 ms | 260 ms | Travel |
 | Box change (maximise, snap, restore size, fullscreen) | 180 ms | 180 ms | **Arrive `(0.16, 1, 0.3, 1)`**, was Travel |
-| Focus (a visible window coming forward) | none | **240 ms**, from 97 % of its size and 12 px low | Arrive |
+| Focus (a visible window coming forward) | 240 ms rise | **immediate** | none |
 | Drag-resize | direct | direct | none |
 
 The curve table in `motion-core.c` holds Travel, Arrive, Vista and Trace (the score's four window-relevant curves; Feedback is the kit's). Each kind of transition names its curve (`motion_kind_curve`), so the compositor and the kit read one table. `t/motion.c` pins every duration, curve, and the poses.
 
-A focus transition happens only when the view really changes: `desktop_focus_view` is told whether the window was already the keyboard focus and in front (`motion_view_focused`); a map is the open's business, a restore is the restore's, and a window already travelling or being dragged is left alone. A focus that uses a launch origin runs as an open (320 Travel from the object), not as a settle.
+Ordinary focus changes raise the actual window immediately on every tier (#1795). A launch from an offered origin still uses the open transition.
+
+### Opening multiple apps (#1795)
+
+On the first map of a floating Yantrik app under the cascade policy, labwc caps the requested size at 78% by 82% of the usable output, subject to minimum sizes. The first four positions leave a strip of each earlier window exposed. The fifth wraps. Moving or closing windows frees positions. Child dialogs, fixed sizes, initially maximised or fullscreen apps and other placement policies keep their normal behaviour.
+
+Run `packaging/labwc/test/placement.sh` as an ordinary user with the patched compositor, foot, wlrctl, wlr-randr and Python 3. It checks four floating clients of mixed sizes on each of two headless outputs in succession and returns focus to the first.
 
 ### The launch origin
 
@@ -103,7 +111,7 @@ All the ways a picture ends early go through one door, `clear_ghosts` in `motion
 
 ### The CPU tier
 
-`off` makes every kind a cut (`motion_tier_runs`). `fade` (reduce motion) keeps the fades of open, close, minimise and restore and cuts a focus and a box change; `plain` and `full` run all. **What the pixman default does today:** with a pixman renderer `auto` starts at `plain` (`motion_start_tier(false)`), which still moves a picture, and the governor steps it down to `fade` and then `off` only after three transitions in a row cost over 16 ms each (none counted in the first 20 s). It is a start, not a promise. The shell can ask for less: it writes a tier name to `$XDG_STATE_HOME/yantrik/motion-request` (labwc reads it with the reduced file, at most once a second, and never goes above it). `wire/motion.rs` writes `off` there when it is told the machine is the slowest (a CPU renderer whose full repaint costs 96 ms or more; `YANTRIK_MOTION_REPAINT_MS` carries a measurement, because the shell has no measuring governor of its own yet) and removes it otherwise.
+`off` makes every kind a cut (`motion_tier_runs`). `fade` (reduce motion) keeps the fades of open, close, minimise and restore and cuts a focus and a box change; `plain` and `full` also animate size changes. **What the pixman default does today:** with a pixman renderer `auto` starts at `plain` (`motion_start_tier(false)`), which still moves a picture, and the governor steps it down to `fade` and then `off` only after three transitions in a row cost over 16 ms each (none counted in the first 20 s). It is a start, not a promise. The shell can ask for less: it writes a tier name to `$XDG_STATE_HOME/yantrik/motion-request` (labwc reads it with the reduced file, at most once a second, and never goes above it). `wire/motion.rs` writes `off` there when it is told the machine is the slowest (a CPU renderer whose full repaint costs 96 ms or more; `YANTRIK_MOTION_REPAINT_MS` carries a measurement, because the shell has no measuring governor of its own yet) and removes it otherwise.
 
 ### Reduced motion
 
@@ -113,7 +121,7 @@ One file, `$XDG_STATE_HOME/yantrik/motion-reduced` (`yes`/`no`; labwc reads it, 
 
 - **Frame counters.** labwc prints a line on every `--reconfigure` and when it ends: `motion: counters frames_with_motion=… frames_scheduled=… open=… close=… minimize=… restore=… box=… focus=… cut=… origins_used=… origins_dropped=… tier=…` (INFO; see "Where the lines go"). A still desktop must show the same `frames_scheduled` between two reconfigures.
 - **CPU tier on test VM 541.** Install the build, write `off` to `$XDG_STATE_HOME/yantrik/motion-request` (or `YANTRIK_MOTION_REPAINT_MS=120` for the shell), run `labwc --reconfigure`, open an app, switch focus and maximise: `open=0 focus=0 box=0` and `cut` unchanged, `tier=off`. Remove the file and reconfigure: `tier=plain` (pixman's default), the three counters rise by one per action.
-- **GPU tier on the Mac mini**, only with the owner's permission: the same sequence with `tier=full`, `frames_with_motion` about 19 for an open (320 ms at 60 Hz), 14 for a focus, and an open from a paper preview with `origins_used` up by one and `origins_dropped` unchanged.
+- **GPU tier on the Mac mini**, only with the owner's permission: the same sequence with `tier=full`, `frames_with_motion` about 19 for an open (320 ms at 60 Hz), 0 for an ordinary focus change, and an open from a paper preview with `origins_used` up by one and `origins_dropped` unchanged.
 
 Revision 13 has a [pixman baseline on 541](https://github.com/yantrikos/yantrik-os/issues/1769#issuecomment-7793441096). Repeat that walk for revision 14. CI runs the standalone motion core tests because the Debian package builds with `nocheck`.
 

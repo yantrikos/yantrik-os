@@ -2,3 +2,4 @@ yantrik-window-switcher-renderer.patch
 yantrik-window-locator.patch
 yantrik-motion.patch
 yantrik-shell-minimize.patch
+yantrik-placement.patch

@@ -1,0 +1,116 @@
+Subject: [PATCH] Stagger new app windows and leave ordinary focus still (#1795)
+
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -2,4 +2,6 @@
+
+ #include <assert.h>
++#include <string.h>
++#include <stdlib.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+
+@@ -624,4 +626,73 @@
+ }
+
++/*
++ * First map only. Leave the previous header exposed even when two apps
++ * requested different sizes. Keep small windows small, respect minimums
++ * and use logical coordinates on this output, inside the panel margins.
++ */
++static bool
++place_desktop_app(struct view *view)
++{
++	struct wlr_xdg_toplevel *top = xdg_toplevel_from_view(view);
++	if (!view->output || !top->app_id || strncmp(top->app_id, "yantrik-", 8)
++			|| !xdg_toplevel_view_contains_window_type(view, NET_WM_WINDOW_TYPE_NORMAL)
++			|| rc.placement_policy != LAB_PLACE_CASCADE) {
++		return false;
++	}
++	struct wlr_box area = output_usable_area_in_layout_coords(view->output);
++	struct wlr_box box = view->pending;
++	if (area.width < 1 || area.height < 1 || wlr_box_empty(&box)) {
++		return false;
++	}
++	int width = area.width * 78 / 100, height = area.height * 82 / 100;
++	box.width = MIN(box.width, width);
++	box.height = MIN(box.height, height);
++	view_adjust_size(view, &box.width, &box.height);
++	/* Shared starts keep a larger app from hiding a smaller one. */
++	int dx = area.width - MAX(width, box.width);
++	int dy = area.height - MAX(height, box.height);
++	if (dx < 0 || dy < 0) {
++		return false;
++	}
++
++	/* Four steps, then wrap. Skip occupied starts, including when a
++	 * window in the middle of a stack has been closed or minimised. */
++	int step_x = MIN(52, dx / 4);
++	int step_y = MIN(40, dy / 4);
++	int start_x = area.x + (dx - 3 * step_x) / 2;
++	int start_y = area.y + (dy - 3 * step_y) / 2;
++	unsigned used = 0;
++	int next = 0;
++	struct view *other;
++	for_each_view(other, &view->server->views, LAB_VIEW_CRITERIA_CURRENT_WORKSPACE) {
++		if (other == view || other->output != view->output || !other->mapped
++				|| other->minimized || !view_is_floating(other)) {
++			continue;
++		}
++		for (int i = 0; i < 4; ++i) {
++			if (abs(other->pending.x - (start_x + i * step_x)) < MAX(1, step_x)
++					&& abs(other->pending.y - (start_y + i * step_y)) < MAX(1, step_y)) {
++				if (!used) {
++					next = (i + 1) % 4;
++				}
++				used |= 1u << i;
++			}
++		}
++	}
++	for (int i = 0; i < 4; ++i) {
++		int slot = (next + i) % 4;
++		if (!(used & (1u << slot))) {
++			next = slot;
++			break;
++		}
++	}
++	box.x = start_x + next * step_x;
++	box.y = start_y + next * step_y;
++	wlr_log(WLR_DEBUG, "initial app placement %dx%d at %d,%d",
++		box.width, box.height, box.x, box.y);
++	view_move_resize(view, box);
++	return true;
++}
++
+ static void
+ set_initial_position(struct view *view)
+@@ -630,4 +701,7 @@
+ 		xdg_toplevel_from_view(view)->parent;
+
++	if (!parent_xdg_toplevel && place_desktop_app(view)) {
++		return;
++	}
+ 	view_constrain_size_to_that_of_usable_area(view);
+
+--- a/src/motion-core.c
++++ b/src/motion-core.c
+@@ -107,6 +107,8 @@
+ 		return tier >= MOTION_FADE;
+ 	case MOTION_BOX:
++		return tier >= MOTION_PLAIN;
+ 	case MOTION_FOCUS:
+-		return tier >= MOTION_PLAIN;
++		/* A focus change should never move an existing window. */
++		return false;
+ 	}
+ 	return false;
+--- a/t/motion.c
++++ b/t/motion.c
+@@ -173,6 +173,6 @@
+ 	for (int k = MOTION_OPEN; k <= MOTION_FOCUS; k++) {
+ 		assert_false(motion_tier_runs(MOTION_OFF, k));
+-		assert_true(motion_tier_runs(MOTION_FULL, k));
+-		assert_true(motion_tier_runs(MOTION_PLAIN, k));
++		assert_int_equal(motion_tier_runs(MOTION_FULL, k), k != MOTION_FOCUS);
++		assert_int_equal(motion_tier_runs(MOTION_PLAIN, k), k != MOTION_FOCUS);
+ 	}
+ 	/* fade (reduce motion): open, close, minimise and restore fade; a focus and a box change are cuts */
