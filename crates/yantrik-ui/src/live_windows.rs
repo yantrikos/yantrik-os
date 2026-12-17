@@ -42,6 +42,45 @@ pub(crate) fn from_stream(listed: &[TopWindow], recency: &[String]) -> (Vec<Wind
     (entries, front)
 }
 
+/// Match the actual app first. Only use the label to choose among its
+/// windows. A launcher placeholder or a retitled tab may never match it.
+pub(crate) fn dock_target<'a>(
+    listed: &'a [TopWindow],
+    app: &str,
+    label: &str,
+    binary: Option<&str>,
+) -> Option<&'a TopWindow> {
+    let mut candidates = Vec::new();
+    let mut best = 0;
+    for w in listed {
+        let title = w.title.trim();
+        let declared = w.app_id.trim();
+        if windows::is_shell_surface(title) {
+            continue;
+        }
+        let rank = if windows::shell_app_id(declared, title).eq_ignore_ascii_case(app)
+            || (!declared.is_empty() && declared.eq_ignore_ascii_case(app))
+        {
+            2
+        } else if binary.is_some_and(|bin| windows::same_program(bin, declared)) {
+            1
+        } else {
+            continue;
+        };
+        if rank > best {
+            candidates.clear();
+            best = rank;
+        }
+        if rank == best {
+            candidates.push(w);
+        }
+    }
+    if let [only] = candidates.as_slice() {
+        return Some(*only);
+    }
+    candidates.into_iter().find(|w| w.title.trim() == label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +90,29 @@ mod tests {
 
     fn top(id: u64, app_id: &str, title: &str) -> TopWindow {
         TopWindow { id, title: title.into(), app_id: app_id.into() }
+    }
+
+    #[test]
+    fn the_dock_reaches_an_outside_app_despite_a_guessed_label_or_retitle() {
+        let listed = [top(1, "Other", "Chatgpt"), top(2, "ChatGPT", "ChatGPT")];
+        assert_eq!(dock_target(&listed, "chatgpt", "Chatgpt", None), Some(&listed[1]));
+        assert_eq!(dock_target(&listed, "chatgpt", "Yesterday", None), Some(&listed[1]));
+        assert_eq!(dock_target(&listed, "gone", "Chatgpt", None), None);
+    }
+
+    #[test]
+    fn the_launch_binary_can_identify_a_different_declared_id() {
+        let listed = [top(7, "Editor-stable", "Document 1"), top(8, "other", "Work")];
+        assert_eq!(dock_target(&listed, "work", "Work", Some("/opt/editor")), Some(&listed[0]));
+        assert_eq!(dock_target(&listed, "work", "Work", Some("/opt/edit")), None);
+    }
+
+    #[test]
+    fn a_group_does_not_guess_between_windows_or_target_a_shell_surface() {
+        let listed = [top(1, "A", "one"), top(2, "A", "two"), top(3, "B", SHELL_WINDOW_TITLE)];
+        assert_eq!(dock_target(&listed, "a", "two", None), Some(&listed[1]));
+        assert_eq!(dock_target(&listed, "a", "gone", None), None);
+        assert_eq!(dock_target(&listed, "b", SHELL_WINDOW_TITLE, None), None);
     }
 
     /// One Notes process, which is one registry entry whatever number of windows it has.

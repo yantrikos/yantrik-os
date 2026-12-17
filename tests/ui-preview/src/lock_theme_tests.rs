@@ -287,6 +287,7 @@ pub(crate) fn theme_card(file: &str, id: &str, wallpaper: &str) -> ThemeCardData
         surface: value("bg_surface"),
         text: value("text_primary"),
         accent: value("accent"),
+        ..Default::default()
     }
 }
 

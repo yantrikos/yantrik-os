@@ -21,6 +21,7 @@ fn card(id: &str, title: &str, body: &str, family: &str, action: &str, interrupt
         interrupt,
         unread: true,
         note: "".into(),
+        ..Default::default()
     }
 }
 
