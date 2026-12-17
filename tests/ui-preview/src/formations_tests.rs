@@ -315,6 +315,8 @@ fn agents_row_and_card(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Bo
         identity: "Caller process confirmed: deepseek \u{b7} PID 5150 \u{b7} the attached mind deepseek".into(),
         identity_tag: "".into(),
         claim: "Claimed name: “deepseek 1.2”".into(),
+        caller_confirmed: true,
+        window_label: Default::default(),
         confirm_label: "Allow once".into(),
         decline_label: "".into(),
         destructive: false,

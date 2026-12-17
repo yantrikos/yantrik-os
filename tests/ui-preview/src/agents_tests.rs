@@ -580,6 +580,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         identity: "Caller process confirmed: node \u{b7} PID 4242 \u{b7} the attached mind pi".into(),
         identity_tag: "".into(),
         claim: "Claimed name: “pi 0.87”".into(),
+        caller_confirmed: true,
+        window_label: Default::default(),
         confirm_label: "Allow once".into(),
         decline_label: "".into(),
         destructive: false,
