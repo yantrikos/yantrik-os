@@ -49,6 +49,14 @@ fn floating_clip_rim_and_resize_strip_follow_the_configure() {
             header-contract: true;
             out property <length> grip: root.resize-border-width;
             out property <length> radius: root.frame-radius;
+            public function focus-shortcuts() { keys.focus(); }
+            out property <bool> shortcut-pressed: false;
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if event.text == "q" { root.shortcut-pressed = true; return accept; }
+                    return reject;
+                }
+            }
             Rectangle { background: Theme.surface-work; }
         }"#;
     let mut future = Box::pin(compiler.build_from_source(src.into(), kit.join("frame-test.slint")));
@@ -65,6 +73,16 @@ fn floating_clip_rim_and_resize_strip_follow_the_configure() {
     );
     let app = result.component("Probe").unwrap().create().unwrap();
     app.show().unwrap();
+    // Notes focuses its shortcuts before the compositor supplies the first size.
+    app.invoke("focus-shortcuts", &[]).unwrap();
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "q".into() });
+    assert_eq!(
+        app.get_property("shortcut-pressed").unwrap(),
+        Value::Bool(true)
+    );
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: "q".into() });
     let (w, h) = (800usize, 480usize);
     window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
     let state = |name, value| {

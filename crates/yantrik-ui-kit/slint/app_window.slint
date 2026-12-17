@@ -144,7 +144,9 @@ export component AppWindow inherits Window {
     Rectangle {
         width: root.width;
         height: root.height;
-        clip: true;
+        // An empty clip hides every focus target from Slint. Let apps focus their
+        // shortcuts before the first configure, then clip every drawable size.
+        clip: root.width > 0px && root.height > 0px;
         border-radius: frame.corner-radius;
         if root.see-through >= 1.0 : Rectangle {
             background: Theme.bg-deep;
