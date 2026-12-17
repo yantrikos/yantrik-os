@@ -1,5 +1,5 @@
-//! The apps built on the app framework (`frameworks/yantrik-app`): the one list the shell keeps
-//! of them, and what each declares of itself (#942, #978).
+//! Framework apps with their own control surface and what each declares (#942, #978).
+//! Files uses the framework for its window only. The shell still publishes its actions.
 //!
 //! An app of the framework applies `home_paths` and Private mode itself, so it is the only kind of
 //! app an agent may ask to open a file (`agent_open`). Whether a Mind may be given a window of it
@@ -71,8 +71,8 @@ mod tests {
     use std::path::Path;
 
     /// What each app under `apps/` built on the framework declares in its `impl App`: its program
-    /// (its manifest's name), its id, and whether it is viewable.
-    fn declared() -> Vec<(String, String, bool)> {
+    /// (its manifest's name), id, visibility to Minds and publication of a control surface.
+    fn declared() -> Vec<(String, String, bool, bool)> {
         let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
         let mut found = Vec::new();
         for dir in std::fs::read_dir(&apps).expect("apps/").flatten() {
@@ -90,22 +90,26 @@ mod tests {
                 let manifest = std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap_or_default();
                 let program = manifest.lines().find_map(|l| l.strip_prefix("name = \"")).unwrap_or_default();
                 let viewable = text.contains("const VIEWABLE: bool = true;");
-                found.push((program.trim_end_matches('"').to_string(), id.to_string(), viewable));
+                let publishes = !text.lines().any(|l| l.trim() == "const PUBLISH_SURFACE: bool = false;");
+                found.push((program.trim_end_matches('"').to_string(), id.to_string(), viewable, publishes));
             }
         }
         found.sort();
         found
     }
 
-    /// The one guard: the list is every app of the framework, with the id and the property each
-    /// declares. An app moved onto the framework, or one that becomes viewable, changes here or
-    /// the build fails.
+    /// Account for every framework window, including ones the shell owns. A new private
+    /// window must be reviewed just as a new published app must be.
     #[test]
     fn the_list_is_what_the_apps_declare() {
         let declared = declared();
         assert!(declared.len() >= 10, "the scan found {declared:?}");
-        let mut listed: Vec<(String, String, bool)> =
-            FRAMEWORK_APPS.iter().map(|a| (a.program.to_string(), a.id.to_string(), a.viewable)).collect();
+        let mut listed: Vec<_> = FRAMEWORK_APPS
+            .iter()
+            .map(|a| (a.program.to_string(), a.id.to_string(), a.viewable, true))
+            .collect();
+        // Only Files is a private child. It cannot publish a service or give a Mind a window.
+        listed.push(("yantrik-files".to_string(), "files".to_string(), false, false));
         listed.sort();
         assert_eq!(listed, declared);
         assert!(FRAMEWORK_APPS.iter().all(|a| a.program.starts_with("yantrik-") && !a.program.contains("mpv")));
