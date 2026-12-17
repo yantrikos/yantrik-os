@@ -57,7 +57,8 @@ pub enum Command {
     // What the jobs found.
     Opened { then: Cause, result: Result<Box<OpenedSheet>, String> },
     /// The desktop's picker answered, and the place to suggest if it could not be asked.
-    Picked { saving: bool, choice: Choice, suggested: PathBuf },
+    Picked { purpose: crate::model::Dialog, choice: Choice, suggested: PathBuf },
+    Exported { surface: bool, result: Result<(usize, usize, u64), String> },
     /// A save landed or did not.
     SaveLanded { write: Box<Write>, then: AfterSave, result: Result<Box<Saved>, Box<Refusal>> },
     /// The sheet was worked out for one revision; `changed` is the cells that show something
@@ -97,6 +98,7 @@ pub enum Act {
     Undo,
     Redo,
     Open { path: String },
+    ExportCsv { path: String },
     Save { path: Option<String> },
     SaveOver { path: Option<String> },
 }
@@ -111,6 +113,7 @@ impl Act {
             Act::Undo => "undo",
             Act::Redo => "redo",
             Act::Open { .. } => "open",
+            Act::ExportCsv { .. } => "export_csv",
             Act::Save { .. } => "save",
             Act::SaveOver { .. } => "save_over",
         }

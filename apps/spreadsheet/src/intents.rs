@@ -112,4 +112,11 @@ pub fn table(table: &mut Intents<YSheets>) {
         .risk("sensitive"),
         |a| Act::SaveOver { path: optional(a, "path") },
     );
+
+    add(
+        table,
+        Action::new("export_csv", "Export calculated values to a new CSV without changing this sheet or saving its edits.")
+            .arg(Param::text("path").describe("A new .csv file starting with / or ~/")),
+        |a| Act::ExportCsv { path: text(a, "path") },
+    );
 }

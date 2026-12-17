@@ -5,7 +5,7 @@
 //! `intents.rs` fails here. The `describe` keys were extracted the same way from the old
 //! `describe()` and `hidden_view()`.
 //!
-//! Nothing is renamed, added or dropped: the eight actions keep their names, order, descriptions,
+//! Export is appended after the original eight actions. Those actions keep their names, order, descriptions,
 //! parameters and grades. The framework publishes its own `present` and `launch` beside them.
 
 use serde_json::json;
@@ -100,8 +100,8 @@ fn the_action_table_is_the_one_ysheets_always_published() {
     YSheets::intents(&mut table);
     let specs = table.specs();
     let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-    let before: Vec<&str> = BEFORE.iter().map(|g| g.name).collect();
-    assert_eq!(names, before, "the same actions, in the same order");
+    let before: Vec<&str> = BEFORE.iter().map(|g| g.name).chain(["export_csv"]).collect();
+    assert_eq!(names, before, "the original actions in order followed by export_csv");
     for (spec, old) in specs.iter().zip(BEFORE) {
         assert_eq!(spec.description, old.description, "`{}`'s description", old.name);
         assert_eq!(spec.permission, old.risk, "`{}` is graded as it was", old.name);
@@ -124,6 +124,7 @@ fn describe_publishes_those_actions_and_the_frameworks_launch() {
     let mut expected: Vec<String> = BEFORE.iter().map(|g| g.name.to_string()).collect();
     // The framework's own hand-over between two launches; refused to agents, graded standard. (Its
     // `present` is added when the surface is served, which a test does not do.)
+    expected.push("export_csv".into());
     expected.push("launch".into());
     published.iter().for_each(|p| assert!(expected.contains(p), "`{p}` is not one of the actions"));
     expected.iter().for_each(|e| assert!(published.contains(e), "`{e}` is not published"));

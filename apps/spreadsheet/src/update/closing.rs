@@ -61,7 +61,7 @@ pub fn window(m: &mut Model, fx: &mut Effects<YSheets>) {
             fx.linger(LINGER);
             m.lingering = true;
         }
-        Some(Work::Open) => {
+        Some(Work::Open | Work::Export) => {
             m.close_when_done = true;
             say(m, CLOSING_WHEN_DONE);
         }

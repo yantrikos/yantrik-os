@@ -58,6 +58,7 @@ pub fn header(m: &mut Model, fx: &mut Effects<YSheets>, id: &str, typed: &str) {
     match id {
         "open" => open(m, fx),
         "save" => save(m, fx),
+        "export-csv" => picking::choose(m, fx, Dialog::ExportPath),
         "save-as" => picking::pick(m, fx, true),
         "undo" => {
             cells::undo(m);
@@ -116,6 +117,10 @@ pub fn confirm(m: &mut Model, fx: &mut Effects<YSheets>, path: String) {
         Dialog::OpenPath => {
             m.dialog = Dialog::None;
             opening::start(m, fx, typed, Cause::Window, crate::caller::Caller::person());
+        }
+        Dialog::ExportPath => {
+            m.dialog = Dialog::None;
+            super::export::start(m, fx, typed, None);
         }
         Dialog::SavePath => {
             // A typed path is not the picker: nobody has asked about replacing what is there. The

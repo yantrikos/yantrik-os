@@ -27,6 +27,7 @@ pub const UNTITLED: &str = "Untitled";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Work {
     Open,
+    Export,
     Save,
 }
 
@@ -38,6 +39,7 @@ pub enum Dialog {
     None,
     OpenPath,
     SavePath,
+    ExportPath,
 }
 
 /// What waits on the unsaved-changes question.
