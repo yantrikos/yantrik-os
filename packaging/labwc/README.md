@@ -81,6 +81,22 @@ The descriptor goes no further. libwayland-client sets close-on-exec on `WAYLAND
 
 What an offer can do is bounded as well: it changes where a picture labwc was going to draw anyway begins; it names no window and returns nothing about any. **Limits, plainly:** code running inside the shell can forge an origin, and so can anything the shell hands the descriptor to. A Mind or any program the person starts connects some other way, is never offered the global and cannot bind it. The picture is still made at layout pixels, so `scale_120` is validated and kept but not yet used to capture at physical scale.
 
+### Keeping the desktop visible (#1790)
+
+The startup connection must belong to Slint's window. A protocol listener
+in the shell can share that display using a separate event queue. Taking
+the inherited socket first would leave the desktop on an ordinary connection.
+A shell restarted without the inherited socket has no trusted identity.
+
+Super+Down checks `canIconify` on the root view. The compositor repeats
+that check in `view_minimize` for the window menu, client requests and
+foreign-toplevel requests. A refusal logs `shell: refused minimize of trusted startup view`.
+An ordinary client can use the same title and still minimise.
+
+Run `packaging/labwc/test/shell-minimize.sh` as an ordinary user with
+patched labwc, foot, wtype and wlrctl on PATH. It launches a private
+headless compositor and uses two foot clients with the same title.
+
 ### Every picture clears
 
 All the ways a picture ends early go through one door, `clear_ghosts` in `motion.c`, whose rules are the table `motion_clear_effect` (tested for every reason): every one destroys the picture and makes the real window solid with its decorations back. Reasons: unmap (a coming-forward picture is ended and the close starts from the real window), inactive session (`output_frame_notify` and the session's `active` signal; every output and every waiting origin), failed capture (`snapshot` returns nothing: the window is just there, a cut), output loss (`output_destroy_notify`, an unusable output, no scene output; that output's pictures and its origins), lock (`handle_new_session_lock`; everything, origins included), reconfigure (`reload_config_and_theme`; everything), first interaction (travelling pictures only; origins waiting for a window stay), tier off, shutdown. A view waiting for its first picture stops waiting.
