@@ -275,7 +275,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let host = host.clone();
         ui.on_install_harness(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            let outcome = manifest(&id).and_then(|m| crate::harness_install::install(&m));
+            let outcome = if id.as_str() == "hermes" && crate::provider_handoff::hermes_needs_move() {
+                crate::harness_install::move_hermes()
+            } else {
+                install(&id)
+            };
             report(&ui, &id, outcome);
             // Straight away rather than on the next tick: two seconds between pressing a button
             // and the row changing is two seconds in which it looks like nothing happened, and
@@ -531,11 +535,39 @@ pub fn assistant_name() -> String {
     crate::assistant_words::assistant_name(&super::settings::load().companion_name)
 }
 
+const MOVE_HINT: &str = "Hermes runs as you, so move it to its own account to let it use desktop tools.";
+const MOVE_CHIP: &str = "Move Hermes";
+
+/// Give the person a way back to Minds after the explanation fades. Leave a
+/// socket warning alone, and never run the move from a notification.
+fn move_notice(ui: &App, attached: bool) {
+    let current = ui.get_minds_notice();
+    if attached && crate::provider_handoff::hermes_needs_move() {
+        if current.is_empty() {
+            ui.set_minds_notice(MOVE_CHIP.into());
+            super::toast::push(ui, crate::ToastData {
+                id: "local:move-hermes".into(),
+                app_name: "Hermes".into(),
+                summary: "Settings → Minds → Move".into(),
+                body: MOVE_HINT.into(),
+                urgency: 1,
+                icon_char: "H".into(),
+                actions: Default::default(),
+                thumbnail: Default::default(),
+                has_thumbnail: false,
+            }, 1);
+        }
+    } else if current.as_str() == MOVE_CHIP {
+        ui.set_minds_notice("".into());
+    }
+}
+
 /// Put the current list of minds in front of the person.
 fn publish(ui: &App, host: &Host) {
     let entries = crate::capture::reader_minds::noted(host.list());
     let active = host.active_id();
 
+    move_notice(ui, entries.iter().any(|e| e.id == "hermes"));
     let rows: Vec<HarnessData> = entries
         .iter()
         .map(|e| HarnessData {
@@ -634,7 +666,12 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
         // A job's outcome stops being news once the harness it was for is answering questions. The
         // row is about the present, and "install finished" on a mind that is now attached is the
         // page still talking about five minutes ago.
-        let attached: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+        // A failed move can reattach the personal gateway. Keep its failure visible.
+        let needs_move = crate::provider_handoff::hermes_needs_move();
+        let attached: Vec<String> = entries.iter()
+            .filter(|e| !needs_move || e.id != "hermes")
+            .map(|e| e.id.clone())
+            .collect();
         crate::harness_install::clear_settled(&attached);
 
         let machine = harness_catalogue::machine(crate::harness_install::views());
@@ -650,6 +687,16 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
                     if !line.is_empty() {
                         row.provider_line = line;
                     }
+                }
+                if row.id == "hermes" && needs_move {
+                    row.need = match machine.jobs.get(&row.id) {
+                        Some(job) if job.running => job.doing.clone(),
+                        Some(job) if !job.error.is_empty() => format!("{} {MOVE_HINT}", job.error),
+                        _ => MOVE_HINT.into(),
+                    };
+                    row.can_install = !row.busy;
+                    row.can_start = false;
+                    row.install_label = "Move".into();
                 }
                 let row = crate::harness_request::warned(row);
                 let details = harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id));
@@ -893,6 +940,16 @@ mod tests {
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
         assert_eq!(held_notice(&path), None, "a socket nobody listens on is free");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_hermes_explains_why_and_requires_a_person() {
+        assert!(MOVE_HINT.contains("runs as you"));
+        assert!(MOVE_HINT.contains("move it to its own account"));
+        assert!(MOVE_HINT.contains("desktop tools"));
+        assert!(crate::turn_source::from_the_socket(crate::harness_install::move_hermes).is_err());
+        assert_eq!(crate::harness_install::system_unit_command("install", "hermes"),
+            "sudo -n /opt/yantrik/bin/yantrik-update harness install 'hermes'");
     }
 
     /// The chip is wired: the shell sets it, the status bar draws it, and its click goes to Minds.

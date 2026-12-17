@@ -112,11 +112,24 @@ pub fn refuse(id: &str, why: &str) {
     tracing::info!(harness = %id, why = %why, "an install was not started");
 }
 
+/// Only the Settings button can request a move. Keep the existing model settings.
+pub(crate) fn move_hermes() -> Result<String, String> {
+    if !crate::turn_source::typed() || !crate::provider_handoff::hermes_needs_move() {
+        return Err("Check Hermes in Settings → Minds before moving it.".into());
+    }
+    let command = system_unit_command("install", "hermes");
+    spawn("hermes", JobKind::Install, "Moving Hermes to its own account", command.clone(), None)?;
+    Ok(command)
+}
+
 /// Run the manifest's install command for `id`.
 ///
 /// Returns the command that was started, so the caller can say what it ran — a person who
 /// pressed a button that changes their machine is owed the sentence it ran.
 pub fn install(manifest: &Manifest) -> Result<String, String> {
+    if manifest.id == "hermes" && crate::provider_handoff::hermes_needs_move() {
+        return Err("Move Hermes from Settings → Minds.".into());
+    }
     let install: &Install = manifest
         .install
         .as_ref()

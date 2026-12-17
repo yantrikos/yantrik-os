@@ -49,7 +49,10 @@ def unreadable(err):
     sys.exit(3)
 def skipped(rel):
     return any(rel == s or rel.startswith(s + "/") for s in skip)
+# Reuse the exact list handed to tar. Newly created files remain in the kept home.
 found = []
+if mode == "manifest":
+    found = [os.fsdecode(p) for p in sys.stdin.buffer.read().split(b"\0") if p]
 for one in filter(None, top.split(":")):
   if os.path.isdir(os.path.join(root, one)) and not os.path.islink(os.path.join(root, one)):
     for here, dirs, files in os.walk(os.path.join(root, one), followlinks=False, onerror=unreadable):
@@ -67,6 +70,21 @@ for pattern in filter(None, extra.split(":")):
         if os.path.islink(path) or os.path.isfile(path):
             found.append(os.path.relpath(path, root))
 found = sorted(set(found))
+if mode == "audit":
+    # Only sessions created after the snapshot may stay with the personal
+    # copy. A new WAL or missing file is a reason to retry, never to commit.
+    selected = {os.fsdecode(p) for p in sys.stdin.buffer.read().split(b"\0") if p}
+    live = set(found)
+    late = live - selected
+    if selected - live or any(not p.startswith(".hermes/sessions/") for p in late):
+        sys.exit(4)
+    def count(path):
+        if os.path.islink(path):
+            return 0
+        return sum(len(files) for _, _, files in os.walk(path))
+    print(len(late), "new session files,", count(os.path.join(root, ".hermes/logs")),
+          "logs and", count(os.path.join(root, ".hermes/.cache")), "cache files stay in your original copy")
+    sys.exit(0)
 if mode == "list":
     sys.stdout.buffer.write(b"\0".join(p.encode("utf-8", "surrogateescape") for p in found))
     sys.exit(0)
@@ -94,6 +112,39 @@ print(len(found), digest.hexdigest())
 '
 
 # ── Room ───────────────────────────────────────────────────────────────────────────────
+
+# A stopped unit cannot keep appending to the files being hashed. A unit
+# that was absent may reject stop, but must still be confirmed inactive.
+hi_pause_person_unit() { # <unit> <owner> <previous state>
+  local state
+  systemctl --user -M "$2@" stop "$1" >/dev/null 2>&1 || [ "$3" = idle ] || return 1
+  state="$(systemctl --user -M "$2@" show -p ActiveState --value "$1" 2>/dev/null)" || return 1
+  [ "$state" = inactive ] || [ "$state" = failed ]
+}
+
+# Copy the person's Hermes data into the mind account's home, as the person (reading) and as the
+# mind (writing, umask 077), then compare count and hash on both sides. The person's copy is not
+# touched; if the numbers differ, nothing is used.
+hi_copy_data() ( # <name> <owner> <home>
+  local name="$1" skip extra top dest before after files kept
+  set -o pipefail
+  umask 077
+  files="$(mktemp)" || return 1
+  trap 'rm -f -- "$files"' EXIT
+  skip="$(hi_code_dirs "$name")"; extra="$(hi_person_extra "$name")"; top="$(hi_person_tops "$name")"; dest="$(hi_home "$name")"
+  HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_owner python3 -I -c "$HI_PY_TREE" list "$3" "$top" "$skip" "$extra" >"$files" || return 1
+  [ -s "$files" ] || return 1
+  before="$(HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_owner python3 -I -c "$HI_PY_TREE" manifest "$3" "" "" "" <"$files")" || return 1
+  # The producer runs as the person and the consumer as the mind account; tar on the consumer side
+  # refuses absolute names and `..`, and everything it makes is the mind account's.
+  HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_owner sh -c 'cd "$1" && tar --null --no-recursion -T - -cf -' sh "$3" <"$files" \
+    | HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_mind sh -c 'umask 077; cd "$1" && tar -xf -' sh "$dest" || return 1
+  after="$(HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_mind python3 -I -c "$HI_PY_TREE" digest "$dest" "$top" "$skip" "$extra")" || return 1
+  [ "$before" = "$after" ] || { warn "the copy of $name differs from its source (${before%% *} files, then ${after%% *})"; return 1; }
+  kept="$(HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_owner python3 -I -c "$HI_PY_TREE" audit "$3" "$top" "$skip" "$extra" <"$files")" || return 1
+  info "$kept"
+  info "${before%% *} files of your $name moved to its own account and counted twice"
+)
 
 hi_free_kb() { # free KB on the disk the harnesses' home is on (the nearest directory that exists)
   local p="$HI_BASE"
@@ -157,7 +208,7 @@ hi_room_check() {
 
 hi_failure_file() { printf '%s/%s.failed' "$HI_STATE" "$1"; }
 hi_rolledback_file() { printf '%s/%s.rolledback' "$HI_STATE" "$1"; }
-# The build the updater is (its BUILD marker's git=), written into a failure note: the retry is once per build.
+# The build the updater is (its BUILD marker's git=), written into a failure note: a new build may fix the failure.
 hi_build_id() { sed -n 's/^git=//p' "${PREFIX:-/opt/yantrik}/BUILD" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-'; }
 hi_note_failure() { # <name> <reason>: replaced by the next failure, cleared by a success. Line 1: failed <time> <reason>; line 2: build <id>
   local f; f="$(hi_failure_file "$1")"
@@ -179,10 +230,8 @@ hi_failure_build() { # <name>: the build the last failed move ran on (empty if t
   [ -f "$f" ] && [ ! -L "$f" ] && sed -n '2s/^build //p' "$f"
 }
 
-# An update or a reconcile (HI_AUTO=1: reconcile's detached `migrate-harnesses`, or its fallback) tries
-# a move that failed again once per BUILD (#1641): a failure noted on this same build is not tried
-# again by an apply or a reconcile of it, and says why in one line; a different build tries once. A
-# move the person asks for (`migrate-harnesses` by hand, `harness install`) always tries. A rollback
+# Back off for 15 minutes on the same build, then allow a later reconcile to
+# retry. A new build or an explicit request can try immediately. A rollback
 # is not a failed move and is recorded apart (hi_note_rollback): its marker blocks the automatic move
 # whatever failure note is there, until a move succeeds (hi_mark_migrated clears it) or the person asks.
 hi_rollback_phrase="was rolled back, so no move was tried"
@@ -204,18 +253,19 @@ hi_rolled_back() { # <name>
   return 1
 }
 hi_auto_blocked() { # <name>: succeeds (and says why) when an automatic move must not start
-  local t b cur
+  local t b cur when now
   if hi_rolled_back "$1"; then
     info "$1 stays the person's: the update that moves it to the mind account was rolled back, so no move is tried unasked. When you want it, run: sudo yantrik-update harness install $1"
     return 0
   fi
   t="$(hi_failure_text "$1")" || return 1
   [ -n "$t" ] || return 1
-  # The same build only: a build that is not known (no git= in BUILD, or a note with "build unknown") is
-  # the same as nothing, so it retries once per run, as it did before #1641.
   b="$(hi_failure_build "$1")"; cur="$(hi_build_id)"
-  [ -n "$cur" ] && [ -n "$b" ] && [ "$b" != unknown ] && [ "$b" = "$cur" ] || return 1
-  info "$1 stays the person's: the move failed on this build for: ${t#* }; it is tried again after the next update, or now with \`yantrik-update migrate-harnesses\`"
+  [ "${b:-unknown}" = "${cur:-unknown}" ] || return 1
+  when="$(date -u -d "${t%% *}" +%s 2>/dev/null)" || return 1
+  now="$(date -u +%s)" || return 1
+  [ "$now" -ge "$when" ] && [ "$((now - when))" -lt 900 ] || return 1
+  info "$1 stays the person's: the move failed on this build for: ${t#* }. An update can retry after 15 minutes, or press Move in Settings now."
 }
 # A move that is being tried again (by an update on a new build, or because the person asked): says
 # so. For a rollback's note the sentence is the rollback's, not "the last move failed".
@@ -226,7 +276,7 @@ hi_retrying() { # <name>
     return 0
   fi
   [ -n "$t" ] || return 1
-  info "$1: the last move to the mind account failed ($t); trying it again now, once. It says below how it ends"
+  info "$1: the last move to the mind account failed ($t); trying it again now. It says below how it ends"
 }
 
 # A rollback leaves a marker (<name>.rolledback, beside any failure note, which keeps its own reason) for

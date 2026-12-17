@@ -309,6 +309,7 @@ systemctl() { # a recorder; answers what the library asks of it
     "show -p DropInPaths --value "*) printf '%s\n' "${FAKE_DROPIN:-}" ;;
     "show -p PrivatePIDs --value "*) printf '%s\n' "${FAKE_PRIVPIDS:-yes}" ;;
     "show -p MainPID --value "*) printf '%s\n' "${FAKE_MAINPID:-4242}" ;;
+    *--user*ActiveState*) echo inactive ;;
     *--user*is-active*) [ -e "$work/log/user-active" ] ;;
     *) true ;;
   esac
