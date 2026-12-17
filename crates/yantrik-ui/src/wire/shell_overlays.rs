@@ -34,6 +34,7 @@ pub(crate) enum Overlay {
     Network,
     Battery,
     PowerMenu,
+    Changes,
     Clipboard,
     CheatSheet,
     ModeMenu,
@@ -45,7 +46,7 @@ pub(crate) enum Overlay {
 }
 
 impl Overlay {
-    pub(crate) const ALL: [Overlay; 15] = [
+    pub(crate) const ALL: [Overlay; 16] = [
         Overlay::Launcher,
         Overlay::Lens,
         Overlay::Today,
@@ -53,6 +54,7 @@ impl Overlay {
         Overlay::Network,
         Overlay::Battery,
         Overlay::PowerMenu,
+        Overlay::Changes,
         Overlay::Clipboard,
         Overlay::CheatSheet,
         Overlay::ModeMenu,
@@ -73,6 +75,7 @@ impl Overlay {
             Overlay::Network => "network",
             Overlay::Battery => "battery",
             Overlay::PowerMenu => "power-menu",
+            Overlay::Changes => "changes",
             Overlay::Clipboard => "clipboard",
             Overlay::CheatSheet => "cheat-sheet",
             Overlay::ModeMenu => "mode-menu",
@@ -97,6 +100,7 @@ impl Overlay {
             Overlay::Network => ui.get_network_open(),
             Overlay::Battery => ui.get_battery_popover_open(),
             Overlay::PowerMenu => ui.get_power_menu_open(),
+            Overlay::Changes => ui.get_changes_open(),
             Overlay::Clipboard => ui.get_clip_panel_open(),
             Overlay::CheatSheet => ui.get_cheat_sheet_open(),
             Overlay::ModeMenu => ui.get_mind_menu_open(),
@@ -120,6 +124,7 @@ impl Overlay {
             Overlay::Network => ui.set_network_open(false),
             Overlay::Battery => ui.set_battery_popover_open(false),
             Overlay::PowerMenu => ui.set_power_menu_open(false),
+            Overlay::Changes => ui.set_changes_open(false),
             Overlay::Clipboard => ui.set_clip_panel_open(false),
             Overlay::CheatSheet => ui.set_cheat_sheet_open(false),
             Overlay::ModeMenu => ui.set_mind_menu_open(false),

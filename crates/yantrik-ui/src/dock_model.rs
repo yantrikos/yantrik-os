@@ -268,9 +268,9 @@ mod tests {
         assert!(tile.contains("DockBtn {"), "the same button as an app's, so the same hit area and label");
         assert!(tile.contains("Theme.presence") && tile.contains("YantrikMark {"), "the gold Y mark");
         assert!(!tile.contains("Theme.mind") && !tile.contains("Icons.companion") && !tile.contains("border-width"), "no teal ring");
-        assert!(tile.contains("needs-you: root.cards-waiting > 0;"), "the Ember dot is DockBtn's, as before");
+        assert!(tile.contains("needs-you: root.cards-waiting > 0;"), "the Ember diamond is DockBtn's");
         assert!(tile.contains("name: root.cards-waiting > 0 ? root.mind-label"), "the name is the label and the accessible name");
-        assert!(tile.contains("clicked => { root.close-list(); root.open-companion(); }"), "a click opens the panel");
+        assert!(tile.contains("clicked => { root.close-list(); root.changes-open = true; }"), "a tap opens Changes");
         assert!(!src.contains("Your mind"), "no second name");
         let app = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/app.slint")).unwrap();
         assert!(app.contains("mind-label: root.assistant-display-name;"), "the dock says the assistant's name, not the harness's");

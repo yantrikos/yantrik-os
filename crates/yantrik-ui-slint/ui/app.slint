@@ -10,6 +10,7 @@ export { AppInitial } from "app_tile.slint";
 export { BrandLookup } from "y_brand_mark.slint";
 // The desktop's icons, their menu and the Continue row (crates/yantrik-ui/src/bench).
 export { BenchState, BenchItem } from "components/bench_state.slint";
+export { DockRecord } from "components/dock_changes.slint";
 import { GroundedDock, DockButton, DockWindow } from "components/grounded_dock.slint";
 import { StatusBar } from "components/status_bar.slint";
 import { ShellOverlays } from "components/shell_overlays.slint";
@@ -337,6 +338,7 @@ export component App inherits Window {
             root.quick-settings-open = false;
             root.battery-popover-open = false;
             root.power-menu-open = false;
+            root.changes-open = false;
             root.clip-panel-open = false;
             root.cheat-sheet-open = false;
             root.alt-tab-open = false;
@@ -403,7 +405,7 @@ export component App inherits Window {
     // nothing underneath moves.
     // The bar's three panels are the shell's and open over any screen, so they cover it on any
     // screen; the rest are the desktop's.
-    property <bool> mind-panel-covered: root.today-open || root.quick-settings-open || root.power-menu-open || root.clip-panel-open || root.cheat-sheet-open || root.battery-popover-open || root.network-open || root.alt-tab-open
+    property <bool> mind-panel-covered: root.changes-open || root.today-open || root.quick-settings-open || root.power-menu-open || root.clip-panel-open || root.cheat-sheet-open || root.battery-popover-open || root.network-open || root.alt-tab-open
         || (root.current-screen == 1
             && (root.lens-open || root.app-grid-open || root.command-palette-open));
 
@@ -544,6 +546,13 @@ export component App inherits Window {
     }
     changed power-menu-open => {
         if (self.power-menu-open) { self.ordinary-overlay-opened("power-menu"); self.shell-overlay-opened("power-menu"); } else { self.shell-overlay-closed(); }
+    }
+    in-out property <bool> changes-open: false;
+    changed changes-open => {
+        if (self.changes-open) {
+            self.ordinary-overlay-opened("changes");
+            if (self.changes-open) { self.shell-overlay-opened("changes"); }
+        } else { global-keys.focus(); self.shell-overlay-closed(); }
     }
     changed clip-panel-open => {
         if (self.clip-panel-open) { self.ordinary-overlay-opened("clipboard"); self.shell-overlay-opened("clipboard"); } else { self.shell-overlay-closed(); }
@@ -1593,6 +1602,10 @@ export component App inherits Window {
                 // in the menu: YContextMenu is no PopupWindow, so nothing closes it for free,
                 // and this scope is the one ancestor every focused element in the shell has —
                 // whichever entry opened the menu, the key walks up to here.
+                if root.changes-open && event.text == Key.Escape {
+                    root.changes-open = false;
+                    return accept;
+                }
                 if root.taskbar-menu-open && event.text == Key.Escape {
                     root.taskbar-menu-open = false;
                     return accept;
@@ -3255,6 +3268,8 @@ export component App inherits Window {
                 // desktop first, as Apps does (#219, #241). The shell's handler for the Lens
                 // opening brings the window forward over whatever app is in front.
                 cards-waiting: AttentionState.count;
+                changes-open <=> root.changes-open;
+                private-mode: root.private-mode;
                 y-held(on) => { root.y-held(on); }
                 open-companion => {
                     if (!root.lens-open) {

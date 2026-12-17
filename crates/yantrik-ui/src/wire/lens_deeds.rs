@@ -9,6 +9,8 @@
 //! **When the record is read.** Never on the UI thread, and not at rest: once when a reply ends, once
 //! more when the 3 s grace for a record that lands just after it is over, and after a take back.
 
+mod dock;
+
 use chrono::{Local, TimeZone};
 use slint::{ComponentHandle, Model, VecModel};
 use yantrik_ui_kit::deeds::{self, Record, Standing, Window};
@@ -228,6 +230,7 @@ pub fn follow(ui: &App, row: usize, transcript: u64) {
 
 /// Take back and Open from a deed row.
 pub fn wire(ui: &App) {
+    dock::wire(ui);
     let actions = ui.global::<ReplyActions>();
     let weak = ui.as_weak();
     // The desk's own path, as the person's press (the row's button is pointer-only).
@@ -236,10 +239,16 @@ pub fn wire(ui: &App) {
         if id.is_empty() {
             return;
         }
-        let _ = std::thread::Builder::new().name("yos-lens-take-back".into()).spawn(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let dock = ui.global::<crate::DockRecord>();
+        if dock.get_busy() {
+            return;
+        }
+        dock.set_busy(true);
+        let spawned = std::thread::Builder::new().name("yos-lens-take-back".into()).spawn(move || {
             let outcome = crate::control_receipts::take_back_now(&id);
             if let Err(why) = &outcome {
-                tracing::warn!(%why, "Take back from the conversation was refused");
+                tracing::warn!(%why, "Take back from a receipt was refused");
             }
             let (summary, body) = bridge::take_back_words(&outcome);
             let all = receipts::since(crate::control_receipts::day_start());
@@ -248,16 +257,36 @@ pub fn wire(ui: &App) {
                 // Both places read the one record: the desk's rows, and this row.
                 bridge::refresh_lines(&ui);
                 refresh_rows(&ui, &all);
+                let dock = ui.global::<crate::DockRecord>();
+                dock.set_busy(false);
+                if ui.get_changes_open() && !ui.get_private_mode() {
+                    dock.invoke_read(true);
+                }
             });
         });
+        if spawned.is_err() {
+            dock.set_busy(false);
+            super::toast::local(&ui.as_weak(), "Desktop", "Take back could not start", "Please try again.", 1);
+        }
     });
-    actions.on_open_deed(|id| {
-        let id = id.to_string();
+    let weak = ui.as_weak();
+    actions.on_open_deed(move |id| {
+        let (id, weak) = (id.to_string(), weak.clone());
         let _ = std::thread::Builder::new().name("yos-lens-open".into()).spawn(move || {
-            let Some(r) = receipts::since(crate::control_receipts::day_start()).into_iter().find(|r| r.id == id) else { return };
-            if can_open(&r) && !crate::windows::present_app(&super::dock::launcher_id(&r.app)) {
-                tracing::warn!(app = %r.app, "Open from the conversation found no window to bring forward");
-            }
+            // Only a fresh record can choose the app. Use the dock's own focus-or-start
+            // route so Open still works after the person has closed the window.
+            let app = receipts::since(crate::control_receipts::day_start()).iter()
+                .find(|r| r.id == id && can_open(r)).map(|r| super::dock::launcher_id(&r.app));
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if crate::attention::describe_gated() || ui.get_pending_approvals().row_count() > 0 {
+                    return;
+                }
+                if let Some(app) = app {
+                    ui.invoke_launch_app(app.into());
+                } else {
+                    super::toast::local(&ui.as_weak(), "Desktop", "Couldn’t open this item", "Its record is no longer available.", 1);
+                }
+            });
         });
     });
 }
