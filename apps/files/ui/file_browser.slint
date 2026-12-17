@@ -530,7 +530,6 @@ export component FileBrowser inherits Rectangle {
             AppHeader {
                 window-bar: root.window-bar;
                 app-id: "files"; title: "Files"; icon: Icons.files;
-                subtitle: root.file-trash-mode ? "Recover deleted items" : root.dir-type-badge != "" ? root.dir-type-badge : "Your files, in place";
                 actions: [
                     {id: root.file-trash-mode ? "empty-trash" : "new-folder", label: root.file-trash-mode ? "Empty Trash" : "New folder", icon: root.file-trash-mode ? Icons.trash : Icons.plus, emphasis: 2, disabled: root.operation-busy || root.is-loading || (root.file-trash-mode && root.entries.length == 0)},
                     {id: "preview", label: "Preview", icon: Icons.eye, disabled: root.selected-index < 0 || root.file-trash-mode},
@@ -644,7 +643,8 @@ export component FileBrowser inherits Rectangle {
                                     Text {
                                         text: root.is-loading ? "Reading…"
                                             : root.selection-count > 0 ? root.selection-size-text != "" ? root.selection-size-text : "\{root.selection-count} selected"
-                                            : root.entries.length == 1 ? "1 item" : "\{root.entries.length} items";
+                                            : (root.dir-type-badge == "" || root.file-trash-mode ? "" : root.dir-type-badge + " · ")
+                                                + (root.entries.length == 1 ? "1 item" : "\{root.entries.length} items");
                                         color: Theme.text-secondary; font-size: 12px; overflow: elide;
                                     }
                                 }
