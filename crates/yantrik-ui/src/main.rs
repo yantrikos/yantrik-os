@@ -336,7 +336,6 @@ fn main() {
     // start. The first argument is otherwise a config path, so this also stops `--version`
     // being read as the name of a config file that does not exist.
     yantrik_version::handle_version_flag("yantrik-ui");
-    let voice_shortcut = voice::shortcut::inherited();
     crate::update_restart::note_start();
 
     // `yantrik-ui --wire-model <harness>`: an installer's model step (the ISO build, the
@@ -455,9 +454,7 @@ fn main() {
 
     // Wire all callbacks
     wire::wire_all(&ui, &ctx);
-    if let Some(conn) = voice_shortcut {
-        voice::shortcut::listen(&ui, conn);
-    }
+    voice::shortcut::listen(&ui);
 
     // The machine rail lists the services; it needs the manager.
     wire::services::wire(&ui, service_manager.clone());

@@ -54,7 +54,7 @@ pulldown-cmark = { version = "0.13.1", default-features = false }
 # the lockfile through winit; these name them for the one protocol the shell listens to itself.
 wayland-client = "0.31"
 wayland-scanner = "0.31"
-wayland-backend = "0.3"
+wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 crossbeam-channel = { workspace = true }
 tokio = { workspace = true }

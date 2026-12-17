@@ -23,15 +23,6 @@ mod protocol {
 
 use protocol::zyantrik_launch_origin_v1::{Event, ZyantrikLaunchOriginV1};
 
-/// Must run before creating any UI or starting any threads. Connect only on
-/// the inherited descriptor. The ordinary display remains available to Slint.
-pub fn inherited() -> Option<Connection> {
-    if std::env::var("WAYLAND_SOCKET").as_deref() != Ok("9") {
-        return None;
-    }
-    Connection::connect_to_env().ok()
-}
-
 struct Shortcut(slint::Weak<App>);
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Shortcut {
@@ -86,15 +77,36 @@ impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
     }
 }
 
-pub fn listen(ui: &App, conn: Connection) {
-    let mut state = Shortcut(ui.as_weak());
-    let _ = std::thread::Builder::new().name("voice-shortcut".into()).spawn(move || {
-        let Ok((globals, mut queue)) = registry_queue_init::<Shortcut>(&conn) else { return };
-        let Ok(_binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=2, ()) else {
-            tracing::info!("No trusted voice shortcut on this compositor");
-            return;
-        };
-        while queue.blocking_dispatch(&mut state).is_ok() {}
+/// Slint must own the inherited display so labwc recognises its desktop
+/// surface (#1790). Listen on a separate queue on that same display.
+pub fn listen(ui: &App) {
+    use slint::winit_030::{
+        winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle},
+        WinitWindowAccessor,
+    };
+
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(window) = ui.window().winit_window().await else { return };
+        let mut state = Shortcut(weak);
+        let _ = std::thread::Builder::new().name("voice-shortcut".into()).spawn(move || {
+            let Ok(handle) = window.display_handle() else { return };
+            let RawDisplayHandle::Wayland(display) = handle.as_raw() else { return };
+            // SAFETY: the captured Arc<Window> keeps winit's connection alive
+            // until after the queue, proxies and guest backend have dropped.
+            // A guest backend never disconnects the borrowed wl_display.
+            let backend = unsafe {
+                wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
+            };
+            let conn = Connection::from_backend(backend);
+            let Ok((globals, mut queue)) = registry_queue_init::<Shortcut>(&conn) else { return };
+            let Ok(_binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=2, ()) else {
+                tracing::info!("No trusted voice shortcut on this compositor");
+                return;
+            };
+            while queue.blocking_dispatch(&mut state).is_ok() {}
+        });
     });
 }
 
