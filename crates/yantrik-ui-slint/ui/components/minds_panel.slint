@@ -17,6 +17,14 @@ import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
+// Positive evidence that a pointer went down on "Give <agent> the desktop's tools" / "Take back"
+// (#1791). The shell's press handler refuses the press unless this fired just before it, so a bare
+// callback invocation with no pointer behind it opens nothing. Written by the button's
+// `pointer-event` only; Rust (`cli_attach::note_pointer_down`) reads it.
+export global PressEvidence {
+    callback pointer-down();
+}
+
 // One meter of one account: a plan window (`Session`, `Weekly`) or a count (`Today`).
 export struct AccountMeter {
     name: string,       // "Session", "Weekly", "Today"
@@ -181,6 +189,11 @@ component AccountBlock inherits Rectangle {
             background: cli-ta.has-hover ? Theme.hover-fill : transparent;
             cli-ta := TouchArea {
                 mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        PressEvidence.pointer-down();
+                    }
+                }
                 clicked => { root.sign-in((root.account.cli == "give" ? "give:" : "back:") + root.account.id); }
             }
             Text {

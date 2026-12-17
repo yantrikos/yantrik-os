@@ -19,8 +19,11 @@
 //! # A broken file
 //!
 //! A file that does not parse is left byte-for-byte as it was, and the answer is an error. Before
-//! the first change a copy is kept as `<file>.yantrik-backup` (0600, the first one only, so it is
-//! the file as the person had it); the new file is written beside the old and renamed over it.
+//! the first change, what is about to be replaced is kept as `<file>.yantrik-backup` (0600, the
+//! first one only): the previous `yos` and `yantrikdb` entries and nothing else. The rest of the
+//! file, which may hold an OAuth field or a key, is never copied. The new file is written to an
+//! exclusive 0600 temporary file beside the old one and renamed over it, so a file is never
+//! partly written and never readable by anyone it was not before.
 
 use std::fs;
 use std::io::Write;
@@ -77,7 +80,10 @@ impl std::fmt::Display for Error {
         match self {
             Error::Unreadable(p) => write!(f, "{p} could not be read, so nothing was changed."),
             Error::Broken(p) => write!(f, "{p} is not valid, so it was left exactly as it was."),
-            Error::Shape(p) => write!(f, "The MCP section of {p} is not a table, so it was left exactly as it was."),
+            Error::Shape(p) => write!(
+                f,
+                "The MCP section of {p} is not a table, so it was left exactly as it was."
+            ),
             Error::Write(p) => write!(f, "{p} could not be written; it is as it was."),
         }
     }
@@ -101,7 +107,10 @@ fn entry(servers: &Servers, name: &str, json_timeout_ms: bool) -> Value {
     let mut e = Map::new();
     match name {
         YOS => {
-            env.insert(TOKEN_FILE_ENV.into(), json!(servers.token_file.to_string_lossy()));
+            env.insert(
+                TOKEN_FILE_ENV.into(),
+                json!(servers.token_file.to_string_lossy()),
+            );
             e.insert("command".into(), json!(servers.yos_command));
             e.insert("args".into(), json!([]));
             if json_timeout_ms {
@@ -118,7 +127,10 @@ fn entry(servers: &Servers, name: &str, json_timeout_ms: bool) -> Value {
 }
 
 fn is_ours(v: &Value) -> bool {
-    v.get("env").and_then(|e| e.get(MARKER_KEY)).and_then(Value::as_str) == Some(MARKER_VALUE)
+    v.get("env")
+        .and_then(|e| e.get(MARKER_KEY))
+        .and_then(Value::as_str)
+        == Some(MARKER_VALUE)
 }
 
 fn shown(path: &Path) -> String {
@@ -134,16 +146,20 @@ fn read(path: &Path) -> Result<Option<String>, Error> {
 }
 
 /// Register `yos` and `yantrikdb` in `agent`'s config under `home`.
-pub fn add(agent: Agent, home: &Path, servers: &Servers) -> Result<Vec<(&'static str, Added)>, Error> {
+pub fn add(
+    agent: Agent,
+    home: &Path,
+    servers: &Servers,
+) -> Result<Vec<(&'static str, Added)>, Error> {
     let path = agent.config_file(home);
     let text = read(&path)?;
-    let (new_text, done) = if agent.is_toml() {
+    let (new_text, done, before) = if agent.is_toml() {
         add_toml(text.as_deref().unwrap_or(""), servers, &path)?
     } else {
         add_json(text.as_deref().unwrap_or(""), servers, &path)?
     };
     if done.iter().any(|(_, a)| *a != Added::Kept) {
-        write(&path, text.as_deref(), &new_text)?;
+        write(&path, Some(&before), &new_text)?;
     }
     Ok(done)
 }
@@ -151,17 +167,61 @@ pub fn add(agent: Agent, home: &Path, servers: &Servers) -> Result<Vec<(&'static
 /// Remove what [`add`] wrote, and only that. Returns the names removed.
 pub fn remove(agent: Agent, home: &Path) -> Result<Vec<&'static str>, Error> {
     let path = agent.config_file(home);
-    let Some(text) = read(&path)? else { return Ok(vec![]) };
-    let (new_text, gone) = if agent.is_toml() { remove_toml(&text, &path)? } else { remove_json(&text, &path)? };
+    let Some(text) = read(&path)? else {
+        return Ok(vec![]);
+    };
+    let (new_text, gone) = if agent.is_toml() {
+        remove_toml(&text, &path)?
+    } else {
+        remove_json(&text, &path)?
+    };
     if !gone.is_empty() {
-        write(&path, Some(&text), &new_text)?;
+        write(&path, None, &new_text)?;
     }
     Ok(gone)
 }
 
+/// The servers of ours that the person already has in their own hand-written entries: names that
+/// [`add`] would leave alone (`Added::Kept`). Reads only the MCP section, changes nothing.
+pub fn held_by_hand(agent: Agent, home: &Path) -> Result<Vec<&'static str>, Error> {
+    let path = agent.config_file(home);
+    let Some(text) = read(&path)? else {
+        return Ok(vec![]);
+    };
+    let mut out = vec![];
+    if agent.is_toml() {
+        let doc: toml_edit::DocumentMut = text.parse().map_err(|_| Error::Broken(shown(&path)))?;
+        if let Some(section) = doc.get("mcp_servers") {
+            let Some(t) = section.as_table_like() else {
+                return Err(Error::Shape(shown(&path)));
+            };
+            for n in [YOS, YANTRIKDB] {
+                if t.get(n).is_some_and(|v| !toml_is_ours(v)) {
+                    out.push(n);
+                }
+            }
+        }
+    } else {
+        let v: Value = serde_json::from_str(&text).map_err(|_| Error::Broken(shown(&path)))?;
+        if let Some(section) = v.get("mcpServers") {
+            let Some(t) = section.as_object() else {
+                return Err(Error::Shape(shown(&path)));
+            };
+            for n in [YOS, YANTRIKDB] {
+                if t.get(n).is_some_and(|e| !is_ours(e)) {
+                    out.push(n);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether both servers are registered by us.
 pub fn is_attached(agent: Agent, home: &Path) -> bool {
-    let Ok(Some(text)) = read(&agent.config_file(home)) else { return false };
+    let Ok(Some(text)) = read(&agent.config_file(home)) else {
+        return false;
+    };
     let names = if agent.is_toml() {
         text.parse::<toml_edit::DocumentMut>().ok().map(|d| {
             [YOS, YANTRIKDB].map(|n| {
@@ -175,22 +235,33 @@ pub fn is_attached(agent: Agent, home: &Path) -> bool {
         })
     } else {
         serde_json::from_str::<Value>(&text).ok().map(|v| {
-            [YOS, YANTRIKDB].map(|n| v.get("mcpServers").and_then(|m| m.get(n)).is_some_and(is_ours))
+            [YOS, YANTRIKDB].map(|n| {
+                v.get("mcpServers")
+                    .and_then(|m| m.get(n))
+                    .is_some_and(is_ours)
+            })
         })
     };
     names.is_some_and(|n| n.iter().all(|x| *x))
 }
 
-fn add_json(text: &str, servers: &Servers, path: &Path) -> Result<(String, Vec<(&'static str, Added)>), Error> {
+type Added3 = (String, Vec<(&'static str, Added)>, Value);
+
+fn add_json(text: &str, servers: &Servers, path: &Path) -> Result<Added3, Error> {
     let mut root: Value = if text.trim().is_empty() {
         json!({})
     } else {
         serde_json::from_str(text).map_err(|_| Error::Broken(shown(path)))?
     };
-    let Some(obj) = root.as_object_mut() else { return Err(Error::Broken(shown(path))) };
+    let Some(obj) = root.as_object_mut() else {
+        return Err(Error::Broken(shown(path)));
+    };
     let section = obj.entry("mcpServers").or_insert_with(|| json!({}));
-    let Some(table) = section.as_object_mut() else { return Err(Error::Shape(shown(path))) };
+    let Some(table) = section.as_object_mut() else {
+        return Err(Error::Shape(shown(path)));
+    };
     let mut done = vec![];
+    let mut before = Map::new();
     for name in [YOS, YANTRIKDB] {
         let how = match table.get(name) {
             Some(v) if !is_ours(v) => Added::Kept,
@@ -198,21 +269,26 @@ fn add_json(text: &str, servers: &Servers, path: &Path) -> Result<(String, Vec<(
             None => Added::New,
         };
         if how != Added::Kept {
+            before.insert(name.into(), table.get(name).cloned().unwrap_or(Value::Null));
             table.insert(name.into(), entry(servers, name, true));
         }
         done.push((name, how));
     }
     let mut out = serde_json::to_string_pretty(&root).map_err(|_| Error::Write(shown(path)))?;
     out.push('\n');
-    Ok((out, done))
+    Ok((out, done, Value::Object(before)))
 }
 
 fn remove_json(text: &str, path: &Path) -> Result<(String, Vec<&'static str>), Error> {
     let mut root: Value = serde_json::from_str(text).map_err(|_| Error::Broken(shown(path)))?;
-    let Some(obj) = root.as_object_mut() else { return Err(Error::Broken(shown(path))) };
+    let Some(obj) = root.as_object_mut() else {
+        return Err(Error::Broken(shown(path)));
+    };
     let mut gone = vec![];
     if let Some(section) = obj.get_mut("mcpServers") {
-        let Some(table) = section.as_object_mut() else { return Err(Error::Shape(shown(path))) };
+        let Some(table) = section.as_object_mut() else {
+            return Err(Error::Shape(shown(path)));
+        };
         for name in [YOS, YANTRIKDB] {
             if table.get(name).is_some_and(is_ours) {
                 table.remove(name);
@@ -247,25 +323,34 @@ fn toml_entry(servers: &Servers, name: &str) -> toml_edit::Table {
     let mut env = toml_edit::InlineTable::new();
     env.insert(MARKER_KEY, MARKER_VALUE.into());
     if name == YOS {
-        env.insert(TOKEN_FILE_ENV, servers.token_file.to_string_lossy().as_ref().into());
+        env.insert(
+            TOKEN_FILE_ENV,
+            servers.token_file.to_string_lossy().as_ref().into(),
+        );
     }
     t["env"] = value(env);
     t
 }
 
 fn toml_is_ours(item: &toml_edit::Item) -> bool {
-    item.get("env").and_then(|e| e.get(MARKER_KEY)).and_then(|v| v.as_str()) == Some(MARKER_VALUE)
+    item.get("env")
+        .and_then(|e| e.get(MARKER_KEY))
+        .and_then(|v| v.as_str())
+        == Some(MARKER_VALUE)
 }
 
-fn add_toml(text: &str, servers: &Servers, path: &Path) -> Result<(String, Vec<(&'static str, Added)>), Error> {
+fn add_toml(text: &str, servers: &Servers, path: &Path) -> Result<Added3, Error> {
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| Error::Broken(shown(path)))?;
     if doc.get("mcp_servers").is_none() {
         let mut t = toml_edit::Table::new();
         t.set_implicit(true);
         doc["mcp_servers"] = toml_edit::Item::Table(t);
     }
-    let Some(table) = doc["mcp_servers"].as_table_mut() else { return Err(Error::Shape(shown(path))) };
+    let Some(table) = doc["mcp_servers"].as_table_mut() else {
+        return Err(Error::Shape(shown(path)));
+    };
     let mut done = vec![];
+    let mut before = Map::new();
     for name in [YOS, YANTRIKDB] {
         let how = match table.get(name) {
             Some(v) if !toml_is_ours(v) => Added::Kept,
@@ -273,18 +358,27 @@ fn add_toml(text: &str, servers: &Servers, path: &Path) -> Result<(String, Vec<(
             None => Added::New,
         };
         if how != Added::Kept {
+            before.insert(
+                name.into(),
+                table
+                    .get(name)
+                    .map(|i| json!(i.to_string()))
+                    .unwrap_or(Value::Null),
+            );
             table.insert(name, toml_edit::Item::Table(toml_entry(servers, name)));
         }
         done.push((name, how));
     }
-    Ok((doc.to_string(), done))
+    Ok((doc.to_string(), done, Value::Object(before)))
 }
 
 fn remove_toml(text: &str, path: &Path) -> Result<(String, Vec<&'static str>), Error> {
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| Error::Broken(shown(path)))?;
     let mut gone = vec![];
     if let Some(section) = doc.get_mut("mcp_servers") {
-        let Some(table) = section.as_table_like_mut() else { return Err(Error::Shape(shown(path))) };
+        let Some(table) = section.as_table_like_mut() else {
+            return Err(Error::Shape(shown(path)));
+        };
         for name in [YOS, YANTRIKDB] {
             if table.get(name).is_some_and(toml_is_ours) {
                 table.remove(name);
@@ -298,42 +392,88 @@ fn remove_toml(text: &str, path: &Path) -> Result<(String, Vec<&'static str>), E
     Ok((doc.to_string(), gone))
 }
 
-/// Keep the first copy, then replace the file atomically with the mode it had.
-fn write(path: &Path, before: Option<&str>, after: &str) -> Result<(), Error> {
+/// Keep what is about to be replaced (the first time only), then replace the file atomically, with
+/// the mode it had. `before` is the MCP entries being replaced, never the file.
+fn write(path: &Path, before: Option<&Value>, after: &str) -> Result<(), Error> {
     let fail = || Error::Write(shown(path));
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|_| fail())?;
     }
-    if let Some(old) = before {
+    if let Some(entries) = before {
         let backup = PathBuf::from(format!("{}.yantrik-backup", path.display()));
         if !backup.exists() {
-            write_private(&backup, old).map_err(|_| fail())?;
+            let note = json!({
+                "what": "The MCP entries the desktop replaced when it gave this agent its tools. Nothing else of the file is kept here.",
+                "file": path.display().to_string(),
+                "entries": entries,
+            });
+            let text = serde_json::to_string_pretty(&note).map_err(|_| fail())?;
+            write_atomic(&backup, &text, None).map_err(|_| fail())?;
         }
     }
-    let tmp = PathBuf::from(format!("{}.yantrik-tmp", path.display()));
-    write_private(&tmp, after).map_err(|_| fail())?;
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(meta.permissions().mode() & 0o777));
-    }
-    fs::rename(&tmp, path).map_err(|_| {
-        let _ = fs::remove_file(&tmp);
-        fail()
-    })
+    let mode = existing_mode(path);
+    write_atomic(path, after, mode).map_err(|_| fail())
 }
 
+#[cfg(unix)]
+fn existing_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn existing_mode(_: &Path) -> Option<u32> {
+    None
+}
+
+/// Write `text` to `path` as a 0600 file the person alone can read, atomically.
 pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    write_atomic(path, text, None)
+}
+
+/// An exclusive temporary file beside `path` (`create_new`, mode 0600 from its first byte, a
+/// random name so nobody can plant it), synced, set to `mode` (0600 when `None`), then renamed
+/// over `path`. A file that already existed never has its content under a wider mode than it had,
+/// and a failure leaves the old file as it was and no temporary file behind.
+fn write_atomic(path: &Path, text: &str, mode: Option<u32>) -> std::io::Result<()> {
+    let mut salt = [0u8; 8];
+    getrandom::getrandom(&mut salt)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let suffix: String = salt.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = PathBuf::from(format!("{}.yantrik-tmp-{suffix}", path.display()));
+    let attempt = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(mode.unwrap_or(0o600)))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if attempt.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    let mut f = opts.open(path)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()
+    attempt?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -341,14 +481,18 @@ mod tests {
     use super::*;
 
     fn home(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("yantrik-cli-attach-{tag}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("yantrik-cli-attach-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
     }
 
     fn servers(home: &Path) -> Servers {
-        Servers::standard("/home/p/.yantrik/memory.db", home.join(".x/yantrik-agent-token"))
+        Servers::standard(
+            "/home/p/.yantrik/memory.db",
+            home.join(".x/yantrik-agent-token"),
+        )
     }
 
     fn put(agent: Agent, home: &Path, text: &str) -> PathBuf {
@@ -359,9 +503,18 @@ mod tests {
     }
 
     const PERSONS: [(Agent, &str); 3] = [
-        (Agent::Codex, "model = \"gpt-5\"\n# my note\n[mcp_servers.mine]\ncommand = \"mine\"\n"),
-        (Agent::Claude, r#"{"numStartups": 3, "mcpServers": {"mine": {"command": "mine"}}}"#),
-        (Agent::Gemini, r#"{"theme": "dark", "mcpServers": {"mine": {"command": "mine"}}}"#),
+        (
+            Agent::Codex,
+            "model = \"gpt-5\"\n# my note\n[mcp_servers.mine]\ncommand = \"mine\"\n",
+        ),
+        (
+            Agent::Claude,
+            r#"{"numStartups": 3, "mcpServers": {"mine": {"command": "mine"}}}"#,
+        ),
+        (
+            Agent::Gemini,
+            r#"{"theme": "dark", "mcpServers": {"mine": {"command": "mine"}}}"#,
+        ),
     ];
 
     #[test]
@@ -372,14 +525,32 @@ mod tests {
             let done = add(agent, &h, &servers(&h)).unwrap();
             assert_eq!(done, vec![(YOS, Added::New), (YANTRIKDB, Added::New)]);
             let after = fs::read_to_string(&p).unwrap();
-            assert!(after.contains("mine") && after.contains("yos-mcp") && after.contains("yantrik-mcp"), "{after}");
+            assert!(
+                after.contains("mine")
+                    && after.contains("yos-mcp")
+                    && after.contains("yantrik-mcp"),
+                "{after}"
+            );
             assert!(is_attached(agent, &h));
             if agent.is_toml() {
-                assert!(after.contains("# my note") && after.contains("tool_timeout_sec = 300"), "{after}");
+                assert!(
+                    after.contains("# my note") && after.contains("tool_timeout_sec = 300"),
+                    "{after}"
+                );
             } else {
                 assert!(after.contains("numStartups") || after.contains("theme"));
             }
-            assert!(PathBuf::from(format!("{}.yantrik-backup", p.display())).exists(), "backed up");
+            assert!(
+                PathBuf::from(format!("{}.yantrik-backup", p.display())).exists(),
+                "backed up"
+            );
+            assert!(
+                !fs::read_dir(p.parent().unwrap())
+                    .unwrap()
+                    .flatten()
+                    .any(|f| f.file_name().to_string_lossy().contains("yantrik-tmp")),
+                "no temporary file left"
+            );
         }
     }
 
@@ -391,11 +562,20 @@ mod tests {
             add(agent, &h, &servers(&h)).unwrap();
             let once = fs::read_to_string(&p).unwrap();
             let done = add(agent, &h, &servers(&h)).unwrap();
-            assert_eq!(done, vec![(YOS, Added::Refreshed), (YANTRIKDB, Added::Refreshed)]);
+            assert_eq!(
+                done,
+                vec![(YOS, Added::Refreshed), (YANTRIKDB, Added::Refreshed)]
+            );
             assert_eq!(fs::read_to_string(&p).unwrap(), once, "{agent:?}");
-            // The backup is still the person's file, not the first press's.
-            let backup = fs::read_to_string(format!("{}.yantrik-backup", p.display())).unwrap();
-            assert_eq!(backup, text);
+            // The backup is still the first press's (nothing of ours was there before).
+            let backup: Value = serde_json::from_str(
+                &fs::read_to_string(format!("{}.yantrik-backup", p.display())).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                backup["entries"]["yos"].is_null() && backup["entries"]["yantrikdb"].is_null(),
+                "{backup}"
+            );
         }
     }
 
@@ -408,9 +588,17 @@ mod tests {
             let gone = remove(agent, &h).unwrap();
             assert_eq!(gone, vec![YOS, YANTRIKDB]);
             let after = fs::read_to_string(&p).unwrap();
-            assert!(after.contains("mine") && !after.contains("yos-mcp") && !after.contains("yantrik-mcp"), "{after}");
+            assert!(
+                after.contains("mine")
+                    && !after.contains("yos-mcp")
+                    && !after.contains("yantrik-mcp"),
+                "{after}"
+            );
             assert!(!is_attached(agent, &h));
-            assert!(remove(agent, &h).unwrap().is_empty(), "a second Take back finds nothing");
+            assert!(
+                remove(agent, &h).unwrap().is_empty(),
+                "a second Take back finds nothing"
+            );
         }
     }
 
@@ -455,7 +643,9 @@ mod tests {
         add(Agent::Gemini, &h, &servers(&h)).unwrap();
         assert!(is_attached(Agent::Gemini, &h));
         remove(Agent::Gemini, &h).unwrap();
-        let v: Value = serde_json::from_str(&fs::read_to_string(Agent::Gemini.config_file(&h)).unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(Agent::Gemini.config_file(&h)).unwrap())
+                .unwrap();
         assert!(v.get("mcpServers").is_none());
     }
 
@@ -470,8 +660,82 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("auth.json")).unwrap(), "SECRET");
         for f in fs::read_dir(&dir).unwrap().flatten() {
             if f.file_name() != "auth.json" {
-                assert!(!fs::read_to_string(f.path()).unwrap().contains("SECRET"), "{:?}", f.path());
+                assert!(
+                    !fs::read_to_string(f.path()).unwrap().contains("SECRET"),
+                    "{:?}",
+                    f.path()
+                );
             }
         }
+    }
+
+    #[test]
+    fn the_backup_holds_the_replaced_entries_and_nothing_of_the_rest_of_the_file() {
+        let secret = "SYNTHETIC-OAUTH-CREDENTIAL-1234";
+        for (agent, text) in [
+            (Agent::Codex, format!("oauth_token = \"{secret}\"\n[mcp_servers.other]\ncommand = \"o\"\nenv = {{ KEY = \"{secret}\" }}\n")),
+            (Agent::Claude, format!(r#"{{"oauthAccount": {{"accessToken": "{secret}"}}, "mcpServers": {{"other": {{"env": {{"K": "{secret}"}}}}}}}}"#)),
+            (Agent::Gemini, format!(r#"{{"oauth": "{secret}"}}"#)),
+        ] {
+            let h = home(&format!("bk-{}", agent.id()));
+            let p = put(agent, &h, &text);
+            add(agent, &h, &servers(&h)).unwrap();
+            let backup = fs::read_to_string(format!("{}.yantrik-backup", p.display())).unwrap();
+            assert!(!backup.contains(secret), "{agent:?}: {backup}");
+            assert!(!backup.contains("other"), "an unrelated server is not copied either");
+            // The file itself keeps everything the person had.
+            assert!(fs::read_to_string(&p).unwrap().contains(secret));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_mode_and_a_new_one_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = home("modes");
+        let p = put(Agent::Gemini, &h, "{}");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        add(Agent::Gemini, &h, &servers(&h)).unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let h = home("modes-new");
+        add(Agent::Gemini, &h, &servers(&h)).unwrap();
+        assert_eq!(
+            fs::metadata(Agent::Gemini.config_file(&h))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        // A file the person had at 0644 is not tightened under them, and one at 0600 is not widened.
+        let h = home("modes-600");
+        let p = put(Agent::Claude, &h, "{}");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        add(Agent::Claude, &h, &servers(&h)).unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn held_by_hand_names_what_the_person_added_themselves() {
+        let h = home("held");
+        put(
+            Agent::Codex,
+            &h,
+            "[mcp_servers.yos]\ncommand = \"/usr/local/bin/my-yos\"\n",
+        );
+        assert_eq!(held_by_hand(Agent::Codex, &h).unwrap(), vec![YOS]);
+        let h = home("held-none");
+        assert!(held_by_hand(Agent::Claude, &h).unwrap().is_empty());
+        add(Agent::Claude, &h, &servers(&h)).unwrap();
+        assert!(
+            held_by_hand(Agent::Claude, &h).unwrap().is_empty(),
+            "ours is not by hand"
+        );
     }
 }

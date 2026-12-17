@@ -21,6 +21,9 @@ use crate::apps::DesktopEntry;
 /// How many apps one person-started turn may show. "Open Notes and Calendar" is two.
 pub const MAX_PER_TURN: u32 = 3;
 
+/// What an attached CLI agent is told when the person has not allowed the show.
+pub const NO_ALLOW: &str = "The person has not allowed this, so nothing was opened. An attached agent's show needs the person's Allow on a card for this app, or Bypass.";
+
 /// Who is calling the shell's `show_to_person`, as the shell itself placed them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
@@ -51,6 +54,12 @@ pub struct Situation<'a> {
     pub locked: bool,
     /// Private mode is on.
     pub private: bool,
+    /// A person's Allow, spent on exactly this call (the gate's grant: one use, bound to this app,
+    /// action and arguments, created only by a pointer press). Read from the dispatch, never from
+    /// anything the caller says.
+    pub allowed: bool,
+    /// The owner's Bypass is on now.
+    pub bypass: bool,
     /// The catalogue of installed apps.
     pub installed: &'a [DesktopEntry],
 }
@@ -108,8 +117,11 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     match s.caller {
         Caller::Person => {}
         Caller::Companion | Caller::AttachedMind if s.persons_turn => {}
-        // Admitted here; the card (or Bypass) is decided by `ask_first`, which the caller runs.
-        Caller::AttachedCli => {}
+        // The shell itself asks, whatever the bridge did: an attached CLI agent's show runs only
+        // with the person's Allow spent on this very call, or under the owner's Bypass. A bearer
+        // token says who is calling, never that the person agreed (#1791 review).
+        Caller::AttachedCli if s.allowed || s.bypass => {}
+        Caller::AttachedCli => return Err(NO_ALLOW.into()),
         _ => return Err(NO_PERSONS_TURN.into()),
     }
     if s.shown_this_turn >= MAX_PER_TURN {
@@ -118,10 +130,21 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
         ));
     }
     let Some(entry) = find(name, s.installed) else {
-        return Err(format!("`{}` is not installed on this machine, so nothing was opened.", name.trim()));
+        return Err(format!(
+            "`{}` is not installed on this machine, so nothing was opened.",
+            name.trim()
+        ));
     };
-    let shown = if entry.name.is_empty() { entry.app_id.clone() } else { entry.name.clone() };
-    Ok(Shown { app_id: entry.app_id.clone(), receipt: receipt_line(&shown), name: shown })
+    let shown = if entry.name.is_empty() {
+        entry.app_id.clone()
+    } else {
+        entry.name.clone()
+    };
+    Ok(Shown {
+        app_id: entry.app_id.clone(),
+        receipt: receipt_line(&shown),
+        name: shown,
+    })
 }
 
 /// Whether the person's own say-so is needed before `decide`'s answer is acted on: an attached
@@ -139,7 +162,9 @@ pub fn card_line(who: &str, app_name: &str) -> String {
 /// What `open_app` adds to its refusal for a Mind when the turn is the person's: the next step
 /// that does give them the app.
 pub fn open_app_hint(name: &str) -> String {
-    format!("To show {name} to the person, who asked for it in their own turn, use `show_to_person`.")
+    format!(
+        "To show {name} to the person, who asked for it in their own turn, use `show_to_person`."
+    )
 }
 
 #[cfg(test)]
@@ -147,11 +172,25 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, name: &str) -> DesktopEntry {
-        DesktopEntry { app_id: id.into(), name: name.into(), exec: format!("{id} %f"), ..Default::default() }
+        DesktopEntry {
+            app_id: id.into(),
+            name: name.into(),
+            exec: format!("{id} %f"),
+            ..Default::default()
+        }
     }
 
     fn base(installed: &[DesktopEntry]) -> Situation<'_> {
-        Situation { caller: Caller::Companion, persons_turn: true, shown_this_turn: 0, locked: false, private: false, installed }
+        Situation {
+            caller: Caller::Companion,
+            persons_turn: true,
+            shown_this_turn: 0,
+            locked: false,
+            private: false,
+            allowed: false,
+            bypass: false,
+            installed,
+        }
     }
 
     #[test]
@@ -168,49 +207,149 @@ mod tests {
     fn it_is_refused_without_a_turn_the_person_started() {
         let apps = [entry("yantrik-notes", "Notes")];
         for caller in [Caller::Companion, Caller::AttachedMind, Caller::OtherMind] {
-            let s = Situation { caller, persons_turn: false, ..base(&apps) };
+            let s = Situation {
+                caller,
+                persons_turn: false,
+                ..base(&apps)
+            };
             assert!(decide("notes", &s).unwrap_err().contains("Nobody asked"));
         }
         // Another agent inside the person's turn is a hand-off, not the person's ask.
-        let s = Situation { caller: Caller::OtherMind, persons_turn: true, ..base(&apps) };
+        let s = Situation {
+            caller: Caller::OtherMind,
+            persons_turn: true,
+            ..base(&apps)
+        };
         assert!(decide("notes", &s).is_err());
     }
 
     #[test]
     fn an_attached_mind_in_the_persons_turn_is_shown_and_outside_it_is_not() {
         let apps = [entry("yantrik-notes", "Notes")];
-        let inside = Situation { caller: Caller::AttachedMind, persons_turn: true, ..base(&apps) };
-        assert_eq!(decide("notes", &inside).unwrap().receipt, "Opened Notes for you");
-        let outside = Situation { persons_turn: false, ..inside };
-        assert!(decide("notes", &outside).unwrap_err().contains("Nobody asked"));
-        assert!(decide("notes", &Situation { locked: true, ..inside }).is_err());
-        assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..inside }).is_err());
+        let inside = Situation {
+            caller: Caller::AttachedMind,
+            persons_turn: true,
+            ..base(&apps)
+        };
+        assert_eq!(
+            decide("notes", &inside).unwrap().receipt,
+            "Opened Notes for you"
+        );
+        let outside = Situation {
+            persons_turn: false,
+            ..inside
+        };
+        assert!(decide("notes", &outside)
+            .unwrap_err()
+            .contains("Nobody asked"));
+        assert!(decide(
+            "notes",
+            &Situation {
+                locked: true,
+                ..inside
+            }
+        )
+        .is_err());
+        assert!(decide(
+            "notes",
+            &Situation {
+                shown_this_turn: MAX_PER_TURN,
+                ..inside
+            }
+        )
+        .is_err());
     }
 
     #[test]
-    fn an_attached_cli_agent_needs_no_turn_but_asks_first_unless_bypass() {
+    fn an_attached_cli_agent_needs_no_turn_but_the_shell_wants_an_allow_or_bypass() {
         let apps = [entry("yantrik-sysmon", "System Monitor")];
-        let s = Situation { caller: Caller::AttachedCli, persons_turn: false, ..base(&apps) };
-        let shown = decide("system monitor", &s).unwrap();
-        assert_eq!(card_line("Codex", &shown.name), "Codex wants to show System Monitor on your desktop");
+        let cli = Situation {
+            caller: Caller::AttachedCli,
+            persons_turn: false,
+            ..base(&apps)
+        };
+        // A valid identity and no approval: refused by the shell itself.
+        assert_eq!(decide("system monitor", &cli).unwrap_err(), NO_ALLOW);
+        // A denied card leaves no grant, so it is the same refusal.
+        assert!(decide(
+            "system monitor",
+            &Situation {
+                allowed: false,
+                bypass: false,
+                ..cli
+            }
+        )
+        .is_err());
+        // The person's Allow, spent on this call.
+        let allowed = Situation {
+            allowed: true,
+            ..cli
+        };
+        let shown = decide("system monitor", &allowed).unwrap();
+        assert_eq!(
+            card_line("Codex", &shown.name),
+            "Codex wants to show System Monitor on your desktop"
+        );
+        // The owner's Bypass.
+        assert!(decide(
+            "system monitor",
+            &Situation {
+                bypass: true,
+                ..cli
+            }
+        )
+        .is_ok());
         assert!(ask_first(Caller::AttachedCli, false), "a card in Ask mode");
-        assert!(!ask_first(Caller::AttachedCli, true), "shown without a card under Bypass");
-        for other in [Caller::Person, Caller::Companion, Caller::AttachedMind, Caller::OtherMind] {
+        assert!(
+            !ask_first(Caller::AttachedCli, true),
+            "shown without a card under Bypass"
+        );
+        for other in [
+            Caller::Person,
+            Caller::Companion,
+            Caller::AttachedMind,
+            Caller::OtherMind,
+        ] {
             assert!(!ask_first(other, false));
         }
-        // Lock and Private still refuse, Bypass or not.
-        assert!(decide("system monitor", &Situation { locked: true, ..s }).is_err());
-        assert!(decide("system monitor", &Situation { private: true, ..s }).is_err());
-        assert!(decide("nothing", &s).is_err());
+        // Lock and Private still refuse, with an Allow or Bypass.
+        for s in [
+            allowed,
+            Situation {
+                bypass: true,
+                ..cli
+            },
+        ] {
+            assert!(decide("system monitor", &Situation { locked: true, ..s }).is_err());
+            assert!(decide("system monitor", &Situation { private: true, ..s }).is_err());
+            assert!(decide("nothing", &s).is_err());
+        }
+        // Someone else's Allow or Bypass flag opens nothing for a caller that needs a turn.
+        let other = Situation {
+            caller: Caller::OtherMind,
+            persons_turn: false,
+            allowed: true,
+            bypass: true,
+            ..base(&apps)
+        };
+        assert!(decide("system monitor", &other).is_err());
     }
 
     #[test]
     fn it_is_refused_on_the_lock_screen_and_in_private_mode() {
         let apps = [entry("yantrik-notes", "Notes")];
-        let locked = Situation { locked: true, ..base(&apps) };
+        let locked = Situation {
+            locked: true,
+            ..base(&apps)
+        };
         assert!(decide("notes", &locked).unwrap_err().contains("locked"));
-        let private = Situation { private: true, ..base(&apps) };
-        assert!(decide("notes", &private).unwrap_err().contains("Private mode"));
+        let private = Situation {
+            private: true,
+            ..base(&apps)
+        };
+        assert!(decide("notes", &private)
+            .unwrap_err()
+            .contains("Private mode"));
     }
 
     #[test]
@@ -224,14 +363,32 @@ mod tests {
     #[test]
     fn a_turn_shows_at_most_a_few() {
         let apps = [entry("yantrik-notes", "Notes")];
-        assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN - 1, ..base(&apps) }).is_ok());
-        assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..base(&apps) }).is_err());
+        assert!(decide(
+            "notes",
+            &Situation {
+                shown_this_turn: MAX_PER_TURN - 1,
+                ..base(&apps)
+            }
+        )
+        .is_ok());
+        assert!(decide(
+            "notes",
+            &Situation {
+                shown_this_turn: MAX_PER_TURN,
+                ..base(&apps)
+            }
+        )
+        .is_err());
     }
 
     #[test]
     fn the_person_own_yos_needs_no_turn() {
         let apps = [entry("yantrik-notes", "Notes")];
-        let s = Situation { caller: Caller::Person, persons_turn: false, ..base(&apps) };
+        let s = Situation {
+            caller: Caller::Person,
+            persons_turn: false,
+            ..base(&apps)
+        };
         assert!(decide("notes", &s).is_ok());
     }
 }

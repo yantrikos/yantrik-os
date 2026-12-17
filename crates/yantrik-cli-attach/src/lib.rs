@@ -20,8 +20,10 @@
 pub mod agent;
 pub mod attach;
 pub mod config;
+pub mod press;
 pub mod registry;
 
 pub use agent::Agent;
 pub use attach::{attach, take_back, Outcome, Spec};
+pub use press::PressGate;
 pub use registry::{Registry, TOKEN_FILE};

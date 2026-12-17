@@ -16,6 +16,10 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::Agent;
 
+/// What a failed revocation says.
+pub const NOT_REVOKED: &str = "The desktop's record of attached agents could not be updated, so this agent's token would be believed again after a restart. Remove ~/.local/state/yantrik/cli-attached.json by hand.";
+const SAVE_FAILED: &str = "the desktop's record of attached agents could not be written";
+
 /// The file in the agent's config dir, read by `yos-mcp` at start and before each act.
 pub const TOKEN_FILE: &str = "yantrik-agent-token";
 
@@ -24,13 +28,17 @@ pub fn token_path(agent: Agent, home: &Path) -> PathBuf {
 }
 
 pub fn digest(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A fresh token. Never a clock or a counter: a guessable one would name somebody else's agent.
 pub fn mint() -> Result<String, String> {
     let mut buf = [0u8; 32];
-    getrandom::getrandom(&mut buf).map_err(|e| format!("this machine would not give the desktop random bytes: {e}"))?;
+    getrandom::getrandom(&mut buf)
+        .map_err(|e| format!("this machine would not give the desktop random bytes: {e}"))?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -44,12 +52,20 @@ struct File {
 pub struct Registry {
     path: Option<PathBuf>,
     live: Mutex<BTreeMap<String, String>>,
+    /// Tests only: make the next writes (1) or writes and the fallback delete (2) fail.
+    #[cfg(test)]
+    fail: std::sync::atomic::AtomicU8,
 }
 
 impl Registry {
     /// In memory only (tests).
     pub fn memory() -> Registry {
-        Registry { path: None, live: Mutex::new(BTreeMap::new()) }
+        Registry {
+            path: None,
+            live: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            fail: Default::default(),
+        }
     }
 
     /// Backed by `path`; a file that is missing or unreadable means nobody is attached, which is
@@ -60,7 +76,12 @@ impl Registry {
             .and_then(|t| serde_json::from_str::<File>(&t).ok())
             .map(|f| f.agents)
             .unwrap_or_default();
-        Registry { path: Some(path), live: Mutex::new(live) }
+        Registry {
+            path: Some(path),
+            live: Mutex::new(live),
+            #[cfg(test)]
+            fail: Default::default(),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
@@ -68,12 +89,39 @@ impl Registry {
     }
 
     fn save(&self, live: &BTreeMap<String, String>) -> Result<(), String> {
-        let Some(path) = &self.path else { return Ok(()) };
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let text = serde_json::to_string_pretty(&File { agents: live.clone() }).map_err(|e| e.to_string())?;
-        crate::config::write_private(path, &text).map_err(|_| "the desktop's record of attached agents could not be written".to_string())
+        let text = serde_json::to_string_pretty(&File {
+            agents: live.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        if self.fail.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return Err(SAVE_FAILED.to_string());
+        }
+        crate::config::write_private(path, &text).map_err(|_| SAVE_FAILED.to_string())
+    }
+
+    /// The record could not be rewritten, so it may still hold a digest that was dropped. Remove
+    /// the whole file: a restart then believes nobody, which is the safe reading, and the
+    /// agents still attached must be pressed again. Only if even that fails is the error kept.
+    fn forget_everything_on_disk(&self) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        if self.fail.load(std::sync::atomic::Ordering::Relaxed) > 1 {
+            return Err(NOT_REVOKED.to_string());
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(NOT_REVOKED.to_string()),
+        }
     }
 
     /// Record `token` as `agent`'s, replacing any earlier one (which stops working).
@@ -83,13 +131,19 @@ impl Registry {
         self.save(&live)
     }
 
-    /// Drop `agent`'s token. True when one was held.
-    pub fn revoke(&self, agent: Agent) -> bool {
+    /// Drop `agent`'s token. `Ok(true)` when one was held.
+    ///
+    /// Dropped in memory first, so a failed write cannot leave it believed by this shell. Then it
+    /// is made durable: if the record cannot be rewritten, it is deleted whole (see
+    /// `forget_everything_on_disk`). If that fails too the answer is an `Err` that says the old
+    /// token would be believed again after a restart, and the caller must tell the person.
+    pub fn revoke(&self, agent: Agent) -> Result<bool, String> {
         let mut live = self.lock();
         let had = live.remove(agent.id()).is_some();
-        // Dropped in memory first, so a failed write cannot leave it believed.
-        let _ = self.save(&live);
-        had
+        if self.save(&live).is_err() {
+            self.forget_everything_on_disk()?;
+        }
+        Ok(had)
     }
 
     pub fn is_attached(&self, agent: Agent) -> bool {
@@ -111,6 +165,57 @@ impl Registry {
             }
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn file(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("yantrik-cli-reg-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("cli-attached.json")
+    }
+
+    #[test]
+    fn a_failed_write_cannot_bring_a_revoked_token_back_after_a_restart() {
+        let path = file("failed-write");
+        let reg = Registry::open(path.clone());
+        reg.grant(Agent::Codex, "tok").unwrap();
+        reg.grant(Agent::Gemini, "other").unwrap();
+        reg.fail.store(1, Ordering::Relaxed);
+        assert_eq!(reg.revoke(Agent::Codex), Ok(true));
+        assert_eq!(reg.resolve("tok"), None, "refused at once");
+        // Reopened, the revoked token is not believed.
+        assert_eq!(Registry::open(path).resolve("tok"), None);
+    }
+
+    #[test]
+    fn a_revocation_that_cannot_be_made_durable_says_so() {
+        let path = file("undurable");
+        let reg = Registry::open(path.clone());
+        reg.grant(Agent::Codex, "tok").unwrap();
+        reg.fail.store(2, Ordering::Relaxed);
+        let err = reg.revoke(Agent::Codex).unwrap_err();
+        assert_eq!(err, NOT_REVOKED);
+        assert_eq!(reg.resolve("tok"), None, "this shell still refuses it");
+        assert_eq!(
+            Registry::open(path).resolve("tok"),
+            Some(Agent::Codex),
+            "the on-disk record is the failure the error reports"
+        );
+    }
+
+    #[test]
+    fn a_revoke_that_wrote_fine_persists() {
+        let path = file("fine");
+        let reg = Registry::open(path.clone());
+        reg.grant(Agent::Claude, "tok").unwrap();
+        assert_eq!(reg.revoke(Agent::Claude), Ok(true));
+        assert_eq!(reg.revoke(Agent::Claude), Ok(false));
+        assert_eq!(Registry::open(path).resolve("tok"), None);
     }
 }
 

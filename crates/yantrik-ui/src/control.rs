@@ -85,8 +85,8 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     // token it carries is believed, and it is the one issued for the person's turn in flight now.
     let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
     // A CLI agent the person attached (#1791): its turn is in its own window, which the shell
-    // cannot see, so there is no turn to check. The card (or Bypass) is the person's say-so, and
-    // the bridge raises it before the call is made (`guard_act`, `show_to_person` from a token file).
+    // cannot see, so there is no turn to check. The person's say-so is checked here, by the shell:
+    // `decide` refuses it without a spent Allow or Bypass, whatever the bridge did.
     let cli = crate::cli_attach::calling();
     let caller = match crate::mind_view::requester_now() {
         _ if cli.is_some() => Caller::AttachedCli,
@@ -105,6 +105,11 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
         shown_this_turn: if caller == Caller::AttachedCli { 0 } else { crate::turn_source::shown_this_turn() },
         locked: locked_screen(ui.get_current_screen()),
         private: crate::private_mode::is_on(),
+        // Read here, in the shell, at the moment of the launch: the grant the dispatch spent for
+        // this very call (the person's pointer press), and the mode now. Revocation was read above
+        // (`cli_attach::calling`), so a taken-back token is no longer an attached caller at all.
+        allowed: yantrik_app_runtime::control::call_was_granted(),
+        bypass: crate::mind_mode::current().is_bypass(),
         installed: catalogue,
     };
     let shown = decide(name, &situation)?;

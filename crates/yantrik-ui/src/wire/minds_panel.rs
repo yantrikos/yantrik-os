@@ -148,17 +148,21 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let tx = tx.clone();
         ui.on_minds_use_account(move |id| send(&tx, Job::Use(id.to_string())));
     }
+    ui.global::<crate::PressEvidence>().on_pointer_down(crate::cli_attach::note_pointer_down);
     {
         let tx = tx.clone();
         let weak = ui.as_weak();
         ui.on_minds_sign_in(move |id| {
-            // The press that gives an agent the desktop's tools is a person's: read here, on the
-            // UI thread, where `typed()` can tell a pointer from a program on the control socket.
-            if (id.starts_with("give:") || id.starts_with("back:")) && !crate::turn_source::typed() {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_minds_status("Only a press on the desktop gives an agent its tools; a program cannot.".into());
+            // The press that gives an agent the desktop's tools is a person's: it needs a pointer-down
+            // from the button just before it (`PressEvidence`) and no program on the control socket,
+            // read here on the UI thread where `typed()` can tell the two apart.
+            if id.starts_with("give:") || id.starts_with("back:") {
+                if let Err(why) = crate::cli_attach::admit_press() {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_minds_status(why.into());
+                    }
+                    return;
                 }
-                return;
             }
             send(&tx, Job::SignIn(id.to_string()))
         });

@@ -6,10 +6,27 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use yantrik_agent_terminal::{AgentId, AgentResolver};
-use yantrik_cli_attach::{Agent, Registry, Spec};
+use yantrik_cli_attach::{Agent, PressGate, Registry, Spec};
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 static DB: OnceLock<String> = OnceLock::new();
+static GATE: PressGate = PressGate::new();
+
+/// A pointer went down on the Give / Take back button (the Slint `PressEvidence` global).
+pub fn note_pointer_down() {
+    GATE.pointer_down(std::time::Instant::now());
+}
+
+/// Whether the press now being handled has a pointer behind it: a fresh pointer-down from the
+/// toolkit's own event dispatch, spent by this press, not over the control socket, and not a click
+/// meant for another window landing as the shell comes forward (the same guard Allow has). Read on
+/// the UI thread, where `typed()` can tell a program on the socket from the person.
+pub fn admit_press() -> Result<(), &'static str> {
+    if crate::card_watch::just_raised() {
+        return Err(yantrik_cli_attach::press::REFUSED);
+    }
+    GATE.admit(std::time::Instant::now(), !crate::turn_source::typed())
+}
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from("/"))
@@ -36,8 +53,11 @@ pub fn press(id: &str) -> Result<String, String> {
     let agent = Agent::from_id(id.split(':').next().unwrap_or_default()).ok_or("not an agent the desktop can attach")?;
     let home = home();
     let db = DB.get().cloned().unwrap_or_default();
-    yantrik_cli_attach::attach(agent, registry(), &Spec { home: &home, db: &db })?;
-    Ok(format!("{} has the desktop's tools. Its acts carry the name {}.", agent.name(), agent.name()))
+    let done = yantrik_cli_attach::attach(agent, registry(), &Spec { home: &home, db: &db })?;
+    // A `yantrikdb` the person set up by hand is left as it is; say so rather than claim it was replaced.
+    let kept: Vec<&str> = done.servers.iter().filter(|(_, how)| *how == yantrik_cli_attach::config::Added::Kept).map(|(n, _)| *n).collect();
+    let note = if kept.is_empty() { String::new() } else { format!(" Your own `{}` entry was left as it is.", kept.join("`, `")) };
+    Ok(format!("{} has the desktop's tools. Its acts carry the name {}.{note}", agent.name(), agent.name()))
 }
 
 pub fn take_back(id: &str) -> Result<String, String> {
