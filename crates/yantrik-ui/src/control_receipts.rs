@@ -278,7 +278,11 @@ pub fn left_today(for_agent: bool) -> Value {
         return counts;
     }
     let mut v = counts;
-    v["sentence"] = json!(crate::left_today::sentence(&sends, connections.as_deref()));
+    let mut summary = crate::left_today::sentence(&sends, connections.as_deref());
+    if crate::voice::mic_used_since(start) {
+        summary.push_str(" Voice used the microphone locally. No audio was stored or sent.");
+    }
+    v["sentence"] = json!(summary);
     v
 }
 

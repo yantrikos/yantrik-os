@@ -41,25 +41,78 @@ thread_local! {
     /// Turns of the person's own words this thread is answering: what it does inside one (learning
     /// from the exchange, the narrative) is the turn's own tail, not work started beside it.
     static IN_PERSONS_TURN: Cell<u32> = const { Cell::new(0) };
-    static FROM_THE_SOCKET: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Run `f`, the shell's own callback, for a caller that is not at the keyboard: whatever turn it
-/// starts is not the person's.
-pub fn from_the_socket<R>(f: impl FnOnce() -> R) -> R {
-    struct Reset(bool);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Typed,
+    Spoken,
+    Program,
+}
+
+thread_local! {
+    static SOURCE: Cell<Source> = const { Cell::new(Source::Typed) };
+}
+
+pub fn source() -> Source {
+    SOURCE.with(Cell::get)
+}
+
+fn scoped<R>(origin: Source, f: impl FnOnce() -> R) -> R {
+    struct Reset(Source);
     impl Drop for Reset {
         fn drop(&mut self) {
-            FROM_THE_SOCKET.with(|c| c.set(self.0));
+            SOURCE.with(|c| c.set(self.0));
         }
     }
-    let _reset = Reset(FROM_THE_SOCKET.with(|c| c.replace(true)));
+    let _reset = Reset(SOURCE.with(|c| c.replace(origin)));
     f()
 }
 
-/// Whether the turn being sent from this thread is the person's own words.
+/// A socket call always wins, including if it re-enters a spoken callback.
+pub fn from_the_socket<R>(f: impl FnOnce() -> R) -> R {
+    scoped(Source::Program, f)
+}
+
+/// Mark only the synchronous send of the runtime's transcript.
+pub fn spoken<R>(f: impl FnOnce() -> R) -> R {
+    if source() == Source::Program {
+        f()
+    } else {
+        scoped(Source::Spoken, f)
+    }
+}
+
+/// Existing Lens and queue callers use this as the person-turn bit for typed and spoken words.
 pub fn typed() -> bool {
-    !FROM_THE_SOCKET.with(Cell::get)
+    matches!(source(), Source::Typed | Source::Spoken)
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    #[test]
+    fn speech_is_personal_but_socket_calls_win_in_either_order() {
+        assert_eq!(source(), Source::Typed);
+        spoken(|| {
+            assert_eq!(source(), Source::Spoken);
+            assert!(typed());
+            from_the_socket(|| {
+                assert_eq!(source(), Source::Program);
+                assert!(!typed());
+                spoken(|| assert_eq!(source(), Source::Program));
+            });
+            assert_eq!(source(), Source::Spoken);
+        });
+        assert_eq!(source(), Source::Typed);
+    }
+
+    #[test]
+    fn unwinding_does_not_leak_the_source() {
+        let _ = std::panic::catch_unwind(|| spoken(|| from_the_socket(|| panic!("test"))));
+        assert_eq!(source(), Source::Typed);
+    }
 }
 
 /// Whether the control call being dispatched on this thread may put words in the person's chat:

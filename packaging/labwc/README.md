@@ -1,12 +1,13 @@
 # Yantrik's labwc
 
-Debian's labwc 0.8.3-1 carries five patches.
+Debian's labwc 0.8.3-1 carries six patches.
 
 - **window switcher renderer**, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849);
 - **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`);
 - **window motion**, so windows open from and close into their dock icon, minimise, restore and change box in the compositor (design: `design/motion-and-light-2026-12-10.md`, #1597).
 - **desktop protection** keeps the startup desktop visible when a client requests minimization (#1790).
 - **window placement** staggers floating apps and keeps ordinary focus changes still (#1795).
+- **push-to-talk** sends Super+Shift+Space from a physical keyboard to the trusted startup client (#1786).
 
 | File | What it is |
 |---|---|

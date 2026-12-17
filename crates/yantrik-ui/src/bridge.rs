@@ -839,7 +839,7 @@ impl CompanionBridge {
     /// `send_message` for the person's own words (typed, spoken, or sent from their channel):
     /// the turn is theirs, so it may use what only a person's turn may (`web_search`).
     pub fn send_person_message(&self, text: String) -> Receiver<String> {
-        self.send_with(text, false, None, true)
+        self.send_with(text, false, None, crate::turn_source::typed())
     }
 
     /// `send_message_from`, also saying who served the turn ([`Served`]), sent just before
@@ -3882,6 +3882,12 @@ mod person_tests {
         let (bridge, rx) = bridge();
         bridge.send_person_message("What is the weather?".into());
         assert!(person_of(&rx));
+        crate::turn_source::spoken(|| {
+            bridge.send_person_message("Open my notes".into());
+            assert!(person_of(&rx));
+            crate::turn_source::from_the_socket(|| bridge.send_person_message("program".into()));
+            assert!(!person_of(&rx));
+        });
         bridge.send_message_from("hello from my phone".into(), true);
         assert!(person_of(&rx));
         let _ = bridge.send_message_reporting("typed at the Lens".into(), false, true);

@@ -219,6 +219,9 @@ export component DesktopScreen inherits Rectangle {
 
     // Callbacks
     callback send-message(string);
+    in property <bool> voice-active;
+    in property <int> voice-state;
+    in property <string> voice-transcribed;
     callback mic-pressed();
     callback launch-app(string);
     // The first run's first success, passed to the chat (IntentLens.first-run).
@@ -716,6 +719,9 @@ export component DesktopScreen inherits Rectangle {
             root.close-lens();
         }
         send-message(text) => { root.send-message(text); }
+        voice-active: root.voice-active;
+        voice-state: root.voice-state;
+        voice-transcribed: root.voice-transcribed;
         mic-pressed => { root.mic-pressed(); }
         first-run: root.first-run-chat;
         first-run-outcome: root.first-run-chat-outcome;
