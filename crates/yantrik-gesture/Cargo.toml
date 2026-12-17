@@ -1,0 +1,28 @@
+[package]
+name = "yantrik-gesture"
+version = "0.1.0"
+edition = "2021"
+description = "Hands in the air (#1781): hand landmarks on the machine, a gesture classifier, named gestures over a private socket. No frames and no landmarks leave the process."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "yantrik-gesture"
+path = "src/main.rs"
+
+[features]
+# The model runtime (tract) and the V4L2 camera are heavy; the rest of the workspace compiles neither.
+models = ["dep:tract-onnx", "dep:image"]
+# ONNX Runtime, loaded from a shared library at run time (no download at build time): several times faster than tract on these models.
+ort = ["models", "dep:ort"]
+camera = ["models", "dep:v4l"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tract-onnx = { version = "0.21", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "pnm", "jpeg"], optional = true }
+v4l = { version = "0.14", optional = true }
+libc = "0.2"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"], optional = true }
