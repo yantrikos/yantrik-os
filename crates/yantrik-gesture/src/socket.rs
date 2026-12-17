@@ -4,10 +4,15 @@
 //!   cannot even connect;
 //! * a connection is also checked by the kernel's word on who is on the other end
 //!   (`SO_PEERCRED`) and dropped unless it is the same user, in case a path is ever shared;
-//! * the only thing written to a client is [`Gesture::wire`]; the only thing read from one is a
-//!   `{"mode":"on"|"off"}` line. There is no function here that takes a frame or a landmark.
+//! * there is **one** control channel, held by the shell. Live capture takes it only as an fd the
+//!   shell inherited to the service (`--control-fd`): no path, so no other process of the same user
+//!   can switch the camera on or keep it on. A second connection to a bound socket is dropped;
+//! * when the channel closes or a write to it fails, gesture mode is off;
+//! * the only things written to it are [`Gesture::wire`] and [`Status::wire`] (the camera's
+//!   open/failed/closed); the only thing read from it is a `{"mode":"on"|"off"}` line. There is no
+//!   function here that takes a frame or a landmark.
 
-use crate::service::{Mode, Sink};
+use crate::service::{Mode, Sink, Status};
 use crate::types::Gesture;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -58,18 +63,53 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-struct Client {
+/// The one channel the shell controls the service by. It is exclusive: there is at most one, and
+/// when it is gone (closed, or a write to it fails) gesture mode is off.
+///
+/// Two ways to get it:
+/// * [`Hub::from_control`]: a socket pair the shell made when it started the service, handed down
+///   as an inherited fd (`--control-fd`). There is no path, so no other process can reach it. This
+///   is the only way live capture is allowed;
+/// * [`Hub::bind`]: a socket in the runtime directory whose first connection becomes the control
+///   channel and whose other connections are dropped. Any process of the same user can take it
+///   first, so it is for development and for replaying recorded streams, never for the camera.
+pub struct Hub {
+    listener: Option<UnixListener>,
+    path: Option<PathBuf>,
+    control: Mutex<Option<Control>>,
+    /// The control channel was inherited, so when it is lost the service has nobody and ends.
+    inherited: bool,
+}
+
+struct Control {
     stream: UnixStream,
     buf: Vec<u8>,
 }
 
-pub struct Hub {
-    listener: UnixListener,
-    path: PathBuf,
-    clients: Mutex<Vec<Client>>,
+/// What the control channel said since the last look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Heard {
+    /// The last mode a `{"mode":..}` line asked for.
+    pub mode: Option<Mode>,
+    /// The channel closed or failed: the person is no longer there to be gesturing for.
+    pub lost: bool,
 }
 
 impl Hub {
+    /// The control channel is `stream`, an fd the shell handed down. Nothing is listening.
+    pub fn from_control(stream: UnixStream) -> Hub {
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(50)));
+        Hub {
+            listener: None,
+            path: None,
+            control: Mutex::new(Some(Control {
+                stream,
+                buf: Vec::new(),
+            })),
+            inherited: true,
+        }
+    }
+
     pub fn bind(path: &Path) -> Result<Hub, String> {
         let dir = path.parent().ok_or("a socket path has a directory")?;
         if !dir.exists() {
@@ -96,42 +136,56 @@ impl Hub {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         Ok(Hub {
-            listener,
-            path: path.to_path_buf(),
-            clients: Mutex::new(Vec::new()),
+            listener: Some(listener),
+            path: Some(path.to_path_buf()),
+            control: Mutex::new(None),
+            inherited: false,
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
-    pub fn listener_fd(&self) -> RawFd {
-        self.listener.as_raw_fd()
+    /// Is the control channel inherited (and so, once lost, never replaced)?
+    pub fn is_inherited(&self) -> bool {
+        self.inherited
     }
 
-    pub fn client_fds(&self) -> Vec<RawFd> {
-        self.clients
+    pub fn listener_fd(&self) -> Option<RawFd> {
+        self.listener.as_ref().map(|l| l.as_raw_fd())
+    }
+
+    pub fn control_fd(&self) -> Option<RawFd> {
+        self.control
             .lock()
             .unwrap()
-            .iter()
+            .as_ref()
             .map(|c| c.stream.as_raw_fd())
-            .collect()
     }
 
-    pub fn client_count(&self) -> usize {
-        self.clients.lock().unwrap().len()
+    pub fn has_control(&self) -> bool {
+        self.control.lock().unwrap().is_some()
     }
 
-    /// Accepts one waiting connection, if it is ours. Returns whether one was kept.
+    /// Accepts one waiting connection. It becomes the control channel only if it is the same user
+    /// and nobody holds the channel; every other connection is closed at once. Returns whether
+    /// this one was kept.
     pub fn accept(&self) -> bool {
-        match self.listener.accept() {
+        let Some(l) = &self.listener else {
+            return false;
+        };
+        match l.accept() {
             Ok((s, _)) => {
                 if !peer_uid(&s).is_some_and(|u| peer_allowed(u, euid())) {
                     return false; // dropped: not the person
                 }
+                let mut c = self.control.lock().unwrap();
+                if c.is_some() {
+                    return false; // dropped: the channel is taken, and a second client cannot share it
+                }
                 let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(50)));
-                self.clients.lock().unwrap().push(Client {
+                *c = Some(Control {
                     stream: s,
                     buf: Vec::new(),
                 });
@@ -141,43 +195,67 @@ impl Hub {
         }
     }
 
-    /// Reads what waiting clients sent: mode lines only. Anything else is ignored. Clients that
-    /// closed are dropped. Returns the last mode asked for, if any.
-    pub fn read_clients(&self) -> Option<Mode> {
-        let mut asked = None;
-        let mut gone = Vec::new();
-        let mut cs = self.clients.lock().unwrap();
-        for (i, c) in cs.iter_mut().enumerate() {
+    /// Reads what the control channel sent: mode lines only; anything else is ignored. A channel
+    /// that closed, failed or sent too much is dropped and reported as `lost`.
+    pub fn read_control(&self) -> Heard {
+        let mut heard = Heard::default();
+        let mut guard = self.control.lock().unwrap();
+        let Some(c) = guard.as_mut() else {
+            return heard;
+        };
+        let mut gone = false;
+        loop {
             let mut tmp = [0u8; 256];
             c.stream.set_nonblocking(true).ok();
-            match c.stream.read(&mut tmp) {
-                Ok(0) => gone.push(i),
+            let r = c.stream.read(&mut tmp);
+            c.stream.set_nonblocking(false).ok();
+            match r {
+                Ok(0) => {
+                    gone = true;
+                    break;
+                }
                 Ok(n) => {
                     c.buf.extend_from_slice(&tmp[..n]);
                     if c.buf.len() > 4096 {
-                        gone.push(i); // not a client of ours
-                        continue;
+                        gone = true; // not a client of ours
+                        break;
                     }
                     while let Some(nl) = c.buf.iter().position(|b| *b == b'\n') {
                         let line: Vec<u8> = c.buf.drain(..=nl).collect();
                         if let Some(m) = parse_mode(&line) {
-                            asked = Some(m);
+                            heard.mode = Some(m);
                         }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => gone.push(i),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    gone = true;
+                    break;
+                }
             }
-            c.stream.set_nonblocking(false).ok();
         }
-        for i in gone.into_iter().rev() {
-            cs.remove(i);
+        if gone {
+            *guard = None;
+            heard.lost = true;
+            heard.mode = Some(Mode::Off);
         }
-        if cs.is_empty() && asked.is_none() {
-            // Nobody left to be gesturing for: off.
-            return Some(Mode::Off);
+        heard
+    }
+
+    /// Writes one line to the control channel. A failed write ends the channel (and wakes the
+    /// service's poll by shutting the socket down), and says so.
+    fn write_line(&self, line: &str) -> bool {
+        let mut guard = self.control.lock().unwrap();
+        let Some(c) = guard.as_mut() else {
+            return false;
+        };
+        if c.stream.write_all(line.as_bytes()).is_ok() {
+            return true;
         }
-        asked
+        let _ = c.stream.shutdown(std::net::Shutdown::Both);
+        *guard = None;
+        false
     }
 }
 
@@ -191,15 +269,18 @@ fn parse_mode(line: &[u8]) -> Option<Mode> {
 }
 
 impl Sink for Hub {
-    fn send(&self, g: &Gesture) {
-        let line = g.wire();
-        let mut cs = self.clients.lock().unwrap();
-        cs.retain_mut(|c| c.stream.write_all(line.as_bytes()).is_ok());
+    fn send(&self, g: &Gesture) -> bool {
+        self.write_line(&g.wire())
+    }
+    fn status(&self, s: Status) {
+        let _ = self.write_line(&s.wire());
     }
 }
 
 impl Drop for Hub {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(p) = &self.path {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }

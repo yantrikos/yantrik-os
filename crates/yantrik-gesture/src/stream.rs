@@ -66,7 +66,13 @@ impl Replay {
 }
 
 impl crate::service::LandmarkSource for Replay {
-    fn next(&mut self) -> Result<Option<(u64, Vec<Hand>)>, String> {
+    fn next(
+        &mut self,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<(u64, Vec<Hand>)>, String> {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(None);
+        }
         match self.steps.next() {
             None => Ok(None),
             Some(s) => Ok(Some((s.t, s.to_hands()?))),

@@ -13,11 +13,15 @@ is on**, finds hands with on-device models, and says **named gestures** over a p
 
 | rule | where |
 |---|---|
-| Off until the person turns it on | the service does nothing until a client sends `{"mode":"on"}` on the socket; no client can be a mind (the socket is `0600`, same-user only) |
-| Camera only while on, zero at rest | `service.rs`: one worker thread exists only while on; `off` stops, joins and drops the camera. `tests/zero_at_rest.rs` counts threads and opens/closes. The service's own thread blocks in `poll(2)` with no timeout. The last client disconnecting turns the camera off |
-| No frames, no landmarks leave the process | the socket's only writer is `Hub::send(&Gesture)` (`socket.rs`); `Gesture` is a name, a point and a time. `tests/socket.rs::the_wire_carries_gestures_and_nothing_else` reads every byte a client receives and checks keys and line length. Frames are dropped inside `Tracker::track`; nothing writes them to disk |
+| Off until the person turns it on | the service does nothing until the **shell's control channel** sends `{"mode":"on"}`. Connecting is not turning on (`nothing_is_on_until_the_shell_says_so`) |
+| Only the person's shell can turn it on | live capture runs only with `--control-fd N`: one end of a socket pair the shell made and inherited to the service. It has no path, so no other process of the same user (a mind, a script) can connect to it. Without it `serve` refuses the camera and takes only `--stream`. A bound socket (development, recordings) has one control channel, the first connection; a second client is dropped and heard from never (`a_second_client_cannot_start_capture_or_keep_it_alive`) |
+| Control lost is off | the channel closing, or a write to it failing, ends the session: the camera closes, and an inherited channel ends the service (`an_inherited_channel_has_no_path_and_its_loss_is_off`, `a_failed_write_ends_the_session_and_closes_the_camera`). Another client staying connected keeps nothing alive |
+| Camera only while on, zero at rest | `service.rs`: one worker thread exists only while on; `off` stops, joins and drops the camera. `tests/zero_at_rest.rs` counts threads and opens/closes. The service's own thread blocks in `poll(2)` with no timeout |
+| Off is prompt and final | capture waits for frames in 50 ms slices of `poll(2)` and looks at the cancel flag between them, so a stalled camera cannot hold Off; the opener is given the flag and checks it before the device is opened. Gestures go through a gate that Off closes **before** it cancels, so none is delivered after `set_mode(Off)` returns (`tests/session.rs`: stalled camera, Off during startup, Off at several points of a pinch). One call cannot be cancelled: the kernel's `open()` of the device itself |
+| The camera light follows the device | the control channel carries `{"camera":"opening"\|"open"\|"failed","why":"model"\|"device"\|"lost"\|"closed"}` lines: `open` only once the models are loaded **and** the device is open (models load first, the device last), `closed` only after the device was released, `failed` with a reason from a fixed list (model load, device, unplugged/read error). The shell drives the camera light, and the "camera used locally, nothing sent" entry of "What left this machine", from these lines, and **ignores any gesture after `closed`** (the service delivers none, but the shell must not trust ordering it did not check) |
+| No frames, no landmarks leave the process | the only writers are `Hub::send(&Gesture)` and `Hub::status(Status)` (`socket.rs`): a gesture is a name, a point and a time; a status is a state and a reason. `the_wire_carries_gestures_and_nothing_else` reads every byte a client receives. Frames are dropped inside `Tracker::track`; nothing writes them to disk. The `bench` command prints timings and the classifier's derived numbers for a still image; it no longer prints landmarks (`--dump` was removed) |
 | Socket is the person's | directory `0700`, socket `0600`, peer checked with `SO_PEERCRED`. `another_user_cannot_connect` forks to `nobody` (when run as root) and fails to connect |
-| A gesture is a pointer, not a key | the vocabulary has positions and names only. Whether an approval card can be pressed by one is the shell's rule (step 3): it must treat these as non-pointer-device events for approval cards |
+| A gesture is a pointer, not a key | the vocabulary has positions and names only; this crate has no approval handler. **Contract for step 3 (the shell):** a gesture-originated event carries its origin through dispatch and is never delivered to an approval card as a press. Allow takes a real pointer press and release on the same card; tests needed there: pinch over a card, drag released over a card, a card appearing between press and release, and a physical pointer press as the positive case |
 
 ## Build
 
@@ -28,7 +32,7 @@ is on**, finds hands with on-device models, and says **named gestures** over a p
 
 ## Run
 
-    yantrik-gesture serve                    # live camera (needs camera+models)
+    yantrik-gesture serve --control-fd N     # live camera (needs camera+models); N is the shell's inherited channel
     yantrik-gesture serve --stream FILE      # replay a recorded stream instead of a camera
     yantrik-gesture replay tests/streams/pinch.jsonl
     yantrik-gesture gen-streams tests/streams

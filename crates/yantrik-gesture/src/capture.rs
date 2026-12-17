@@ -3,12 +3,16 @@
 //! as RGB bytes and is not kept here, written to disk or sent anywhere.
 
 use crate::engine::Frame;
+use std::sync::atomic::{AtomicBool, Ordering};
 use v4l::buffer::Type;
 use v4l::io::mmap::Stream as MmapStream;
 use v4l::io::traits::CaptureStream;
 use v4l::prelude::*;
 use v4l::video::Capture;
 use v4l::FourCC;
+
+/// How long a wait for a frame lasts before `cancel` is looked at again.
+const SLICE_MS: i32 = 50;
 
 pub struct Camera {
     // Field order matters: the stream is dropped (and stops) before the device closes.
@@ -52,9 +56,43 @@ impl Camera {
         })
     }
 
-    /// The next frame, as RGB at the size asked for.
-    pub fn read(&mut self) -> Result<Frame, String> {
+    /// Waits for a frame in slices of [`SLICE_MS`], looking at `cancel` between them, so a camera
+    /// that has stopped delivering cannot hold shutdown. `false`: cancelled before a frame came.
+    fn wait(&self, cancel: &AtomicBool) -> Result<bool, String> {
+        let fd = self._dev.handle().fd();
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+            let mut p = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd, and a timeout, so this returns.
+            let r = unsafe { libc::poll(&mut p, 1, SLICE_MS) };
+            if r > 0 {
+                if p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    return Err("the camera went away".into());
+                }
+                return Ok(true);
+            }
+            if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return Err("waiting for the camera failed".into());
+            }
+        }
+    }
+
+    /// The next frame, as RGB at the size asked for; `None` if `cancel` was set first (a frame
+    /// that arrived at the same moment is dropped unread).
+    pub fn read(&mut self, cancel: &AtomicBool) -> Result<Option<Frame>, String> {
+        if !self.wait(cancel)? {
+            return Ok(None);
+        }
         let (buf, _) = self.stream.next().map_err(|e| e.to_string())?;
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         let rgb_img = if self.fourcc == FourCC::new(b"MJPG") {
             image::load_from_memory_with_format(buf, image::ImageFormat::Jpeg)
                 .map_err(|e| e.to_string())?
@@ -84,16 +122,16 @@ impl Camera {
             image::RgbImage::from_raw(dw as u32, dh as u32, rgb).ok_or("bad YUYV frame")?
         };
         if rgb_img.width() as usize == self.w && rgb_img.height() as usize == self.h {
-            return Ok(Frame {
+            return Ok(Some(Frame {
                 w: self.w,
                 h: self.h,
                 rgb: rgb_img.into_raw(),
-            });
+            }));
         }
-        Ok(crate::engine::fit(
+        Ok(Some(crate::engine::fit(
             &image::DynamicImage::ImageRgb8(rgb_img),
             self.w,
             self.h,
-        ))
+        )))
     }
 }

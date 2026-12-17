@@ -11,6 +11,7 @@
 use crate::service::LandmarkSource;
 use crate::types::Hand;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tract_onnx::prelude::*;
 
@@ -493,8 +494,13 @@ impl Live {
 
 #[cfg(feature = "camera")]
 impl LandmarkSource for Live {
-    fn next(&mut self) -> Result<Option<(u64, Vec<Hand>)>, String> {
-        let frame = self.cam.read()?;
+    fn next(&mut self, cancel: &AtomicBool) -> Result<Option<(u64, Vec<Hand>)>, String> {
+        let Some(frame) = self.cam.read(cancel)? else {
+            return Ok(None);
+        };
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         let hands = self.tracker.track(&frame)?;
         Ok(Some((self.t0.elapsed().as_millis() as u64, hands)))
     }
@@ -518,7 +524,10 @@ impl Images {
 }
 
 impl LandmarkSource for Images {
-    fn next(&mut self) -> Result<Option<(u64, Vec<Hand>)>, String> {
+    fn next(&mut self, cancel: &AtomicBool) -> Result<Option<(u64, Vec<Hand>)>, String> {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         let Some(f) = self.frames.next() else {
             return Ok(None);
         };
@@ -622,14 +631,6 @@ pub mod bench {
         );
         for h in &hands {
             println!("  {}", cl.describe(h));
-            if args.iter().any(|a| a == "--dump") {
-                let v: Vec<String> = h
-                    .pts
-                    .iter()
-                    .map(|p| format!("{:.4},{:.4}", p[0], p[1]))
-                    .collect();
-                println!("  pts {}", v.join(" "));
-            }
         }
 
         // Cold: palm detection + landmarks on every frame (a hand just appeared).

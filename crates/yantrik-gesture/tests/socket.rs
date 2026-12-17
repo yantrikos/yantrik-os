@@ -76,8 +76,11 @@ fn another_user_cannot_connect() {
 /// could reach a client.
 struct Marked(Replay);
 impl LandmarkSource for Marked {
-    fn next(&mut self) -> Result<Option<(u64, Vec<yantrik_gesture::Hand>)>, String> {
-        self.0.next()
+    fn next(
+        &mut self,
+        c: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<(u64, Vec<yantrik_gesture::Hand>)>, String> {
+        self.0.next(c)
     }
 }
 
@@ -98,7 +101,7 @@ fn the_wire_carries_gestures_and_nothing_else() {
         offset += end + 2000;
     }
     let steps = all.clone();
-    let open: yantrik_gesture::service::Opener = Box::new(move || {
+    let open: yantrik_gesture::service::Opener = Box::new(move |_| {
         Ok(Box::new(Marked(Replay::new(steps.clone()))) as Box<dyn LandmarkSource>)
     });
     let mut svc = Service::new(open, hub.clone(), Config::default());
@@ -110,7 +113,7 @@ fn the_wire_carries_gestures_and_nothing_else() {
     assert!(hub.accept());
     client.write_all(b"{\"mode\":\"on\"}\n").unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(hub.read_clients(), Some(Mode::On));
+    assert_eq!(hub.read_control().mode, Some(Mode::On));
     svc.set_mode(Mode::On);
     // The recording runs out by itself.
     svc.finish();
@@ -128,6 +131,12 @@ fn the_wire_carries_gestures_and_nothing_else() {
     for line in text.lines() {
         let v: serde_json::Value = serde_json::from_str(line).expect("a line is JSON");
         let obj = v.as_object().expect("a line is an object");
+        if let Some(c) = obj.get("camera") {
+            // The camera's lifetime: a state and, on failure, a reason from a fixed list.
+            assert!(["opening", "open", "failed", "closed"].contains(&c.as_str().unwrap()));
+            assert!(obj.keys().all(|k| k == "camera" || k == "why"));
+            continue;
+        }
         for (k, val) in obj {
             assert!(
                 ["g", "x", "y", "p", "t"].contains(&k.as_str()),
@@ -176,6 +185,123 @@ fn what_a_client_sends_cannot_turn_the_camera_on_but_a_mode_line() {
     c.write_all(b"{\"mode\":\"maybe\"}\nnot json\n{\"g\":\"pinch\"}\n")
         .unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(hub.read_clients(), None);
+    assert_eq!(hub.read_control().mode, None);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+// ---- the control channel is the shell's alone (#1784 review, 1) ----
+
+use yantrik_gesture::socket::Heard;
+use yantrik_gesture::Hand;
+
+fn bound(tag: &str) -> (PathBuf, Hub, PathBuf) {
+    let d = private_dir(tag);
+    let path = d.join("yantrik").join("gesture.sock");
+    (path.clone(), Hub::bind(&path).unwrap(), d)
+}
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(50));
+}
+
+#[test]
+fn a_second_client_cannot_start_capture_or_keep_it_alive() {
+    let (path, hub, d) = bound("second");
+    let mut shell = UnixStream::connect(&path).unwrap();
+    assert!(hub.accept(), "the first connection is the control channel");
+    let mut other = UnixStream::connect(&path).unwrap();
+    assert!(
+        !hub.accept(),
+        "a second client is not let in while the channel is held"
+    );
+    // It is closed at once, and whatever it writes asks for nothing.
+    let _ = other.write_all(b"{\"mode\":\"on\"}\n");
+    settle();
+    assert_eq!(
+        hub.read_control(),
+        Heard::default(),
+        "a second client's line was heard"
+    );
+    let mut b = [0u8; 1];
+    other
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(
+        matches!(other.read(&mut b), Ok(0) | Err(_)),
+        "the second client was kept"
+    );
+
+    // The shell turns it on; the second client existing changes nothing about who holds it.
+    shell.write_all(b"{\"mode\":\"on\"}\n").unwrap();
+    settle();
+    assert_eq!(hub.read_control().mode, Some(Mode::On));
+    // The shell goes away: that is off, even though another client is connected.
+    let _keep = UnixStream::connect(&path).unwrap();
+    drop(shell);
+    settle();
+    let heard = hub.read_control();
+    assert!(heard.lost);
+    assert_eq!(heard.mode, Some(Mode::Off));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn nothing_is_on_until_the_shell_says_so() {
+    let (path, hub, d) = bound("quiet");
+    let _shell = UnixStream::connect(&path).unwrap();
+    assert!(hub.accept());
+    settle();
+    assert_eq!(
+        hub.read_control(),
+        Heard::default(),
+        "connecting is not turning on"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_inherited_channel_has_no_path_and_its_loss_is_off() {
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    let hub = Hub::from_control(mine);
+    assert!(hub.is_inherited());
+    assert!(hub.path().is_none() && hub.listener_fd().is_none());
+    assert!(!hub.accept(), "nothing listens");
+    drop(theirs);
+    settle();
+    let heard = hub.read_control();
+    assert!(heard.lost && heard.mode == Some(Mode::Off));
+    assert!(!hub.has_control());
+}
+
+#[test]
+fn a_failed_write_ends_the_session_and_closes_the_camera() {
+    // The shell end is closed: the first write fails; the worker must stop and release the camera.
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    let hub = Arc::new(Hub::from_control(mine));
+    drop(theirs);
+    let (_, steps, _) = synth::recorded_set().into_iter().next().unwrap();
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let c2 = closed.clone();
+    struct Held(Replay, Arc<std::sync::atomic::AtomicBool>);
+    impl LandmarkSource for Held {
+        fn next(
+            &mut self,
+            c: &std::sync::atomic::AtomicBool,
+        ) -> Result<Option<(u64, Vec<Hand>)>, String> {
+            std::thread::sleep(Duration::from_millis(2));
+            self.0.next(c)
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let open: yantrik_gesture::service::Opener = Box::new(move |_| {
+        Ok(Box::new(Held(Replay::new(steps.clone()), c2.clone())) as Box<dyn LandmarkSource>)
+    });
+    let mut svc = Service::new(open, hub.clone(), Config::default());
+    svc.set_mode(Mode::On);
+    svc.finish();
+    assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
 }

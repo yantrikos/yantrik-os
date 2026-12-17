@@ -1,7 +1,7 @@
 //! Gesture mode off: no camera, no worker thread. One test in this file, so no other test's
 //! threads are counted.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use yantrik_gesture::service::{LandmarkSource, Mode, Service, Sink};
 use yantrik_gesture::{Config, Gesture, Hand};
@@ -11,7 +11,7 @@ static CLOSED: AtomicUsize = AtomicUsize::new(0);
 
 struct Camera;
 impl LandmarkSource for Camera {
-    fn next(&mut self) -> Result<Option<(u64, Vec<Hand>)>, String> {
+    fn next(&mut self, _: &AtomicBool) -> Result<Option<(u64, Vec<Hand>)>, String> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         Ok(Some((0, vec![])))
     }
@@ -23,7 +23,9 @@ impl Drop for Camera {
 }
 struct Nowhere;
 impl Sink for Nowhere {
-    fn send(&self, _: &Gesture) {}
+    fn send(&self, _: &Gesture) -> bool {
+        true
+    }
 }
 
 fn threads() -> usize {
@@ -33,7 +35,7 @@ fn threads() -> usize {
 #[test]
 fn off_means_no_camera_and_no_threads() {
     let base = threads();
-    let open: yantrik_gesture::service::Opener = Box::new(|| {
+    let open: yantrik_gesture::service::Opener = Box::new(|_| {
         OPEN.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(Camera) as Box<dyn LandmarkSource>)
     });
