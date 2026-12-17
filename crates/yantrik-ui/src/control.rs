@@ -108,6 +108,15 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
         installed: catalogue,
     };
     let shown = decide(name, &situation)?;
+    // The shell enforces the person's say-so itself (#1794 review): an attached CLI agent's show needs
+    // the person's pointer-only Allow or the owner's Bypass, and the Allow is not yet something this
+    // handler can verify, so outside Bypass it is refused rather than trusted to the bridge's card.
+    if yantrik_shell_core::show_app::ask_first(caller, crate::mind_mode::current() == crate::mind_mode::Mode::Bypass) {
+        return Err(format!(
+            "{} is attached, but showing an app on the desktop needs your Allow, which the desktop cannot yet check for it: nothing was opened. Open it yourself, or turn Bypass on.",
+            cli.map(|a| a.name()).unwrap_or("This agent")
+        ));
+    }
     check_launchable(name, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown();

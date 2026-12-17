@@ -79,17 +79,24 @@ impl Registry {
     /// Record `token` as `agent`'s, replacing any earlier one (which stops working).
     pub fn grant(&self, agent: Agent, token: &str) -> Result<(), String> {
         let mut live = self.lock();
-        live.insert(agent.id().to_string(), digest(token));
-        self.save(&live)
+        let old = live.insert(agent.id().to_string(), digest(token));
+        self.save(&live).inspect_err(|_| {
+            // Not recorded on disk, so not believed in memory either.
+            match old {
+                Some(d) => live.insert(agent.id().to_string(), d),
+                None => live.remove(agent.id()),
+            };
+        })
     }
 
-    /// Drop `agent`'s token. True when one was held.
-    pub fn revoke(&self, agent: Agent) -> bool {
+    /// Drop `agent`'s token. The denial is immediate (in memory) whatever happens next; an `Err`
+    /// says the record on disk could not be rewritten, so the token would be believed again after a
+    /// restart, and the caller must say so.
+    pub fn revoke(&self, agent: Agent) -> Result<bool, String> {
         let mut live = self.lock();
         let had = live.remove(agent.id()).is_some();
-        // Dropped in memory first, so a failed write cannot leave it believed.
-        let _ = self.save(&live);
-        had
+        self.save(&live)?;
+        Ok(had)
     }
 
     pub fn is_attached(&self, agent: Agent) -> bool {

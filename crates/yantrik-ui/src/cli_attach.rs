@@ -36,8 +36,14 @@ pub fn press(id: &str) -> Result<String, String> {
     let agent = Agent::from_id(id.split(':').next().unwrap_or_default()).ok_or("not an agent the desktop can attach")?;
     let home = home();
     let db = DB.get().cloned().unwrap_or_default();
-    yantrik_cli_attach::attach(agent, registry(), &Spec { home: &home, db: &db })?;
-    Ok(format!("{} has the desktop's tools. Its acts carry the name {}.", agent.name(), agent.name()))
+    let done = yantrik_cli_attach::attach(agent, registry(), &Spec { home: &home, db: &db })?;
+    let kept_db = done.servers.iter().any(|(n, how)| *n == "yantrikdb" && *how == yantrik_cli_attach::config::Added::Kept);
+    Ok(format!(
+        "{} has the desktop's tools. Its acts carry the name {}.{}",
+        agent.name(),
+        agent.name(),
+        if kept_db { " Its own `yantrikdb` entry was kept as it was." } else { "" }
+    ))
 }
 
 pub fn take_back(id: &str) -> Result<String, String> {

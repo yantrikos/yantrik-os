@@ -137,15 +137,42 @@ fn read(path: &Path) -> Result<Option<String>, Error> {
 pub fn add(agent: Agent, home: &Path, servers: &Servers) -> Result<Vec<(&'static str, Added)>, Error> {
     let path = agent.config_file(home);
     let text = read(&path)?;
-    let (new_text, done) = if agent.is_toml() {
-        add_toml(text.as_deref().unwrap_or(""), servers, &path)?
-    } else {
-        add_json(text.as_deref().unwrap_or(""), servers, &path)?
-    };
+    let before = text.as_deref().unwrap_or("");
+    let (new_text, done) = if agent.is_toml() { add_toml(before, servers, &path)? } else { add_json(before, servers, &path)? };
     if done.iter().any(|(_, a)| *a != Added::Kept) {
-        write(&path, text.as_deref(), &new_text)?;
+        let section = mcp_section(agent, before);
+        write(&path, text.is_some().then_some(section.as_str()), &new_text)?;
     }
     Ok(done)
+}
+
+/// What [`add`] would do, changing nothing: so a conflict is reported before an identity exists.
+pub fn plan(agent: Agent, home: &Path, servers: &Servers) -> Result<Vec<(&'static str, Added)>, Error> {
+    let path = agent.config_file(home);
+    let text = read(&path)?;
+    let before = text.as_deref().unwrap_or("");
+    let done = if agent.is_toml() { add_toml(before, servers, &path)?.1 } else { add_json(before, servers, &path)?.1 };
+    Ok(done)
+}
+
+/// Only the MCP section as it was, for the backup. The rest of the file (an OAuth field, any other
+/// key) is never copied: undoing our change needs nothing but this.
+fn mcp_section(agent: Agent, text: &str) -> String {
+    if agent.is_toml() {
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else { return String::new() };
+        match doc.get("mcp_servers") {
+            Some(item) => {
+                let mut one = toml_edit::DocumentMut::new();
+                one["mcp_servers"] = item.clone();
+                one.to_string()
+            }
+            None => String::new(),
+        }
+    } else {
+        let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        let section = v.get("mcpServers").cloned().unwrap_or(Value::Null);
+        serde_json::to_string_pretty(&json!({ "mcpServers": section })).unwrap_or_default() + "\n"
+    }
 }
 
 /// Remove what [`add`] wrote, and only that. Returns the names removed.
@@ -298,20 +325,20 @@ fn remove_toml(text: &str, path: &Path) -> Result<(String, Vec<&'static str>), E
     Ok((doc.to_string(), gone))
 }
 
-/// Keep the first copy, then replace the file atomically with the mode it had.
-fn write(path: &Path, before: Option<&str>, after: &str) -> Result<(), Error> {
+/// Keep the first copy of the MCP section, then replace the file atomically with the mode it had.
+fn write(path: &Path, backup_of: Option<&str>, after: &str) -> Result<(), Error> {
     let fail = || Error::Write(shown(path));
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|_| fail())?;
     }
-    if let Some(old) = before {
+    if let Some(section) = backup_of {
         let backup = PathBuf::from(format!("{}.yantrik-backup", path.display()));
         if !backup.exists() {
-            write_private(&backup, old).map_err(|_| fail())?;
+            write_private(&backup, section).map_err(|_| fail())?;
         }
     }
-    let tmp = PathBuf::from(format!("{}.yantrik-tmp", path.display()));
-    write_private(&tmp, after).map_err(|_| fail())?;
+    let tmp = tmp_beside(path);
+    write_tmp_private(&tmp, after).map_err(|_| fail())?;
     #[cfg(unix)]
     if let Ok(meta) = fs::metadata(path) {
         use std::os::unix::fs::PermissionsExt;
@@ -323,17 +350,33 @@ fn write(path: &Path, before: Option<&str>, after: &str) -> Result<(), Error> {
     })
 }
 
-pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+fn tmp_beside(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.yantrik-tmp-{}", path.display(), std::process::id()))
+}
+
+/// A new file, 0600 from its first byte, that must not already exist (no pre-made link or file).
+fn write_tmp_private(tmp: &Path, text: &str) -> std::io::Result<()> {
+    let _ = fs::remove_file(tmp);
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(path)?;
+    let mut f = opts.open(tmp)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()
+}
+
+/// `path` replaced atomically by a 0600 file: written beside it exclusively, then renamed over it,
+/// so an older file's looser mode never carries over.
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = tmp_beside(path);
+    write_tmp_private(&tmp, text)?;
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -393,9 +436,9 @@ mod tests {
             let done = add(agent, &h, &servers(&h)).unwrap();
             assert_eq!(done, vec![(YOS, Added::Refreshed), (YANTRIKDB, Added::Refreshed)]);
             assert_eq!(fs::read_to_string(&p).unwrap(), once, "{agent:?}");
-            // The backup is still the person's file, not the first press's.
+            // The backup is still the MCP section as the person had it, not the first press's.
             let backup = fs::read_to_string(format!("{}.yantrik-backup", p.display())).unwrap();
-            assert_eq!(backup, text);
+            assert!(backup.contains("mine") && !backup.contains("yos-mcp"), "{backup}");
         }
     }
 
@@ -457,6 +500,36 @@ mod tests {
         remove(Agent::Gemini, &h).unwrap();
         let v: Value = serde_json::from_str(&fs::read_to_string(Agent::Gemini.config_file(&h)).unwrap()).unwrap();
         assert!(v.get("mcpServers").is_none());
+    }
+
+    #[test]
+    fn the_backup_holds_the_mcp_section_only() {
+        for (agent, text) in [
+            (Agent::Codex, "oauth_secret = \"SYNTH-CRED\"\n[mcp_servers.mine]\ncommand = \"mine\"\n"),
+            (Agent::Claude, r#"{"oauthAccount": {"token": "SYNTH-CRED"}, "mcpServers": {"mine": {"command": "mine"}}}"#),
+            (Agent::Gemini, r#"{"apiKey": "SYNTH-CRED", "mcpServers": {"mine": {"command": "mine"}}}"#),
+        ] {
+            let h = home(&format!("bk-{}", agent.id()));
+            let p = put(agent, &h, text);
+            add(agent, &h, &servers(&h)).unwrap();
+            let backup = fs::read_to_string(format!("{}.yantrik-backup", p.display())).unwrap();
+            assert!(backup.contains("mine") && !backup.contains("SYNTH-CRED"), "{agent:?}: {backup}");
+            // The file itself still has it: only the copy is scoped.
+            assert!(fs::read_to_string(&p).unwrap().contains("SYNTH-CRED"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_loose_file_leaves_a_private_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = home("loose");
+        let p = h.join("loose");
+        fs::write(&p, "old").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&p, "new").unwrap();
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new");
     }
 
     #[test]
