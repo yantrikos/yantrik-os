@@ -19,7 +19,7 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
 # Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
-REVISION=14
+REVISION=17
 # Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
 # shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
 # never left out of a build, or applied twice, without failing it.
@@ -87,7 +87,8 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '    every picture cleared on unmap, lock, inactive session, failed capture, output loss\n'
   printf '    and reconfigure; the shell may ask for a lower tier (motion-request).\n'
   printf '  * Motion (1yantrik14): keep pixman minimise clear of focus work, start it on the\n'
-  printf '    first output frame and forget saved slowdowns across shell installs (#1769).\n\n'
+  printf '    first output frame and forget saved slowdowns across shell installs (#1769).\n'
+  printf '  * Stagger new app windows and keep ordinary focus changes still (#1795).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new
