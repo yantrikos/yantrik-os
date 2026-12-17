@@ -60,7 +60,7 @@ HI_CAPABILITY="YANTRIK_HARNESS_ISOLATED"
 # shellcheck source=deploy/yantrik-os/harness-isolation-room.sh
 . "$(dirname "${BASH_SOURCE[0]}")/harness-isolation-room.sh" || return 1
 # A missing helper must refuse the move, never skip its checks ("command not found" is not a failure).
-hi_parts_ok() { type hi_abort hi_room_check hi_task hi_discard_unfinished hi_auto_blocked >/dev/null 2>&1; }
+hi_parts_ok() { type hi_abort hi_room_check hi_task hi_discard_unfinished hi_auto_blocked hi_copy_data hi_pause_person_unit >/dev/null 2>&1; }
 
 hi_known() { case "$1" in hermes) return 0 ;; *) return 1 ;; esac; }
 hi_unit() { case "$1" in hermes) printf 'hermes-gateway.service' ;; esac; }
@@ -74,10 +74,10 @@ hi_person_dir() { case "$1" in hermes) printf '.hermes' ;; esac; }
 # to remember: the proof "Can it remember?" failed without it on a real machine).
 hi_person_tops() { case "$1" in hermes) printf '.hermes:.cache/yantrikdb/models' ;; esac; }
 # The names that are Hermes's code, rebuilt by the installer from the pinned commit and the image's
-# wheels, with absolute paths inside that would not survive a move. Everything else in .hermes
+# wheels, with absolute paths inside that would not survive a move. Logs and caches stay behind. The rest
 # (config, keys, state.db and its WAL, sessions, memories, skills, cron, third-party plugins) moves.
 hi_code_dirs() {
-  case "$1" in hermes) printf '%s' '.hermes/hermes-agent:.hermes/tools:.hermes/installs:.hermes/bin:.hermes/venv:.hermes/node_modules:.hermes/.cache:.hermes/.yantrik-staging:.hermes/plugins/yantrik:.hermes/plugins/yantrikdb:.hermes/gateway_state.json:.hermes/gateway.pid:.hermes/gateway.lock' ;; esac
+  case "$1" in hermes) printf '%s' '.hermes/hermes-agent:.hermes/tools:.hermes/installs:.hermes/bin:.hermes/venv:.hermes/node_modules:.hermes/.cache:.hermes/logs:.hermes/.yantrik-staging:.hermes/plugins/yantrik:.hermes/plugins/yantrikdb:.hermes/gateway_state.json:.hermes/gateway.pid:.hermes/gateway.lock' ;; esac
 }
 # Files outside that directory the harness's own data lives in (globs, relative to the home).
 hi_person_extra() { case "$1" in hermes) printf '%s' '.local/share/yantrik/memory/hermes.db*' ;; esac; }
@@ -160,12 +160,6 @@ hi_mark_migrated() { # <name>: root's file, written whole
 # The person's old gateway, off, for the person and for everyone the global enable reached, and
 # held off: a masked user unit cannot be started by `hermes gateway install` or by hand. The unit
 # file is moved into the kept directory, not deleted.
-hi_stop_person_unit() { # <name> <owner> <home>: succeeds with "active" or "idle" on stdout
-  local unit state=idle; unit="$(hi_unit "$1")"
-  if systemctl --user -M "$2@" is-active --quiet "$unit" 2>/dev/null; then state=active; fi
-  systemctl --user -M "$2@" stop "$unit" >/dev/null 2>&1 || true
-  printf '%s' "$state"
-}
 hi_disable_person_unit() { # <name> <owner> <home>
   local unit file; unit="$(hi_unit "$1")"; file="$3/.config/systemd/user/$unit"
   systemctl --user -M "$2@" stop "$unit" >/dev/null 2>&1 || true
@@ -253,23 +247,6 @@ hi_ready() { # <name>
   hi_check_home "$1" || fail "$(hi_home "$1") is not the account's own directory; nothing was changed"
 }
 
-# Copy the person's Hermes data into the mind account's home, as the person (reading) and as the
-# mind (writing, umask 077), then compare count and hash on both sides. The person's copy is not
-# touched; if the numbers differ, nothing is used.
-hi_copy_data() { # <name> <owner> <home>
-  local name="$1" skip extra top dest before after
-  skip="$(hi_code_dirs "$name")"; extra="$(hi_person_extra "$name")"; top="$(hi_person_tops "$name")"; dest="$(hi_home "$name")"
-  before="$(HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_owner python3 -I -c "$HI_PY_TREE" digest "$3" "$top" "$skip" "$extra")" || return 1
-  # The producer runs as the person and the consumer as the mind account; tar on the consumer side
-  # refuses absolute names and `..`, and everything it makes is the mind account's.
-  { HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_owner sh -c 'cd "$1" && python3 -I -c "$2" list "$1" "$3" "$4" "$5" | tar --null --no-recursion -T - -cf -' \
-      sh "$3" "$HI_PY_TREE" "$top" "$skip" "$extra" ; } \
-    | HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_mind sh -c 'umask 077; cd "$1" && tar -xf -' sh "$dest" || return 1
-  after="$(HI_TIMEOUT=$HI_COPY_TIMEOUT hi_as_mind python3 -I -c "$HI_PY_TREE" digest "$dest" "$top" "$skip" "$extra")" || return 1
-  [ "$before" = "$after" ] || { warn "the copy of $name differs from its source (${before%% *} files, then ${after%% *})"; return 1; }
-  info "${before%% *} files of your $name moved to its own account and counted twice"
-}
-
 hi_has_installer() { # <name>: the shipped installer understands the two phases
   local f; f="$(hi_installer "$1")"
   [ -f "$f" ] && grep -q "$HI_CAPABILITY" "$f"
@@ -334,9 +311,11 @@ hi_install() { # <name>
   hi_room_check "$name" "$home" "$(hi_person_has "$name" "$home" && ! hi_migrated "$name" && echo yes || echo no)"
   hi_ready "$name"
   if hi_person_has "$name" "$home" && ! hi_migrated "$name"; then
-    was="$(hi_stop_person_unit "$name" "$owner" "$home")"
+    was=idle
+    if systemctl --user -M "$owner@" is-active --quiet "$unit" 2>/dev/null; then was=active; fi
     HI_NOW="$name $owner $was"
     trap hi_interrupted TERM INT HUP
+    hi_pause_person_unit "$unit" "$owner" "$was" || hi_abort "$name" "$was" "$owner" "could not pause your gateway"
     hi_discard_unfinished "$name" "left by an earlier try" || hi_abort "$name" "$was" "$owner" "an earlier try's files could not be removed"
     hi_copy_data "$name" "$owner" "$home" || hi_abort "$name" "$was" "$owner" "its files could not be copied and counted"
   fi
@@ -399,7 +378,7 @@ hi_migrate_all() {
     fi
     hi_person_has "$name" "$home" || continue
     hi_has_installer "$name" || { info "$name stays the person's for now: this build's installer is older than the mind account"; continue; }
-    # An automatic run (reconcile's) does not retry on the build that failed, nor after a rollback.
+    # An automatic run (reconcile's) respects the retry delay and any rollback.
     [ -z "${HI_AUTO:-}" ] || ! hi_auto_blocked "$name" || continue
     # A move that failed before is tried again, once, here; it says how it ended (#1641).
     if hi_retrying "$name"; then
@@ -584,7 +563,7 @@ reconcile_harness_isolation() {
   hi_guard_mixed "$owner" "$home"
   for name in hermes; do
     hi_migrated "$name" && { todo=1; continue; }
-    # A person's own: moved only when this build can, and not again after a failure nobody has asked to retry.
+    # A person's own: moved only when this build can, and after the retry delay.
     hi_person_has "$name" "$home" && hi_has_installer "$name" && ! hi_auto_blocked "$name" && todo=1
   done
   [ "$todo" = 1 ] || return 0

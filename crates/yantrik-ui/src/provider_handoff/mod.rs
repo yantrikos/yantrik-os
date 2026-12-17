@@ -34,6 +34,14 @@ pub(crate) mod reload;
 mod apply;
 mod deepseek;
 mod hermes;
+
+/// Same test as the updater: a personal installation with no root-owned move marker.
+pub(crate) fn hermes_needs_move() -> bool {
+    let dir = crate::wire::harness_provider::home_dir().join(".hermes");
+    !hermes::moved()
+        && std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        && dir.join("config.yaml").is_file()
+}
 mod mind;
 mod openclaw;
 mod pi;

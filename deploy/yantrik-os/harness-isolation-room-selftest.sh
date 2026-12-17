@@ -5,7 +5,7 @@
 #   1. room is checked BEFORE anything is copied or installed (a fake `df` makes the disk small);
 #   2. an unfinished copy is removed, never kept;
 #   3. "your own gateway is running again" is said only when it is true;
-#   4. a failed move is not started again by an update or a reconcile, and a rolled-back build that
+#   4. a failed move waits before an automatic retry, and a rolled-back build that
 #      cannot do the move does not start one; `harness install` is the retry, and a success clears it.
 # No root and no accounts: the person and the mind account are both this user, `systemctl`, `df`,
 # `systemd-run` and `getent` are recorders. Fake data only.
@@ -155,6 +155,8 @@ echo "== 3. the person's gateway: said to run only when it does"
 systemctl() {
   printf '%s\n' "$*" >> "$work/log/sysctl"
   case "$*" in
+    *--user*" stop "*) [ "${GW:-ok}" != stuck ] ;;
+    *--user*ActiveState*) echo "${PAUSE_STATE:-inactive}" ;;
     *--user*" start "*) [ "${GW:-ok}" != nostart ] ;;
     *--user*is-active*) case "${GW:-ok}" in ok|restarts|deadlock) return 0 ;; late) c="$(cat "$work/log/calls" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$work/log/calls"; [ "$c" -lt 2 ] ;; flap) [ -e "$work/log/flapped" ] && return 1; : > "$work/log/flapped"; return 0 ;; *) return 1 ;; esac ;;
     *--user*MainPID*) [ "${MP:-self}" = self ] && echo "$$" || echo 1 ;;
@@ -163,6 +165,62 @@ systemctl() {
   esac
 }
 abort() { reset; rm -f "$work/log/flapped" "$work/log/calls"; disk 1000; if [ -n "${NOPID:-}" ]; then rm -f "$H/.hermes/gateway.pid"; else printf '{"pid": %s}\n' "$$" > "$H/.hermes/gateway.pid"; fi; ( hi_abort hermes active "$(command id -un)" "its installer stopped" ) >/dev/null 2>&1; echo $?; }
+yes "a stopped service is safe to copy" hi_pause_person_unit hermes-gateway.service test active
+GW=stuck; no "a failed stop blocks the copy" hi_pause_person_unit hermes-gateway.service test active
+GW=ok; PAUSE_STATE=active
+no "a gateway that immediately restarts blocks the copy" hi_pause_person_unit hermes-gateway.service test active
+unset PAUSE_STATE
+
+echo "-- the writer adds sessions and appends logs between count and copy"
+reset; mkdir -p "$M" "$H/.hermes/logs"
+printf history > "$H/.hermes/sessions/old"
+(
+  hi_as_owner() {
+    if [ "${5:-}" = manifest ]; then
+      "$@" || return 1
+      for i in {1..20}; do
+        echo "$i" > "$H/.hermes/sessions/new-$i"
+        echo "$i" >> "$H/.hermes/logs/live.log"
+      done
+    else
+      "$@"
+    fi
+  }
+  hi_copy_data hermes test "$H"
+)
+is "a live writer does not change the counted set" 0 "$?"
+has "late files are counted separately" "20 new session files" "$(said)"
+yes "completed history moved" cmp "$M/.hermes/sessions/old" "$H/.hermes/sessions/old"
+yes "later writes remain in the personal tree" test -s "$H/.hermes/sessions/new-20"
+no "in-flight sessions do not enter the copy" test -e "$M/.hermes/sessions/new-1"
+no "logs stay in the original" test -e "$M/.hermes/logs/live.log"
+reset; mkdir -p "$M"
+(
+  hi_as_owner() {
+    if [ "${5:-}" = manifest ]; then
+      "$@" || return 1
+      echo changed >> "$H/.hermes/sessions/old"
+    else
+      "$@"
+    fi
+  }
+  hi_copy_data hermes test "$H"
+)
+is "changing a selected file still fails verification" 1 "$?"
+reset; mkdir -p "$M"
+(
+  hi_as_owner() {
+    if [ "${5:-}" = manifest ]; then
+      "$@" || return 1
+      echo durable > "$H/.hermes/new-state"
+    else
+      "$@"
+    fi
+  }
+  hi_copy_data hermes test "$H"
+)
+is "new durable files outside sessions cannot be left behind silently" 1 "$?"
+rm -f "$H/.hermes/new-state"
 GW=ok;       is "an abort after a gateway that is up ends as a failure" "1" "$(abort)"
 has "... and says it is running again, as it was" "your own hermes gateway is running again, as it was" "$(said)"
 lacks "... without a warning" "NOT running" "$(said)"
@@ -217,15 +275,19 @@ has "... and the time" "failed 20" "$(cat "$HI_STATE/hermes.failed")"
 has "... and the build it failed on" "build aaaa111" "$(cat "$HI_STATE/hermes.failed")"
 : > "$work/said"
 yes "on the same build an automatic move is blocked" hi_auto_blocked hermes
-has "... with the reason in one line, and how to go on" "the move failed on this build for: its installer stopped; it is tried again after the next update, or now with" "$(said)"
+has "... with the reason in one line, and how to go on" "the move failed on this build for: its installer stopped. An update can retry after 15 minutes" "$(said)"
 : > "$work/log/run"
 reconcile_harness_isolation
 is "reconcile of the same build starts nothing" "0" "$(wc -c < "$work/log/run" | tr -d ' ')"
 printf 'git=bbbb222\n' > "$PREFIX/BUILD"
 no "a different build is not blocked" hi_auto_blocked hermes
+printf 'git=aaaa111\n' > "$PREFIX/BUILD"
+sed -i '1s/^failed [^ ]*/failed 2020-01-01T00:00:00Z/' "$HI_STATE/hermes.failed"
+no "the same build can try again after the delay" hi_auto_blocked hermes
+printf 'git=bbbb222\n' > "$PREFIX/BUILD"
 : > "$work/said"
 yes "... it is a retry, and says so with the earlier reason" hi_retrying hermes
-has "... once" "trying it again now, once" "$(said)"
+has "... without a one-try limit" "trying it again now." "$(said)"
 : > "$work/log/run"
 reconcile_harness_isolation
 has "reconcile of the new build starts the move, as an automatic one" "--setenv=HI_AUTO=1" "$(cat "$work/log/run")"
@@ -266,9 +328,9 @@ echo "-- an unknown build is not the same build"
 reset; disk 99999999; : > "$PREFIX/BUILD"
 hi_note_failure hermes "its installer stopped"
 has "a failure with no git= in BUILD is noted as build unknown" "build unknown" "$(cat "$HI_STATE/hermes.failed")"
-no "... and is not blocked (it retries once per run)" hi_auto_blocked hermes
+yes "... and also observes the retry delay" hi_auto_blocked hermes
 : > "$work/log/run"; reconcile_harness_isolation
-has "... reconcile starts the move" "migrate-harnesses" "$(cat "$work/log/run")"
+is "... reconcile waits for the retry delay" "" "$(cat "$work/log/run")"
 printf 'git=cccc333\n' > "$PREFIX/BUILD"
 no "a note that says unknown is not the same as a known build" hi_auto_blocked hermes
 reset; printf 'git=cccc333\n' > "$PREFIX/BUILD"; hi_note_failure hermes "x"; : > "$PREFIX/BUILD"

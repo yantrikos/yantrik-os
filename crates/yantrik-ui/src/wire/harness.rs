@@ -6,6 +6,8 @@
 //!
 //! The [`Host`] lives for the life of the shell and is reachable through [`host`], for this wiring and `crate::control`.
 
+mod hermes_move;
+
 use std::sync::{Arc, OnceLock};
 
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -275,7 +277,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let host = host.clone();
         ui.on_install_harness(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            let outcome = manifest(&id).and_then(|m| crate::harness_install::install(&m));
+            let outcome = if id.as_str() == "hermes" && crate::provider_handoff::hermes_needs_move() {
+                crate::harness_install::move_hermes()
+            } else {
+                install(&id)
+            };
             report(&ui, &id, outcome);
             // Straight away rather than on the next tick: two seconds between pressing a button
             // and the row changing is two seconds in which it looks like nothing happened, and
@@ -536,6 +542,7 @@ fn publish(ui: &App, host: &Host) {
     let entries = crate::capture::reader_minds::noted(host.list());
     let active = host.active_id();
 
+    hermes_move::move_notice(ui, entries.iter().any(|e| e.id == "hermes"));
     let rows: Vec<HarnessData> = entries
         .iter()
         .map(|e| HarnessData {
@@ -634,7 +641,12 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
         // A job's outcome stops being news once the harness it was for is answering questions. The
         // row is about the present, and "install finished" on a mind that is now attached is the
         // page still talking about five minutes ago.
-        let attached: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+        // A failed move can reattach the personal gateway. Keep its failure visible.
+        let needs_move = crate::provider_handoff::hermes_needs_move();
+        let attached: Vec<String> = entries.iter()
+            .filter(|e| !needs_move || e.id != "hermes")
+            .map(|e| e.id.clone())
+            .collect();
         crate::harness_install::clear_settled(&attached);
 
         let machine = harness_catalogue::machine(crate::harness_install::views());
@@ -650,6 +662,9 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
                     if !line.is_empty() {
                         row.provider_line = line;
                     }
+                }
+                if row.id == "hermes" && needs_move {
+                    hermes_move::offer(&mut row, &machine);
                 }
                 let row = crate::harness_request::warned(row);
                 let details = harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id));
