@@ -7,14 +7,20 @@
 //! - Streams LLM response → sentence-split → TTS for low latency
 //! - Injects OS context (active app, selection, etc.) into each turn
 //!
-//! All processing is local — Whisper STT on GPU, LLM via Ollama, system TTS.
-//! No internet required.
+//! All processing is local — Whisper STT on CPU and the image's own Piper voice. No internet required.
+//!
+//! A spoken request is the person's turn to the chosen mind (#1786): the transcript goes through
+//! the Lens's own send (`wire/chat.rs` `dispatch`) marked `turn_source::spoken`, so Talk 1,
+//! cards and receipts work by voice as by typing. Minds get the text only. The microphone stream
+//! is paused and its samples dropped unless push-to-talk or follow mode has it open; nothing is
+//! written to disk. The pure rules (gate, pipeline, plain-reply test) are `yantrik_companion::spoken`.
 //!
 //! LAZY INITIALIZATION: Models (Whisper, TTS) and audio devices are only loaded
 //! on first activation, not at boot. This avoids blocking the UI during startup
 //! and gracefully handles VMs without audio hardware.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use yantrik_companion::spoken::{plain_reply_for_speech, Unavailable};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -26,6 +32,31 @@ use yantrik_ml::{TTSEngine, WhisperEngine};
 
 use crate::bridge::CompanionBridge;
 use crate::App;
+
+// ─── Reply hand-back and the microphone record ──────────────────────────────
+
+/// Where the Lens hands the finished reply of a turn the person said aloud (one-shot).
+static REPLY_WANTED: Mutex<Option<crossbeam_channel::Sender<String>>> = Mutex::new(None);
+/// Whether the microphone was opened on this machine today (day number); the audio itself is never recorded.
+static MIC_USED_DAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn today_number() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400 + 1)
+}
+
+/// Whether the microphone was used today, for "What left this machine" (it says: locally only).
+pub fn mic_used_today() -> bool {
+    MIC_USED_DAY.load(Ordering::Relaxed) == today_number()
+}
+
+/// Called by the Lens when a reply finishes: if the person spoke this turn, the voice runtime gets the words.
+pub fn offer_reply(text: &str) {
+    if let Ok(mut slot) = REPLY_WANTED.lock() {
+        if let Some(tx) = slot.take() {
+            let _ = tx.send(text.to_string());
+        }
+    }
+}
 
 // ─── Voice mode state machine ───────────────────────────────────────────────
 
@@ -245,6 +276,25 @@ enum SmartTTS {
     System(TTSEngine),
 }
 
+impl AudioPipeline {
+    fn open_mic(&self) {
+        if !self.capturing.swap(true, Ordering::SeqCst) {
+            MIC_USED_DAY.store(today_number(), Ordering::Relaxed);
+            let _ = self._input_stream.play();
+        }
+    }
+
+    /// Shut: the stream pauses, the callback drops anything still arriving, and the buffer is emptied.
+    fn close_mic(&self) {
+        if self.capturing.swap(false, Ordering::SeqCst) {
+            let _ = self._input_stream.pause();
+            if let Ok(mut buf) = self.audio_buffer.lock() {
+                buf.clear();
+            }
+        }
+    }
+}
+
 impl SmartTTS {
     fn speak(&self, text: &str, params: Option<&yantrik_ml::VoiceParams>) -> anyhow::Result<()> {
         match self {
@@ -266,8 +316,11 @@ struct AudioPipeline {
     stt: WhisperEngine,
     tts: SmartTTS,
     audio_buffer: Arc<Mutex<Vec<f32>>>,
+    #[allow(dead_code)]
     mic_energy: Arc<Mutex<f32>>,
     _input_stream: cpal::Stream, // kept alive via ownership
+    /// Samples are kept only while this is true; the stream is paused with it.
+    capturing: Arc<AtomicBool>,
     mic_sample_rate: u32,
     whisper_sample_rate: u32,
     chunk_samples: usize,
@@ -277,13 +330,22 @@ struct AudioPipeline {
 fn init_audio_pipeline(voice_config: &VoiceConfig) -> anyhow::Result<AudioPipeline> {
     // Load Whisper STT
     tracing::info!("Voice: loading STT engine...");
-    let stt = if let Some(ref dir) = voice_config.whisper_model_dir {
-        tracing::info!(dir, "Voice: loading Whisper from directory");
-        WhisperEngine::from_dir(std::path::Path::new(dir))?
-    } else {
-        tracing::info!(model = voice_config.whisper_model, "Voice: loading Whisper from Hub");
-        WhisperEngine::from_hub(&voice_config.whisper_model)?
-    };
+    // No model, no hearing: said in one sentence in the Lens, never fetched from the internet at the
+    // moment of speaking. A machine with a model directory uses only that.
+    let stt = match voice_config.whisper_model_dir {
+        Some(ref dir) => {
+            tracing::info!(dir, "Voice: loading Whisper from directory");
+            WhisperEngine::from_dir(std::path::Path::new(dir))
+        }
+        None => {
+            tracing::info!(model = voice_config.whisper_model, "Voice: loading Whisper from Hub");
+            WhisperEngine::from_hub(&voice_config.whisper_model)
+        }
+    }
+    .map_err(|e| {
+        tracing::error!("Voice: speech model unavailable: {e:#}");
+        anyhow::anyhow!(Unavailable::NoModel.sentence())
+    })?;
 
     // Load TTS — try Piper (neural) first, fall back to system TTS
     tracing::info!("Voice: loading TTS engine...");
@@ -303,11 +365,13 @@ fn init_audio_pipeline(voice_config: &VoiceConfig) -> anyhow::Result<AudioPipeli
 
     // Set up microphone
     let host = cpal::default_host();
-    let input_device = host
-        .default_input_device()
-        .ok_or_else(|| anyhow::anyhow!("no microphone found"))?;
+    let no_mic = |why: String| {
+        tracing::error!("Voice: microphone unavailable: {why}");
+        anyhow::anyhow!(Unavailable::NoMicrophone.sentence())
+    };
+    let input_device = host.default_input_device().ok_or_else(|| no_mic("no input device".into()))?;
 
-    let input_config = input_device.default_input_config()?;
+    let input_config = input_device.default_input_config().map_err(|e| no_mic(e.to_string()))?;
     let mic_sample_rate = input_config.sample_rate().0;
     let mic_channels = input_config.channels() as usize;
     tracing::info!(sample_rate = mic_sample_rate, channels = mic_channels, "Voice: mic configured");
@@ -317,6 +381,8 @@ fn init_audio_pipeline(voice_config: &VoiceConfig) -> anyhow::Result<AudioPipeli
 
     let mic_energy: Arc<Mutex<f32>> = Arc::new(Mutex::new(0.0));
     let energy_clone = mic_energy.clone();
+    let capturing = Arc::new(AtomicBool::new(false));
+    let capturing_cb = capturing.clone();
 
     let stream_config = cpal::StreamConfig {
         channels: input_config.channels(),
@@ -327,6 +393,10 @@ fn init_audio_pipeline(voice_config: &VoiceConfig) -> anyhow::Result<AudioPipeli
     let input_stream = input_device.build_input_stream(
         &stream_config,
         move |data: &[f32], _: &cpal::InputCallbackInfo| {
+            // Shut means unseen: not even the level is read.
+            if !capturing_cb.load(Ordering::SeqCst) {
+                return;
+            }
             let mono: Vec<f32> = if mic_channels > 1 {
                 data.chunks(mic_channels)
                     .map(|frame| frame.iter().sum::<f32>() / mic_channels as f32)
@@ -350,9 +420,11 @@ fn init_audio_pipeline(voice_config: &VoiceConfig) -> anyhow::Result<AudioPipeli
             tracing::error!("Microphone error: {err}");
         },
         None,
-    )?;
+    )
+    .map_err(|e| no_mic(e.to_string()))?;
 
-    input_stream.play()?;
+    // Built shut: nothing is heard until push-to-talk (or follow mode) opens it.
+    let _ = input_stream.pause();
 
     let chunk_duration_ms: u64 = 100;
     let chunk_samples = (mic_sample_rate as u64 * chunk_duration_ms / 1000) as usize;
@@ -366,6 +438,7 @@ fn init_audio_pipeline(voice_config: &VoiceConfig) -> anyhow::Result<AudioPipeli
         audio_buffer,
         mic_energy,
         _input_stream: input_stream,
+        capturing,
         mic_sample_rate,
         whisper_sample_rate,
         chunk_samples,
@@ -418,14 +491,14 @@ fn voice_runtime_loop(
                                 tracing::error!("Voice: audio init failed: {e}");
                                 tracing::error!("Voice: voice interaction unavailable (no audio hardware?)");
                                 init_failed = true;
-                                // Show brief error toast via UI
+                                // Said in the Lens in one sentence; never a silent failure (#1786).
                                 let weak = ui_weak.clone();
-                                let err_msg = format!("Voice unavailable: {e}");
+                                let err_msg = e.to_string();
                                 let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                                     if let Some(ui) = weak.upgrade() {
                                         ui.set_voice_active(false);
-                                        ui.set_voice_response(err_msg.into());
                                     }
+                                    crate::streaming::say(&weak, None, "desktop", &err_msg);
                                 });
                                 state.finish_starting();
                                 continue;
@@ -440,11 +513,12 @@ fn voice_runtime_loop(
                     if pipeline.is_some() {
                         state.set_mode(VoiceMode::Listening);
                         set_voice_ui(&ui_weak, VoiceMode::Listening, "", "");
-                        // Clear stale audio
+                        // Push-to-talk: open the microphone, with nothing stale in the buffer.
                         if let Some(ref p) = pipeline {
                             if let Ok(mut buf) = p.audio_buffer.lock() {
                                 buf.clear();
                             }
+                            p.open_mic();
                         }
                         if let Some(ref mut v) = vad {
                             v.reset();
@@ -463,9 +537,16 @@ fn voice_runtime_loop(
         // ── Mode-specific logic ──
         match current_mode {
             VoiceMode::Idle => {
+                // Idle means the microphone is shut.
+                if let Some(ref p) = pipeline {
+                    p.close_mic();
+                }
                 // Check if we should enter follow mode
                 if let Some(deadline) = follow_mode_deadline {
                     if Instant::now() < deadline {
+                        if let Some(ref p) = pipeline {
+                            p.open_mic();
+                        }
                         state.set_mode(VoiceMode::Following);
                         set_voice_ui(&ui_weak, VoiceMode::Following, "", "");
                         continue;
@@ -581,110 +662,56 @@ fn voice_runtime_loop(
                         tracing::info!(text = %text, "Voice: transcribed");
                         set_voice_ui(&ui_weak, VoiceMode::Processing, &text, "");
 
-                        // ── Build context-enriched message ──
-                        let os_context = state.take_context();
-                        let conv_context = build_conversation_context(&conversation_history);
-                        let enriched_message = build_voice_message(&text, &os_context, &conv_context);
-
-                        // ── Send to LLM (streaming) ──
-                        let token_rx = bridge.send_person_message(enriched_message);
+                        // ── The person's turn, to the chosen mind (#1786) ──
+                        // The transcript goes through the Lens's own send, marked as the person's own
+                        // spoken words: same road as typed text (`wire/chat.rs` dispatch), so whichever
+                        // mind is chosen answers it, Talk 1 works, and the Lens shows the transcript as
+                        // the person's message. The mind gets this text and never any audio.
+                        let _ = state.take_context();
+                        let (reply_tx, reply_rx) = crossbeam_channel::bounded::<String>(1);
+                        if let Ok(mut slot) = REPLY_WANTED.lock() {
+                            *slot = Some(reply_tx);
+                        }
+                        {
+                            let weak = ui_weak.clone();
+                            let said = text.clone();
+                            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+                                if let Some(ui) = weak.upgrade() {
+                                    crate::turn_source::spoken(|| ui.invoke_send_message(said.into()));
+                                }
+                            });
+                        }
+                        // The turn's own narration shows in the Lens; here we only wait for the finished
+                        // words, which are spoken only when short and plain.
                         let mut response_text = String::new();
-                        let mut sentences_spoken = 0usize;
-                        let mut tts_buffer = String::new();
-
-                        state.set_mode(VoiceMode::Speaking);
-
-                        // Get bond level for voice adaptation
-                        let bond_rx = bridge.request_bond_level();
-                        let bond_level = bond_rx
-                            .recv_timeout(Duration::from_secs(2))
-                            .unwrap_or(yantrik_companion::bond::BondLevel::Stranger);
-                        let profile = voice_profile_for_bond(&bond_level);
-                        let params = profile.to_voice_params();
-
-                        // ── Stream response → sentence-split → TTS ──
                         let mut barged_in = false;
-
-                        loop {
-                            // Check barge-in
-                            if state.take_stop_tts() || check_barge_in(&p.mic_energy) {
+                        let waited = Instant::now();
+                        let reply = loop {
+                            if state.is_shutdown() || state.take_stop_tts() {
                                 barged_in = true;
-                                tracing::info!("Voice: barge-in detected");
-                                break;
+                                break None;
                             }
-
-                            match token_rx.recv_timeout(Duration::from_millis(50)) {
-                                Ok(token) => {
-                                    if token == "__DONE__" || token == "__REPLACE__" {
-                                        if token == "__REPLACE__" {
-                                            response_text.clear();
-                                            continue;
-                                        }
-                                        break;
-                                    }
-                                    response_text.push_str(&token);
-                                    tts_buffer.push_str(&token);
-
-                                    // Try to speak complete sentences incrementally
-                                    if let Some(pos) = find_sentence_break(&tts_buffer) {
-                                        let sentence = tts_buffer[..pos].trim().to_string();
-                                        tts_buffer = tts_buffer[pos..].to_string();
-
-                                        if sentence.len() > 2 {
-                                            set_voice_ui(
-                                                &ui_weak,
-                                                VoiceMode::Speaking,
-                                                &text,
-                                                &response_text,
-                                            );
-
-                                            if let Err(e) = p.tts.speak(&sentence, Some(&params)) {
-                                                tracing::warn!("TTS failed: {e}");
-                                            }
-                                            sentences_spoken += 1;
-
-                                            // Check barge-in after each sentence
-                                            if state.take_stop_tts() || check_barge_in(&p.mic_energy)
-                                            {
-                                                barged_in = true;
-                                                tracing::info!(
-                                                    "Voice: barge-in after sentence {sentences_spoken}"
-                                                );
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-                                Err(_) => break,
+                            match reply_rx.recv_timeout(Duration::from_millis(50)) {
+                                Ok(r) => break Some(r),
+                                Err(crossbeam_channel::RecvTimeoutError::Timeout) if waited.elapsed() < Duration::from_secs(180) => continue,
+                                Err(_) => break None,
                             }
+                        };
+                        if let Ok(mut slot) = REPLY_WANTED.lock() {
+                            slot.take();
                         }
-
-                        // Speak any remaining text in buffer
-                        if !barged_in {
-                            let remaining = tts_buffer.trim().to_string();
-                            if remaining.len() > 2 {
-                                set_voice_ui(
-                                    &ui_weak,
-                                    VoiceMode::Speaking,
-                                    &text,
-                                    &response_text,
-                                );
-                                if let Err(e) = p.tts.speak(&remaining, Some(&params)) {
-                                    tracing::warn!("TTS failed: {e}");
-                                }
+                        if let Some(words) = reply.as_deref().and_then(plain_reply_for_speech) {
+                            let bond_level = bridge
+                                .request_bond_level()
+                                .recv_timeout(Duration::from_secs(2))
+                                .unwrap_or(yantrik_companion::bond::BondLevel::Stranger);
+                            let params = voice_profile_for_bond(&bond_level).to_voice_params();
+                            state.set_mode(VoiceMode::Speaking);
+                            set_voice_ui(&ui_weak, VoiceMode::Speaking, &text, &words);
+                            if let Err(e) = p.tts.speak(&words, Some(&params)) {
+                                tracing::warn!("TTS failed: {e}");
                             }
-                        }
-
-                        // Drain remaining tokens if barged in
-                        if barged_in {
-                            while let Ok(token) = token_rx.recv_timeout(Duration::from_millis(10))
-                            {
-                                if token == "__DONE__" {
-                                    break;
-                                }
-                                response_text.push_str(&token);
-                            }
+                            response_text = words;
                         }
 
                         // ── Update conversation history ──
@@ -734,6 +761,7 @@ fn voice_runtime_loop(
 
 // ─── Barge-in detection ─────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn check_barge_in(mic_energy: &Arc<Mutex<f32>>) -> bool {
     mic_energy
         .lock()
@@ -744,6 +772,7 @@ fn check_barge_in(mic_energy: &Arc<Mutex<f32>>) -> bool {
 
 // ─── Sentence splitting ─────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn find_sentence_break(text: &str) -> Option<usize> {
     for (i, ch) in text.char_indices() {
         if matches!(ch, '.' | '!' | '?' | '\n') {
@@ -758,6 +787,7 @@ fn find_sentence_break(text: &str) -> Option<usize> {
 
 // ─── Context building ───────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 fn build_conversation_context(history: &[(String, String)]) -> String {
     if history.is_empty() {
         return String::new();
@@ -770,6 +800,7 @@ fn build_conversation_context(history: &[(String, String)]) -> String {
     ctx
 }
 
+#[allow(dead_code)]
 fn build_voice_message(user_text: &str, os_context: &str, conv_context: &str) -> String {
     let mut msg = String::new();
 

@@ -28,6 +28,35 @@ thread_local! {
     /// from the exchange, the narrative) is the turn's own tail, not work started beside it.
     static IN_PERSONS_TURN: Cell<u32> = const { Cell::new(0) };
     static FROM_THE_SOCKET: Cell<bool> = const { Cell::new(false) };
+    /// The turn being sent from this thread is the person's own words, said aloud (#1786).
+    static SPOKEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f`, the Lens's own send callback, for words the person said: after push-to-talk and
+/// speech-to-text, the transcript goes the same way typed text does and is the person's own turn.
+/// Only the voice runtime calls this, with its own transcript; a program on the socket cannot, and
+/// `from_the_socket` wins if both are set.
+pub fn spoken<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SPOKEN.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(SPOKEN.with(|c| c.replace(true)));
+    f()
+}
+
+/// Where the words of the turn being sent from this thread came from.
+pub fn source() -> yantrik_companion::spoken::Source {
+    use yantrik_companion::spoken::Source;
+    if FROM_THE_SOCKET.with(Cell::get) {
+        Source::Program
+    } else if SPOKEN.with(Cell::get) {
+        Source::Spoken
+    } else {
+        Source::Typed
+    }
 }
 
 /// Run `f`, the shell's own callback, for a caller that is not at the keyboard: whatever turn it
@@ -134,6 +163,18 @@ mod tests {
             assert!(!typed(), "the inner scope does not end the outer one");
         });
         assert!(typed(), "the mark ends with the call");
+    }
+
+    #[test]
+    fn a_spoken_turn_is_the_persons_and_a_program_never_is() {
+        use yantrik_companion::spoken::Source;
+        assert_eq!(source(), Source::Typed);
+        spoken(|| {
+            assert_eq!(source(), Source::Spoken);
+            assert!(typed(), "spoken words are the person's own, as typed ones are");
+            from_the_socket(|| assert_eq!(source(), Source::Program, "a program's text is never spoken"));
+        });
+        assert_eq!(source(), Source::Typed, "the mark ends with the call");
     }
 
     #[test]

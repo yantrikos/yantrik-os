@@ -445,6 +445,12 @@ fn pump(
             Took::Done => {
                 if let Some(model) = model {
                     reply.borrow().finish(model);
+                    // A turn the person said aloud may be answered aloud, if the words are plain (#1786).
+                    if reply.borrow().bubble.here() {
+                        if let Some(row) = model.row_data(reply.borrow().bubble.row) {
+                            crate::voice::offer_reply(&row.content);
+                        }
+                    }
                 }
                 // What the OS's record says this turn made is read off this thread and joins the
                 // reply between its steps and its words (`wire::lens_deeds`).

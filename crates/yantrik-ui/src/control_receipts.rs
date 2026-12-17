@@ -279,6 +279,11 @@ pub fn left_today(for_agent: bool) -> Value {
     }
     let mut v = counts;
     v["sentence"] = json!(crate::left_today::sentence(&sends, connections.as_deref()));
+    // The microphone is local: used today means the line says so, never that anything left (#1786).
+    if crate::voice::mic_used_today() {
+        v["microphone"] = json!(yantrik_companion::spoken::MIC_LINE);
+        v["sentence"] = json!(format!("{} {}", v["sentence"].as_str().unwrap_or_default(), yantrik_companion::spoken::MIC_LINE));
+    }
     v
 }
 

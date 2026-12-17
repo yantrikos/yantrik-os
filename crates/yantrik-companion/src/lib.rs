@@ -95,6 +95,7 @@ pub mod tools;
 pub mod urge_selector;
 pub mod urges;
 pub mod user_model;
+pub mod spoken;
 pub mod voice;
 pub mod whatsapp;
 pub mod cognitive_router;
