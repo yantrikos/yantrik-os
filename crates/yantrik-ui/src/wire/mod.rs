@@ -52,6 +52,7 @@ mod files_gone;
 /// all run their decision through here (#233).
 pub mod open_with;
 pub(crate) mod chat;
+mod lens_provider;
 mod clipboard;
 pub(crate) mod shell_overlays;
 mod cheat_sheet;

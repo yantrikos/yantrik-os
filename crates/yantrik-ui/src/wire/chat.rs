@@ -11,6 +11,7 @@ use slint::{ComponentHandle, Timer};
 
 use crate::app_context::AppContext;
 use crate::bridge::{CompanionBridge, Served};
+use super::lens_provider;
 use crate::{apps, lens, streaming, App};
 
 /// What the desktop tells a mind about where a turn came from: facts about the machine, as JSON.
@@ -107,13 +108,30 @@ fn builtin_turn(
                 said.push_str(&token);
                 replace_next = false;
             }
-            if tx.send(token).is_err() {
-                return;
-            }
             if end {
                 done = true;
                 break;
             }
+            if tx.send(token).is_err() {
+                return;
+            }
+        }
+        // The worker sends the model outcome before DONE. Replace the offline
+        // fallback in this bubble before the pump commits it to the transcript.
+        let served = by_model.try_recv();
+        if done {
+            let builtin = super::harness::BUILTIN_ID;
+            match &served {
+                Ok(Served::Unreachable(_)) => {
+                    failed = true;
+                    said = lens_provider::offer(builtin);
+                    let _ = tx.send("__REPLACE__".into());
+                    let _ = tx.send(said.clone());
+                }
+                Ok(Served::Model) if !failed && !said.trim().is_empty() => lens_provider::record(builtin, true),
+                _ => {}
+            }
+            let _ = tx.send("__DONE__".into());
         }
         if done && !failed {
             bridge.score_conversation_turn(asked);
@@ -122,7 +140,7 @@ fn builtin_turn(
         // A guard warning or a router reply is not a model's either (`without_model`), and
         // only the not-set-up reply itself means nothing is set up.
         // A model that thought and gave no answer is told as that, with what to do about it.
-        let outcome = match by_model.try_recv() {
+        let outcome = match served {
             Ok(Served::Model) if done && !failed && !said.trim().is_empty() => Ok(()),
             Ok(Served::NoModel) if said.trim() == yantrik_ml::not_set_up::NOT_SET_UP.trim() => {
                 Err(super::onboarding::NOT_SET_UP_SENTENCE.to_string())
@@ -131,7 +149,7 @@ fn builtin_turn(
             // provider's own reason for refusing the request.
             Ok(Served::ModelFailed(_)) if !said.trim().is_empty() => Err(said.trim().to_string()),
             Ok(Served::ModelFailed(_)) => Err(yantrik_ml::THOUGHT_WITHOUT_ANSWER.to_string()),
-            Ok(Served::Unreachable(why)) => Err(super::onboarding::unreachable_sentence(&why)),
+            Ok(Served::Unreachable(_)) => Err(said),
             _ => Err(super::onboarding::NO_ANSWER_SENTENCE.to_string()),
         };
         super::onboarding::first_chat_ended(&weak, outcome);
@@ -277,6 +295,7 @@ fn dispatch(
         turn = turn.with_options(options);
     }
     crate::picker::files_sent(ui_weak);
+    let answering = active.clone();
     let answer = host.send(turn);
     // The same turn, recorded as this mind's agent on the Agents screen; the answer passes through.
     let answer = crate::agents::feed::lens_turn(&host.active_id(), text, answer, typed);
@@ -308,6 +327,11 @@ fn dispatch(
                 // and no reason.
                 yantrik_harness::Chunk::Failed(why) => {
                     answered = false;
+                    let why = if lens_provider::transport_failure(&why) {
+                        lens_provider::offer(&answering)
+                    } else {
+                        why
+                    };
                     tx.send("__REPLACE__".to_string()).and_then(|_| tx.send(why))
                 }
                 // What the agent is doing — a tool call's card, its output, its thinking. The
@@ -345,6 +369,7 @@ fn dispatch(
         // ends, so this is where its turn counts — as `builtin_turn` does for the built-in.
         // Acts on the control surface are not scored: those are the mind working, not the
         // person talking.
+        lens_provider::record(&answering, answered && said);
         if answered {
             bridge.score_conversation_turn(asked);
         }
@@ -399,11 +424,19 @@ pub fn resume_in_lens(
     streams: &streaming::Streams,
 ) {
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
+    let answering = mind.to_string();
     std::thread::spawn(move || {
         while let Ok(chunk) = answer.recv() {
             let sent = match chunk {
                 yantrik_harness::Chunk::Text(t) => tx.send(t),
-                yantrik_harness::Chunk::Failed(why) => tx.send("__REPLACE__".to_string()).and_then(|_| tx.send(why)),
+                yantrik_harness::Chunk::Failed(why) => {
+                    let why = if lens_provider::transport_failure(&why) {
+                        lens_provider::offer(&answering)
+                    } else {
+                        why
+                    };
+                    tx.send("__REPLACE__".to_string()).and_then(|_| tx.send(why))
+                }
                 yantrik_harness::Chunk::Event(_) => Ok(()),
             };
             if sent.is_err() {
