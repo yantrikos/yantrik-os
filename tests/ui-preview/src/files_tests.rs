@@ -67,7 +67,8 @@ pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Err
     key(window, "/tmp".into());
     key(window, "\n".into());
     assert_eq!(ui.get_action(), "path:/tmp");
-    click(window, 540., 24.);
+    // At 800px the first action in the shared bar is New folder, then Preview and New file.
+    click(window, 355., 24.);
     draw();
     key(window, "New folder test".into());
     key(window, "\n".into());

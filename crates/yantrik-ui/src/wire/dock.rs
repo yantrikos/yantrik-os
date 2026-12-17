@@ -1444,6 +1444,8 @@ mod tests {
                 let dir = name.strip_prefix("yantrik-")?.strip_suffix(".desktop")?.to_string();
                 apps.join(&dir).join("src").is_dir().then_some(dir)
             })
+            // The shell owns Files' actions. Its desktop entry identifies the window only.
+            .filter(|dir| dir != "files")
             .filter(|dir| !found.iter().any(|(d, _)| d == dir) && !NOT_OPENED_BY_ANYONE.contains(&dir.as_str()))
             .collect();
         assert!(
@@ -1499,6 +1501,10 @@ mod tests {
     #[test]
     fn files_launches_as_a_window_but_only_the_shell_publishes_its_actions() {
         let files = include_str!("../../../../apps/files/src/lib.rs");
+        let desktop = include_str!("../../../../apps/desktop-files/yantrik-files.desktop");
+        assert!(desktop.lines().any(|l| l == "NoDisplay=true"));
+        assert!(desktop.lines().any(|l| l == "Exec=/opt/yantrik/bin/yos act shell show_screen screen=files"));
+        assert!(!desktop.contains("X-Yantrik-Surface="));
         assert_eq!(framework_id(files), None);
         assert!(files.contains("const PUBLISH_SURFACE: bool = false;"));
         assert_eq!(route("files"), Some(Launch::Files));

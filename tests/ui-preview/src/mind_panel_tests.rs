@@ -232,7 +232,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         click(w, x, 50.);
         draw();
     }
-    assert_eq!(ui.get_current_screen(), 16, "the far right of the title-bar row is the panel's room, not About' ×");
+    assert_eq!(ui.get_current_screen(), 16, "the far right of the title-bar row is the panel's room, not About's ×");
     ui.global::<MindPanelState>().set_elsewhere_expanded(false);
 
     // The desktop in the light theme, and in agent mode (where the machine's load and services live).
