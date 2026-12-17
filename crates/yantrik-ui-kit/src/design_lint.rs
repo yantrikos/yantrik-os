@@ -487,7 +487,7 @@ fn the_reveal_bar_shows_only_without_the_kit_bar_and_while_on() {
     assert!(bar > content, "drawn after the content, so over it");
     assert!(window[..bar].matches("opacity: root.dims-by-row ? 1.0 : Reveal.rest;").count() == 1, "the dim is on the content only");
     let after_content = &window[content..bar];
-    assert!(after_content.contains("\n    }\n"), "the content's rectangle is closed before the bar: it is not dimmed with it");
+    assert!(after_content.lines().any(|line| line.trim() == "}"), "the content's rectangle is closed before the bar: it is not dimmed with it");
 }
 
 /// The kit moves on one set of motion tokens (#1618): its `raw-motion` count is 0, and there is no

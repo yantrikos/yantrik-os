@@ -45,6 +45,10 @@ yantrik-file-follow = { workspace = true }
 signal-hook = { workspace = true }
 libc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay-client-toolkit = { version = "=0.19.2", default-features = false, features = ["frame-state"] }
+softbuffer = { version = "=0.4.8", default-features = false, features = ["wayland"] }
+
 [dev-dependencies]
 # The headless harness the core tests run on (a dev-dependency cycle cargo allows), with the
 # window manager's word on activation that tests/windows.rs gives.

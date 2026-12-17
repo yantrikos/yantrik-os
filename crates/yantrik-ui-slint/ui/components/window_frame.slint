@@ -116,21 +116,11 @@ export component WindowFrame inherits Rectangle {
     // answer being an accident of which file somebody edited last.
     in property <bool> content-has-controls: false;
 
-    // Glass body — semi-transparent deep background. Slint's software renderer (GPU-less machines, VM 520) paints a gradient
-    // fill as a square inside the rounded border (#172), so a rounded window's fill is solid.
-    background: Theme.bg-deep.transparentize(9%);
-    border-radius: root.is-maximized ? 0px : 12px;
+    // Embedded Files and Settings share the native floating outline. Keep
+    // fullscreen work areas flush. The desktop behind the arcs stays visible.
+    border-radius: root.is-maximized ? 0px : Theme.window-radius;
     clip: true;
-    drop-shadow-blur: root.is-maximized ? 0px : 24px;
-    drop-shadow-color: root.is-maximized ? transparent : Theme.overlay-shadow;
-    border-width: root.is-maximized ? 0px : 1px;
-    border-color: root.is-maximized ? transparent : @linear-gradient(180deg,
-        Theme.border-strong 0%,
-        Theme.separator 50%,
-        Theme.border-subtle 100%
-    );
-
-    animate border-radius, drop-shadow-blur, border-width { duration: 200ms; easing: ease-out; }
+    Rectangle { background: Theme.bg-deep.transparentize(9%); }
 
     VerticalLayout {
         spacing: 0px;
@@ -149,17 +139,11 @@ export component WindowFrame inherits Rectangle {
         // A floating window still gets the bar, because that is where its drag handle and its
         // controls live and there is nothing else to move it by.
         //
-        // The frame's `clip: true` does not round what it clips under the software renderer, so
-        // the bar rounds its own top corners to match the frame's, and its fill is solid for the
-        // same reason as the frame's (#172).
-        //
         // Restored or maximised, a screen whose own header carries the window's buttons
         // (content-has-controls) gets no bar from here. Drawing one when restored put the frame's
         // bar above the screen's header: two bars on every floating window.
         if !root.content-has-controls : Rectangle {
             height: 36px;
-            border-top-left-radius: root.is-maximized ? 0px : 12px;
-            border-top-right-radius: root.is-maximized ? 0px : 12px;
             background: Theme.bg-surface.transparentize(44%);
 
             // Top edge reflection
@@ -289,6 +273,12 @@ export component WindowFrame inherits Rectangle {
     }
 
     // ── Resize handles (only when not maximized) ──
+
+    if !root.is-maximized : Rectangle {
+        border-radius: Theme.window-radius;
+        border-width: 1px;
+        border-color: Theme.focus-rim;
+    }
 
     // N (top edge)
     if !root.is-maximized : ResizeHandle {

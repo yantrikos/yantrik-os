@@ -23,6 +23,13 @@ use super::XdgSurface;
 
 pub(super) mod inner;
 
+#[cfg(feature = "frame-state")]
+thread_local! {
+    // Only the last acknowledged state, never a half-received configure.
+    static FRAMES: std::cell::RefCell<std::collections::HashMap<usize, (Weak<WindowInner>, WindowConfigure)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 /// Handler for toplevel operations on a [`Window`].
 pub trait WindowHandler: Sized {
     /// Request to close a window.
@@ -186,6 +193,27 @@ pub enum WindowDecorations {
 pub struct Window(pub(super) Arc<WindowInner>);
 
 impl Window {
+    #[cfg(feature = "frame-state")]
+    fn remember_configure(&self, configure: &WindowConfigure) {
+        use wayland_client::Proxy;
+        let id = self.wl_surface().id().as_ptr() as usize;
+        FRAMES.with(|frames| {
+            let mut frames = frames.borrow_mut();
+            frames.retain(|_, (window, _)| window.strong_count() != 0);
+            frames.insert(id, (Arc::downgrade(&self.0), configure.clone()));
+        });
+    }
+
+    /// The configured toplevel for a live wl_surface handle on the dispatch thread.
+    #[cfg(feature = "frame-state")]
+    pub fn configured(surface: usize) -> Option<(Self, WindowConfigure)> {
+        FRAMES.with(|frames| {
+            let frames = frames.borrow();
+            let (weak, configure) = frames.get(&surface)?;
+            Some((Window(weak.upgrade()?), configure.clone()))
+        })
+    }
+
     pub fn from_xdg_toplevel(toplevel: &xdg_toplevel::XdgToplevel) -> Option<Window> {
         toplevel.data::<WindowData>().and_then(|data| data.0.upgrade()).map(Window)
     }

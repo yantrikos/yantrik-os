@@ -28,6 +28,7 @@ export component AppFrame inherits Rectangle {
     in property <bool> active: true;
     // Maximised, tiled or fullscreen: the edges are the screen's, so no rim.
     in property <bool> flush: false;
+    out property <length> corner-radius: root.flush ? 0px : Theme.window-radius;
     // Immersive overlay bar: the body starts at zero and the bar floats over it.
     in property <bool> overlay-bar: false;
     // The body's own dimming (Y held), 1.0 at rest.
@@ -55,6 +56,7 @@ export component AppFrame inherits Rectangle {
     if !root.flush : Rectangle {
         width: root.width;
         height: root.height;
+        border-radius: root.corner-radius;
         border-width: 1px;
         border-color: root.active ? Theme.focus-rim : Theme.inactive-rim;
     }

@@ -13,12 +13,19 @@
 // Each app exports it (`export { WindowChrome } from "app_window.slint";`) so the runtime can
 // find it.
 
+import { Theme } from "theme.slint";
+
 export global WindowChrome {
+    out property <float> frame-radius: Theme.window-radius / 1px;
     // Kept true to the window by the runtime, which reads the window each time its size changes
     // — the compositor maximises and restores it too (a keyboard shortcut, dragging it to an
     // edge, dragging a maximised window away), and the button has to show the action it will
     // do next.
     in-out property <bool> maximized: false;
+    // Separate from maximized so the maximise button on a snapped window still works.
+    in-out property <bool> tiled: false;
+    in-out property <bool> fullscreen: false;
+    out property <bool> flush: WindowChrome.maximized || WindowChrome.tiled || WindowChrome.fullscreen;
     // This window is the active one. The surfaces tokens read it: the active window's bar is a step
     // brighter and its edge a visible neutral (First light 8). True until the runtime reports otherwise.
     in-out property <bool> active: true;

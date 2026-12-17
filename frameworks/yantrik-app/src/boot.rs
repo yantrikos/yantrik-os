@@ -240,8 +240,8 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RecentLines {
 ///
 /// Our windows told the compositor no app id at all, so labwc's rules and a taskbar knew a window
 /// only by its title (#877). With one, a single labwc rule (`identifier="yantrik-*"`,
-/// config/labwc/rc.xml) reaches every app's windows and none of anybody else's, which is how they
-/// get the compositor's shadow, and a taskbar finds the app's name and icon by the id.
+/// config/labwc/rc.xml) reaches every app's windows and none of anybody else's, which gives them
+/// client-side decorations, and a taskbar finds the app's name and icon by the id.
 ///
 /// The program comes from the framework's list of its apps (`FRAMEWORK_APPS`), which a test in
 /// `yantrik-shell-core` holds to the apps and their desktop files. An id that list does not know
@@ -348,18 +348,13 @@ mod app_id_tests {
         }
     }
 
-    /// The one labwc rule that gives our windows their border and shadow, and that it reaches the
+    /// The one labwc rule that leaves our windows their own frame, and that it reaches the
     /// id of every app: the pattern is the rule's glob, so a renamed id or a changed rule fails.
     #[test]
     fn the_labwc_rule_reaches_every_apps_window() {
         let rc = include_str!("../../../config/labwc/rc.xml");
-        let rule = rc
-            .split("<windowRule identifier=\"yantrik-*\">")
-            .nth(1)
-            .and_then(|after| after.split("</windowRule>").next())
-            .expect("config/labwc/rc.xml has the yantrik-* window rule");
-        assert!(rule.contains(r#"<action name="SetDecorations" decorations="border" forceSSD="yes" />"#), "{rule}");
-        assert!(!rule.contains("serverDecoration"), "it places a window 27px low: {rule}");
+        assert!(rc.contains(r#"<windowRule identifier="yantrik-*" serverDecoration="no" />"#));
+        assert!(!rc.contains(r#"decorations="border" forceSSD="yes""#));
         let prefix = "yantrik-";
         for id in app_ids() {
             assert!(window_app_id(&id).starts_with(prefix), "`{id}` is not matched by yantrik-*");

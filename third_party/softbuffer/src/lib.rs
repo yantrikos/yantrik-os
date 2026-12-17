@@ -14,6 +14,19 @@ mod backends;
 mod error;
 mod util;
 
+// Slint's software renderer supplies premultiplied ARGB. Other users still
+// get XRGB unless they explicitly opt in before allocating the first buffer.
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+thread_local! {
+    static WAYLAND_ALPHA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Use premultiplied ARGB for new Wayland buffers on this UI thread.
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub fn enable_wayland_alpha() {
+    WAYLAND_ALPHA.set(true);
+}
+
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;

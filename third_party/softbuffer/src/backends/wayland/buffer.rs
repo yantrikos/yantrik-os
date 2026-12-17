@@ -79,6 +79,7 @@ pub(super) struct WaylandBuffer {
     pub height: i32,
     released: Arc<AtomicBool>,
     pub age: u8,
+    format: wl_shm::Format,
 }
 
 impl WaylandBuffer {
@@ -94,12 +95,15 @@ impl WaylandBuffer {
         // Create wayland shm pool and buffer
         let pool = shm.create_pool(tempfile.as_fd(), pool_size, qh, ());
         let released = Arc::new(AtomicBool::new(true));
+        let format = wl_shm::Format::Xrgb8888;
+        #[cfg(target_os = "linux")]
+        let format = if crate::WAYLAND_ALPHA.get() { wl_shm::Format::Argb8888 } else { format };
         let buffer = pool.create_buffer(
             0,
             width,
             height,
             width * 4,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             released.clone(),
         );
@@ -115,6 +119,7 @@ impl WaylandBuffer {
             height,
             released,
             age: 0,
+            format,
         }
     }
 
@@ -139,7 +144,7 @@ impl WaylandBuffer {
                 width,
                 height,
                 width * 4,
-                wl_shm::Format::Xrgb8888,
+                self.format,
                 &self.qh,
                 self.released.clone(),
             );

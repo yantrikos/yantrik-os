@@ -118,7 +118,9 @@ impl CompositorState {
     where
         D: Dispatch<wl_surface::WlSurface, SurfaceData> + 'static,
     {
-        self.create_surface_with_data(qh, Default::default())
+        let mut data = SurfaceData::default();
+        data.compositor = Some(self.clone());
+        self.create_surface_with_data(qh, data)
     }
 
     pub fn create_surface_with_data<D, U>(
@@ -137,6 +139,8 @@ impl CompositorState {
 /// Data associated with a [`WlSurface`](wl_surface::WlSurface).
 #[derive(Debug)]
 pub struct SurfaceData {
+    /// Compositor for creating input regions on this surface's connection.
+    pub compositor: Option<CompositorState>,
     /// The scale factor of the output with the highest scale factor.
     pub(crate) scale_factor: AtomicI32,
 
@@ -154,6 +158,7 @@ impl SurfaceData {
     pub fn new(parent_surface: Option<WlSurface>, scale_factor: i32) -> Self {
         Self {
             scale_factor: AtomicI32::new(scale_factor),
+            compositor: None,
             parent_surface,
             inner: Default::default(),
         }

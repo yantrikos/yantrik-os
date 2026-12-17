@@ -76,6 +76,8 @@ where
                     xdg_surface.ack_configure(serial);
 
                     let configure = { window.0.pending_configure.lock().unwrap().clone() };
+                    #[cfg(feature = "frame-state")]
+                    window.remember_configure(&configure);
                     WindowHandler::configure(data, conn, qh, &window, configure, serial);
                 }
 

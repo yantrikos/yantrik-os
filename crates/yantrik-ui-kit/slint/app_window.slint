@@ -118,8 +118,7 @@ export component AppWindow inherits Window {
     callback header-search-edited(string);
     callback header-search-accepted(string);
 
-    // How much of the content ground shows: 1.0 is opaque, as every window was before this. Under
-    // 1.0 the Slint window itself is transparent and `ground` is drawn at this strength under
+    // Below 1.0 `ground` is drawn at this strength under
     // the app, so the wallpaper and the windows behind show through it. Only the ground: the
     // bar, an app's own chrome and every glyph keep their colours (#1578). labwc does not blur
     // what lies behind, so this is clear see-through, not frosted glass.
@@ -129,94 +128,106 @@ export component AppWindow inherits Window {
     // The colour of that ground; an app whose ground is not the theme's names its own.
     in property <color> ground: Theme.bg-deep;
 
+    out property <length> frame-radius: frame.corner-radius;
     no-frame: true;
     // No edges to pull on a maximised window: the compositor would refuse the resize, and the
     // pointer would still show that it was offered.
     resize-border-width: WindowChrome.maximized ? 0px : 5px;
-    background: root.see-through < 1.0 ? transparent : Theme.bg-deep;
+    background: transparent;
     default-font-family: Theme.font-ui;
 
     changed width => { WindowChrome.resized(); }
     changed height => { WindowChrome.resized(); }
 
-    // The see-through ground, under the bar and the app. Nothing at 1.0: the window's own
-    // background is the ground then, exactly as before.
-    if root.see-through < 1.0 : Rectangle {
-        x: 0px;
-        y: root.bar-height;
-        width: root.width;
-        height: root.height - self.y;
-        background: root.ground.with-alpha(max(0.0, root.see-through));
-    }
-
-    // Always instantiated and hidden when the app draws its own header (`show-bar: false`), so the
-    // search focus and the bar's height are always there to ask. A hidden item takes no input.
-    header := AppHeader {
-        visible: root.show-bar;
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        app-id: root.app-id;
-        title: root.title;
-        icon: root.header-icon;
-        subtitle: root.header-subtitle;
-        status: Reveal.on && !root.header-contract ? Reveal.words : root.header-status;
-        modified: root.header-modified;
-        // The reveal no longer takes the bar's commands, search or status away (the bar contract
-        // keeps them); the legacy layout still hands its words over while it shows.
-        leading-actions: Reveal.on && !root.header-contract ? [] : root.header-leading-actions;
-        actions: Reveal.on && !root.header-contract ? [] : root.header-actions;
-        show-search: root.header-show-search && !(Reveal.on && !root.header-contract);
-        search-placeholder: root.header-search-placeholder;
-        search-text <=> root.header-search-text;
-        show-back: root.header-show-back;
-        window-bar: true;
-        bar-contract: root.header-contract;
-        primary: root.header-primary;
-        sidebar-width: root.header-sidebar-width;
-        terminal: root.header-terminal;
-        menu-has-extra: root.header-menu-extra;
-        presence-actor: root.header-presence-actor;
-        presence-verb: root.header-presence-verb;
-        presence-session: root.header-presence-session;
-        action(id) => { root.header-action(id); }
-        back => { root.header-back(); }
-        search-edited(text) => { root.header-search-edited(text); }
-        search-accepted(text) => { root.header-search-accepted(text); }
-        stop-requested(id) => { root.header-stop-requested(id); }
-        search-key-pressed(e) => { return root.header-search-key(e); }
-    }
-
-    // The app, below the bar, in the frame's one body slot (app_frame.slint): the body begins at B
-    // and is the client height minus B tall. Not a layout: an app's own dialogs and overlays are
-    // drawn over the whole of it, and a layout would stack them underneath instead.
-    //
-    // An app's top-level elements fill this space by leaving their size unset. They must not
-    // say `parent.width` / `parent.height`: Slint resolves `parent` where it is written, and
-    // for a top-level element of a component that inherits AppWindow that is the whole window,
-    // bar included. Sized that way, the content comes out a bar taller than this space and is
-    // centred in it, half a bar up under the title and half a bar off the bottom, which is how
-    // Notes first looked on VM 520.
-    AppFrame {
-        x: 0px;
-        y: 0px;
+    // One client clip for the ground, header, body, inactive tint and reveal together.
+    // Keep the window transparent outside it. No extra margin or second resize target.
+    Rectangle {
         width: root.width;
         height: root.height;
-        bar-height: root.bar-height;
-        overlay-bar: root.overlay-bar;
-        active: WindowChrome.active;
-        flush: WindowChrome.maximized;
-        // A cut, not a fade, until the cost of a fade over a whole tree is measured on the software renderer.
-        body-opacity: root.dims-by-row ? 1.0 : Reveal.rest;
-        @children
-    }
+        clip: true;
+        border-radius: frame.corner-radius;
+        if root.see-through >= 1.0 : Rectangle {
+            background: Theme.bg-deep;
+        }
 
-    // An app that draws its own header (`show-bar: false`) has it inside the dimmed content, with its
-    // controls: while the reveal shows, the count is drawn over it, outside the dim. (Mind Desk
-    // does not inherit this window and is left out of the reveal on purpose.)
-    if !root.show-bar && Reveal.on : YRevealBar {
-        x: 0px;
-        y: 0px;
-        width: root.width;
+        // The see-through ground, under the bar and the app. The opaque ground is on the clip.
+        if root.see-through < 1.0 : Rectangle {
+            x: 0px;
+            y: root.bar-height;
+            width: root.width;
+            height: root.height - self.y;
+            background: root.ground.with-alpha(max(0.0, root.see-through));
+        }
+
+        // Always instantiated and hidden when the app draws its own header (`show-bar: false`), so the
+        // search focus and the bar's height are always there to ask. A hidden item takes no input.
+        header := AppHeader {
+            visible: root.show-bar;
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            app-id: root.app-id;
+            title: root.title;
+            icon: root.header-icon;
+            subtitle: root.header-subtitle;
+            status: Reveal.on && !root.header-contract ? Reveal.words : root.header-status;
+            modified: root.header-modified;
+            // The reveal no longer takes the bar's commands, search or status away (the bar contract
+            // keeps them); the legacy layout still hands its words over while it shows.
+            leading-actions: Reveal.on && !root.header-contract ? [] : root.header-leading-actions;
+            actions: Reveal.on && !root.header-contract ? [] : root.header-actions;
+            show-search: root.header-show-search && !(Reveal.on && !root.header-contract);
+            search-placeholder: root.header-search-placeholder;
+            search-text <=> root.header-search-text;
+            show-back: root.header-show-back;
+            window-bar: true;
+            bar-contract: root.header-contract;
+            primary: root.header-primary;
+            sidebar-width: root.header-sidebar-width;
+            terminal: root.header-terminal;
+            menu-has-extra: root.header-menu-extra;
+            presence-actor: root.header-presence-actor;
+            presence-verb: root.header-presence-verb;
+            presence-session: root.header-presence-session;
+            action(id) => { root.header-action(id); }
+            back => { root.header-back(); }
+            search-edited(text) => { root.header-search-edited(text); }
+            search-accepted(text) => { root.header-search-accepted(text); }
+            stop-requested(id) => { root.header-stop-requested(id); }
+            search-key-pressed(e) => { return root.header-search-key(e); }
+        }
+
+        // The app, below the bar, in the frame's one body slot (app_frame.slint): the body begins at B
+        // and is the client height minus B tall. Not a layout: an app's own dialogs and overlays are
+        // drawn over the whole of it, and a layout would stack them underneath instead.
+        //
+        // An app's top-level elements fill this space by leaving their size unset. They must not
+        // say `parent.width` / `parent.height`: Slint resolves `parent` where it is written, and
+        // for a top-level element of a component that inherits AppWindow that is the whole window,
+        // bar included. Sized that way, the content comes out a bar taller than this space and is
+        // centred in it, half a bar up under the title and half a bar off the bottom, which is how
+        // Notes first looked on VM 520.
+        frame := AppFrame {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            bar-height: root.bar-height;
+            overlay-bar: root.overlay-bar;
+            active: WindowChrome.active;
+            flush: WindowChrome.flush;
+            // A cut, not a fade, until the cost of a fade over a whole tree is measured on the software renderer.
+            body-opacity: root.dims-by-row ? 1.0 : Reveal.rest;
+            @children
+        }
+
+        // An app that draws its own header (`show-bar: false`) has it inside the dimmed content, with its
+        // controls: while the reveal shows, the count is drawn over it, outside the dim. (Mind Desk
+        // does not inherit this window and is left out of the reveal on purpose.)
+        if !root.show-bar && Reveal.on : YRevealBar {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+        }
     }
 }

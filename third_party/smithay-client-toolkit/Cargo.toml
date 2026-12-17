@@ -153,6 +153,7 @@ version = "0.3"
 optional = true
 
 [features]
+frame-state = ["wayland-backend/client_system"]
 calloop = [
     "dep:calloop",
     "calloop-wayland-source",
