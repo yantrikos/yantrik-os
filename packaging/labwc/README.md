@@ -1,10 +1,12 @@
 # Yantrik's labwc
 
-Debian's labwc 0.8.3-1 with three patches:
+Debian's labwc 0.8.3-1 carries five patches.
 
 - **window switcher renderer**, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849);
 - **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`);
 - **window motion**, so windows open from and close into their dock icon, minimise, restore and change box in the compositor (design: `design/motion-and-light-2026-12-10.md`, #1597).
+- **desktop protection** keeps the startup desktop visible when a client requests minimization (#1790).
+- **window placement** staggers floating apps and keeps ordinary focus changes still (#1795).
 
 | File | What it is |
 |---|---|
@@ -86,6 +88,22 @@ The descriptor goes no further. libwayland-client sets close-on-exec on `WAYLAND
 **Which connection will call `offer`.** The one that takes `WAYLAND_SOCKET` first: `Connection::connect_to_env()` uses it on its first call in the shell process, and later calls connect to `WAYLAND_DISPLAY` as ordinary, untrusted clients. Today that first connection is winit's (Slint's window), or `toplevel_watch.rs`'s if that runs first, and neither calls `offer`: no client does yet. The first client that does must be made the process's first `connect_to_env`, or take the socket explicitly and give winit a connection of its own. A second connection of the shell (layer-shell, foreign-toplevel) is untrusted and its offers are refused. That is follow-up work in the shell, not done here.
 
 What an offer can do is bounded as well: it changes where a picture labwc was going to draw anyway begins; it names no window and returns nothing about any. **Limits, plainly:** code running inside the shell can forge an origin, and so can anything the shell hands the descriptor to. A Mind or any program the person starts connects some other way, is never offered the global and cannot bind it. The picture is still made at layout pixels, so `scale_120` is validated and kept but not yet used to capture at physical scale.
+
+### Keeping the desktop visible (#1790)
+
+The startup connection must belong to Slint's window. A protocol listener
+in the shell can share that display using a separate event queue. Taking
+the inherited socket first would leave the desktop on an ordinary connection.
+A shell restarted without the inherited socket has no trusted identity.
+
+Super+Down checks `canIconify` on the root view. The compositor repeats
+that check in `view_minimize` for the window menu, client requests and
+foreign-toplevel requests. A refusal logs `shell: refused minimize of trusted startup view`.
+An ordinary client can use the same title and still minimise.
+
+Run `packaging/labwc/test/shell-minimize.sh` as an ordinary user with
+patched labwc, foot, wtype and wlrctl on PATH. It launches a private
+headless compositor and uses two foot clients with the same title.
 
 ### Every picture clears
 

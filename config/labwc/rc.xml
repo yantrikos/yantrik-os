@@ -243,7 +243,11 @@
     </keybind>
     <!-- @help group="Windows" text="Minimize the window" -->
     <keybind key="W-Down">
-      <action name="Iconify" />
+      <!-- labwc tests the startup connection, so an app with the desktop's title still works. -->
+      <action name="If">
+        <query canIconify="yes" />
+        <then><action name="Iconify" /></then>
+      </action>
     </keybind>
     <!--
       Super+Left and Super+Right snap to the same left-half and right-half regions as Super+Alt
