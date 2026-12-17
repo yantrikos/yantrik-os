@@ -4,6 +4,10 @@ Upstream crate: smithay-client-toolkit
 Version: 0.19.2
 Why vendored: The winit API omits xdg edge and region tiling states. Keep a weak lookup of the last acknowledged configure on the dispatch thread. Expose the surface's own compositor for wl_region creation. No extra connection or dispatch loop. Remove when winit exposes the state and input region APIs.
 
+**Upstream tracking** · [#1785](https://github.com/yantrikos/yantrik-os/issues/1785) under [#1764](https://github.com/yantrikos/yantrik-os/issues/1764) · [winit and SCTK checklist](https://github.com/yantrikos/yantrik-os/pull/1787#upstream-tracking)
+
+When upgrading winit, check for acknowledged edge and region tile state and a public way to set the input region. Remove the lookup, compositor accessor and crate override once snap, restore, corner click-through and resize pass through those APIs.
+
 The runtime source and licenses come from the locked crates.io release. Examples, benchmarks and their target entries are omitted. See commit 30ba0eeec for the import before the functional changes.
 
 ```diff

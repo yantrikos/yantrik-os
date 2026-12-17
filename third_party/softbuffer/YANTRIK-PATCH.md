@@ -4,6 +4,10 @@ Upstream crate: softbuffer
 Version: 0.4.8
 Why vendored: Slint writes premultiplied ARGB pixels into softbuffer. Its Wayland allocator otherwise declares those pixels XRGB, which turns a transparent corner black. AppWindow opts in on its Slint UI thread before the first buffer. Keep that format on resize and leave the default and other backends unchanged. Remove when softbuffer and Slint expose an alpha surface together.
 
+**Upstream tracking** · [#1785](https://github.com/yantrikos/yantrik-os/issues/1785) under [#1764](https://github.com/yantrikos/yantrik-os/issues/1764) · [softbuffer and Slint checklist](https://github.com/yantrikos/yantrik-os/pull/1787#upstream-tracking)
+
+When upgrading either library, check for a supported premultiplied alpha surface on Wayland. Remove the thread opt-in and crate override once floating and restored Notes keep transparent corners on Pixman, including after resize, with ordinary clients still opaque.
+
 The runtime source and licenses come from the locked crates.io release. Examples, benchmarks and their target entries are omitted. See commit 30ba0eeec for the import before the functional changes.
 
 ```diff

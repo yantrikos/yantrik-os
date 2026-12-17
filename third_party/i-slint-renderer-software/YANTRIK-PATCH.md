@@ -36,6 +36,10 @@ Against `i-slint-renderer-software` 1.17.1 as published on crates.io (only `lib.
 
 Slint's full-buffer software path ignores the rounded part of a clip. Preserve damaged pixels outside a uniform arc only for the lifetime of that clip. This leaves the desktop visible under a shell frame and transparent pixels under an app. The line-by-line debug renderer is unchanged.
 
+**Upstream tracking** · [#1785](https://github.com/yantrikos/yantrik-os/issues/1785) under [#1764](https://github.com/yantrikos/yantrik-os/issues/1764) · [Slint software renderer checklist](https://github.com/yantrikos/yantrik-os/pull/1787#upstream-tracking)
+
+When upgrading Slint, run the four-corner, nested clip and embedded frame checks without the local clip diff. Remove the clip diff once all pass. Keep the separate #1664 repaint fix until its own regression passes.
+
 ```diff
 diff --git a/third_party/i-slint-renderer-software/lib.rs b/third_party/i-slint-renderer-software/lib.rs
 index 3e8aa0187..4389cb6c6 100644
