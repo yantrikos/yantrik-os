@@ -123,6 +123,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Data, "minds", "harness conversations"),
     // state
     apps(State, "terminal", "shell: only under a Mind's Terminal window's own runtime folder (`$XDG_RUNTIME_DIR/yantrik-mind-terminals/N`, `window.json`, #1742); never the person's state folder", "terminal"),
+    other(State, "cli-attached.json", "shell: digests of the identities given to attached CLI agents, never a token (#1791)"),
     other(State, "perception-journal", "perception-journal"),
     other(State, "perf-history.jsonl", "scripts/perf-scoreboard.sh (one JSON line per run, #1600)"),
     other(State, "gateway-calls.jsonl", "shell gateway"),
