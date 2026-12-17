@@ -108,6 +108,7 @@ pub fn is_locked() -> bool {
 /// The person locked the screen: the shell's lock screen is up.
 pub fn screen_up() {
     SCREEN_UP.store(true, Ordering::SeqCst);
+    crate::voice::disarm();
     // The attention snapshot is gated at once, so nothing a mind reads says what waits behind the lock.
     crate::attention::refresh_gate();
 }

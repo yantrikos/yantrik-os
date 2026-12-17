@@ -3,6 +3,8 @@
 //! Connects the Whisper STT engine and system TTS engine with the companion
 //! pipeline, adding voice activity detection and bond-level voice adaptation.
 
+pub mod mic_gate;
+
 use crate::bond::BondLevel;
 use yantrik_ml::tts::VoiceParams;
 
@@ -93,6 +95,31 @@ impl SimpleVAD {
     /// Check if currently in a speech segment.
     pub fn is_in_speech(&self) -> bool {
         self.in_speech
+    }
+}
+
+/// Convert 100 ms mono frames to a single utterance for the recognizer.
+/// Owns no device, so the same path can be driven from a recording.
+pub struct Utterance {
+    vad: SimpleVAD,
+    samples: Vec<f32>,
+}
+
+impl Utterance {
+    pub fn new(threshold: f32, silence_ms: u64) -> Self {
+        Self { vad: SimpleVAD::new(threshold, silence_ms, 100, 300), samples: Vec::new() }
+    }
+
+    pub fn push(&mut self, chunk: &[f32]) -> VADEvent {
+        let event = self.vad.process_chunk(chunk);
+        if self.vad.is_in_speech() || event == VADEvent::EndOfSpeech {
+            self.samples.extend_from_slice(chunk);
+        }
+        event
+    }
+
+    pub fn into_samples(self) -> Vec<f32> {
+        self.samples
     }
 }
 

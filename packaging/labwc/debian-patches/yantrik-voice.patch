@@ -1,0 +1,121 @@
+Subject: [PATCH] Send physical push-to-talk to the startup connection only (#1786)
+
+--- a/src/action.c
++++ b/src/action.c
+@@ -16,4 +16,5 @@
+ #include "debug.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
+@@ -126,4 +127,5 @@
+ 	ACTION_TYPE_WARP_CURSOR,
+ 	ACTION_TYPE_YANTRIK_LOCATE,
++	ACTION_TYPE_YANTRIK_VOICE,
+ };
+
+@@ -192,4 +194,5 @@
+ 	"WarpCursor",
+ 	"YantrikLocate",
++	"YantrikVoice",
+ 	NULL
+ };
+@@ -1342,4 +1345,9 @@
+ 			}
+ 			break;
++		case ACTION_TYPE_YANTRIK_VOICE:
++			if (window_locator_physical_key()) {
++				launch_origin_voice(server);
++			}
++			break;
+ 		case ACTION_TYPE_YANTRIK_LOCATE:
+ 			/* Yantrik OS: the person asks the Y about the active window */
+--- a/include/window-locator.h
++++ b/include/window-locator.h
+@@ -32,4 +32,5 @@
+ void window_locator_key_begin(bool physical);
+ void window_locator_key_end(void);
++bool window_locator_physical_key(void);
+
+ /*
+--- a/src/window-locator.c
++++ b/src/window-locator.c
+@@ -981,4 +981,10 @@
+ static bool key_from_virtual_keyboard;
+
++bool
++window_locator_physical_key(void)
++{
++	return key_from_physical_keyboard;
++}
++
+ void
+ window_locator_key_begin(bool physical)
+--- a/include/launch-origin.h
++++ b/include/launch-origin.h
+@@ -20,4 +20,5 @@
+ void launch_origin_init(struct server *server);
+ void launch_origin_finish(struct server *server);
++void launch_origin_voice(struct server *server);
+
+ /*
+--- a/src/launch-origin.c
++++ b/src/launch-origin.c
+@@ -51,5 +51,5 @@
+ #include "yantrik-launch-origin-unstable-v1-protocol.h"
+
+-#define LAUNCH_ORIGIN_VERSION 1
++#define LAUNCH_ORIGIN_VERSION 2
+ /* offers a client may make in a second */
+ #define OFFERS_PER_SECOND 20
+@@ -165,4 +165,28 @@
+ };
+
++/* At most one delivery, even if the shell has bound the global twice. */
++static enum wl_iterator_result
++send_voice(struct wl_resource *resource, void *data)
++{
++	if (wl_resource_instance_of(resource, &zyantrik_launch_origin_v1_interface, &impl)
++			&& wl_resource_get_version(resource) >= ZYANTRIK_LAUNCH_ORIGIN_V1_VOICE_SINCE_VERSION) {
++		zyantrik_launch_origin_v1_send_voice(resource, (uint32_t)now_ms());
++		return WL_ITERATOR_STOP;
++	}
++	return WL_ITERATOR_CONTINUE;
++}
++
++void
++launch_origin_voice(struct server *server)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (!lo || !lo->trusted || !server->session_lock_manager
++			|| server->session_lock_manager->locked
++			|| (server->session && !server->session->active)) {
++		return;
++	}
++	wl_client_for_each_resource(lo->trusted, send_voice, NULL);
++}
++
+ static void
+ handle_resource_destroy(struct wl_resource *resource)
+--- a/protocols/yantrik-launch-origin-unstable-v1.xml
++++ b/protocols/yantrik-launch-origin-unstable-v1.xml
+@@ -61,5 +61,5 @@
+   </description>
+
+-  <interface name="zyantrik_launch_origin_v1" version="1">
++  <interface name="zyantrik_launch_origin_v1" version="2">
+     <description summary="offers launch origins to the compositor">
+       offer is answered by exactly one accepted or refused event carrying the
+@@ -125,4 +125,12 @@
+       <arg name="reason" type="uint" enum="refusal"/>
+     </event>
++
++    <event name="voice" since="2">
++      <description summary="the person pressed the physical push-to-talk shortcut">
++        Sent once to the startup client only. Discard stale events, including
++        those received across a lock or a change in the privacy setting.
++      </description>
++      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
++    </event>
+   </interface>
+ </protocol>
