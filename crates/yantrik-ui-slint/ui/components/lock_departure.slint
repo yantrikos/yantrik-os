@@ -1,0 +1,26 @@
+// A fresh copy of the public time, never a screenshot of the lock or its entry.
+// The compositor and fallback both finish unlocking before the shell calls lift.
+import { Motion } from "theme.slint";
+import { LockDigits } from "lock_clock.slint";
+
+export component LockDeparture inherits Rectangle {
+    in property <bool> desktop;
+    in property <string> clock-text;
+    private property <bool> eligible: root.desktop && Motion.large;
+    private property <bool> leaving: false;
+    out property <float> travel: root.leaving && root.eligible ? 1 : 0;
+    animate travel {
+        duration: root.leaving && root.eligible ? Motion.settle : 0ms;
+        easing: Motion.arrive;
+    }
+    public function lift() {
+        root.leaving = root.eligible;
+    }
+    changed eligible => { if !root.eligible { root.leaving = false; } }
+    if root.eligible && root.leaving && root.travel < 1 : LockDigits {
+        width: root.width;
+        screen-height: root.height;
+        text: root.clock-text;
+        travel: root.travel;
+    }
+}

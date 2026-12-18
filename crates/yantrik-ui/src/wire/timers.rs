@@ -46,7 +46,11 @@ fn wire_clock(ui: &App, user_name: &str) {
 
 fn tick_clock(ui_weak: slint::Weak<App>, name: String) {
     let Some(ui) = ui_weak.upgrade() else { return };
-    ui.set_clock_text(app_context::current_time_hhmm().into());
+    use chrono::Timelike;
+    // Sample once so the digits and the lock's sun agree across midnight.
+    let local = chrono::Local::now();
+    ui.set_clock_text(local.format("%H:%M").to_string().into());
+    ui.set_lock_minute((local.hour() * 60 + local.minute()) as i32);
     ui.set_date_text(app_context::current_date_long().into());
     super::bridge::paint_minute(&ui);
     ui.set_greeting_text(format!("{}, {}", app_context::time_of_day_greeting(), name).into());

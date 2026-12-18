@@ -18,6 +18,7 @@ import { YLockView } from "components/lock_view.slint";
 export component LockScreen inherits Rectangle {
     background: Theme.lock-ground;
 
+    in property <int> minute: -1;
     in property <string> clock-text: "00:00";
     in property <string> date-text: "";
     in property <string> user-name: "";
@@ -56,6 +57,7 @@ export component LockScreen inherits Rectangle {
         wallpaper: root.wallpaper;
         has-wallpaper: root.has-wallpaper;
         clock-text: root.clock-text;
+        minute: root.minute;
         date-text: root.date-text;
         user-name: root.user-name;
         initial: root.initial;

@@ -1,0 +1,71 @@
+// The same 24-hour scale as the desk. The dot is civil time, not an
+// estimate of daylight. The caller supplies the minute along with HH:MM.
+import { Theme } from "theme.slint";
+
+export component LockDay inherits Rectangle {
+    in property <int> minute: -1;
+    out property <length> marker-x: root.width * clamp(root.minute, 0, 1439) / 1440;
+    pure function altitude(x: length) -> length {
+        12px + 17px * pow(2 * x / max(1px, root.width) - 1, 2)
+    }
+    height: 60px;
+
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: Theme.lock-text.with-alpha(0.57);
+        stroke-width: 1.25px;
+        commands: "M 0 29 Q " + (root.width / 2px) + " -5 " + (root.width / 1px) + " 29";
+    }
+    for hour in 25 : Rectangle {
+        property <length> at: root.width * hour / 24;
+        property <bool> major: mod(hour, 6) == 0;
+        x: self.at;
+        y: root.altitude(self.at) + 3px;
+        height: self.major ? 7px : 3px;
+        width: 1px;
+        background: Theme.lock-text.with-alpha(self.major ? 0.95 : 0.48);
+    }
+    for label[i] in ["00", "06", "12", "18", "24"] : Text {
+        property <length> at: root.width * i / 4;
+        x: self.at - self.width / 2;
+        y: root.altitude(self.at) + 13px;
+        text: label;
+        font-size: Theme.fs-caption;
+        color: Theme.lock-text;
+    }
+    // Two small rings, so no blur or animated glow runs while the screen is locked.
+    Rectangle {
+        x: root.marker-x - self.width / 2;
+        y: root.altitude(root.marker-x) - self.height / 2;
+        width: 30px; height: 30px; border-radius: 15px;
+        background: Theme.lock-sun.with-alpha(0.18);
+        Rectangle {
+            x: 5px; y: 5px; width: 20px; height: 20px; border-radius: 10px;
+            background: Theme.lock-sun.with-alpha(0.38);
+            border-width: 1px; border-color: Theme.lock-sun;
+            Rectangle {
+                x: 4px; y: 4px; width: 12px; height: 12px; border-radius: 6px;
+                background: Theme.lock-sun;
+            }
+        }
+    }
+}
+
+// Shared by the static lock face and the public time glyph on return.
+export component LockDigits inherits Text {
+    in property <length> screen-height;
+    in property <float> travel: 0;
+    property <length> size: min(root.screen-height * 0.16, clamp(root.width * 0.10, 72px, 148px));
+    height: self.size * 1.2;
+    y: (root.screen-height * (root.screen-height >= 700px ? 0.085 : 0.055)) * (1 - root.travel)
+        + (18px - self.height / 2) * root.travel;
+    color: Theme.lock-text.with-alpha(1 - root.travel);
+    font-size: root.size * (1 - root.travel) + Theme.fs-body * root.travel;
+    font-family: Theme.font-display;
+    font-weight: 300;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
