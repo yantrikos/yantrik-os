@@ -933,7 +933,7 @@ session_open_windows() {
       [ -n "$owner" ] && command -v runuser >/dev/null 2>&1 || return 0
       as=(runuser -u "$owner" --)
     fi
-    raw="$("${as[@]}" env XDG_RUNTIME_DIR="$runtime" timeout 10 "$BIN_DIR/yos" describe shell --json 2>/dev/null)" || rc=$?
+    raw="$("${as[@]}" env PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR="$runtime" timeout 10 "$BIN_DIR/yos" describe shell --json 2>/dev/null)" || rc=$?
   fi
   [ "$rc" = 0 ] || return 0
   local parsed; parsed="$(printf '%s' "$raw" | parse_windows_describe)"
@@ -1314,6 +1314,8 @@ safely. Old backups live in $BACKUP_DIR."
 
   local ts; ts="$(date -u +%Y%m%d-%H%M%S)"
   local backup="$BACKUP_DIR/$ts"
+  # Do not carry an old root-only cache into a backup, even with --no-restart.
+  clear_bin_bytecode
   say "Backing up current build to $backup"
   mkdir -p "$backup"
   cp -a --no-preserve=ownership "$BIN_DIR" "$backup/bin"
@@ -1705,6 +1707,17 @@ report_stale() {
   esac
 }
 
+# Older root runs of yos could leave its imports in a 0700 directory (#1795).
+# Only discard ordinary Python cache files directly in our own bin/__pycache__.
+# Do not descend, follow links, or relax permissions on any remaining files.
+clear_bin_bytecode() {
+  local cache="$BIN_DIR/__pycache__"
+  [ -d "$cache" ] || return 0
+  [ ! -L "$BIN_DIR" ] && [ -O "$BIN_DIR" ] && [ ! -L "$cache" ] && [ -O "$cache" ] || return 0
+  find -P "$cache" -maxdepth 1 -type f -name '*.pyc' -delete || return 0
+  rmdir -- "$cache" 2>/dev/null || true
+}
+
 # What the desktop user must be able to read after an install: the share folder (and the harness
 # scripts under it), bin/ and the BUILD marker. A tree made under a strict umask is root-only, the
 # shell comes up and the update still looked healthy (#1641). Prints the sentence, with the repair
@@ -1740,6 +1753,7 @@ readable_verdict() {
 finish_update() {
   local why
   report_stale
+  clear_bin_bytecode
   if ! why="$(readable_verdict)"; then
     printf '%sshell healthy - update applied, but NOT done: %s%s\n' "$c_red" "$why" "$c_off"
   elif why="$(harness_bridge_verdict)"; then
@@ -1757,7 +1771,7 @@ wait_for_shell() {
   say "Waiting for the shell to answer"
   for _ in $(seq 1 "$secs"); do
     if [ -S "$sock" ] \
-       && XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
+       && PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
       finish_update
       return 0
     fi
@@ -1779,7 +1793,7 @@ session_runtime_dir() {
 }
 
 # Mind View's browsers stop (the mind reopens them), so each build starts its own, on a DevTools pipe the service holds.
-stop_mind_view_browsers() { python3 "$PREFIX/share/browser/yantrik_browser/stop_mind_view.py" --user "$(desktop_owner)" >/dev/null 2>&1 || true; }
+stop_mind_view_browsers() { python3 -B "$PREFIX/share/browser/yantrik_browser/stop_mind_view.py" --user "$(desktop_owner)" >/dev/null 2>&1 || true; }
 
 restart_and_verify() {
   local backup="$1"
@@ -1863,7 +1877,7 @@ sudo systemctl restart $SESSION_UNIT"
   say "Waiting for the shell to answer"
   local sock="$runtime/yantrik/app-shell.sock"
   for _ in $(seq 1 20); do
-    if [ -S "$sock" ] && XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
+    if [ -S "$sock" ] && PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
       finish_update
       return 0
     fi
@@ -1896,7 +1910,7 @@ sudo systemctl restart $SESSION_UNIT"
   # directory was missing it said exactly that while the machine sat dark.
   local sock_rb="$runtime/yantrik/app-shell.sock"
   for _ in $(seq 1 20); do
-    if [ -S "$sock_rb" ] && XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
+    if [ -S "$sock_rb" ] && PYTHONDONTWRITEBYTECODE=1 XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
       fail "update rolled back — the previous build is running again"
     fi
     sleep 1
@@ -1932,6 +1946,7 @@ restore_backup() {
     is_updater_file "$base" && continue
     cp "$f" "$BIN_DIR/.$base.rb.$$" 2>/dev/null && chmod 755 "$BIN_DIR/.$base.rb.$$" && mv -f "$BIN_DIR/.$base.rb.$$" "$BIN_DIR/$base"
   done < <(find "$backup/bin" -maxdepth 1 -type f)
+  clear_bin_bytecode
   if [ -d "$backup/share" ]; then
     # The trusted update keys only move forward (#537), like the updater: the keys installed now
     # stay, whatever the backup's share/ held. Putting an older set back would trust a key a later
@@ -5679,6 +5694,9 @@ cmd_migrate_minds() {
 cmd_reconcile() {
   migrate_if_needed
   elevate
+  # An older apply runs the new build's reconcile before it checks readability.
+  # Clean on the very update that ships the fix, including deferred restarts.
+  clear_bin_bytecode
   remove_blanket_sudo
   seal_share
   say "Reconciling the base system against what the image ships"
@@ -6689,7 +6707,10 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     t "a second reconcile finds them already in place" "are already this build's" "$out"
     is "and does not signal labwc again" "running" "$(kill -0 "$fpid" 2>/dev/null && echo running || echo gone)"
     printf 'theme from 16 Oct\n' > "$oh/$th"
+    (umask 077; mkdir "$op/bin/__pycache__"; : > "$op/bin/__pycache__/yos_web.cpython-312.pyc")
     out="$(as_old_updater YANTRIK_APPLY_REFRESHES_KEYS=1)"
+    is "old apply: the new reconcile clears bin bytecode on the first upgrade" "gone" \
+      "$([ ! -e "$op/bin/__pycache__" ] && echo gone)"
     is "this build's own apply tells reconcile to leave the theme to it" "theme from 16 Oct" "$(cat "$oh/$th")"
     is "and labwc is left alone" "running" "$(kill -0 "$fpid" 2>/dev/null && echo running || echo gone)"
     kill "$fpid" 2>/dev/null; wait "$fpid" 2>/dev/null
@@ -8273,6 +8294,34 @@ c.sendall((json.dumps({"ok": True, "seeded": req["rules"]}) + "\n").encode())' "
   printf '#!/bin/sh\n' > "$um/share/harnesses/lib/install/hermes-launcher.sh"; chmod 644 "$um/share/harnesses/lib/install/hermes-launcher.sh"
   readable_chk() { ( SHARE_DIR="$um/share"; BIN_DIR="$um/bin"; BUILD_FILE="$um/BUILD"; readable_verdict ); }
   is "readable: share, bin and BUILD at the ISO's modes pass" "" "$(readable_chk)"
+
+  # The wrappers can be called directly, outside the updater's 022 umask. Use a
+  # writable copy so a missing guard really would create private bytecode here.
+  local probe_bin="$root/python-bin" cache="$um/bin/__pycache__"
+  mkdir -p "$probe_bin"
+  cp "$here"/yos "$here"/yos-mcp "$here"/yos_*.py "$probe_bin/"
+  is "the real yos and yos-mcp import their neighbours without writing bytecode under 077" "clean" \
+    "$( (umask 077; unset PYTHONDONTWRITEBYTECODE PYTHONPYCACHEPREFIX
+         python3 -I "$probe_bin/yos" --help >/dev/null && python3 -I "$probe_bin/yos-mcp" </dev/null \
+           && [ ! -e "$probe_bin/__pycache__" ] && echo clean) )"
+  # Never follow a link out of bin, or sweep up anything other than cache files.
+  mkdir -p "$root/elsewhere"
+  : > "$root/elsewhere/keep.pyc"
+  ln -s "$root/elsewhere" "$cache"
+  ( BIN_DIR="$um/bin"; clear_bin_bytecode )
+  is "an external cache link is never traversed" "safe" "$([ -L "$cache" ] && [ -f "$root/elsewhere/keep.pyc" ] && echo safe)"
+  unlink "$cache"
+  (umask 077; mkdir "$cache"; : > "$cache/yos_web.cpython-312.pyc"; : > "$cache/keep")
+  ( BIN_DIR="$um/bin"; clear_bin_bytecode )
+  is "cleanup leaves unrelated contents alone" "safe" "$([ -f "$cache/keep" ] && [ ! -e "$cache/yos_web.cpython-312.pyc" ] && echo safe)"
+  t "an unreadable cache with unexpected contents is still reported" "__pycache__" "$(readable_chk)"
+  unlink "$cache/keep"
+  (umask 077; : > "$cache/yos_fold.cpython-312.pyc")
+  out="$( ( SHARE_DIR="$um/share"; BIN_DIR="$um/bin"; BUILD_FILE="$um/BUILD"; report_stale() { :; }; harness_bridge_verdict() { return 0; }
+            finish_update ) 2>&1 )"
+  is "finish removes a stale private cache" "gone" "$([ ! -e "$cache" ] && echo gone)"
+  t "a stale cache alone requires no chmod" "healthy - update complete" "$out"
+
   chmod 700 "$um/share"
   t "readable: a share folder made drwx------ is reported, with what and the repair" "sudo chmod -R go-w,a+rX" "$(readable_chk)"
   t "... naming the folder" "$um/share" "$(readable_chk)"

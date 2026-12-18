@@ -36,6 +36,9 @@ import sys
 import threading
 import time
 
+# Root may run this under umask 077. Keep sibling imports out of bin/__pycache__.
+sys.dont_write_bytecode = True
+
 # yos_mcp_web.py, yos_mcp_cap.py, yos_mcp_brief.py ship beside this file (/opt/yantrik/bin).
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY  # noqa: E402
