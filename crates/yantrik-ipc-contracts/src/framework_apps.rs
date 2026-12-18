@@ -1,4 +1,4 @@
-//! The apps built on the app framework (`frameworks/yantrik-app`): the one list of them, shared by
+//! Apps that publish a framework control surface (`frameworks/yantrik-app`). Shared by
 //! the shell (which decides what a Mind may open) and by the framework (which says no in the same
 //! words when a Mind's launch reaches an app). A guard test in `yantrik-shell-core` reads every
 //! app under `apps/` and its `.desktop` file and fails if this list drifts from what they declare.
@@ -29,7 +29,9 @@ const fn secret_app(program: &'static str, id: &'static str, name: &'static str)
     FrameworkApp { program, id, name, viewable: false, takes_secret: true }
 }
 
-/// Every app of the framework. None is viewable under step 1 of design #978.
+/// Only apps with their own surface belong here. A private window such as Files uses
+/// its owning shell's actions and cannot be started as an on-demand service.
+/// None is viewable under step 1 of design #978.
 pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     app("yantrik-arcade", "arcade", "Arcade"),
     app("yantrik-calendar", "calendar", "Calendar"),

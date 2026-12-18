@@ -37,7 +37,7 @@ fn build_commands() -> Vec<CommandItem> {
     // `every_navigation_command_names_a_screen_the_shell_has` below reads app.slint and fails if
     // one comes back.
     nav(&mut cmds, "Go to Desktop", "1", "⌂", "nav:1");
-    nav(&mut cmds, "Go to Files", "8", "F", "nav:8");
+    cmd(&mut cmds, "Go to Files", "Navigation", "F", "app:files", "");
     nav(&mut cmds, "Go to Settings", "7", "⚙", "nav:7");
     nav(&mut cmds, "Go to Software", "21", "S", "nav:21");
     // Images, Text Editor and Media Player went the same way in #253, with the Editor's two
@@ -191,6 +191,8 @@ fn wire_selected(ui: &App, ctx: &AppContext) {
         if let Some(screen) = screen_for(&action) {
             ui.set_current_screen(screen);
             ui.invoke_navigate(screen);
+        } else if action == "app:files" {
+            super::files_window::show(&ui);
         } else if action == "system:lock" {
             ui.invoke_lock_screen();
         } else if action == "system:quick-settings" {

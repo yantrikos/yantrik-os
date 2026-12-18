@@ -1,6 +1,4 @@
-// File browser — full-featured file navigation with sidebar, status bar.
-// Screen 8. Sidebar (Places/Devices) + breadcrumb + list + details panel.
-// Wrapped in WindowFrame by app.slint — no internal header needed.
+// Files workbench. The AppHeader is the native window bar.
 // Native workbench: virtualized content, explicit actions, on-demand previews.
 // Enterprise features: multi-select, context menu, detail panel toggle,
 // create file/folder, status bar with selection info.
@@ -12,55 +10,17 @@
 // could not be read says so ("Items unknown"), because an unreadable folder is not an empty one.
 
 import { Theme } from "theme.slint";
-import { AppColor, AppIdentity } from "components/app_color.slint";
-import { Icon, Icons } from "components/icon.slint";
-import { YEmptyState } from "components/y_empty_state.slint";
+import { AppColor, AppIdentity } from "app_color.slint";
+import { Icon, Icons } from "icon.slint";
+import { YEmptyState } from "y_empty_state.slint";
 import { AppHeader } from "app_header.slint";
 import { YButton } from "y_button.slint";
 import { YNavRow } from "y_nav_row.slint";
 import { ListView } from "std-widgets.slint";
-import { YInput } from "components/y_input.slint";
+import { YInput } from "y_input.slint";
 
-export struct FileEntry {
-    name: string,
-    is-dir: bool,
-    size-text: string,
-    modified-text: string,
-    icon-char: string,
-    selected: bool,
-    // A folder's entries, meaningful only when `count-known`. False with `count-reason` set
-    // means the folder could not be read (permission, a budget) — drawn as unknown, never 0.
-    item-count: int,
-    count-known: bool,
-    count-reason: string,
-    // "2 h ago", from the entry's modification time; "" when that time could not be read.
-    changed-text: string,
-}
-
-/// One place in the sidebar. `id` picks the icon: home, documents, downloads, pictures,
-/// music, videos, projects. Only places that exist on this machine are sent.
-export struct FilePlaceData {
-    id: string,
-    label: string,
-    path: string,
-}
-
-/// One file in the recent row under the grid: the folder's most recently changed files.
-export struct FileRecentData {
-    name: string,
-    size-text: string,
-    changed-text: string,
-    icon-char: string,
-}
-
-/// One app in the "Open with" menu: what the shell offers for the selected file. `id` is the
-/// desktop entry id the launch and the written default both name; `is-default` marks the app a
-/// plain double-click uses (#233).
-export struct OpenWithItem {
-    name: string,
-    id: string,
-    is-default: bool,
-}
+import { FileEntry, FilePlaceData, FileRecentData, OpenWithItem, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem } from "file_types.slint";
+export { FileEntry, FilePlaceData, FileRecentData, OpenWithItem, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem }
 
 // The words on a tile, in one place so the grid, the list and the recent row agree.
 global FileText {
@@ -233,36 +193,6 @@ component RecentCard inherits Rectangle {
     }
 }
 
-export struct BreadcrumbSegment {
-    label: string,
-    full-path: string,
-}
-
-export struct FileDetailData {
-    name: string,
-    file-type: string,
-    size-text: string,
-    modified-text: string,
-    path-text: string,
-    permissions: string,
-    preview-text: string,
-    is-text-file: bool,
-    icon-char: string,
-}
-
-export struct FileTabData {
-    path: string,
-    label: string,
-    is-active: bool,
-}
-
-export struct FileOpItem {
-    operation: string,  // "Copying", "Moving", "Deleting"
-    filename: string,
-    progress: float,    // 0.0-1.0
-    status: string,     // "in_progress", "done", "error"
-}
-
 component FileRow inherits Rectangle {
     in property <FileEntry> entry;
     in property <bool> selected;
@@ -326,20 +256,7 @@ component FileTile inherits Rectangle {
 }
 
 export component FileBrowser inherits Rectangle {
-    // The window's own buttons, carried in this screen's AppHeader when the shell's WindowFrame
-    // hosts it maximized (the frame then drops its own bar: content-has-controls). Without them
-    // the screen wore two bars, the frame's "Files"/"Settings" row above the header's own.
-    in property <bool> show-window-controls: false;
-    in property <bool> maximized: true;
-    callback minimize();
-    callback toggle-maximize();
-    callback close-window();
-    // This screen draws its own header rather than AppHeader, so it has to say what
-    // it is: AppIdentity is otherwise left holding whichever app was opened before it.
-
-
-
-
+    in property <bool> window-bar: false;
     in property <string> current-path: "~";
     in property <[FileEntry]> entries: [];
     in property <bool> is-loading: false;
@@ -611,13 +528,8 @@ export component FileBrowser inherits Rectangle {
         VerticalLayout {
             spacing: 0px;
             AppHeader {
-                show-window-controls: root.show-window-controls;
-                maximized: root.maximized;
-                minimize => { root.minimize(); }
-                toggle-maximize => { root.toggle-maximize(); }
-                close-window => { root.close-window(); }
+                window-bar: root.window-bar;
                 app-id: "files"; title: "Files"; icon: Icons.files;
-                subtitle: root.file-trash-mode ? "Recover deleted items" : root.dir-type-badge != "" ? root.dir-type-badge : "Your files, in place";
                 actions: [
                     {id: root.file-trash-mode ? "empty-trash" : "new-folder", label: root.file-trash-mode ? "Empty Trash" : "New folder", icon: root.file-trash-mode ? Icons.trash : Icons.plus, emphasis: 2, disabled: root.operation-busy || root.is-loading || (root.file-trash-mode && root.entries.length == 0)},
                     {id: "preview", label: "Preview", icon: Icons.eye, disabled: root.selected-index < 0 || root.file-trash-mode},
@@ -731,7 +643,8 @@ export component FileBrowser inherits Rectangle {
                                     Text {
                                         text: root.is-loading ? "Reading…"
                                             : root.selection-count > 0 ? root.selection-size-text != "" ? root.selection-size-text : "\{root.selection-count} selected"
-                                            : root.entries.length == 1 ? "1 item" : "\{root.entries.length} items";
+                                            : (root.dir-type-badge == "" || root.file-trash-mode ? "" : root.dir-type-badge + " · ")
+                                                + (root.entries.length == 1 ? "1 item" : "\{root.entries.length} items");
                                         color: Theme.text-secondary; font-size: 12px; overflow: elide;
                                     }
                                 }

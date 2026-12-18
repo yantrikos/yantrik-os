@@ -184,7 +184,7 @@ fn wire_cross_app_action(ui: &App, ctx: &AppContext) {
                     "email" => 17,
                     "calendar" => 18,
                     "notes" => 15,
-                    "files" => 8,
+                    "files" => return super::files_window::show(&ui),
                     "spreadsheet" => 29,
                     "document" => 30,
                     "presentation" => 31,

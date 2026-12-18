@@ -330,6 +330,11 @@ pub trait App: Sized + 'static {
     /// (step 4) supplies it from `yantrik.toml`.
     const ID: &'static str;
 
+    /// A window hosted by another controller can keep its public interface there.
+    /// Files has a private connection to the shell, which already serves files_*.
+    /// Publishing app-files.sock would give callers two different views of Files.
+    const PUBLISH_SURFACE: bool = true;
+
     /// An app whose one place is a Mind's display, inside Mind View: the Mind desk, whose bars the
     /// nested compositor keeps around the apps (#1023). Every other app refuses to start there
     /// (`service::start_refusal`: the instance is on the person's display, #978), and this one

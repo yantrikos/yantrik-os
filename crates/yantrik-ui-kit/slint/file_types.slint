@@ -1,0 +1,71 @@
+// The Files controller in the shell and its standalone display use these same rows.
+export struct FileEntry {
+    name: string,
+    is-dir: bool,
+    size-text: string,
+    modified-text: string,
+    icon-char: string,
+    selected: bool,
+    // A folder's entries, meaningful only when `count-known`. False with `count-reason` set
+    // means the folder could not be read (permission, a budget) — drawn as unknown, never 0.
+    item-count: int,
+    count-known: bool,
+    count-reason: string,
+    // "2 h ago", from the entry's modification time; "" when that time could not be read.
+    changed-text: string,
+}
+
+/// One place in the sidebar. `id` picks the icon: home, documents, downloads, pictures,
+/// music, videos, projects. Only places that exist on this machine are sent.
+export struct FilePlaceData {
+    id: string,
+    label: string,
+    path: string,
+}
+
+/// One file in the recent row under the grid: the folder's most recently changed files.
+export struct FileRecentData {
+    name: string,
+    size-text: string,
+    changed-text: string,
+    icon-char: string,
+}
+
+/// One app in the "Open with" menu: what the shell offers for the selected file. `id` is the
+/// desktop entry id the launch and the written default both name; `is-default` marks the app a
+/// plain double-click uses (#233).
+export struct OpenWithItem {
+    name: string,
+    id: string,
+    is-default: bool,
+}
+
+export struct BreadcrumbSegment {
+    label: string,
+    full-path: string,
+}
+
+export struct FileDetailData {
+    name: string,
+    file-type: string,
+    size-text: string,
+    modified-text: string,
+    path-text: string,
+    permissions: string,
+    preview-text: string,
+    is-text-file: bool,
+    icon-char: string,
+}
+
+export struct FileTabData {
+    path: string,
+    label: string,
+    is-active: bool,
+}
+
+export struct FileOpItem {
+    operation: string,  // "Copying", "Moving", "Deleting"
+    filename: string,
+    progress: float,    // 0.0-1.0
+    status: string,     // "in_progress", "done", "error"
+}

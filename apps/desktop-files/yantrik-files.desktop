@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse and manage files and folders
+# The shell starts the window with its private connection and already provides the Files tile.
+Exec=/opt/yantrik/bin/yos act shell show_screen screen=files
+NoDisplay=true
+Icon=system-file-manager
+Categories=System;FileTools;FileManager;

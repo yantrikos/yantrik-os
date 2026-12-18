@@ -273,6 +273,8 @@ fn mind_preference(chosen: &str) -> serde_json::Value {
 fn switches_the_shell(name: &str) -> Option<(&'static str, Option<&'static str>)> {
     use crate::wire::dock::Launch;
     match crate::wire::dock::route(name) {
+        // Files keeps its shell-facing alias and the same caller gate as show_screen.
+        Some(Launch::Files) => Some(("files", None)),
         Some(Launch::Screen(id)) => SCREENS.iter().find(|(_, s)| *s == id).map(|(n, _)| (*n, None)),
         Some(Launch::SettingsSection(id)) => SETTINGS_SECTIONS
             .iter()
@@ -543,7 +545,7 @@ pub fn publish(
             let Some(ui) = weak.upgrade() else {
                 return View::new("Yantrik — shutting down");
             };
-            let screen = ui.get_current_screen();
+            let screen = crate::wire::files_window::described_screen(&ui);
 
             // A locked desktop still answers — a caller has to be able to learn that the
             // machine is waiting for its person rather than hung — but about nothing else.
@@ -1366,12 +1368,17 @@ pub fn publish(
                 // Asked here too, where the caller is in scope, so the answer can say when the
                 // dock will not start a second copy for a mind (`mind_view::route`, B2).
                 let already_open_for_mind = !crate::mind_view::route_now(&window_id).spawn;
+                if matches!(crate::wire::dock::route(&name), Some(crate::wire::dock::Launch::Files)) {
+                    let mut answer = crate::wire::files_window::answer(&ui)?;
+                    answer["describe_as"] = "shell".into();
+                    return Ok(answer);
+                }
                 ui.invoke_launch_app(name.clone().into());
                 // Which of the two that did. A program opens a window; a name that is part of the
                 // desktop switches one of its screens, and no window exists or ever will. The
                 // listing has always said which a name is (`opens: "app"` against `opens: "a
                 // screen of the desktop itself"`); the answer said `launching` for both, so a
-                // caller that opened `files` waited for a window and saw nothing arrive (#45).
+                // caller that opened Settings waited for a window and saw nothing arrive (#45).
                 let mut answer = match switches_the_shell(&name) {
                     Some((screen, section)) => {
                         // Asked to come forward like any other window, because a screen switched
@@ -2013,6 +2020,9 @@ pub fn publish(
                         let names: Vec<&str> = SCREENS.iter().map(|(n, _)| *n).collect();
                         format!("no screen called `{want}`; there is: {}", names.join(", "))
                     })?;
+                if id == crate::wire::files_window::SCREEN_ALIAS {
+                    return crate::wire::files_window::answer(&ui);
+                }
                 // Set and invoke, in that order — the same pair every caller in the shell uses.
                 // `navigate` is what loads a screen's data; setting the property alone shows an
                 // empty one.
@@ -2582,7 +2592,7 @@ mod screen_table_tests {
         rendered().into_iter().map(|(id, _)| id).collect()
     }
 
-    /// Every screen a caller can ask for must be one the shell actually draws.
+    /// Each show_screen target has an embedded view or a native window route.
     ///
     /// `("terminal", 16)` sat in this table pointing at the ABOUT screen. Terminal is 14, and
     /// 14 stopped being rendered when the terminal became its own app binary — so `yos act
@@ -2590,11 +2600,16 @@ mod screen_table_tests {
     /// as that was true. The list and the file that gives the numbers meaning were maintained
     /// by different hands and never compared.
     #[test]
-    fn every_screen_a_caller_can_ask_for_is_one_the_shell_draws() {
+    fn every_screen_a_caller_can_ask_for_has_one_view() {
+        use crate::wire::{dock, files_window::SCREEN_ALIAS};
         let rendered = rendered_ids();
+        assert!(!rendered.contains(&SCREEN_ALIAS), "Files cannot be both embedded and native");
+        assert_eq!(screen_name(SCREEN_ALIAS), "files");
+        assert_eq!(dock::route("files"), Some(dock::Launch::Files));
+        assert_eq!(dock::surface_for("files", &[]).as_deref(), Some("shell"));
         let missing: Vec<String> = SCREENS
             .iter()
-            .filter(|(_, id)| !rendered.contains(id))
+            .filter(|(_, id)| *id != SCREEN_ALIAS && !rendered.contains(id))
             .map(|(name, id)| format!("{name} -> {id}"))
             .collect();
 

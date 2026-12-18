@@ -11535,6 +11535,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-files"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "slint",
+ "yantrik-app",
+ "yantrik-app-build",
+ "yantrik-design-tokens",
+ "yantrik-ipc-contracts",
+ "yantrik-ui-kit",
+]
+
+[[package]]
 name = "yantrik-files-core-tests"
 version = "0.1.0"
 dependencies = [

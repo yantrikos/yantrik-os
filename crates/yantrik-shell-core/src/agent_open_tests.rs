@@ -92,10 +92,9 @@ fn launching_an_external_app_is_refused_and_ours_opens() {
     assert!(said.contains("open_app terminal") && said.contains("terminal#N"), "{said}");
     assert!(!said.contains("os_describe terminal") && !said.contains("cannot open in your view"), "{said}");
     assert!(may_launch("browser", &installed()).is_ok());
-    assert!(may_launch("files", &installed()).is_ok(), "a screen of the shell has no entry");
 }
 
-/// Every app under `apps/` that implements the framework `App` is in the allowlist.
+/// The agent allowlist contains exactly the framework apps that publish a surface.
 #[test]
 fn every_framework_app_is_listed() {
     let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
@@ -109,15 +108,26 @@ fn every_framework_app_is_listed() {
             }
             for line in text.lines().filter(|l| l.contains("const ID: &'static str")) {
                 if let Some(id) = line.split('"').nth(1) {
-                    found.push(id.to_string());
+                    let publishes = !text.lines().any(|l| l.trim() == "const PUBLISH_SURFACE: bool = false;");
+                    found.push((id.to_string(), publishes));
                 }
             }
         }
     }
     assert!(found.len() >= 10, "the scan found {found:?}");
-    for id in found {
-        assert!(framework::by_id(&id).is_some(), "framework app `{id}` is not in YANTRIK_APPS");
+    for (id, publishes) in found {
+        assert_eq!(framework::by_id(&id).is_some(), publishes, "framework app `{id}`");
     }
+}
+
+#[test]
+fn files_is_a_shell_route_and_its_private_window_is_not_a_file_handler() {
+    assert!(may_launch("files", &installed()).is_ok());
+    assert!(framework::by_program("yantrik-files").is_none());
+    assert!(!framework::gives_minds_a_window("yantrik-files"));
+    let child = entry("yantrik-files", "/opt/yantrik/bin/yantrik-files");
+    assert!(!is_yantrik_app(&child));
+    assert!(may_open_file(Handler::Desktop("yantrik-files.desktop"), &[child]).is_err());
 }
 
 #[test]

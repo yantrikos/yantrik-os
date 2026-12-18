@@ -439,7 +439,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     fill_today(&ui);
 
     // ── Idle: Today open, the pointer parked, nothing animating -> 0 redraws ──
-    ui.set_current_screen(8);
+    ui.set_current_screen(16);
     ui.set_today_open(true);
     draw(w, width, height);
     w.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(200.0, 600.0) });

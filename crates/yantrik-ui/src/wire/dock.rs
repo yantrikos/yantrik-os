@@ -14,6 +14,8 @@ use crate::App;
 pub enum Launch {
     /// One of the shell's own screens. Compiled into the shell, so always there.
     Screen(i32),
+    /// A native app whose private controller and public actions belong to the shell.
+    Files,
     /// Settings, opened at one of its sections.
     SettingsSection(i32),
     /// The editor screen, on a blank file.
@@ -55,7 +57,7 @@ pub enum Launch {
 const ROUTES: &[(&[&str], Launch)] = &[
     (&["browser"], Launch::Browser),
     (&["blender"], Launch::Blender),
-    (&["files"], Launch::Screen(8)),
+    (&["files"], Launch::Files),
     (&["settings"], Launch::Screen(7)),
     (&["bond"], Launch::Screen(4)),
     (&["personality"], Launch::Screen(5)),
@@ -193,7 +195,7 @@ pub fn route_surface(launch: Launch) -> Option<&'static str> {
     match launch {
         Launch::Browser => None,
         Launch::Blender => Some("blender"),
-        Launch::Screen(_) | Launch::SettingsSection(_) | Launch::Editor | Launch::Launchpad => {
+        Launch::Files | Launch::Screen(_) | Launch::SettingsSection(_) | Launch::Editor | Launch::Launchpad => {
             Some("shell")
         }
     }
@@ -352,6 +354,10 @@ pub fn openable_with(
                 // `yos ls` printed, so the next thing a caller tried was `show_screen
                 // screen=launchpad` — refused, because the launcher is not a screen but an
                 // overlay on the desktop one. The listing is where a caller learns that.
+                Launch::Files => serde_json::json!({
+                    "name": name, "opens": "app", "describe_as": "shell",
+                    "show_with": { "action": "show_screen", "screen": "files" },
+                }),
                 Launch::Launchpad => serde_json::json!({
                     "name": name,
                     "opens": "the launcher, over the desktop",
@@ -566,7 +572,7 @@ pub fn availability(app: &str, installed: &[DesktopEntry]) -> Availability {
                 },
             },
         },
-        Launch::Screen(_) | Launch::SettingsSection(_) | Launch::Editor | Launch::Launchpad => {
+        Launch::Files | Launch::Screen(_) | Launch::SettingsSection(_) | Launch::Editor | Launch::Launchpad => {
             Availability::Ready
         }
     }
@@ -822,6 +828,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             }
         };
         match launch {
+            // Keep the shell surface and its Mind gate for the Files alias.
+            Launch::Files => {
+                if let Some(ui) = ui_weak.upgrade() {
+                    super::files_window::show(&ui);
+                }
+            }
             Launch::Screen(screen) => show(screen),
             Launch::SettingsSection(section) => {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -1193,7 +1205,7 @@ fn spawn_launch(
 /// The command that starts one app: the person's session environment, or for Mind View the same
 /// with everything that names the person's session cleared and the seat's display set. Separate
 /// from [`launch`] so the environment a mind's app gets can be tested without starting anything.
-fn launch_command(
+pub(super) fn launch_command(
     app_id: &str,
     path: &std::path::Path,
     args: &[&str],
@@ -1432,6 +1444,8 @@ mod tests {
                 let dir = name.strip_prefix("yantrik-")?.strip_suffix(".desktop")?.to_string();
                 apps.join(&dir).join("src").is_dir().then_some(dir)
             })
+            // The shell owns Files' actions. Its desktop entry identifies the window only.
+            .filter(|dir| dir != "files")
             .filter(|dir| !found.iter().any(|(d, _)| d == dir) && !NOT_OPENED_BY_ANYONE.contains(&dir.as_str()))
             .collect();
         assert!(
@@ -1443,6 +1457,9 @@ mod tests {
 
     /// The id an app on YantrikApp publishes: its `App::ID`.
     fn framework_id(lib: &str) -> Option<String> {
+        if lib.lines().any(|l| l.trim() == "const PUBLISH_SURFACE: bool = false;") {
+            return None;
+        }
         let declaration = "const ID: &'static str = \"";
         let value = lib.find(declaration)? + declaration.len();
         lib[value..].split('"').next().map(str::to_string)
@@ -1479,6 +1496,22 @@ mod tests {
     /// every `.desktop` file this OS ships, minus the shelf.
     fn shipped() -> Vec<DesktopEntry> {
         crate::surfaces::shipped_catalogue()
+    }
+
+    #[test]
+    fn files_launches_as_a_window_but_only_the_shell_publishes_its_actions() {
+        let files = include_str!("../../../../apps/files/src/lib.rs");
+        let desktop = include_str!("../../../../apps/desktop-files/yantrik-files.desktop");
+        assert!(desktop.lines().any(|l| l == "NoDisplay=true"));
+        assert!(desktop.lines().any(|l| l == "Exec=/opt/yantrik/bin/yos act shell show_screen screen=files"));
+        assert!(!desktop.contains("X-Yantrik-Surface="));
+        assert_eq!(framework_id(files), None);
+        assert!(files.contains("const PUBLISH_SURFACE: bool = false;"));
+        assert_eq!(route("files"), Some(Launch::Files));
+        let listing = openable_with(&shipped(), &|_| false);
+        let entry = listing.iter().find(|a| a["name"] == "files").expect("Files is listed");
+        assert_eq!(entry["opens"], "app");
+        assert_eq!(entry["describe_as"], "shell");
     }
 
     #[test]
@@ -1608,14 +1641,14 @@ mod tests {
     /// and did nothing.
     const SHIPPED_APPS: &[&str] = &[
         "calendar", "container-manager", "document-editor", "download-manager", "email",
-        "image-viewer", "music-player", "network-manager", "notes", "presentation",
+        "files", "image-viewer", "music-player", "network-manager", "notes", "presentation",
         "snippet-manager", "spreadsheet", "studio", "system-monitor", "terminal", "text-editor",
         "weather",
     ];
 
     /// Whether `open_app` would launch a program for this name, on a machine with this build.
     fn opens_a_program(name: &str, installed: &[DesktopEntry]) -> bool {
-        matches!(resolve(name, installed), Resolved::Catalogue { .. })
+        matches!(resolve(name, installed), Resolved::Catalogue { .. } | Resolved::Route(Launch::Files))
     }
 
     #[test]
@@ -1773,7 +1806,7 @@ mod tests {
             );
         }
         // The names it tried to take still open what they opened before.
-        assert!(matches!(resolve("files", &installed), Resolved::Route(Launch::Screen(8))));
+        assert!(matches!(resolve("files", &installed), Resolved::Route(Launch::Files)));
         assert_eq!(surface_for("notes", &installed).as_deref(), Some("notes"));
         assert_eq!(surface_for("sysmonitor", &installed).as_deref(), Some("system-monitor"));
         assert_eq!(surface_for("writer", &installed).as_deref(), Some("libreoffice"));
@@ -2058,7 +2091,7 @@ mod tests {
             program_availability("/definitely/not/here/My App", None),
             Availability::Missing("/definitely/not/here/My App".to_string())
         );
-        // Screens are compiled into the shell; they are always there.
+        // The release ships Files alongside the shell and its built-in screens.
         assert_eq!(availability("files", &[]), Availability::Ready);
         assert_eq!(availability("about", &[]), Availability::Ready);
         assert_eq!(availability("skills", &[]), Availability::Ready);
@@ -2228,8 +2261,8 @@ mod tests {
         );
         let a_file_manager = stale_entry("org.gnome.Nautilus", "Files", "nautilus --new-window");
         assert!(
-            matches!(resolve("files", &[a_file_manager]), Resolved::Route(Launch::Screen(8))),
-            "a distro file manager shadowed the shell's own Files screen"
+            matches!(resolve("files", &[a_file_manager]), Resolved::Route(Launch::Files)),
+            "a distro file manager shadowed the Files window"
         );
         // A program the shell has no route for still opens from its entry, args and all.
         let foreign = stale_entry("foo", "Foo", "foo --bar baz");

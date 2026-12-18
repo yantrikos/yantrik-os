@@ -158,6 +158,7 @@ impl Browser {
             }
         });
         let hidden = self.hidden;
+        super::files_window::listing_changed();
         self.model.set_vec(
             self.visible
                 .iter()
@@ -559,6 +560,7 @@ fn done_message(
 /// whether it is a folder, when the notice is about a creation — the footer's Open and
 /// Rename buttons act on that name. Every other notice clears them.
 pub(super) fn set_notice(ui: &App, text: &str, created: Option<(String, bool)>) {
+    super::files_window::changed(ui);
     ui.set_file_notice(text.into());
     ui.set_file_notice_created(
         created
@@ -761,6 +763,12 @@ pub fn clipboard_now() -> Result<Option<(Vec<PathBuf>, bool)>, String> {
     Ok(browser.clipboard.as_ref().map(|c| (c.paths.clone(), c.cut)))
 }
 
+pub(super) fn selection() -> Vec<usize> {
+    BROWSER.with_borrow(|slot| {
+        slot.upgrade().map(|s| s.borrow().selected.iter().copied().collect()).unwrap_or_default()
+    })
+}
+
 pub fn wire(ui: &App, ctx: &AppContext) {
     let (sender, receiver) = mpsc::channel();
     let sink = Sink {
@@ -796,7 +804,19 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         sink,
     }));
     BROWSER.with(|b| *b.borrow_mut() = Rc::downgrade(&state));
-    macro_rules! bind {($callback:ident, |$u:ident,$s:ident $(,$arg:ident)*| $body:block)=>{{let weak=ui.as_weak();let state=state.clone();ui.$callback(move|$($arg),*|{if let Some($u)=weak.upgrade(){let mut $s=state.borrow_mut();$body}});}};}
+    macro_rules! bind {
+        ($callback:ident, |$u:ident,$s:ident $(,$arg:ident)*| $body:block) => {{
+            let weak = ui.as_weak();
+            let state = state.clone();
+            ui.$callback(move |$($arg),*| {
+                if let Some($u) = weak.upgrade() {
+                    super::files_window::changed(&$u);
+                    let mut $s = state.borrow_mut();
+                    $body
+                }
+            });
+        }};
+    }
     bind!(on_file_worker_event, |u, s| {
         while let Ok(event) = receiver.try_recv() {
             match event {
