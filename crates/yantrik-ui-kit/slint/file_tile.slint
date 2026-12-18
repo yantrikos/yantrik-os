@@ -1,0 +1,189 @@
+// Present the entry metadata already supplied by Files. No path or file content
+// is needed to draw a card, including while scrolling a large directory.
+import { Theme } from "theme.slint";
+import { AppColor, AppIdentity } from "app_color.slint";
+import { Icon, Icons } from "icon.slint";
+
+// A folder, drawn filled in the Files blue: a back panel with its tab and a lighter front.
+// The tile colour rather than the glyph tone, and the same in both themes, because a folder
+// icon is an object — the mockup the owner liked draws them this way in light and dark alike.
+export component FolderGlyph inherits Rectangle {
+    in property <length> size: 56px;
+    width: root.size;
+    height: root.size * 40 / 48;
+    Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 48; viewbox-height: 40;
+        commands: "M3 9Q3 5 7 5L17 5Q19 5 20.4 6.4L23 9L41 9Q45 9 45 13L45 33Q45 37 41 37L7 37Q3 37 3 33Z";
+        fill: AppColor.tile-sky.darker(18%);
+        stroke-width: 0px;
+    }
+    Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 48; viewbox-height: 40;
+        commands: "M3 16Q3 13 6 13L42 13Q45 13 45 16L45 33Q45 37 41 37L7 37Q3 37 3 33Z";
+        fill: @linear-gradient(180deg, AppColor.tile-sky.brighter(22%) 0%, AppColor.tile-sky 100%);
+        stroke-width: 0px;
+    }
+}
+
+export component FileTile inherits Rectangle {
+    in property <string> name;
+    in property <string> meta;
+    in property <string> kind;
+    in property <color> tone;
+    in property <bool> folder;
+    in property <bool> selected;
+    in property <bool> focused;
+    in property <bool> roomy;
+    property <bool> record: root.roomy && !root.folder && root.kind == "\u{266A}";
+    property <bool> photo: root.roomy && root.kind == "\u{25A3}";
+    property <bool> pdf: root.roomy && root.kind == "\u{25A7}";
+
+    callback clicked();
+    callback activate();
+    callback context();
+
+    accessible-role: list-item;
+    accessible-label: root.name;
+    accessible-description: root.meta;
+    accessible-action-default => { root.activate(); }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+        double-clicked => { root.activate(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                root.context();
+            }
+        }
+    }
+
+    border-radius: Theme.r-md;
+    border-width: root.roomy || root.focused || root.selected ? Theme.hairline : 0px;
+    border-color: root.focused ? Theme.focus-ring : root.selected ? AppIdentity.accent
+        : touch.has-hover ? Theme.border-strong : Theme.border-default;
+    background: root.selected ? AppIdentity.tint : touch.has-hover ? Theme.hover-fill-strong : root.roomy ? Theme.bg-card : transparent;
+
+    VerticalLayout {
+        padding: root.roomy ? Theme.sp-3 : Theme.sp-2;
+        spacing: Theme.sp-1;
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.r-xs;
+            background: root.roomy ? root.tone.mix(Theme.bg-card, 0.11) : transparent;
+            if root.folder : FolderGlyph {
+                size: min(parent.width, parent.height, root.roomy ? 84px : 60px);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.record : Rectangle {
+                // The music label is a file-type mark, not cover art.
+                width: min(parent.height, 82px);
+                height: self.width;
+                border-radius: self.width / 2;
+                background: Theme.paper-ink;
+                border-color: root.tone;
+                border-width: Theme.hairline;
+                Rectangle {
+                    width: parent.width * 0.64;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.tone;
+                    Icon {
+                        commands: Icons.music;
+                        tint: Theme.text-on-accent;
+                        thickness: Theme.icon-stroke-bold;
+                        size: Theme.h-compact;
+                    }
+                }
+            }
+            if !root.folder && !root.record : Rectangle {
+                height: clamp(parent.height - Theme.sp-3, Theme.sp-6, root.roomy ? 78px : 56px);
+                width: self.height * (root.photo ? 1.38 : 0.78);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Theme.paper;
+                border-radius: Theme.r-xs;
+                border-width: Theme.hairline;
+                border-color: Theme.paper-keyline;
+                Rectangle {
+                    height: root.photo ? parent.height - Theme.sp-5 : Theme.sp-1;
+                    width: parent.width - Theme.sp-4;
+                    x: Theme.sp-2;
+                    y: Theme.sp-2;
+                    border-radius: Theme.hairline;
+                    background: root.photo ? root.tone.mix(Theme.paper, 0.50) : root.tone;
+                }
+                Icon {
+                    visible: !root.pdf;
+                    commands: root.kind == "\u{2261}" ? Icons.notes : Icons.file-kind(root.kind);
+                    size: parent.height * (root.photo ? 0.64 : 0.46);
+                    thickness: Theme.icon-stroke-bold;
+                    tint: Theme.paper-ink;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2 + (root.photo ? -2px : Theme.sp-1);
+                }
+                if root.pdf : Text {
+                    text: "PDF";
+                    font-size: Theme.fs-title-1;
+                    font-weight: 700;
+                    color: Theme.paper-ink;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Text {
+            text: root.name;
+            color: Theme.text-primary;
+            font-size: root.roomy ? Theme.fs-headline : Theme.fs-body;
+            font-weight: 600;
+            horizontal-alignment: root.roomy ? left : center;
+            overflow: elide;
+            min-width: 0px;
+        }
+        Text {
+            text: root.meta;
+            color: Theme.text-secondary;
+            font-size: root.roomy ? Theme.fs-caption : Theme.fs-micro;
+            horizontal-alignment: root.roomy ? left : center;
+            overflow: elide;
+            min-width: 0px;
+        }
+    }
+}
+
+// A file in the recent row: its glyph, its name, its size and when it changed.
+export component RecentFileCard inherits Rectangle {
+    in property <string> name;
+    in property <string> kind;
+    in property <string> meta;
+    in property <color> tone;
+    callback activate();
+    height: 54px;
+    border-radius: Theme.r-md;
+    background: touch.has-hover ? Theme.bg-elevated : Theme.bg-card;
+    border-width: Theme.hairline;
+    border-color: touch.has-hover ? Theme.border-strong : Theme.border-card;
+    accessible-role: button; accessible-label: "Open " + root.name;
+    accessible-action-default => { root.activate(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } }
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 12px; spacing: 10px;
+        Rectangle {
+            width: 34px; height: 34px; y: (parent.height - self.height) / 2;
+            border-radius: Theme.r-md;
+            background: root.tone.transparentize(0.86);
+            Icon {
+                commands: Icons.file-kind(root.kind); size: Theme.bar-icon-size; thickness: Theme.icon-stroke-bold;
+                tint: root.tone;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            }
+        }
+        VerticalLayout {
+            alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0px;
+            Text { text: root.name; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 500; overflow: elide; }
+            Text { text: root.meta; color: Theme.text-dim; font-size: Theme.fs-caption; overflow: elide; }
+        }
+    }
+}

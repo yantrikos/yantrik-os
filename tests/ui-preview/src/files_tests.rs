@@ -47,6 +47,16 @@ pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Err
     assert!(ui.get_shift_selected());
     chord(window, Key::Control, "c");
     assert_eq!(ui.get_action(), "copy");
+    // Open More by pointer. Copy is the first visible command here. Keyboard
+    // activation must never run a command hidden in the menu.
+    ui.set_action("".into());
+    click(window, 775., 26.);
+    draw();
+    key(window, "\n".into());
+    assert_eq!(ui.get_action(), "copy", "Enter activates the first menu row");
+    click(window, 775., 26.);
+    draw();
+    key(window, Key::Escape.into());
     chord(window, Key::Control, "x");
     assert_eq!(ui.get_action(), "cut");
     chord(window, Key::Control, "v");
@@ -67,7 +77,8 @@ pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Err
     key(window, "/tmp".into());
     key(window, "\n".into());
     assert_eq!(ui.get_action(), "path:/tmp");
-    click(window, 540., 24.);
+    // At 800px the primary button sits immediately before More.
+    click(window, 733., 26.);
     draw();
     key(window, "New folder test".into());
     key(window, "\n".into());
@@ -95,6 +106,27 @@ pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Err
     assert_eq!(redraws,0,"Idle Files should not request continuous redraws");
     println!("PASS: Files idle with 1000 entries requested zero redraws in one second");
     println!("PASS: Files keyboard scrolling over 1000 entries, Shift selection, clipboard shortcuts, search, location, new-folder dialog and compact grid hit targets");
+
+    // A small folder uses three columns. The same index must be selected by
+    // keyboard and by pointer, even after a large, scrolled listing.
+    ui.set_selected(-1);
+    ui.set_entries(slint::ModelRc::new(slint::VecModel::from(
+        (0..6).map(|i| FileEntry {
+            name: format!("Document {i}.pdf").into(),
+            icon_char: "▧".into(),
+            ..Default::default()
+        }).collect::<Vec<_>>(),
+    )));
+    draw();
+    click(window, 240., 220.);
+    assert_eq!(ui.get_selected(), 0);
+    key(window, Key::DownArrow.into());
+    assert_eq!(ui.get_selected(), 3);
+    click(window, 460., 410.);
+    assert_eq!(ui.get_selected(), 4);
+    key(window, Key::Return.into());
+    assert_eq!(ui.get_action(), "open:Document 4.pdf");
+    println!("PASS: six files in three columns, pointer and keyboard open the same entry");
 
     // ── The 1280×800 screen from issue #208 ──
     //
@@ -200,5 +232,24 @@ pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Err
     }
     assert!(problems.is_empty(), "1280x800 layout problems:\n{}", problems.join("\n"));
     println!("PASS: Files at 1280x800 — banner does not move the grid, third row not clipped, Open and Rename reach the new folder, dialog hugs its contents");
+    // In a short window the bottom places start below the fold. The sidebar
+    // must scroll independently of the entries and the persistent footer.
+    ui.set_notice("".into());
+    ui.set_action("".into());
+    ui.set_canvas_width(720.);
+    ui.set_canvas_height(300.);
+    window.set_size(slint::PhysicalSize::new(720, 300));
+    draw_at(720, 300);
+    let position = slint::LogicalPosition::new(68., 182.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.,
+        delta_y: -400.,
+    });
+    draw_at(720, 300);
+    click(window, 68., 175.);
+    assert_eq!(ui.get_action(), "path:/", "File system stays reachable by scrolling");
+    println!("PASS: Places scrolls to File system in a short window");
     Ok(())
 }
