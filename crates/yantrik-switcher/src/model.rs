@@ -35,18 +35,18 @@ pub struct Place {
 }
 
 /// The slot at depth `d` (GPT-6 Astra's art direction, 20 Oct 2026): each step back is a tenth
-/// smaller and moves up and right by less than the last (144, 128, 112, 96 across; 64, 56, 48,
-/// 40 up), so every card behind the front one shows a band of its top and a strip of its right
-/// side, its own window content rather than a stack of title bars. The whole stack sits 16 px
-/// higher than it did, to leave the caption and the time rail room under it (First light, #1719):
+/// smaller and moves right by less than the last (144, 128, 112, 96 across) and up by
+/// 40 pixels, so every card behind the front one shows a band of its top and a strip of its right
+/// side, its own window content rather than a stack of title bars. The back edge clears the
+/// keyboard hints even at depth five mid-glide, leaving the front picture at native size.
 ///
 /// | depth | x   | y   | w   | h   |
 /// |-------|-----|-----|-----|-----|
 /// | 0     | 80  | 224 | 640 | 400 |
-/// | 1     | 224 | 160 | 576 | 360 |
-/// | 2     | 352 | 104 | 512 | 320 |
-/// | 3     | 464 | 56  | 448 | 280 |
-/// | 4     | 560 | 16  | 384 | 240 |
+/// | 1     | 224 | 184 | 576 | 360 |
+/// | 2     | 352 | 144 | 512 | 320 |
+/// | 3     | 464 | 104 | 448 | 280 |
+/// | 4     | 560 | 64  | 384 | 240 |
 ///
 /// `d` may be fractional (mid-glide), past the last drawn depth (fading out at the back) or
 /// below 0: the card that was in front, leaving past the viewer, grows a tenth by -1 and drifts
@@ -55,7 +55,7 @@ pub fn place_at(d: f32) -> Place {
     let (x, y) = if d < 0.0 {
         (80.0 + 40.0 * d, 224.0 + 14.0 * d)
     } else {
-        (80.0 + 144.0 * d - 8.0 * d * (d - 1.0), 224.0 - 64.0 * d + 4.0 * d * (d - 1.0))
+        (80.0 + 144.0 * d - 8.0 * d * (d - 1.0), 224.0 - 40.0 * d.min(4.0))
     };
     let k = (1.0 - 0.1 * d).max(0.3);
     Place { x, y, w: 640.0 * k, h: 400.0 * k, depth: d.max(0.0).round() as usize }
@@ -138,7 +138,7 @@ pub fn uncovered(card: (f32, f32, f32, f32), cover: Option<(f32, f32, f32, f32)>
 
 /// The rail's strip in the design frame: its top and height. It holds the curve, its shoulders
 /// and the ticks; the labels and dots are drawn over it.
-pub const STRIP: (f32, f32) = (700.0, 60.0);
+pub const STRIP: (f32, f32) = (706.0, 76.0);
 
 /// The rail's curve, shoulders and ticks as one transparent premultiplied RGBA strip, `w` x `h`
 /// pixels for an output `sx`, `sy` times the design frame, drawn once and blitted (DESIGN.md: "bake
@@ -495,8 +495,8 @@ pub const RAIL_X: (f32, f32) = (60.0, 1220.0);
 /// The rail's top at its middle (noon) and how far its ends sit below that: the desk's arc, but
 /// shallower (the desk's falls 0.0002 * 580^2 = 67 px over the same run), so it fits a strip
 /// under the caption.
-pub const RAIL_APEX: f32 = 716.0;
-pub const RAIL_DROP: f32 = 26.0;
+pub const RAIL_APEX: f32 = 720.0;
+pub const RAIL_DROP: f32 = 48.0;
 
 /// The x of a minute of the day on the rail (design pixels), clamped to the day.
 pub fn rail_x(minute: f32) -> f32 {
@@ -610,7 +610,7 @@ pub fn caption_line(w: &Window, now: f32) -> String {
     parts.join(" · ")
 }
 
-/// The primary button: "Open Notes". The app's name for one of ours, else the id it declared
+/// The release hint ends with "to open Notes". The app's name for one of ours, else the id it declared
 /// (cleaned, short), else "window". Never the title: a title is anyone's to write.
 pub fn open_label(w: &Window) -> String {
     let icon = icon_id(w);
@@ -620,9 +620,9 @@ pub fn open_label(w: &Window) -> String {
         .map(|(_, n)| n.to_string())
         .unwrap_or_else(|| clean(&w.app_id, 24));
     if app.is_empty() {
-        "Open window".into()
+        "to open window".into()
     } else {
-        format!("Open {app}")
+        format!("to open {app}")
     }
 }
 
@@ -736,7 +736,7 @@ mod tests {
 
     #[test]
     fn the_baked_rail_has_a_line_ticks_and_nothing_else() {
-        let (w, h) = (1280u32, 60u32);
+        let (w, h) = (1280u32, STRIP.1 as u32);
         let px = bake_rail(w, h, 1.0, 1.0);
         let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
         let top = STRIP.0;
@@ -826,14 +826,14 @@ mod tests {
     }
 
     #[test]
-    fn the_caption_says_when_by_the_clock_and_the_button_names_the_app() {
+    fn the_caption_says_when_by_the_clock_and_the_hint_names_the_app() {
         let mut w = win(1, "Handover", 4 * 60_000);
         w.app_id = "yantrik-notes".into();
         assert_eq!(caption_line(&w, NOW), "Last active at 14:26 · Notes · this desktop");
-        assert_eq!(open_label(&w), "Open Notes");
+        assert_eq!(open_label(&w), "to open Notes");
         let w = win(2, "Evil\u{202e}Title", 0);
         assert_eq!(caption_line(&w, NOW), "Last active time unknown · this desktop");
-        assert_eq!(open_label(&w), "Open window", "a title is never the button's text");
+        assert_eq!(open_label(&w), "to open window", "a title is never the release hint");
     }
 
     #[test]
@@ -866,10 +866,10 @@ mod tests {
     fn the_slots_are_the_art_directions() {
         let want = [
             (80.0, 224.0, 640.0, 400.0),
-            (224.0, 160.0, 576.0, 360.0),
-            (352.0, 104.0, 512.0, 320.0),
-            (464.0, 56.0, 448.0, 280.0),
-            (560.0, 16.0, 384.0, 240.0),
+            (224.0, 184.0, 576.0, 360.0),
+            (352.0, 144.0, 512.0, 320.0),
+            (464.0, 104.0, 448.0, 280.0),
+            (560.0, 64.0, 384.0, 240.0),
         ];
         for (d, (x, y, w, h)) in want.into_iter().enumerate() {
             let p = place_at(d as f32);
