@@ -32,7 +32,8 @@ import { YSegmented } from "y_segmented.slint";
 import { YTooltip } from "y_tooltip.slint";
 import { YSlider } from "y_slider.slint";
 import { WindowControls } from "window_controls.slint";
-import { AppColor, AppIdentity } from "app_color.slint";
+import { AppIdentity } from "app_color.slint";
+import { HeaderMark } from "header_mark.slint";
 import { WindowChrome } from "window_chrome.slint";
 import { BarGlyph } from "bar_glyph.slint";
 
@@ -266,7 +267,7 @@ export component AppHeader inherits Rectangle {
     property <bool> search-to-more: root.tiny || (root.mind-live && root.l < 640px);
     property <bool> primary-to-more: root.tiny;
     property <bool> has-primary: root.primary.id != "";
-    property <length> controls-w: root.controls-shown ? ((root.can-minimize || root.window-bar) ? 138px : 92px) : 0px;
+    property <length> controls-w: root.controls-shown ? (root.can-minimize ? 3 : 2) * Theme.bar-control-width : 0px;
     property <length> desk-w: round((10px + 17px + 7px + desk-measure.preferred-width + 10px) / 1px) * 1px;
     property <length> trail-x: root.route ? root.l - 8px - root.desk-w : root.controls-shown ? root.l - root.controls-w : root.l - root.pgap;
     property <length> trail-gap: root.route ? 8px : root.controls-shown ? 13px : 0px;
@@ -355,7 +356,7 @@ export component AppHeader inherits Rectangle {
     // what an action costs: 40px as an icon, 104px with its words. The title has priority over the
     // secondary actions, so a long object name wins the space a fourth action would have taken.
     property <length> fixed-width: (root.show-back ? 48px : 16px) + (root.icon != "" ? 40px : 0px)
-        + (root.controls-shown ? 120px : 12px) + (root.show-search ? search-w + 12px : 0px)
+        + (root.controls-shown ? root.controls-w + Theme.sp-2 : Theme.sp-3) + (root.show-search ? search-w + 12px : 0px)
         + root.leading-actions.length * 44px + (root.modified ? 15px : 0px) + (root.status != "" ? 100px : 0px);
     property <length> search-w: max(140px, min(240px, root.width * 0.18));
     property <length> title-want: min(title-measure.preferred-width + 8px, 320px);
@@ -364,8 +365,8 @@ export component AppHeader inherits Rectangle {
     // The fewest the bar shows: the first (the primary, by convention) while any room is left.
     property <int> inline-fit: max(0, floor((root.width - root.fixed-width - root.title-want - root.more-cost) / root.action-cost));
     property <int> inline-count: root.inline-fit >= root.actions.length ? root.actions.length : min(root.inline-fit, root.actions.length);
-    // What the title may take: all the width the inline actions leave it, never under 120px.
-    property <length> title-w: min(title-measure.preferred-width + 8px, max(120px, root.width - root.fixed-width - root.inline-count * root.action-cost - (root.has-overflow ? root.more-cost : 0px)));
+    // Give the title the remaining width. On a narrow window the controls take priority.
+    property <length> title-w: min(title-measure.preferred-width + 8px, max(0px, root.width - root.fixed-width - root.inline-count * root.action-cost - (root.has-overflow ? root.more-cost : 0px)));
     // A slider at the foot of the More menu, for one setting an app keeps beside its commands
     // (the Terminal's see-through background, #1578). No label, no slider. `menu-slider-value`
     // runs 0..`menu-slider-max`; `menu-slider-readout` is what the person reads beside it.
@@ -446,7 +447,10 @@ export component AppHeader inherits Rectangle {
     // A viewport isolates intrinsic child sizes from the containing split pane.
     // The header itself never scrolls; only its bounded action strip can scroll.
     Flickable {
-        width: 100%; height: 100%;
+        // A long title or a search field must never push the trailing buttons off screen.
+        x: 0px;
+        width: root.bar-contract ? root.width : max(0px, root.width - root.controls-w);
+        height: root.height;
         viewport-width: self.width;
         viewport-height: self.height;
         interactive: false;
@@ -473,7 +477,7 @@ export component AppHeader inherits Rectangle {
 
         if !root.bar-contract : HorizontalLayout {
             padding-left: root.show-back ? Theme.sp-2 : Theme.sp-4;
-            padding-right: root.controls-shown ? 0px : Theme.sp-3;
+            padding-right: root.controls-shown ? Theme.sp-2 : Theme.sp-3;
             spacing: root.width < 1000px ? Theme.sp-2 : Theme.sp-3;
 
             // ── Back ──
@@ -489,21 +493,12 @@ export component AppHeader inherits Rectangle {
                 }
             }
 
-            // ── App glyph ──
-            if root.icon != "" : Rectangle {
-                width: 32px;
-                height: 32px;
-                y: (parent.height - 32px) / 2;
-                border-radius: Theme.r-sm;
-                background: root.app-id != "" ? AppColor.tint-for-app(root.app-id) : Theme.tint-accent;
-                Icon {
-                    commands: root.icon;
-                    size: 16px;
-                    tint: root.app-id != "" ? AppColor.for-app(root.app-id) : Theme.accent;
-                    thickness: 1.7px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
+            if root.icon != "" : HeaderMark {
+                app-id: root.app-id;
+                glyph: root.icon;
+                dim: root.dim;
+                size: Theme.h-compact;
+                y: (parent.height - self.height) / 2;
             }
 
             // ── Title ──
@@ -518,7 +513,7 @@ export component AppHeader inherits Rectangle {
 
                 Text {
                     text: root.title;
-                    color: Theme.text-primary;
+                    color: root.dim ? Theme.text-secondary : Theme.text-primary;
                     font-size: Theme.fs-headline;
                     font-weight: 600;
                     overflow: elide;
@@ -710,25 +705,6 @@ export component AppHeader inherits Rectangle {
                     }
                 }
             }
-
-            // -- Window controls --
-            //
-            // Last, and hard against the corner: no padding, no gap, because the top-right corner
-            // of a screen is an infinitely large target and giving it away to an 8px margin is the
-            // one mistake a titlebar cannot afford. The layout's own padding-right is dropped for
-            // the same reason when these are shown.
-            if root.controls-shown : VerticalLayout {
-                alignment: start;
-                horizontal-stretch: 0;
-                WindowControls {
-                    bar-height: root.height;
-                    maximized: root.window-bar ? WindowChrome.maximized : root.maximized;
-                    show-minimize: root.can-minimize;
-                    minimize => { if (root.window-bar) { WindowChrome.minimize(); } else { root.minimize(); } }
-                    toggle-maximize => { if (root.window-bar) { WindowChrome.toggle-maximize(); } else { root.toggle-maximize(); } }
-                    close => { if (root.window-bar) { WindowChrome.close(); } else { root.close-window(); } }
-                }
-            }
         }
     }
 
@@ -737,14 +713,15 @@ export component AppHeader inherits Rectangle {
         width: parent.width;
         height: parent.height;
 
-        // Leading group: the identity glyph, then the name at 16 semibold.
-        if root.icon != "" : Icon {
-            commands: root.icon;
-            x: root.inset;
-            y: (root.height - 22px) / 2;
-            size: 22px;
-            thickness: 1.5px;
-            tint: root.app-id != "" ? AppColor.for-app(root.app-id) : Theme.accent;
+        // Center on the contract's 22px glyph slot so the name and actions keep their
+        // positions. Leave room for the next target when the name collapses.
+        if root.icon != "" : HeaderMark {
+            app-id: root.app-id;
+            glyph: root.icon;
+            dim: root.dim;
+            size: root.name-shown ? Theme.bar-app-mark : Theme.sp-6;
+            x: root.inset + (22px - self.width) / 2;
+            y: (root.height - self.height) / 2;
         }
         if root.name-shown : Text {
             x: root.name-x;
@@ -752,7 +729,7 @@ export component AppHeader inherits Rectangle {
             width: min(root.name-w, root.name-max-w) + 1px;
             height: root.height;
             text: root.title;
-            color: Theme.text-primary;
+            color: root.dim ? Theme.text-secondary : Theme.text-primary;
             font-size: Theme.fs-bar-name;
             font-weight: 600;
             vertical-alignment: center;
@@ -991,13 +968,24 @@ export component AppHeader inherits Rectangle {
             Text { x: 10px + 17px + 7px; height: parent.height; text: root.desk-label; color: Theme.text-primary; font-size: Theme.fs-body-strong; font-weight: 600; vertical-alignment: center; }
             if desk-fs.has-focus : Rectangle { border-width: 2px; border-radius: 8px; border-color: Theme.focus-rim; }
         }
+    }
 
-        // The native trailing cluster: 46 targets at L−138, L−92, L−46, the bar's full height.
-        if root.controls-shown && !root.route : WindowControls {
-            x: root.l - root.controls-w;
-            y: 0px;
-            width: root.controls-w;
-            height: root.height;
+    // Both layouts reserve this strip first. The seam separates app commands from
+    // window controls without adding a gap to the hit targets.
+    if root.controls-shown && (!root.bar-contract || !root.route) : Rectangle {
+        x: root.l - root.controls-w;
+        width: root.controls-w;
+        height: root.height;
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: Theme.hairline;
+            height: Theme.sp-5;
+            background: Theme.border-strong;
+        }
+        WindowControls {
+            width: parent.width;
+            height: parent.height;
             bar-height: root.height;
             maximized: root.window-bar ? WindowChrome.maximized : root.maximized;
             show-minimize: root.can-minimize;
@@ -1045,7 +1033,7 @@ export component AppHeader inherits Rectangle {
 
     overflow-menu := PopupWindow {
         forward-focus: menu-keys;
-        x: root.bar-contract ? max(8px, min(root.width - self.width - 8px, root.more-x + 34px - self.width)) : max(0px, root.width - self.width - (root.controls-shown ? 120px : 12px));
+        x: root.bar-contract ? max(8px, min(root.width - self.width - 8px, root.more-x + 34px - self.width)) : max(0px, root.width - self.width - (root.controls-shown ? root.controls-w + Theme.sp-2 : Theme.sp-3));
         y: root.height - 2px;
         width: root.bar-contract ? 236px : 252px;
         // What the slider row takes below the list, and nothing without one.
