@@ -130,11 +130,11 @@ mod tests {
         assert!(binding.contains("name=\"YantrikVoice\""));
         assert!(!binding.contains("Execute"));
         let published = crate::control::locked_state_tests::published_actions();
-        for name in ["voice", "mic_pressed", "voice_hotkey_pressed", "start_voice", "push_to_talk"] {
+        for name in ["voice", "mic_pressed", "voice_hotkey_pressed", "start_voice", "push_to_talk", "voice_mode_chosen", "enable_wake_word"] {
             assert!(!published.iter().any(|action| action == name));
         }
         let control = include_str!("../control.rs");
-        for method in ["invoke_mic_pressed", "invoke_voice_hotkey_pressed", "voice::Voice"] {
+        for method in ["invoke_mic_pressed", "invoke_voice_hotkey_pressed", "invoke_voice_mode_chosen", "voice::Voice"] {
             assert!(!control.contains(method));
         }
     }

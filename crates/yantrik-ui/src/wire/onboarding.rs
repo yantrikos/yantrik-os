@@ -1542,6 +1542,7 @@ fn set_row(weak: &slint::Weak<App>, state: &Arc<Mutex<State>>, mind: &str, kind:
 /// else the system's), on a thread of its own so the screen never waits on it.
 fn speak(text: String) {
     std::thread::spawn(move || {
+        let _playback = crate::voice::Playback::begin();
         let piper = yantrik_ml::PiperTTS::from_dir(Path::new("/opt/yantrik/models/tts"));
         let result = match piper {
             Ok(p) => p.speak(&text, None),

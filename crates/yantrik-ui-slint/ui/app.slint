@@ -327,6 +327,7 @@ export component App inherits Window {
         // the Lens and the palette are drawn on the desktop only; a lock, login, boot or
         // onboarding screen clears every ordinary overlay. The Lens's draft is not touched.
         if (root.current-screen != 1) {
+            if (root.voice-choice == 1) { root.voice-mode-chosen(0); }
             root.app-grid-open = false;
             root.lens-open = false;
             root.command-palette-open = false;
@@ -493,6 +494,11 @@ export component App inherits Window {
     in property <bool> memory-busy: false;
 
     // Voice state
+    // No persisted or remote path may grant the shell permission to listen.
+    in property <bool> voice-seen: false;
+    in property <int> voice-choice: 0; // -1 microphone off, 0 press only, 1 local wake
+    in property <bool> wake-ready: false;
+    callback voice-mode-chosen(int);
     in-out property <bool> voice-active: false;
     in property <int> voice-state: 0;
     in property <string> voice-transcribed: "";
@@ -1950,6 +1956,10 @@ export component App inherits Window {
             end-focus-mode => { root.end-focus-mode(); }
             // Callbacks
             send-message(text) => { root.send-message(text); }
+            voice-seen: root.voice-seen;
+            voice-choice: root.voice-choice;
+            wake-ready: root.wake-ready;
+            voice-mode-chosen(choice) => { root.voice-mode-chosen(choice); }
             voice-active: root.voice-active;
             voice-state: root.voice-state;
             voice-transcribed: root.voice-transcribed;
@@ -3098,6 +3108,9 @@ export component App inherits Window {
             width: 100%;
             // The bare desktop, with the photograph behind the bar and nothing in front of it.
             airy: root.current-screen == 1 && !root.app-window-in-front;
+            wake-ready: root.wake-ready;
+            mic-live: root.voice-active && root.voice-state == 0;
+            microphone-off => { root.voice-mode-chosen(-1); }
             clock-on-desk: !root.agent-mode;
             clock-text: root.clock-text;
             date-text: root.date-text;
