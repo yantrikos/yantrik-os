@@ -122,6 +122,7 @@ export component ChatHeader inherits Rectangle {
 // What a conversation with nothing in it says, and three ways to begin. A starter puts its words
 // in the composer and stops: nothing is sent until the person sends it.
 export component ChatEmpty inherits Rectangle {
+    in property <bool> compact;
     in property <string> mind-name;
     // The first run's first success: three first tasks that do something real and visible on this
     // desktop, each sent with one press, and Type · Talk. The cursor is in the composer, so typing
@@ -222,8 +223,11 @@ export component ChatEmpty inherits Rectangle {
 
     if !root.first-run : VerticalLayout {
         alignment: center;
-        padding: Theme.sp-6;
-        spacing: Theme.sp-3;
+        padding-left: Theme.sp-6;
+        padding-right: Theme.sp-6;
+        padding-top: root.compact ? Theme.sp-2 : Theme.sp-6;
+        padding-bottom: root.compact ? Theme.sp-2 : Theme.sp-6;
+        spacing: root.compact ? Theme.sp-2 : Theme.sp-3;
 
         Text {
             text: "Your desk stays yours.";
@@ -248,7 +252,7 @@ export component ChatEmpty inherits Rectangle {
                 { label: "Work with files", fill: "Help me with the files in " },
                 { label: "Explain what\u{2019}s on screen", fill: "Explain what\u{2019}s on my screen." },
             ] : Rectangle {
-                height: 40px;
+                height: root.compact ? 32px : 40px;
                 border-radius: Theme.r-md;
                 background: starter-ta.has-hover ? Theme.hover-fill : transparent;
                 border-width: 1px;

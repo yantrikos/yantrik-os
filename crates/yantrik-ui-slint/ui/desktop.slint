@@ -219,6 +219,10 @@ export component DesktopScreen inherits Rectangle {
 
     // Callbacks
     callback send-message(string);
+    in property <bool> voice-seen;
+    in property <int> voice-choice;
+    in property <bool> wake-ready;
+    callback voice-mode-chosen(int);
     in property <bool> voice-active;
     in property <int> voice-state;
     in property <string> voice-transcribed;
@@ -719,6 +723,10 @@ export component DesktopScreen inherits Rectangle {
             root.close-lens();
         }
         send-message(text) => { root.send-message(text); }
+        voice-seen: root.voice-seen;
+        voice-choice: root.voice-choice;
+        wake-ready: root.wake-ready;
+        voice-mode-chosen(choice) => { root.voice-mode-chosen(choice); }
         voice-active: root.voice-active;
         voice-state: root.voice-state;
         voice-transcribed: root.voice-transcribed;

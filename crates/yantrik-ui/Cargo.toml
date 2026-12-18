@@ -71,6 +71,7 @@ png = "0.18"
 # Notification timestamps arrive from the service as RFC 3339; the centre draws "4 minutes ago".
 chrono = { workspace = true }
 cpal = { workspace = true }
+yantrik-wake = { path = "../yantrik-wake" }
 rubato = { workspace = true }
 anyhow = "1"
 pty-process = "0.5"

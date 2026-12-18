@@ -10,12 +10,20 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
 
 use crate::events::SystemEvent;
+
+static MIC_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A short mute followed by an unmute still invalidates the old listening session.
+pub fn mic_generation() -> u64 {
+    MIC_GENERATION.load(Ordering::SeqCst)
+}
 
 const DEFAULT_SINK: &str = "@DEFAULT_AUDIO_SINK@";
 const DEFAULT_SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
@@ -156,11 +164,21 @@ pub fn read_mic_muted() -> Option<bool> {
 
 /// Mute or unmute the default input.
 pub fn set_mic_mute(muted: bool) -> Result<(), String> {
+    if muted {
+        MIC_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
     run_wpctl(&set_mute_args(DEFAULT_SOURCE, muted))
 }
 
 fn set_mute_args(target: &str, muted: bool) -> Vec<String> {
     vec!["set-mute".into(), target.into(), if muted { "1" } else { "0" }.into()]
+}
+
+fn is_input_event(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("Event 'change' on source #")
+        || line.starts_with("Event 'remove' on source #")
+        || line.starts_with("Event 'change' on server #")
 }
 
 /// Whether one line of `pactl subscribe` is about an output: a sink changing (volume, mute) or
@@ -212,6 +230,11 @@ pub fn run_audio_watcher(tx: Sender<SystemEvent>) {
         let (line_tx, line_rx) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                // A headset mute or the system changing its default input also
+                // reaches an armed gate without polling the audio server.
+                if is_input_event(&line) && read_mic_muted() != Some(false) {
+                    MIC_GENERATION.fetch_add(1, Ordering::SeqCst);
+                }
                 if is_output_event(&line) && line_tx.send(()).is_err() {
                     break;
                 }
@@ -299,6 +322,15 @@ mod tests {
     fn a_microphone_reading_is_the_same_line_as_a_speakers() {
         assert_eq!(parse_get_volume("Volume: 1.00 [MUTED]\n").map(|s| s.muted), Some(true));
         assert_eq!(parse_get_volume("Volume: 1.00\n").map(|s| s.muted), Some(false));
+    }
+
+    #[test]
+    fn input_events_recheck_mute_without_treating_a_recording_stream_as_a_device() {
+        assert!(is_input_event("Event 'change' on source #54"));
+        assert!(is_input_event("Event 'remove' on source #54"));
+        assert!(is_input_event("Event 'change' on server #0"));
+        assert!(!is_input_event("Event 'change' on source-output #9"));
+        assert!(!is_input_event("Event 'change' on sink #53"));
     }
 
     #[test]

@@ -1,7 +1,9 @@
-//! One press, one local transcription, one ordinary Lens turn (#1786).
-//! Only the model is cached. The worker and input stream have no idle lifetime.
+//! One press or one local wake, one ordinary Lens turn (#1786).
+//! Only the person's explicit wake choice keeps the input open between turns.
 
 mod input;
+mod wake;
+pub(crate) use wake::Playback;
 pub mod shortcut;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,17 +27,33 @@ pub(crate) fn disarm() {
 }
 
 #[derive(Clone, Copy)]
-struct Ticket(u64);
+struct Ticket {
+    generation: u64,
+    mic: u64,
+    playback: Option<u64>,
+}
+
+static PLAYBACK_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 impl Ticket {
     fn current() -> Self {
-        Self(GENERATION.load(Ordering::SeqCst))
+        Self::for_input(false)
+    }
+
+    fn for_input(keyword: bool) -> Self {
+        Self {
+            generation: GENERATION.load(Ordering::SeqCst),
+            mic: yantrik_os::audio::mic_generation(),
+            playback: keyword.then(|| PLAYBACK_EPOCH.load(Ordering::SeqCst)),
+        }
     }
 
     fn valid(self) -> bool {
-        !crate::session_lock::is_locked()
+        !crate::session_lock::lock_asked_or_up()
             && !crate::private_mode::is_on()
-            && self.0 == GENERATION.load(Ordering::SeqCst)
+            && self.generation == GENERATION.load(Ordering::SeqCst)
+            && self.mic == yantrik_os::audio::mic_generation()
+            && self.playback.is_none_or(|n| !wake::playing() && n == PLAYBACK_EPOCH.load(Ordering::SeqCst))
     }
 }
 
@@ -71,57 +89,114 @@ fn hide(ui: &App) {
 
 pub fn cancel(ui: &App) {
     disarm();
+    reset_wake(ui);
     hide(ui);
 }
 
 impl Voice {
+    pub fn choose(&self, ui: &App, config: &VoiceConfig, choice: i32) {
+        if !matches!(choice, -1..=1) {
+            return;
+        }
+        cancel(ui);
+        ui.set_voice_choice(choice);
+        if choice == 1 {
+            self.start(ui, config, true);
+        }
+    }
+
     pub fn press(&self, ui: &App, config: &VoiceConfig) {
         use slint::ComponentHandle;
         if ui.get_voice_active() {
             cancel(ui);
             return;
         }
-        if ui.get_current_screen() != 1 || crate::session_lock::is_locked() {
+        if !show_lens(ui) {
             return;
         }
-        if !OverlayCoordinator::make_room(ui, Overlay::Lens) {
+        ui.set_voice_seen(true);
+        if crate::private_mode::is_on() || ui.get_voice_choice() < 0 {
+            let why = if crate::private_mode::is_on() {
+                "Voice is off in Private mode."
+            } else {
+                "Microphone off. Choose Push to talk or Listen for Yantrik to turn it on."
+            };
+            crate::streaming::say(&ui.as_weak(), None, "desktop", why);
             return;
         }
-        let weak = ui.as_weak();
-        ui.set_lens_chat_mode(true);
-        ui.set_lens_open(true);
-        if crate::private_mode::is_on() {
-            crate::streaming::say(&weak, None, "desktop", "Voice is off in Private mode.");
-            return;
-        }
+        self.start(ui, config, false);
+    }
 
+    fn start(&self, ui: &App, config: &VoiceConfig, keyword: bool) {
+        use slint::ComponentHandle;
         disarm();
-        let ticket = Ticket::current();
-        self.latest.store(ticket.0, Ordering::SeqCst);
-        let latest = self.latest.clone();
+        ui.set_wake_ready(false);
+        let ticket = Ticket::for_input(keyword);
+        self.latest.store(ticket.generation, Ordering::SeqCst);
+        let weak = ui.as_weak();
+        if ui.get_current_screen() != 1 || ui.get_voice_choice() < 0 || !ticket.valid() {
+            cancel(ui);
+            if keyword && ui.get_lens_open() && !crate::session_lock::is_locked() {
+                crate::streaming::say(&weak, None, "desktop", "Wake listening is unavailable right now.");
+            }
+            return;
+        }
         let chosen = mind();
-        ui.set_voice_state(PREPARING);
-        ui.set_voice_transcribed("".into());
-        ui.set_voice_active(true);
+        if !keyword {
+            ui.set_voice_state(PREPARING);
+            ui.set_voice_transcribed("".into());
+            ui.set_voice_active(true);
+        }
         let config = config.clone();
-        let model = self.model.clone();
+        let voice = self.clone();
         let worker = weak.clone();
         let started = std::thread::Builder::new().name("voice-turn".into()).spawn(move || {
-            let result = recognize(&model, &config, &worker, ticket);
+            let result = if keyword {
+                wake::listen(&worker, ticket).and_then(|(input, chosen)| {
+                    recognize(&voice.model, &config, &worker, ticket, Some(input)).map(|text| (text, chosen))
+                })
+            } else {
+                recognize(&voice.model, &config, &worker, ticket, None).map(|text| (text, chosen))
+            };
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = worker.upgrade() else { return };
-                if latest.load(Ordering::SeqCst) != ticket.0 {
+                if voice.latest.load(Ordering::SeqCst) != ticket.generation {
                     return;
                 }
+                let activated = ui.get_voice_active();
                 hide(&ui);
-                if !ticket.valid() || !ui.get_lens_open() || ui.get_current_screen() != 1 {
+                ui.set_wake_ready(false);
+                if !ticket.valid() || ui.get_current_screen() != 1 {
+                    reset_wake(&ui);
                     return;
                 }
+                if !activated || !ui.get_lens_open() {
+                    reset_wake(&ui);
+                    if let Err(why) = result {
+                        if why == CANCELLED {
+                            return;
+                        }
+                        if ui.get_lens_open() {
+                            crate::streaming::say(&worker, None, "desktop", why);
+                        } else if keyword {
+                            crate::wire::toast::push(&ui, crate::ToastData {
+                                id: "local:voice-stopped".into(),
+                                app_name: "Voice".into(),
+                                summary: "Wake listening is off".into(),
+                                body: why.into(),
+                                urgency: 1,
+                                ..Default::default()
+                            }, 1);
+                        }
+                    }
+                    return;
+                }
+                let retry = result.is_ok() || matches!(result, Err(NO_SPEECH));
                 match result {
-                    Ok(text) if text.trim_start().starts_with('/') => {
+                    Ok((text, _)) if text.trim_start().starts_with('/') => {
                         crate::streaming::say(&worker, None, "desktop", "Type slash commands in the Lens.");
                     }
-                    Ok(text) if mind() == chosen => {
+                    Ok((text, chosen)) if mind() == chosen => {
                         // Keep the same queue, person-turn checks, narration and receipts as typing.
                         send_spoken(text, |words| ui.invoke_send_message(words.into()));
                     }
@@ -129,12 +204,38 @@ impl Voice {
                         "The selected mind changed, so I discarded the voice request."),
                     Err(why) => crate::streaming::say(&worker, None, "desktop", why),
                 }
+                if retry && ticket.valid() && ui.get_voice_choice() == 1 {
+                    voice.start(&ui, &config, true);
+                } else {
+                    reset_wake(&ui);
+                }
             });
         });
         if started.is_err() {
-            hide(ui);
+            cancel(ui);
             crate::streaming::say(&weak, None, "desktop", "I couldn’t start voice.");
         }
+    }
+}
+
+fn show_lens(ui: &App) -> bool {
+    if ui.get_current_screen() != 1 || crate::session_lock::is_locked()
+        || !OverlayCoordinator::make_room(ui, Overlay::Lens)
+    {
+        return false;
+    }
+    ui.set_lens_chat_mode(true);
+    if !ui.get_lens_open() {
+        ui.set_lens_open(true);
+        ui.invoke_open_lens();
+    }
+    true
+}
+
+fn reset_wake(ui: &App) {
+    ui.set_wake_ready(false);
+    if ui.get_voice_choice() == 1 {
+        ui.set_voice_choice(0);
     }
 }
 
@@ -158,16 +259,9 @@ fn progress(ui: &slint::Weak<App>, ticket: Ticket, phase: i32, prefix: &str) {
 const CANCELLED: &str = "Voice was cancelled.";
 const MODEL_MISSING: &str = "I couldn’t load the local speech model.";
 
-fn recognize(
-    model: &Model,
-    config: &VoiceConfig,
-    ui: &slint::Weak<App>,
-    ticket: Ticket,
-) -> Result<String, &'static str> {
-    let mut cached = model.lock().map_err(|_| MODEL_MISSING)?;
-    if !ticket.valid() {
-        return Err(CANCELLED);
-    }
+const NO_SPEECH: &str = "I didn’t catch that.";
+
+fn load_model(cached: &mut Option<WhisperEngine>, config: &VoiceConfig) -> Result<(), &'static str> {
     if cached.is_none() {
         let dir = config.whisper_model_dir.as_deref().unwrap_or("/opt/yantrik/models/whisper");
         let start = Instant::now();
@@ -178,18 +272,44 @@ fn recognize(
         tracing::info!(load_ms = start.elapsed().as_millis() as u64, "Voice model ready");
         *cached = Some(engine);
     }
-    let stt = cached.as_ref().ok_or(MODEL_MISSING)?;
-    let input = Input::open(ticket).map_err(|err| {
-        tracing::warn!(%err, "Voice input unavailable");
-        "Check that a microphone is connected and available."
-    })?;
+    Ok(())
+}
+
+fn recognize(
+    model: &Model,
+    config: &VoiceConfig,
+    ui: &slint::Weak<App>,
+    ticket: Ticket,
+    armed: Option<Input>,
+) -> Result<String, &'static str> {
+    if !ticket.valid() {
+        return Err(CANCELLED);
+    }
+    // A wake reuses its live stream and delays even loading Whisper until the
+    // request is complete. A press prepares the model before opening the mic.
+    let from_wake = armed.is_some();
+    let input = match armed {
+        Some(input) => input,
+        None => {
+            let mut cached = model.lock().map_err(|_| MODEL_MISSING)?;
+            load_model(&mut cached, config)?;
+            Input::open(ticket).map_err(|err| {
+                tracing::warn!(%err, "Voice input unavailable");
+                "Check that a microphone is connected and available."
+            })?
+        }
+    };
     LAST_MIC_USE.store(chrono::Utc::now().timestamp().max(0) as u64, Ordering::Relaxed);
     progress(ui, ticket, LISTENING, "");
     let mut utterance = Utterance::new(config.silence_threshold, config.silence_duration_ms);
     let mut last_voice = Instant::now();
+    let mut voiced_chunks = 0;
     loop {
         if !ticket.valid() {
             return Err(CANCELLED);
+        }
+        if from_wake && voiced_chunks < 3 && last_voice.elapsed() >= Duration::from_secs(6) {
+            return Err(NO_SPEECH);
         }
         if !input.open_now() {
             return Err("Listening stopped before I heard a complete request.");
@@ -200,6 +320,7 @@ fn recognize(
         };
         let event = utterance.push(&chunk);
         if event == VADEvent::Speech {
+            voiced_chunks += 1;
             last_voice = Instant::now();
         }
         if event == VADEvent::EndOfSpeech {
@@ -212,6 +333,12 @@ fn recognize(
         return Err(CANCELLED);
     }
     progress(ui, ticket, TRANSCRIBING, "");
+    let mut cached = model.lock().map_err(|_| MODEL_MISSING)?;
+    load_model(&mut cached, config)?;
+    if !ticket.valid() {
+        return Err(CANCELLED);
+    }
+    let stt = cached.as_ref().ok_or(MODEL_MISSING)?;
     let speech = utterance.into_samples();
     let pcm = if rate == stt.sample_rate() {
         speech
@@ -236,7 +363,7 @@ fn recognize(
         "Voice transcription timing"
     );
     if result.text.trim().is_empty() {
-        return Err("I didn’t catch that.");
+        return Err(NO_SPEECH);
     }
     Ok(result.text)
 }
@@ -336,6 +463,6 @@ mod tests {
         let before = Ticket::current();
         disarm();
         assert!(!before.valid());
-        assert_ne!(before.0, Ticket::current().0);
+        assert_ne!(before.generation, Ticket::current().generation);
     }
 }

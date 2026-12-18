@@ -12194,6 +12194,7 @@ dependencies = [
  "yantrik-ui-kit",
  "yantrik-ui-slint",
  "yantrik-version",
+ "yantrik-wake",
  "yantrik-web-search",
  "yantrikdb",
 ]
@@ -12223,6 +12224,13 @@ dependencies = [
 [[package]]
 name = "yantrik-version"
 version = "0.1.0"
+
+[[package]]
+name = "yantrik-wake"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
+]
 
 [[package]]
 name = "yantrik-weather"

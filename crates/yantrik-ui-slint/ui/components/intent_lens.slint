@@ -1181,6 +1181,10 @@ export component IntentLens inherits Rectangle {
     callback result-selected(string);    // action-id
     callback close-lens();
     callback send-message(string);
+    in property <bool> voice-seen;
+    in property <int> voice-choice;
+    in property <bool> wake-ready;
+    callback voice-mode-chosen(int);
     in property <bool> voice-active;
     in property <int> voice-state;
     in property <string> voice-transcribed;
@@ -2257,16 +2261,25 @@ export component IntentLens inherits Rectangle {
                     min-height: root.transcript-min;
                     clip: true;
 
-                    if root.messages.length == 0 && !root.deciding : ChatEmpty {
-                        mind-name: root.mind-name;
-                        first-run: root.first-run;
-                        starter(words) => { composer.fill(words); }
-                        task(words) => {
-                            transcript.jump();
-                            root.send-message(words);
+                    // The voice controls and the composer keep their own space. On
+                    // short screens all three suggestions must remain reachable.
+                    if root.messages.length == 0 && !root.deciding : Flickable {
+                        viewport-width: self.width;
+                        viewport-height: max(self.height, empty.preferred-height);
+                        empty := ChatEmpty {
+                            width: parent.width;
+                            height: parent.viewport-height;
+                            compact: parent.height < 300px;
+                            mind-name: root.mind-name;
+                            first-run: root.first-run;
+                            starter(words) => { composer.fill(words); }
+                            task(words) => {
+                                transcript.jump();
+                                root.send-message(words);
+                            }
+                            type-chosen => { composer.focus-input(); }
+                            talk-chosen => { root.mic-pressed(); }
                         }
-                        type-chosen => { composer.focus-input(); }
-                        talk-chosen => { root.mic-pressed(); }
                     }
 
                     transcript := ChatTranscript {
@@ -2420,6 +2433,38 @@ export component IntentLens inherits Rectangle {
                                 vertical-alignment: center;
                             }
                         }
+                    }
+                }
+
+                // The first mic press stays push-to-talk. Arming always takes a separate
+                // physical click. The choice row never takes space from a decision card.
+                if root.voice-seen && root.approvals.length == 0 && !root.voice-active : HorizontalLayout {
+                    padding-bottom: Theme.sp-2;
+                    padding-left: Theme.sp-2;
+                    padding-right: Theme.sp-2;
+                    spacing: Theme.sp-1;
+                    alignment: center;
+                    YButton {
+                        size: 0;
+                        variant: root.voice-choice == 0 ? 0 : 1;
+                        label: root.panel-width < 410px ? "Press" : "Push to talk";
+                        pointer-only: true;
+                        clicked => { root.voice-mode-chosen(0); }
+                    }
+                    YButton {
+                        size: 0;
+                        variant: root.voice-choice == 1 ? 0 : 1;
+                        label: root.wake-ready ? "Listening for Yantrik" :
+                            root.voice-choice == 1 ? "Starting…" : "Listen for Yantrik";
+                        tooltip: "Use the mic on this desktop until you leave or lock it. Only requests after the wake word are transcribed locally.";
+                        pointer-only: true;
+                        clicked => { root.voice-mode-chosen(root.voice-choice == 1 ? 0 : 1); }
+                    }
+                    YButton {
+                        size: 0;
+                        variant: root.voice-choice < 0 ? 0 : 1;
+                        label: root.panel-width < 410px ? "Mic off" : "Microphone off";
+                        clicked => { root.voice-mode-chosen(-1); }
                     }
                 }
 

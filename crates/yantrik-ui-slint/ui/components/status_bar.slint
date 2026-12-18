@@ -66,6 +66,9 @@ export component StatusBar inherits Rectangle {
     in property <string> mind-mode: "ask";
     in property <string> mind-mode-label: "Ask";
     in property <string> assistant-name: "Yantrik";
+    in property <bool> wake-ready;
+    in property <bool> mic-live;
+    callback microphone-off();
     in property <bool> private-mode: false;
     callback mind-mode-clicked();
     // The one-press Stop beside the chip while Bypass runs (#1687).
@@ -130,6 +133,14 @@ export component StatusBar inherits Rectangle {
         spacing: Theme.bar-gap;
         alignment: start;
 
+        if (root.wake-ready || root.mic-live) && !root.private-mode : BarSlot {
+            YBarChip {
+                text: root.mic-live ? "Mic on" : "Listening for Yantrik";
+                dot: root.mic-live ? Theme.amber : Theme.mind-teal;
+                opens: "Microphone off";
+                clicked => { root.microphone-off(); }
+            }
+        }
         // Only when something needs the person: an approval card waiting, or a mind's request. An
         // idle "Minds" beside the bar's "Mind ·" permission chip said the noun twice and told
         // nobody anything (art direction, 20 Oct 2026, A). Agents is in the launcher.

@@ -9,6 +9,7 @@ const MAX_CAPTURE: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub struct MicGate {
     deadline: Option<Instant>,
+    keyword: bool,
     samples: VecDeque<f32>,
     capacity: usize,
 }
@@ -17,18 +18,43 @@ impl MicGate {
     pub fn push_to_talk(now: Instant, rate: usize) -> Self {
         Self {
             deadline: Some(now + MAX_CAPTURE),
+            keyword: false,
             samples: VecDeque::with_capacity(rate),
             capacity: rate,
         }
     }
 
+    /// Only for the explicitly armed spotter. Fail closed on 250 ms of backlog.
+    pub fn keyword(rate: usize) -> Self {
+        Self {
+            keyword: true,
+            deadline: None,
+            samples: VecDeque::with_capacity(rate / 4),
+            capacity: rate / 4,
+        }
+    }
+
+    /// The detector consumed exactly through the triggering frame. Any queued
+    /// samples after it are the start of the request, including in one breath.
+    pub fn triggered(&mut self, now: Instant, rate: usize) -> bool {
+        if !self.keyword {
+            return false;
+        }
+        self.keyword = false;
+        self.deadline = Some(now + MAX_CAPTURE);
+        self.capacity = rate;
+        true
+    }
+
     pub fn close(&mut self) {
+        self.keyword = false;
+        self.samples.make_contiguous().fill(0.);
         self.deadline = None;
         self.samples.clear();
     }
 
     pub fn open(&mut self, now: Instant) -> bool {
-        if self.deadline.is_some_and(|until| now < until) {
+        if self.keyword || self.deadline.is_some_and(|until| now < until) {
             return true;
         }
         self.close();
@@ -52,7 +78,9 @@ impl MicGate {
 
     pub fn chunk(&mut self, now: Instant, count: usize) -> Option<Vec<f32>> {
         if self.open(now) && self.samples.len() >= count {
-            Some(self.samples.drain(..count).collect())
+            let chunk = self.samples.iter_mut().take(count).map(std::mem::take).collect();
+            self.samples.drain(..count);
+            Some(chunk)
         } else {
             None
         }
@@ -62,6 +90,32 @@ impl MicGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_post_trigger_samples_reach_the_request_and_it_expires() {
+        let now = Instant::now();
+        let mut mic = MicGate::keyword(20);
+        mic.accept(now, [1., 2., 3., 4.].into_iter());
+        assert_eq!(mic.chunk(now, 2).unwrap(), [1., 2.]);
+        let later = now + MAX_CAPTURE * 2;
+        assert!(mic.open(later));
+        assert!(mic.triggered(later, 20));
+        assert!(!mic.triggered(later, 20));
+        assert_eq!(mic.chunk(later, 2).unwrap(), [3., 4.]);
+        assert!(!mic.open(later + MAX_CAPTURE));
+    }
+
+    #[test]
+    fn a_stalled_or_disarmed_detector_cannot_promote_stale_audio() {
+        let now = Instant::now();
+        for n in [2, 6] {
+            let mut mic = MicGate::keyword(20);
+            mic.accept(now, std::iter::repeat_n(1., n));
+            if n == 2 { mic.close(); }
+            assert!(!mic.triggered(now, 20));
+            assert!(mic.chunk(now, 1).is_none());
+        }
+    }
 
     #[test]
     fn no_press_no_samples() {
