@@ -1,0 +1,28 @@
+import { Theme } from "theme.slint";
+import { AppColor } from "app_color.slint";
+import { Icon } from "icon.slint";
+
+// Keep the app's own glyph (including page-specific icons) and paint just one
+// small tinted surface. Standalone apps need no embedded launcher artwork.
+export component HeaderMark inherits Rectangle {
+    in property <string> app-id;
+    in property <string> glyph;
+    in property <length> size;
+    in property <bool> dim;
+    property <color> ink: root.app-id != "" ? AppColor.for-app(root.app-id) : Theme.accent;
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.r-md;
+    background: root.dim ? Theme.bg-deep : root.app-id != "" ? AppColor.tint-for-app(root.app-id) : Theme.tint-accent;
+    border-width: Theme.hairline;
+    border-color: root.dim ? Theme.border-default : root.ink.transparentize(0.78);
+    Icon {
+        commands: root.glyph;
+        size: Theme.bar-icon-size;
+        tint: root.dim ? Theme.text-secondary : root.ink;
+        thickness: Theme.icon-stroke;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}

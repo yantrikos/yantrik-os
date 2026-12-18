@@ -415,6 +415,7 @@ export global Theme {
     // (`window.*.button.hover.bg.color` is not a 0.8.3 key, so the compositor's own titlebars hover
     // with labwc's common treatment). This is therefore the only place the value lives.
     out property <color> color-close-hover:  #c63f52;
+    out property <color> text-on-close:      #ffffff;
     out property <color> color-warning:      ThemeMode.dark ? #ffb74d : #e65100;
     out property <color> color-warning-dim:  ThemeMode.dark ? #ffb74d28 : #e6510020;
     out property <color> color-purple:       ThemeMode.dark ? #b084e0 : #7840b0;
@@ -524,7 +525,7 @@ export global Theme {
     // ─── Typography scale ─────────────────────────────────────────
     // 6 named roles: display, heading, body, label, caption, micro
     // The outline of a floating app, shared by the clip, rim and input region.
-    out property <length> window-radius: 18px;
+    out property <length> window-radius: 8px;
     // Legacy aliases (kept for backward compatibility)
     out property <length> font-page-title: 20px;
     out property <length> font-body: 14px;
@@ -699,6 +700,7 @@ export global Theme {
     // glyph targets, the gap between the primary and More, and the trailing cluster's width.
     out property <length> bar-control-width: 46px;
     out property <length> bar-target: 34px;
+    out property <length> bar-app-mark: 28px;
 
     // ─── Desktop layout sizes ─────────────────────────────────────
     out property <length> status-bar-height: 36px;
