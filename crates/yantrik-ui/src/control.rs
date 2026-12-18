@@ -84,7 +84,12 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     // An attached mind (Yantrik Mind, Hermes, Pi) is admitted only by the shell's own record: the agent
     // token it carries is believed, and it is the one issued for the person's turn in flight now.
     let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
+    // A CLI agent the person attached (#1791): its turn is in its own window, which the shell
+    // cannot see, so there is no turn to check. The person's say-so is checked here, by the shell:
+    // `decide` refuses it without a spent Allow or Bypass, whatever the bridge did.
+    let cli = crate::cli_attach::calling();
     let caller = match crate::mind_view::requester_now() {
+        _ if cli.is_some() => Caller::AttachedCli,
         crate::mind_view::Requester::Person => Caller::Person,
         crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
         crate::mind_view::Requester::Mind(_) if attached.is_some() => Caller::AttachedMind,
@@ -94,23 +99,34 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
         caller,
         persons_turn: match caller {
             Caller::AttachedMind => attached.is_some(),
+            Caller::AttachedCli => false,
             _ => crate::turn_source::a_persons_turn_is_running(),
         },
-        shown_this_turn: crate::turn_source::shown_this_turn(),
+        shown_this_turn: if caller == Caller::AttachedCli { 0 } else { crate::turn_source::shown_this_turn() },
         locked: locked_screen(ui.get_current_screen()),
         private: crate::private_mode::is_on(),
+        // Read here, in the shell, at the moment of the launch: the grant the dispatch spent for
+        // this very call (the person's pointer press), and the mode now. Revocation was read above
+        // (`cli_attach::calling`), so a taken-back token is no longer an attached caller at all.
+        allowed: yantrik_app_runtime::control::call_was_granted(),
+        bypass: crate::mind_mode::current().is_bypass(),
         installed: catalogue,
     };
     let shown = decide(name, &situation)?;
     check_launchable(name, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown();
-    tracing::info!(app = %shown.app_id, "{}", shown.receipt);
+    // An attached CLI agent's receipt names it, so "What left this machine" and Mind View say who.
+    let receipt = match cli {
+        Some(agent) => format!("{} · by {}", shown.receipt, agent.name()),
+        None => shown.receipt.clone(),
+    };
+    tracing::info!(app = %shown.app_id, "{}", receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
     crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into()));
-    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": receipt }))
 }
 
 /// Open the Apps launcher where a person can see it, and answer with what is observed.
@@ -1747,13 +1763,16 @@ pub fn publish(
                 if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
                     return Err("`token_sha256` is the token's SHA-256, 64 hex characters".into());
                 }
-                let known = crate::wire::harness::host().is_some_and(|h| {
-                    h.knows_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
-                });
+                let known = crate::cli_attach::identity_of_digest(digest).is_some()
+                    || crate::wire::harness::host().is_some_and(|h| {
+                        h.knows_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
+                    });
                 // The agent too, whenever the token is live, a desk agent's included: a door keys a
                 // session rule by it (#1687), and a token with no role has no reach to say it.
-                let agent = crate::wire::harness::host().and_then(|h| {
-                    h.agent_for_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
+                let agent = crate::cli_attach::identity_of_digest(digest).map(yantrik_agent_terminal::AgentId).or_else(|| {
+                    crate::wire::harness::host().and_then(|h| {
+                        h.agent_for_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
+                    })
                 });
                 Ok(serde_json::json!({
                     "reach": crate::agents::reaches::lookup_digest(digest),

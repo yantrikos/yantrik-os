@@ -40,6 +40,7 @@ L2  crates/yantrik-service-sdk
 # L3 OS services: daemons, the system layer, the harness host, the gateway and egress.
 L3  services/*
 L3  crates/yantrik-shell-core
+L3  crates/yantrik-cli-attach
 L3  crates/yantrik-os
 L3  crates/yantrik-gateway
 L3  crates/yantrik-egress

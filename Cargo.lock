@@ -11287,6 +11287,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-cli-attach"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
 name = "yantrik-companion"
 version = "0.1.0"
 dependencies = [
@@ -12176,6 +12187,7 @@ dependencies = [
  "yantrik-bench",
  "yantrik-browser-ports",
  "yantrik-chat",
+ "yantrik-cli-attach",
  "yantrik-companion",
  "yantrik-door",
  "yantrik-foundation",

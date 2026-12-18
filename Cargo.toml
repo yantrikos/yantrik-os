@@ -16,6 +16,8 @@ members = [
     "crates/yantrik-manifest",
     "crates/yantrik-version",
     "crates/yantrik-shell-core",
+    # Attach Codex, Claude Code and Gemini the person runs: MCP config writers, minted identity, Take back (#1791).
+    "crates/yantrik-cli-attach",
     "crates/yantrik-ui-kit",
     "crates/yantrik-ui-slint",
     "crates/yantrik-ipc-transport",
@@ -218,6 +220,7 @@ yantrik-photos = { path = "crates/yantrik-photos" }
 yantrik-ocr-client = { path = "crates/yantrik-ocr-client" }
 yantrik-email-text = { path = "crates/yantrik-email-text" }
 yantrik-shell-core = { path = "crates/yantrik-shell-core" }
+yantrik-cli-attach = { path = "crates/yantrik-cli-attach" }
 yantrik-ui-kit = { path = "crates/yantrik-ui-kit" }
 yantrik-ipc-transport = { path = "crates/yantrik-ipc-transport" }
 yantrik-service-sdk = { path = "crates/yantrik-service-sdk" }
