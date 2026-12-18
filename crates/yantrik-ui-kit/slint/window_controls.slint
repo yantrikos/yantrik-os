@@ -71,7 +71,7 @@ component ControlButton inherits Rectangle {
         height: min(parent.height, Theme.bar-target);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: Theme.r-lg;
+        border-radius: Theme.r-xs;
         background: !root.lit ? transparent
             : root.danger ? (root.pushed ? Theme.color-close-hover.darker(12%) : Theme.color-close-hover)
             : Theme.text-primary.transparentize(root.pushed ? 0.80 : 0.88);

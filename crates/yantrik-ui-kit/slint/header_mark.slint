@@ -13,7 +13,7 @@ export component HeaderMark inherits Rectangle {
 
     width: root.size;
     height: root.size;
-    border-radius: Theme.r-lg;
+    border-radius: Theme.r-md;
     background: root.dim ? Theme.bg-deep : root.app-id != "" ? AppColor.tint-for-app(root.app-id) : Theme.tint-accent;
     border-width: Theme.hairline;
     border-color: root.dim ? Theme.border-default : root.ink.transparentize(0.78);

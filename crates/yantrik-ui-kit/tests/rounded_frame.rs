@@ -89,6 +89,7 @@ fn floating_clip_rim_and_resize_strip_follow_the_configure() {
         app.set_global_property("WindowChrome", name, Value::Bool(value))
             .unwrap()
     };
+    const FLOATING_RADIUS: i32 = 8;
     let check = |radius: i32, grip: i32| {
         assert_eq!(
             app.get_property("radius").unwrap(),
@@ -111,8 +112,8 @@ fn floating_clip_rim_and_resize_strip_follow_the_configure() {
         assert!(window.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, w);
         }));
-        for y in 0..18 {
-            for x in 0..18 {
+        for y in 0..=FLOATING_RADIUS {
+            for x in 0..=FLOATING_RADIUS {
                 let dx = 2 * (radius - x) - 1;
                 let dy = 2 * (radius - y) - 1;
                 let outside = radius > 0 && dx * dx + dy * dy > 4 * radius * radius;
@@ -134,15 +135,15 @@ fn floating_clip_rim_and_resize_strip_follow_the_configure() {
         assert_eq!(pixels[(h / 2) * w].alpha, 255);
         assert_eq!(pixels[(h - 1) * w + w / 2].alpha, 255);
     };
-    check(18, 5);
+    check(FLOATING_RADIUS, 5);
     for mode in ["maximized", "tiled", "fullscreen"] {
         state(mode, true);
         check(0, if mode == "maximized" { 0 } else { 5 });
         state(mode, false);
-        check(18, 5);
+        check(FLOATING_RADIUS, 5);
     }
     state("active", false);
-    check(18, 5);
+    check(FLOATING_RADIUS, 5);
     app.hide().unwrap();
     drop(app);
 

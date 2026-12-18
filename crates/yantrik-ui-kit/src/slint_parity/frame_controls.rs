@@ -87,7 +87,7 @@ fn close_feedback_is_inset_and_legible_without_motion() {
         let lit = hover(358.0);
         let (before, after) = (idle.as_slice(), lit.as_slice());
         // The corner still activates Close, but only the rounded inset is painted.
-        for (x, y) in [(358, 2), (321, 10), (358, 26)] {
+        for (x, y) in [(358, 2), (320, 9), (358, 26)] {
             assert_eq!(before[y * 360 + x], after[y * 360 + x]);
         }
         let fill = after[26 * 360 + 325];
