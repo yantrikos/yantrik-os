@@ -454,6 +454,7 @@ fn main() {
 
     // Wire all callbacks
     wire::wire_all(&ui, &ctx);
+    voice::shortcut::listen(&ui);
 
     // The machine rail lists the services; it needs the manager.
     wire::services::wire(&ui, service_manager.clone());

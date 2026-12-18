@@ -123,14 +123,28 @@ impl CandleWhisper {
 
     /// Transcribe 16kHz mono f32 PCM audio to text.
     pub fn transcribe(&self, pcm: &[f32]) -> Result<TranscribeResult> {
+        self.transcribe_with_progress(pcm, |_| true)
+    }
+
+    /// Report the current decoded prefix. Returning false cancels the remaining decode.
+    /// The callback runs under the model lock and must not re-enter the engine.
+    pub fn transcribe_with_progress(
+        &self,
+        pcm: &[f32],
+        progress: impl FnMut(&str) -> bool,
+    ) -> Result<TranscribeResult> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-        Self::transcribe_inner(&mut inner, pcm)
+        Self::transcribe_inner(&mut inner, pcm, progress)
     }
 
-    fn transcribe_inner(inner: &mut CandleWhisperInner, pcm: &[f32]) -> Result<TranscribeResult> {
+    fn transcribe_inner(
+        inner: &mut CandleWhisperInner,
+        pcm: &[f32],
+        mut progress: impl FnMut(&str) -> bool,
+    ) -> Result<TranscribeResult> {
         if pcm.is_empty() {
             return Ok(TranscribeResult {
                 text: String::new(),
@@ -213,16 +227,15 @@ impl CandleWhisper {
             // Greedy: pick argmax
             let next_token = next_logits.argmax(0)?.to_scalar::<u32>()?;
 
-            if i < 5 {
-                tracing::info!(step = i, next_token, "Whisper decode step");
-            }
-
             if next_token == eot {
                 tracing::info!(step = i, "Whisper hit EOT");
                 break;
             }
 
             result_tokens.push(next_token);
+            if let Ok(prefix) = inner.tokenizer.decode(&result_tokens, true) {
+                anyhow::ensure!(progress(prefix.trim()), "voice transcription cancelled");
+            }
             // The decoder keeps no self-attention cache — it recomputes K/V from whatever
             // sequence it is handed, and numbers positions from zero each call. So the
             // whole sequence goes back in every step. Passing only the newest token makes
@@ -233,7 +246,6 @@ impl CandleWhisper {
 
         tracing::info!(
             result_token_count = result_tokens.len(),
-            result_tokens = ?&result_tokens[..result_tokens.len().min(20)],
             "Whisper decode complete"
         );
 
@@ -242,8 +254,6 @@ impl CandleWhisper {
             .tokenizer
             .decode(&result_tokens, true)
             .map_err(|e| anyhow::anyhow!("decode: {e}"))?;
-
-        tracing::info!(decoded_text = %text, "Whisper raw decoded text");
 
         Ok(TranscribeResult {
             text: text.trim().to_string(),

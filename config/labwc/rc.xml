@@ -556,6 +556,11 @@
       The launcher from anywhere (#402). Like Super+K, a compositor binding, so it works with
       another app in front; the shell's own keys only work while its window has the keyboard.
     -->
+    <!-- @help group="Shell" text="Speak to the chosen mind" -->
+    <keybind key="W-S-space" onRelease="yes">
+      <action name="YantrikVoice" />
+    </keybind>
+
     <!-- @help group="Shell" text="Open the app launcher" -->
     <keybind key="W-space">
       <action name="Execute">

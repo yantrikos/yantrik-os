@@ -40,7 +40,6 @@ import { MemoryBrowser, MemoryItem } from "memory_browser.slint";
 import { FileBrowser, FileEntry, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem, FilePlaceData, FileRecentData, OpenWithItem } from "file_browser.slint";
 import { NotificationCenter, NotificationData, NotifActionData } from "notification_center.slint";
 import { SystemDashboard, ProcessData } from "system_dashboard.slint";
-import { VoiceOverlay } from "voice_overlay.slint";
 import { AboutScreen, ComponentVersionData } from "about.slint";
 import { PackageManager, PackageData, PendingAction } from "package_manager.slint";
 import { DeviceDashboardScreen, UsbDeviceData, PciDeviceData, InputDeviceData, StorageDeviceData, DisplayDeviceData } from "device_dashboard.slint";
@@ -497,7 +496,6 @@ export component App inherits Window {
     in-out property <bool> voice-active: false;
     in property <int> voice-state: 0;
     in property <string> voice-transcribed: "";
-    in property <string> voice-response: "";
 
     // Whisper Cards (floating notifications)
     in property <[WhisperCardItem]> whisper-cards: [];
@@ -1952,6 +1950,9 @@ export component App inherits Window {
             end-focus-mode => { root.end-focus-mode(); }
             // Callbacks
             send-message(text) => { root.send-message(text); }
+            voice-active: root.voice-active;
+            voice-state: root.voice-state;
+            voice-transcribed: root.voice-transcribed;
             mic-pressed => { root.mic-pressed(); }
             first-run-chat: root.fr-chat > 0;
             first-run-chat-outcome: root.fr-chat-outcome;
@@ -3373,18 +3374,6 @@ export component App inherits Window {
             }
         }
 
-        // Voice overlay
-        if voice-active : VoiceOverlay {
-            width: 100%; height: 100%;
-            voice-state: root.voice-state;
-            transcribed-text: root.voice-transcribed;
-            response-text: root.voice-response;
-            cancel-pressed => {
-                root.voice-active = false;
-                root.cancel-voice();
-            }
-        }
-
         // ── Which mind is answering, from the status bar ──
         //
         // `ai-quick-switcher-open` and `ai-quick-switch-provider` have existed here for a while
@@ -3810,6 +3799,7 @@ export component App inherits Window {
     /// A `changed` handler rather than a line in each close path, because the Lens is closed from
     /// five places, one of which is Rust setting the property directly.
     changed lens-open => {
+        if (!root.lens-open && root.voice-active) { root.cancel-voice(); }
         if (root.lens-open) { root.ordinary-overlay-opened("lens"); root.lens-opened(); } else { global-keys.focus(); root.lens-closed(); }
     }
     /// The Lens just closed: the shell stops covering the apps on purpose (#1653).

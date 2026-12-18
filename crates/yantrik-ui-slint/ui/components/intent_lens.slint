@@ -1181,6 +1181,9 @@ export component IntentLens inherits Rectangle {
     callback result-selected(string);    // action-id
     callback close-lens();
     callback send-message(string);
+    in property <bool> voice-active;
+    in property <int> voice-state;
+    in property <string> voice-transcribed;
     callback mic-pressed();
     // The first run's first success (wire/onboarding.rs): the chat opens on one suggestion, and
     // says "You're ready." with Done only once the mind has really answered. A reply that was an
@@ -2416,6 +2419,51 @@ export component IntentLens inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
+                        }
+                    }
+                }
+
+                // Voice is part of the conversation. Keep the composer's draft intact.
+                if root.voice-active : Rectangle {
+                    height: Theme.sp-3 * 4;
+                    background: Theme.chat-border.transparentize(65%);
+                    clip: true;
+                    HorizontalLayout {
+                        padding-left: Theme.sp-3;
+                        padding-right: Theme.sp-3;
+                        spacing: Theme.sp-2;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: Theme.sp-2;
+                                height: self.width;
+                                border-radius: self.width / 2;
+                                background: root.voice-state == 0 ? Theme.cyan-glow : Theme.amber;
+                            }
+                        }
+                        Text {
+                            text: root.voice-state == 0 ? "Listening…" :
+                                root.voice-state == 1 ? (root.voice-transcribed != "" ? root.voice-transcribed : "Transcribing…") :
+                                "Preparing voice…";
+                            color: Theme.chat-text;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Rectangle {
+                            width: cancel-label.preferred-width + 2 * Theme.sp-2;
+                            accessible-role: button;
+                            accessible-label: "Cancel voice";
+                            accessible-action-default => { root.mic-pressed(); }
+                            cancel-label := Text {
+                                text: "Cancel";
+                                color: Theme.chat-text-2;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.mic-pressed(); } }
                         }
                     }
                 }

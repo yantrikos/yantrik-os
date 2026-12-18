@@ -60,7 +60,7 @@
     backward incompatible changes may be made.
   </description>
 
-  <interface name="zyantrik_launch_origin_v1" version="1">
+  <interface name="zyantrik_launch_origin_v1" version="2">
     <description summary="offers launch origins to the compositor">
       offer is answered by exactly one accepted or refused event carrying the
       same serial, in order. A refused offer stores nothing and changes no
@@ -123,6 +123,14 @@
       </description>
       <arg name="serial" type="uint"/>
       <arg name="reason" type="uint" enum="refusal"/>
+    </event>
+
+    <event name="voice" since="2">
+      <description summary="the person pressed the physical push-to-talk shortcut">
+        Sent once to the startup client only. Discard stale events, including
+        those received across a lock or a change in the privacy setting.
+      </description>
+      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
     </event>
   </interface>
 </protocol>
