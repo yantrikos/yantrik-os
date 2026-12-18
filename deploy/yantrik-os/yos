@@ -115,6 +115,9 @@ import struct
 import sys
 import time
 
+# Root may run this under umask 077. Keep sibling imports out of bin/__pycache__.
+sys.dont_write_bytecode = True
+
 # yos_web.py ships beside this file (/opt/yantrik/bin): found from wherever yos itself was loaded.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_web import _flat, render_browser, render_page  # noqa: E402
