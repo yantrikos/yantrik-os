@@ -194,6 +194,8 @@ fn unlocked(
     crate::vault_unlock::on_screen_unlock();
     let before = SCREEN_BEFORE_LOCK.swap(0, std::sync::atomic::Ordering::SeqCst);
     ui.set_current_screen(screen_after_unlock(before, ui.get_onboarding_step() > 0));
+    // Only the public clock travels, after release. Authentication never waits on a frame.
+    ui.invoke_depart_lock();
     ui.set_lock_error("".into());
     tracing::info!("Screen unlocked");
     // The one notice an update leaves about the desktop's start (#548), shown once, after unlock.

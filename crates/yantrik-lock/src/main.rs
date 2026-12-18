@@ -65,6 +65,7 @@ use wayland_client::{
 
 slint::include_modules!();
 
+mod clock;
 mod standalone;
 mod wallpaper;
 
@@ -242,6 +243,7 @@ struct App {
     can_restart: bool,
     window: Rc<MinimalSoftwareWindow>,
     view: LockView,
+    last_frame: Option<clock::Reading>,
     ask: Ask,
     entry: String,
     error: String,
@@ -322,6 +324,7 @@ fn main() {
         can_restart: look.can_restart,
         window,
         view,
+        last_frame: None,
         ask,
         entry: String::new(),
         error: String::new(),
@@ -351,9 +354,12 @@ fn main() {
         .handle()
         .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
             if app.locked {
-                app.draw();
+                let reading = clock::Reading::now();
+                if app.last_frame.as_ref() != Some(&reading) {
+                    app.paint(reading);
+                }
             }
-            TimeoutAction::ToDuration(Duration::from_secs(15))
+            TimeoutAction::ToDuration(clock::next_check(chrono::Local::now().time()))
         })
         .expect("the clock");
 
@@ -452,20 +458,19 @@ impl App {
     }
 
     fn draw(&mut self) {
-        let now = chrono::Local::now();
-        self.view.set_time(now.format("%H:%M").to_string().into());
-        self.view.set_date(now.format("%A, %B %-d").to_string().into());
+        // Key, pointer, wallpaper and surface changes always get a frame.
+        self.paint(clock::Reading::now());
+    }
+
+    fn paint(&mut self, reading: clock::Reading) {
+        reading.apply(&self.view);
+        self.last_frame = Some(reading);
         self.view.set_digits(self.entry.chars().count() as i32);
         // What was typed leaves this view the moment the eye is shut (and an empty entry is
         // shown as nothing), so a hidden entry is never held in it.
         let shown = if self.view.get_revealed() { self.entry.clone() } else { String::new() };
         self.view.set_revealed_text(shown.into());
         self.view.set_error(self.error.clone().into());
-        // Read again each time: a laptop on battery moves, and a stale level on a lock screen is
-        // a lie. None on a machine with no battery, which draws none.
-        let (percent, charging) = battery().unwrap_or((-1, false));
-        self.view.set_battery_percent(percent);
-        self.view.set_battery_charging(charging);
 
         let qh = self.qh.clone();
         for (surface, (w, h)) in &self.surfaces {
@@ -480,7 +485,11 @@ impl App {
             self.window.draw_if_needed(|renderer| {
                 renderer.render(&mut pixels, w as usize);
             });
-            let Ok(mut pool) = RawPool::new((w * h * 4) as usize, &self.shm) else { continue };
+            let Ok(mut pool) = RawPool::new((w * h * 4) as usize, &self.shm) else {
+                // The timer must retry a failed allocation even in the same minute.
+                self.last_frame = None;
+                continue;
+            };
             // ARGB8888 is little-endian: blue, green, red, alpha in memory. A lock surface is
             // opaque — nothing behind it may show through.
             for (px, out) in pixels.iter().zip(pool.mmap().chunks_exact_mut(4)) {

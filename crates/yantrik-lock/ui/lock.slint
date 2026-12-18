@@ -9,6 +9,7 @@ import { Theme } from "theme.slint";
 import { YLockView } from "lock_view.slint";
 
 export component LockView inherits Window {
+    in property <int> minute: -1;
     in property <string> time: "00:00";
     in property <string> date;
     in property <string> user-name;
@@ -40,6 +41,7 @@ export component LockView inherits Window {
         wallpaper: root.wallpaper;
         has-wallpaper: root.has-wallpaper;
         clock-text: root.time;
+        minute: root.minute;
         date-text: root.date;
         user-name: root.user-name;
         initial: root.initial;

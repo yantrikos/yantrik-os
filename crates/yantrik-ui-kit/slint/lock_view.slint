@@ -15,6 +15,7 @@
 // says how it is connected, and how many notifications wait — a count, never what they say,
 // because a lock screen is visible to anyone standing behind the person.
 import { Theme } from "theme.slint";
+import { LockDay, LockDigits } from "lock_clock.slint";
 import { Icon, Icons } from "icon.slint";
 
 component LockAction inherits Rectangle {
@@ -59,6 +60,7 @@ component LockAction inherits Rectangle {
 export component YLockView inherits Rectangle {
     in property <image> wallpaper;
     in property <bool> has-wallpaper: false;
+    in property <int> minute: -1;
     in property <string> clock-text: "00:00";
     in property <string> date-text;
     in property <string> user-name;
@@ -93,7 +95,6 @@ export component YLockView inherits Rectangle {
     clip: true;
 
     // Narrow screens drop the clock size and the gaps rather than the content.
-    property <length> clock-size: max(72px, min(root.width * 0.085, 144px));
     property <bool> tall: root.height >= 700px;
 
     if root.has-wallpaper : Image {
@@ -105,37 +106,49 @@ export component YLockView inherits Rectangle {
     // Scrim: the clock and the field read over any picture, a person's own included.
     Rectangle { background: Theme.lock-scrim; }
 
-    // ── Clock and date ──
-    VerticalLayout {
-        x: 0;
-        y: root.height * (root.tall ? 0.11 : 0.07);
-        width: 100%;
-        // As tall as the clock and the date, not the rest of the screen: a layout with no height
-        // of its own fills its parent and spreads its children down it.
-        height: root.clock-size * 1.3 + Theme.sp-8;
+    HorizontalLayout {
+        x: Theme.sp-6;
+        y: Theme.sp-6;
+        height: Theme.sp-6;
+        spacing: Theme.sp-2;
         alignment: start;
-        spacing: Theme.sp-1;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.lock; size: 18px; tint: Theme.lock-text; thickness: Theme.icon-stroke; }
+        }
         Text {
-            text: root.clock-text;
+            text: "Locked";
+            font-size: Theme.fs-body;
+            vertical-alignment: center;
             color: Theme.lock-text;
-            font-size: root.clock-size;
-            font-family: Theme.font-display;
-            font-weight: 400;
-            horizontal-alignment: center;
         }
-        if root.date-text != "" : Text {
-            text: root.date-text;
-            color: Theme.lock-text-dim;
-            font-size: Theme.fs-title-1;
-            horizontal-alignment: center;
-        }
+    }
+
+    clock := LockDigits {
+        width: root.width;
+        screen-height: root.height;
+        text: root.clock-text;
+    }
+    date := Text {
+        y: clock.y + clock.height;
+        width: root.width;
+        text: root.date-text;
+        color: Theme.lock-text;
+        font-size: Theme.fs-title-1;
+        horizontal-alignment: center;
+    }
+    if root.minute >= 0 && root.height >= 540px : LockDay {
+        width: min(root.width * 0.56, 498px);
+        x: (root.width - self.width) / 2;
+        y: date.y + date.height + (root.tall ? Theme.sp-6 : Theme.sp-2);
+        minute: root.minute;
     }
 
     // ── Who, and where to type ──
     VerticalLayout {
-        x: (root.width - Theme.lock-field-width - 64px) / 2;
-        y: root.height * (root.tall ? 0.50 : 0.42);
-        width: Theme.lock-field-width + 64px;
+        x: (root.width - self.width) / 2;
+        y: min(root.height * (root.tall ? 0.50 : 0.42), root.height - 293px);
+        width: min(root.width - Theme.sp-6, Theme.lock-field-width + 64px);
         spacing: Theme.sp-3;
         alignment: start;
 
@@ -146,9 +159,9 @@ export component YLockView inherits Rectangle {
                 width: Theme.lock-avatar;
                 height: Theme.lock-avatar;
                 border-radius: Theme.lock-avatar / 2;
-                background: Theme.lock-action-hover;
-                border-width: 1px;
-                border-color: Theme.lock-field-line;
+                background: Theme.lock-field;
+                border-width: 2px;
+                border-color: Theme.lock-text.with-alpha(0.6);
                 Text {
                     text: root.initial;
                     color: Theme.lock-text;
@@ -173,7 +186,7 @@ export component YLockView inherits Rectangle {
             spacing: Theme.sp-2;
 
             Rectangle {
-                width: Theme.lock-field-width;
+                width: min(Theme.lock-field-width, root.width - 88px);
                 height: Theme.lock-field-height;
                 border-radius: Theme.r-lg;
                 background: Theme.lock-field;
@@ -331,9 +344,11 @@ export component YLockView inherits Rectangle {
     // ── Notifications, bottom left, above the network: a count and what it hides ──
     if root.notification-count > 0 : VerticalLayout {
         x: Theme.sp-7;
-        y: root.height - self.height - Theme.sp-7 - (root.network-text != "" ? root.network-h + Theme.sp-3 : 0px);
-        width: 320px;
-        height: 40px;
+        // On a short screen the error message owns the space above the power row.
+        y: root.height < 540px ? Theme.sp-7 + Theme.sp-6
+            : root.height - self.height - Theme.sp-7 - (root.network-text != "" ? root.network-h + Theme.sp-3 : 0px);
+        width: root.height < 540px ? min(220px, root.width * 0.28) : 320px;
+        height: root.height < 540px ? 60px : 40px;
         alignment: end;
         spacing: 2px;
         Text {
@@ -343,6 +358,7 @@ export component YLockView inherits Rectangle {
         }
         Text {
             text: "Details are hidden until you unlock";
+            wrap: word-wrap;
             color: Theme.lock-text-dim;
             font-size: Theme.fs-caption;
         }
