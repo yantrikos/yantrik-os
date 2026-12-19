@@ -176,8 +176,13 @@ Given an entry and the judge's answers, policy picks one of four outcomes. No mo
 | **Prepare** | The dial is at Prepare or Act, and the sender is known | A task that may only read and make things that can be taken back |
 | **Act** | An order covers this sender and this kind of job | A task that may also do what the order's scope names |
 
-- **The dial** is one setting with three positions, Notice, Prepare and Act, beside the
-  initiative switches that exist (`Initiative` in `notifications-service`).
+- **It is off until the person turns it on** (Pranab, 19 December: "Not by default, in setting
+  toggle option"). One switch in Settings, "Start work from my mail", off on a fresh install and
+  after an update. While it is off the mail sense does not run at all: no background fetch, no
+  index, no signals.
+- **The dial** is one setting with three positions, Notice, Prepare and Act, shown under that
+  switch, beside the initiative switches that exist (`Initiative` in `notifications-service`).
+  Turning the switch on starts the dial at Prepare.
 - **An order** is a row in the existing recipe trigger store, of a new typed kind:
 
   ```text
@@ -465,7 +470,7 @@ VM 541 three runs in a row.
 | R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop |
 | R3 | The pick per agent; carry on at the three points; sharing rechecked; one budget | R2 | Break battery: 429, 413, 5xx, a stall after the first chunk, a switch between turns and mid-stream, no other shared model |
 | R4 | The work tree, the four event kinds, the title fix | R2 | A started helper appears as a child, with its goal as title and its log |
-| I1 | Mail index, correspondents, `email.sync`, the `mail.new` signal | — | Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
+| I1 | The Settings switch; mail index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
 | I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
 | I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
@@ -487,6 +492,9 @@ R1 and I1 have no dependencies and can start together once A0 is agreed.
   unasked a day.
 - Paid accounts are not used for background work until the person turns that on.
 
-**His:**
-- Where the dial starts on a fresh install: Notice or Prepare.
-- Whether mail-started work is on by default, or offered at first sign-in.
+**Pranab's, decided 19 December:**
+- Mail-started work is off by default, behind a switch in Settings.
+
+**Taken by Y after that, his to change:**
+- When the switch is turned on, the dial starts at Prepare: it reads, and makes only what can be
+  taken back.
