@@ -583,7 +583,7 @@ mod tests {
     fn the_call_to_the_shell_goes_over_a_handed_channel_and_never_dials_when_it_is_broken() {
         use crate::shell_channel::{take, Handed};
         use std::io::{BufRead, Write};
-        use std::os::fd::IntoRawFd;
+        use std::os::fd::{AsRawFd, IntoRawFd};
         // A "shell" on the other end of a pair, answering reach_of.
         let (shell, app) = std::os::unix::net::UnixStream::pair().unwrap();
         std::thread::spawn(move || {
@@ -603,8 +603,8 @@ mod tests {
         let said = client.over_the_channel(&handed, line).expect("a channel was handed").unwrap();
         assert!(said.contains("\"known\":true"), "{said}");
         // Named but not a socket: a sentence, and `None` (dial) is never the answer.
-        let file = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
-        let broken = take(Some(&file.to_string()));
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let broken = take(Some(&file.as_raw_fd().to_string()));
         let err = client.over_the_channel(&broken, line).expect("a named channel never falls back to the dial").unwrap_err();
         assert!(err.message.contains("not a socket"), "{}", err.message);
         // Nothing handed: the dial, and the peer rule, as before.
