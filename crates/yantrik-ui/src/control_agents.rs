@@ -527,6 +527,22 @@ pub struct Answered {
     pub unsettled: Option<String>,
 }
 
+impl Answered {
+    /// Both recipes and interactive handoffs need a usable answer, even when the
+    /// harness marked the turn complete. A partial reply cannot settle a card.
+    fn outcome(&self) -> Result<&str, &str> {
+        if let Some(reason) = &self.unsettled {
+            Err(reason)
+        } else if self.text.trim().is_empty() {
+            Err(if self.ok { "it ended its turn without an answer" } else { "its turn ended without an answer" })
+        } else if self.ok {
+            Ok(&self.text)
+        } else {
+            Err(&self.text)
+        }
+    }
+}
+
 /// Start `role` on `task`, for `caller`: the rules of `new_agent`, then the role's own — its first
 /// attached mind that can give it a conversation of its own, and its reach held on every door
 /// before its first turn is sent.
@@ -861,18 +877,10 @@ pub fn poll_for_recipe(host: Option<&Host>, recipe_id: &str, agent: &AgentId) ->
     match seen {
         None => AgentPoll::Failed(format!("the desktop no longer knows `{agent}`")),
         Some((false, _)) => AgentPoll::Failed(format!("`{agent}` was not started by this recipe")),
-        // A card of its own that nobody answered, or that the person refused: its work is not what
-        // was asked, whatever it said after. Never read as done.
-        Some((true, Some(answered))) if answered.unsettled.is_some() => {
-            AgentPoll::Failed(answered.unsettled.unwrap_or_default())
-        }
-        Some((true, Some(answered))) if answered.ok && !answered.text.trim().is_empty() => AgentPoll::Answered(answered.text),
-        Some((true, Some(answered))) if answered.ok => AgentPoll::Failed("it ended its turn without an answer".to_string()),
-        Some((true, Some(answered))) => AgentPoll::Failed(if answered.text.is_empty() {
-            "its turn ended without an answer".to_string()
-        } else {
-            answered.text
-        }),
+        Some((true, Some(answered))) => match answered.outcome() {
+            Ok(text) => AgentPoll::Answered(text.to_owned()),
+            Err(why) => AgentPoll::Failed(why.to_owned()),
+        },
         // Its turn is still open: working while its conversation is live — waiting on the person
         // when it asked for something in its pane. Once the conversation is gone the answer will
         // never come. With no host yet — the shell still starting — it cannot be told.
@@ -981,7 +989,8 @@ fn first_answer(agent: &Agent) -> Option<Answered> {
             agents::ApprovalOutcome::Denied => {
                 Some(format!("the person denied its {}, so its work is not what was asked", a.what.as_str()))
             }
-            _ => None,
+            agents::ApprovalOutcome::Pending => Some(format!("its card for {} is still waiting for a decision", a.what.as_str())),
+            agents::ApprovalOutcome::Allowed => None,
         },
         _ => None,
     });
@@ -1039,11 +1048,17 @@ impl Handed {
             ),
             Some((_, answered)) if answered.done => {
                 out["done"] = true.into();
-                out["ok"] = answered.ok.into();
+                let outcome = answered.outcome();
+                out["ok"] = outcome.is_ok().into();
                 out["answer"] = answered.text.clone().into();
-                let how = if answered.ok { "answered" } else { "could not finish; what it said" };
-                let text = if answered.text.is_empty() { "(it said nothing)".to_string() } else { answered.text };
-                format!("{} {how}:\n\n{text}", capitalised(&who))
+                let who = capitalised(&who);
+                match outcome {
+                    Ok(text) => format!("{who} answered:\n\n{text}"),
+                    Err(why) if answered.unsettled.is_some() && !answered.text.is_empty() => {
+                        format!("{who} could not finish because {why}. Partial reply:\n\n{}", answered.text)
+                    }
+                    Err(why) => format!("{who} could not finish:\n\n{why}"),
+                }
             }
             Some((wait, _)) => {
                 out["done"] = false.into();
@@ -1340,6 +1355,45 @@ mod tests {
         let red = hand_off(&host, &as_reviewer, &shipped(), "red-team", "attack it", "").unwrap();
         assert_eq!(red.role.id, "red-team");
         stop_agent(&host, &Caller::NoAgent, &reviewer.agent).unwrap();
+    }
+
+    #[test]
+    fn a_waited_hand_off_reports_an_incomplete_answer_even_when_the_turn_succeeded() {
+        use agents::ApprovalOutcome::*;
+        let role = shipped().find("coder").unwrap().clone();
+        for (name, card, text, reason) in [
+            ("denied", Some(Denied), "Partial work", "denied"),
+            ("expired", Some(Expired), "Partial work", "expired"),
+            ("withdrawn", Some(Withdrawn), "Partial work", "taken back"),
+            ("pending", Some(Pending), "Partial work", "waiting for a decision"),
+            ("empty", None, "  ", "without an answer"),
+            ("allowed", Some(Allowed), "Done", ""),
+        ] {
+            let agent = AgentId::new("pi", &format!("c-wait-{name}"));
+            agents::store().upsert_agent(AgentMeta::new(agent.clone(), "pi"));
+            agents::store().open_turn(&agent, "test the change");
+            let request = format!("appr-wait-{name}");
+            if let Some(outcome) = card {
+                agents::store().approval_asked(&agent, &request, "shell.agent_run");
+                if outcome != Pending {
+                    agents::store().approval_settled(&agent, &request, outcome, name);
+                }
+            }
+            agents::store().text(&agent, text);
+            agents::store().close_turn(&agent, true);
+            let answered = wait_for_answer(&agent, Duration::ZERO);
+            if card == Some(Pending) {
+                agents::store().approval_settled(&agent, &request, Withdrawn, "test over");
+            }
+            let handed = Handed { agent, role: role.clone(), mind: "pi".into() };
+            let reply = handed.answer(Some((Duration::from_secs(1), answered)));
+            assert_eq!(reply["done"], true, "{reply}");
+            assert_eq!(reply["ok"], reason.is_empty(), "{reply}");
+            assert_eq!(reply["answer"], text.trim(), "{reply}");
+            let said = reply["said"].as_str().unwrap();
+            assert!(said.contains(reason) && said.contains(text.trim()), "{said}");
+            assert_eq!(said.contains(" answered:"), reason.is_empty(), "{said}");
+        }
     }
 
     /// With a wait, hand_off hands back what the role said once its first turn ends; a wait that
