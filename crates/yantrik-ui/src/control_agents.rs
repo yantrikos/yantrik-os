@@ -1104,6 +1104,9 @@ fn capitalised(text: &str) -> String {
 }
 
 #[cfg(test)]
+mod break_battery;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::{AgentMeta, Store};
