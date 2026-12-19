@@ -1397,7 +1397,7 @@ def main():
               and asked()[0].get("grade") == "sensitive" and asked()[0].get("args_json") == {"out": "x.png"},
               asked())
         check("and said so on the terminal",
-              "asking — a card is on the screen (120 s)" in out, out)
+              "asking the person to answer the desktop approval card (up to 120 s)" in out, out)
         check("the action was sent once without a grant and once with the one the person gave",
               [a.get("grant") for a in acts()] == [None, "appr-7"], acts())
         check("carrying the same arguments both times",
@@ -1419,9 +1419,52 @@ def main():
         blender.calls.clear()
         yos.APPROVAL_WAIT = 0.2
         out, err, code = run(lambda: yos.cmd_act(["blender", "render", "out=x.png"]))
-        check("an unanswered card runs nothing and says nobody answered",
-              code == 1 and "nobody answered" in err and len(acts()) == 1, (err, acts()))
+        check("an unanswered card runs nothing and names the wait",
+              code == 1 and "No answer reached yos for blender.render within 0.2 s" in err and len(acts()) == 1, (err, acts()))
         yos.APPROVAL_WAIT = 120
+
+        # A slow status read gets only the time left. A grant that arrives after
+        # the wait must not start work when the caller expects a timeout.
+        clock = FakeClock()
+        clock.monotonic = clock.time
+        old_time, old_request, old_poll = yos.time, yos.request, yos.APPROVAL_POLL
+        timeouts, ran = [], []
+
+        def slow_card(name, method, params, timeout):
+            if params["action"] == "request_approval":
+                return {"result": {"request_id": "appr-slow"}}
+            if params["action"] == "approval_status":
+                timeouts.append(timeout)
+                if answer != "pending":
+                    clock.sleep(1.1)
+                return {"result": {"status": answer}}
+            ran.append(params["action"])
+            return {}
+
+        try:
+            yos.time, yos.request = clock, slow_card
+            yos.APPROVAL_WAIT, yos.APPROVAL_POLL = 2, 1
+
+            def hand_off():
+                return yos.act_after_asking("shell", "hand_off", {"action": "hand_off", "args": {}},
+                                            "graded `sensitive`")
+
+            answer = "granted"
+            out, err, code = run(hand_off)
+            check("the status poll gets only the second left on the approval card", timeouts == [1], timeouts)
+            check("a late grant cannot start the handoff", not ran and code == 1 and "nothing was run" in err, (ran, err))
+            check("the caller knows who can answer and how long it waits",
+                  "person" in out and "2 s" in out and "approval card" in out, out)
+            answer = "denied"
+            _, err, code = run(hand_off)
+            check("a late denial is still a no", code == 1 and "said no" in err and not ran, err)
+            answer = "pending"
+            timeouts.clear()
+            _, err, code = run(hand_off)
+            check("no new poll starts at the deadline", timeouts == [1] and code == 1 and not ran, (timeouts, err))
+        finally:
+            yos.time, yos.request = old_time, old_request
+            yos.APPROVAL_WAIT, yos.APPROVAL_POLL = 120, old_poll
 
         shell.calls.clear()
         blender.calls.clear()
@@ -1559,7 +1602,7 @@ def main():
               and asked()[0].get("args_json") == {"pid": 4242},
               asked())
         check("and said so on the terminal",
-              "asking — a card is on the screen (120 s)" in out, out)
+              "asking the person to answer the desktop approval card (up to 120 s)" in out, out)
         check("the service was asked twice: without a grant, then with the person's",
               [k.get("grant") for k in kills()] == [None, "appr-7"]
               and all(k.get("args") == {"pid": 4242} for k in kills()), kills())
