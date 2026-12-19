@@ -382,6 +382,27 @@ HandOver { task, role, brief, deadline, mode, model_pick,
   `parent`, team seats as children. A row shows state, role, mind, model, the line saying what
   it is doing now, time and steps. Its title is the task's goal. Thinking is shown to the person
   only and never enters another agent's prompt.
+- **The conversation is the first view of the same record.** A request the person types is a
+  task, and its steps are that task's events. The chat panel draws them by these rules (facts
+  behind them: one real turn on VM 541, 19 December, recorded on #1670):
+  - **A step row says what was done, to what, with which words, and what came back:**
+    "Searched Notes for "garden" · 10 matched". The OS writes it from its own record of the call
+    (the action, its arguments, its result line), never from the mind's prose. Today six
+    different searches showed as six identical rows, because the row prints the app's state and
+    drops the arguments.
+  - **Every app action returns a result line** for a person, separate from the app's state:
+    what was found or what changed. Today `notes.read_notes` answers every query with the same
+    state summary.
+  - **Steps of one kind group** ("Searched Notes 4 times"), and open to show each.
+  - **One line is alive while it works,** with the elapsed time and, where the harness gives it,
+    the thinking under it.
+  - **When the turn ends the steps fold to one line** ("Worked 48 s · 7 steps · nothing
+    changed") and the answer leads.
+  - **The ending is its own line:** done, or not done with the reason. A question the mind ends
+    on goes through the OS's question path and becomes choices to press. Nothing a mind writes
+    can draw a button.
+  - **A thing it made is an object,** with Open and Take back, drawn from the receipt.
+  - **A helper nests under the step that started it:** the same tree as the Work window.
 - **A report** is a notice from the OS (`add_os_notice_at`), one new kind for work: what was
   done, in one line, with the task behind it. It obeys the interrupt rules that exist: quiet
   hours, the budget of two a day, per-family settings.
@@ -504,7 +525,7 @@ VM 541 three runs in a row.
 | R1 | Truth table (done, on #1826); the break battery against a scripted harness | — | The battery runs and fails honestly on today's code |
 | R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop |
 | R3 | The pick per agent; carry on at the three points; sharing rechecked; one budget | R2 | Break battery: 429, 413, 5xx, a stall after the first chunk, a switch between turns and mid-stream, no other shared model |
-| R4 | The work tree, the four event kinds, the title fix | R2 | A started helper appears as a child, with its goal as title and its log |
+| R4 | The work tree, the four event kinds, the title fix; the conversation drawn from the same record; a result line from every app action | R2 | A started helper appears as a child, with its goal as title and its log. The 19 December turn replayed: each search row names its words and its count, the steps fold, the ending is its own line |
 | I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
 | I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
