@@ -1,0 +1,77 @@
+// Four event starters. A short, narrow window has room for two per row.
+import { Theme } from "theme.slint";
+import { YButton, YIconButton } from "components/y_button.slint";
+import { Icons } from "components/icon.slint";
+
+export struct CalendarTemplate {
+    name: string,
+    title-template: string,
+    duration-min: int,
+    icon: string,
+}
+
+export component CalendarTemplates inherits Rectangle {
+    callback close();
+    callback choose(string, int);
+    // The list is the screen's own: four shapes of meeting with their durations, no more
+    // configurable than the weekday headers above the month. It used to be an `in` property with
+    // this same list as its default, which read as data the app supplies and never did. Pressing
+    // one hands the app the two things it needs -- the title to start from and how long the
+    // thing runs -- rather than an index into a list the app cannot see.
+    private property <[CalendarTemplate]> cal-templates: [
+        { name: "1-on-1", title-template: "1:1 with ", duration-min: 30, icon: Icons.people },
+        { name: "Standup", title-template: "Daily Standup", duration-min: 15, icon: Icons.arrow-up },
+        { name: "Team Meeting", title-template: "Team Meeting", duration-min: 60, icon: Icons.people },
+        { name: "Focus Time", title-template: "Focus Block", duration-min: 120, icon: Icons.spark },
+    ];
+
+    private property <int> columns: self.width < 490px ? 2 : 4;
+    height: layout.preferred-height;
+    border-radius: Theme.r-lg;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    layout := VerticalLayout {
+        padding: Theme.sp-3;
+        spacing: Theme.sp-2;
+        HorizontalLayout {
+            Text {
+                text: "Quick Templates";
+                color: Theme.text-primary;
+                font-size: Theme.fs-caption;
+                font-weight: Theme.fw-headline;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            YIconButton {
+                icon-path: Icons.close;
+                variant: 1;
+                clicked => { root.close(); }
+            }
+        }
+        for row in root.cal-templates.length / root.columns : HorizontalLayout {
+            spacing: Theme.sp-2;
+            for col in root.columns : Rectangle {
+                property <CalendarTemplate> tpl: root.cal-templates[row * root.columns + col];
+                height: 56px;
+                VerticalLayout {
+                    spacing: Theme.sp-1;
+                    YButton {
+                        label: tpl.name;
+                        icon-path: tpl.icon;
+                        size: 0;
+                        variant: 1;
+                        clicked => { root.choose(tpl.title-template, tpl.duration-min); }
+                    }
+                    Text {
+                        text: tpl.duration-min + " min";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-micro;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -854,28 +854,9 @@ export component RailProbe inherits Window {
     }
 }
 
-// The Calendar screen at its real size with a full day: the month grid must keep six even rows
-// however many events the day holds or the rail lists.
 import { CalendarScreen, CalendarDay, DayRow } from "calendar.slint";
 export { CalendarDay, DayRow } from "calendar.slint";
-export component CalendarProbe inherits Window {
-    width: 1100px; height: 720px; background: Theme.bg-deep;
-    in property <[CalendarDay]> days;
-    in property <[DayRow]> rows;
-    in property <string> notice;
-    in property <string> notice-event;
-    out property <length> screen-h: cal.height;
-    cal := CalendarScreen {
-        width: 100%;
-        height: 100%;
-        month-title: "September 2026";
-        days: root.days;
-        day-rows: root.rows;
-        selected-day: 30;
-        notice: root.notice;
-        notice-event: root.notice-event;
-    }
-}
+export { CalendarProbe } from "calendar_probe.slint";
 
 // Settings → AI with the Add Provider panel open over the catalogue's full preset grid.
 import { ProviderPresetGroup, ProviderPresetRow, ProviderPresetData } from "provider_presets.slint";
