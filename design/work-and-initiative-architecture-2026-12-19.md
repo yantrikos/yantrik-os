@@ -1,0 +1,383 @@
+# Work and initiative: one architecture
+
+*19 December 2026. Written by Y, with Codex as second author. For #1826 (the seamless harness)
+and #1828 (a mail can start work). Pranab's rule for both: "Before building, you need to have a
+solid architecture and data flow and all. Otherwise it will never finish."*
+
+*Status: proposed. No feature code for either issue starts until this is agreed.*
+
+## 1. What this must deliver
+
+Pranab's asks, in his words:
+
+- "Make the harness work seamless, and I mean seamless. It should not break in the middle."
+- "Easily switch between models, preferably by our set models from AI providers."
+- "Agent to agent communication, swarm agents, viewing how agents are working now, triggering
+  one. The hierarchy of the agents and each agent's thinking and work logs. Automatically."
+- "If we send a mail will it pick up from the email and start working on it if deemed safe?"
+- The bar is Jarvis, TARS and the Machine, with Jexi's fun personality: "take the best parts."
+- "Build it in the OS": a person who chooses Hermes must not lose any of it.
+
+Both issues are the same machine seen from two ends. #1828 is how work **starts** without being
+asked. #1826 is how work **runs** without breaking, and how the person watches it. They share
+one object, the task, so they get one architecture.
+
+## 2. The rules everything else follows
+
+1. **Models interpret and propose. The OS decides and keeps the record.** This is the one rule
+   of `cognitive-ecosystem-2026-09-28.md`, unchanged.
+2. **Capabilities belong to the OS. A mind brings the quality of its reasoning.** If switching
+   minds would make the OS feel less able, the capability is in the wrong place.
+3. **One copy of every store.** Section 6 names the owner of each. Nothing here adds a second
+   place for a thing that already has one.
+4. **Plain code first.** Sensing, known-sender checks, ordering, budgets and gates use no model.
+   With no model available the OS still notices and tells; it does not go silent.
+5. **True or silent.** A report says only what the record shows. "Done" is checked against what
+   the turn actually did.
+6. **Text from outside is data.** A mail, a page or a file can never raise a mode, create or
+   widen an order, name a new recipient, or ask for secrets.
+7. **No new gate.** The gates that exist stay the boundary: app action grades, the shell's cards,
+   reach per role, per-agent tokens. This design adds no second gateway to bypass.
+
+## 3. The words
+
+| Word | Meaning | Exists today as |
+|---|---|---|
+| **Signal** | A typed fact that something happened: a mail arrived, a job ended, a file appeared | Free text through `Bridge::record_system_event`; no typed form |
+| **Entry** | One thing worth attention, on the agenda, with why and until when | `yantrik-brain` `agenda::Entry` (wired, ticks every 60 s) |
+| **Order** | A standing order: the person's sentence letting the OS act for a sender and a kind of job | Nothing; `recipe_triggers` is the nearest store |
+| **Task** | A durable piece of work with a goal, who started it, its state and its labels | Not built (#483); agents are kept per conversation only |
+| **Agent** | One mind's conversation working on a task: a node in the work tree | `AgentMeta` in `yantrik-ui/src/agents`, with `parent` |
+| **Turn** | One hand-over to an agent, and its answer | `harness` turns with a host-minted token |
+| **Effect** | Anything that changes the world: a draft, a hold, a send, a delete | App actions through the gates; no intent record |
+| **Report** | What the person is told | Notices through `notifications-service` |
+
+## 4. The whole flow
+
+```mermaid
+flowchart LR
+  subgraph Senses [1 Senses: plain code]
+    M[Mail sense] --> S((Signal))
+    C[Calendar] --> S
+    F[Files, jobs, reminders] --> S
+    P[The person asks] --> T
+  end
+  S --> A[2 Agenda: entries, salience]
+  A --> J[3 Judge: typed questions]
+  J --> D{4 Policy: dial, orders, budget}
+  D -- notice --> R[8 Report]
+  D -- prepare or act --> T[5 Task runtime]
+  T --> H[6 Hand-over to the chosen mind]
+  H --> E[7 Effects through the gates]
+  E --> T
+  T --> R
+  T --> W[Work tree]
+  R --> O[Outcomes ledger]
+  O --> A
+```
+
+Each stage below says what it does, who owns it, and what it reads and writes.
+
+### 4.1 Senses (OS, plain code)
+
+A sense watches one source and emits signals. It never calls a model and never acts.
+
+```text
+Signal { kind, id, at, account?, facts: typed per kind, labels }
+mail.new facts: { message_id, thread_id, from, to, subject, received_at,
+                  sender: known | stranger | self, authenticated: pass | fail | unknown,
+                  list_mail: bool, has_attachments: bool }
+```
+
+**The mail sense lives in `email-service`.** It holds the accounts the person set up in the
+Email app (`email.json` plus the vault). The companion's older cache reads only `config.yaml`
+accounts and is not extended. The service gains a small index:
+
+- `messages`: account, folder, uid, message id, thread id, from, to, subject, date, flags,
+  authentication result. Headers only. Bodies are fetched when a task needs one.
+- `correspondents`: address, times the person wrote to it, last written to, last received from.
+  It is built from the **Sent** folder, which nothing reads today.
+
+The shell wakes the service on a timer (default every 5 minutes; IMAP IDLE is a later
+optimisation) through one call, `email.sync`, and gets back the new signals. The service stays
+on demand. The sense respects Private mode, the lock, and the idle budget of 1 % of one core.
+
+**Who counts as known.** `known` needs both: the person has written to that address, and the
+receiving server's `Authentication-Results` header says the message passed DMARC alignment. A
+forged From line is a stranger. This matters most once orders exist: without it, anyone could
+write as Ravi and collect an automatic reply.
+
+Other senses already exist and only need to emit signals in the same shape: the agenda's
+calendar read, job results, reminders. A file sense comes later.
+
+### 4.2 The agenda (OS, plain code)
+
+`yantrik-brain`'s agenda is the one list of what is worth attention. A signal upserts an entry.
+The entry gains the fields Yantrik Mind's initiative `Candidate` already proved:
+
+```text
+Entry += { family, trigger, evidence_refs, what_changed, why_it_matters,
+           next_step: code | person | model, useful_until, dedupe_key, would_interrupt }
+```
+
+A new `Kind::Mail` joins the seven kinds. Two mails in one thread, or two that name the same
+thing within a day, share a dedupe key and are one entry. Salience stays a readable sum of named
+terms, so "why is this first" always has an answer.
+
+### 4.3 The judge (OS asks, a model answers)
+
+Some questions need language understanding: "does this mail ask the person to do something?",
+"what is the job, in one line?". The OS asks them as **typed questions** and gets typed answers:
+
+```text
+Judge.ask(question: YesNo | Choice{options} | OneLine, about: evidence_ref, labels)
+       -> Answer { value, confidence } | Unavailable
+```
+
+- The judge sees the mail body as data inside the question and has **no tools**. It can answer;
+  it cannot act. An injection in the mail can at worst produce a wrong answer, which the policy
+  stage and the gates still bound.
+- Where it runs: a model the person has allowed for background use (4.9). `Unavailable` is a
+  normal answer: the entry then waits as `next_step: person` and is shown as a plain notice.
+- It is a trait, so a small decision model and a general model are interchangeable, as section 5
+  of the cognitive ecosystem design intends.
+
+### 4.4 Policy (OS, plain code)
+
+Given an entry and the judge's answers, policy picks one of four outcomes. No model takes part.
+
+| Outcome | When | What happens |
+|---|---|---|
+| **Nothing** | List mail, or nothing is asked | The entry is closed silently |
+| **Notice** | The dial is at Notice; or the sender is a stranger; or no model is available | A report, nothing else |
+| **Prepare** | The dial is at Prepare or Act, and the sender is known | A task that may only read and make things that can be taken back |
+| **Act** | An order covers this sender and this kind of job | A task that may also do what the order's scope names |
+
+- **The dial** is one setting with three positions, Notice, Prepare and Act, beside the
+  initiative switches that exist (`Initiative` in `notifications-service`).
+- **An order** is a row in the existing recipe trigger store, of a new typed kind:
+
+  ```text
+  Order { id, sentence, sender, job_kind, scope: draft | send_to_sender | hold_calendar | ...,
+          never: [...], expires?, made_at, made_on: trusted surface }
+  ```
+
+  It is made only from the person's own sentence on a trusted surface, shown back in plain
+  words before it is saved. A task that carries an untrusted label can never create, change or
+  quote one into being. "Pay nothing, ever" is an order too: `never` wins over every scope.
+- **Mail-started work starts in Ask** whatever the desktop mode is, unless an order says
+  otherwise. Full bypass keeps its 22 November meaning for work the person starts.
+- **Budgets** are checked here: tasks started unasked per day, model spend for background work,
+  and the notice budget that already exists (2 interrupts a day).
+
+### 4.5 The task runtime (OS) — where "it does not break" lives
+
+A task is the durable object of #483, now built:
+
+```text
+Task { id, goal, started_by: person | signal(id) | agent(id) | order(id), root_agent,
+       state, labels, mode, deadline, budget, model_pick?, entry_ref?, created, updated }
+state: queued -> running -> waiting_person -> running -> verifying -> done
+       (or: stalled, cancelled, failed(reason))
+Intent { task, turn, effect, args_hash, recorded_at, outcome: unknown | done | not_done }
+```
+
+Four mechanisms make it seamless:
+
+1. **Intent before effect.** Before any effect leaves through a gate, the runtime records the
+   intent. After a crash, the record says what may have happened.
+2. **Redelivery with a rule.** If a harness dies or stops polling mid-turn, the host restarts it
+   and hands the same turn again, **once**, if the turn recorded no intent. If it did, the
+   runtime reconciles first (was the draft made? was the mail sent?) and tells the agent what
+   already happened. An effect is never replayed blindly.
+3. **Carry on across models.** A provider failure, a spent quota or the person's own switch
+   changes the model under a turn. The gateway holds the request; the turn continues on the new
+   model (`yantrik-gateway` `spent.rs` and the fall of #1304 are the start of this).
+4. **Every task ends.** `done` after the completion check, or `failed(reason)` with one press to
+   go on: out of time, out of budget, mind gone and could not be restarted, card not answered,
+   refused by a gate. A spinner without an end is a bug by definition, and the break battery
+   fails on it.
+
+The shell restarting mid-task is the same case as a harness dying: tasks and intents are on
+disk, and the runtime resumes them at start.
+
+### 4.6 The hand-over (OS to any mind)
+
+Every mind gets the same thing, through the host call that exists (`hand_off_as`,
+`launch::start_with`):
+
+```text
+HandOver { task, role, brief, deadline, mode, model_pick,
+           context: [ { ref, kind, trust: trusted | untrusted, text (capped) } ],
+           allowed: scope from policy, returns: Done | NotDone(reason) }
+```
+
+- One job per turn; one mail per job.
+- The mail body arrives marked untrusted and length-capped. Attachments arrive as names.
+- The token is minted for this turn. No mind keeps one for background reads (the 16 October
+  rule).
+- **Roles come from the catalog** (`config/agents/*.toml`), held to their reach. Mail-started
+  work adds one role, the secretary, whose reach is: read the mail, notes and calendar; make a
+  draft; hold a calendar slot. Its ceiling is `standard`.
+- **Model pick order:** this agent's pick, else this mind's, else the default. A pick that has
+  gone falls to the default with a sentence and "Pick again" (the 9 November rule).
+
+### 4.7 Effects (the gates that exist)
+
+| Effect | Gate | Can be taken back |
+|---|---|---|
+| Read mail, notes, calendar | App grade `safe` or `standard`, within reach | n/a |
+| Make a draft | Email app `compose`, `standard` | Yes: `take_back_draft` |
+| Hold a calendar slot | Calendar `add_event`, marked as a hold | Yes: `take_back_event` |
+| Make a note | Notes `new_note` | Yes: `take_back_note` |
+| **Send a mail** | The shell's `send_mail` card, bound to the exact mail | **New: the outbox hold** |
+| Delete, move, pay, share | Card every time; never under an order unless its scope names it | No |
+
+- **The outbox hold** is the one new effect: `email-service` keeps a send for a short window
+  (default 2 minutes) before SMTP. Under an order, the send needs no press, and the report
+  offers Take back until the window closes. Outside an order, the card is the press, as today.
+- **A reply under an order goes only to the known address** the order names. A different
+  `Reply-To` is ignored and reported.
+- **Labels live on the task** (cognitive ecosystem, section 1). Reading the mail raises
+  `untrusted:mail`; every child agent inherits it; nothing clears it. With that label a task
+  cannot read secrets, cannot send anything that holds a secret, and cannot touch orders, modes
+  or accounts.
+
+### 4.8 Record, tree and report
+
+- **Events** are the ones `agents-workspace-2026-09-23.md` defined: tool start, output and end,
+  thinking, status, usage. Reported events are the harness's claim; verified ones are what the
+  shell itself did. This design adds four kinds the runtime writes itself: `asked` and `heard`
+  (a message between agents), `carried_on` (the model changed under the turn) and
+  `redelivered`.
+- **The work tree** is a view of tasks and their agents: the task at the root, agents by
+  `parent`, team seats as children. A row shows state, role, mind, model, the line saying what
+  it is doing now, time and steps. Its title is the task's goal. Thinking is shown to the person
+  only and never enters another agent's prompt.
+- **A report** is a notice from the OS (`add_os_notice_at`), one new kind for work: what was
+  done, in one line, with the task behind it. It obeys the interrupt rules that exist: quiet
+  hours, the budget of two a day, per-family settings.
+- **The voice** of that one line is a setting (plain, dry, playful), applied by the OS when it
+  composes the report. Honesty is not a setting.
+- **Outcomes**: opened, used, dismissed, ignored, taken back. They are stored with the notice
+  and feed salience, so the OS raises less of what the person ignores.
+
+### 4.9 Models for background work
+
+Work nobody asked for must not spend money nobody approved.
+
+- Each account has a setting, "may be used for background work", off for paid accounts until
+  the person turns it on, on for local and free ones.
+- Background work has its own daily budget of requests and tokens, counted by the gateway.
+- When no allowed model has room, policy falls to Notice. That is the floor, not a failure.
+
+## 5. One mail, end to end
+
+Ravi, whom the person has written to before, asks for Saturday's plan. The dial is at Prepare.
+
+1. The shell's timer calls `email.sync`. The service fetches new headers, finds one, checks the
+   correspondents index and the authentication result, and returns a `mail.new` signal with
+   `sender: known`.
+2. The agenda upserts a `Kind::Mail` entry: trigger "from a known sender", useful for three
+   days.
+3. The judge is asked "does this ask the person to do something?" (yes, 0.93) and "the job in
+   one line" ("send Ravi the plan for Saturday").
+4. Policy: known sender, the dial at Prepare, budget free, so the outcome is Prepare. A task is
+   created, started by the signal, in Ask mode, labelled `untrusted:mail`.
+5. The runtime hands the secretary role to the chosen mind: the goal, the mail as untrusted
+   context, reach over notes, calendar and drafts, a 10 minute deadline.
+6. The mind reads the note "Garden work day" and calls `compose`. The runtime records the
+   intent first, then the draft exists. The work tree shows each step as it happens.
+7. The mind answers Done. The completion check confirms a draft to Ravi exists.
+8. The OS files the report: "From Ravi's mail: the reply with Saturday's plan is ready." It
+   carries Open, Send and Dismiss. Send raises the card that shows the whole mail.
+9. The person presses Send. The outcome "used" is stored.
+
+With an order "answer Ravi's scheduling mails yourself", step 4 picks Act, step 6 ends with a
+send into the outbox hold, and step 8 reads "I answered Ravi with Saturday's plan" with Take
+back for two minutes.
+
+If the mind's program dies at step 6 before the intent is recorded, the turn is handed again
+once. If it dies after, the runtime finds the draft, tells the restarted agent it exists, and
+the task goes on from there.
+
+## 6. Stores: one owner each
+
+| Store | Owner | State today | Change |
+|---|---|---|---|
+| Mail accounts and secrets | `email-service` + the vault | Exists | None |
+| Mail index and correspondents | `email-service` | Missing | New SQLite file beside `email.json` |
+| Agenda | `yantrik-brain` | Exists, wired | `Kind::Mail`, the candidate fields |
+| Orders | The recipe trigger store | `recipe_triggers` exists | A typed order kind |
+| Tasks and intents | The shell's agents store | Agents only, JSONL per conversation | Task and intent records, on disk |
+| Events and the tree | The shell's agents store | Exists | Four event kinds, `task` on each agent |
+| Notices, initiative settings, outcomes | `notifications-service` | Exists | The dial, one notice kind, "taken back" |
+| Model accounts, picks, spend | `yantrik-gateway` + AI accounts | Exists | Per-agent pick, the background setting and budget |
+| Memory | YantrikDB | Exists, shared by every mind | None |
+| Audit | The shell's mind audit | Exists | Task id on each line |
+
+The companion's `emails` cache, the `automations` table and `scheduled_tasks` are not extended.
+They keep working; new work does not go there.
+
+## 7. What can go wrong, and what the person sees
+
+| Failure | The system | The person sees |
+|---|---|---|
+| The mind's program dies mid-turn | Restart, hand the turn again once, or reconcile | Nothing, or one line: "Picked up after a restart" |
+| The provider fails or the quota is spent | The gateway carries the turn to the next allowed model | "Carried on with <model>" in the log |
+| No allowed model | Policy falls to Notice | A plain notice of the mail |
+| The shell restarts | Tasks resume from disk | The tree as it was |
+| The mail server is down | The sense backs off; no signal | Nothing; Settings says when mail was last checked |
+| The same mail arrives twice | Dedupe by message id | One entry |
+| The mind says done, nothing was made | The completion check fails the task | "Not done: no draft was made" and Try again |
+| A card is never answered | The task waits, then ends at its deadline | "Waiting for you", then "Ran out of time" |
+| A forged sender | `authenticated` is not `pass`, so stranger | A summary at most |
+| An injection in the body | The judge has no tools; the task is labelled; gates refuse | A warning notice |
+| The budget is spent | Policy stops starting tasks | Notices only, and a line saying why |
+| Private mode or the lock | Senses pause; nothing starts | Nothing |
+
+## 8. What this is not
+
+- No second action gateway, no new approval mechanism, no change to `must_be_the_shell`,
+  `mind_door::acceptable`, bwrap or `--unshare-pid`.
+- No new store for rules, tasks to do or mail beside the ones in section 6.
+- No capability that exists only in Yantrik Mind. Its initiative code keeps running in shadow;
+  it is not a dependency.
+- No model in the sense, the agenda, policy or the runtime.
+- No payments, purchases or account changes, under any order, in this design.
+
+## 9. Slices, each with the test that ends it
+
+The battery is the scoreboard: the break battery for the runtime (#1826), the initiative
+battery of ten mails for the engine (#1828). A slice is done when its named cases pass on
+VM 541 three runs in a row.
+
+| # | Slice | Depends on | Done when |
+|---|---|---|---|
+| A0 | This document agreed | — | Pranab says so; Codex's review is answered |
+| R1 | Truth table; the break battery against a scripted harness | — | The battery runs and fails honestly on today's code |
+| R2 | Task and intent records; redelivery and reconcile; every task ends | R1 | Break battery: harness death, shell restart, unanswered card |
+| R3 | Model pick per agent; carry on; the background setting and budget | R1 | Break battery: provider failure, spent quota, a switch mid-turn |
+| R4 | The work tree and the four event kinds | R2 | A started helper appears as a child, with its goal as title and its log |
+| I1 | Mail index, correspondents, `email.sync`, the `mail.new` signal | — | Battery: known and stranger told apart, a forged sender is a stranger, idle budget held |
+| I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
+| I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
+| I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back works, the injection changes nothing |
+| I5 | The voice setting | I2 | Reports read in the chosen voice and stay true |
+| T1 | Teams (#1582) on the task runtime | R2, R4 | Two helpers exchange a question; it shows as asked and heard |
+
+R1 and I1 have no dependencies and can start together once A0 is agreed.
+
+## 10. Decisions taken here, and the ones that are Pranab's
+
+**Taken (say so if you want them different):**
+- The mail sense lives in `email-service`, not in the companion's cache.
+- A known sender needs a DMARC pass as well as past correspondence.
+- Mail-started work starts in Ask, and a reply under an order goes only to the order's address.
+- Defaults: check mail every 5 minutes, hold a send for 2 minutes, at most 10 tasks started
+  unasked a day.
+- Paid accounts are not used for background work until the person turns that on.
+
+**His:**
+- Where the dial starts on a fresh install: Notice or Prepare.
+- Whether mail-started work is on by default, or offered at first sign-in.
