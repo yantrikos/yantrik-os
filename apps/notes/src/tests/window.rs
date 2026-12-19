@@ -581,6 +581,38 @@ fn a_pointer_click_on_the_library_toggle_and_on_details_opens_and_closes_the_dra
     assert_eq!(glyph_bg(&app, det), det_rest, "and the glyph is unlit");
 }
 
+/// A plain note has no source inspector. Its library must still yield the whole
+/// page at half width and leave both metadata fields usable.
+#[test]
+fn a_snapped_editor_keeps_tags_and_the_library_without_a_column() {
+    let app = started();
+    let _dir = vault(&app);
+    ui(&app, |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(640, 460));
+        ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        ui.invoke_action("new:Half width".into());
+    });
+    settle(&app);
+    ui(&app, |ui| {
+        if ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+        assert_eq!(ui.get_sidebar_reserved(), 0.0, "editing gets the full 640 px");
+    });
+    let lib = lead_glyph(&app);
+    click(&app, lib.0, lib.1);
+    assert!(ui(&app, |ui| ui.get_library_open()));
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert!(!ui(&app, |ui| ui.get_library_open()));
+    click(&app, 340., 68.);
+    key(&app, false, "x");
+    assert_eq!(ui(&app, |ui| ui.get_tags().to_string()), "x");
+    ui(&app, |ui| ui.window().set_size(slint::PhysicalSize::new(1120, 720)));
+    assert!(ui(&app, |ui| ui.get_sidebar_reserved()) > 0.0);
+    assert_eq!(ui(&app, |ui| ui.get_tags().to_string()), "x");
+}
+
 /// Round 4: at 640 a real press on ☰ opens a drawer with a scrim, never a column, also after the source drawer.
 #[test]
 fn at_640_the_library_is_never_a_column() {
