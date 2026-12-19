@@ -1645,7 +1645,7 @@ def act_after_asking(target, action, params, refusal):
         die("the desktop was asked to put a card up for %s.%s and did not say which request it "
             "was, so there is nothing to wait on. Nothing was run." % (app, action))
 
-    print("Waiting up to %g s for the person to answer the desktop approval card." % APPROVAL_WAIT)
+    print("asking the person to answer the desktop approval card (up to %g s)" % APPROVAL_WAIT)
     sys.stdout.flush()
     deadline = time.monotonic() + APPROVAL_WAIT
     status = "pending"

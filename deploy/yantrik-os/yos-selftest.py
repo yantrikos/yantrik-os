@@ -1397,7 +1397,7 @@ def main():
               and asked()[0].get("grade") == "sensitive" and asked()[0].get("args_json") == {"out": "x.png"},
               asked())
         check("and said so on the terminal",
-              "Waiting up to 120 s for the person to answer the desktop approval card." in out, out)
+              "asking the person to answer the desktop approval card (up to 120 s)" in out, out)
         check("the action was sent once without a grant and once with the one the person gave",
               [a.get("grant") for a in acts()] == [None, "appr-7"], acts())
         check("carrying the same arguments both times",
@@ -1602,7 +1602,7 @@ def main():
               and asked()[0].get("args_json") == {"pid": 4242},
               asked())
         check("and said so on the terminal",
-              "Waiting up to 120 s for the person to answer the desktop approval card." in out, out)
+              "asking the person to answer the desktop approval card (up to 120 s)" in out, out)
         check("the service was asked twice: without a grant, then with the person's",
               [k.get("grant") for k in kills()] == [None, "appr-7"]
               and all(k.get("args") == {"pid": 4242} for k in kills()), kills())
