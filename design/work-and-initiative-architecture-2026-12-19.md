@@ -4,8 +4,8 @@
 and #1828 (a mail can start work). Pranab's rule for both: "Before building, you need to have a
 solid architecture and data flow and all. Otherwise it will never finish."*
 
-*Status: proposed, revision 2. It takes in Codex's second-author review of revision 1 and the
-truth table of #1826 S0 (both on PR #1829 and #1826). No feature code for either issue starts
+*Status: proposed, revision 3. It takes in Codex's two second-author reviews and the truth
+table and first battery score of #1826 S0 (on PR #1829, #1826 and PR #1830). No feature code for either issue starts
 until this is agreed.*
 
 ## 1. What this must deliver
@@ -97,15 +97,32 @@ changes anything after the ingestion.
 ```text
 Adapter (one per system; lives with whoever holds that system's account and secrets)
   describe()        -> { system, signal kinds, identity fields, sharing rule, switch }
-  sync(cursor)      -> { signals[], next_cursor }     read only; safe to call twice
+  sync()            -> reads the outside system; keeps its own cursor, index and pending
+                       signals, committed together
+  pending(limit)    -> a bounded batch of signals not yet acknowledged; safe to call twice
+  ack(identities)   -> settles those pending rows, and nothing else
   fetch(evidence)   -> content, capped and labelled   the body, only when a task needs it
   (no act: an adapter never changes the outside system)
 
-Ingestion (one, in the OS)
-  take(adapter)     -> checks the shape and the identity, drops what it has seen,
-                       stamps labels (source, untrusted, how private), stores the signal,
-                       acknowledges the adapter, hands the signal to the agenda
+Ingestion (one, in the OS, in the brain's store beside the agenda)
+  take(adapter)     -> for each pending signal, in ONE transaction: insert its identity
+                       (unique), stamp labels (source, untrusted, how private), upsert the
+                       agenda entry. Commit. Only then ack the adapter.
 ```
+
+- **The source cursor has one owner, the adapter.** The ingestion keeps identities, not cursors.
+- **Acknowledge only what is committed.** There is no bare "seen" flag: a signal is acknowledged
+  after its identity and its agenda entry are on disk together. A crash before the commit means
+  the adapter offers it again; a crash after the commit and before the acknowledgement means
+  the same.
+- **A signal offered twice changes nothing.** Its identity is already there, so it is
+  acknowledged again. It does not reopen an entry the person dismissed and does not start a
+  second task. The same rule carries on from the agenda to the run store: creating a task is
+  keyed by the entry, its evidence and the order's version, and asking twice returns the same
+  task.
+- **Identity includes the adapter and the account instance,** so two accounts, or an account
+  removed and added again, never collide.
+- **Switching an adapter off** stops it and deletes its pending signals unprocessed.
 
 - **An adapter only reads.** Anything that changes the outside world is an effect (4.7) and goes
   out through that system's app and its gates. In and out are separate paths, so a new adapter
@@ -140,12 +157,14 @@ accounts and is not extended. The service gains a small index:
 - `pending_signals`: signals not yet taken by the shell.
 
 **Nothing is lost and nothing is doubled between the server and the agenda.** A sync writes the
-new index rows, the pending signals and the new cursor in one transaction. The shell takes
-signals and acknowledges each by its identity; taking one twice changes nothing.
+new index rows, the pending signals and the new cursor in one transaction, and the ingestion
+follows the rules above.
 
 **Identity is the server's, not the sender's.** A message is (account, mailbox, UIDVALIDITY,
 UID). The `Message-ID` and the thread are written by the sender: they group mails for display
-and can never authorise a message, suppress one, or mark one as handled.
+and can never authorise a message, suppress one, or mark one as handled. When a server changes
+a mailbox's UIDVALIDITY, every UID is new; the adapter re-reads the mailbox and emits signals
+only for messages the server dates after the last one it emitted.
 
 The shell wakes the service on a timer (default every 5 minutes; IMAP IDLE is a later
 optimisation) through one call, `email.sync`. The service stays on demand. The sense respects
@@ -265,26 +284,49 @@ the input (or a bounded reference to it) is written first, and only then is the 
 acknowledged. If the store cannot be written, rule 8 applies: no side effects, no automatic
 retry, and the person is told.
 
-**2. One attempt at a time, by lease.** Before a turn is delivered, the runtime claims an
-attempt and takes one from `retries_left`, in one transaction. The lease is the attempt's right
-to act. The agent keeps its per-agent credential; the lease is separate from it. Before any new
+**2. One attempt at a time, by lease.** A turn gets its first attempt and at most one automatic
+retry; the two are counted separately. Before a turn is delivered, the runtime claims the
+attempt, and for a retry takes the one from `retries_left`, in one transaction. The lease is
+the attempt's right to act. Handing the lease to the same flight, when a surviving adapter
+resumes, is a transfer and uses no retry; a new delivery does. The agent keeps its per-agent credential; the lease is separate from it. Before any new
 attempt, the old one is fenced: its lease is void, its tool calls are refused, its late chunks
 are dropped and counted, and its open calls are settled as interrupted. A harness that offers to
 resume and the OS wanting to redeliver are two claimants for one lease. One wins; the other is
 refused.
 
 **3. Every effect has a name and a receipt.** The effect id is the logical turn plus the
-operation's number, so it is the same on every attempt. The receipt binds it to the verified
-actor, the scope, the destination, the payload and the approval, and is written as `intended`
-before the effect leaves. The effect's owner (`email-service`, Calendar, Notes) takes the id and
-answers for exactly that id: done, not done, or unknown. Reconciling never asks "is there a
-draft to Ravi?", which yesterday's draft would answer. It asks "what became of effect X?".
+operation's number, so it is the same on every attempt. The runtime allocates that number on
+disk before dispatch; it is never worked out again from the order in which a model repeats its
+calls. The receipt binds the id to the verified actor, the scope, the destination, the payload
+and the approval, and is written as `intended` before the effect leaves. Reconciling never asks
+"is there a draft to Ravi?", which yesterday's draft would answer. It asks "what became of
+effect X?".
+
+**This is a contract change in every app that makes things, not a new field in a tool.** Today
+the Email app mints its own nonce for take back, Notes allocates its object itself, and
+Calendar returns an id only after it has stored the event. None of them can answer for an
+operation whose reply was lost.
+
+- The shell passes a **trusted, versioned effect context** with the dispatch. The agent never
+  sees or supplies it.
+- The owner stores the effect id **in the same write as the change it makes.** If it cannot
+  promise that across a gap, its answer is `unknown`.
+- The owner answers a **lookup by effect id**, scoped to the caller. The same id with the same
+  binding returns the result that exists. The same id with a different binding is refused. A
+  lookup never spends a grant.
+- **Authority stays separate.** The approval id and `send_asked` keep deciding whether a send
+  may happen; the effect id only says which operation it was.
+- **Replay is enabled per owner.** A turn that touched an owner without this contract is never
+  handed again automatically. The first owner to get it is the Email app's draft, proven end to
+  end with a lost reply and an app restart.
 
 **4. Redelivery has a narrow rule.** A turn is handed again automatically, once, only if all of
 these hold: the store is healthy; the old attempt is fenced; the attempt wrote no receipt; and
 it started nothing that has no receipt path (a command in the agent's terminal, a tool the
 harness runs itself). Otherwise the runtime reconciles each receipt with its owner, tells the
-next attempt what is already done, and for anything it cannot resolve it stops and asks.
+next attempt what is already done, and for anything it cannot resolve it stops and asks. A tool
+call whose old request never ends does not hold the task open: the deadline still comes, and it
+leads to the same reconciliation.
 
 **5. Unknown is a state, not a guess.** A send whose acknowledgement was lost is `unknown`. The
 person sees "Check outcome", and it is never sent again automatically.
@@ -294,9 +336,22 @@ person sees "Check outcome", and it is never sent again automatically.
 | What happened | The agents under the task | Cards and held sends | What is offered |
 |---|---|---|---|
 | A harness dies but its adapter survives and offers to resume | The lease goes to one claimant; work goes on | Kept | Nothing, or "Picked up after a restart" |
-| A cold restart, or a harness that cannot be brought back | Children finish the turn they are in and hand back to the task; the task waits for its root until the deadline, then fails | Cards for a mind that is gone are withdrawn, never granted | "Start again from here" |
+| A cold restart, or a harness that cannot be brought back | See "A child whose parent is gone", below; the task waits for a root until the deadline, then fails | Cards for a mind that is gone are withdrawn, never granted. The task's held sends pause; they are cancelled at the deadline if no root has taken the task back | "Start again from here" |
 | The person presses Stop | Every agent under the task stops (the cascade in `launch.rs` exists) | Withdrawn; held sends cancelled | "Start again" |
-| The deadline passes | Every agent under the task stops; late replies are dropped and counted | Withdrawn | "Ran out of time. Continue?" |
+| The deadline passes | Every agent under the task stops; late replies are dropped and counted | Withdrawn; held sends not yet released are cancelled | "Ran out of time. Continue?" |
+
+**A child whose parent is gone** may finish the turn it is in, with its authority narrowed for
+as long as the branch has no root:
+
+- no new helpers, no new approvals, and no outside effect that is not already committed;
+- a child waiting on a card that was withdrawn is told why at once, and does not wait;
+- effects it had already started are settled with their owners;
+- its result is stored once, keyed by the task, the child's logical turn and the edge. A root
+  that takes the task back reads it once. It is the child's result, never the root's success;
+- Stop and the deadline win over a result that arrives late.
+
+Today (PR #1830's battery) the child finishes, the parent stays orphaned and no result reaches
+anyone.
 
 **7. Reach and labels travel with the turn.** The role's reach and the task's labels are written
 before dispatch, restored before a new attempt accepts any tool call, and checked again when the
@@ -465,7 +520,7 @@ effect id, tells the next attempt the draft exists, and the task goes on from th
 |---|---|---|---|
 | Mail accounts and secrets | `email-service` + the vault | Exists | None |
 | Mail index and correspondents | `email-service` | Missing | New SQLite file beside `email.json` |
-| Signals taken in, and each adapter's cursor | The ingestion, in `yantrik-brain` beside the agenda | Missing | One table; adapters keep only their own index |
+| Signals taken in: identities and labels | The ingestion, in `yantrik-brain` beside the agenda | Missing | One table, written in the same transaction as the agenda entry. Cursors stay with each adapter |
 | Agenda | `yantrik-brain` | Exists, wired | `Kind::Mail`, the candidate fields |
 | Orders | The recipe trigger store | `recipe_triggers` exists | A typed order kind |
 | Tasks, turns, attempts, receipts | The host's run store (`runs.db`) | Runs, events and pending questions exist | The records of 4.5 |
@@ -522,11 +577,11 @@ VM 541 three runs in a row.
 | # | Slice | Depends on | Done when |
 |---|---|---|---|
 | A0 | This document agreed | — | Pranab says so; Codex's review is answered |
-| R1 | Truth table (done, on #1826); the break battery against a scripted harness | — | The battery runs and fails honestly on today's code |
-| R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop |
+| R1 | Truth table (done, on #1826); the break battery against a scripted harness (PR #1830) | — | The battery runs and fails honestly on today's code. Baseline, 19 December: 4 of 16, the same in three runs |
+| R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop. One draft made, lost and found again by effect id, across a lost reply and an app restart |
 | R3 | The pick per agent; carry on at the three points; sharing rechecked; one budget | R2 | Break battery: 429, 413, 5xx, a stall after the first chunk, a switch between turns and mid-stream, no other shared model |
 | R4 | The work tree, the four event kinds, the title fix; the conversation drawn from the same record; a result line from every app action | R2 | A started helper appears as a child, with its goal as title and its log. The 19 December turn replayed: each search row names its words and its count, the steps fold, the ending is its own line |
-| I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
+| I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, idle budget held. Nothing lost or doubled across: a crash before the commit, a crash after it and before the acknowledgement, a repeated acknowledgement, the switch turned off with signals pending, a UIDVALIDITY change |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
 | I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
 | I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
