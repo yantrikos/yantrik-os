@@ -169,7 +169,8 @@ fn specs() -> [Action; 6] {
                  `send_to_agent` says more, `stop_agent` stops it. It starts with nothing of \
                  yours: no grants, and anything it needs allowed is asked for again, in its own \
                  pane. An agent another agent started cannot start agents; one agent holds at \
-                 most {MAX_CHILDREN} running at once, and the desktop caps how many run in all.{WHO}"
+                 most {MAX_CHILDREN} agents, including idle ones. Use `stop_agent` to free a place. \
+                 The desktop also limits the total.{WHO}"
             ),
         )
         .risk("sensitive")
@@ -233,8 +234,8 @@ fn specs() -> [Action; 6] {
                  anything else it tries is refused. Without `wait_seconds` it answers at once with \
                  the agent's id; with it, it waits up to that long for the role's answer and hands \
                  it back. It starts with nothing of yours: no grants. An agent another agent \
-                 started cannot hand off; one agent holds at most {MAX_CHILDREN} running at once, \
-                 and the desktop caps how many run in all.{WHO}"
+                 started cannot hand off; one agent holds at most {MAX_CHILDREN} agents, \
+                 including idle ones. Use `stop_agent` to free a place. The desktop also limits the total.{WHO}"
             ),
         )
         .risk("sensitive")
@@ -344,8 +345,9 @@ pub fn may_start_child(parent: &AgentId, store: &Store, live: &[AgentId]) -> Res
     let held: Vec<AgentId> = store.children_of(parent).into_iter().filter(|c| live.contains(c)).collect();
     if held.len() >= MAX_CHILDREN {
         return Err(format!(
-            "`{parent}` already has {} agents running ({}), the most one agent may hold at once. \
-             `stop_agent` one that is done, or wait for one to finish, then start another.",
+            "`{parent}` already has {} agents ({}), including idle ones. An agent keeps its place after answering. \
+             Use `read_agent` to check the result, then `stop_agent` on an agent you no longer need \
+             to free a place.",
             held.len(),
             held.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ")
         ));
@@ -1314,7 +1316,7 @@ mod tests {
             .map(|role| hand_off(&host, &as_parent, &shipped(), role, &format!("{role}'s part"), "").unwrap())
             .collect();
         let err = hand_off(&host, &as_parent, &shipped(), "planner", "a fourth", "").unwrap_err();
-        assert!(err.contains("already has 3 agents running"), "{err}");
+        assert!(err.contains("already has 3 agents") && err.contains("stop_agent"), "{err}");
         let err = hand_off(&host, &Caller::Agent(kids[0].agent.clone()), &shipped(), "chair", "weigh them", "").unwrap_err();
         assert!(err.contains("one level only"), "{err}");
 
@@ -1407,7 +1409,7 @@ mod tests {
             live.push(child);
         }
         let err = may_start_child(&parent, &s, &live).unwrap_err();
-        assert!(err.contains("already has 3 agents running"), "{err}");
+        assert!(err.contains("already has 3 agents") && err.contains("stop_agent"), "{err}");
         // One of them stopped: its place is free again.
         live.retain(|a| a.0 != "pi:c-kid000");
         assert!(may_start_child(&parent, &s, &live).is_ok());
@@ -1506,10 +1508,18 @@ mod tests {
         // A third, then a fourth refused.
         assert!(new_agent(&host, &caller, "glue", "third").is_ok());
         let err = new_agent(&host, &caller, "glue", "fourth").unwrap_err();
-        assert!(err.contains("already has 3 agents running"), "{err}");
+        assert!(err.contains("already has 3 agents") && err.contains("stop_agent"), "{err}");
+        // Finishing the first turn left the conversation available for follow-ups.
+        assert!(err.contains("including idle") && err.contains("read_agent"), "{err}");
+        assert!(!err.contains("wait for one to finish"), "{err}");
         // A child cannot start one.
         let err = new_agent(&host, &Caller::Agent(child.clone()), "glue", "grandchild").unwrap_err();
         assert!(err.contains("one level only"), "{err}");
+
+        // Stopping the idle child frees exactly one place for another task.
+        assert_eq!(stop_agent(&host, &caller, &child).unwrap()["stopped"], true);
+        assert!(new_agent(&host, &caller, "glue", "replacement").is_ok());
+        assert!(new_agent(&host, &caller, "glue", "one too many").is_err());
 
         // The host's own cap: parent + 3 children live, then the person starts two more.
         assert!(new_agent(&host, &Caller::NoAgent, "glue", "fifth").is_ok());
