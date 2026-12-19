@@ -62,12 +62,16 @@ one object, the task, so they get one architecture.
 
 ```mermaid
 flowchart LR
-  subgraph Senses [1 Senses: plain code]
-    M[Mail sense] --> S((Signal))
-    C[Calendar] --> S
-    F[Files, jobs, reminders] --> S
-    P[The person asks] --> T
+  subgraph Senses [1 Adapters, read only]
+    M[Mail adapter]
+    C[Calendar adapter]
+    F[Files, messages, others]
   end
+  M --> G[Ingestion: one door]
+  C --> G
+  F --> G
+  G --> S((Signal))
+  P[The person asks] --> T
   S --> A[2 Agenda: entries, salience]
   A --> J[3 Judge: typed questions]
   J --> D{4 Policy: dial, orders, budget}
@@ -84,9 +88,37 @@ flowchart LR
 
 Each stage below says what it does, who owns it, and what it reads and writes.
 
-### 4.1 Senses (OS, plain code)
+### 4.1 Senses: adapters that feed one ingestion (OS, plain code)
 
-A sense watches one source and emits signals. It never calls a model and never acts.
+There is **one ingestion** and **one adapter per outside system**. Mail is the first adapter;
+calendar, files, messages and others follow the same contract, and adding a system never
+changes anything after the ingestion.
+
+```text
+Adapter (one per system; lives with whoever holds that system's account and secrets)
+  describe()        -> { system, signal kinds, identity fields, sharing rule, switch }
+  sync(cursor)      -> { signals[], next_cursor }     read only; safe to call twice
+  fetch(evidence)   -> content, capped and labelled   the body, only when a task needs it
+  (no act: an adapter never changes the outside system)
+
+Ingestion (one, in the OS)
+  take(adapter)     -> checks the shape and the identity, drops what it has seen,
+                       stamps labels (source, untrusted, how private), stores the signal,
+                       acknowledges the adapter, hands the signal to the agenda
+```
+
+- **An adapter only reads.** Anything that changes the outside world is an effect (4.7) and goes
+  out through that system's app and its gates. In and out are separate paths, so a new adapter
+  can never widen what the OS may do.
+- **An adapter lives where the account lives:** mail in `email-service`, the calendar in the
+  calendar service. The ingestion never sees a password.
+- **Each adapter has its own switch in Settings,** off until the person turns it on, and its own
+  sharing rule saying which models may read what it brings in.
+- **The ingestion is the only door to the agenda.** Every signal passes the same checks whatever
+  system it came from, and everything after it (agenda, judge, policy, tasks) knows signals, not
+  systems.
+
+A signal never calls a model and never acts. Its shape:
 
 ```text
 Signal { kind, id, at, account?, facts: typed per kind, labels }
@@ -126,8 +158,10 @@ ignored, and a missing or unclear result is a stranger. This narrows forgery; it
 who is at the keyboard of Ravi's mailbox. So `known` only lowers friction. What may be done is
 still set by the order's scope, the held send and the gates.
 
-Other senses already exist and only need to emit signals in the same shape: the agenda's
-calendar read, job results, reminders. A file sense comes later.
+**Adapters after mail.** Sources the OS already reads move onto the contract one at a time: the
+agenda's calendar read, job results, reminders. New ones (files appearing, chat messages, a code
+host) are each an adapter and a switch, and nothing else. The initiative battery gains scenes
+per adapter.
 
 ### 4.2 The agenda (OS, plain code)
 
@@ -410,6 +444,7 @@ effect id, tells the next attempt the draft exists, and the task goes on from th
 |---|---|---|---|
 | Mail accounts and secrets | `email-service` + the vault | Exists | None |
 | Mail index and correspondents | `email-service` | Missing | New SQLite file beside `email.json` |
+| Signals taken in, and each adapter's cursor | The ingestion, in `yantrik-brain` beside the agenda | Missing | One table; adapters keep only their own index |
 | Agenda | `yantrik-brain` | Exists, wired | `Kind::Mail`, the candidate fields |
 | Orders | The recipe trigger store | `recipe_triggers` exists | A typed order kind |
 | Tasks, turns, attempts, receipts | The host's run store (`runs.db`) | Runs, events and pending questions exist | The records of 4.5 |
@@ -470,7 +505,7 @@ VM 541 three runs in a row.
 | R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop |
 | R3 | The pick per agent; carry on at the three points; sharing rechecked; one budget | R2 | Break battery: 429, 413, 5xx, a stall after the first chunk, a switch between turns and mid-stream, no other shared model |
 | R4 | The work tree, the four event kinds, the title fix | R2 | A started helper appears as a child, with its goal as title and its log |
-| I1 | The Settings switch; mail index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
+| I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
 | I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
 | I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
