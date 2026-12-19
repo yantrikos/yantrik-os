@@ -7,8 +7,24 @@ use std::time::{Duration, Instant};
 const MAX_CAPTURE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
+enum State {
+    #[default]
+    Closed,
+    Listening(Instant),
+    Expired,
+}
+
+/// Only expiry permits the worker to finish speech already collected.
+pub enum MicRead {
+    Pending,
+    Audio(Vec<f32>),
+    Expired,
+    Closed,
+}
+
+#[derive(Default)]
 pub struct MicGate {
-    deadline: Option<Instant>,
+    state: State,
     samples: VecDeque<f32>,
     capacity: usize,
 }
@@ -16,22 +32,26 @@ pub struct MicGate {
 impl MicGate {
     pub fn push_to_talk(now: Instant, rate: usize) -> Self {
         Self {
-            deadline: Some(now + MAX_CAPTURE),
+            state: State::Listening(now + MAX_CAPTURE),
             samples: VecDeque::with_capacity(rate),
             capacity: rate,
         }
     }
 
     pub fn close(&mut self) {
-        self.deadline = None;
+        self.state = State::Closed;
         self.samples.clear();
     }
 
     pub fn open(&mut self, now: Instant) -> bool {
-        if self.deadline.is_some_and(|until| now < until) {
-            return true;
+        if let State::Listening(until) = self.state {
+            if now < until {
+                return true;
+            }
+            // Either the callback or the reader can observe the cap first.
+            self.state = State::Expired;
+            self.samples.clear();
         }
-        self.close();
         false
     }
 
@@ -55,6 +75,17 @@ impl MicGate {
             Some(self.samples.drain(..count).collect())
         } else {
             None
+        }
+    }
+
+    pub fn read(&mut self, now: Instant, count: usize) -> MicRead {
+        if let Some(audio) = self.chunk(now, count) {
+            return MicRead::Audio(audio);
+        }
+        match self.state {
+            State::Listening(_) => MicRead::Pending,
+            State::Expired => MicRead::Expired,
+            State::Closed => MicRead::Closed,
         }
     }
 }
@@ -90,6 +121,9 @@ mod tests {
         mic.accept(t + MAX_CAPTURE, [1.0].into_iter());
         assert!(mic.samples.is_empty());
         assert!(!mic.open(t + MAX_CAPTURE));
+        assert!(matches!(mic.read(t + MAX_CAPTURE, 1), MicRead::Expired));
+        mic.close();
+        assert!(matches!(mic.read(t + MAX_CAPTURE, 1), MicRead::Closed));
     }
 
     #[test]
@@ -98,6 +132,7 @@ mod tests {
         let mut mic = MicGate::push_to_talk(t, 8);
         mic.accept(t, [0.0; 9].into_iter());
         assert!(!mic.open(t));
+        assert!(matches!(mic.read(t + MAX_CAPTURE, 1), MicRead::Closed));
         assert!(mic.samples.is_empty());
     }
 }

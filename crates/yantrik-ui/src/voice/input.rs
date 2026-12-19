@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use yantrik_companion::voice::mic_gate::MicGate;
+use yantrik_companion::voice::mic_gate::{MicGate, MicRead};
 
 use super::Ticket;
 
@@ -41,12 +41,9 @@ impl Input {
         Ok(input)
     }
 
-    pub fn open_now(&self) -> bool {
-        self.gate.lock().is_ok_and(|mut g| g.open(Instant::now()))
-    }
-
-    pub fn chunk(&self) -> Option<Vec<f32>> {
-        self.gate.lock().ok()?.chunk(Instant::now(), self.rate as usize / 10)
+    pub fn read(&self) -> MicRead {
+        let Ok(mut gate) = self.gate.lock() else { return MicRead::Closed };
+        gate.read(Instant::now(), self.rate as usize / 10)
     }
 }
 

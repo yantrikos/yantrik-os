@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use yantrik_companion::config::VoiceConfig;
+use yantrik_companion::voice::mic_gate::MicRead;
 use yantrik_companion::voice::{Utterance, VADEvent};
 use yantrik_ml::WhisperEngine;
 
@@ -157,6 +158,49 @@ fn progress(ui: &slint::Weak<App>, ticket: Ticket, phase: i32, prefix: &str) {
 
 const CANCELLED: &str = "Voice was cancelled.";
 const MODEL_MISSING: &str = "I couldn’t load the local speech model.";
+const NO_SPEECH: &str = "I didn’t hear speech in 30 seconds. Try moving closer to the microphone.";
+
+enum Stop {
+    SpeechEnd,
+    Cap,
+    Cancel,
+    InputClosed,
+}
+
+fn listen(utterance: &mut Utterance, last_voice: &mut Instant, mut read: impl FnMut() -> MicRead) -> Stop {
+    loop {
+        match read() {
+            MicRead::Pending => std::thread::sleep(Duration::from_millis(20)),
+            MicRead::Expired => return Stop::Cap,
+            MicRead::Closed => return Stop::InputClosed,
+            MicRead::Audio(chunk) => match utterance.push(&chunk) {
+                VADEvent::Speech => *last_voice = Instant::now(),
+                VADEvent::EndOfSpeech => return Stop::SpeechEnd,
+                VADEvent::Silence => {}
+            },
+        }
+    }
+}
+
+fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec<f32>, &'static str> {
+    // Disarming wins even when the callback saw the deadline or the last frame first.
+    let stop = if valid { stop } else { Stop::Cancel };
+    let reason = match stop {
+        Stop::SpeechEnd => "speech end",
+        Stop::Cap => "cap",
+        Stop::Cancel => "cancel",
+        Stop::InputClosed => "input closed",
+    };
+    tracing::info!(floor = utterance.noise_floor(), threshold = utterance.threshold(), reason, "Voice listening stopped");
+    match stop {
+        Stop::Cancel => Err(CANCELLED),
+        Stop::InputClosed => Err("The microphone stopped before I heard a complete request."),
+        Stop::SpeechEnd | Stop::Cap => {
+            let speech = utterance.into_samples();
+            if speech.is_empty() { Err(NO_SPEECH) } else { Ok(speech) }
+        }
+    }
+}
 
 fn recognize(
     model: &Model,
@@ -187,32 +231,13 @@ fn recognize(
     progress(ui, ticket, LISTENING, "");
     let mut utterance = Utterance::new(config.silence_threshold, config.silence_duration_ms);
     let mut last_voice = Instant::now();
-    loop {
-        if !ticket.valid() {
-            return Err(CANCELLED);
-        }
-        if !input.open_now() {
-            return Err("Listening stopped before I heard a complete request.");
-        }
-        let Some(chunk) = input.chunk() else {
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        };
-        let event = utterance.push(&chunk);
-        if event == VADEvent::Speech {
-            last_voice = Instant::now();
-        }
-        if event == VADEvent::EndOfSpeech {
-            break;
-        }
-    }
+    let stop = listen(&mut utterance, &mut last_voice, || {
+        if ticket.valid() { input.read() } else { MicRead::Closed }
+    });
     let rate = input.rate;
     drop(input);
-    if !ticket.valid() {
-        return Err(CANCELLED);
-    }
+    let speech = finish_listening(utterance, stop, ticket.valid())?;
     progress(ui, ticket, TRANSCRIBING, "");
-    let speech = utterance.into_samples();
     let pcm = if rate == stt.sample_rate() {
         speech
     } else {
@@ -221,6 +246,9 @@ fn recognize(
         drop(speech);
         samples
     };
+    if !ticket.valid() {
+        return Err(CANCELLED);
+    }
     let started = Instant::now();
     let result = stt.transcribe_with_progress(&pcm, |prefix| {
         if !ticket.valid() {
@@ -270,6 +298,10 @@ mod tests {
     // rate -2, mono signed PCM16 at 16 kHz, padded with silence to 3 seconds.
     // Test input only. There is no file-to-command endpoint in the shell.
     fn recorded_request() -> Vec<f32> {
+        recorded_in_room(0.0).0
+    }
+
+    fn recorded_in_room(noise_rms: f32) -> (Vec<f32>, usize) {
         use yantrik_companion::voice::mic_gate::MicGate;
         let wav = include_bytes!("voice/open-notes.wav");
         assert_eq!(&wav[..4], b"RIFF");
@@ -277,18 +309,68 @@ mod tests {
         let mut utterance = Utterance::new(0.01, 800);
         let start = Instant::now();
         let mut gate = MicGate::push_to_talk(start, 16_000);
+        // Deterministic signs give exactly the requested noise RMS in every frame.
+        let mut seed = 42u32;
         for (i, frame) in wav[44..].chunks_exact(3200).enumerate() {
             let now = start + Duration::from_millis(100 * i as u64);
             gate.accept(now, frame.chunks_exact(2).map(|pair| {
-                i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32_768.0
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = if seed >> 31 == 0 { noise_rms } else { -noise_rms };
+                i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32_768.0 + noise
             }));
             let chunk = gate.chunk(now, 1600).unwrap();
             if utterance.push(&chunk) == VADEvent::EndOfSpeech {
                 gate.close();
-                return utterance.into_samples();
+                return (utterance.into_samples(), (i + 1) * 100);
             }
         }
         panic!("no complete utterance");
+    }
+
+    #[test]
+    fn recorded_speech_ends_over_steady_webcam_noise() {
+        // The last syllable of "app" is in the 1.1–1.2 s frame of the clean WAV.
+        let (frames, end_ms) = recorded_in_room(0.025);
+        assert!((1200..=1200 + 800 + 300).contains(&end_ms), "ended at {end_ms} ms");
+        assert_eq!(frames.len(), (end_ms - 100) * 16, "lost the first voiced frame");
+    }
+
+    // A simulated clock runs a whole press through the device gate and the
+    // worker, without a microphone, sleeps, model, or live privacy switch.
+    fn at_cap(speaking: bool, valid: bool) -> Result<Vec<f32>, &'static str> {
+        use yantrik_companion::voice::mic_gate::MicGate;
+        let start = Instant::now();
+        let mut gate = MicGate::push_to_talk(start, 100);
+        let mut utterance = Utterance::new(0.01, 800);
+        let mut i = 0;
+        let stop = listen(&mut utterance, &mut Instant::now(), || {
+            assert!(i <= 300);
+            let now = start + Duration::from_millis(i * 100);
+            let level = if speaking && i >= 290 { 0.12 } else { [0.020, 0.023, 0.029][i as usize % 3] };
+            gate.accept(now, [level; 10].into_iter());
+            i += 1;
+            gate.read(now, 10)
+        });
+        assert!(matches!(stop, Stop::Cap));
+        finish_listening(utterance, stop, valid)
+    }
+
+    #[test]
+    fn cap_finishes_only_in_press_speech_and_explains_background_noise() {
+        assert_eq!(at_cap(true, true).unwrap(), [0.12; 100]);
+        assert_eq!(at_cap(false, true), Err(NO_SPEECH));
+        assert_eq!(at_cap(true, false), Err(CANCELLED));
+    }
+
+    #[test]
+    fn device_loss_does_not_transcribe_partial_speech() {
+        let mut u = Utterance::new(0.01, 800);
+        for level in [0.02, 0.12, 0.12, 0.12] {
+            u.push(&[level; 10]);
+        }
+        let stop = listen(&mut u, &mut Instant::now(), || MicRead::Closed);
+        assert!(matches!(stop, Stop::InputClosed));
+        assert!(finish_listening(u, stop, true).is_err());
     }
 
     #[test]
@@ -313,6 +395,16 @@ mod tests {
             eprintln!("run {run}, {} ms, {} samples", started.elapsed().as_millis(), frames.len());
             assert!(result.text.to_lowercase().contains("notes"), "{}", result.text);
         }
+    }
+
+    #[test]
+    #[ignore = "requires the image's local Whisper model"]
+    fn transcribe_recorded_request_in_webcam_noise() {
+        let engine = WhisperEngine::from_dir(std::path::Path::new("/opt/yantrik/models/whisper")).unwrap();
+        let (frames, end_ms) = recorded_in_room(0.025);
+        let result = engine.transcribe_with_progress(&frames, |_| true).unwrap();
+        eprintln!("end at {end_ms} ms, {} samples", frames.len());
+        assert!(result.text.to_lowercase().contains("notes"), "{}", result.text);
     }
 
     #[test]

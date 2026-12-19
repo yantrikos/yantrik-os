@@ -160,5 +160,7 @@ voice:
   whisper_model_dir: "/opt/yantrik/models/whisper"
   # Piper TTS
   piper_voice: "en_US-lessac-medium"
+  # Minimum RMS for push-to-talk. Each press also measures room noise and
+  # uses the higher of this setting and 2.5 times that noise level.
   silence_threshold: 0.01
   silence_duration_ms: 800
