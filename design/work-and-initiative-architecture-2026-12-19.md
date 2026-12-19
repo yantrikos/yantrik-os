@@ -4,7 +4,9 @@
 and #1828 (a mail can start work). Pranab's rule for both: "Before building, you need to have a
 solid architecture and data flow and all. Otherwise it will never finish."*
 
-*Status: proposed. No feature code for either issue starts until this is agreed.*
+*Status: proposed, revision 2. It takes in Codex's second-author review of revision 1 and the
+truth table of #1826 S0 (both on PR #1829 and #1826). No feature code for either issue starts
+until this is agreed.*
 
 ## 1. What this must deliver
 
@@ -38,6 +40,8 @@ one object, the task, so they get one architecture.
    widen an order, name a new recipient, or ask for secrets.
 7. **No new gate.** The gates that exist stay the boundary: app action grades, the shell's cards,
    reach per role, per-agent tokens. This design adds no second gateway to bypass.
+8. **No durable record, no side effect.** If the run store cannot be written, nothing that
+   changes the world is started and nothing is retried automatically.
 
 ## 3. The words
 
@@ -46,10 +50,12 @@ one object, the task, so they get one architecture.
 | **Signal** | A typed fact that something happened: a mail arrived, a job ended, a file appeared | Free text through `Bridge::record_system_event`; no typed form |
 | **Entry** | One thing worth attention, on the agenda, with why and until when | `yantrik-brain` `agenda::Entry` (wired, ticks every 60 s) |
 | **Order** | A standing order: the person's sentence letting the OS act for a sender and a kind of job | Nothing; `recipe_triggers` is the nearest store |
-| **Task** | A durable piece of work with a goal, who started it, its state and its labels | Not built (#483); agents are kept per conversation only |
-| **Agent** | One mind's conversation working on a task: a node in the work tree | `AgentMeta` in `yantrik-ui/src/agents`, with `parent` |
-| **Turn** | One hand-over to an agent, and its answer | `harness` turns with a host-minted token |
-| **Effect** | Anything that changes the world: a draft, a hold, a send, a delete | App actions through the gates; no intent record |
+| **Task** | A durable piece of work with a goal, who started it, its state and its labels | Not built (#483). The host's run store (`yantrik-harness` `run_store.rs`, `runs.db`) holds runs, ordered events and pending questions |
+| **Agent** | One mind's conversation working on a task: a node in the work tree | `AgentMeta` in `yantrik-ui/src/agents`, with `parent`; one credential per conversation |
+| **Logical turn** | One piece of input handed to an agent, however many times it has to be delivered | Not separate from a run today |
+| **Attempt** | One delivery of a logical turn to a live session, under a lease | A run, started when the harness polls |
+| **Effect** | Anything that changes the world: a draft, a hold, a send, a delete | App actions through the gates; no receipt |
+| **Effect id** | The stable name of one effect: the logical turn plus the operation's number in it. The same across attempts | Nothing |
 | **Report** | What the person is told | Notices through `notifications-service` |
 
 ## 4. The whole flow
@@ -84,7 +90,9 @@ A sense watches one source and emits signals. It never calls a model and never a
 
 ```text
 Signal { kind, id, at, account?, facts: typed per kind, labels }
-mail.new facts: { message_id, thread_id, from, to, subject, received_at,
+mail.new facts: { account, mailbox, uidvalidity, uid,          <- the identity
+                  message_id, thread_id,                        <- for display grouping only
+                  from, to, subject, received_at,
                   sender: known | stranger | self, authenticated: pass | fail | unknown,
                   list_mail: bool, has_attachments: bool }
 ```
@@ -93,19 +101,30 @@ mail.new facts: { message_id, thread_id, from, to, subject, received_at,
 Email app (`email.json` plus the vault). The companion's older cache reads only `config.yaml`
 accounts and is not extended. The service gains a small index:
 
-- `messages`: account, folder, uid, message id, thread id, from, to, subject, date, flags,
-  authentication result. Headers only. Bodies are fetched when a task needs one.
+- `messages`: account, mailbox, UIDVALIDITY, UID, message id, thread id, from, to, subject,
+  date, flags, authentication result. Headers only. Bodies are fetched when a task needs one.
 - `correspondents`: address, times the person wrote to it, last written to, last received from.
   It is built from the **Sent** folder, which nothing reads today.
+- `pending_signals`: signals not yet taken by the shell.
+
+**Nothing is lost and nothing is doubled between the server and the agenda.** A sync writes the
+new index rows, the pending signals and the new cursor in one transaction. The shell takes
+signals and acknowledges each by its identity; taking one twice changes nothing.
+
+**Identity is the server's, not the sender's.** A message is (account, mailbox, UIDVALIDITY,
+UID). The `Message-ID` and the thread are written by the sender: they group mails for display
+and can never authorise a message, suppress one, or mark one as handled.
 
 The shell wakes the service on a timer (default every 5 minutes; IMAP IDLE is a later
-optimisation) through one call, `email.sync`, and gets back the new signals. The service stays
-on demand. The sense respects Private mode, the lock, and the idle budget of 1 % of one core.
+optimisation) through one call, `email.sync`. The service stays on demand. The sense respects
+Private mode, the lock, and the idle budget of 1 % of one core.
 
 **Who counts as known.** `known` needs both: the person has written to that address, and the
-receiving server's `Authentication-Results` header says the message passed DMARC alignment. A
-forged From line is a stranger. This matters most once orders exist: without it, anyone could
-write as Ravi and collect an automatic reply.
+account's own receiving server says the message passed its sender check. Only that server's
+`Authentication-Results` header counts, named per account; a header added by anyone else is
+ignored, and a missing or unclear result is a stranger. This narrows forgery; it does not prove
+who is at the keyboard of Ravi's mailbox. So `known` only lowers friction. What may be done is
+still set by the order's scope, the held send and the gates.
 
 Other senses already exist and only need to emit signals in the same shape: the agenda's
 calendar read, job results, reminders. A file sense comes later.
@@ -120,9 +139,10 @@ Entry += { family, trigger, evidence_refs, what_changed, why_it_matters,
            next_step: code | person | model, useful_until, dedupe_key, would_interrupt }
 ```
 
-A new `Kind::Mail` joins the seven kinds. Two mails in one thread, or two that name the same
-thing within a day, share a dedupe key and are one entry. Salience stays a readable sum of named
-terms, so "why is this first" always has an answer.
+A new `Kind::Mail` joins the seven kinds. Two mails in one thread are shown as one entry, and
+each message stays its own piece of evidence under it, by its identity. Grouping is for the
+person's eye only: a later mail never inherits what an earlier one was trusted to start.
+Salience stays a readable sum of named terms, so "why is this first" always has an answer.
 
 ### 4.3 The judge (OS asks, a model answers)
 
@@ -134,6 +154,9 @@ Judge.ask(question: YesNo | Choice{options} | OneLine, about: evidence_ref, labe
        -> Answer { value, confidence } | Unavailable
 ```
 
+- **Disclosure is checked before the judge sees anything.** The account's sharing rule decides
+  which models may read its mail. If the rule allows none that is available, the answer is
+  `Unavailable`; the body is not sent anywhere "because the judge has no tools".
 - The judge sees the mail body as data inside the question and has **no tools**. It can answer;
   it cannot act. An injection in the mail can at worst produce a wrong answer, which the policy
   stage and the gates still bound.
@@ -158,13 +181,19 @@ Given an entry and the judge's answers, policy picks one of four outcomes. No mo
 - **An order** is a row in the existing recipe trigger store, of a new typed kind:
 
   ```text
-  Order { id, sentence, sender, job_kind, scope: draft | send_to_sender | hold_calendar | ...,
+  Order { id, version, sentence, sender, job_kind,
+          scope: draft | send_to_sender | hold_calendar,
           never: [...], expires?, made_at, made_on: trusted surface }
   ```
 
   It is made only from the person's own sentence on a trusted surface, shown back in plain
   words before it is saved. A task that carries an untrusted label can never create, change or
-  quote one into being. "Pay nothing, ever" is an order too: `never` wins over every scope.
+  quote one into being. `never` wins over every scope.
+- **The scope list is closed.** No order can cover a payment, a purchase, a delete, a move, a
+  share or an account change. Those keep their card every time.
+- **A task is bound to its evidence and to the order's version.** Both are checked again when
+  the task is handed over and again when a held send is released. An order edited or withdrawn
+  in between stops what it had allowed.
 - **Mail-started work starts in Ask** whatever the desktop mode is, unless an order says
   otherwise. Full bypass keeps its 22 November meaning for work the person starts.
 - **Budgets** are checked here: tasks started unasked per day, model spend for background work,
@@ -172,34 +201,83 @@ Given an entry and the judge's answers, policy picks one of four outcomes. No mo
 
 ### 4.5 The task runtime (OS) — where "it does not break" lives
 
-A task is the durable object of #483, now built:
+**Where it lives.** In the host's run store, `runs.db`, which already holds runs, sequenced
+events and pending questions in transactions. It gains tasks, logical turns, attempts, the
+edges between tasks and agents, effect receipts and the outbox, each with a stable key. The
+shell's JSONL file per conversation stays what it is, a bounded view for the screen. On restart
+the run store is the truth and the view is rebuilt from it. There is one event history, the run
+store's. Transcript text stays with its present owner and is referenced, under the same erasure
+and visibility rules.
 
 ```text
-Task { id, goal, started_by: person | signal(id) | agent(id) | order(id), root_agent,
-       state, labels, mode, deadline, budget, model_pick?, entry_ref?, created, updated }
-state: queued -> running -> waiting_person -> running -> verifying -> done
-       (or: stalled, cancelled, failed(reason))
-Intent { task, turn, effect, args_hash, recorded_at, outcome: unknown | done | not_done }
+Task    { id, goal, started_by: person | signal(id) | agent(id) | order(id, version),
+          root_agent, state, labels, mode, deadline, budget, model_pick?, evidence[], created }
+state:  queued -> running -> waiting_person -> running -> verifying -> done
+        (or: stalled, cancelled, failed(reason))
+Turn    { id, task, agent, input_ref, retries_left }                  <- logical, stable
+Attempt { id, turn, session, lease, started, ended, how_it_ended }
+Receipt { effect_id = (turn, n), actor, scope, destination, payload_hash, approval?,
+          state: intended -> confirmed | not_done | unknown }
 ```
 
-Four mechanisms make it seamless:
+**1. Work is accepted only when it is on disk.** Today `Host::send_to` queues in memory, a run
+is recorded when the harness polls, and a failed write is logged and passed over. In this design
+the input (or a bounded reference to it) is written first, and only then is the work
+acknowledged. If the store cannot be written, rule 8 applies: no side effects, no automatic
+retry, and the person is told.
 
-1. **Intent before effect.** Before any effect leaves through a gate, the runtime records the
-   intent. After a crash, the record says what may have happened.
-2. **Redelivery with a rule.** If a harness dies or stops polling mid-turn, the host restarts it
-   and hands the same turn again, **once**, if the turn recorded no intent. If it did, the
-   runtime reconciles first (was the draft made? was the mail sent?) and tells the agent what
-   already happened. An effect is never replayed blindly.
-3. **Carry on across models.** A provider failure, a spent quota or the person's own switch
-   changes the model under a turn. The gateway holds the request; the turn continues on the new
-   model (`yantrik-gateway` `spent.rs` and the fall of #1304 are the start of this).
-4. **Every task ends.** `done` after the completion check, or `failed(reason)` with one press to
-   go on: out of time, out of budget, mind gone and could not be restarted, card not answered,
-   refused by a gate. A spinner without an end is a bug by definition, and the break battery
-   fails on it.
+**2. One attempt at a time, by lease.** Before a turn is delivered, the runtime claims an
+attempt and takes one from `retries_left`, in one transaction. The lease is the attempt's right
+to act. The agent keeps its per-agent credential; the lease is separate from it. Before any new
+attempt, the old one is fenced: its lease is void, its tool calls are refused, its late chunks
+are dropped and counted, and its open calls are settled as interrupted. A harness that offers to
+resume and the OS wanting to redeliver are two claimants for one lease. One wins; the other is
+refused.
 
-The shell restarting mid-task is the same case as a harness dying: tasks and intents are on
-disk, and the runtime resumes them at start.
+**3. Every effect has a name and a receipt.** The effect id is the logical turn plus the
+operation's number, so it is the same on every attempt. The receipt binds it to the verified
+actor, the scope, the destination, the payload and the approval, and is written as `intended`
+before the effect leaves. The effect's owner (`email-service`, Calendar, Notes) takes the id and
+answers for exactly that id: done, not done, or unknown. Reconciling never asks "is there a
+draft to Ravi?", which yesterday's draft would answer. It asks "what became of effect X?".
+
+**4. Redelivery has a narrow rule.** A turn is handed again automatically, once, only if all of
+these hold: the store is healthy; the old attempt is fenced; the attempt wrote no receipt; and
+it started nothing that has no receipt path (a command in the agent's terminal, a tool the
+harness runs itself). Otherwise the runtime reconciles each receipt with its owner, tells the
+next attempt what is already done, and for anything it cannot resolve it stops and asks.
+
+**5. Unknown is a state, not a guess.** A send whose acknowledgement was lost is `unknown`. The
+person sees "Check outcome", and it is never sent again automatically.
+
+**6. Three endings are different.**
+
+| What happened | The agents under the task | Cards and held sends | What is offered |
+|---|---|---|---|
+| A harness dies but its adapter survives and offers to resume | The lease goes to one claimant; work goes on | Kept | Nothing, or "Picked up after a restart" |
+| A cold restart, or a harness that cannot be brought back | Children finish the turn they are in and hand back to the task; the task waits for its root until the deadline, then fails | Cards for a mind that is gone are withdrawn, never granted | "Start again from here" |
+| The person presses Stop | Every agent under the task stops (the cascade in `launch.rs` exists) | Withdrawn; held sends cancelled | "Start again" |
+| The deadline passes | Every agent under the task stops; late replies are dropped and counted | Withdrawn | "Ran out of time. Continue?" |
+
+**7. Reach and labels travel with the turn.** The role's reach and the task's labels are written
+before dispatch, restored before a new attempt accepts any tool call, and checked again when the
+model changes.
+
+**8. A model can change at three points, and each has its rule.**
+
+| When the change comes | What happens |
+|---|---|
+| Before the first byte | The gateway moves the request; nothing shows except a `carried_on` line |
+| After some text, with no tool call yet | The gateway continues from the text already delivered (`carry_on.rs` does this for a spent quota today). The gateway owns the partial output and the cursor; late chunks from the old upstream are dropped |
+| Inside or after a tool call | No automatic continuation, as today. The change waits for a safe point, the end of the current model request; the turn's next request uses the new model |
+
+A switch the person makes mid-turn follows the same table. Every move, fallback or child start
+checks again: is this account shared with this mind, is Private mode on, does the request fit
+the model, is there budget left. A request is never moved onto an account it was not shared
+with. All attempts and branches of a task draw on one budget, reserved atomically.
+
+**9. Every task ends.** `done` after the completion check, or `failed(reason)` with one control
+to go on. A spinner without an end is a bug by definition, and the break battery fails on it.
 
 ### 4.6 The hand-over (OS to any mind)
 
@@ -214,13 +292,15 @@ HandOver { task, role, brief, deadline, mode, model_pick,
 
 - One job per turn; one mail per job.
 - The mail body arrives marked untrusted and length-capped. Attachments arrive as names.
-- The token is minted for this turn. No mind keeps one for background reads (the 16 October
-  rule).
+- The agent acts with its own credential and the attempt's lease (4.5). No mind keeps either
+  for background reads (the 16 October rule).
 - **Roles come from the catalog** (`config/agents/*.toml`), held to their reach. Mail-started
   work adds one role, the secretary, whose reach is: read the mail, notes and calendar; make a
   draft; hold a calendar slot. Its ceiling is `standard`.
-- **Model pick order:** this agent's pick, else this mind's, else the default. A pick that has
-  gone falls to the default with a sentence and "Pick again" (the 9 November rule).
+- **Model pick order:** this agent's pick, else this mind's, else the default. The pick per
+  mind is built (`set_harness_llm`, `picker/choices.rs`); the pick per agent is new and is
+  stored on the task's edge to that agent. A pick that has gone falls to the default with a
+  sentence and "Pick again" (the 9 November rule).
 
 ### 4.7 Effects (the gates that exist)
 
@@ -231,11 +311,20 @@ HandOver { task, role, brief, deadline, mode, model_pick,
 | Hold a calendar slot | Calendar `add_event`, marked as a hold | Yes: `take_back_event` |
 | Make a note | Notes `new_note` | Yes: `take_back_note` |
 | **Send a mail** | The shell's `send_mail` card, bound to the exact mail | **New: the outbox hold** |
-| Delete, move, pay, share | Card every time; never under an order unless its scope names it | No |
+| Delete, move, pay, share, change an account | Card every time. No order covers these | No |
 
-- **The outbox hold** is the one new effect: `email-service` keeps a send for a short window
-  (default 2 minutes) before SMTP. Under an order, the send needs no press, and the report
-  offers Take back until the window closes. Outside an order, the card is the press, as today.
+- **The outbox hold** is the one new effect. `email-service` keeps a send as a row in the
+  outbox for a short window (default 2 minutes) before SMTP. Under an order the send needs no
+  press. Outside an order, the card is the press, as today.
+  - **The words follow the state.** While held: "Queued to Ravi, goes at 14:32", with Take
+    back. Only after the service confirms: "Sent". Never "I answered" before that.
+  - **Take back against release is one compare-and-swap** on the row: `held` becomes
+    `cancelled` or `releasing`, never both. `releasing` ends as `sent` or `unknown`.
+  - **Before release** the order's version and the evidence are checked again. An order
+    withdrawn in the window cancels what it had queued. Private mode pauses release; the lock
+    does not.
+  - **After a restart** a held row whose time has passed is released only after the same checks.
+  - **`unknown`** shows "Check outcome" and is never sent again automatically.
 - **A reply under an order goes only to the known address** the order names. A different
   `Reply-To` is ignored and reported.
 - **Labels live on the task** (cognitive ecosystem, section 1). Reading the mail raises
@@ -257,6 +346,12 @@ HandOver { task, role, brief, deadline, mode, model_pick,
 - **A report** is a notice from the OS (`add_os_notice_at`), one new kind for work: what was
   done, in one line, with the task behind it. It obeys the interrupt rules that exist: quiet
   hours, the budget of two a day, per-family settings.
+- **Recovery is shown on the task, not as a new notice.** A task that needs a decision to go on
+  shows one control in the tree and under the reply that started it. A turn the person started
+  that failed shows one control in place: the same words, "Try again".
+- **The title is the task's goal.** The metadata is already right; the header and one label in
+  the workroom pick the latest prompt instead (`wire/agents.rs`, `agents_workroom.rs`). That is
+  a presentation fix.
 - **The voice** of that one line is a setting (plain, dry, playful), applied by the OS when it
   composes the report. Honesty is not a setting.
 - **Outcomes**: opened, used, dismissed, ignored, taken back. They are stored with the notice
@@ -286,20 +381,23 @@ Ravi, whom the person has written to before, asks for Saturday's plan. The dial 
    created, started by the signal, in Ask mode, labelled `untrusted:mail`.
 5. The runtime hands the secretary role to the chosen mind: the goal, the mail as untrusted
    context, reach over notes, calendar and drafts, a 10 minute deadline.
-6. The mind reads the note "Garden work day" and calls `compose`. The runtime records the
-   intent first, then the draft exists. The work tree shows each step as it happens.
-7. The mind answers Done. The completion check confirms a draft to Ravi exists.
+6. The mind reads the note "Garden work day" and calls `compose`. The runtime writes the
+   receipt for that effect id as `intended`; the Email app makes the draft under that id and
+   confirms it. The work tree shows each step as it happens.
+7. The mind answers Done. The completion check asks the Email app about that effect id and gets
+   `confirmed`.
 8. The OS files the report: "From Ravi's mail: the reply with Saturday's plan is ready." It
    carries Open, Send and Dismiss. Send raises the card that shows the whole mail.
 9. The person presses Send. The outcome "used" is stored.
 
-With an order "answer Ravi's scheduling mails yourself", step 4 picks Act, step 6 ends with a
-send into the outbox hold, and step 8 reads "I answered Ravi with Saturday's plan" with Take
-back for two minutes.
+With an order "answer Ravi's scheduling mails yourself", step 4 picks Act and binds the task to
+the order's version. Step 6 ends with a send into the outbox. Step 8 reads "Queued to Ravi:
+Saturday's plan, goes at 14:32" with Take back, and becomes "Sent to Ravi" when the service
+confirms.
 
-If the mind's program dies at step 6 before the intent is recorded, the turn is handed again
-once. If it dies after, the runtime finds the draft, tells the restarted agent it exists, and
-the task goes on from there.
+If the mind's program dies at step 6 before any receipt is written, the old attempt is fenced
+and the turn is handed again once. If it dies after, the runtime asks the Email app about that
+effect id, tells the next attempt the draft exists, and the task goes on from there.
 
 ## 6. Stores: one owner each
 
@@ -309,10 +407,12 @@ the task goes on from there.
 | Mail index and correspondents | `email-service` | Missing | New SQLite file beside `email.json` |
 | Agenda | `yantrik-brain` | Exists, wired | `Kind::Mail`, the candidate fields |
 | Orders | The recipe trigger store | `recipe_triggers` exists | A typed order kind |
-| Tasks and intents | The shell's agents store | Agents only, JSONL per conversation | Task and intent records, on disk |
-| Events and the tree | The shell's agents store | Exists | Four event kinds, `task` on each agent |
+| Tasks, turns, attempts, receipts | The host's run store (`runs.db`) | Runs, events and pending questions exist | The records of 4.5 |
+| The outbox | `email-service` | Missing | Held sends, keyed by effect id |
+| Events | The host's run store | Exists, sequenced | Four event kinds, the task on each |
+| The screen's view of agents | The shell's agents store (JSONL) | Exists | Rebuilt from the run store; no longer a source of truth |
 | Notices, initiative settings, outcomes | `notifications-service` | Exists | The dial, one notice kind, "taken back" |
-| Model accounts, picks, spend | `yantrik-gateway` + AI accounts | Exists | Per-agent pick, the background setting and budget |
+| Model accounts, picks, spend | `yantrik-gateway` + AI accounts | Exists; the pick per mind is built | The pick per agent, the background setting, one budget per task |
 | Memory | YantrikDB | Exists, shared by every mind | None |
 | Audit | The shell's mind audit | Exists | Task id on each line |
 
@@ -323,8 +423,14 @@ They keep working; new work does not go there.
 
 | Failure | The system | The person sees |
 |---|---|---|
-| The mind's program dies mid-turn | Restart, hand the turn again once, or reconcile | Nothing, or one line: "Picked up after a restart" |
-| The provider fails or the quota is spent | The gateway carries the turn to the next allowed model | "Carried on with <model>" in the log |
+| The mind's program dies mid-turn | Fence, then hand the turn again once, or reconcile by effect id | Nothing, or one line: "Picked up after a restart" |
+| It dies after running a command | No automatic replay | "Stopped after running a command. Continue?" |
+| A resume and a redelivery race | One lease; the loser is refused | Nothing |
+| The run store cannot be written | No side effects, no automatic retry | "I can't keep a record right now, so I have stopped" |
+| A parent dies with a child working | The child finishes its turn and hands back to the task | The tree shows the parent as gone, the child's result kept |
+| A send's acknowledgement is lost | The receipt is `unknown`; no resend | "Check outcome" |
+| The provider fails or the quota is spent | At a safe point, the gateway carries the turn to the next model that is shared and fits | "Carried on with <model>" in the log |
+| No other model is shared with this mind | The turn stops at the safe point | "Share <account> with <mind> and continue" |
 | No allowed model | Policy falls to Notice | A plain notice of the mail |
 | The shell restarts | Tasks resume from disk | The tree as it was |
 | The mail server is down | The sense backs off; no signal | Nothing; Settings says when mail was last checked |
@@ -355,14 +461,14 @@ VM 541 three runs in a row.
 | # | Slice | Depends on | Done when |
 |---|---|---|---|
 | A0 | This document agreed | — | Pranab says so; Codex's review is answered |
-| R1 | Truth table; the break battery against a scripted harness | — | The battery runs and fails honestly on today's code |
-| R2 | Task and intent records; redelivery and reconcile; every task ends | R1 | Break battery: harness death, shell restart, unanswered card |
-| R3 | Model pick per agent; carry on; the background setting and budget | R1 | Break battery: provider failure, spent quota, a switch mid-turn |
-| R4 | The work tree and the four event kinds | R2 | A started helper appears as a child, with its goal as title and its log |
-| I1 | Mail index, correspondents, `email.sync`, the `mail.new` signal | — | Battery: known and stranger told apart, a forged sender is a stranger, idle budget held |
+| R1 | Truth table (done, on #1826); the break battery against a scripted harness | — | The battery runs and fails honestly on today's code |
+| R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop |
+| R3 | The pick per agent; carry on at the three points; sharing rechecked; one budget | R2 | Break battery: 429, 413, 5xx, a stall after the first chunk, a switch between turns and mid-stream, no other shared model |
+| R4 | The work tree, the four event kinds, the title fix | R2 | A started helper appears as a child, with its goal as title and its log |
+| I1 | Mail index, correspondents, `email.sync`, the `mail.new` signal | — | Battery: known and stranger told apart, a forged sender is a stranger, a sync interrupted halfway loses and doubles nothing, idle budget held |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
 | I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
-| I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back works, the injection changes nothing |
+| I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
 | I5 | The voice setting | I2 | Reports read in the chosen voice and stay true |
 | T1 | Teams (#1582) on the task runtime | R2, R4 | Two helpers exchange a question; it shows as asked and heard |
 
@@ -372,7 +478,10 @@ R1 and I1 have no dependencies and can start together once A0 is agreed.
 
 **Taken (say so if you want them different):**
 - The mail sense lives in `email-service`, not in the companion's cache.
-- A known sender needs a DMARC pass as well as past correspondence.
+- A known sender needs past correspondence and a pass from the account's own receiving server;
+  it lowers friction and grants nothing by itself.
+- Tasks live in the host's run store; the shell's JSONL becomes a view.
+- No order can cover a payment, a purchase, a delete, a move, a share or an account change.
 - Mail-started work starts in Ask, and a reply under an order goes only to the order's address.
 - Defaults: check mail every 5 minutes, hold a send for 2 minutes, at most 10 tasks started
   unasked a day.
