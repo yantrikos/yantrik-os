@@ -195,6 +195,7 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
     match stop {
         Stop::Cancel => Err(CANCELLED),
         Stop::InputClosed => Err("The microphone stopped before I heard a complete request."),
+        Stop::Cap if !utterance.has_clear_speech() => Err(NO_SPEECH),
         Stop::SpeechEnd | Stop::Cap => {
             let speech = utterance.into_samples();
             if speech.is_empty() { Err(NO_SPEECH) } else { Ok(speech) }
@@ -298,10 +299,10 @@ mod tests {
     // rate -2, mono signed PCM16 at 16 kHz, padded with silence to 3 seconds.
     // Test input only. There is no file-to-command endpoint in the shell.
     fn recorded_request() -> Vec<f32> {
-        recorded_in_room(0.0).0
+        recorded_in_room(0.0, 0).0
     }
 
-    fn recorded_in_room(noise_rms: f32) -> (Vec<f32>, usize) {
+    fn recorded_in_room(noise_rms: f32, skip_frames: usize) -> (Vec<f32>, usize) {
         use yantrik_companion::voice::mic_gate::MicGate;
         let wav = include_bytes!("voice/open-notes.wav");
         assert_eq!(&wav[..4], b"RIFF");
@@ -311,7 +312,7 @@ mod tests {
         let mut gate = MicGate::push_to_talk(start, 16_000);
         // Deterministic signs give exactly the requested noise RMS in every frame.
         let mut seed = 42u32;
-        for (i, frame) in wav[44..].chunks_exact(3200).enumerate() {
+        for (i, frame) in wav[44..].chunks_exact(3200).skip(skip_frames).enumerate() {
             let now = start + Duration::from_millis(100 * i as u64);
             gate.accept(now, frame.chunks_exact(2).map(|pair| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -330,14 +331,24 @@ mod tests {
     #[test]
     fn recorded_speech_ends_over_steady_webcam_noise() {
         // The last syllable of "app" is in the 1.1–1.2 s frame of the clean WAV.
-        let (frames, end_ms) = recorded_in_room(0.025);
+        let (frames, end_ms) = recorded_in_room(0.025, 0);
         assert!((1200..=1200 + 800 + 300).contains(&end_ms), "ended at {end_ms} ms");
         assert_eq!(frames.len(), (end_ms - 100) * 16, "lost the first voiced frame");
     }
 
+    #[test]
+    fn recorded_speech_starts_immediately_without_losing_the_first_word() {
+        // Skip the first quiet 100 ms so calibration starts on "Open".
+        for noise in [0.0, 0.025] {
+            let (frames, end_ms) = recorded_in_room(noise, 1);
+            assert!((1100..=1100 + 800 + 300).contains(&end_ms));
+            assert_eq!(frames.len(), end_ms * 16);
+        }
+    }
+
     // A simulated clock runs a whole press through the device gate and the
     // worker, without a microphone, sleeps, model, or live privacy switch.
-    fn at_cap(speaking: bool, valid: bool) -> Result<Vec<f32>, &'static str> {
+    fn at_cap(level: impl Fn(usize) -> f32, valid: bool) -> Result<Vec<f32>, &'static str> {
         use yantrik_companion::voice::mic_gate::MicGate;
         let start = Instant::now();
         let mut gate = MicGate::push_to_talk(start, 100);
@@ -346,8 +357,7 @@ mod tests {
         let stop = listen(&mut utterance, &mut Instant::now(), || {
             assert!(i <= 300);
             let now = start + Duration::from_millis(i * 100);
-            let level = if speaking && i >= 290 { 0.12 } else { [0.020, 0.023, 0.029][i as usize % 3] };
-            gate.accept(now, [level; 10].into_iter());
+            gate.accept(now, [level(i as usize); 10].into_iter());
             i += 1;
             gate.read(now, 10)
         });
@@ -357,9 +367,29 @@ mod tests {
 
     #[test]
     fn cap_finishes_only_in_press_speech_and_explains_background_noise() {
-        assert_eq!(at_cap(true, true).unwrap(), [0.12; 100]);
-        assert_eq!(at_cap(false, true), Err(NO_SPEECH));
-        assert_eq!(at_cap(true, false), Err(CANCELLED));
+        let room = |i: usize| [0.020, 0.023, 0.029][i % 3];
+        let speaking = |i| if i >= 290 { 0.12 } else { room(i) };
+        assert_eq!(at_cap(speaking, true).unwrap(), [0.12; 100]);
+        assert_eq!(at_cap(room, true), Err(NO_SPEECH));
+        assert_eq!(at_cap(speaking, false), Err(CANCELLED));
+    }
+
+    #[test]
+    fn cap_rejects_marginal_noise_before_transcription() {
+        // 0.070 exceeds the 0.0625 speech threshold but never clears 1.5 times it.
+        let marginal = |i| if i < 10 { 0.025 } else { 0.070 };
+        assert_eq!(at_cap(marginal, true).err(), Some(NO_SPEECH));
+    }
+
+    #[test]
+    fn cap_rejects_a_loud_constant_level_from_the_start() {
+        assert_eq!(at_cap(|_| 0.12, true).err(), Some(NO_SPEECH));
+    }
+
+    #[test]
+    fn cap_accepts_a_clear_frame_during_the_replayed_first_word() {
+        let request = |i| if i == 1 { 0.12 } else { 0.055 };
+        assert_eq!(at_cap(request, true).unwrap().len(), 3000);
     }
 
     #[test]
@@ -401,7 +431,7 @@ mod tests {
     #[ignore = "requires the image's local Whisper model"]
     fn transcribe_recorded_request_in_webcam_noise() {
         let engine = WhisperEngine::from_dir(std::path::Path::new("/opt/yantrik/models/whisper")).unwrap();
-        let (frames, end_ms) = recorded_in_room(0.025);
+        let (frames, end_ms) = recorded_in_room(0.025, 0);
         let result = engine.transcribe_with_progress(&frames, |_| true).unwrap();
         eprintln!("end at {end_ms} ms, {} samples", frames.len());
         assert!(result.text.to_lowercase().contains("notes"), "{}", result.text);
