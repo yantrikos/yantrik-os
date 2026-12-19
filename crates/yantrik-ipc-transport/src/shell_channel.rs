@@ -163,36 +163,38 @@ pub fn exchange(handed: &Handed, line: &str, timeout: std::time::Duration) -> Re
 mod tests {
     use super::*;
     use std::io::{BufRead, Write};
-    use std::os::fd::IntoRawFd;
+    use std::os::fd::{AsRawFd, IntoRawFd};
     use std::os::unix::net::UnixStream;
-
-    fn answering(stream: UnixStream, reply: &'static str) {
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
-            while r.read_line(&mut line).unwrap_or(0) > 0 {
-                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let out = serde_json::json!({"jsonrpc":"2.0","id":asked["id"],"result":{"said":reply}});
-                let _ = (&stream).write_all(format!("{out}\n").as_bytes());
-                line.clear();
-            }
-        });
-    }
 
     #[test]
     fn a_socket_fd_is_taken_over_close_on_exec_and_the_inherited_number_is_closed() {
         let (mine, theirs) = UnixStream::pair().unwrap();
-        answering(mine, "hi");
+        mine.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut line = String::new();
+            let mut r = std::io::BufReader::new(&mine);
+            r.read_line(&mut line).unwrap();
+            let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let out = serde_json::json!({"jsonrpc":"2.0","id":asked["id"],"result":{"said":"hi"}});
+            (&mine).write_all(format!("{out}\n").as_bytes()).unwrap();
+            // A sibling can reuse the inherited number immediately. EOF after dropping
+            // the kept copy proves that no original endpoint was left open.
+            assert_eq!(r.read_line(&mut line).unwrap(), 0, "expected EOF after channel drop");
+        });
         let raw = theirs.into_raw_fd();
         let handed = take(Some(&raw.to_string()));
         assert!(matches!(handed, Handed::Channel(_)));
-        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1, "the inherited number is closed");
         let Handed::Channel(c) = &handed else { unreachable!() };
-        let kept = std::os::fd::AsRawFd::as_raw_fd(c.lock().unwrap().as_ref().unwrap());
-        assert!(unsafe { libc::fcntl(kept, libc::F_GETFD) } & libc::FD_CLOEXEC != 0, "nothing the app starts inherits it");
+        let kept = c.lock().unwrap().as_ref().unwrap().as_raw_fd();
+        assert!(kept >= HIGH && kept != raw, "the channel must move to a fresh high descriptor");
+        // SAFETY: handed still owns the stream.
+        let flags = unsafe { libc::fcntl(kept, libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "nothing the app starts inherits it");
         let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":{}}\n";
         let said = exchange(&handed, line, std::time::Duration::from_secs(2)).unwrap();
         assert!(said.contains("\"hi\""), "{said}");
+        drop(handed);
+        peer.join().unwrap();
     }
 
     #[test]
@@ -202,12 +204,14 @@ mod tests {
 
     #[test]
     fn an_fd_that_is_not_a_socket_or_is_closed_refuses_with_a_sentence() {
-        let file = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
-        let broken = take(Some(&file.to_string()));
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let broken = take(Some(&file.as_raw_fd().to_string()));
         let Handed::Broken(why) = &broken else { panic!("a file is not a channel") };
         assert!(why.contains("not a socket"), "{why}");
-        unsafe { libc::close(file) };
-        let closed = take(Some(&file.to_string()));
+        assert!(file.metadata().is_ok(), "a rejected file stays with its owner");
+        // Never hand take() a recently closed number: it might already name another
+        // test's stream. The maximum signed int is outside the allocatable fd range.
+        let closed = take(Some(&i32::MAX.to_string()));
         assert!(matches!(&closed, Handed::Broken(why) if why.contains("closed")));
         assert!(matches!(take(Some("abc")), Handed::Broken(_)));
         assert!(matches!(take(Some("1")), Handed::Broken(_)));
