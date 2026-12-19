@@ -19,7 +19,7 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
 # Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
-REVISION=17
+REVISION=18
 # Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
 # shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
 # never left out of a build, or applied twice, without failing it.
@@ -90,7 +90,8 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '    first output frame and forget saved slowdowns across shell installs (#1769).\n'
   printf '  * Keep the startup desktop visible on every minimize path (#1790).\n'
   printf '  * Stagger new app windows and keep ordinary focus changes still (#1795).\n'
-  printf '  * Voice (1yantrik17) sends a physical shortcut only to the startup client (#1786).\n\n'
+  printf '  * Voice (1yantrik17) sends a physical shortcut only to the startup client (#1786).\n'
+  printf '  * Mind View (1yantrik18) finishes pending frames while hidden (#1816).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new

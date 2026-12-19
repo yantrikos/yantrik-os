@@ -1,0 +1,122 @@
+Subject: [PATCH] Finish outstanding Mind View frame callbacks when hidden (#1816)
+
+Only the nested labwc gets a one-shot fallback. No remap, raise or focus.
+
+diff --git a/include/view.h b/include/view.h
+--- a/include/view.h
++++ b/include/view.h
+@@ -317,6 +317,8 @@
+ 	struct view base;
+ 	struct wlr_xdg_surface *xdg_surface;
+ 
++	struct wl_event_source *mind_frame;
++
+ 	/* Events unique to xdg-toplevel views */
+ 	struct wl_listener set_app_id;
+ 	struct wl_listener request_show_window_menu;
+diff --git a/src/xdg.c b/src/xdg.c
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -1,6 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <assert.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <time.h>
+ #include <string.h>
+ #include <stdlib.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+@@ -122,6 +125,61 @@
+ 	}
+ }
+ 
++/* A nested labwc stops drawing when its last wl_surface.frame is left
++ * unanswered. Normal scene presentation skips minimized and fully covered
++ * surfaces. Let only Mind View finish that pending callback after a grace
++ * period, without enabling its scene node, mapping it or taking focus. */
++static int
++mind_frame_timeout(void *data)
++{
++	struct xdg_toplevel_view *xdg = data;
++	struct wlr_surface *surface = xdg->base.surface;
++
++	if (surface && surface->mapped
++			&& !wl_list_empty(&surface->current.frame_callback_list)) {
++		struct timespec now;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		wlr_surface_send_frame_done(surface, &now);
++	}
++	return 0;
++}
++
++static pid_t xdg_view_get_pid(struct view *view);
++
++static bool
++is_mind_view(struct view *view)
++{
++	struct wlr_xdg_toplevel *top = xdg_toplevel_from_view(view);
++	if (!top->title || strcmp(top->title, "Mind View")
++			|| !top->app_id || strcmp(top->app_id, "labwc")) {
++		return false;
++	}
++
++	/* The title and app_id alone are client supplied. Require the Wayland
++	 * peer to be running this very labwc executable. */
++	pid_t pid = xdg_view_get_pid(view);
++	if (pid <= 0) {
++		return false;
++	}
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/%ld/exe", (long)pid);
++	struct stat peer, self;
++	return stat(path, &peer) == 0 && stat("/proc/self/exe", &self) == 0
++		&& self.st_dev == peer.st_dev && self.st_ino == peer.st_ino;
++}
++
++static void
++mind_frame_committed(struct view *view)
++{
++	struct xdg_toplevel_view *xdg = xdg_toplevel_view_from_view(view);
++	if (!xdg->mind_frame
++			|| wl_list_empty(&view->surface->current.frame_callback_list)) {
++		return;
++	}
++	/* A new commit gets its own grace period. No polling at rest. */
++	wl_event_source_timer_update(xdg->mind_frame, 250);
++}
++
+ static void
+ handle_commit(struct wl_listener *listener, void *data)
+ {
+@@ -152,6 +210,7 @@
+ 		return;
+ 	}
+ 
++	mind_frame_committed(view);
+ 	struct wlr_box size;
+ 	wlr_xdg_surface_get_geometry(xdg_surface, &size);
+ 	bool update_required = false;
+@@ -329,6 +388,10 @@
+ 	struct xdg_toplevel_view *xdg_toplevel_view =
+ 		xdg_toplevel_view_from_view(view);
+ 
++	if (xdg_toplevel_view->mind_frame) {
++		wl_event_source_remove(xdg_toplevel_view->mind_frame);
++	}
++
+ 	xdg_toplevel_view->xdg_surface->data = NULL;
+ 	xdg_toplevel_view->xdg_surface = NULL;
+ 
+@@ -790,6 +853,11 @@
+ 	}
+ 
+ 	if (!view->been_mapped) {
++		if (is_mind_view(view)) {
++			struct xdg_toplevel_view *xdg = xdg_toplevel_view_from_view(view);
++			xdg->mind_frame = wl_event_loop_add_timer(view->server->wl_event_loop,
++				mind_frame_timeout, xdg);
++		}
+ 		if (view_wants_decorations(view)) {
+ 			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
+ 		} else {

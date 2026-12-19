@@ -1,6 +1,6 @@
 # Yantrik's labwc
 
-Debian's labwc 0.8.3-1 carries six patches.
+Debian's labwc 0.8.3-1 carries seven patches.
 
 - **window switcher renderer**, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849);
 - **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`);
@@ -8,6 +8,7 @@ Debian's labwc 0.8.3-1 carries six patches.
 - **desktop protection** keeps the startup desktop visible when a client requests minimization (#1790).
 - **window placement** staggers floating apps and keeps ordinary focus changes still (#1795).
 - **push-to-talk** sends Super+Shift+Space from a physical keyboard to the trusted startup client (#1786).
+- **Mind View frames** keep the nested display readable behind another window or while minimized (#1816).
 
 | File | What it is |
 |---|---|
@@ -17,7 +18,7 @@ Debian's labwc 0.8.3-1 carries six patches.
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik14_amd64.deb` (`REVISION` in the script, now 14; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik18_amd64.deb` (`REVISION` in the script, now 18; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
@@ -125,6 +126,25 @@ One file, `$XDG_STATE_HOME/yantrik/motion-reduced` (`yes`/`no`; labwc reads it, 
 - **GPU tier on the Mac mini**, only with the owner's permission: the same sequence with `tier=full`, `frames_with_motion` about 19 for an open (320 ms at 60 Hz), 0 for an ordinary focus change, and an open from a paper preview with `origins_used` up by one and `origins_dropped` unchanged.
 
 Revision 13 has a [pixman baseline on 541](https://github.com/yantrikos/yantrik-os/issues/1769#issuecomment-7793441096). Repeat that walk for revision 14. CI runs the standalone motion core tests because the Debian package builds with `nocheck`.
+
+## Reading a hidden Mind View (#1816)
+
+The nested compositor waits for a frame callback from the outer desktop. When its
+window is minimized or completely covered, normal scene updates can skip it.
+One capture may get the last frame and the next can wait forever.
+
+Revision 18 adds a one-shot timer to the Mind View toplevel. At first map its
+app ID and title must match and the Wayland peer's executable must be the same
+file as the running compositor. A commit with a pending frame callback sets a
+250 ms deadline. If the normal frame already answered it, there is nothing to
+do. The timer never raises or restores a window and does no work at rest.
+A stuck Mind View capture still stops after five seconds with a retry hint.
+
+Run `bash packaging/labwc/test/mind-frame.sh /path/to/libyantrik_mind_view_title.so`
+as an ordinary user with the patched labwc, grim and wlrctl. It creates its own
+headless desktop and nested display. On the VM, repeat with a browser page
+open, both minimized and fully covered. Check that the page is legible and
+the keyboard stays with the person.
 
 ## Building
 
