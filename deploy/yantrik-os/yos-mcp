@@ -946,9 +946,9 @@ AGENT_TOOLS += [
                        "with its id; read_agent shows how it is going, send_to_agent says more, "
                        "stop_agent stops it. It starts with none of your grants: anything it needs "
                        "allowed is asked for again, in its own pane. An agent you started cannot "
-                       "start agents of its own, you may have at most three running at once, and "
-                       "the desktop caps how many run in all. Graded sensitive: in `ask` mode the "
-                       "person allows it first.",
+                       "start agents of its own. You may hold at most three agents, including idle "
+                       "ones. Use stop_agent to free a place. The desktop also limits the total. "
+                       "Graded sensitive: in `ask` mode the person allows it first.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1029,8 +1029,8 @@ AGENT_TOOLS += [
                        "with the agent's id (read_agent shows its answer later); with it, it waits "
                        "up to that long and hands back what the role said. It starts with none of "
                        "your grants; an agent you started cannot hand off, and you may have at "
-                       "most three running at once. Graded sensitive: in `ask` mode the person "
-                       "allows it first.",
+                       "most three agents, including idle ones. Use stop_agent to free a place. "
+                       "Graded sensitive: in `ask` mode the person allows it first.",
         "inputSchema": {
             "type": "object",
             "properties": {
