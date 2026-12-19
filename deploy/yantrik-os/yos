@@ -1645,20 +1645,27 @@ def act_after_asking(target, action, params, refusal):
         die("the desktop was asked to put a card up for %s.%s and did not say which request it "
             "was, so there is nothing to wait on. Nothing was run." % (app, action))
 
-    print("asking — a card is on the screen (%d s)" % APPROVAL_WAIT)
+    print("Waiting up to %g s for the person to answer the desktop approval card." % APPROVAL_WAIT)
     sys.stdout.flush()
     deadline = time.monotonic() + APPROVAL_WAIT
     status = "pending"
     while time.monotonic() < deadline:
         time.sleep(max(0.0, min(APPROVAL_POLL, deadline - time.monotonic())))
+        # Sleeping or a slow shell can use up the last of the wait. Never
+        # start a fresh ten-second poll or spend a late grant after expiry.
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         try:
             poll = request("shell", "app.act", {"action": "approval_status",
-                                                "args": {"request_id": request_id}}, timeout=10)
+                                                "args": {"request_id": request_id}}, timeout=min(10, left))
         except Unreachable:
             # A poll that fails is not an answer. The card is still up and the person may be
             # reaching for the mouse; ask again until the wait is up.
             continue
         status = (poll.get("result") or {}).get("status", "pending")
+        if status == "granted" and time.monotonic() >= deadline:
+            status = "expired"
         if status != "pending":
             break
 
@@ -1674,8 +1681,8 @@ def act_after_asking(target, action, params, refusal):
     if status == "consumed":
         die("the grant for %s.%s had already been spent, so nothing was run. Ask again if it still "
             "needs doing." % (app, action))
-    die("nobody answered the card for %s.%s within %d s, so nothing was run. They were probably "
-        "away from the keyboard; run this again when they are back." % (app, action, APPROVAL_WAIT))
+    die("No answer reached yos for %s.%s within %g s, so nothing was run. "
+        "Check the desktop approval card before trying again." % (app, action, APPROVAL_WAIT))
 
 
 # Where a harness puts the token of the agent it runs, for every `yos` its mind starts.

@@ -92,7 +92,7 @@ $ yos act hello add text=milk count=lots
 yos: hello.app.act refused: `add` argument `count` must be an integer, and a string arrived
 
 $ yos act hello clear
-asking — a card is on the screen (120 s)
+Waiting up to 120 s for the person to answer the desktop approval card.
 Hello — 2 items, clearing
 accepted: True, settled: False
 revision: fca5e8b433e35e25
