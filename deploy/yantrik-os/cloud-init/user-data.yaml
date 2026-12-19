@@ -63,6 +63,7 @@ packages:
   # monitor — the same thing a screen recorder does.
   - pipewire-pulse
   - wireplumber
+  - pipewire-alsa
   - pulseaudio-utils
   # yantrik-ui and yantrik link against libspeechd.so.2. Without it the shell dies at
   # exec with a loader error, labwc restarts it forever, and the machine shows a text
