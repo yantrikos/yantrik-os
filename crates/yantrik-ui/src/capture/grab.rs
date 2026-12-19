@@ -4,7 +4,7 @@
 //! bar and the `screenshot_*` actions save it as a picture. They used to be two copies of the
 //! same grim call with different deadlines and different ideas of which Wayland display was
 //! meant, and the copy without a deadline was the one that hung (Mind View, Sep 2026). Both ask
-//! this module now: which display, which rectangle, bounded by the same limit.
+//! this module now: which display, which rectangle, with a deadline for each display.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -13,6 +13,7 @@ use std::time::Duration;
 /// How long a capture may take. A grim on the nested display once hung for good (Mind View,
 /// Sep 2026), and a read that never answers is worse than one that says it could not.
 pub const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
+const MIND_CAPTURE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The largest region a caller may ask for, in pixels: a 4K display. grim allocates the whole
 /// rectangle and the reader holds it several times over; a 16384² ask was a gigabyte before a
@@ -94,7 +95,25 @@ pub fn region_arg(given: &str) -> Result<String, String> {
 /// The output is drained while the command runs, not after: a pipe holds 64 KiB, and a child
 /// that fills it waits for a reader forever — which, read only at exit, was every page of small
 /// text, killed at the deadline.
-pub fn run_bounded(mut cmd: Command, limit: Duration, what: &str) -> Result<Vec<u8>, String> {
+pub fn run_bounded(cmd: Command, limit: Duration, what: &str) -> Result<Vec<u8>, String> {
+    run_until(cmd, limit, what, || format!("{what} did not finish in {} s", limit.as_secs()))
+}
+
+// A hidden nested compositor may never deliver a frame on an older desktop.
+// Never focus a window on the person's behalf or try another display.
+fn run_capture(display: Display, cmd: Command) -> Result<Vec<u8>, String> {
+    match display {
+        Display::Desktop => run_bounded(cmd, CAPTURE_LIMIT, "the capture (grim)"),
+        Display::MindView => run_until(cmd, MIND_CAPTURE_LIMIT, "the capture (grim)", || {
+            format!(
+                "Mind View did not supply a frame within {} s. If it is minimized or covered, show Mind View and try again.",
+                MIND_CAPTURE_LIMIT.as_secs()
+            )
+        }),
+    }
+}
+
+fn run_until(mut cmd: Command, limit: Duration, what: &str, timeout: impl FnOnce() -> String) -> Result<Vec<u8>, String> {
     let child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -113,7 +132,7 @@ pub fn run_bounded(mut cmd: Command, limit: Duration, what: &str) -> Result<Vec<
         Err(_) => {
             // The waiting thread reaps it once it dies.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            Err(format!("{what} did not finish in {} s", limit.as_secs()))
+            Err(timeout())
         }
     }
 }
@@ -130,7 +149,7 @@ pub enum Format {
 /// `pointer` draws the pointer into the picture (grim `-c`); off, it is left out, which is
 /// grim's own default and what the text reader wants.
 pub fn grab(display: Display, region: Option<&str>, format: Format, pointer: bool, out: &Path) -> Result<(), String> {
-    run_bounded(grim(display, region, format, pointer, out.as_os_str())?, CAPTURE_LIMIT, "the capture (grim)").map(|_| ())
+    run_capture(display, grim(display, region, format, pointer, out.as_os_str())?).map(|_| ())
 }
 
 /// The same, the picture handed back in memory (grim writes to its stdout) rather than written
@@ -138,7 +157,7 @@ pub fn grab(display: Display, region: Option<&str>, format: Format, pointer: boo
 /// which is written into a file the shell made itself (`names::create_fresh`) and never into a
 /// path grim would open and follow.
 pub fn grab_bytes(display: Display, region: Option<&str>, format: Format, pointer: bool) -> Result<Vec<u8>, String> {
-    run_bounded(grim(display, region, format, pointer, std::ffi::OsStr::new("-"))?, CAPTURE_LIMIT, "the capture (grim)")
+    run_capture(display, grim(display, region, format, pointer, std::ffi::OsStr::new("-"))?)
 }
 
 fn grim(display: Display, region: Option<&str>, format: Format, pointer: bool, out: &std::ffi::OsStr) -> Result<Command, String> {
@@ -193,6 +212,17 @@ mod tests {
         let err = run_bounded(cmd, Duration::from_millis(300), "sleep").unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_stalled_mind_capture_names_the_display_and_how_to_retry() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("20");
+        let started = Instant::now();
+        let err = run_capture(Display::MindView, cmd).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(err.contains("Mind View") && err.contains("show Mind View") && err.contains("try again"), "{err}");
+        assert_eq!(CAPTURE_LIMIT.as_secs(), 10);
     }
 
     #[test]
