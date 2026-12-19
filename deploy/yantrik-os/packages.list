@@ -28,6 +28,9 @@ libcap2-bin
 chromium
 pipewire-pulse
 wireplumber
+# Routes ALSA programs through PipeWire. The shell's microphone (CPAL) opens ALSA's default
+# device; without this it opens the card directly, and a USB webcam mic refuses the format.
+pipewire-alsa
 pulseaudio-utils
 python3-websocket
 fontconfig
