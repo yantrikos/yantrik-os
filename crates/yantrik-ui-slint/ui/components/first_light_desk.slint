@@ -1,6 +1,6 @@
 // First light. Keep the decision, its exact wording and its destination together.
 // No private document is opened to draw the paper. Its cover is the valley plate.
-import { Theme } from "theme.slint";
+import { Theme, ThemeMode } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { YButton } from "y_button.slint";
 import { YKeycap } from "y_keycap.slint";
@@ -24,13 +24,13 @@ component PaperNote inherits Rectangle {
         x: -Theme.sp-3; y: Theme.sp-3;
         width: parent.width; height: parent.height - Theme.sp-4;
         border-radius: Theme.r-xl;
-        background: Theme.paper.darker(0.24);
+        background: ThemeMode.dark ? Theme.paper.brighter(0.48) : Theme.paper.darker(0.24);
     }
     Rectangle {
         x: Theme.sp-3; y: -Theme.sp-2;
         width: parent.width; height: parent.height - Theme.sp-4;
         border-radius: Theme.r-xl;
-        background: Theme.paper.darker(0.12);
+        background: ThemeMode.dark ? Theme.paper.brighter(0.28) : Theme.paper.darker(0.12);
     }
     Rectangle {
         border-radius: Theme.r-xl; background: Theme.paper;
@@ -56,7 +56,7 @@ component PaperNote inherits Rectangle {
                 text: root.detail; color: Theme.paper-ink-secondary;
                 font-size: Theme.fs-body; overflow: elide;
             }
-            Rectangle { height: 1px; background: Theme.paper-keyline; }
+            Rectangle { height: 1px; background: Theme.paper-boundary; }
             HorizontalLayout {
                 height: Theme.sp-6;
                 Text {
