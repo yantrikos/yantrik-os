@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { YButton, YIconButton } from "components/y_button.slint";
-import { Icon, Icons } from "components/icon.slint";
+import { Icons } from "components/icon.slint";
 import { AppHeader } from "components/app_header.slint";
 import { AgentContextItem, AgentSuggestion } from "components/agent_rail.slint";
 import { AgentProposalCard, AgentProposal } from "components/agent_proposal.slint";
@@ -39,12 +39,8 @@ export struct CalendarTimeEvent {
 // the store keep them; until then a person typing an address into this form was typing into
 // nothing.
 
-export struct CalendarTemplate {
-    name: string,
-    title-template: string,
-    duration-min: int,
-    icon: string,
-}
+import { CalendarTemplates } from "components/calendar_templates.slint";
+export { CalendarTemplate } from "components/calendar_templates.slint";
 
 // One event on an hour grid, the week's and the day's: a tinted block with the accent on its
 // edge and the title in the page's own ink. The blocks were five saturated fills chosen by the
@@ -194,17 +190,6 @@ export component CalendarScreen inherits Rectangle {
 
     // ── Event templates ──
     //
-    // The list is the screen's own: four shapes of meeting with their durations, no more
-    // configurable than the weekday headers above the month. It used to be an `in` property with
-    // this same list as its default, which read as data the app supplies and never did. Pressing
-    // one hands the app the two things it needs -- the title to start from and how long the
-    // thing runs -- rather than an index into a list the app cannot see.
-    private property <[CalendarTemplate]> cal-templates: [
-        { name: "1-on-1", title-template: "1:1 with ", duration-min: 30, icon: Icons.people },
-        { name: "Standup", title-template: "Daily Standup", duration-min: 15, icon: Icons.arrow-up },
-        { name: "Team Meeting", title-template: "Team Meeting", duration-min: 60, icon: Icons.people },
-        { name: "Focus Time", title-template: "Focus Block", duration-min: 120, icon: Icons.spark },
-    ];
     in property <string> cal-timezone-display: "";
     in-out property <bool> cal-template-panel-open: false;
 
@@ -232,7 +217,8 @@ export component CalendarScreen inherits Rectangle {
         AppHeader {
             window-bar: root.window-bar;
             app-id: "calendar";
-            icon: Icons.calendar;
+            // At half width keep the month and template action clear of the window controls.
+            icon: root.window-bar && root.width < 700px ? "" : Icons.calendar;
             title: "Calendar";
             subtitle: root.month-title;
             leading-actions: [
@@ -260,18 +246,39 @@ export component CalendarScreen inherits Rectangle {
             }
         }
 
-    HorizontalLayout {
-        spacing: 0px;
+        // Keep the explanation and Open event together over both panes. In a
+        // short window a sidebar-width refusal would crowd out the day's events.
+        if root.notice != "" : YNoticeBar {
+            text: root.notice;
+            tone: root.notice-event != "" ? 0 : 1;
+            max-lines: 6;
+            action-label: root.notice-event != "" ? "Open event" : "";
+            action => { root.open-notice-event(); }
+            dismissed => { root.dismiss-notice(); }
+        }
 
-        // ── Left: Calendar grid / week / day ──
-        //
-        // The page, with the month's days as surfaces on it. It was bg-surface under cells that
-        // are bg-surface, so the month had no grid to read: dates floating on one colour.
-        Rectangle {
-            background: root.view-mode == 0 ? Theme.bg-deep : Theme.bg-surface;
-            min-width: 480px;
+    // A snapped window can put the day below the calendar. At minimum height
+    // keep both visible side by side, using the kit's compact month instead.
+    body := Rectangle {
+        vertical-stretch: 1;
+        min-height: 0px;
+        property <bool> stacked: self.width < 800px && self.height >= 548px;
+        property <length> side: self.stacked ? self.width : max(320px, min(460px, self.width * 0.36));
 
-            VerticalLayout {
+        background: root.view-mode == 0 ? Theme.bg-deep : Theme.bg-surface;
+        page := Flickable {
+            x: 0px;
+            y: 0px;
+            width: body.stacked ? body.width : body.width - body.side;
+            height: body.stacked ? body.height * 0.47 : body.height;
+            property <bool> compact: self.width < 480px || self.height < 424px
+                || root.cal-template-panel-open || root.proposal.title != "";
+
+            viewport-width: self.width;
+            viewport-height: max(self.height, contents.min-height);
+            contents := VerticalLayout {
+                width: page.width;
+                height: page.viewport-height;
                 // ── What the companion is proposing ──
                 //
                 // Over the calendar, which is what it is about.
@@ -282,93 +289,13 @@ export component CalendarScreen inherits Rectangle {
                     dismiss => { root.proposal-dismissed(); }
                 }
 
-                padding: Theme.sp-5;
-                spacing: Theme.sp-4;
-
-                // The toolbar that was here is gone.
-                //
-                // It was the app's original one -- < > September 2026, Month/Week/Day, Today,
-                // AI, +, the template menu -- and when Calendar was converted to AppHeader the
-                // header got all of it and this kept all of it too. Two toolbars, stacked, with
-                // the same seven controls in the same order: one row apart, both live, both
-                // working. The only thing the header did not have is the template panel, which
-                // is now an action on it like everything else.
-                // ── Event Templates Panel ──
-                if root.cal-template-panel-open : Rectangle {
-                    height: tpl-layout.preferred-height + Theme.sp-6;
-                    border-radius: Theme.r-lg;
-                    background: Theme.bg-elevated;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-
-                    tpl-layout := VerticalLayout {
-                        padding: Theme.sp-3;
-                        spacing: Theme.sp-2;
-
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-                            Text {
-                                text: "Quick Templates";
-                                color: Theme.text-primary;
-                                font-size: Theme.fs-caption;
-                                font-weight: Theme.fw-headline;
-                                vertical-alignment: center;
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            YIconButton {
-                                icon-path: Icons.close;
-                                variant: 1;
-                                clicked => { root.cal-template-panel-open = false; }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-
-                            for idx in root.cal-templates.length : Rectangle {
-                                property <CalendarTemplate> tpl: root.cal-templates[idx];
-                                min-width: 100px;
-                                height: 56px;
-                                border-radius: 8px;
-                                background: tpl-touch.has-hover ? Theme.bg-card : Theme.border-subtle;
-                                border-width: 1px;
-                                border-color: tpl-touch.has-hover ? AppIdentity.accent.transparentize(60%) : transparent;
-
-                                tpl-touch := TouchArea {
-                                    clicked => {
-                                        root.cal-use-template(tpl.title-template, tpl.duration-min);
-                                        root.cal-template-panel-open = false;
-                                    }
-                                    mouse-cursor: pointer;
-                                }
-
-                                VerticalLayout {
-                                    padding: 8px;
-                                    spacing: 4px;
-                                    alignment: center;
-
-                                    HorizontalLayout {
-                                        spacing: 4px;
-                                        alignment: center;
-                                        Icon { commands: tpl.icon; size: 14px; tint: Theme.accent; y: (parent.height - self.height) / 2; }
-                                        Text {
-                                            text: tpl.name;
-                                            color: Theme.text-primary;
-                                            font-size: Theme.fs-micro;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    Text {
-                                        text: tpl.duration-min + " min";
-                                        color: Theme.text-dim;
-                                        font-size: Theme.fs-micro;
-                                        horizontal-alignment: center;
-                                    }
-                                }
-                            }
-                        }
+                padding: page.compact ? Theme.sp-3 : Theme.sp-5;
+                spacing: Theme.sp-3;
+                if root.cal-template-panel-open : CalendarTemplates {
+                    close => { root.cal-template-panel-open = false; }
+                    choose(title, minutes) => {
+                        root.cal-use-template(title, minutes);
+                        root.cal-template-panel-open = false;
                     }
                 }
 
@@ -379,7 +306,8 @@ export component CalendarScreen inherits Rectangle {
                     days: root.days;
                     month-title: root.month-title;
                     monday-first: root.week-starts-monday;
-                    cell-min-height: 56px;
+                    compact: page.compact;
+                    cell-min-height: page.compact ? 32px : 56px;
                     // The selected day wears the system accent (the grid's default), as today's
                     // disc does: the app's identity colour is red, and a red-tinted cell with a red
                     // numeral read as something wrong with that day.
@@ -415,6 +343,7 @@ export component CalendarScreen inherits Rectangle {
                                 // own column rather than spilling over the next one.
                                 width: 100%;
                                 overflow: elide;
+                                wrap: word-wrap;
                                 text: root.week-day-labels.length > idx ? root.week-day-labels[idx] : "";
                                 color: idx == root.week-today-column ? Theme.accent : Theme.text-secondary;
                                 font-size: Theme.fs-micro;
@@ -673,63 +602,52 @@ export component CalendarScreen inherits Rectangle {
             }
         }
 
-        // ── Right: the day ──
-        //
-        // A third of the window, not a 300 px strip beside a second 300 px rail: the day is half
-        // of what a calendar is for.
-        Rectangle {
-            width: max(320px, min(460px, root.width * 0.36));
+        day := Rectangle {
+            x: body.stacked ? 0px : page.width;
+            y: body.stacked ? page.height : 0px;
+            width: body.side;
+            height: body.height - self.y;
             background: Theme.bg-surface;
 
-            // Left separator
             Rectangle {
-                x: 0;
-                width: 1px;
-                height: 100%;
+                x: 0px;
+                y: 0px;
+                width: body.stacked ? parent.width : 1px;
+                height: body.stacked ? 1px : parent.height;
                 background: Theme.separator;
             }
 
-            // What could not be done, in its own row above whatever the sidebar is showing — the kit's
-            // notice bar, so nothing is drawn under it. Outside the form because the failure outlives it:
-            // a delete that could not reach the store has no form to report into.
-            VerticalLayout {
-                if root.notice != "" : YNoticeBar {
-                    text: root.notice;
-                    tone: root.notice-event != "" ? 0 : 1;
-                    // The refusal names the event, who asked and what the person can do; at the
-                    // sidebar's width that is five lines, and cutting it cuts the part to act on.
-                    max-lines: 6;
-                    action-label: root.notice-event != "" ? "Open event" : "";
-                    action => { root.open-notice-event(); }
-                    dismissed => { root.dismiss-notice(); }
+            // The fields scroll between fixed Cancel and Save controls. A short
+            // window must never put the action below the bottom of the pane.
+            if root.show-event-form : VerticalLayout {
+                padding: Theme.sp-4;
+                spacing: Theme.sp-3;
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    Text {
+                        text: "New Event";
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-title-2;
+                        font-weight: Theme.fw-title-2;
+                        vertical-alignment: center;
+                    }
+
+                    YIconButton {
+                        icon-path: Icons.close;
+                        variant: 1;
+                        clicked => { root.cancel-event-form(); }
+                    }
                 }
 
-                Rectangle {
+                editor := ScrollView {
                     vertical-stretch: 1;
-
-                    // Event form overlay
-                    if root.show-event-form : VerticalLayout {
-                        padding: Theme.sp-5;
+                    viewport-width: self.visible-width;
+                    viewport-height: fields.preferred-height;
+                    fields := VerticalLayout {
+                        width: editor.visible-width;
+                        height: self.preferred-height;
                         spacing: Theme.sp-3;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-
-                            Text {
-                                text: "New Event";
-                                color: Theme.text-primary;
-                                font-size: Theme.fs-title-2;
-                                font-weight: Theme.fw-title-2;
-                                vertical-alignment: center;
-                            }
-
-                            YIconButton {
-                                icon: "X";
-                                variant: 1;
-                                clicked => { root.cancel-event-form(); }
-                            }
-                        }
-
                         // Title
                         VerticalLayout {
                             spacing: 4px;
@@ -828,12 +746,15 @@ export component CalendarScreen inherits Rectangle {
                                 border-radius: 8px;
                                 background: Theme.bg-card; clip: true;
 
-                                ScrollView {
+                                notes := ScrollView {
+                                    viewport-width: self.visible-width;
                                     VerticalLayout {
-                                        alignment: start;
                                         padding: 10px;
 
                                         TextInput {
+                                            // An empty note still owns the whole writing area.
+                                            min-height: max(0px, notes.visible-height - 20px);
+                                            vertical-alignment: top;
                                             text <=> root.event-notes;
                                             color: Theme.text-primary;
                                             font-size: Theme.fs-body;
@@ -850,54 +771,32 @@ export component CalendarScreen inherits Rectangle {
                             color: Theme.text-dim;
                             font-size: Theme.fs-micro;
                         }
-
-                        // The reminder selector and the attendees section were here. Both are
-                        // recorded at the top of this file: neither had anywhere to put what was typed
-                        // into it, and a control that cannot keep what it is given is worse than no
-                        // control, because the person believes they set something.
-
-                        // Save button
-                        Rectangle {
-                            height: 40px;
-                            border-radius: 8px;
-                            background: Theme.accent;
-
-                            TouchArea {
-                                clicked => {
-                                    root.save-event(root.event-title, root.event-date, root.event-time, root.event-notes);
-                                }
-                                mouse-cursor: pointer;
-                            }
-
-                            Text {
-                                text: "Save Event";
-                                color: Theme.text-on-accent;
-                                font-size: Theme.fs-body;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-
-                    // The day, laid out (when the form is hidden)
-                    if !root.show-event-form : DayLedger {
-                        day-title: root.day-title;
-                        day-from-now: root.day-from-now;
-                        day-sum: root.day-sum;
-                        rows: root.day-rows;
-                        ahead: root.day-ahead;
-                        asks-unavailable: root.agent-unavailable;
-                        window-width: root.width;
-                        window-height: root.height;
-                        add-event => { root.add-event(); }
-                        delete-event(id) => { root.delete-event(id); }
-                        ask(id) => { root.agent-suggestion-activated(id); }
-                        // The rail's suggestions, as quiet lines under the day. The rail's CONTEXT
-                        // rows were the day's events a second time; the ledger is those events.
-                        asks: root.agent-suggestions;
                     }
                 }
+
+                YButton {
+                    label: "Save Event";
+                    horizontal-stretch: 1;
+                    clicked => { root.save-event(root.event-title, root.event-date, root.event-time, root.event-notes); }
+                }
+            }
+
+            // The day, laid out (when the form is hidden)
+            if !root.show-event-form : DayLedger {
+                day-title: root.day-title;
+                day-from-now: root.day-from-now;
+                day-sum: root.day-sum;
+                rows: root.day-rows;
+                ahead: root.day-ahead;
+                asks-unavailable: root.agent-unavailable;
+                window-width: root.width;
+                window-height: root.height;
+                add-event => { root.add-event(); }
+                delete-event(id) => { root.delete-event(id); }
+                ask(id) => { root.agent-suggestion-activated(id); }
+                // The rail's suggestions, as quiet lines under the day. The rail's CONTEXT
+                // rows were the day's events a second time; the ledger is those events.
+                asks: root.agent-suggestions;
             }
         }
     }
