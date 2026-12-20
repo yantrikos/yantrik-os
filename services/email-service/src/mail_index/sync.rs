@@ -265,7 +265,7 @@ fn plan_mailbox(
     // Known ground: a header matched an old row on all three, or the oldest header read is older
     // than the horizon, or nothing lies below. Until then the old rows are kept and the next call
     // reads further down; after RECONCILE_CAP headers the rest is declared unreconciled.
-    if reconcile && cur.reconcile_below > 0 || reconcile && headers.is_empty() {
+    if reconcile && (cur.reconcile_below > 0 || headers.is_empty()) {
         let lowest = headers.iter().map(|h| h.uid).min();
         let reached = full_matches > 0 || headers.iter().any(|h| h.internal_date < horizon);
         cur.reconciled = cur.reconciled.saturating_add(headers.len() as u32);
