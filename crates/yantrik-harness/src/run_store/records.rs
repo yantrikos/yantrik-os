@@ -681,17 +681,21 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let at = now_ms();
     // The task may have gained a label while the turn waited: the turn must still carry them all.
-    let stored: Option<(String, String, String)> = tx
+    let stored: Option<(String, String, String, String)> = tx
         .query_row(
-            "SELECT t.labels, k.labels, k.state FROM turns t JOIN tasks k ON k.task_id = t.task_id
+            "SELECT t.labels, k.labels, k.state, t.reach FROM turns t JOIN tasks k ON k.task_id = t.task_id
              JOIN runs r ON r.run_id = t.run_id WHERE t.run_id = ?1 AND r.state = 'accepted'",
             params![run_id as i64],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
+    if let Some((_, _, _, turn_reach)) = &stored {
+        // The turn's reach must decode before anything changes.
+        reach_from(turn_reach)?;
+    }
     match stored {
         // The task must still be open, as at acceptance; unreadable labels are an error.
-        Some((turn_labels, task_labels, task_state))
+        Some((turn_labels, task_labels, task_state, _))
             if matches!(task_state.as_str(), "queued" | "running")
                 && carries_all(&from_json(&turn_labels)?, &from_json(&task_labels)?) => {}
         _ => return Err(ClaimError::NotClaimable),

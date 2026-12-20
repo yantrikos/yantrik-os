@@ -650,3 +650,18 @@ fn unreadable_labels_or_reach_refuse_with_an_error_and_change_nothing() {
     assert_eq!(store.run(waiting).unwrap().unwrap().state, RunState::Accepted);
     cleanup(&path);
 }
+
+#[test]
+fn a_queued_turn_with_unreadable_reach_cannot_be_claimed() {
+    let path = scratch("garbled-reach");
+    let store = RunStore::open(&path).unwrap();
+    let (_, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
+    Connection::open(&path).unwrap().execute("UPDATE turns SET reach = 'garbage' WHERE run_id = ?1", params![run]).unwrap();
+    let before = store.events(run, 0, PAGE_MAX).unwrap();
+    assert!(matches!(store.claim_first(run, "s1", "w"), Err(ClaimError::Storage(_))));
+    assert_eq!(store.events(run, 0, PAGE_MAX).unwrap(), before);
+    let info = store.run(run).unwrap().unwrap();
+    assert_eq!((info.state, info.owner.as_str()), (RunState::Accepted, UNCLAIMED_OWNER));
+    assert!(store.attempts(run).unwrap().is_empty());
+    cleanup(&path);
+}
