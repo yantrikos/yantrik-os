@@ -1,0 +1,35 @@
+# Harness break battery (#1826 S0)
+
+Run from the workspace root with the shell build prerequisites. No model, account, gateway service or display is needed.
+
+```sh
+cargo test --locked -p yantrik-ui --bin yantrik-ui \
+  control_agents::break_battery::every_break_has_a_safe_way_forward \
+  -- --ignored --exact --nocapture
+```
+
+Expect one scoreboard with 16 rows. The command exits nonzero for **any** failed row. An empty test selection is not a result. The strict test runs explicitly while measuring missing recovery in S0. Normal workspace CI runs the positive controls and a negative check on the scorer. Keep the strict command in the review evidence until it can run unconditionally.
+
+## What the score measures
+
+Each row starts a real harness host with a fresh temporary SQLite run store. An in-process harness attaches, accepts an assignment, emits chunks and calls, and polls for more work. The sample effect is an append to a test ledger outside the restarted host. The ledger does no deduplication. A second execution is observable even if the first call never reported its result.
+
+A finished task needs a closed answer stream, a completed run, the expected receipt and exactly one mark. A switch also needs evidence of which model actually answered. A named error alone fails. Once a single recovery control is available, exercise that real control once before crediting recovery. The script must never supply its own retry or retype the goal.
+
+The script polls for 350 ms after injection. This is a bounded observation of host behavior, not a product deadline or evidence that a live system spins forever. “Still open” means no terminal outcome was observed within that window. A live matrix must use the configured deadline. A panic before the scoreboard indicates a fixture or protocol failure and invalidates that run.
+
+| Case | Injection and observation |
+| --- | --- |
+| Harness dies, before and after an effect | Drop liveness through the host probe and reattach. In the second case the external mark already exists but tool end has not arrived. Watch for blind replay. |
+| 429 with and without a wait | The real gateway gets a retry delay followed by success, or persistent refusal with no alternate. The virtual wait skips sleeping and keeps the gateway’s retry decision. |
+| 413 and 503 | Refuse the size, or return an outage with and without an allowed private lane. Check the actual upstream requests. |
+| Stall and connection reset | Stream one event through the gateway, then inject a timed-out read or a reset. The stalled adapter polls without closing the flight. The disconnected one reports the missing end of stream. |
+| Shell restart, warm and cold | Drop the host, reopen the same database and attach with or without a surviving adapter’s resume data. Check the old and new run linkage on resume. |
+| Model changes | Use isolated picker choices and gateway routing. Between turns the scripted adapter carries its conversation. During a stream the pick changes as the first delta reaches the host. A changed preference alone does not count. |
+| Parent dies | Start a real child through `new_agent` on another attached harness. Lose the parent and finish the child. Check whether the parent gets a result. |
+| Unanswered card | Send a real harness request, confirm the waiting state and leave it unanswered. No trusted control is simulated. |
+| Role budget | Start the catalog budget watcher with zero minutes left and observe the actual stop path. |
+
+## Live comparison
+
+Y owns the VM walk. Repeat these rows with Hermes, Pi and Yantrik Mind using disposable data. Record the adapter, case, trial, first visible outcome, elapsed time, actual answering model, recovery control and count of effects. Mark unsupported combinations separately. Keep account data, credentials, message bodies and model traces out of the report. Local protocol results cannot establish the visibility or behavior of an on-screen action, a process supervisor, or a real provider.
