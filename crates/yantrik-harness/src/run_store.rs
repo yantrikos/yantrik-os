@@ -46,6 +46,8 @@ pub use erase::{
 };
 #[cfg(test)]
 pub(crate) use erase::FAIL_RESTORE;
+#[cfg(test)]
+pub(crate) use records::FAIL_AFTER_ACCEPT;
 
 /// Where a run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,8 @@ pub enum RunError {
     AlreadyAnswered { run_id: u64, request_id: String },
     /// The run is accepted but not started; only `claim_first` may start it.
     NotStarted(u64),
+    /// One turn or task cannot be decoded. Other queued runs may still be usable.
+    UnreadableRecord,
     Storage(String),
 }
 
@@ -172,6 +176,7 @@ impl std::fmt::Display for RunError {
                 write!(f, "request {request_id:?} of run {run_id} was already answered")
             }
             RunError::NotStarted(id) => write!(f, "run {id} is accepted but has not started"),
+            RunError::UnreadableRecord => write!(f, "unreadable turn or task"),
             RunError::Storage(e) => write!(f, "run store: {e}"),
         }
     }
@@ -567,6 +572,12 @@ fn append_in(tx: &Transaction<'_>, run_id: u64, kind: &str, payload: &Value, at:
 }
 
 fn transition_in(tx: &Transaction<'_>, run_id: u64, to: RunState, at: i64) -> Result<u64, RunError> {
+    transition_with_reason(tx, run_id, to, at, None)
+}
+
+fn transition_with_reason(
+    tx: &Transaction<'_>, run_id: u64, to: RunState, at: i64, reason: Option<&'static str>,
+) -> Result<u64, RunError> {
     let from = state_in(tx, run_id)?;
     if !from.can_become(to) {
         return Err(if from.is_final() {
@@ -583,7 +594,11 @@ fn transition_in(tx: &Transaction<'_>, run_id: u64, to: RunState, at: i64) -> Re
             params![run_id as i64],
         )?;
     }
-    append_in(tx, run_id, "state", &json!({"from": from.as_str(), "to": to.as_str()}), at)
+    let mut event = json!({"from": from.as_str(), "to": to.as_str()});
+    if let Some(reason) = reason {
+        event["reason"] = reason.into();
+    }
+    append_in(tx, run_id, "state", &event, at)
 }
 
 #[cfg(test)]

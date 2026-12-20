@@ -56,8 +56,28 @@ pub enum Admission {
 pub(super) struct Prepared {
     run_id: u64,
     target: Target,
-    input: Turn,
+    input: Result<Box<Turn>, &'static str>,
     deadline: Option<i64>,
+}
+
+impl Prepared {
+    pub(super) fn ready(&self) -> bool {
+        self.input.is_ok()
+    }
+}
+
+/// A completed poll can be idle (no waiting turn).
+pub(super) type Delivery<'a> = (&'a mut Attached, Option<Waiting>, String);
+
+const UNREADABLE: &str = "The saved turn or its task could not be read.";
+const REFUSED: &str = "The saved turn is no longer eligible for its first attempt.";
+
+fn fail_pending(store: &RunStore, pending: &mut Queue, id: u64, reason: &'static str) -> Result<(), String> {
+    let failed = store.fail_accepted(id, reason).map_err(|_| NOT_CLAIMED)?;
+    if let Some(tx) = pending.remove(&id).and_then(|p| p.tx) {
+        let _ = tx.send(Chunk::Failed(if failed { reason } else { NOT_CLAIMED }.into()));
+    }
+    Ok(())
 }
 
 fn recover(store: &RunStore) -> Result<(Queue, u64), RunError> {
@@ -133,36 +153,48 @@ impl Host {
         if let Some(why) = self.paused() {
             return Err(why);
         }
-        let h = state
-            .attached
-            .get_mut(agent.harness())
-            .filter(|h| target.matches(h))
-            .ok_or("The agent changed before this turn could be saved.")?;
+        if !state.attached.get(agent.harness()).is_some_and(|h| target.matches(h)) {
+            return Err("The agent changed before this turn could be saved.".into());
+        }
         let result = store.accept(agent.harness(), agent.conversation(), &submission, inputs);
         let admission = match result {
             Ok(a) => a,
             Err(AcceptError::Storage(_)) => {
-                // Never repeat an uncertain write. Only a confirmed absent key
-                // lets the caller tell the person that nothing was accepted.
-                match store.submission_id(&submission.scope, &submission.key) {
+                // Never retry an uncertain write. Only a matching request proves
+                // that this turn was accepted, even if another caller reused its key.
+                match store.confirm_submission(agent.harness(), agent.conversation(), &submission) {
+                    Ok(Some(saved)) => saved,
                     Ok(None) => return Err(NOT_SAVED.into()),
-                    _ => return Err(UNKNOWN.into()),
+                    Err(AcceptError::Storage(_)) => return Err(UNKNOWN.into()),
+                    Err(e) => return Err(explain(e)),
                 }
             }
             Err(e) => return Err(explain(e)),
         };
-        let (task_id, run_id) = match admission {
-            run_store::Admission::Existing { task_id, run_id } => return Ok(Admission::Existing { task_id, run_id }),
-            run_store::Admission::New { task_id, run_id } => (task_id, run_id),
+        let (run_id, tx, reply) = match admission {
+            run_store::Admission::Existing { task_id, run_id } => {
+                let reply = Admission::Existing { task_id, run_id };
+                if state.pending.contains_key(&run_id)
+                    || store.run(run_id).map_err(|_| UNKNOWN)?.ok_or(UNKNOWN)?.state != RunState::Accepted
+                {
+                    return Ok(reply);
+                }
+                // A confirmed commit without a listener rejoins like a recovered turn.
+                (run_id, None, reply)
+            }
+            run_store::Admission::New { task_id, run_id } => {
+                let (tx, answer) = mpsc::channel();
+                (run_id, Some(tx), Admission::New { task_id, run_id, answer })
+            }
         };
-        let (tx, answer) = mpsc::channel();
+        let h = state.attached.get_mut(agent.harness()).expect("binding rechecked");
         let live = h.agents.get_mut(agent.conversation()).expect("binding rechecked");
         live.turns = live.turns.saturating_add(1);
         let wake = h.wake.clone();
-        state.pending.insert(run_id, Pending { agent: agent.clone(), tx: Some(tx) });
+        state.pending.insert(run_id, Pending { agent: agent.clone(), tx });
         state.next_turn = state.next_turn.max(run_id + 1);
         wake.notify();
-        Ok(Admission::New { task_id, run_id, answer })
+        Ok(reply)
     }
 
     pub(super) fn send_checked(
@@ -196,7 +228,7 @@ impl Host {
 
     pub(super) fn cancel_pending(&self, state: &mut State, ids: &[u64]) -> Result<(), RunError> {
         let store = self.runs.as_ref().ok_or_else(|| RunError::Storage(NOT_SAVED.into()))?;
-        store.end_accepted(ids, RunState::Cancelled)?;
+        store.cancel_accepted(ids)?;
         for id in ids {
             if let Some(tx) = state.pending.remove(id).and_then(|p| p.tx) {
                 let _ = tx.send(Chunk::Failed(STOPPED.into()));
@@ -259,37 +291,40 @@ impl Host {
             if deferred.contains(&target.agent) {
                 continue;
             }
-            let turn = store.turn(run_id).map_err(|_| NOT_CLAIMED)?.ok_or(NOT_CLAIMED)?;
-            let task = store.task(turn.task_id).map_err(|_| NOT_CLAIMED)?.ok_or(NOT_CLAIMED)?;
-            let resolution = if task.spec.deadline.is_some_and(|d| d <= run_store::now_ms()) {
-                Resolution::Withdrawn
-            } else {
-                inputs.resolve(&target, &turn, &task)
+            let records = store.turn(run_id).and_then(|turn| match turn {
+                Some(turn) => store.task(turn.task_id).map(|task| task.map(|task| (turn, task))),
+                None => Ok(None),
+            });
+            let (turn, task) = match records {
+                Ok(Some(pair)) => pair,
+                Ok(None) | Err(RunError::UnreadableRecord) => {
+                    return Ok(Some(Prepared { run_id, target, input: Err(UNREADABLE), deadline: None }));
+                }
+                Err(_) => return Err(NOT_CLAIMED.into()),
             };
-            match resolution {
-                Resolution::Ready(input) if !occupied || interrupts(&input.text) => {
-                    return Ok(Some(Prepared { run_id, target, input: *input, deadline: task.spec.deadline }));
-                }
-                Resolution::Ready(_) => {}
-                Resolution::Deferred => {
-                    deferred.insert(target.agent);
-                }
-                Resolution::Withdrawn => {
-                    let mut state = self.lock();
-                    if state.pending.contains_key(&run_id)
-                        && state.attached.get(target.agent.harness()).is_some_and(|h| target.matches(h))
-                    {
-                        store.end_accepted(&[run_id], RunState::Failed).map_err(|_| NOT_CLAIMED)?;
-                        if let Some(tx) = state.pending.remove(&run_id).and_then(|p| p.tx) {
-                            let _ = tx.send(Chunk::Failed("This saved input is no longer available.".into()));
-                        }
+            let deadline = task.spec.deadline;
+            let input = if deadline.is_some_and(|d| d <= run_store::now_ms()) {
+                Err("The deadline for the saved turn passed.")
+            } else if !task.permits(&turn) {
+                Err(REFUSED)
+            } else {
+                match inputs.resolve(&target, &turn, &task) {
+                    Resolution::Ready(input) if !occupied || interrupts(&input.text) => Ok(input),
+                    Resolution::Ready(_) => continue,
+                    Resolution::Deferred => {
+                        deferred.insert(target.agent);
+                        continue;
                     }
+                    Resolution::Withdrawn => Err("This saved input is no longer available."),
                 }
-            }
+            };
+            return Ok(Some(Prepared { run_id, target, input, deadline }));
         }
         Ok(None)
     }
 
+    /// None asks the caller to poll again after removing a failed or stale
+    /// entry. Release the host lock before resolving the next candidate.
     pub(super) fn take_waiting<'a>(
         &self,
         state: &'a mut State,
@@ -297,23 +332,34 @@ impl Host {
         peer: Peer,
         prepared: Option<Prepared>,
         carries_memory: Option<bool>,
-    ) -> Result<(&'a mut Attached, Option<Waiting>, String), String> {
+    ) -> Result<Option<Delivery<'a>>, String> {
         let capacity = counted_live(&state.attached) < protocol::MAX_LIVE_AGENTS;
         let h = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
         if self.inputs.is_none() {
             let (waiting, memory) = self.take_legacy(h, carries_memory)?;
-            return Ok((h, waiting, memory));
+            return Ok(Some((h, waiting, memory)));
         }
-        let Some(Prepared { run_id, target, input, deadline }) = prepared else { return Ok((h, None, String::new())) };
+        let Some(Prepared { run_id, target, input, deadline }) = prepared else { return Ok(Some((h, None, String::new()))) };
         let conversation = target.agent.conversation();
         if !state.pending.contains_key(&run_id)
             || !target.matches(h)
             || self.paused().is_some()
-            || deadline.is_some_and(|d| d <= run_store::now_ms())
+        {
+            return Ok(Some((h, None, String::new())));
+        }
+        let store = self.runs.as_ref().ok_or(NOT_SAVED)?;
+        let input = match input {
+            Ok(input) => input,
+            Err(reason) => {
+                fail_pending(store, &mut state.pending, run_id, reason)?;
+                return Ok(None);
+            }
+        };
+        if deadline.is_some_and(|d| d <= run_store::now_ms())
             || (target.restoring && !capacity)
             || (busy(h, conversation) && !interrupts(&input.text))
         {
-            return Ok((h, None, String::new()));
+            return Ok(Some((h, None, String::new())));
         }
         let mut restored = Agent::new(target.token.clone());
         let live = h.agents.get_mut(conversation).unwrap_or(&mut restored);
@@ -324,17 +370,14 @@ impl Host {
                 String::new()
             }
         };
-        let store = self.runs.as_ref().ok_or(NOT_SAVED)?;
         if let Err(err) = store.claim_first(run_id, &target.session, &run_id.to_string()) {
-            if matches!(err, ClaimError::NotClaimable)
-                && store.run(run_id).is_ok_and(|row| row.is_none_or(|r| r.state != RunState::Accepted))
-            {
-                if let Some(tx) = state.pending.remove(&run_id).and_then(|p| p.tx) {
-                    let _ = tx.send(Chunk::Failed(NOT_CLAIMED.into()));
-                }
-                return Ok((h, None, String::new()));
-            }
-            return Err(NOT_CLAIMED.into());
+            let reason = match err {
+                ClaimError::UnreadableRecord => UNREADABLE,
+                ClaimError::NotClaimable => REFUSED,
+                ClaimError::NoSession | ClaimError::Storage(_) => return Err(NOT_CLAIMED.into()),
+            };
+            fail_pending(store, &mut state.pending, run_id, reason)?;
+            return Ok(None);
         }
         if target.restoring {
             restored.turns = 1;
@@ -357,7 +400,7 @@ impl Host {
             origin: input.origin,
             options: input.options.filter(|o| !o.is_empty()),
         };
-        Ok((h, Some(Waiting { assignment, tx }), memory))
+        Ok(Some((h, Some(Waiting { assignment, tx }), memory)))
     }
 
     fn take_legacy(

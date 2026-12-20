@@ -398,3 +398,157 @@ fn no_claim_on_pause_or_session_replacement_during_resolution() {
     assert_eq!(state(&h, run), RunState::Accepted);
     assert!(h.run_store().unwrap().attempts(run).unwrap().is_empty());
 }
+
+fn check_bad_head(sql: &'static str, restart: bool, during_claim: bool) {
+    let disk = Disk::new();
+    let owner = Arc::new(Owner::default());
+    let mut h = disk.open(&owner);
+    let mut session = attach(&h);
+    let a = h.ensure_main("pi").unwrap();
+    let b = h.start_agent("pi").unwrap();
+    let listener = h.send_to(&a, Turn::new("first")).unwrap();
+    let _other = h.send_to(&b, Turn::new("second")).unwrap();
+    if during_claim {
+        let path = disk.0.clone();
+        *owner.during_read.lock().unwrap() = Some(Box::new(move || {
+            Connection::open(path).unwrap().execute_batch(sql).unwrap();
+        }));
+    } else {
+        disk.sql(sql);
+    }
+    if restart {
+        drop(h);
+        h = disk.open(&owner);
+        session = attach(&h);
+    }
+    let job = poll(&h, &session).unwrap();
+    assert_eq!(job["turn_id"], 2);
+    assert_eq!(job["conversation"], b.conversation());
+    assert_eq!(state(&h, 1), RunState::Failed);
+    assert_eq!(h.live_turn(&a), None);
+    let store = h.run_store().unwrap();
+    assert!(store.attempts(1).unwrap().is_empty());
+    let events = store.events(1, 0, 10).unwrap().events;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].kind, "state");
+    assert_eq!(events[1].payload["to"], "failed");
+    let why = events[1].payload["reason"].as_str().unwrap();
+    assert!(!why.is_empty() && !why.contains("garbage"));
+    if !restart {
+        assert_eq!(listener.try_recv().unwrap(), Chunk::Failed(why.into()));
+        assert!(listener.try_recv().is_err());
+    }
+    assert!(poll(&h, &session).unwrap()["turn_id"].is_null());
+}
+
+const BAD_REACH: &str = "UPDATE turns SET reach = 'garbage' WHERE run_id = 1";
+
+#[test]
+fn unreadable_turn_does_not_block_another_conversation() {
+    check_bad_head(BAD_REACH, false, false);
+}
+
+#[test]
+fn unreadable_task_does_not_block_another_conversation() {
+    check_bad_head("UPDATE tasks SET labels = 'garbage' WHERE task_id = 1", false, false);
+}
+
+#[test]
+fn recovery_skips_an_unreadable_turn_in_the_first_poll() {
+    check_bad_head(BAD_REACH, true, false);
+}
+
+#[test]
+fn a_new_task_label_prevents_only_the_first_claim() {
+    check_bad_head(r#"UPDATE tasks SET labels = '["restricted"]' WHERE task_id = 1"#, false, true);
+}
+
+#[test]
+fn a_closed_task_does_not_block_another_conversation() {
+    check_bad_head("UPDATE tasks SET state = 'done' WHERE task_id = 1", false, false);
+}
+
+#[test]
+fn corruption_between_resolution_and_claim_is_local_to_the_turn() {
+    check_bad_head(BAD_REACH, false, true);
+}
+
+#[test]
+fn confirmed_save_after_lost_commit_reply_is_delivered_once() {
+    let disk = Disk::new();
+    let owner = Arc::new(Owner::default());
+    let h = disk.open(&owner);
+    let session = attach(&h);
+    let agent = h.ensure_main("pi").unwrap();
+    let sub = request("lost", &agent);
+    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::new("saved"));
+    let submit = || h.accept_turn(&agent, |_, _| Ok(sub.clone())).unwrap();
+    run_store::FAIL_AFTER_ACCEPT.set(true);
+    assert!(matches!(submit(), Admission::Existing { task_id: 1, run_id: 1 }));
+    assert_eq!(h.live_turn(&agent), Some(1));
+    assert!(matches!(submit(), Admission::Existing { task_id: 1, run_id: 1 }));
+    assert_eq!(h.agents()[0].turns, 1);
+    assert_eq!(poll(&h, &session).unwrap()["turn_id"], 1);
+    assert_eq!(h.take_resumed().len(), 1);
+    complete(&h, &session, 1);
+    assert!(matches!(submit(), Admission::Existing { task_id: 1, run_id: 1 }));
+    assert_eq!(h.live_turn(&agent), None);
+    assert!(poll(&h, &session).unwrap()["turn_id"].is_null());
+    assert_eq!(h.run_store().unwrap().attempts(1).unwrap().len(), 1);
+}
+
+#[test]
+fn replay_of_an_accepted_turn_missing_from_memory_repairs_the_queue() {
+    let disk = Disk::new();
+    let owner = Arc::new(Owner::default());
+    let h = disk.open(&owner);
+    let session = attach(&h);
+    let agent = h.ensure_main("pi").unwrap();
+    let sub = request("replay", &agent);
+    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::new("saved"));
+    h.run_store().unwrap().accept("pi", agent.conversation(), &sub, owner.as_ref()).unwrap();
+    let admission = h.accept_turn(&agent, |_, _| Ok(sub)).unwrap();
+    assert!(matches!(admission, Admission::Existing { task_id: 1, run_id: 1 }));
+    assert_eq!(poll(&h, &session).unwrap()["turn_id"], 1);
+    assert_eq!(h.take_resumed().len(), 1);
+}
+
+#[test]
+fn a_failed_event_write_keeps_the_queue_and_listener_until_commit() {
+    let disk = Disk::new();
+    let h = disk.open(&Arc::new(Owner::default()));
+    let session = attach(&h);
+    let a = h.ensure_main("pi").unwrap();
+    let listener = h.send_to(&a, Turn::new("bad")).unwrap();
+    let _next = h.send_to(&a, Turn::new("good")).unwrap();
+    disk.sql(BAD_REACH);
+    disk.sql("CREATE TRIGGER fail BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'no space'); END");
+    assert!(poll(&h, &session).is_err());
+    assert_eq!(state(&h, 1), RunState::Accepted);
+    assert_eq!(state(&h, 2), RunState::Accepted);
+    assert!(listener.try_recv().is_err());
+    disk.sql("DROP TRIGGER fail");
+    assert_eq!(poll(&h, &session).unwrap()["turn_id"], 2);
+    assert_eq!(listener.try_recv().unwrap(), Chunk::Failed(UNREADABLE.into()));
+    assert_eq!(state(&h, 1), RunState::Failed);
+}
+
+#[test]
+fn losing_to_a_concurrent_claim_never_fails_the_winner() {
+    let disk = Disk::new();
+    let owner = Arc::new(Owner::default());
+    let h = disk.open(&owner);
+    let session = attach(&h);
+    let a = h.ensure_main("pi").unwrap();
+    let b = h.start_agent("pi").unwrap();
+    let _one = h.send_to(&a, Turn::new("one")).unwrap();
+    let _two = h.send_to(&b, Turn::new("two")).unwrap();
+    let other = RunStore::open(&disk.0).unwrap();
+    *owner.during_read.lock().unwrap() = Some(Box::new(move || {
+        other.claim_first(1, "other", "first").unwrap();
+    }));
+    assert_eq!(poll(&h, &session).unwrap()["turn_id"], 2);
+    assert_eq!(state(&h, 1), RunState::Running);
+    assert_eq!(h.run_store().unwrap().run(1).unwrap().unwrap().owner, "other");
+    assert_eq!(h.live_turn(&a), None);
+}

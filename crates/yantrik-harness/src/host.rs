@@ -1950,28 +1950,35 @@ impl Host {
                 self.notice_poll_fields(&harness, pid, uid, params["feedback_ack"].as_u64())
             }
         };
-        // The person's grants are the shell's to read, from a file, so they are asked outside the
-        // host's lock: every harness and the whole UI wait on that lock. Asked only when a turn is
-        // ready to go, and of the mind as it attached (its id and the account the kernel named).
-        let prepared = self.prepare_delivery(params, peer)?;
-        let carries_memory = match &self.memory {
-            None => None,
-            Some(policy) => {
-                let asking = {
-                    let mut state = self.lock();
-                    self.reap(&mut state);
-                    let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
-                    (prepared.is_some() || Self::next_waiting(harness).is_some()).then(|| (harness.announced.id.clone(), harness.uid))
-                };
-                asking.map(|(id, uid)| (policy.granted)(&id, uid))
-            }
-        };
+        let mut state;
+        let (harness, waiting, memory_credential) = loop {
+            // The person's grants are the shell's to read, from a file, so they are asked outside the
+            // host's lock: every harness and the whole UI wait on that lock. Asked only when a turn is
+            // ready to go, and of the mind as it attached (its id and the account the kernel named).
+            let prepared = self.prepare_delivery(params, peer)?;
+            let carries_memory = match &self.memory {
+                None => None,
+                Some(policy) => {
+                    let asking = {
+                        let mut state = self.lock();
+                        self.reap(&mut state);
+                        let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
+                        (prepared.as_ref().is_some_and(durable::Prepared::ready) || Self::next_waiting(harness).is_some())
+                            .then(|| (harness.announced.id.clone(), harness.uid))
+                    };
+                    asking.map(|(id, uid)| (policy.granted)(&id, uid))
+                }
+            };
 
-        let mut state = self.lock();
-        self.reap(&mut state);
-        // Found again by the same session: an attach in between would have minted a new one, so
-        // this is the same harness, attached by the same account, that the grants were asked about.
-        let (harness, waiting, memory_credential) = self.take_waiting(&mut state, params, peer, prepared, carries_memory)?;
+            state = self.lock();
+            self.reap(&mut state);
+            // Found again by the same session: an attach in between would have minted a new one, so
+            // this is the same harness, attached by the same account, that the grants were asked about.
+            if let Some(delivery) = self.take_waiting(&mut state, params, peer, prepared, carries_memory)? {
+                break delivery;
+            }
+            drop(state);
+        };
         let mut reply = match waiting {
             Some(Waiting { mut assignment, tx }) => {
                 if !memory_credential.is_empty() {
