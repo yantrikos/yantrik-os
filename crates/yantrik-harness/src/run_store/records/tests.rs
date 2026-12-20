@@ -572,3 +572,81 @@ fn the_legacy_start_and_the_allocator_never_use_an_id_twice() {
     assert_eq!(RunStore::open(&path).unwrap().next_run_id().unwrap(), 502);
     cleanup(&path);
 }
+
+#[test]
+fn a_replay_is_compared_with_the_original_request_not_with_what_the_task_is_now() {
+    let path = scratch("replay");
+    let store = RunStore::open(&path).unwrap();
+    let (task, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
+    // The same key and fields, but as a continuation of the task just returned: a different request.
+    let mut as_existing = root("k");
+    as_existing.task = TaskLink::Existing(task);
+    assert_eq!(acc(&store, "agent", "conv", &as_existing), Err(AcceptError::Conflict));
+    // The task gains a label while the turn waits; the original request is still the same request.
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE tasks SET labels = ?2 WHERE task_id = ?1", params![task, "[\"mail\",\"untrusted:mail\",\"work\"]"])
+        .unwrap();
+    assert_eq!(acc(&store, "agent", "conv", &root("k")).unwrap(), Admission::Existing { task_id: task, run_id: run });
+    // ... and the claim still refuses it, because the turn lacks the label.
+    assert_eq!(store.claim_first(run, "sess", "w"), Err(ClaimError::NotClaimable));
+    // Retries left may change on their own without making the replay a conflict.
+    Connection::open(&path).unwrap().execute("UPDATE turns SET retries_left = 0 WHERE run_id = ?1", params![run]).unwrap();
+    assert_eq!(acc(&store, "agent", "conv", &root("k")).unwrap(), Admission::Existing { task_id: task, run_id: run });
+    cleanup(&path);
+}
+
+#[test]
+fn a_claim_on_a_closed_task_changes_nothing() {
+    for state in ["cancelled", "done", "failed"] {
+        let path = scratch("closed");
+        let store = RunStore::open(&path).unwrap();
+        let (task, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
+        Connection::open(&path).unwrap().execute("UPDATE tasks SET state = ?2 WHERE task_id = ?1", params![task, state]).unwrap();
+        let before = (store.run(run).unwrap(), store.events(run, 0, PAGE_MAX).unwrap());
+        assert_eq!(store.claim_first(run, "sess", "w"), Err(ClaimError::NotClaimable), "{state}");
+        assert_eq!((store.run(run).unwrap(), store.events(run, 0, PAGE_MAX).unwrap()), before);
+        assert!(store.attempts(run).unwrap().is_empty());
+        assert_eq!(store.run(run).unwrap().unwrap().owner, UNCLAIMED_OWNER);
+        cleanup(&path);
+    }
+}
+
+#[test]
+fn unreadable_labels_or_reach_refuse_with_an_error_and_change_nothing() {
+    let path = scratch("garbled");
+    let store = RunStore::open(&path).unwrap();
+    let (task, parent) = running_root(&store, "p", "wp");
+    let (_, waiting) = new_ids(acc(&store, "agent", "conv", &root("w")).unwrap());
+    let raw = Connection::open(&path).unwrap();
+    let baseline = counts(&path);
+
+    // Garbled task labels: the claim and a continuation both refuse.
+    raw.execute("UPDATE tasks SET labels = 'not json' WHERE task_id = ?1", params![task]).unwrap();
+    let before = (store.run(waiting).unwrap(), store.events(waiting, 0, PAGE_MAX).unwrap());
+    // The waiting turn belongs to its own task; garble that one too.
+    let waiting_task = store.turn(waiting).unwrap().unwrap().task_id;
+    raw.execute("UPDATE tasks SET labels = 'not json' WHERE task_id = ?1", params![waiting_task]).unwrap();
+    assert!(matches!(store.claim_first(waiting, "sess-2", "w2"), Err(ClaimError::Storage(_))));
+    assert_eq!((store.run(waiting).unwrap(), store.events(waiting, 0, PAGE_MAX).unwrap()), before);
+    assert!(store.attempts(waiting).unwrap().is_empty());
+    assert!(matches!(acc(&store, "agent", "conv", &child("c1", task, parent)), Err(AcceptError::Storage(_))));
+    let mut continuation = root("c2");
+    continuation.task = TaskLink::Existing(task);
+    assert!(matches!(acc(&store, "agent", "conv", &continuation), Err(AcceptError::Storage(_))));
+    assert_eq!(counts(&path), baseline);
+    raw.execute("UPDATE tasks SET labels = '[\"mail\",\"work\"]' WHERE task_id IN (?1, ?2)", params![task, waiting_task]).unwrap();
+
+    // Garbled parent turn labels, and garbled parent reach.
+    raw.execute("UPDATE turns SET labels = '{' WHERE run_id = ?1", params![parent]).unwrap();
+    assert!(matches!(acc(&store, "agent", "conv", &child("c3", task, parent)), Err(AcceptError::Storage(_))));
+    raw.execute("UPDATE turns SET labels = '[\"mail\",\"work\"]', reach = 'garbage' WHERE run_id = ?1", params![parent]).unwrap();
+    assert!(matches!(acc(&store, "agent", "conv", &child("c4", task, parent)), Err(AcceptError::Storage(_))));
+    assert_eq!(counts(&path), baseline);
+
+    // Garbled turn labels on the waiting run: its claim refuses too.
+    raw.execute("UPDATE turns SET labels = '' WHERE run_id = ?1", params![waiting]).unwrap();
+    assert!(matches!(store.claim_first(waiting, "sess-2", "w2"), Err(ClaimError::Storage(_))));
+    assert_eq!(store.run(waiting).unwrap().unwrap().state, RunState::Accepted);
+    cleanup(&path);
+}

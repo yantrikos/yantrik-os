@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS turns (
     reach            TEXT NOT NULL,
     labels           TEXT NOT NULL,
     retries_left     INTEGER NOT NULL,
+    request          TEXT NOT NULL,
     UNIQUE (submission_scope, submission_key)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS turns_task_run ON turns(task_id, run_id);
@@ -387,8 +388,13 @@ fn to_json(items: &[String]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
 }
 
-fn from_json(s: &str) -> Vec<String> {
-    serde_json::from_str(s).unwrap_or_default()
+fn decode_failed(e: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+}
+
+/// Stored labels. Unreadable ones are an error, never an empty set: that would drop restrictions.
+fn from_json(s: &str) -> rusqlite::Result<Vec<String>> {
+    serde_json::from_str(s).map_err(decode_failed)
 }
 
 fn carries_all(have: &[String], must: &[String]) -> bool {
@@ -403,9 +409,9 @@ fn reach_json(r: &StoredReach) -> String {
     serde_json::to_string(&norm_reach(r)).unwrap_or_default()
 }
 
-/// A stored reach, or none when what is stored does not parse.
-fn reach_from(s: &str) -> Option<StoredReach> {
-    serde_json::from_str(s).ok()
+/// A stored reach; unreadable is an error.
+fn reach_from(s: &str) -> rusqlite::Result<StoredReach> {
+    serde_json::from_str(s).map_err(decode_failed)
 }
 
 fn read_turn(db: &Connection, run_id: u64) -> rusqlite::Result<Option<Turn>> {
@@ -427,8 +433,8 @@ fn turn_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Turn> {
         input_ref: r.get(4)?,
         role: r.get(5)?,
         role_version: r.get(6)?,
-        reach: reach_from(&r.get::<_, String>(7)?).unwrap_or(StoredReach { surfaces: vec![], ceiling: String::new() }),
-        labels: from_json(&r.get::<_, String>(8)?),
+        reach: reach_from(&r.get::<_, String>(7)?)?,
+        labels: from_json(&r.get::<_, String>(8)?)?,
         retries_left: r.get::<_, i64>(9)? as u32,
     })
 }
@@ -446,7 +452,7 @@ fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             started_by_kind: r.get(2)?,
             started_by_ref: r.get(3)?,
             root_agent: r.get(4)?,
-            labels: from_json(&r.get::<_, String>(6)?),
+            labels: from_json(&r.get::<_, String>(6)?)?,
             mode: r.get(7)?,
             deadline: r.get(8)?,
             budget: r.get(9)?,
@@ -484,40 +490,38 @@ fn check_shape(sub: &Submission) -> Result<(), AcceptError> {
     }
 }
 
-/// Whether `sub` is the same submission as the stored turn `t`.
-fn same_submission(
-    db: &Connection,
-    t: &Turn,
-    harness: &str,
-    conversation: &str,
-    sub: &Submission,
-) -> Result<bool, AcceptError> {
-    let (h, c): (String, String) =
-        db.query_row("SELECT harness, conversation FROM runs WHERE run_id = ?1", params![t.run_id as i64], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-    let parent: Option<i64> = db
-        .query_row("SELECT parent_run_id FROM edges WHERE child_run_id = ?1", params![t.run_id as i64], |r| r.get(0))
-        .optional()?;
-    let task_same = match &sub.task {
-        TaskLink::Existing(id) => *id == t.task_id,
-        TaskLink::Root(spec) => {
-            let stored = db.query_row(&format!("{TASK_ROW} WHERE task_id = ?1"), params![t.task_id as i64], task_row)?;
-            let mut want = spec.clone();
-            want.labels = norm(&want.labels);
-            stored.spec == want
-        }
+/// The submission as it was made, canonical and free of anything that changes later (a task's
+/// labels, a turn's remaining retries): this is what a replay is compared with. Only opaque
+/// references and names; no prompt text.
+fn canonical(harness: &str, conversation: &str, sub: &Submission) -> String {
+    let link = match &sub.task {
+        TaskLink::Root(spec) => json!({
+            "kind": "root",
+            "goal_ref": spec.goal_ref,
+            "started_by_kind": spec.started_by_kind,
+            "started_by_ref": spec.started_by_ref,
+            "root_agent": spec.root_agent,
+            "labels": norm(&spec.labels),
+            "mode": spec.mode,
+            "deadline": spec.deadline,
+            "budget": spec.budget,
+            "model_pick": spec.model_pick,
+        }),
+        TaskLink::Existing(id) => json!({"kind": "existing", "task_id": id}),
     };
-    Ok(h == harness
-        && c == conversation
-        && task_same
-        && parent.map(|p| p as u64) == sub.parent.map(|p| p.run_id)
-        && t.input_ref == sub.input_ref
-        && t.role == sub.role
-        && t.role_version == sub.role_version
-        && t.reach == norm_reach(&sub.reach)
-        && t.labels == norm(&sub.labels)
-        && t.retries_left == sub.retries_left)
+    json!({
+        "harness": harness,
+        "conversation": conversation,
+        "task": link,
+        "parent": sub.parent.map(|p| p.run_id),
+        "input_ref": sub.input_ref,
+        "role": sub.role,
+        "role_version": sub.role_version,
+        "reach": norm_reach(&sub.reach),
+        "labels": norm(&sub.labels),
+        "retries_left": sub.retries_left,
+    })
+    .to_string()
 }
 
 fn accept_in(
@@ -532,15 +536,14 @@ fn accept_in(
     // or the run has finished.
     let stored = tx
         .query_row(
-            "SELECT run_id FROM turns WHERE submission_scope = ?1 AND submission_key = ?2",
+            "SELECT run_id, task_id, request FROM turns WHERE submission_scope = ?1 AND submission_key = ?2",
             params![sub.scope, sub.key],
-            |r| r.get::<_, i64>(0),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
         )
         .optional()?;
-    if let Some(run_id) = stored {
-        let turn = read_turn(&tx, run_id as u64)?.ok_or_else(|| AcceptError::Storage("turn vanished".into()))?;
-        return if same_submission(&tx, &turn, harness, conversation, sub)? {
-            Ok(Admission::Existing { task_id: turn.task_id, run_id: turn.run_id })
+    if let Some((run_id, task_id, request)) = stored {
+        return if request == canonical(harness, conversation, sub) {
+            Ok(Admission::Existing { task_id: task_id as u64, run_id: run_id as u64 })
         } else {
             Err(AcceptError::Conflict)
         };
@@ -569,7 +572,7 @@ fn accept_in(
         // The parent's reach must be stored and parse; the caller's rule judges the rest.
         let stored_reach: Option<String> =
             tx.query_row("SELECT reach FROM turns WHERE run_id = ?1", params![parent.run_id as i64], |r| r.get(0)).optional()?;
-        let parent_reach = stored_reach.as_deref().and_then(reach_from);
+        let parent_reach = stored_reach.as_deref().map(reach_from).transpose()?;
         if !parent_reach.is_some_and(|p| authority.reach_within(&p, &reach)) {
             return Err(AcceptError::ReachNotWithin);
         }
@@ -585,7 +588,7 @@ fn accept_in(
             let stored: Option<String> =
                 tx.query_row("SELECT labels FROM tasks WHERE task_id = ?1", params![*id as i64], |r| r.get(0)).optional()?;
             match stored {
-                Some(l) => from_json(&l),
+                Some(l) => from_json(&l)?,
                 None => return Err(AcceptError::NoSuchTask(*id)),
             }
         }
@@ -640,8 +643,8 @@ fn accept_in(
     )?;
     fault("turn")?;
     tx.execute(
-        "INSERT INTO turns (run_id, task_id, submission_scope, submission_key, input_ref, role, role_version, reach, labels, retries_left)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO turns (run_id, task_id, submission_scope, submission_key, input_ref, role, role_version, reach, labels, retries_left, request)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             run_id as i64,
             task_id as i64,
@@ -652,7 +655,8 @@ fn accept_in(
             sub.role_version,
             reach_json(&reach),
             to_json(&labels),
-            sub.retries_left as i64
+            sub.retries_left as i64,
+            canonical(harness, conversation, sub)
         ],
     )?;
     if let Some(parent) = sub.parent {
@@ -676,16 +680,19 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let at = now_ms();
     // The task may have gained a label while the turn waited: the turn must still carry them all.
-    let stored: Option<(String, String)> = tx
+    let stored: Option<(String, String, String)> = tx
         .query_row(
-            "SELECT t.labels, k.labels FROM turns t JOIN tasks k ON k.task_id = t.task_id
+            "SELECT t.labels, k.labels, k.state FROM turns t JOIN tasks k ON k.task_id = t.task_id
              JOIN runs r ON r.run_id = t.run_id WHERE t.run_id = ?1 AND r.state = 'accepted'",
             params![run_id as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     match stored {
-        Some((turn_labels, task_labels)) if carries_all(&from_json(&turn_labels), &from_json(&task_labels)) => {}
+        // The task must still be open, as at acceptance; unreadable labels are an error.
+        Some((turn_labels, task_labels, task_state))
+            if matches!(task_state.as_str(), "queued" | "running")
+                && carries_all(&from_json(&turn_labels)?, &from_json(&task_labels)?) => {}
         _ => return Err(ClaimError::NotClaimable),
     }
     let won = tx.execute(
