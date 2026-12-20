@@ -108,26 +108,22 @@ impl Db {
         Ok(Db { conn, fault: Cell::new(-1) })
     }
 
-    pub fn enabled(&self) -> bool {
-        self.conn
-            .query_row("SELECT value FROM settings WHERE key='enabled'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("1")
+    pub fn enabled(&self) -> rusqlite::Result<bool> {
+        Ok(self.state()?.0)
     }
 
     /// Whether the adapter is on and which generation it is in, in one read.
-    pub fn state(&self) -> (bool, i64) {
-        self.conn
-            .query_row(
-                "SELECT COALESCE((SELECT value FROM settings WHERE key='enabled'), '0'),
-                        COALESCE((SELECT value FROM settings WHERE key='generation'), '0')",
-                [],
-                |r| Ok((r.get::<_, String>(0)? == "1", r.get::<_, String>(1)?.parse().unwrap_or(0))),
-            )
-            .unwrap_or((false, 0))
+    pub fn state(&self) -> rusqlite::Result<(bool, i64)> {
+        self.conn.query_row(
+            "SELECT COALESCE((SELECT value FROM settings WHERE key='enabled'), '0'),
+                    COALESCE((SELECT value FROM settings WHERE key='generation'), '0')",
+            [],
+            |r| {
+                let generation: String = r.get(1)?;
+                let generation = generation.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                Ok((r.get::<_, String>(0)? == "1", generation))
+            },
+        )
     }
 
     /// Every switch-off starts a new generation and so does going from off to on; asking for what
@@ -165,9 +161,10 @@ impl Db {
     }
 
     /// Mailboxes of an account whose renumbering could not be reconciled.
-    pub fn unreconciled(&self, account: &str) -> Vec<String> {
-        let Ok(mut st) = self.conn.prepare("SELECT mailbox FROM cursors WHERE account=?1 AND unreconciled=1") else { return Vec::new() };
-        st.query_map([account], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default()
+    pub fn unreconciled(&self, account: &str) -> rusqlite::Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT mailbox FROM cursors WHERE account=?1 AND unreconciled=1")?;
+        let rows = st.query_map([account], |r| r.get::<_, String>(0))?;
+        rows.collect()
     }
 
     pub fn has_message(&self, account: &str, mailbox: &str, uidvalidity: u32, uid: u32) -> rusqlite::Result<bool> {
@@ -229,7 +226,7 @@ impl Db {
     }
 
     pub fn set_status(&self, account: &str, when: i64, error: Option<&str>) {
-        if !self.enabled() {
+        if !self.enabled().unwrap_or(false) {
             return;
         }
         let _ = self.conn.execute(
@@ -259,25 +256,19 @@ impl Db {
 }
 
 impl Writes<'_> {
-    /// Read inside the write transaction, so a switch-off cannot interleave with the writes.
-    pub fn enabled(&self) -> bool {
-        self.tx
-            .query_row("SELECT value FROM settings WHERE key='enabled'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("1")
-    }
-
-    pub fn generation(&self) -> i64 {
-        self.tx
-            .query_row("SELECT value FROM settings WHERE key='generation'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
+    /// On, and in which generation, read inside the write transaction so a switch-off cannot
+    /// interleave with the writes. A read error is an error, never a default.
+    pub fn state(&self) -> rusqlite::Result<(bool, i64)> {
+        self.tx.query_row(
+            "SELECT COALESCE((SELECT value FROM settings WHERE key='enabled'), '0'),
+                    COALESCE((SELECT value FROM settings WHERE key='generation'), '0')",
+            [],
+            |r| {
+                let generation: String = r.get(1)?;
+                let generation = generation.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                Ok((r.get::<_, String>(0)? == "1", generation))
+            },
+        )
     }
 
     pub fn commit(self) -> rusqlite::Result<()> {

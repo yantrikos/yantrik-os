@@ -85,7 +85,7 @@ impl MailAdapter {
             return Ok(None);
         }
         let db = db::Db::open(&self.path).map_err(|e| err(format!("mail index: {e}")))?;
-        Ok(db.enabled().then_some(db))
+        Ok(db.enabled().map_err(|e| err(format!("mail index: {e}")))?.then_some(db))
     }
 
     pub fn call(
@@ -128,14 +128,18 @@ impl MailAdapter {
 
     fn describe(&self, accounts: &[Account]) -> Result<Value, ServiceError> {
         let db = if self.path.exists() { db::Db::open(&self.path).ok() } else { None };
-        let enabled = db.as_ref().map(|d| d.enabled()).unwrap_or(false);
+        let enabled = db.as_ref().and_then(|d| d.enabled().ok()).unwrap_or(false);
         let list: Vec<Value> = accounts
             .iter()
             .map(|a| {
                 let (last_sync, last_error) = db.as_ref().map(|d| d.status(&a.id)).unwrap_or((None, None));
                 json!({
                     "account": a.id, "last_sync": last_sync, "last_error": last_error,
-                    "rollover_unreconciled": db.as_ref().map(|d| d.unreconciled(&a.id)).unwrap_or_default(),
+                    // Not an empty list when the state could not be read: null says so.
+                    "rollover_unreconciled": match db.as_ref() {
+                        None => json!([]),
+                        Some(d) => d.unreconciled(&a.id).map(|v| json!(v)).unwrap_or(Value::Null),
+                    },
                 })
             })
             .collect();
@@ -155,7 +159,7 @@ impl MailAdapter {
         }
         let db = db::Db::open(&self.path).map_err(|e| err(format!("mail index: {e}")))?;
         // Whether it is on and which generation, in one read.
-        let (on, generation) = db.state();
+        let (on, generation) = db.state().map_err(|e| err(format!("mail index: {e}")))?;
         if !on {
             return Ok(json!({ "status": "disabled" }));
         }
@@ -163,7 +167,7 @@ impl MailAdapter {
         let (mut results, mut more, mut total) = (Vec::new(), false, 0usize);
         for a in accounts {
             // Switched off, or reset, since this sync began: no other account is opened.
-            let (still_on, now_gen) = db.state();
+            let (still_on, now_gen) = db.state().map_err(|e| err(format!("mail index: {e}")))?;
             if !still_on || now_gen != generation {
                 break;
             }
@@ -197,7 +201,7 @@ impl MailAdapter {
                 }
             }
         }
-        let (still_on, now_gen) = db.state();
+        let (still_on, now_gen) = db.state().map_err(|e| err(format!("mail index: {e}")))?;
         if !still_on {
             return Ok(json!({ "status": "disabled" }));
         }

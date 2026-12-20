@@ -24,6 +24,8 @@ struct Box_ {
 struct World {
     boxes: HashMap<String, Box_>,
     fail: bool,
+    /// The server refuses the search for lower UIDs.
+    fail_search: bool,
     /// Run once, after the last read of a sync (a switch-off in flight).
     after_read: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -76,23 +78,27 @@ impl MailSource for Fake {
         Ok(m.split_off(skip))
     }
     fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String> {
-        // The production paging function, over this world as the range reader.
-        let world = self.world.clone();
-        let mailbox = self.selected.clone();
-        let fetched = self.fetched.clone();
-        super::source::page_below(
-            uid,
-            count,
-            || Ok(world.lock().unwrap().boxes.get(&mailbox).map(|b| b.msgs.iter().map(|m| m.uid).collect()).unwrap_or_default()),
-            |uids| {
-                fetched.fetch_add(uids.len(), std::sync::atomic::Ordering::SeqCst);
-                let w = world.lock().unwrap();
-                Ok(w.boxes[&mailbox].msgs.iter().filter(|m| uids.contains(&m.uid)).cloned().collect())
-            },
-        )
+        // The production paging function over this world as the reader.
+        super::source::page_below(self, uid, count)
     }
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
         Ok(Some("Sent".into()))
+    }
+}
+
+impl super::source::Reader for Fake {
+    fn uids_below(&mut self, uid: u32) -> Result<Vec<u32>, String> {
+        let w = self.world.lock().unwrap();
+        if w.fail_search {
+            return Err("search refused".into());
+        }
+        Ok(w.boxes.get(&self.selected).map(|b| b.msgs.iter().map(|m| m.uid).filter(|u| *u < uid).collect()).unwrap_or_default())
+    }
+    fn headers(&mut self, first: u32, last: u32) -> Result<Vec<Header>, String> {
+        let w = self.world.lock().unwrap();
+        let out: Vec<Header> = w.boxes[&self.selected].msgs.iter().filter(|m| m.uid >= first && m.uid <= last).cloned().collect();
+        self.fetched.fetch_add(out.len(), std::sync::atomic::Ordering::SeqCst);
+        Ok(out)
     }
 }
 
@@ -162,7 +168,7 @@ impl Rig {
     }
     fn sync(&self) -> Result<usize, String> {
         let mut src = Fake { world: self.world.clone(), selected: String::new(), fetched: Default::default() };
-        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T, self.db.state().1).map(|r| r.new_signals)
+        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T, self.db.state().unwrap().1).map(|r| r.new_signals)
     }
     fn pending(&self) -> Vec<Value> {
         self.db.pending(50).unwrap()
@@ -453,9 +459,9 @@ fn a_sync_reads_at_most_500_and_says_more_and_one_failing_account_stops_nobody()
         r.add("INBOX", mail(u, "n@x.org", T + u as i64));
     }
     let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!((rep.new_signals, rep.more), (500, true));
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!((rep.new_signals, rep.more), (200, false));
 
     let (_d, a, world) = adapter("fail");
@@ -531,7 +537,7 @@ fn switching_off_during_a_sync_wins() {
         Db::open(&path).unwrap().set_enabled(false).unwrap();
     }));
     let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert!(rep.disabled);
     assert_eq!(r.db.state_rows(), 0);
 }
@@ -550,7 +556,7 @@ fn a_sync_that_began_before_a_reset_writes_nothing_and_opens_no_other_account() 
         db.set_enabled(true).unwrap();
     }));
     let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert!(rep.disabled, "the stale plan was written");
     assert_eq!(r.db.state_rows(), 0, "a reset mailbox was repopulated");
     assert!(r.pending().is_empty());
@@ -587,12 +593,12 @@ fn a_renumbering_with_more_than_500_new_mails_reconciles_over_two_calls() {
         r.add("INBOX", mail(u, "n@x.org", T + u as i64));
     }
     let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
-    let first = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let first = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!((first.new_signals, first.more), (500, true));
     assert!(r.db.count("messages") >= 501, "the old index must stay until the gap is closed");
-    let second = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let second = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!((second.new_signals, second.more), (1, false));
-    let third = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let third = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!(third.new_signals, 0);
     assert_eq!(r.db.count("pending_signals"), 501, "each mail once");
     let old: i64 = r.db.conn.query_row("SELECT COUNT(*) FROM pending_signals WHERE uid=2 AND uidvalidity=2 OR (uid=1 AND uidvalidity=2)", [], |x| x.get(0)).unwrap();
@@ -617,7 +623,9 @@ fn mail_at_the_horizon_is_asked_about_and_not_announced_as_fresh() {
     }
     r.sync().unwrap();
     let p = r.pending();
-    assert!(p.iter().all(|s| s["needs_review"] == true), "an ordinary signal for old mail: {p:?}");
+    assert_eq!(p.len(), 1, "exactly the one never-indexed mail at the boundary: {p:?}");
+    assert_eq!(p[0]["needs_review"], true);
+    assert_eq!(p[0]["uid"], 1001, "the oldest of the 201, the one outside the indexed 200");
 }
 
 // Round 3, finding 1: the whole call says `restarted` when the switch is on again, and the next
@@ -713,12 +721,12 @@ fn both_orderings(old_unchanged: bool) {
         inbox.msgs.push(top);
     }
     let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
-    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert!(one.more, "call one must report more");
-    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert!(!two.more);
     assert_eq!(one.new_signals + two.new_signals, 501, "all 501 new mails, UIDs 1 and 2 included");
-    let three = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let three = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!((three.new_signals, three.more), (0, false), "call three is quiet");
     let distinct: i64 = r.db.conn.query_row("SELECT COUNT(DISTINCT id) FROM pending_signals", [], |x| x.get(0)).unwrap();
     assert_eq!(distinct, 501);
@@ -753,12 +761,12 @@ fn a_sparse_mailbox_is_scanned_to_its_end_and_reads_only_what_it_keeps() {
         }
     }
     let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
-    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert!(one.more);
-    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!(one.new_signals + two.new_signals, 501, "UID 2 sits far below the rest and must be found");
     // The marker clears only when the source confirms nothing lies lower.
-    sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().unwrap().1).unwrap();
     assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| (c.reconcile_below, c.unreconciled)), Some((0, false)));
 
     // 1,000 UIDs present: a page of 500 fetches 500 headers, not 1,000.
@@ -787,16 +795,62 @@ fn two_from_fields_are_two_senders_and_nothing_is_vouched_for() {
 #[test]
 fn switching_on_again_keeps_the_generation_and_every_off_starts_a_new_one() {
     let r = Rig::new("gen");
-    let g = r.db.state();
+    let g = r.db.state().unwrap();
     assert!(g.0);
     r.db.set_enabled(true).unwrap();
-    assert_eq!(r.db.state(), g, "a repeated on");
+    assert_eq!(r.db.state().unwrap(), g, "a repeated on");
     r.db.set_enabled(false).unwrap();
-    let off = r.db.state();
+    let off = r.db.state().unwrap();
     assert!(!off.0 && off.1 > g.1);
     r.db.set_enabled(false).unwrap();
-    assert!(r.db.state().1 > off.1, "every off");
-    let before_on = r.db.state().1;
+    assert!(r.db.state().unwrap().1 > off.1, "every off");
+    let before_on = r.db.state().unwrap().1;
     r.db.set_enabled(true).unwrap();
-    assert!(r.db.state().1 > before_on, "off then on is new");
+    assert!(r.db.state().unwrap().1 > before_on, "off then on is new");
+}
+
+// Round 4: a failed search is an error for the call, never an empty page.
+#[test]
+fn a_failed_search_leaves_the_cursor_and_the_old_rows_alone() {
+    let r = Rig::new("searchfail");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        inbox.msgs.clear();
+        for u in 1..=600u32 {
+            inbox.msgs.push(mail(u, "n@x.org", T + u as i64));
+        }
+    }
+    let first = r.sync().unwrap();
+    assert_eq!(first, 500);
+    let before = (r.db.cursor("a1", "INBOX").unwrap(), r.db.count("messages"));
+    r.world.lock().unwrap().fail_search = true;
+    assert!(r.sync().is_err(), "the failure must be reported");
+    assert_eq!((r.db.cursor("a1", "INBOX").unwrap(), r.db.count("messages")), before);
+    r.world.lock().unwrap().fail_search = false;
+    assert_eq!(r.sync().unwrap(), 100, "the marker kept its place");
+}
+
+// Round 4: one From field naming two mailboxes is two senders too.
+#[test]
+fn one_from_field_naming_two_mailboxes_is_not_vouched_for() {
+    let raw = b"From: a@a.example, b@b.example\r\nSubject: s\r\n\r\n";
+    assert_eq!(parse_headers(1, String::new(), T, 10, raw).from_count, 2);
+}
+
+// Round 4: a repeated "on" between a sync's start and its writes does not make the plan stale.
+#[test]
+fn a_repeated_on_during_a_sync_does_not_stale_it() {
+    let r = Rig::new("repeat-on");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    r.add("INBOX", mail(2, "new@x.org", T));
+    let path = r._dir.0.join("mail-index.db");
+    r.world.lock().unwrap().after_read = Some(Arc::new(move || {
+        Db::open(&path).unwrap().set_enabled(true).unwrap();
+    }));
+    assert_eq!(r.sync().unwrap(), 1, "the plan was written");
 }

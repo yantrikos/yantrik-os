@@ -293,7 +293,8 @@ fn plan_mailbox(
 fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64, generation: i64) -> rusqlite::Result<bool> {
     let w = db.begin()?;
     // The switch off, or off and on again, since this sync began: its plan is stale.
-    if !w.enabled() || w.generation() != generation {
+    let (on, now_generation) = w.state()?;
+    if !on || now_generation != generation {
         return Ok(false);
     }
     for (mailbox, old, uv, uid) in &plan.renumber {
