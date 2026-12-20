@@ -48,6 +48,15 @@ pub fn take(conn: &Connection, now: f64, switches: Switches, signals: &[Signal])
     if switches.private || !switches.enabled || signals.is_empty() {
         return Ok(Vec::new());
     }
+    // A NaN binds as NULL and an ignored write looks like "already taken": refuse it up front.
+    if !now.is_finite() {
+        return Err(rusqlite::Error::ToSqlConversionFailure("the time of taking is not a finite number".into()));
+    }
+    // An identity is unique within one adapter, across its accounts: `ack` names it bare.
+    debug_assert!(
+        signals.iter().all(|a| signals.iter().all(|b| a.identity != b.identity || a.namespace == b.namespace)),
+        "one identity under two namespaces in one batch"
+    );
     migrate(conn)?;
     let tx = conn.unchecked_transaction()?;
     let mut done = Vec::with_capacity(signals.len());
@@ -55,11 +64,22 @@ pub fn take(conn: &Connection, now: f64, switches: Switches, signals: &[Signal])
         let labels = serde_json::to_string(&s.labels).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let new = tx
             .prepare_cached(
-                "INSERT OR IGNORE INTO signals_taken (namespace, identity, kind, at, labels, entry_source_id, taken_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO signals_taken (namespace, identity, kind, at, labels, entry_source_id, taken_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(namespace, identity) DO NOTHING",
             )?
             .execute(params![s.namespace, s.identity, s.kind, s.at, labels, s.group_key, now])?
             > 0;
+        if !new {
+            // Zero rows written is "already taken" only if the row is there for this transaction to see.
+            let seen: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM signals_taken WHERE namespace = ?1 AND identity = ?2)",
+                params![s.namespace, s.identity],
+                |r| r.get(0),
+            )?;
+            if !seen {
+                return Err(rusqlite::Error::StatementChangedRows(0));
+            }
+        }
         // A kind this ingestion has no entry for is taken (so its adapter can let it go) and goes nowhere.
         if new && s.kind == mail::KIND_NEW {
             if store::find(&tx, mail::SOURCE, &s.group_key)?.is_none() {

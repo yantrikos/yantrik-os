@@ -114,7 +114,7 @@ fn only_what_the_ingestion_returned_is_acknowledged() {
     impl crate::Adapter for Meddler {
         fn describe(&self) -> crate::Result<crate::Described> { self.0.describe() }
         fn sync(&self) -> crate::Result<crate::Synced> { self.0.sync() }
-        fn pending(&self, l: usize) -> crate::Result<Vec<yantrik_brain::ingest::Signal>> { self.0.pending(l) }
+        fn pending(&self, l: usize) -> crate::Result<crate::Pending> { self.0.pending(l) }
         fn ack(&self, ids: &[String]) -> crate::Result<usize> {
             assert_eq!(ids, ["a".to_string(), "b".to_string()], "exactly the taken ones, in order");
             self.0.ack(ids)
@@ -136,4 +136,59 @@ fn a_failed_write_acknowledges_nothing() {
     assert_eq!(f.acks.get(), 0);
     assert_eq!(f.held.borrow().len(), 3);
     assert_eq!((count(&c, "signals_taken"), count(&c, "agenda")), (0, 0));
+}
+
+/// Review 1: a time that is not a number writes nothing, returns nothing, and is never acknowledged.
+#[test]
+fn a_time_that_is_not_a_number_writes_nothing_and_the_adapter_keeps_its_signals() {
+    let c = mem();
+    let f = three();
+    let r = pump(&c, f64::NAN, ON, &f, ONE);
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Failed(Step::Take), 0, 0));
+    assert_eq!(f.acks.get(), 0);
+    assert_eq!(f.held.borrow().len(), 3);
+    assert_eq!(dump_all(&c).iter().map(|(_, rows)| rows.len()).sum::<usize>(), 0);
+}
+
+/// Review 1: a write that is skipped without being a duplicate is not "already taken".
+#[test]
+fn a_skipped_write_is_an_error_and_rolls_the_whole_batch_back() {
+    let c = mem();
+    c.execute_batch("CREATE TRIGGER skip BEFORE INSERT ON signals_taken WHEN NEW.identity = 'b' BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+    let f = three();
+    let r = pump(&c, NOW, ON, &f, ONE);
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Failed(Step::Take), 0, 0));
+    assert_eq!(f.acks.get(), 0);
+    assert_eq!((count(&c, "signals_taken"), count(&c, "agenda"), count(&c, "agenda_evidence")), (0, 0, 0));
+}
+
+/// Review 2: an unreadable item is counted and left; the rest is taken. All unreadable stops.
+#[test]
+fn an_unreadable_item_does_not_hold_up_the_rest() {
+    let c = mem();
+    let f = Fake::holding(vec![sig("a", "g"), sig("b", "g")]);
+    f.unreadable.set(1);
+    let r = pump(&c, NOW, ON, &f, ONE);
+    assert_eq!((r.taken, r.acked, r.unreadable), (2, 2, 1));
+    assert_eq!(r.stop, Stop::Failed(Step::Pending), "what is left cannot be read");
+    let g = Fake::holding(vec![]);
+    g.unreadable.set(3);
+    let r = pump(&c, NOW, ON, &g, ONE);
+    assert_eq!((r.stop, r.unreadable, g.pendings.get()), (Stop::Failed(Step::Pending), 3, 1));
+}
+
+/// Review 3: an ack that settles none of a batch stops; one that settles some goes on.
+#[test]
+fn an_ack_that_settles_nothing_stops_and_a_partial_one_goes_on() {
+    let c = mem();
+    let f = three();
+    f.settle_none.set(true);
+    let r = pump(&c, NOW, ON, &f, ONE);
+    assert_eq!((r.stop, r.batches, f.pendings.get()), (Stop::Failed(Step::Ack), 1, 1));
+    f.settle_none.set(false);
+    assert_eq!(pump(&c, NOW + 1.0, ON, &f, ONE).stop, Stop::Empty);
+    let c = mem();
+    let f = Fake::holding((0..120).map(|i| sig(&format!("m{i:03}"), "g")).collect());
+    let r = pump(&c, NOW, ON, &f, Budget { batches: 5, sync_due: false });
+    assert_eq!((r.acked, r.stop), (120, Stop::Empty));
 }

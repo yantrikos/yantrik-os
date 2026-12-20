@@ -19,6 +19,6 @@ mod tests_mail;
 #[cfg(test)]
 mod tests_pump;
 
-pub use adapter::{Adapter, Described, Error, Result, Synced};
+pub use adapter::{Adapter, Described, Error, Pending, Result, Synced};
 pub use mail::{MailAdapter, Rpc};
 pub use pump::{pump, Budget, Report, Step, Stop};

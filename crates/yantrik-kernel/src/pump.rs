@@ -49,6 +49,8 @@ pub struct Report {
     pub taken: usize,
     /// Signals the adapter settled.
     pub acked: usize,
+    /// The most items one batch held that the adapter could not read (they stay pending).
+    pub unreadable: usize,
     pub stop: Stop,
 }
 
@@ -60,7 +62,7 @@ pub struct Report {
 /// switch off the adapter is not asked at all, so it keeps everything. A disabled adapter is
 /// asked nothing past `describe`.
 pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapter, budget: Budget) -> Report {
-    let mut r = Report { synced: false, batches: 0, taken: 0, acked: 0, stop: Stop::Empty };
+    let mut r = Report { synced: false, batches: 0, taken: 0, acked: 0, unreadable: 0, stop: Stop::Empty };
     if switches.private || !switches.enabled {
         r.stop = Stop::Switches;
         return r;
@@ -87,11 +89,17 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
         }
     }
     while r.batches < budget.batches {
-        let batch = match adapter.pending(BATCH) {
+        let offered = match adapter.pending(BATCH) {
             Ok(b) => b,
             Err(e) => return fail(r, Step::Pending, &e),
         };
+        r.unreadable = r.unreadable.max(offered.unreadable);
+        let batch = offered.signals;
         if batch.is_empty() {
+            if offered.unreadable > 0 {
+                // All that is left cannot be read: asking again would only spin.
+                return fail(r, Step::Pending, &"every pending item is unreadable");
+            }
             r.stop = Stop::Empty;
             return r;
         }
@@ -106,6 +114,8 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
             return fail(r, Step::Take, &"nothing was taken");
         }
         match adapter.ack(&taken) {
+            // A batch that settled none would be offered again unchanged, every pump.
+            Ok(0) => return fail(r, Step::Ack, &"the acknowledgement settled nothing"),
             Ok(n) => r.acked += n,
             Err(e) => return fail(r, Step::Ack, &e),
         }

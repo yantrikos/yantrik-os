@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use yantrik_brain::ingest::{mail::KIND_NEW, Authenticated, Labels, Privacy, Sender, Signal};
 use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
 
-use crate::adapter::{Adapter, Described, Error, Result, Synced};
+use crate::adapter::{Adapter, Described, Error, Pending, Result, Synced};
 
 /// How long `email.sync` may take: it reads a mailbox over the network.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -126,19 +126,27 @@ impl<R: Rpc> Adapter for MailAdapter<R> {
         })
     }
 
-    fn pending(&self, limit: usize) -> Result<Vec<Signal>> {
+    fn pending(&self, limit: usize) -> Result<Pending> {
         let v = self.rpc.call(method::PENDING, json!({ "limit": limit }))?;
         let list = v["signals"].as_array().ok_or_else(|| bad("`signals`"))?;
         let mut out = Vec::with_capacity(list.len());
+        let mut unreadable = 0;
         let mut names = self.names.lock().unwrap_or_else(|p| p.into_inner());
         names.clear();
         for item in list.iter().take(limit) {
-            let m: MailSignal = serde_json::from_value(item.clone()).map_err(|_| bad("readable signal"))?;
+            // One that cannot be read is not offered and not acknowledged: it must not hold up the rest.
+            let Ok(m) = serde_json::from_value::<MailSignal>(item.clone()) else {
+                unreadable += 1;
+                continue;
+            };
             let s = to_signal(&m);
             names.insert(s.identity.clone(), m.id);
             out.push(s);
         }
-        Ok(out)
+        if unreadable > 0 {
+            tracing::warn!(unreadable, "the mail service holds signals this build cannot read");
+        }
+        Ok(Pending { signals: out, unreadable })
     }
 
     fn ack(&self, identities: &[String]) -> Result<usize> {

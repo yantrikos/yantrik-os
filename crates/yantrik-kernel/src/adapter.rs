@@ -35,13 +35,23 @@ pub struct Synced {
     pub new_signals: usize,
 }
 
+/// One batch of pending signals.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Pending {
+    pub signals: Vec<Signal>,
+    /// Items the adapter holds that it could not read. They are neither offered nor acknowledged.
+    pub unreadable: usize,
+}
+
+/// An identity is unique within one adapter, across all its accounts: `ack` names identities
+/// without a namespace.
 pub trait Adapter {
     fn describe(&self) -> Result<Described>;
     /// Reads the outside system; the adapter commits its cursor, index and pending signals together.
     fn sync(&self) -> Result<Synced>;
     /// A bounded batch of signals not yet acknowledged, oldest first. Asking twice returns the
     /// same signals.
-    fn pending(&self, limit: usize) -> Result<Vec<Signal>>;
+    fn pending(&self, limit: usize) -> Result<Pending>;
     /// Settles exactly those identities, and nothing else. Returns how many it settled; naming
     /// one already settled settles nothing and is no error.
     fn ack(&self, identities: &[String]) -> Result<usize>;

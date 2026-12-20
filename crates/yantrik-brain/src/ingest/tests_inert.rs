@@ -56,3 +56,15 @@ fn ten_mails_are_not_told_not_shown_not_raised_and_not_prepared() {
     store::open(&c, id, NOW + 1.0).unwrap();
     assert!(crate::agenda::ranked(&c, NOW + 2.0, 50).unwrap().iter().any(|(e, _)| e.kind == Kind::Mail));
 }
+
+/// Review 4: a whole tick (gather and the senses) leaves the mail rows as they were, column for column.
+#[test]
+fn a_whole_tick_leaves_mail_alone() {
+    let c = mem();
+    let batch: Vec<_> = (0..10).map(|i| sig(&format!("m{i}"), &format!("g{}", i % 4))).collect();
+    take(&c, NOW, ON, &batch).unwrap();
+    let before = snapshot(&c);
+    let report = crate::agenda::tick(&c, NOW + 3600.0, ON, || Some(Vec::new()), None).unwrap();
+    assert!(report.is_some(), "the tick ran");
+    assert_eq!(snapshot(&c), before);
+}

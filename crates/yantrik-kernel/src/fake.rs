@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use yantrik_brain::agenda::Switches;
 use yantrik_brain::ingest::{Authenticated, Labels, Privacy, Sender, Signal};
 
-use crate::adapter::{Adapter, Described, Error, Result, Synced};
+use crate::adapter::{Adapter, Described, Error, Pending, Result, Synced};
 
 pub const NOW: f64 = 1_800_000_000.0;
 pub const ON: Switches = Switches { private: false, enabled: true };
@@ -29,6 +29,10 @@ pub struct Fake {
     pub enabled: Cell<bool>,
     /// The acknowledgement is lost: `ack` fails and settles nothing.
     pub drop_ack: Cell<bool>,
+    /// `ack` answers Ok(0) and settles nothing.
+    pub settle_none: Cell<bool>,
+    /// Items the fake holds that it cannot read (reported, never offered).
+    pub unreadable: Cell<usize>,
     pub describes: Cell<usize>,
     pub syncs: Cell<usize>,
     pub pendings: Cell<usize>,
@@ -56,14 +60,17 @@ impl Adapter for Fake {
         self.syncs.set(self.syncs.get() + 1);
         Ok(Synced { ran: true, more: false, new_signals: 0 })
     }
-    fn pending(&self, limit: usize) -> Result<Vec<Signal>> {
+    fn pending(&self, limit: usize) -> Result<Pending> {
         self.pendings.set(self.pendings.get() + 1);
-        Ok(self.held.borrow().iter().take(limit).cloned().collect())
+        Ok(Pending { signals: self.held.borrow().iter().take(limit).cloned().collect(), unreadable: self.unreadable.get() })
     }
     fn ack(&self, identities: &[String]) -> Result<usize> {
         self.acks.set(self.acks.get() + 1);
         if self.drop_ack.get() {
             return Err(Error("the acknowledgement was lost".into()));
+        }
+        if self.settle_none.get() {
+            return Ok(0);
         }
         let mut held = self.held.borrow_mut();
         let before = held.len();

@@ -58,6 +58,8 @@ pub struct Signal {
     /// The adapter and account instance it came from: identities never collide across them.
     pub namespace: String,
     /// The outside system's own stable identity for the thing (the server's, not the sender's).
+    /// Unique within one adapter, across all its accounts: `take` returns it and `ack` names it
+    /// without the namespace, so two signals of one adapter never share one under two namespaces.
     pub identity: String,
     /// What happened, e.g. `mail.new`.
     pub kind: String,

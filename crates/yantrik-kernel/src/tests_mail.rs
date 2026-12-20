@@ -131,7 +131,7 @@ fn the_adapter_makes_only_the_five_calls_and_acks_only_what_it_offered() {
     let a = MailAdapter::new(&svc);
     assert_eq!(a.ack(&["not-offered".to_string()]).unwrap(), 0, "nothing offered yet, nothing to settle");
     assert!(svc.asked.borrow().is_empty(), "and the service was not even asked");
-    let got = a.pending(50).unwrap();
+    let got = a.pending(50).unwrap().signals;
     assert_eq!(a.ack(&[got[0].identity.clone(), "someone-else".to_string()]).unwrap(), 1);
     assert_eq!(a.ack(&[got[0].identity.clone()]).unwrap(), 0, "a second ack settles nothing");
     let asked = svc.asked.borrow();
@@ -160,5 +160,27 @@ fn an_answer_that_is_not_a_signal_is_an_error_not_a_guess() {
             Ok(json!({ "signals": [{ "kind": "mail.new" }] }))
         }
     }
-    assert!(MailAdapter::new(Odd).pending(50).is_err());
+    assert!(MailAdapter::new(Odd).pending(50).unwrap().signals.is_empty());
+}
+
+/// Review 2 (over the mail adapter): one unreadable item among three.
+#[test]
+fn one_unreadable_item_among_three_is_counted_and_left_pending() {
+    let svc = Service::new(vec![mail("a", 1, "t"), mail("a", 2, "t"), mail("a", 3, "t")]);
+    let mut items: Vec<Value> = svc.pending.borrow().iter().map(|m| serde_json::to_value(m).unwrap()).collect();
+    items[1] = json!({ "kind": "mail.new", "id": "broken" });
+    struct Raw<'a>(&'a Service, Vec<Value>);
+    impl Rpc for Raw<'_> {
+        fn call(&self, m: &str, p: Value) -> Result<Value> {
+            if m == method::PENDING {
+                let left: Vec<Value> = self.1.iter().filter(|v| self.0.pending.borrow().iter().any(|s| v["id"] == s.id.as_str()) || v["id"] == "broken").cloned().collect();
+                return Ok(json!({ "signals": left }));
+            }
+            (&*self.0).call(m, p)
+        }
+    }
+    let c = mem();
+    let r = pump(&c, NOW, ON, &MailAdapter::new(Raw(&svc, items)), Budget { batches: 5, sync_due: false });
+    assert_eq!((r.taken, r.acked, r.unreadable), (2, 2, 1));
+    assert_eq!(svc.pending.borrow().len(), 1, "the one that could not be read is still pending");
 }
