@@ -231,12 +231,13 @@ impl Db {
 
     /// Record how a sync of this account went, for the generation that started it. One statement
     /// that writes only while the adapter is on and still in that generation, so a sync that
-    /// outlived a reset cannot leave its result in the new one. Best effort: a status that cannot
-    /// be written must not fail or undo a sync.
+    /// outlived a reset cannot leave its result in the new one. `last_sync` is the last sync that
+    /// went well: an error never sets it, on the first row or a later one. Best effort: a status
+    /// that cannot be written must not fail or undo a sync.
     pub fn set_status(&self, account: &str, when: i64, error: Option<&str>, generation: i64) {
         let _ = self.conn.execute(
             "INSERT INTO status (account, last_sync, last_error)
-             SELECT ?1, ?2, ?3
+             SELECT ?1, CASE WHEN ?3 IS NULL THEN ?2 END, ?3
               WHERE (SELECT value FROM settings WHERE key='enabled') = '1'
                 AND COALESCE((SELECT value FROM settings WHERE key='generation'), '0') = ?4
              ON CONFLICT(account) DO UPDATE SET last_error=?3, last_sync=CASE WHEN ?3 IS NULL THEN ?2 ELSE last_sync END",

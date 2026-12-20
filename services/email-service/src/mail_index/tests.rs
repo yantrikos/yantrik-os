@@ -1123,3 +1123,31 @@ fn an_index_whose_presence_cannot_be_determined_is_an_error_not_off() {
         assert!(e.message.contains("mail index"), "{m}: {}", e.message);
     }
 }
+
+// Round 6 follow-up (Codex): `last_sync` is the last sync that went well. A first sync that fails
+// has not synced, and a later failure keeps the time of the last success.
+#[test]
+fn a_failed_sync_never_sets_the_time_of_the_last_good_sync() {
+    let (_dir, a, world) = adapter("first-fail");
+    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
+    let status = |a: &MailAdapter| call(a, method::ADAPTER_DESCRIBE, json!({}))["accounts"][0].clone();
+
+    world.lock().unwrap().fail = true;
+    assert_eq!(call(&a, method::SYNC, json!({}))["accounts"][0]["ok"], false);
+    let s = status(&a);
+    assert!(s["last_error"].is_string(), "{s}");
+    assert!(s["last_sync"].is_null(), "a first sync that failed is not a sync: {s}");
+
+    world.lock().unwrap().fail = false;
+    assert_eq!(call(&a, method::SYNC, json!({}))["accounts"][0]["ok"], true);
+    let good = status(&a);
+    assert!(good["last_sync"].is_i64(), "{good}");
+    assert!(good["last_error"].is_null(), "{good}");
+
+    world.lock().unwrap().fail = true;
+    assert_eq!(call(&a, method::SYNC, json!({}))["accounts"][0]["ok"], false);
+    let s = status(&a);
+    assert_eq!(s["last_sync"], good["last_sync"], "a later failure keeps the last good time");
+    assert!(s["last_error"].is_string(), "{s}");
+}
