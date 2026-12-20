@@ -74,7 +74,11 @@ fn server_is_ours(id: &str, trusted: &[String], imap_host: &str, own_address: &s
 }
 
 /// `results` are the values of every `Authentication-Results` header of the message, top first.
-pub fn authenticated(results: &[String], trusted: &[String], imap_host: &str, own_address: &str) -> Auth {
+///
+/// `from` is the message's one From address; a message with none, or with several, cannot be
+/// vouched for. A `dmarc=pass` counts only with a `header.from=` that is this From address's
+/// domain, since a pass for another domain says nothing about this sender.
+pub fn authenticated(results: &[String], trusted: &[String], imap_host: &str, own_address: &str, from: Option<&str>) -> Auth {
     let Some(top) = results.first() else { return Auth::Unknown };
     let clean = strip_quoted(top);
     let mut parts = clean.split(';');
@@ -82,12 +86,23 @@ pub fn authenticated(results: &[String], trusted: &[String], imap_host: &str, ow
     if !server_is_ours(id, trusted, imap_host, own_address) {
         return Auth::Unknown;
     }
+    let from_domain = from.and_then(|f| f.rsplit_once('@')).map(|(_, d)| d.trim_end_matches('.').to_ascii_lowercase());
     let mut seen = Vec::new();
     for part in parts {
-        let first = part.split_whitespace().next().unwrap_or("");
+        let mut tokens = part.split_whitespace();
+        let first = tokens.next().unwrap_or("");
         if let Some((method, result)) = first.split_once('=') {
             if method.eq_ignore_ascii_case("dmarc") {
-                seen.push(result.to_ascii_lowercase());
+                let mut result = result.to_ascii_lowercase();
+                if result == "pass" {
+                    let header_from = tokens
+                        .find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("header.from")).map(|(_, v)| v))
+                        .map(|v| v.trim_end_matches('.').to_ascii_lowercase());
+                    if header_from.is_none() || header_from != from_domain {
+                        result = "unclear".into();
+                    }
+                }
+                seen.push(result);
             }
         }
     }
@@ -116,13 +131,25 @@ mod tests {
     #[test]
     fn a_hidden_result_in_a_comment_or_quote_is_not_read() {
         let h = vec!["mx.example.org; dmarc=fail (dmarc=pass) reason=\"; dmarc=pass\"".to_string()];
-        assert_eq!(authenticated(&h, &[], "imap.example.org", "me@example.org"), Auth::Fail);
+        assert_eq!(authenticated(&h, &[], "imap.example.org", "me@example.org", Some("a@x.org")), Auth::Fail);
     }
 
     #[test]
     fn a_trusted_list_replaces_the_domain_rule() {
         let h = vec!["mx.google.com; dmarc=pass header.from=a.example".to_string()];
-        assert_eq!(authenticated(&h, &[], "imap.gmail.com", "me@gmail.com"), Auth::Unknown);
-        assert_eq!(authenticated(&h, &["mx.google.com".into()], "imap.gmail.com", "me@gmail.com"), Auth::Pass);
+        let from = Some("someone@a.example");
+        assert_eq!(authenticated(&h, &[], "imap.gmail.com", "me@gmail.com", from), Auth::Unknown);
+        assert_eq!(authenticated(&h, &["mx.google.com".into()], "imap.gmail.com", "me@gmail.com", from), Auth::Pass);
+    }
+
+    #[test]
+    fn a_pass_is_a_pass_for_this_messages_from_domain_only() {
+        let pass = |hf: &str| vec![format!("mx.example.org; dmarc=pass {hf}")];
+        let a = |h: &[String], from: Option<&str>| authenticated(h, &[], "imap.example.org", "me@example.org", from);
+        let from = Some("Bob@A.Example");
+        assert_eq!(a(&pass("header.from=a.example."), from), Auth::Pass);
+        assert_eq!(a(&pass("header.from=other.example"), from), Auth::Unknown, "a pass for another domain");
+        assert_eq!(a(&pass(""), from), Auth::Unknown, "no header.from");
+        assert_eq!(a(&pass("header.from=a.example"), None), Auth::Unknown, "no single From mailbox");
     }
 }

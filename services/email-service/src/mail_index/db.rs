@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS pending_signals (
 );
 CREATE TABLE IF NOT EXISTS cursors (
   account TEXT NOT NULL, mailbox TEXT NOT NULL, uidvalidity INTEGER NOT NULL, last_uid INTEGER NOT NULL,
-  gap_next INTEGER NOT NULL DEFAULT 0, gap_end INTEGER NOT NULL DEFAULT 0, horizon INTEGER NOT NULL DEFAULT 0,
+  reconcile_below INTEGER NOT NULL DEFAULT 0, reconciled INTEGER NOT NULL DEFAULT 0,
+  horizon INTEGER NOT NULL DEFAULT 0, unreconciled INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (account, mailbox)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -62,15 +63,18 @@ pub struct Known {
     pub size: u32,
 }
 
-/// Where a mailbox has been read to. After a UIDVALIDITY change `gap_next..=gap_end` is the part
-/// not yet re-read, and `horizon` is the internal date below which unmatched mail is not new.
+/// Where a mailbox has been read to. After a UIDVALIDITY change the mailbox is *reconciling*
+/// while `reconcile_below` is above 1: UIDs below it are not yet re-read, `reconciled` counts the
+/// headers read so far, and `horizon` is the internal date below which unmatched mail is not new.
+/// `unreconciled` means the cap was reached without finding known ground, and is stated, not hidden.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Cursor {
     pub uidvalidity: u32,
     pub last_uid: u32,
-    pub gap_next: u32,
-    pub gap_end: u32,
+    pub reconcile_below: u32,
+    pub reconciled: u32,
     pub horizon: i64,
+    pub unreconciled: bool,
 }
 
 pub struct Db {
@@ -132,9 +136,9 @@ impl Db {
     pub fn cursor(&self, account: &str, mailbox: &str) -> rusqlite::Result<Option<Cursor>> {
         self.conn
             .query_row(
-                "SELECT uidvalidity, last_uid, gap_next, gap_end, horizon FROM cursors WHERE account=?1 AND mailbox=?2",
+                "SELECT uidvalidity, last_uid, reconcile_below, reconciled, horizon, unreconciled FROM cursors WHERE account=?1 AND mailbox=?2",
                 params![account, mailbox],
-                |r| Ok(Cursor { uidvalidity: r.get(0)?, last_uid: r.get(1)?, gap_next: r.get(2)?, gap_end: r.get(3)?, horizon: r.get(4)? }),
+                |r| Ok(Cursor { uidvalidity: r.get(0)?, last_uid: r.get(1)?, reconcile_below: r.get(2)?, reconciled: r.get(3)?, horizon: r.get(4)?, unreconciled: r.get::<_, i64>(5)? != 0 }),
             )
             .optional()
     }
@@ -149,6 +153,12 @@ impl Db {
             .flatten()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// Mailboxes of an account whose renumbering could not be reconciled.
+    pub fn unreconciled(&self, account: &str) -> Vec<String> {
+        let Ok(mut st) = self.conn.prepare("SELECT mailbox FROM cursors WHERE account=?1 AND unreconciled=1") else { return Vec::new() };
+        st.query_map([account], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default()
     }
 
     pub fn has_message(&self, account: &str, mailbox: &str, uidvalidity: u32, uid: u32) -> rusqlite::Result<bool> {
@@ -325,8 +335,8 @@ impl Writes<'_> {
     pub fn cursor(&self, account: &str, mailbox: &str, c: &Cursor) -> rusqlite::Result<()> {
         tick(self.fault)?;
         self.tx.execute(
-            "INSERT OR REPLACE INTO cursors VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![account, mailbox, c.uidvalidity, c.last_uid, c.gap_next, c.gap_end, c.horizon],
+            "INSERT OR REPLACE INTO cursors VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![account, mailbox, c.uidvalidity, c.last_uid, c.reconcile_below, c.reconciled, c.horizon, c.unreconciled as i64],
         )?;
         Ok(())
     }

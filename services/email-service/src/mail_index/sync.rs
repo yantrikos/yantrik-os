@@ -15,6 +15,8 @@ pub const SENT_DAYS: i64 = 365;
 /// change has something to match against instead of reading the whole mailbox as new.
 pub const INBOX_FIRST: u32 = 200;
 pub const REREAD: u32 = 500;
+/// Headers read in a reconciliation without reaching known ground, before it is given up.
+pub const RECONCILE_CAP: u32 = 5000;
 
 /// What a sync knows about an account.
 pub struct AccountView {
@@ -117,11 +119,14 @@ fn plan_mailbox(
     let uv = sel.uidvalidity;
     let server_last = sel.uid_next.saturating_sub(1);
     let cursor = db.cursor(&acct.id, mailbox).map_err(|e| e.to_string())?;
-    let auth_of = |h: &Header| auth::authenticated(&h.auth_results, &acct.trusted, &acct.imap_host, &acct.email);
+    let auth_of = |h: &Header| {
+        let from = (h.from_count == 1).then_some(h.from.as_str());
+        auth::authenticated(&h.auth_results, &acct.trusted, &acct.imap_host, &acct.email, from)
+    };
 
-    // What is read this call, and where the cursor goes. A rollover reads the newest REREAD and
-    // leaves the older part as a gap, read by later calls; the old index rows stay for matching
-    // until the gap is closed.
+    // What is read this call, and where the cursor goes. A rollover reads the newest REREAD; if
+    // that does not reach known ground the mailbox is *reconciling*: the old rows stay and later
+    // calls read below the lowest UID read, until known ground is reached or the cap is.
     let (headers, signal_ok, reconcile, mut cur) = match cursor {
         None => {
             // First sync: the cursor goes to the end, and nothing is announced.
@@ -136,42 +141,38 @@ fn plan_mailbox(
             (headers, false, false, Cursor { uidvalidity: uv, last_uid: last, ..Cursor::default() })
         }
         Some(c) if c.uidvalidity == uv && server_last > c.last_uid => {
+            // New mail above the cursor takes the ordinary path, reconciling or not: it never
+            // overlaps what a reconciliation reads, which is all below the old end.
             let first = c.last_uid + 1;
             let end = server_last.min(first.saturating_add(PER_CALL - 1));
             let mut headers = src.uid_range(first, end)?;
             headers.retain(|h| h.uid >= first && h.uid <= end);
             headers.truncate(PER_CALL as usize);
-            plan.more |= end < server_last || c.gap_next > 0;
+            plan.more |= end < server_last || (c.reconcile_below > 1 && !c.unreconciled);
             (headers, true, false, Cursor { last_uid: end, ..c })
         }
-        Some(c) if c.uidvalidity == uv && c.gap_next > 0 && c.gap_next <= c.gap_end => {
-            let end = c.gap_end.min(c.gap_next.saturating_add(PER_CALL - 1));
-            let mut headers = src.uid_range(c.gap_next, end)?;
-            headers.retain(|h| h.uid >= c.gap_next && h.uid <= end);
-            headers.truncate(PER_CALL as usize);
-            let done = end >= c.gap_end;
-            plan.more |= !done;
-            let next = if done { Cursor { gap_next: 0, gap_end: 0, ..c } } else { Cursor { gap_next: end + 1, ..c } };
-            (headers, true, true, next)
+        Some(c) if c.uidvalidity == uv && c.reconcile_below > 1 && !c.unreconciled => {
+            let mut headers = src.before(c.reconcile_below, REREAD)?;
+            headers.retain(|h| h.uid < c.reconcile_below);
+            headers.truncate(REREAD as usize);
+            (headers, true, true, c)
         }
         Some(c) if c.uidvalidity == uv => return Ok(()),
         Some(c) => {
             let headers = src.newest(REREAD)?;
             let last = headers.iter().map(|h| h.uid).max().unwrap_or(0).max(server_last);
-            let lowest = headers.iter().map(|h| h.uid).min().unwrap_or(0);
-            // Not everything was read: the part below what was read is the gap.
-            let gap = headers.len() >= REREAD as usize && lowest > 1;
             // A mail that matches nothing is new only if it is not older than what the index has
             // ever held: its oldest row, else the last good sync (kept from an earlier rollover
-            // whose gap is still open).
+            // that is still reconciling).
             let held = db.old_messages(&acct.id, mailbox, uv).map_err(|e| e.to_string())?;
             let mut horizon = held.iter().map(|o| o.internal_date).min().or_else(|| db.status(&acct.id).0).unwrap_or(now);
-            if c.gap_next > 0 {
+            if c.reconcile_below > 0 {
                 horizon = horizon.min(c.horizon);
             }
-            plan.more |= gap;
-            let (gap_next, gap_end) = if gap { (1, lowest - 1) } else { (0, 0) };
-            (headers, true, true, Cursor { uidvalidity: uv, last_uid: last, gap_next, gap_end, horizon })
+            // The whole mailbox fits in this read when it is short: nothing lies below it.
+            let whole = headers.len() < REREAD as usize;
+            let below = if whole { 0 } else { headers.iter().map(|h| h.uid).min().unwrap_or(0) };
+            (headers, true, true, Cursor { uidvalidity: uv, last_uid: last, reconcile_below: below, reconciled: 0, horizon, unreconciled: false })
         }
     };
     let horizon = cur.horizon;
@@ -179,12 +180,14 @@ fn plan_mailbox(
     // A re-read header is first matched on all three of date, size and message id; only what is
     // left is judged new or unclear.
     let mut verdicts: Vec<Option<bool>> = vec![None; headers.len()]; // Some(false) = settled, Some(true) = review
+    let mut full_matches = 0;
     if reconcile {
         for (i, h) in headers.iter().enumerate() {
             if let Some(p) = old.iter().position(|o| agree(o, h) == 3) {
                 let o = old.remove(p);
                 plan.renumber.push((mailbox.to_string(), o, uv, h.uid));
                 verdicts[i] = Some(false);
+                full_matches += 1;
             }
         }
         for (i, h) in headers.iter().enumerate() {
@@ -259,8 +262,29 @@ fn plan_mailbox(
             }
         }
     }
-    // The old rows are needed until every header has been re-read.
-    if reconcile && cur.gap_next == 0 {
+    // Known ground: a header matched an old row on all three, or the oldest header read is older
+    // than the horizon, or nothing lies below. Until then the old rows are kept and the next call
+    // reads further down; after RECONCILE_CAP headers the rest is declared unreconciled.
+    if reconcile && cur.reconcile_below > 0 || reconcile && headers.is_empty() {
+        let lowest = headers.iter().map(|h| h.uid).min();
+        let reached = full_matches > 0 || headers.iter().any(|h| h.internal_date < horizon);
+        cur.reconciled = cur.reconciled.saturating_add(headers.len() as u32);
+        match lowest {
+            Some(l) if !reached && l > 1 => {
+                cur.reconcile_below = l;
+                if cur.reconciled >= RECONCILE_CAP {
+                    cur.unreconciled = true;
+                } else {
+                    plan.more = true;
+                }
+            }
+            _ => {
+                cur.reconcile_below = 0;
+                plan.purge.push((mailbox.to_string(), uv));
+            }
+        }
+    } else if reconcile {
+        // The whole mailbox was read.
         plan.purge.push((mailbox.to_string(), uv));
     }
     cur.uidvalidity = uv;

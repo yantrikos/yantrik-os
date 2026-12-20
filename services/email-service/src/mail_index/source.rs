@@ -14,6 +14,8 @@ pub struct Header {
     pub thread_key: String,
     /// Bare, lower-cased.
     pub from: String,
+    /// How many mailboxes the From header names. Only a message with exactly one can be vouched for.
+    pub from_count: usize,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub subject: String,
@@ -37,6 +39,9 @@ pub trait MailSource {
     fn uid_range(&mut self, first: u32, last: u32) -> Result<Vec<Header>, String>;
     /// The newest `count` messages of the selected mailbox.
     fn newest(&mut self, count: u32) -> Result<Vec<Header>, String>;
+    /// Up to `count` of the messages with a UID below `uid`, the highest first. Empty when there
+    /// are none (UID 1 has been passed).
+    fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String>;
     /// The Sent mailbox's name, when the account has one.
     fn sent_mailbox(&mut self) -> Result<Option<String>, String>;
 }
@@ -77,13 +82,15 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         .or_else(|| first("In-Reply-To").map(|v| bare(&v)).filter(|v| !v.is_empty()))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| message_id.clone());
+    let from = first("From").map(|v| addresses(&v)).unwrap_or_default();
     let content_type = first("Content-Type").unwrap_or_default().to_ascii_lowercase();
     let precedence = first("Precedence").unwrap_or_default().trim().to_ascii_lowercase();
     Header {
         uid,
         message_id,
         thread_key,
-        from: first("From").map(|v| addresses(&v)).and_then(|a| a.into_iter().next()).unwrap_or_default(),
+        from: from.first().cloned().unwrap_or_default(),
+        from_count: from.len(),
         to: all("To").iter().flat_map(|v| addresses(v)).collect(),
         cc: all("Cc").iter().flat_map(|v| addresses(v)).collect(),
         subject: first("Subject").unwrap_or_default().chars().take(SUBJECT_CAP).collect(),
@@ -152,6 +159,23 @@ impl MailSource for ImapSource {
         let start = self.exists.saturating_sub(count - 1).max(1);
         let fetched = self.session.fetch(format!("{start}:{}", self.exists), QUERY).map_err(|e| format!("IMAP FETCH failed: {e}"))?;
         Ok(headers_of(fetched.iter()))
+    }
+
+    fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String> {
+        // A window of UIDs below `uid`, doubled while it holds nothing (UIDs can be sparse).
+        let (mut width, mut tries) = (count.max(1), 0);
+        while uid > 1 && tries < 12 {
+            let lo = uid.saturating_sub(width).max(1);
+            let mut found = self.uid_range(lo, uid - 1)?;
+            if !found.is_empty() || lo == 1 {
+                found.sort_by_key(|h| std::cmp::Reverse(h.uid));
+                found.truncate(count as usize);
+                return Ok(found);
+            }
+            width = width.saturating_mul(2);
+            tries += 1;
+        }
+        Ok(Vec::new())
     }
 
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {

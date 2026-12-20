@@ -133,7 +133,10 @@ impl MailAdapter {
             .iter()
             .map(|a| {
                 let (last_sync, last_error) = db.as_ref().map(|d| d.status(&a.id)).unwrap_or((None, None));
-                json!({ "account": a.id, "last_sync": last_sync, "last_error": last_error })
+                json!({
+                    "account": a.id, "last_sync": last_sync, "last_error": last_error,
+                    "rollover_unreconciled": db.as_ref().map(|d| d.unreconciled(&a.id)).unwrap_or_default(),
+                })
             })
             .collect();
         Ok(json!({
@@ -168,7 +171,10 @@ impl MailAdapter {
                 sync::sync_account(&db, &view, &own, src.as_mut(), now(), generation)
             };
             match run() {
-                Ok(r) if r.disabled => break,
+                Ok(r) if r.disabled => {
+                    results.push(json!({ "account": a.id, "ok": false, "stale": true }));
+                    break;
+                }
                 Ok(r) => {
                     db.set_status(&a.id, now(), None);
                     more |= r.more;
@@ -186,8 +192,10 @@ impl MailAdapter {
         if !db.enabled() {
             return Ok(json!({ "status": "disabled" }));
         }
-        let interrupted = db.generation() != generation;
+        if db.generation() != generation {
+            return Ok(json!({ "status": "restarted" }));
+        }
         tracing::info!(accounts = accounts.len(), new_signals = total, more, "mail adapter synced");
-        Ok(json!({ "status": "ok", "more": more || interrupted, "interrupted": interrupted, "new_signals": total, "accounts": results }))
+        Ok(json!({ "status": "ok", "more": more, "new_signals": total, "accounts": results }))
     }
 }

@@ -73,6 +73,13 @@ impl MailSource for Fake {
         }
         Ok(m.split_off(skip))
     }
+    fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String> {
+        let w = self.world.lock().unwrap();
+        let mut m: Vec<Header> = w.boxes.get(&self.selected).map(|b| b.msgs.iter().filter(|h| h.uid < uid).cloned().collect()).unwrap_or_default();
+        m.sort_by_key(|h| std::cmp::Reverse(h.uid));
+        m.truncate(count as usize);
+        Ok(m)
+    }
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
         Ok(Some("Sent".into()))
     }
@@ -104,6 +111,7 @@ impl Drop for Dir {
 fn mail(uid: u32, from: &str, date: i64) -> Header {
     Header {
         uid,
+        from_count: 1,
         message_id: format!("m{uid}-{date}@x"),
         thread_key: format!("m{uid}-{date}@x"),
         from: from.into(),
@@ -485,7 +493,7 @@ fn a_renumbering_does_not_announce_mail_the_index_never_held() {
     }
     assert_eq!(r.sync().unwrap(), 0, "old mail was announced as new");
     assert!(r.pending().is_empty());
-    assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| (c.uidvalidity, c.last_uid, c.gap_next)), Some((2, 5400, 0)));
+    assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| (c.uidvalidity, c.last_uid, c.reconcile_below)), Some((2, 5400, 0)));
 }
 
 // Finding 3.
@@ -599,4 +607,78 @@ fn mail_at_the_horizon_is_asked_about_and_not_announced_as_fresh() {
     r.sync().unwrap();
     let p = r.pending();
     assert!(p.iter().all(|s| s["needs_review"] == true), "an ordinary signal for old mail: {p:?}");
+}
+
+// Round 3, finding 1: the whole call says `restarted` when the switch is on again, and the next
+// sync is the silent first sync.
+#[test]
+fn a_call_that_was_reset_underneath_it_says_restarted_and_the_next_sync_is_silent() {
+    let dir = Dir::new("restarted");
+    let world: Shared = Arc::new(Mutex::new(World::default()));
+    let a = MailAdapter::new(&dir.0.join("email.json"), Box::new(FakeConnector(world.clone(), Default::default())));
+    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
+    call(&a, method::SYNC, json!({}));
+    world.lock().unwrap().put("INBOX", mail(2, "new@x.org", T));
+    let path = dir.0.join("mail-index.db");
+    world.lock().unwrap().after_read = Some(Arc::new(move || {
+        let db = Db::open(&path).unwrap();
+        db.set_enabled(false).unwrap();
+        db.set_enabled(true).unwrap();
+    }));
+    assert_eq!(call(&a, method::SYNC, json!({}))["status"], "restarted");
+    world.lock().unwrap().after_read = None;
+    assert_eq!(call(&a, method::PENDING, json!({}))["signals"], json!([]));
+    let again = call(&a, method::SYNC, json!({}));
+    assert_eq!(again["new_signals"], 0, "the first sync after a reset announces nothing");
+}
+
+// Round 3, finding 2: the cap states its uncertainty and stops.
+#[test]
+fn a_renumbering_that_never_reaches_known_ground_stops_at_the_cap_and_says_so() {
+    let (_dir, a, world) = adapter("cap");
+    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
+    call(&a, method::SYNC, json!({}));
+    {
+        let mut w = world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        inbox.msgs.clear();
+        for u in 1..=6000u32 {
+            inbox.msgs.push(mail(u, "n@x.org", T + u as i64));
+        }
+    }
+    let mut total = 0;
+    for _ in 0..30 {
+        let out = call(&a, method::SYNC, json!({}));
+        total += out["new_signals"].as_u64().unwrap();
+        if out["more"] == false {
+            break;
+        }
+    }
+    assert_eq!(total, 5000, "nothing beyond the cap is announced");
+    let d = call(&a, method::ADAPTER_DESCRIBE, json!({}));
+    assert_eq!(d["accounts"][0]["rollover_unreconciled"], json!(["INBOX"]));
+    assert_eq!(call(&a, method::SYNC, json!({}))["new_signals"], 0);
+}
+
+// Round 3, finding 4: a pass is for this message's From domain.
+#[test]
+fn a_pass_for_another_domain_or_for_a_message_with_two_froms_is_not_a_pass() {
+    let r = Rig::new("hdrfrom");
+    r.add("Sent", sent(1, "friend@x.org"));
+    r.sync().unwrap();
+    let mut other = mail(1, "friend@x.org", T);
+    other.auth_results = vec!["mx.example.org; dmarc=pass header.from=a.example".into()];
+    let mut none = mail(2, "friend@x.org", T + 1);
+    none.auth_results = vec!["mx.example.org; dmarc=pass".into()];
+    let mut two = mail(3, "friend@x.org", T + 2);
+    two.from_count = 2;
+    let ok = mail(4, "friend@x.org", T + 3);
+    for h in [other, none, two, ok] {
+        r.add("INBOX", h);
+    }
+    r.sync().unwrap();
+    assert_eq!(r.senders(), vec!["stranger", "stranger", "stranger", "known"]);
 }
