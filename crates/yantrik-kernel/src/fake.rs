@@ -31,6 +31,8 @@ pub struct Fake {
     pub drop_ack: Cell<bool>,
     /// `ack` answers Ok(0) and settles nothing.
     pub settle_none: Cell<bool>,
+    /// `ack` settles at most this many of the identities named (a partial acknowledgement).
+    pub settle_at_most: Cell<Option<usize>>,
     /// Items the fake holds that it cannot read (reported, never offered).
     pub unreadable: Cell<usize>,
     pub describes: Cell<usize>,
@@ -74,7 +76,15 @@ impl Adapter for Fake {
         }
         let mut held = self.held.borrow_mut();
         let before = held.len();
-        held.retain(|s| !identities.contains(&s.identity));
+        let mut room = self.settle_at_most.get().unwrap_or(usize::MAX);
+        held.retain(|s| {
+            if room > 0 && identities.contains(&s.identity) {
+                room -= 1;
+                false
+            } else {
+                true
+            }
+        });
         Ok(before - held.len())
     }
 }

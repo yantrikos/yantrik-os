@@ -192,3 +192,34 @@ fn an_ack_that_settles_nothing_stops_and_a_partial_one_goes_on() {
     let r = pump(&c, NOW, ON, &f, Budget { batches: 5, sync_due: false });
     assert_eq!((r.acked, r.stop), (120, Stop::Empty));
 }
+
+/// Round 3: a write to `agenda` or `agenda_evidence` that does nothing fails the batch whole.
+#[test]
+fn an_ignored_write_to_the_agenda_or_its_evidence_fails_the_batch_and_acks_nothing() {
+    for table in ["agenda", "agenda_evidence"] {
+        let c = mem();
+        c.execute_batch(&format!("CREATE TRIGGER skip BEFORE INSERT ON {table} BEGIN SELECT RAISE(IGNORE); END;")).unwrap();
+        let f = three();
+        let r = pump(&c, NOW, ON, &f, ONE);
+        assert_eq!((r.stop, r.taken, r.acked), (Stop::Failed(Step::Take), 0, 0), "{table}");
+        assert_eq!(f.acks.get(), 0, "{table}");
+        assert_eq!(f.held.borrow().len(), 3);
+        assert_eq!(dump_all(&c).iter().map(|(_, rows)| rows.len()).sum::<usize>(), 0, "{table}: nothing in any table");
+    }
+}
+
+/// Round 3: the fake settles one of each batch; the pump goes on, the next batch offers the rest,
+/// and the totals add up.
+#[test]
+fn a_partial_acknowledgement_carries_on_and_the_totals_add_up() {
+    let c = mem();
+    let f = Fake::holding((0..5).map(|i| sig(&format!("m{i}"), "g")).collect());
+    f.settle_at_most.set(Some(1));
+    let r = pump(&c, NOW, ON, &f, Budget { batches: 10, sync_due: false });
+    assert_eq!((r.batches, r.acked, r.stop), (5, 5, Stop::Empty));
+    assert_eq!(r.taken, 5 + 4 + 3 + 2 + 1, "each batch offers the rest again");
+    assert!(f.held.borrow().is_empty());
+    assert_eq!((count(&c, "signals_taken"), count(&c, "agenda"), count(&c, "agenda_evidence")), (5, 1, 5));
+    let r = pump(&c, NOW + 1.0, ON, &f, Budget { batches: 2, sync_due: false });
+    assert_eq!((r.batches, r.stop), (0, Stop::Empty));
+}

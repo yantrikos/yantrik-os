@@ -105,16 +105,24 @@ pub fn take(conn: &Connection, now: f64, switches: Switches, signals: &[Signal])
         if new && s.kind == mail::KIND_NEW {
             if store::find(&tx, mail::SOURCE, &entry_id)?.is_none() {
                 store::upsert(&tx, &mail::entry(s), now)?;
+                // A write that did nothing (a skipped insert) must not pass as made.
+                if store::find(&tx, mail::SOURCE, &entry_id)?.is_none() {
+                    return Err(rusqlite::Error::StatementChangedRows(0));
+                }
             }
             // A flagged mail marks an entry the person has not yet acted on, whichever mail came
             // first; one they dismissed, snoozed or closed is left as it was.
             if s.needs_review {
                 store::flag_for_person(&tx, mail::SOURCE, &entry_id, mail::REVIEW_REASON)?;
             }
-            tx.prepare_cached(
-                "INSERT INTO agenda_evidence (source, source_id, namespace, identity, needs_review) VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?
-            .execute(params![mail::SOURCE, entry_id, s.namespace, s.identity, s.needs_review])?;
+            let wrote = tx
+                .prepare_cached(
+                    "INSERT INTO agenda_evidence (source, source_id, namespace, identity, needs_review) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?
+                .execute(params![mail::SOURCE, entry_id, s.namespace, s.identity, s.needs_review])?;
+            if wrote != 1 {
+                return Err(rusqlite::Error::StatementChangedRows(wrote));
+            }
         }
         if !done.contains(&s.identity) {
             done.push(s.identity.clone());
