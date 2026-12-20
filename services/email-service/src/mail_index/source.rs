@@ -99,8 +99,12 @@ pub(super) fn strict_date(text: &str) -> Option<i64> {
         return None;
     }
     let mut tokens: Vec<&str> = text.split_whitespace().collect();
+    // A weekday, when there is one, is one of the seven names and must be that date's own.
+    let mut weekday = None;
     if tokens.first().is_some_and(|t| t.ends_with(',')) {
-        tokens.remove(0);
+        let name = tokens.remove(0).trim_end_matches(',');
+        let days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        weekday = Some(days.iter().position(|d| name.eq_ignore_ascii_case(d))?);
     }
     let [day, month, year, time, zone] = tokens[..] else { return None };
     let num = |t: &str, max_len: usize| -> Option<u32> {
@@ -109,9 +113,11 @@ pub(super) fn strict_date(text: &str) -> Option<i64> {
     let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let month = months.iter().position(|m| month.eq_ignore_ascii_case(m))? as u32 + 1;
     let mut clock = time.split(':');
-    let (h, m) = (num(clock.next()?, 2)?, num(clock.next()?, 2)?);
+    // Hour, minute and second are two digits each.
+    let two = |t: &str| if t.len() == 2 { num(t, 2) } else { None };
+    let (h, m) = (two(clock.next()?)?, two(clock.next()?)?);
     let sec = match clock.next() {
-        Some(s) => num(s, 2)?,
+        Some(s) => two(s)?,
         None => 0,
     };
     if clock.next().is_some() || year.len() != 4 {
@@ -138,6 +144,10 @@ pub(super) fn strict_date(text: &str) -> Option<i64> {
         _ => return None,
     };
     let date = chrono::NaiveDate::from_ymd_opt(num(year, 4)? as i32, month, num(day, 2)?)?;
+    // The weekday of the date as written, in its own zone, before the conversion to UTC.
+    if weekday.is_some_and(|w| chrono::Datelike::weekday(&date).num_days_from_monday() as usize != w) {
+        return None;
+    }
     let at = date.and_hms_opt(h, m, sec)?;
     Some(at.and_utc().timestamp() - offset)
 }

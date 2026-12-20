@@ -471,3 +471,33 @@ fn a_date_with_a_non_ascii_character_is_none_and_never_panics() {
     assert_eq!(h.received_by.as_deref(), Some(SERVER));
     assert_eq!(super::super::auth::authenticated(&h, super::super::profiles::for_host("imap.hostinger.com")).as_str(), "unknown");
 }
+
+// Round 4: a weekday must be the date's own, and the clock fields are two digits.
+#[test]
+fn a_wrong_weekday_or_a_short_clock_field_is_unknown_and_the_valid_forms_still_pass() {
+    let t = fixture_time();
+    let dated = |d: &str| FIXTURE.replacen("Sun, 20 Dec 2026 04:46:25 +0000 (UTC)", d, 1);
+    for (case, d) in [
+        ("wrong weekday", "Mon, 20 Dec 2026 04:46:25 +0000"),
+        ("unknown weekday", "Xyz, 20 Dec 2026 04:46:25 +0000"),
+        ("long weekday name", "Sunday, 20 Dec 2026 04:46:25 +0000"),
+        ("one-digit hour", "Sun, 20 Dec 2026 4:46:25 +0000"),
+        ("one-digit minute", "Sun, 20 Dec 2026 04:6:25 +0000"),
+        ("one-digit second", "Sun, 20 Dec 2026 04:46:5 +0000"),
+    ] {
+        assert_eq!(verdict(&dated(d), t), "unknown", "{case}");
+    }
+    for (case, d) in [
+        ("any letter case", "SUN, 20 Dec 2026 04:46:25 +0000"),
+        ("no weekday", "20 Dec 2026 04:46:25 +0000"),
+        ("no seconds", "Sun, 20 Dec 2026 04:46 +0000"),
+    ] {
+        assert_eq!(verdict(&dated(d), t), "pass", "{case}");
+    }
+    // Just after midnight at +0530 the local date is Monday the 21st while UTC is still Sunday.
+    use super::super::source::strict_date;
+    let utc = strict_date("Sun, 20 Dec 2026 18:40:00 +0000").unwrap();
+    assert_eq!(strict_date("Mon, 21 Dec 2026 00:10:00 +0530"), Some(utc), "the weekday of the local date");
+    assert_eq!(verdict(&dated("Mon, 21 Dec 2026 00:10:00 +0530"), utc), "pass");
+    assert_eq!(strict_date("Sun, 21 Dec 2026 00:10:00 +0530"), None, "the weekday of the UTC date is not the one written");
+}
