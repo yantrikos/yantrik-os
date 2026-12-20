@@ -5,7 +5,7 @@
 use yantrik_ipc_contracts::email::{MailAuth, MailSender, MailSignal};
 
 use super::auth::{self, Auth};
-use super::db::{Db, Known, MessageRow};
+use super::db::{Cursor, Db, Known, MessageRow};
 use super::source::{Header, MailSource};
 
 pub const PER_CALL: u32 = 500;
@@ -46,7 +46,7 @@ struct Plan {
     wrote: Vec<(String, i64)>,
     received: Vec<(String, i64)>,
     signals: Vec<(String, u32, u32, serde_json::Value)>,
-    cursors: Vec<(String, u32, u32)>,
+    cursors: Vec<(String, Cursor)>,
     more: bool,
 }
 
@@ -82,6 +82,7 @@ pub fn sync_account(
     own: &[String],
     src: &mut dyn MailSource,
     now: i64,
+    generation: i64,
 ) -> Result<Report, String> {
     // Sent first, so a mail from someone the person has just written to for the first time is
     // judged with that mail counted.
@@ -94,7 +95,7 @@ pub fn sync_account(
     for (name, role) in &mailboxes {
         plan_mailbox(db, acct, own, src, now, name, *role, &mut plan)?;
     }
-    let wrote = apply(db, acct, &plan, now).map_err(|e| format!("could not write the index: {e}"))?;
+    let wrote = apply(db, acct, &plan, now, generation).map_err(|e| format!("could not write the index: {e}"))?;
     if !wrote {
         return Ok(Report { new_signals: 0, more: false, disabled: true });
     }
@@ -118,7 +119,10 @@ fn plan_mailbox(
     let cursor = db.cursor(&acct.id, mailbox).map_err(|e| e.to_string())?;
     let auth_of = |h: &Header| auth::authenticated(&h.auth_results, &acct.trusted, &acct.imap_host, &acct.email);
 
-    let (headers, signal_ok, new_last, rollover) = match cursor {
+    // What is read this call, and where the cursor goes. A rollover reads the newest REREAD and
+    // leaves the older part as a gap, read by later calls; the old index rows stay for matching
+    // until the gap is closed.
+    let (headers, signal_ok, reconcile, mut cur) = match cursor {
         None => {
             // First sync: the cursor goes to the end, and nothing is announced.
             let mut headers = match role {
@@ -129,45 +133,53 @@ fn plan_mailbox(
                 headers.retain(|h| h.internal_date >= now - SENT_DAYS * 86_400);
             }
             let last = headers.iter().map(|h| h.uid).max().unwrap_or(0).max(server_last);
-            (headers, false, last, false)
+            (headers, false, false, Cursor { uidvalidity: uv, last_uid: last, ..Cursor::default() })
         }
-        Some((old_uv, last)) if old_uv == uv => {
-            if server_last <= last {
-                return Ok(());
-            }
-            let first = last + 1;
+        Some(c) if c.uidvalidity == uv && server_last > c.last_uid => {
+            let first = c.last_uid + 1;
             let end = server_last.min(first.saturating_add(PER_CALL - 1));
             let mut headers = src.uid_range(first, end)?;
             headers.retain(|h| h.uid >= first && h.uid <= end);
             headers.truncate(PER_CALL as usize);
-            plan.more |= end < server_last;
-            (headers, true, end, false)
+            plan.more |= end < server_last || c.gap_next > 0;
+            (headers, true, false, Cursor { last_uid: end, ..c })
         }
-        Some(_) => {
+        Some(c) if c.uidvalidity == uv && c.gap_next > 0 && c.gap_next <= c.gap_end => {
+            let end = c.gap_end.min(c.gap_next.saturating_add(PER_CALL - 1));
+            let mut headers = src.uid_range(c.gap_next, end)?;
+            headers.retain(|h| h.uid >= c.gap_next && h.uid <= end);
+            headers.truncate(PER_CALL as usize);
+            let done = end >= c.gap_end;
+            plan.more |= !done;
+            let next = if done { Cursor { gap_next: 0, gap_end: 0, ..c } } else { Cursor { gap_next: end + 1, ..c } };
+            (headers, true, true, next)
+        }
+        Some(c) if c.uidvalidity == uv => return Ok(()),
+        Some(c) => {
             let headers = src.newest(REREAD)?;
             let last = headers.iter().map(|h| h.uid).max().unwrap_or(0).max(server_last);
-            (headers, true, last, true)
+            let lowest = headers.iter().map(|h| h.uid).min().unwrap_or(0);
+            // Not everything was read: the part below what was read is the gap.
+            let gap = headers.len() >= REREAD as usize && lowest > 1;
+            // A mail that matches nothing is new only if it is not older than what the index has
+            // ever held: its oldest row, else the last good sync (kept from an earlier rollover
+            // whose gap is still open).
+            let held = db.old_messages(&acct.id, mailbox, uv).map_err(|e| e.to_string())?;
+            let mut horizon = held.iter().map(|o| o.internal_date).min().or_else(|| db.status(&acct.id).0).unwrap_or(now);
+            if c.gap_next > 0 {
+                horizon = horizon.min(c.horizon);
+            }
+            plan.more |= gap;
+            let (gap_next, gap_end) = if gap { (1, lowest - 1) } else { (0, 0) };
+            (headers, true, true, Cursor { uidvalidity: uv, last_uid: last, gap_next, gap_end, horizon })
         }
     };
-
-    // On a rollover, a mail that matches nothing is new only if it is not older than what the
-    // index has ever held: the oldest old row, or else the last good sync.
-    let horizon = if rollover {
-        db.old_messages(&acct.id, mailbox, uv)
-            .map_err(|e| e.to_string())?
-            .iter()
-            .map(|o| o.internal_date)
-            .min()
-            .or_else(|| db.status(&acct.id).0)
-            .unwrap_or(now)
-    } else {
-        i64::MIN
-    };
-    let mut old = if rollover { db.old_messages(&acct.id, mailbox, uv).map_err(|e| e.to_string())? } else { Vec::new() };
-    // On a rollover a header is first matched on all three of date, size and message id; only what
-    // is left is judged new or unclear.
+    let horizon = cur.horizon;
+    let mut old = if reconcile { db.old_messages(&acct.id, mailbox, uv).map_err(|e| e.to_string())? } else { Vec::new() };
+    // A re-read header is first matched on all three of date, size and message id; only what is
+    // left is judged new or unclear.
     let mut verdicts: Vec<Option<bool>> = vec![None; headers.len()]; // Some(false) = settled, Some(true) = review
-    if rollover {
+    if reconcile {
         for (i, h) in headers.iter().enumerate() {
             if let Some(p) = old.iter().position(|o| agree(o, h) == 3) {
                 let o = old.remove(p);
@@ -203,7 +215,10 @@ fn plan_mailbox(
                 if !h.from.is_empty() {
                     plan.received.push((h.from.clone(), h.internal_date));
                 }
-                let announce = verdicts[i] == Some(true) || h.internal_date >= horizon;
+                // Older than the horizon: indexed, not announced. At the horizon itself the date
+                // cannot say old from late, so the person is asked.
+                let at_horizon = reconcile && verdicts[i].is_none() && h.internal_date == horizon;
+                let announce = !reconcile || verdicts[i] == Some(true) || h.internal_date >= horizon;
                 if signal_ok && announce {
                     let written = db.written_to(&acct.id, &h.from) || plan.wrote.iter().any(|(a, _)| *a == h.from);
                     // `self` and `known` both need the server's pass: a From line proves nothing.
@@ -237,24 +252,27 @@ fn plan_mailbox(
                         },
                         list_mail: h.list_mail,
                         has_attachments: h.has_attachments,
-                        needs_review: verdicts[i] == Some(true),
+                        needs_review: verdicts[i] == Some(true) || at_horizon,
                     };
                     plan.signals.push((mailbox.to_string(), uv, h.uid, serde_json::to_value(&s).unwrap_or_default()));
                 }
             }
         }
     }
-    if rollover {
+    // The old rows are needed until every header has been re-read.
+    if reconcile && cur.gap_next == 0 {
         plan.purge.push((mailbox.to_string(), uv));
     }
-    plan.cursors.push((mailbox.to_string(), uv, new_last));
+    cur.uidvalidity = uv;
+    plan.cursors.push((mailbox.to_string(), cur));
     Ok(())
 }
 
-/// `false` when the adapter was switched off before the writes: then nothing is written.
-fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64) -> rusqlite::Result<bool> {
+/// `false` when the adapter was switched off, or reset, before the writes: then nothing is written.
+fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64, generation: i64) -> rusqlite::Result<bool> {
     let w = db.begin()?;
-    if !w.enabled() {
+    // The switch off, or off and on again, since this sync began: its plan is stale.
+    if !w.enabled() || w.generation() != generation {
         return Ok(false);
     }
     for (mailbox, old, uv, uid) in &plan.renumber {
@@ -275,8 +293,8 @@ fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64) -> rusqlite::Result
     for (mailbox, uv, uid, s) in &plan.signals {
         w.signal(&acct.id, mailbox, *uv, *uid, s, now)?;
     }
-    for (mailbox, uv, last) in &plan.cursors {
-        w.cursor(&acct.id, mailbox, *uv, *last)?;
+    for (mailbox, c) in &plan.cursors {
+        w.cursor(&acct.id, mailbox, c)?;
     }
     w.commit()?;
     Ok(true)

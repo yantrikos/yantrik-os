@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS pending_signals (
 );
 CREATE TABLE IF NOT EXISTS cursors (
   account TEXT NOT NULL, mailbox TEXT NOT NULL, uidvalidity INTEGER NOT NULL, last_uid INTEGER NOT NULL,
+  gap_next INTEGER NOT NULL DEFAULT 0, gap_end INTEGER NOT NULL DEFAULT 0, horizon INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (account, mailbox)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -59,6 +60,17 @@ pub struct Known {
     pub message_id: String,
     pub internal_date: i64,
     pub size: u32,
+}
+
+/// Where a mailbox has been read to. After a UIDVALIDITY change `gap_next..=gap_end` is the part
+/// not yet re-read, and `horizon` is the internal date below which unmatched mail is not new.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Cursor {
+    pub uidvalidity: u32,
+    pub last_uid: u32,
+    pub gap_next: u32,
+    pub gap_end: u32,
+    pub horizon: i64,
 }
 
 pub struct Db {
@@ -110,13 +122,33 @@ impl Db {
             }
         }
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('enabled', ?1)", [if on { "1" } else { "0" }])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('generation', CAST(COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='generation'), 0) + 1 AS TEXT))",
+            [],
+        )?;
         tx.commit()
     }
 
-    pub fn cursor(&self, account: &str, mailbox: &str) -> rusqlite::Result<Option<(u32, u32)>> {
+    pub fn cursor(&self, account: &str, mailbox: &str) -> rusqlite::Result<Option<Cursor>> {
         self.conn
-            .query_row("SELECT uidvalidity, last_uid FROM cursors WHERE account=?1 AND mailbox=?2", params![account, mailbox], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT uidvalidity, last_uid, gap_next, gap_end, horizon FROM cursors WHERE account=?1 AND mailbox=?2",
+                params![account, mailbox],
+                |r| Ok(Cursor { uidvalidity: r.get(0)?, last_uid: r.get(1)?, gap_next: r.get(2)?, gap_end: r.get(3)?, horizon: r.get(4)? }),
+            )
             .optional()
+    }
+
+    /// Changes whenever the adapter is switched on or off, so a sync that began before a reset
+    /// can tell that its plan is stale even if the switch is on again.
+    pub fn generation(&self) -> i64 {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key='generation'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn has_message(&self, account: &str, mailbox: &str, uidvalidity: u32, uid: u32) -> rusqlite::Result<bool> {
@@ -219,6 +251,16 @@ impl Writes<'_> {
             == Some("1")
     }
 
+    pub fn generation(&self) -> i64 {
+        self.tx
+            .query_row("SELECT value FROM settings WHERE key='generation'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
     pub fn commit(self) -> rusqlite::Result<()> {
         self.tx.commit()
     }
@@ -280,11 +322,11 @@ impl Writes<'_> {
         Ok(())
     }
 
-    pub fn cursor(&self, account: &str, mailbox: &str, uidvalidity: u32, last_uid: u32) -> rusqlite::Result<()> {
+    pub fn cursor(&self, account: &str, mailbox: &str, c: &Cursor) -> rusqlite::Result<()> {
         tick(self.fault)?;
         self.tx.execute(
-            "INSERT OR REPLACE INTO cursors VALUES (?1,?2,?3,?4)",
-            params![account, mailbox, uidvalidity, last_uid],
+            "INSERT OR REPLACE INTO cursors VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![account, mailbox, c.uidvalidity, c.last_uid, c.gap_next, c.gap_end, c.horizon],
         )?;
         Ok(())
     }

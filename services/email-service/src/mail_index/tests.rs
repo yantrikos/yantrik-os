@@ -13,7 +13,6 @@ use super::MailAdapter;
 use crate::accounts::Account;
 
 const T: i64 = 1_800_000_000;
-const REAL: &str = "mx.example.org; dmarc=pass header.from=a.example";
 
 #[derive(Default, Clone)]
 struct Box_ {
@@ -79,9 +78,10 @@ impl MailSource for Fake {
     }
 }
 
-struct FakeConnector(Shared);
+struct FakeConnector(Shared, Arc<std::sync::atomic::AtomicUsize>);
 impl Connector for FakeConnector {
     fn open(&self, _: &Account) -> Result<Box<dyn MailSource>, String> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Box::new(Fake { world: self.0.clone(), selected: String::new() }))
     }
 }
@@ -111,7 +111,7 @@ fn mail(uid: u32, from: &str, date: i64) -> Header {
         subject: "hello".into(),
         internal_date: date,
         size: 100 + uid,
-        auth_results: vec![REAL.into()],
+        auth_results: vec![format!("mx.example.org; dmarc=pass header.from={}", from.rsplit('@').next().unwrap_or(""))],
         ..Header::default()
     }
 }
@@ -143,7 +143,7 @@ impl Rig {
     }
     fn sync(&self) -> Result<usize, String> {
         let mut src = Fake { world: self.world.clone(), selected: String::new() };
-        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T).map(|r| r.new_signals)
+        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T, self.db.generation()).map(|r| r.new_signals)
     }
     fn pending(&self) -> Vec<Value> {
         self.db.pending(50).unwrap()
@@ -162,7 +162,7 @@ impl Rig {
 fn adapter(tag: &str) -> (Dir, MailAdapter, Shared) {
     let dir = Dir::new(tag);
     let world: Shared = Arc::new(Mutex::new(World::default()));
-    let a = MailAdapter::new(&dir.0.join("email.json"), Box::new(FakeConnector(world.clone())));
+    let a = MailAdapter::new(&dir.0.join("email.json"), Box::new(FakeConnector(world.clone(), Default::default())));
     (dir, a, world)
 }
 
@@ -434,9 +434,9 @@ fn a_sync_reads_at_most_500_and_says_more_and_one_failing_account_stops_nobody()
         r.add("INBOX", mail(u, "n@x.org", T + u as i64));
     }
     let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
     assert_eq!((rep.new_signals, rep.more), (500, true));
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
     assert_eq!((rep.new_signals, rep.more), (200, false));
 
     let (_d, a, world) = adapter("fail");
@@ -485,7 +485,7 @@ fn a_renumbering_does_not_announce_mail_the_index_never_held() {
     }
     assert_eq!(r.sync().unwrap(), 0, "old mail was announced as new");
     assert!(r.pending().is_empty());
-    assert_eq!(r.db.cursor("a1", "INBOX").unwrap(), Some((2, 5400)));
+    assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| (c.uidvalidity, c.last_uid, c.gap_next)), Some((2, 5400, 0)));
 }
 
 // Finding 3.
@@ -512,7 +512,91 @@ fn switching_off_during_a_sync_wins() {
         Db::open(&path).unwrap().set_enabled(false).unwrap();
     }));
     let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
     assert!(rep.disabled);
     assert_eq!(r.db.state_rows(), 0);
+}
+
+// Round 2, finding 1: a sync that began before a reset must not write after it.
+#[test]
+fn a_sync_that_began_before_a_reset_writes_nothing_and_opens_no_other_account() {
+    let r = Rig::new("reset");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    r.add("INBOX", mail(2, "new@x.org", T));
+    let path = r._dir.0.join("mail-index.db");
+    r.world.lock().unwrap().after_read = Some(Arc::new(move || {
+        let db = Db::open(&path).unwrap();
+        db.set_enabled(false).unwrap();
+        db.set_enabled(true).unwrap();
+    }));
+    let mut src = Fake { world: r.world.clone(), selected: String::new() };
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert!(rep.disabled, "the stale plan was written");
+    assert_eq!(r.db.state_rows(), 0, "a reset mailbox was repopulated");
+    assert!(r.pending().is_empty());
+
+    // Two accounts: after the switch goes off during the first, the second is never opened.
+    let dir = Dir::new("reset2");
+    let world: Shared = Arc::new(Mutex::new(World::default()));
+    let opens: Arc<std::sync::atomic::AtomicUsize> = Default::default();
+    let a = MailAdapter::new(&dir.0.join("email.json"), Box::new(FakeConnector(world.clone(), opens.clone())));
+    call2(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
+    let path = dir.0.join("mail-index.db");
+    world.lock().unwrap().after_read = Some(Arc::new(move || {
+        Db::open(&path).unwrap().set_enabled(false).unwrap();
+    }));
+    let (one, two) = (account(), Account { id: "a2".into(), email: "me2@example.org".into(), ..account() });
+    let out = a.call(method::SYNC, &json!({}), &[one.clone(), two.clone()], &|id| Ok(if id == "a1" { one.clone() } else { two.clone() })).unwrap();
+    assert_eq!(out["status"], "disabled");
+    assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 1, "the second account was opened after the switch went off");
+}
+
+fn call2(a: &MailAdapter, m: &str, p: Value) -> Value {
+    call(a, m, p)
+}
+
+// Round 2, finding 2: a renumbering with a gap announces nothing twice and nothing never.
+#[test]
+fn a_renumbering_with_more_than_500_new_mails_reconciles_over_two_calls() {
+    let r = Rig::new("gap");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    r.world.lock().unwrap().boxes.get_mut("INBOX").unwrap().uv = 2;
+    for u in 2..=502u32 {
+        r.add("INBOX", mail(u, "n@x.org", T + u as i64));
+    }
+    let mut src = Fake { world: r.world.clone(), selected: String::new() };
+    let first = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert_eq!((first.new_signals, first.more), (500, true));
+    assert!(r.db.count("messages") >= 501, "the old index must stay until the gap is closed");
+    let second = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert_eq!((second.new_signals, second.more), (1, false));
+    let third = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert_eq!(third.new_signals, 0);
+    assert_eq!(r.db.count("pending_signals"), 501, "each mail once");
+    let old: i64 = r.db.conn.query_row("SELECT COUNT(*) FROM pending_signals WHERE uid=2 AND uidvalidity=2 OR (uid=1 AND uidvalidity=2)", [], |x| x.get(0)).unwrap();
+    assert_eq!(old, 1, "uid 2 is a new mail and the renumbered old mail is not announced");
+}
+
+// Round 2, finding 3: at the horizon the date cannot say old from late.
+#[test]
+fn mail_at_the_horizon_is_asked_about_and_not_announced_as_fresh() {
+    let r = Rig::new("horizon-eq");
+    for u in 1..=201u32 {
+        r.add("INBOX", mail(u, "old@x.org", T - 5000));
+    }
+    assert_eq!(r.sync().unwrap(), 0);
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        for m in inbox.msgs.iter_mut() {
+            m.uid += 1000;
+        }
+    }
+    r.sync().unwrap();
+    let p = r.pending();
+    assert!(p.iter().all(|s| s["needs_review"] == true), "an ordinary signal for old mail: {p:?}");
 }

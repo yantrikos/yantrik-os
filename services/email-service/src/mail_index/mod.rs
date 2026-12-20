@@ -150,7 +150,12 @@ impl MailAdapter {
         let Some(db) = self.open_if_on()? else { return Ok(json!({ "status": "disabled" })) };
         let own: Vec<String> = accounts.iter().map(|a| a.email.to_ascii_lowercase()).collect();
         let (mut results, mut more, mut total) = (Vec::new(), false, 0usize);
+        let generation = db.generation();
         for a in accounts {
+            // Switched off, or reset, since this sync began: no other account is opened.
+            if !db.enabled() || db.generation() != generation {
+                break;
+            }
             let run = || -> Result<sync::Report, String> {
                 let full = resolve(&a.id).map_err(|e| e.message)?;
                 let mut src = self.connector.open(&full)?;
@@ -160,12 +165,10 @@ impl MailAdapter {
                     imap_host: a.imap_server.clone(),
                     trusted: trusted_ids(&self.config, &a.id, &a.email),
                 };
-                sync::sync_account(&db, &view, &own, src.as_mut(), now())
+                sync::sync_account(&db, &view, &own, src.as_mut(), now(), generation)
             };
             match run() {
-                Ok(r) if r.disabled => {
-                    results.push(json!({ "account": a.id, "ok": true, "disabled": true }));
-                }
+                Ok(r) if r.disabled => break,
                 Ok(r) => {
                     db.set_status(&a.id, now(), None);
                     more |= r.more;
@@ -183,7 +186,8 @@ impl MailAdapter {
         if !db.enabled() {
             return Ok(json!({ "status": "disabled" }));
         }
+        let interrupted = db.generation() != generation;
         tracing::info!(accounts = accounts.len(), new_signals = total, more, "mail adapter synced");
-        Ok(json!({ "status": "ok", "more": more, "new_signals": total, "accounts": results }))
+        Ok(json!({ "status": "ok", "more": more || interrupted, "interrupted": interrupted, "new_signals": total, "accounts": results }))
     }
 }
