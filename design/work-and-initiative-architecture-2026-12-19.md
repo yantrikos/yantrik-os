@@ -493,6 +493,40 @@ Work nobody asked for must not spend money nobody approved.
 - Background work has its own daily budget of requests and tokens, counted by the gateway.
 - When no allowed model has room, policy falls to Notice. That is the floor, not a failure.
 
+### 4.10 The Yantrik kernel: one core with a narrow door
+
+Pranab, 20 December: "Why not have our additional kernel?" Yes, in this sense: the Linux kernel
+stays as it is, and above it the OS gets **one small core of its own** that owns work and
+initiative, with everything else as its callers. It is the part of sections 4.1 to 4.9 that has
+no screen:
+
+| Inside the Yantrik kernel | Outside, calling in |
+|---|---|
+| The ingestion and the agenda | Adapters (each in its own service) |
+| The judge's questions and the policy | Minds and their harnesses |
+| The task runtime: the run store, leases, receipts, deadlines | Apps, as owners of effects |
+| The hand-over and the model pick | The shell: the screen, the cards, the trusted surfaces |
+| The record every view reads | The work tree, the chat panel, notices |
+
+**Its door is a short list of calls,** the same for every caller: offer a signal, start a task,
+claim an attempt, record an intent, settle a receipt, end a task, read the record. Nothing
+reaches the stores any other way.
+
+**Rules that hold from now on:**
+- Kernel code lives in library crates with **no dependency on the UI** (`yantrik-harness`,
+  `yantrik-brain`, and a small `yantrik-kernel` crate for the door). The shell holds only views
+  and trusted surfaces.
+- The kernel never draws anything and never asks the person anything by itself. Approvals stay
+  with the shell's cards; `must_be_the_shell` and `mind_door::acceptable` are unchanged.
+- The Linux kernel enforces the walls around it: separate accounts, the sandbox, and
+  kernel-verified callers on every socket.
+
+**Where it runs.** Today the harness host lives inside the shell's process, and the first
+slices keep it there: moving it first would stall everything else. Because of the rules above,
+it can then be lifted into its own always-on service (slice K1) without changing a caller. That
+is what makes a shell restart, a screen lock or an update of the desktop a non-event for work
+in flight, and what lets mail-started work go on while nobody is at the desk.
+
 ## 5. One mail, end to end
 
 Ravi, whom the person has written to before, asks for Saturday's plan. The dial is at Prepare.
@@ -599,6 +633,7 @@ VM 541 three runs in a row.
 | I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
 | I5 | The voice setting | I2 | Reports read in the chosen voice and stay true |
 | T1 | Teams (#1582) on the task runtime | R2, R4 | Two helpers exchange a question; it shows as asked and heard |
+| K1 | The Yantrik kernel as its own always-on service, lifted out of the shell's process | R2, I2 | The shell is killed and restarted mid-task, and locked for ten minutes, while a task runs: the task never pauses, and the tree shows it whole on return. Break battery unchanged or better |
 
 R1 and I1 have no dependencies and can start together once A0 is agreed.
 
