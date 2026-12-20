@@ -1,0 +1,436 @@
+//! The ten tests of slice I1a, against a fake IMAP source: no network.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use yantrik_ipc_contracts::email::method;
+
+use super::db::Db;
+use super::source::{parse_headers, Connector, Header, MailSource, Selected};
+use super::sync::{sync_account, AccountView};
+use super::MailAdapter;
+use crate::accounts::Account;
+
+const T: i64 = 1_800_000_000;
+const REAL: &str = "mx.example.org; dmarc=pass header.from=a.example";
+
+#[derive(Default, Clone)]
+struct Box_ {
+    uv: u32,
+    msgs: Vec<Header>,
+}
+
+#[derive(Default, Clone)]
+struct World {
+    boxes: HashMap<String, Box_>,
+    fail: bool,
+}
+
+impl World {
+    fn put(&mut self, mailbox: &str, h: Header) {
+        self.boxes.entry(mailbox.into()).or_insert(Box_ { uv: 1, msgs: vec![] }).msgs.push(h);
+    }
+}
+
+type Shared = Arc<Mutex<World>>;
+
+struct Fake {
+    world: Shared,
+    selected: String,
+}
+
+impl MailSource for Fake {
+    fn select(&mut self, mailbox: &str) -> Result<Selected, String> {
+        let w = self.world.lock().unwrap();
+        if w.fail {
+            return Err("server down".into());
+        }
+        self.selected = mailbox.into();
+        let b = w.boxes.get(mailbox).cloned().unwrap_or(Box_ { uv: 1, msgs: vec![] });
+        Ok(Selected { uidvalidity: b.uv, uid_next: b.msgs.iter().map(|m| m.uid).max().unwrap_or(0) + 1 })
+    }
+    fn uid_range(&mut self, first: u32, last: u32) -> Result<Vec<Header>, String> {
+        let w = self.world.lock().unwrap();
+        Ok(w.boxes[&self.selected].msgs.iter().filter(|m| m.uid >= first && m.uid <= last).cloned().collect())
+    }
+    fn newest(&mut self, count: u32) -> Result<Vec<Header>, String> {
+        let w = self.world.lock().unwrap();
+        let mut m = w.boxes.get(&self.selected).map(|b| b.msgs.clone()).unwrap_or_default();
+        m.sort_by_key(|h| h.uid);
+        let skip = m.len().saturating_sub(count as usize);
+        Ok(m.split_off(skip))
+    }
+    fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
+        Ok(Some("Sent".into()))
+    }
+}
+
+struct FakeConnector(Shared);
+impl Connector for FakeConnector {
+    fn open(&self, _: &Account) -> Result<Box<dyn MailSource>, String> {
+        Ok(Box::new(Fake { world: self.0.clone(), selected: String::new() }))
+    }
+}
+
+struct Dir(std::path::PathBuf);
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let p = std::env::temp_dir().join(format!("mail-index-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Dir(p)
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mail(uid: u32, from: &str, date: i64) -> Header {
+    Header {
+        uid,
+        message_id: format!("m{uid}-{date}@x"),
+        thread_key: format!("m{uid}-{date}@x"),
+        from: from.into(),
+        to: vec!["me@example.org".into()],
+        subject: "hello".into(),
+        internal_date: date,
+        size: 100 + uid,
+        auth_results: vec![REAL.into()],
+        ..Header::default()
+    }
+}
+
+fn sent(uid: u32, to: &str) -> Header {
+    Header { from: "me@example.org".into(), to: vec![to.into()], auth_results: vec![], ..mail(uid, "me@example.org", T - 1000) }
+}
+
+fn account() -> Account {
+    Account { id: "a1".into(), email: "me@example.org".into(), imap_server: "imap.example.org".into(), ..Account::default() }
+}
+
+fn view() -> AccountView {
+    AccountView { id: "a1".into(), email: "me@example.org".into(), imap_host: "imap.example.org".into(), trusted: vec![] }
+}
+
+struct Rig {
+    _dir: Dir,
+    world: Shared,
+    db: Db,
+}
+
+impl Rig {
+    fn new(tag: &str) -> Rig {
+        let dir = Dir::new(tag);
+        let db = Db::open(&dir.0.join("mail-index.db")).unwrap();
+        db.set_enabled(true).unwrap();
+        Rig { _dir: dir, world: Arc::new(Mutex::new(World::default())), db }
+    }
+    fn sync(&self) -> Result<usize, String> {
+        let mut src = Fake { world: self.world.clone(), selected: String::new() };
+        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T).map(|r| r.new_signals)
+    }
+    fn pending(&self) -> Vec<Value> {
+        self.db.pending(50).unwrap()
+    }
+    fn add(&self, mailbox: &str, h: Header) {
+        self.world.lock().unwrap().put(mailbox, h);
+    }
+    fn senders(&self) -> Vec<String> {
+        self.pending().iter().map(|s| s["sender"].as_str().unwrap().to_string()).collect()
+    }
+    fn state(&self) -> Vec<i64> {
+        ["messages", "correspondents", "pending_signals", "cursors"].iter().map(|t| self.db.count(t)).collect()
+    }
+}
+
+fn adapter(tag: &str) -> (Dir, MailAdapter, Shared) {
+    let dir = Dir::new(tag);
+    let world: Shared = Arc::new(Mutex::new(World::default()));
+    let a = MailAdapter::new(&dir.0.join("email.json"), Box::new(FakeConnector(world.clone())));
+    (dir, a, world)
+}
+
+fn call(a: &MailAdapter, m: &str, p: Value) -> Value {
+    let acct = account();
+    a.call(m, &p, &[acct.clone()], &|_| Ok(acct.clone())).unwrap()
+}
+
+// 1
+#[test]
+fn off_by_default_nothing_is_read_or_kept() {
+    let (dir, a, world) = adapter("off");
+    world.lock().unwrap().put("INBOX", mail(1, "x@x.org", T));
+    assert_eq!(call(&a, method::SYNC, json!({}))["status"], "disabled");
+    assert_eq!(call(&a, method::PENDING, json!({"limit": 10}))["signals"], json!([]));
+    assert_eq!(call(&a, method::ACK, json!({"identities": ["x"]}))["acked"], 0);
+    assert_eq!(call(&a, method::ADAPTER_DESCRIBE, json!({}))["enabled"], false);
+    let file = dir.0.join("mail-index.db");
+    if file.exists() {
+        let db = Db::open(&file).unwrap();
+        assert_eq!(db.state_rows(), 0);
+    }
+}
+
+// 2
+#[test]
+fn the_first_sync_is_silent_and_a_later_mail_is_one_signal() {
+    let r = Rig::new("first");
+    for u in 1..=3 {
+        r.add("INBOX", mail(u, "old@x.org", T - 5000));
+    }
+    assert_eq!(r.sync().unwrap(), 0);
+    assert!(r.pending().is_empty());
+    r.add("INBOX", mail(4, "new@x.org", T));
+    assert_eq!(r.sync().unwrap(), 1);
+    assert_eq!(r.sync().unwrap(), 0);
+    let p = r.pending();
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0]["kind"], "mail.new");
+    assert_eq!(p[0]["uid"], 4);
+}
+
+// 3
+#[test]
+fn known_needs_both_written_to_and_a_pass() {
+    let r = Rig::new("known");
+    r.add("Sent", sent(1, "friend@x.org"));
+    r.add("Sent", sent(2, "ghost@x.org"));
+    r.sync().unwrap();
+    // First sync is silent, so these arrive after it.
+    let mut written_no_pass = mail(1, "friend@x.org", T);
+    written_no_pass.auth_results = vec!["mx.example.org; dmarc=fail".into()];
+    let pass_not_written = mail(2, "stranger@x.org", T + 1);
+    let both = mail(3, "friend@x.org", T + 2);
+    for h in [written_no_pass, pass_not_written, both] {
+        r.add("INBOX", h);
+    }
+    r.sync().unwrap();
+    assert_eq!(r.senders(), vec!["stranger", "stranger", "known"]);
+}
+
+// 4
+#[test]
+fn a_forged_authentication_results_header_is_a_stranger() {
+    let r = Rig::new("forged");
+    r.add("Sent", sent(1, "friend@x.org"));
+    r.sync().unwrap();
+    let mut wrong_id = mail(1, "friend@x.org", T);
+    wrong_id.auth_results = vec!["evil.net; dmarc=pass".into()];
+    let mut lower = mail(2, "friend@x.org", T + 1);
+    lower.auth_results = vec!["mx.example.org; dmarc=fail".into(), "mx.example.org; dmarc=pass".into()];
+    let mut suffix = mail(3, "friend@x.org", T + 2);
+    suffix.auth_results = vec!["mx.example.org.evil.net; dmarc=pass".into()];
+    let control = mail(4, "friend@x.org", T + 3);
+    for h in [wrong_id, lower, suffix, control] {
+        r.add("INBOX", h);
+    }
+    r.sync().unwrap();
+    assert_eq!(r.senders(), vec!["stranger", "stranger", "stranger", "known"]);
+    let auths: Vec<String> = r.pending().iter().map(|s| s["authenticated"].as_str().unwrap().into()).collect();
+    assert_eq!(auths, vec!["unknown", "fail", "unknown", "pass"]);
+}
+
+// 5
+#[test]
+fn a_crash_between_any_two_writes_changes_nothing_and_each_mail_comes_once() {
+    let mut writes_seen = 0;
+    for n in 0..60 {
+        let r = Rig::new(&format!("crash{n}"));
+        r.add("INBOX", mail(1, "old@x.org", T - 9000));
+        r.add("Sent", sent(1, "friend@x.org"));
+        r.sync().unwrap();
+        let before = r.state();
+        for u in 2..=4 {
+            r.add("INBOX", mail(u, "new@x.org", T + u as i64));
+        }
+        r.add("Sent", sent(2, "other@x.org"));
+        r.db.fault.set(n);
+        match r.sync() {
+            Err(_) => {
+                assert_eq!(r.state(), before, "a failed sync at write {n} left something behind");
+                assert!(r.pending().is_empty());
+            }
+            Ok(_) => {
+                writes_seen = n;
+                break;
+            }
+        }
+        r.db.fault.set(-1);
+        assert_eq!(r.sync().unwrap(), 3, "the retry after a crash at write {n}");
+        assert_eq!(r.sync().unwrap(), 0);
+        let mut uids: Vec<u64> = r.pending().iter().map(|s| s["uid"].as_u64().unwrap()).collect();
+        uids.sort();
+        assert_eq!(uids, vec![2, 3, 4]);
+    }
+    assert!(writes_seen > 8, "the sync made only {writes_seen} writes, so the injection did not reach them all");
+}
+
+// 6
+#[test]
+fn pending_is_stable_and_ack_is_exact() {
+    let r = Rig::new("ack");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    for u in 2..=5 {
+        r.add("INBOX", mail(u, "new@x.org", T + u as i64));
+    }
+    r.sync().unwrap();
+    assert_eq!(r.pending(), r.pending());
+    assert_eq!(r.db.pending(2).unwrap().len(), 2);
+    let ids: Vec<String> = r.pending().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    let half = vec![ids[0].clone(), ids[1].clone(), "mail/none/INBOX/1/99".to_string()];
+    assert_eq!(r.db.ack(&half).unwrap(), 2);
+    assert_eq!(r.db.ack(&half).unwrap(), 0);
+    let left: Vec<String> = r.pending().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(left, ids[2..].to_vec());
+}
+
+// 7
+#[test]
+fn switching_off_deletes_every_table() {
+    let (dir, a, world) = adapter("switch");
+    {
+        let mut w = world.lock().unwrap();
+        w.put("INBOX", mail(1, "old@x.org", T - 9000));
+        w.put("Sent", sent(1, "friend@x.org"));
+    }
+    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    call(&a, method::SYNC, json!({}));
+    world.lock().unwrap().put("INBOX", mail(2, "new@x.org", T));
+    assert_eq!(call(&a, method::SYNC, json!({}))["new_signals"], 1);
+    let db = Db::open(&dir.0.join("mail-index.db")).unwrap();
+    assert!(db.count("messages") > 0 && db.count("correspondents") > 0 && db.count("pending_signals") > 0 && db.count("cursors") > 0);
+    drop(db);
+    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": false}));
+    let db = Db::open(&dir.0.join("mail-index.db")).unwrap();
+    assert_eq!(db.state_rows(), 0);
+    assert_eq!(call(&a, method::SYNC, json!({}))["status"], "disabled");
+}
+
+// 8
+#[test]
+fn a_uidvalidity_change_matches_what_the_server_keeps_stable() {
+    let r = Rig::new("uv");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    // Two messages with one timestamp, after the first sync.
+    let (a, b) = (mail(2, "a@x.org", T), mail(3, "b@x.org", T));
+    r.add("INBOX", a.clone());
+    r.add("INBOX", b.clone());
+    assert_eq!(r.sync().unwrap(), 2);
+    let ids: Vec<String> = r.pending().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    r.db.ack(&ids).unwrap();
+    // The server renumbers: same mails, new UIDVALIDITY and UIDs, and an older mail arrives late.
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        for (i, m) in inbox.msgs.iter_mut().enumerate() {
+            m.uid = 101 + i as u32;
+        }
+    }
+    let mut late = mail(200, "late@x.org", T - 500);
+    late.message_id = "late@x".into();
+    r.add("INBOX", late);
+    assert_eq!(r.sync().unwrap(), 1, "only the late mail is new");
+    let p = r.pending();
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0]["uid"], 200);
+    assert!(p[0].get("needs_review").is_none());
+    assert_eq!(r.sync().unwrap(), 0);
+    // A mail that agrees on date and size but not message id is unclear.
+    let ids: Vec<String> = r.pending().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    r.db.ack(&ids).unwrap();
+    let kept = mail(300, "k@x.org", T + 50);
+    r.add("INBOX", kept.clone());
+    r.sync().unwrap();
+    r.db.ack(&r.pending().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap();
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 3;
+        for m in inbox.msgs.iter_mut() {
+            m.uid += 1000;
+            if m.message_id == kept.message_id {
+                m.message_id = "rewritten@x".into();
+            }
+        }
+    }
+    assert_eq!(r.sync().unwrap(), 1);
+    let p = r.pending();
+    assert_eq!(p[0]["needs_review"], true);
+    assert_eq!(p[0]["from"], "k@x.org");
+}
+
+// 9
+#[cfg(target_os = "linux")]
+#[test]
+fn a_minds_token_is_refused_on_all_five_methods() {
+    use yantrik_service_sdk::ServiceHandler as _;
+    let handler = crate::EmailHandler::new();
+    let mind = yantrik_service_sdk::PeerCred { pid: std::process::id() as i32, uid: 0, gid: 0, the_mind: true };
+    for m in [method::ADAPTER_DESCRIBE, method::ADAPTER_SET_ENABLED, method::SYNC, method::PENDING, method::ACK] {
+        for peer in [Some(mind), None] {
+            let e = handler.handle_from(m, json!({"on": true, "limit": 1, "identities": []}), peer).unwrap_err();
+            assert_eq!(e.code, -32001, "{m}: {}", e.message);
+            assert!(e.message.contains("shell only"), "{m}: {}", e.message);
+        }
+        assert_eq!(handler.handle(m, json!({})).unwrap_err().code, -32001);
+    }
+}
+
+// 10
+#[test]
+fn list_mail_is_marked_and_the_persons_own_address_is_self() {
+    let raw = |extra: &str| format!("From: a@x.org\r\nSubject: s\r\n{extra}\r\n").into_bytes();
+    let h = |extra: &str| parse_headers(1, String::new(), T, 10, &raw(extra));
+    assert!(h("List-Id: <l.x.org>\r\n").list_mail);
+    assert!(h("List-Unsubscribe: <mailto:u@x.org>\r\n").list_mail);
+    assert!(h("Precedence: bulk\r\n").list_mail);
+    assert!(h("Precedence: list\r\n").list_mail);
+    assert!(!h("Precedence: first-class\r\n").list_mail);
+    assert!(!h("").list_mail);
+    let long = format!("Subject: {}\r\n\r\n", "s".repeat(500));
+    assert_eq!(parse_headers(1, String::new(), T, 10, long.as_bytes()).subject.chars().count(), 300);
+
+    let r = Rig::new("self");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    let mut list = mail(2, "news@x.org", T);
+    list.list_mail = true;
+    r.add("INBOX", list);
+    r.add("INBOX", mail(3, "me@example.org", T + 1));
+    r.sync().unwrap();
+    let p = r.pending();
+    assert_eq!(p[0]["list_mail"], true);
+    assert_eq!(p[1]["list_mail"], false);
+    assert_eq!(p[1]["sender"], "self");
+    assert_eq!(p[0]["sender"], "stranger");
+}
+
+// Bounds and failures.
+#[test]
+fn a_sync_reads_at_most_500_and_says_more_and_one_failing_account_stops_nobody() {
+    let r = Rig::new("bounds");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    for u in 2..=701 {
+        r.add("INBOX", mail(u, "n@x.org", T + u as i64));
+    }
+    let mut src = Fake { world: r.world.clone(), selected: String::new() };
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T).unwrap();
+    assert_eq!((rep.new_signals, rep.more), (500, true));
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T).unwrap();
+    assert_eq!((rep.new_signals, rep.more), (200, false));
+
+    let (_d, a, world) = adapter("fail");
+    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    world.lock().unwrap().fail = true;
+    let out = call(&a, method::SYNC, json!({}));
+    assert_eq!(out["accounts"][0]["ok"], false);
+    let d = call(&a, method::ADAPTER_DESCRIBE, json!({}));
+    assert!(d["accounts"][0]["last_error"].is_string());
+}
