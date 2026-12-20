@@ -512,6 +512,23 @@ no screen:
 claim an attempt, record an intent, settle a receipt, end a task, read the record. Nothing
 reaches the stores any other way.
 
+**It serves every harness and every kind of work.** Work the person asks for is its main load:
+a typed request, a helper one mind starts, a recipe, a formation. Work that starts from a signal
+is one more way a task begins, and runs on exactly the same records. Nothing in the kernel
+knows which mind is on the other end. What a harness gets depends only on what it reports:
+
+| The harness does | It gets |
+|---|---|
+| Only the basic protocol (attach, poll, text, complete) | Durable tasks, deadlines, the model pick and carry on, a place in the work tree, an ending every time |
+| Also sends events (tool start and end, thinking, usage) | Its steps and thinking in the tree and the chat panel, as reported |
+| Uses the desktop's tools for what it changes | Receipts, so its work is verified, can be taken back, and is safe to hand again after a crash |
+| Can resume a flight | Its lease back after a restart, with no retry spent |
+
+A harness that changes things with its own built-in tools (its own shell, its own web fetch)
+still runs, but those steps have no receipt: they show as reported, and a turn that used them is
+never handed again automatically. A program attached from a terminal (#1791) is a harness like
+any other.
+
 **Rules that hold from now on:**
 - Kernel code lives in library crates with **no dependency on the UI** (`yantrik-harness`,
   `yantrik-brain`, and a small `yantrik-kernel` crate for the door). The shell holds only views
