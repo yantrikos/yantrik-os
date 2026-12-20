@@ -114,6 +114,11 @@ pub fn take(conn: &Connection, now: f64, switches: Switches, signals: &[Signal])
             // first; one they dismissed, snoozed or closed is left as it was.
             if s.needs_review {
                 store::flag_for_person(&tx, mail::SOURCE, &entry_id, mail::REVIEW_REASON)?;
+                // The flag is a write like the others: one that did nothing where it should have
+                // must not pass as made. An entry already flagged, or one the person acted on, holds.
+                if !store::flag_holds(&tx, mail::SOURCE, &entry_id, mail::REVIEW_REASON)? {
+                    return Err(rusqlite::Error::StatementChangedRows(0));
+                }
             }
             let wrote = tx
                 .prepare_cached(

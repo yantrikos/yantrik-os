@@ -364,6 +364,19 @@ pub fn flag_for_person(conn: &Connection, source: &str, source_id: &str, reason:
     Ok(n > 0)
 }
 
+/// After [`flag_for_person`]: the entry carries the flag, or it is one the person has acted on
+/// (closed, dismissed, snoozed, done or dropped), which the flag leaves alone. `false` means the
+/// write was lost: the entry should be flagged and is not.
+pub fn flag_holds(conn: &Connection, source: &str, source_id: &str, reason: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agenda WHERE source = ?1 AND source_id = ?2 \
+         AND (is_open = 0 OR dismiss_count > 0 OR state IN ('snoozed', 'done', 'dropped') \
+              OR (next_step = 'person' AND reason IS ?3)))",
+        params![source, source_id, reason],
+        |r| r.get(0),
+    )
+}
+
 /// Hides an entry from the ranking until `until`.
 pub fn snooze(conn: &Connection, id: i64, until: f64, now: f64) -> rusqlite::Result<bool> {
     let n = conn.execute(

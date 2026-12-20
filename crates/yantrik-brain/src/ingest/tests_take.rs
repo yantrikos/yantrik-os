@@ -258,3 +258,48 @@ fn a_flagged_joiner_marks_every_working_state_and_leaves_the_person_s_states_alo
         assert_eq!(bit, 1, "{name}");
     }
 }
+
+/// Round 3, Codex: a review flag that could not be written fails the whole batch, and the same
+/// signals are taken once the fault is gone. A flagged first mail, and a flagged joiner on an
+/// open plain mail.
+#[test]
+fn a_review_flag_that_is_not_written_fails_the_whole_batch() {
+    for joiner in [false, true] {
+        let c = mem();
+        if joiner {
+            take(&c, NOW, ON, &[sig("a", "g")]).unwrap();
+            let id = store::find(&c, "mail", &sid("g")).unwrap().unwrap().id;
+            store::open(&c, id, NOW + 1.0).unwrap();
+        }
+        c.execute_batch("CREATE TRIGGER skip BEFORE UPDATE OF next_step, reason ON agenda BEGIN SELECT RAISE(IGNORE); END;")
+            .unwrap();
+        let before = snapshot(&c);
+        let batch = [flagged("b", "g"), sig("c", "h")];
+        assert!(take(&c, NOW + 9.0, ON, &batch).is_err(), "joiner={joiner}");
+        assert_eq!(snapshot(&c), before, "joiner={joiner}: nothing is written, so nothing may be acknowledged");
+        c.execute_batch("DROP TRIGGER skip;").unwrap();
+        assert_eq!(take(&c, NOW + 9.0, ON, &batch).unwrap(), ids(&["b", "c"]), "joiner={joiner}");
+        let e = store::find(&c, "mail", &sid("g")).unwrap().unwrap();
+        assert_eq!(e.next_step, NextStep::Person, "joiner={joiner}");
+        assert_eq!(store::reason_of(&c, e.id).as_deref(), Some(REASON), "joiner={joiner}");
+    }
+}
+
+/// Round 3, Codex: a flag with nothing to change is not a failure. The entry is already flagged,
+/// or it is one the person has acted on.
+#[test]
+fn a_review_flag_with_nothing_to_change_is_taken() {
+    let c = mem();
+    take(&c, NOW, ON, &[flagged("a", "g")]).unwrap();
+    let rows = dump(&c, "agenda");
+    assert_eq!(take(&c, NOW + 9.0, ON, &[flagged("b", "g")]).unwrap(), ids(&["b"]));
+    assert_eq!(dump(&c, "agenda"), rows, "already flagged: the entry is not touched");
+
+    let c = mem();
+    take(&c, NOW, ON, &[sig("a", "g")]).unwrap();
+    let id = store::find(&c, "mail", &sid("g")).unwrap().unwrap().id;
+    store::dismiss(&c, id, 3600.0, NOW + 1.0).unwrap();
+    let rows = dump(&c, "agenda");
+    assert_eq!(take(&c, NOW + 9.0, ON, &[flagged("b", "g")]).unwrap(), ids(&["b"]));
+    assert_eq!(dump(&c, "agenda"), rows, "dismissed: the entry is not touched");
+}
