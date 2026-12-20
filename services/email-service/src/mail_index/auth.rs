@@ -59,9 +59,10 @@ pub fn authenticated(h: &Header, profile: Option<&Profile>) -> Auth {
     }
     let clean = strip_quoted(top);
     let mut parts = clean.split(';');
-    let id = parts.next().unwrap_or("").split_whitespace().next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
-    let Some(by) = h.received_by.as_deref().map(|b| b.trim_end_matches('.').to_ascii_lowercase()) else { return Auth::Unknown };
-    if id.is_empty() || id != by || !profile.matches_server(&by) {
+    let id = parts.next().unwrap_or("").split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let id = super::profiles::without_one_dot(&id).to_string();
+    let Some(by) = h.received_by.as_deref().map(|b| super::profiles::without_one_dot(b).to_ascii_lowercase()) else { return Auth::Unknown };
+    if id.is_empty() || id != by || !h.received_by.as_deref().is_some_and(|raw| profile.matches_server(raw)) {
         return Auth::Unknown;
     }
     match (h.received_at, h.internal_date) {

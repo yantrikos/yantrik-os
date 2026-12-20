@@ -27,10 +27,18 @@ impl Profile {
     /// `host` is one label followed by the profile's suffix, compared by labels. A trailing dot
     /// and letter case are ignored.
     pub fn matches_server(&self, host: &str) -> bool {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let host = without_one_dot(host).to_ascii_lowercase();
         let Some(label) = host.strip_suffix(self.server_suffix).and_then(|l| l.strip_suffix('.')) else {
             return false;
         };
-        !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
+}
+
+/// At most one trailing dot is ignored; with two the host is not a match for anything.
+pub fn without_one_dot(host: &str) -> &str {
+    host.strip_suffix('.').unwrap_or(host)
 }

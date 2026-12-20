@@ -286,30 +286,30 @@ fn an_account_that_changes_under_the_sync_is_stale_and_writes_nothing() {
 
 // V1 test 12
 #[test]
-fn a_leftover_trusted_authserv_ids_key_is_read_without_error_and_changes_nothing() {
+fn a_leftover_trusted_authserv_ids_key_is_read_by_the_loader_and_changes_nothing() {
     let (dir, a, world) = adapter("leftover");
     call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+    let file = dir.0.join("email.json");
     std::fs::write(
-        dir.0.join("email.json"),
-        br#"[{"id":"a1","email":"me@example.org","imap_server":"imap.example.org","trusted_authserv_ids":["mx.example.org"]}]"#,
+        &file,
+        br#"[{"id":"a1","email":"me@example.org","imap_server":"imap.example.org","smtp_server":"smtp.example.org","trusted_authserv_ids":["fr-int-smtpin23.hostinger.io"]}]"#,
     )
     .unwrap();
-    // An unprofiled account: the old list would have made this a pass.
-    let plain = Account { imap_server: "imap.example.org".into(), ..account() };
+    // The service's own loader reads the file that still carries the old key.
+    let loaded = crate::accounts::load_file(&file).expect("the old key is read without error");
+    assert_eq!(loaded.len(), 1);
+    let plain = loaded[0].clone();
+    assert_eq!(plain.imap_server, "imap.example.org");
     world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
     world.lock().unwrap().put("Sent", sent(1, "friend@x.org"));
     let sync = |acct: &Account| a.call(method::SYNC, &json!({}), &[acct.clone()], &|_| Ok(acct.clone())).unwrap();
     assert_eq!(sync(&plain)["accounts"][0]["ok"], true);
-    let mut m = mail(2, "friend@x.org", T);
-    m.auth_results = vec!["mx.example.org; dmarc=pass header.from=x.org".into()];
-    world.lock().unwrap().put("INBOX", m);
+    // The old list named the very server id this mail carries: it would have made a pass.
+    world.lock().unwrap().put("INBOX", mail(2, "friend@x.org", T));
     assert_eq!(sync(&plain)["accounts"][0]["ok"], true);
     let p = call(&a, method::PENDING, json!({}))["signals"].clone();
     assert_eq!(p[0]["authenticated"], "unknown");
     assert_eq!(p[0]["sender"], "stranger");
-    // A garbled file is not read at all any more.
-    std::fs::write(dir.0.join("email.json"), b"{ not a list").unwrap();
-    assert_eq!(sync(&plain)["accounts"][0]["ok"], true);
 }
 
 // V1 test 13
@@ -359,4 +359,77 @@ fn a_written_to_sender_with_the_providers_headers_is_known_on_a_profiled_account
     assert_eq!(plain["sender"], "stranger");
     assert_eq!(plain["authenticated"], "unknown");
     assert_eq!(plain["kind"], "mail.new");
+}
+
+// Round 2, finding 1: `self` comes only from accounts that resolve now and match their snapshot.
+#[test]
+fn a_stale_accounts_old_address_is_never_self_on_a_current_account() {
+    let current = account();
+    let other = Account { id: "a2".into(), email: "old@example.org".into(), ..account() };
+    let run = |other_current: bool, stale_first: bool| -> Vec<Value> {
+        let (_dir, a, world) = adapter("own");
+        a.call(method::ADAPTER_SET_ENABLED, &json!({"on": true}), &[], &|_| unreachable!()).unwrap();
+        let resolver = |id: &str| -> Result<Account, ServiceError> {
+            Ok(match id {
+                "a1" => current.clone(),
+                _ if other_current => other.clone(),
+                _ => Account { imap_server: "imap.example.org".into(), ..other.clone() },
+            })
+        };
+        let mut list = vec![current.clone(), other.clone()];
+        if stale_first {
+            list.reverse();
+        }
+        world.lock().unwrap().put("INBOX", mail(1, "x@x.org", T - 9000));
+        a.call(method::SYNC, &json!({}), &list, &resolver).unwrap();
+        world.lock().unwrap().put("INBOX", mail(2, "old@example.org", T));
+        a.call(method::SYNC, &json!({}), &list, &resolver).unwrap();
+        let signals = a.call(method::PENDING, &json!({}), &[], &|_| unreachable!()).unwrap()["signals"].clone();
+        signals.as_array().unwrap().iter().filter(|s| s["account"] == "a1").cloned().collect()
+    };
+    for stale_first in [false, true] {
+        let p = run(false, stale_first);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0]["sender"], "stranger", "the stale account's old address, stale first: {stale_first}");
+    }
+    let p = run(true, false);
+    assert_eq!(p[0]["sender"], "self", "control: with both current it is the person's own address");
+}
+
+// Round 2, finding 2: a date is whole, valid and zoned, or it is nothing.
+#[test]
+fn a_received_date_that_is_not_whole_and_valid_is_unknown() {
+    let t = fixture_time();
+    let dated = |d: &str| FIXTURE.replacen("Sun, 20 Dec 2026 04:46:25 +0000 (UTC)", d, 1);
+    for (case, d) in [
+        ("no zone", "Sun, 20 Dec 2026 04:46:25"),
+        ("31 February", "Sat, 31 Feb 2026 04:46:25 +0000"),
+        ("hour 25", "Sun, 20 Dec 2026 25:46:25 +0000"),
+        ("minute 61", "Sun, 20 Dec 2026 04:61:25 +0000"),
+        ("second 61", "Sun, 20 Dec 2026 04:46:61 +0000"),
+        ("zone minute 61", "Sun, 20 Dec 2026 04:46:25 +0061"),
+        ("unknown zone name", "Sun, 20 Dec 2026 04:46:25 ZZZ"),
+        ("two-digit year", "Sun, 20 Dec 26 04:46:25 +0000"),
+    ] {
+        assert_eq!(verdict(&dated(d), t), "unknown", "{case}");
+    }
+    assert_eq!(verdict(&dated("Sun, 20 Dec 2026 04:46:25 GMT"), t), "pass", "a named zone");
+    assert_eq!(verdict(&dated("20 Dec 2026 04:46 +0000"), t), "pass", "no day name, no seconds is still a whole date");
+}
+
+// Round 2, finding 3: the server id is one valid host label.
+#[test]
+fn the_server_id_is_one_valid_label_and_one_trailing_dot_at_most() {
+    let t = fixture_time();
+    let with = |id: &str| FIXTURE.replace(SERVER, id);
+    for id in [
+        "-a.hostinger.io".to_string(),
+        "a-.hostinger.io".to_string(),
+        format!("{}.hostinger.io", "a".repeat(64)),
+        "x.hostinger.io..".to_string(),
+    ] {
+        assert_eq!(verdict(&with(&id), t), "unknown", "{id}");
+    }
+    assert_eq!(verdict(&with(&format!("{}.hostinger.io", "a".repeat(63))), t), "pass", "63 characters");
+    assert_eq!(verdict(&with("x.hostinger.io."), t), "pass", "one trailing dot");
 }

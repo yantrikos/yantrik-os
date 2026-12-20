@@ -182,28 +182,40 @@ impl MailAdapter {
         if !on {
             return Ok(json!({ "status": "disabled" }));
         }
-        let own: Vec<String> = accounts.iter().map(|a| a.email.to_ascii_lowercase()).collect();
+        // Each account is resolved once. One that no longer matches its snapshot (id, address,
+        // IMAP host, port), or that cannot be resolved, is stale for this sync: it gives nothing
+        // to `own`, and its secret is dropped at once.
+        let mut resolved: Vec<Result<Option<Account>, String>> = accounts
+            .iter()
+            .map(|a| {
+                let full = resolve(&a.id).map_err(|e| e.message)?;
+                let same = full.id == a.id
+                    && full.email.eq_ignore_ascii_case(&a.email)
+                    && full.imap_server.eq_ignore_ascii_case(&a.imap_server)
+                    && full.imap_port == a.imap_port;
+                Ok(same.then_some(full))
+            })
+            .collect();
+        let own: Vec<String> = resolved
+            .iter()
+            .filter_map(|r| r.as_ref().ok().and_then(|f| f.as_ref()).map(|f| f.email.to_ascii_lowercase()))
+            .collect();
         let (mut results, mut more, mut total) = (Vec::new(), false, 0usize);
-        for a in accounts {
+        for (i, a) in accounts.iter().enumerate() {
             // Switched off, or reset, since this sync began: no other account is opened.
             let (still_on, now_gen) = db.state().map_err(|e| err(format!("mail index: {e}")))?;
             if !still_on || now_gen != generation {
                 break;
             }
-            let run = || -> Result<Option<sync::Report>, String> {
-                let full = resolve(&a.id).map_err(|e| e.message)?;
-                // The profile comes from the account that opens the connection. If it is not the
-                // account the list named, this sync is discarded before anything is opened.
-                if full.id != a.id
-                    || !full.email.eq_ignore_ascii_case(&a.email)
-                    || !full.imap_server.eq_ignore_ascii_case(&a.imap_server)
-                    || full.imap_port != a.imap_port
-                {
-                    return Ok(None);
-                }
+            // Held only until its own sync ends.
+            let mine = std::mem::replace(&mut resolved[i], Ok(None));
+            let (db_ref, own_ref) = (&db, &own);
+            let run = move || -> Result<Option<sync::Report>, String> {
+                // The profile comes from the account that opens the connection.
+                let Some(full) = mine? else { return Ok(None) };
                 let mut src = self.connector.open(&full)?;
                 let view = AccountView::of(&full);
-                sync::sync_account(&db, &view, &own, src.as_mut(), now(), generation).map(Some)
+                sync::sync_account(db_ref, &view, own_ref, src.as_mut(), now(), generation).map(Some)
             };
             match run() {
                 Ok(None) => results.push(json!({ "account": a.id, "ok": false, "stale": true })),
