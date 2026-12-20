@@ -14,6 +14,9 @@ pub(super) struct Pending {
     pub(super) agent: AgentId,
     // No listener survives a restart. Rejoin via take_resumed only after a successful claim.
     tx: Option<Sender<Chunk>>,
+    // Reuse the proposed identity if polls race or a claim rolls back.
+    // Otherwise each retry publishes a new role binding before delivery.
+    recovery_token: std::sync::OnceLock<String>,
 }
 
 /// Ephemeral snapshot for the trusted shell. Never serialize or log this.
@@ -35,9 +38,13 @@ pub enum Resolution {
     Withdrawn,
 }
 
-/// Installed by the input owner. Both callbacks run without the host or database lock.
+/// Installed by the input owner. The input callbacks run without the host or database lock.
 /// The inherited reach comparison is pure and runs inside the store transaction.
-pub trait Inputs: Authority + Send + Sync {
+pub trait Inputs: Authority + Send + Sync + std::any::Any {
+    /// The acceptance attempt ended, including a rollback. The owner may now
+    /// reconcile this object against committed records. Called outside locks.
+    fn submitted(&self, _input_ref: &str) {}
+
     /// Stage immutable input and verify the caller, parent and policy before returning.
     /// Use an opaque reference. Reconcile unlinked staging objects with the store.
     fn stage(&self, target: &Target, turn: Turn) -> Result<Submission, AcceptError>;
@@ -47,6 +54,17 @@ pub trait Inputs: Authority + Send + Sync {
     /// or conversation alone is never sufficient to restore authority.
     fn resolve(&self, target: &Target, turn: &run_store::Turn, task: &Task) -> Resolution;
 }
+
+struct Staged<'a>(&'a dyn Inputs, &'a str);
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        self.0.submitted(self.1);
+    }
+}
+
+mod parent;
+pub use parent::Parent;
 
 pub enum Admission {
     New { task_id: u64, run_id: u64, answer: Answer },
@@ -92,7 +110,7 @@ fn recover(store: &RunStore) -> Result<(Queue, u64), RunError> {
         for row in page {
             after = row.run_id;
             let agent = AgentId::new(&row.harness, &row.conversation);
-            queue.insert(after, Pending { agent, tx: None });
+            queue.insert(after, Pending { agent, tx: None, recovery_token: Default::default() });
         }
     }
     Ok((queue, store.next_run_id()?))
@@ -119,11 +137,43 @@ impl Host {
         self
     }
 
+    pub fn input_owner(&self) -> Option<&dyn Inputs> {
+        self.inputs.as_deref()
+    }
+
     /// Submit through the trusted owner. A caller retrying a staged request can
     /// supply the same verified submission here, without staging the input twice.
     pub fn accept_turn(
         &self,
         agent: &AgentId,
+        stage: impl FnOnce(&Target, &dyn Inputs) -> Result<Submission, AcceptError>,
+    ) -> Result<Admission, String> {
+        self.admit(agent, None, false, stage)
+    }
+
+    /// A fresh send has a listener even when we had to confirm its commit by
+    /// reading the key. Replays through accept_turn still only return IDs.
+    pub fn send_staged(
+        &self,
+        agent: &AgentId,
+        parent: Option<&Parent>,
+        stage: impl FnOnce(&Target, &dyn Inputs) -> Result<Submission, AcceptError>,
+    ) -> Result<Answer, String> {
+        match self.admit(agent, parent, true, stage)? {
+            Admission::New { answer, .. } => Ok(answer),
+            Admission::Existing { run_id, .. } => {
+                let (tx, rx) = mpsc::channel();
+                let _ = tx.send(Chunk::Text(format!("Accepted as run {run_id}.")));
+                Ok(rx)
+            }
+        }
+    }
+
+    fn admit(
+        &self,
+        agent: &AgentId,
+        parent: Option<&Parent>,
+        listen: bool,
         stage: impl FnOnce(&Target, &dyn Inputs) -> Result<Submission, AcceptError>,
     ) -> Result<Admission, String> {
         if let Some(why) = self.paused() {
@@ -148,8 +198,14 @@ impl Host {
             Target::snapshot(agent.clone(), h, Some(live))?
         };
         let submission = stage(&target, inputs).map_err(explain)?;
+        let _staged = Staged(inputs, &submission.input_ref);
         let mut state = self.lock();
         self.reap(&mut state);
+        if listen && (parent.map(|p| p.run_id) != submission.parent.map(|p| p.run_id)
+            || parent.is_some_and(|p| !p.live(&state)))
+        {
+            return Err("The parent is no longer answering that turn.".into());
+        }
         if let Some(why) = self.paused() {
             return Err(why);
         }
@@ -179,8 +235,12 @@ impl Host {
                 {
                     return Ok(reply);
                 }
-                // A confirmed commit without a listener rejoins like a recovered turn.
-                (run_id, None, reply)
+                if listen {
+                    let (tx, answer) = mpsc::channel();
+                    (run_id, Some(tx), Admission::New { task_id, run_id, answer })
+                } else {
+                    (run_id, None, reply)
+                }
             }
             run_store::Admission::New { task_id, run_id } => {
                 let (tx, answer) = mpsc::channel();
@@ -191,7 +251,7 @@ impl Host {
         let live = h.agents.get_mut(agent.conversation()).expect("binding rechecked");
         live.turns = live.turns.saturating_add(1);
         let wake = h.wake.clone();
-        state.pending.insert(run_id, Pending { agent: agent.clone(), tx });
+        state.pending.insert(run_id, Pending { agent: agent.clone(), tx, recovery_token: Default::default() });
         state.next_turn = state.next_turn.max(run_id + 1);
         wake.notify();
         Ok(reply)
@@ -206,15 +266,12 @@ impl Host {
         if self.inputs.is_none() {
             return self.legacy_send(agent, turn);
         }
-        match self.accept_turn(agent, |target, inputs| {
+        self.send_staged(agent, None, |target, inputs| {
             if !held(&target.token) {
                 return Err(AcceptError::Invalid("the agent changed before the turn was sent"));
             }
             inputs.stage(target, turn)
-        })? {
-            Admission::New { answer, .. } => Ok(answer),
-            Admission::Existing { run_id, .. } => Err(format!("Already accepted as run {run_id}.")),
-        }
+        })
     }
 
     pub(super) fn stop_pending(&self, state: &mut State, agent: &AgentId, upto: u64) -> Result<bool, RunError> {
@@ -282,7 +339,11 @@ impl Host {
                 if !occupied && !heads.insert(conv) {
                     continue;
                 }
-                candidates.push((id, Target::snapshot(p.agent.clone(), h, live)?, occupied));
+                let mut target = Target::snapshot(p.agent.clone(), h, live)?;
+                if target.restoring {
+                    target.token = p.recovery_token.get_or_init(|| target.token.clone()).clone();
+                }
+                candidates.push((id, target, occupied));
             }
             candidates
         };

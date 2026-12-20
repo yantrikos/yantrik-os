@@ -30,6 +30,7 @@
 // (design/desk-and-mind-2026-09-23.md, section 5).
 pub mod catalog;
 mod changes;
+pub(crate) mod durable;
 mod erasing;
 pub mod feed;
 pub mod handover;

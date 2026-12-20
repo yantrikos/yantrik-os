@@ -448,7 +448,11 @@ fn chat_with(ui: &App, id: &str) -> Result<(), String> {
 /// waiting for the answer.
 fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
+    agents::durable::sweep(host);
     for r in host.take_resumed() {
+        if host.input_owner().is_some() {
+            crate::control_agents::watch_remaining(host, &r.agent);
+        }
         let lens = feed::main_agent(&host.active_id()) == r.agent;
         tracing::info!(agent = %r.agent, lens, "A harness picked a turn back up after the restart");
         let mind = feed::meta_for(&r.agent).mind;

@@ -55,6 +55,7 @@ pub struct Start<'a> {
     /// The role it is started as. A role is only ever a conversation of its own — never a
     /// one-conversation harness's `main`, which is the person's own.
     pub role: Option<RoleMeta>,
+    pub role_digest: Option<String>,
     /// Run once the conversation exists and before its first turn is sent: where a role's reach is
     /// published, so there is no moment in which the agent can act unheld. An `Err` ends the start,
     /// and the conversation is let go.
@@ -85,6 +86,7 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
             ));
         }
     }
+    let proof = super::durable::verify_parent(host, parent)?;
     let fresh = how.role.is_some() || how.recipe.is_some();
     let agent = match host.start_agent_for(mind, how.continue_main) {
         Ok(agent) => agent,
@@ -111,10 +113,15 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
             return Err(why);
         }
     }
-    let answer = match host.send_to(&agent, turn(prompt)) {
+    let mut meta = super::feed::meta_for(&agent);
+    meta.title = title_of(how.title.unwrap_or(prompt));
+    meta.parent = parent.cloned();
+    meta.role = how.role;
+    meta.recipe = how.recipe;
+    let answer = match super::durable::send(host, &meta, turn(prompt), proof.as_ref(), how.role_digest.as_deref()) {
         Ok(answer) => answer,
         Err(why) => {
-            if parent.is_some() || fresh {
+            if parent.is_some() || fresh || agent.conversation() != AgentId::MAIN {
                 // Nothing was asked of it: let the conversation go rather than hold a place
                 // under the cap for a child that never started.
                 host.stop_agent(&agent);
@@ -123,11 +130,6 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
             return Err(why);
         }
     };
-    let mut meta = super::feed::meta_for(&agent);
-    meta.title = title_of(how.title.unwrap_or(prompt));
-    meta.parent = parent.cloned();
-    meta.role = how.role;
-    meta.recipe = how.recipe;
     super::store().upsert_agent(meta);
     super::store().open_turn(&agent, prompt);
     super::feed::record(agent.clone(), answer, false);
@@ -205,7 +207,9 @@ pub fn send_on(host: &Host, agent: &AgentId, text: &str) -> Result<(), String> {
     if let Some(spent) = spent {
         return Err(spent);
     }
-    let answer = host.send_to(agent, turn(text))?;
+    let meta = super::store().read(|s| s.agent(agent).map(|a| a.meta.clone()))
+        .unwrap_or_else(|| super::feed::meta_for(agent));
+    let answer = super::durable::send(host, &meta, turn(text), None, None)?;
     super::store().upsert_agent(super::feed::meta_for(agent));
     super::store().open_turn(agent, text);
     super::feed::record(agent.clone(), answer, false);

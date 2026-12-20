@@ -474,6 +474,44 @@ fn corruption_between_resolution_and_claim_is_local_to_the_turn() {
 }
 
 #[test]
+fn a_failed_claim_reuses_the_same_proposed_role_binding() {
+    let disk = Disk::new();
+    let owner = Arc::new(Owner::default());
+    let h = disk.open(&owner);
+    attach(&h);
+    let agent = h.start_agent("pi").unwrap();
+    let _answer = h.send_to(&agent, Turn::new("saved")).unwrap();
+    drop(h);
+    let h = disk.open(&owner);
+    let session = attach(&h);
+    let peer = Peer { pid: None, uid: None };
+    let first = h.prepare_delivery(&json!({"session":session}), peer).unwrap().unwrap();
+    assert!(first.target.restoring);
+    disk.sql("CREATE TRIGGER fail BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT,'no space'); END");
+    assert!(poll(&h, &session).is_err());
+    disk.sql("DROP TRIGGER fail");
+    let job = poll(&h, &session).unwrap();
+    assert!(job["agent_token"] == first.target.token);
+    assert_eq!(h.run_store().unwrap().attempts(1).unwrap().len(), 1);
+}
+
+#[test]
+fn a_confirmed_fresh_send_keeps_the_original_listener() {
+    let disk = Disk::new();
+    let owner = Arc::new(Owner::default());
+    let h = disk.open(&owner);
+    let session = attach(&h);
+    let agent = h.ensure_main("pi").unwrap();
+    run_store::FAIL_AFTER_ACCEPT.set(true);
+    let _answer = h.send_to(&agent, Turn::new("saved")).unwrap();
+    assert_eq!(poll(&h, &session).unwrap()["turn_id"], 1);
+    assert!(h.take_resumed().is_empty());
+    complete(&h, &session, 1);
+    assert!(poll(&h, &session).unwrap()["turn_id"].is_null());
+    assert_eq!(h.run_store().unwrap().delivered_before("pi", agent.conversation(), 2).unwrap(), 1);
+}
+
+#[test]
 fn confirmed_save_after_lost_commit_reply_is_delivered_once() {
     let disk = Disk::new();
     let owner = Arc::new(Owner::default());
