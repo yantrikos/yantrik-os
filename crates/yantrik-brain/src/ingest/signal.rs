@@ -31,13 +31,14 @@ pub enum Privacy {
     Shared,
 }
 
-/// The labels stamped on a signal when it is taken.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The labels stamped on a signal when it is taken. Built only by [`Labels::outside`], so none is
+/// ever trusted: there is no way to read one in, and the flag has no public field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Labels {
     /// The system it came from ("mail").
     pub source: String,
     /// True for everything from an outside system; [`Labels::outside`] always sets it.
-    pub untrusted: bool,
+    untrusted: bool,
     pub privacy: Privacy,
     pub sender: Sender,
     pub authenticated: Authenticated,
@@ -46,6 +47,11 @@ pub struct Labels {
 }
 
 impl Labels {
+    /// Always true for a label made by [`Labels::outside`].
+    pub fn untrusted(&self) -> bool {
+        self.untrusted
+    }
+
     /// The labels of a signal from an outside system: untrusted, always.
     pub fn outside(source: &str, privacy: Privacy, sender: Sender, authenticated: Authenticated, list: bool) -> Self {
         Labels { source: source.to_string(), untrusted: true, privacy, sender, authenticated, list }
@@ -70,4 +76,27 @@ pub struct Signal {
     pub labels: Labels,
     /// The adapter could not match this one for sure: show it to the person, start nothing.
     pub needs_review: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agenda::tick::Switches;
+
+    /// Only here, inside the module, can a trusted label be written; `take` refuses it anyway.
+    #[test]
+    fn take_refuses_a_signal_that_is_not_marked_untrusted() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        let mut labels = Labels::outside("mail", Privacy::Private, Sender::Known, Authenticated::Pass, false);
+        assert!(labels.untrusted());
+        labels.untrusted = false;
+        let s = Signal {
+            namespace: "n".into(), identity: "i".into(), kind: "mail.new".into(), at: 1,
+            group_key: "g".into(), labels, needs_review: false,
+        };
+        let on = Switches { private: false, enabled: true };
+        assert!(crate::ingest::take(&c, 1.0, on, &[s]).is_err());
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM signals_taken", [], |r| r.get(0)).unwrap_or(0);
+        assert_eq!(n, 0);
+    }
 }

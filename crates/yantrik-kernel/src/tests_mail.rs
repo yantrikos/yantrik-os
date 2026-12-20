@@ -102,7 +102,7 @@ fn two_accounts_with_one_thread_text_are_two_groups_and_one_thread_is_one() {
     assert_eq!(to_signal(&a1).group_key, group_key("acct-one", "thread-x"));
     for s in [to_signal(&a1), to_signal(&a2)] {
         assert!(!s.group_key.contains("thread") && !s.identity.contains("acct") && !s.namespace.contains("acct"));
-        assert!(s.labels.untrusted);
+        assert!(s.labels.untrusted());
     }
     let c = mem();
     let svc = Service::new(vec![a1, a2]);
@@ -115,12 +115,15 @@ fn two_accounts_with_one_thread_text_are_two_groups_and_one_thread_is_one() {
 fn the_labels_and_the_review_flag_carry_over() {
     let mut m = mail("a", 1, "t");
     m.sender = MailSender::SelfSent;
+    m.authenticated = MailAuth::Pass;
+    let own = to_signal(&m);
+    assert_eq!(own.labels.sender, yantrik_brain::ingest::Sender::Own);
     m.authenticated = MailAuth::Fail;
     m.list_mail = true;
     m.needs_review = true;
     let s = to_signal(&m);
     let l = &s.labels;
-    assert_eq!(format!("{:?} {:?} {} {}", l.sender, l.authenticated, l.list, s.needs_review), "Own Fail true true");
+    assert_eq!(format!("{:?} {:?} {} {}", l.sender, l.authenticated, l.list, s.needs_review), "Stranger Fail true true");
     assert_eq!(s.at, m.received_at);
 }
 
@@ -183,4 +186,43 @@ fn one_unreadable_item_among_three_is_counted_and_left_pending() {
     let r = pump(&c, NOW, ON, &MailAdapter::new(Raw(&svc, items)), Budget { batches: 5, sync_due: false });
     assert_eq!((r.taken, r.acked, r.unreadable), (2, 2, 1));
     assert_eq!(svc.pending.borrow().len(), 1, "the one that could not be read is still pending");
+}
+
+/// Review 8: a sender the service calls known or own, whose check did not pass, is a stranger here.
+#[test]
+fn a_known_or_own_sender_without_a_pass_is_a_stranger() {
+    use yantrik_brain::ingest::Sender;
+    for (who, auth, want) in [
+        (MailSender::Known, MailAuth::Pass, Sender::Known),
+        (MailSender::Known, MailAuth::Unknown, Sender::Stranger),
+        (MailSender::Known, MailAuth::Fail, Sender::Stranger),
+        (MailSender::SelfSent, MailAuth::Unknown, Sender::Stranger),
+        (MailSender::SelfSent, MailAuth::Pass, Sender::Own),
+        (MailSender::Stranger, MailAuth::Pass, Sender::Stranger),
+    ] {
+        let mut m = mail("a", 1, "t");
+        (m.sender, m.authenticated) = (who, auth);
+        assert_eq!(to_signal(&m).labels.sender, want, "{who:?} {auth:?}");
+    }
+}
+
+/// Review 7: mails with no thread are not one thread, and a kind is passed on as the service sent it.
+#[test]
+fn mails_with_no_thread_are_their_own_groups_and_a_kind_is_kept() {
+    let svc = Service::new(vec![mail("a", 1, ""), mail("a", 2, "")]);
+    let c = mem();
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false });
+    assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (2, 2));
+    assert_ne!(to_signal(&mail("a", 1, "")).group_key, group_key("a", ""));
+
+    let mut other = mail("a", 3, "t");
+    other.kind = "mail.other".into();
+    assert_eq!(to_signal(&other).kind, "mail.other");
+    let svc = Service::new(vec![other]);
+    let c = mem();
+    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false });
+    assert_eq!((r.taken, r.acked), (1, 1));
+    assert!(svc.pending.borrow().is_empty());
+    let kind: String = c.query_row("SELECT kind FROM signals_taken", [], |r| r.get(0)).unwrap();
+    assert_eq!((kind.as_str(), count(&c, "agenda")), ("mail.other", 0));
 }

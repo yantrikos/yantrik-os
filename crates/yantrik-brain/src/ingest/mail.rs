@@ -18,6 +18,12 @@ pub const REVIEW_REASON: &str = "the mailbox was renumbered; check this one by h
 /// Nothing outranks real work: mail's urgency is flat and low until a judge says otherwise.
 const URGENCY: f64 = 0.2;
 
+/// The entry's `source_id`: the namespace and the group key together, so no adapter can reach
+/// another's entries by choosing the same key. Length-prefixed, so two pairs never read alike.
+pub fn source_id(namespace: &str, group_key: &str) -> String {
+    format!("{}:{namespace}:{group_key}", namespace.len())
+}
+
 pub fn title(s: Sender) -> &'static str {
     match s {
         Sender::Known => "Mail from someone you write to",
@@ -31,7 +37,7 @@ pub fn title(s: Sender) -> &'static str {
 pub fn entry(s: &Signal) -> NewEntry {
     NewEntry {
         source: SOURCE,
-        source_id: s.group_key.clone(),
+        source_id: source_id(&s.namespace, &s.group_key),
         kind: Kind::Mail,
         title: title(s.labels.sender).to_string(),
         title_public: false,

@@ -51,3 +51,8 @@ pub const TABLES: [&str; 3] = ["signals_taken", "agenda", "agenda_evidence"];
 pub fn snapshot(c: &Connection) -> Vec<Vec<Vec<String>>> {
     TABLES.iter().map(|t| dump(c, t)).collect()
 }
+
+/// The agenda `source_id` of a group of the test namespace.
+pub fn sid(group: &str) -> String {
+    super::mail::source_id("mail/acct", group)
+}

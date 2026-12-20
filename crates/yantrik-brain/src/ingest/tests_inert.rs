@@ -52,7 +52,7 @@ fn ten_mails_are_not_told_not_shown_not_raised_and_not_prepared() {
     assert!(prepare::waiting(&c).unwrap().is_empty());
     assert!(crate::agenda::ranked(&c, NOW, 50).unwrap().iter().all(|(e, _)| e.kind != Kind::Mail));
     // The inert rule is the state: a mail entry the person has since opened is ranked like any other.
-    let id = store::find(&c, "mail", "g0").unwrap().unwrap().id;
+    let id = store::find(&c, "mail", &sid("g0")).unwrap().unwrap().id;
     store::open(&c, id, NOW + 1.0).unwrap();
     assert!(crate::agenda::ranked(&c, NOW + 2.0, 50).unwrap().iter().any(|(e, _)| e.kind == Kind::Mail));
 }

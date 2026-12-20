@@ -18,7 +18,7 @@ fn a_batch_commits_as_one_and_a_failure_at_each_write_leaves_nothing() {
         let before = snapshot(&c);
         // The third signal's write to this table fails; the two before it have already been made.
         let on = if table == "signals_taken" { "identity" } else { "source_id" };
-        let key = if table == "signals_taken" { "c" } else { "g3" };
+        let key = if table == "signals_taken" { "c".to_string() } else { sid("g3") };
         c.execute_batch(&format!(
             "CREATE TRIGGER boom BEFORE INSERT ON {table} WHEN NEW.{on} = '{key}' \
              BEGIN SELECT RAISE(ABORT, 'injected'); END;"
@@ -52,7 +52,7 @@ fn a_dismissed_entry_stays_dismissed() {
     for close in [false, true] {
         let c = mem();
         take(&c, NOW, ON, &[sig("a", "g")]).unwrap();
-        let id = store::find(&c, "mail", "g").unwrap().unwrap().id;
+        let id = store::find(&c, "mail", &sid("g")).unwrap().unwrap().id;
         if close {
             store::dropped(&c, id, NOW + 1.0).unwrap();
         } else {
@@ -65,7 +65,7 @@ fn a_dismissed_entry_stays_dismissed() {
         take(&c, NOW + 200.0, ON, &[sig("b", "g")]).unwrap();
         assert_eq!(entry(), before, "a new mail in the group, close={close}");
         assert_eq!(count(&c, "agenda_evidence"), 2);
-        let e = store::find(&c, "mail", "g").unwrap().unwrap();
+        let e = store::find(&c, "mail", &sid("g")).unwrap().unwrap();
         assert_eq!(e.dismiss_count, u32::from(!close));
         assert_eq!(e.state == State::Dropped, close);
     }
@@ -115,7 +115,7 @@ fn the_entry_waits_for_a_model_and_a_review_waits_for_the_person() {
     let mut own = sig("o", "g-own");
     own.labels = labels(Sender::Own);
     take(&c, NOW, ON, &[sig("a", "g-plain"), review, own]).unwrap();
-    let get = |k| store::find(&c, "mail", k).unwrap().unwrap();
+    let get = |k| store::find(&c, "mail", &sid(k)).unwrap().unwrap();
     let plain = get("g-plain");
     assert_eq!((plain.kind, plain.state, plain.next_step), (Kind::Mail, State::WaitingModel, NextStep::Model));
     assert!(!plain.title_public);
@@ -149,4 +149,77 @@ fn a_kind_with_no_entry_is_taken_and_makes_none() {
     s.kind = "calendar.new".into();
     assert_eq!(take(&c, NOW, ON, &[s]).unwrap(), ids(&["a"]));
     assert_eq!((count(&c, "signals_taken"), count(&c, "agenda"), count(&c, "agenda_evidence")), (1, 0, 0));
+}
+
+fn flagged(identity: &str, group: &str) -> super::Signal {
+    let mut s = sig(identity, group);
+    s.needs_review = true;
+    s
+}
+
+const REASON: &str = "the mailbox was renumbered; check this one by hand";
+
+/// Review 6: the flag lands whichever mail of the thread carries it.
+#[test]
+fn a_flagged_mail_marks_its_entry_whichever_order_they_came_in() {
+    for order in [[("a", false), ("b", true)], [("b", true), ("a", false)]] {
+        let order: [(&str, bool); 2] = order;
+        let c = mem();
+        for (id, flag) in order {
+            let s = if flag { flagged(id, "g") } else { sig(id, "g") };
+            take(&c, NOW, ON, &[s]).unwrap();
+        }
+        let e = store::find(&c, "mail", &sid("g")).unwrap().unwrap();
+        assert_eq!((e.next_step, e.state), (NextStep::Person, State::WaitingModel), "{order:?}");
+        assert_eq!(store::reason_of(&c, e.id).as_deref(), Some(REASON));
+        assert_eq!(e.surface_count + e.dismiss_count, 0);
+        let bits: Vec<i64> = c.prepare("SELECT needs_review FROM agenda_evidence ORDER BY identity").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(bits, [0, 1]);
+    }
+}
+
+/// Review 6: a flagged joiner after a dismissal or a drop changes nothing but records its bit.
+#[test]
+fn a_flagged_joiner_leaves_a_dismissed_entry_alone_and_records_its_bit() {
+    for close in [false, true] {
+        let c = mem();
+        take(&c, NOW, ON, &[sig("a", "g")]).unwrap();
+        let id = store::find(&c, "mail", &sid("g")).unwrap().unwrap().id;
+        if close { store::dropped(&c, id, NOW + 1.0).unwrap(); } else { store::dismiss(&c, id, 3600.0, NOW + 1.0).unwrap(); }
+        let before = dump(&c, "agenda");
+        take(&c, NOW + 9.0, ON, &[flagged("b", "g")]).unwrap();
+        assert_eq!(dump(&c, "agenda"), before, "close={close}");
+        let bit: i64 = c.query_row("SELECT needs_review FROM agenda_evidence WHERE identity = 'b'", [], |r| r.get(0)).unwrap();
+        assert_eq!(bit, 1);
+    }
+}
+
+/// Review 6 and 7: a kind with no entry keeps its kind and its review bit, across a reopen.
+#[test]
+fn an_unknown_kind_keeps_its_kind_and_its_review_bit_across_a_reopen() {
+    let path = std::env::temp_dir().join(format!("ingest-reopen-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let mut s = flagged("a", "g");
+        s.kind = "mail.other".into();
+        assert_eq!(take(&c, NOW, ON, &[s]).unwrap(), ids(&["a"]));
+    }
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let (kind, bit): (String, i64) = c.query_row("SELECT kind, needs_review FROM signals_taken", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((kind.as_str(), bit), ("mail.other", 1));
+    assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (0, 0));
+    drop(c);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Review 8: equal group keys under two namespaces are two entries.
+#[test]
+fn equal_group_keys_in_two_namespaces_are_two_entries() {
+    let c = mem();
+    let mut other = sig("b", "g");
+    other.namespace = "mail/other".into();
+    take(&c, NOW, ON, &[sig("a", "g"), other]).unwrap();
+    assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (2, 2));
 }

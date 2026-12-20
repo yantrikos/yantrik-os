@@ -27,7 +27,7 @@ fn a_lost_acknowledgement_means_the_same_signals_come_again_and_change_nothing()
     let before = dump_all(&c);
     assert_eq!(count(&c, "agenda"), 2);
     // Something the person did between the two pumps must survive the second.
-    let e = store::find(&c, "mail", "g1").unwrap().unwrap();
+    let e = store::find(&c, "mail", &yantrik_brain::ingest::mail::source_id("mail/acct", "g1")).unwrap().unwrap();
     store::mark_surfaced(&c, e.id, NOW + 1.0).unwrap();
     let before_touch = dump_all(&c);
     f.drop_ack.set(false);

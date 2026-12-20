@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use yantrik_brain::ingest::{mail::KIND_NEW, Authenticated, Labels, Privacy, Sender, Signal};
+use yantrik_brain::ingest::{Authenticated, Labels, Privacy, Sender, Signal};
 use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
 
 use crate::adapter::{Adapter, Described, Error, Pending, Result, Synced};
@@ -71,6 +71,12 @@ pub fn namespace(account: &str) -> String {
     format!("mail/{}", hashed("account", &[account]))
 }
 
+/// The key of a mail that has no thread: the message itself, under its own label so it can never
+/// equal a thread's key.
+pub fn lone_key(service_id: &str) -> String {
+    hashed("message", &[service_id])
+}
+
 /// The key under which two mails are one entry: the account and the thread, hashed.
 pub fn group_key(account: &str, thread_id: &str) -> String {
     hashed("thread", &[account, thread_id])
@@ -83,22 +89,24 @@ pub fn identity(service_id: &str) -> String {
 
 /// A `MailSignal` as the brain's generic signal: labels and hashes, none of the mail's text.
 pub fn to_signal(m: &MailSignal) -> Signal {
-    let sender = match m.sender {
-        MailSender::Known => Sender::Known,
-        MailSender::Stranger => Sender::Stranger,
-        MailSender::SelfSent => Sender::Own,
-    };
     let authenticated = match m.authenticated {
         MailAuth::Pass => Authenticated::Pass,
         MailAuth::Fail => Authenticated::Fail,
         MailAuth::Unknown => Authenticated::Unknown,
     };
+    // The service is the judge; a known or own sender whose check did not pass is a stranger here,
+    // so a label never outlives a mistake upstream.
+    let sender = match (m.sender, authenticated) {
+        (MailSender::Known, Authenticated::Pass) => Sender::Known,
+        (MailSender::SelfSent, Authenticated::Pass) => Sender::Own,
+        _ => Sender::Stranger,
+    };
     Signal {
         namespace: namespace(&m.account),
         identity: identity(&m.id),
-        kind: KIND_NEW.to_string(),
+        kind: m.kind.clone(),
         at: m.received_at,
-        group_key: group_key(&m.account, &m.thread_id),
+        group_key: if m.thread_id.is_empty() { lone_key(&m.id) } else { group_key(&m.account, &m.thread_id) },
         labels: Labels::outside("mail", Privacy::Private, sender, authenticated, m.list_mail),
         needs_review: m.needs_review,
     }

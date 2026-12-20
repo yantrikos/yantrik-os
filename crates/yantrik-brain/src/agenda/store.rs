@@ -350,6 +350,20 @@ pub fn dropped(conn: &Connection, id: i64, now: f64) -> rusqlite::Result<bool> {
     set_state(conn, id, State::Dropped, now)
 }
 
+/// A source says this entry needs the person's eye: next step `person` and the reason, nothing else
+/// touched (not the state, not a counter, not the time). Only an entry still waiting for a model
+/// and never dismissed: one the person has acted on or closed is left exactly as it was. `true`
+/// when it changed.
+pub fn flag_for_person(conn: &Connection, source: &str, source_id: &str, reason: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE agenda SET next_step = 'person', reason = ?3 WHERE source = ?1 AND source_id = ?2 \
+         AND is_open = 1 AND dismiss_count = 0 AND state = 'waiting_model' \
+         AND (next_step != 'person' OR reason IS NOT ?3)",
+        params![source, source_id, reason],
+    )?;
+    Ok(n > 0)
+}
+
 /// Hides an entry from the ranking until `until`.
 pub fn snooze(conn: &Connection, id: i64, until: f64, now: f64) -> rusqlite::Result<bool> {
     let n = conn.execute(
