@@ -682,3 +682,45 @@ fn a_pass_for_another_domain_or_for_a_message_with_two_froms_is_not_a_pass() {
     r.sync().unwrap();
     assert_eq!(r.senders(), vec!["stranger", "stranger", "stranger", "known"]);
 }
+
+// Round 3 (corrected): a match or an old date classifies one row and never ends the scan.
+fn both_orderings(old_unchanged: bool) {
+    let r = Rig::new(if old_unchanged { "scan-a" } else { "scan-b" });
+    let old = mail(1, "old@x.org", T - 9000);
+    r.add("INBOX", old.clone());
+    r.sync().unwrap();
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        inbox.msgs.clear();
+        for u in 1..=501u32 {
+            inbox.msgs.push(mail(u, "n@x.org", T + u as i64));
+        }
+        // UID 502: the old message under a high number, or a different message dated before the horizon.
+        let top = if old_unchanged { Header { uid: 502, ..old } } else { mail(502, "z@x.org", T - 20_000) };
+        inbox.msgs.push(top);
+    }
+    let mut src = Fake { world: r.world.clone(), selected: String::new() };
+    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert!(one.more, "call one must report more");
+    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert!(!two.more);
+    assert_eq!(one.new_signals + two.new_signals, 501, "all 501 new mails, UIDs 1 and 2 included");
+    let three = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    assert_eq!((three.new_signals, three.more), (0, false), "call three is quiet");
+    let distinct: i64 = r.db.conn.query_row("SELECT COUNT(DISTINCT id) FROM pending_signals", [], |x| x.get(0)).unwrap();
+    assert_eq!(distinct, 501);
+    let low: i64 = r.db.conn.query_row("SELECT COUNT(*) FROM pending_signals WHERE uid IN (1,2)", [], |x| x.get(0)).unwrap();
+    assert_eq!(low, 2);
+}
+
+#[test]
+fn the_scan_recovers_uids_1_and_2_when_the_old_message_sits_at_the_top() {
+    both_orderings(true);
+}
+
+#[test]
+fn the_scan_recovers_uids_1_and_2_when_a_pre_horizon_message_sits_at_the_top() {
+    both_orderings(false);
+}

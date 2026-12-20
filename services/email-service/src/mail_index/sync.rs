@@ -126,7 +126,7 @@ fn plan_mailbox(
 
     // What is read this call, and where the cursor goes. A rollover reads the newest REREAD; if
     // that does not reach known ground the mailbox is *reconciling*: the old rows stay and later
-    // calls read below the lowest UID read, until known ground is reached or the cap is.
+    // calls read below the lowest UID read, until nothing lies lower or the cap is reached.
     let (headers, signal_ok, reconcile, mut cur) = match cursor {
         None => {
             // First sync: the cursor goes to the end, and nothing is announced.
@@ -180,14 +180,12 @@ fn plan_mailbox(
     // A re-read header is first matched on all three of date, size and message id; only what is
     // left is judged new or unclear.
     let mut verdicts: Vec<Option<bool>> = vec![None; headers.len()]; // Some(false) = settled, Some(true) = review
-    let mut full_matches = 0;
     if reconcile {
         for (i, h) in headers.iter().enumerate() {
             if let Some(p) = old.iter().position(|o| agree(o, h) == 3) {
                 let o = old.remove(p);
                 plan.renumber.push((mailbox.to_string(), o, uv, h.uid));
                 verdicts[i] = Some(false);
-                full_matches += 1;
             }
         }
         for (i, h) in headers.iter().enumerate() {
@@ -262,15 +260,14 @@ fn plan_mailbox(
             }
         }
     }
-    // Known ground: a header matched an old row on all three, or the oldest header read is older
-    // than the horizon, or nothing lies below. Until then the old rows are kept and the next call
-    // reads further down; after RECONCILE_CAP headers the rest is declared unreconciled.
+    // A match and the horizon classify single rows; they never end the scan. The scan goes on
+    // downward, keeping the old rows, until the source has nothing lower (an empty read, or UID 1
+    // read) or RECONCILE_CAP headers have been read, when the rest is declared unreconciled.
     if reconcile && (cur.reconcile_below > 0 || headers.is_empty()) {
         let lowest = headers.iter().map(|h| h.uid).min();
-        let reached = full_matches > 0 || headers.iter().any(|h| h.internal_date < horizon);
         cur.reconciled = cur.reconciled.saturating_add(headers.len() as u32);
         match lowest {
-            Some(l) if !reached && l > 1 => {
+            Some(l) if l > 1 => {
                 cur.reconcile_below = l;
                 if cur.reconciled >= RECONCILE_CAP {
                     cur.unreconciled = true;
