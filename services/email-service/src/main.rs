@@ -42,6 +42,7 @@ mod envelope;
 mod folders;
 mod google;
 mod imap_text;
+mod mail_index;
 mod oauth;
 mod secrets;
 mod send_asked;
@@ -93,6 +94,8 @@ struct EmailHandler {
     store: AccountStore,
     /// The Google sign-ins this service is in the middle of.
     flows: oauth::Flows,
+    /// The mail adapter's index and its five shell-only methods (`mail_index`).
+    mail: mail_index::MailAdapter,
 }
 
 impl EmailHandler {
@@ -100,6 +103,7 @@ impl EmailHandler {
         let config_path = accounts::config_path();
         Self {
             store: AccountStore::new(config_path.clone(), Arc::new(ShellVault::new())),
+            mail: mail_index::MailAdapter::new(&config_path, Box::new(mail_index::ImapConnector)),
             config_path,
             flows: oauth::Flows::default(),
         }
@@ -318,6 +322,13 @@ impl ServiceHandler for EmailHandler {
         ) {
             yantrik_service_sdk::desktop_programs_only(peer, method)?;
         }
+        // The mail adapter reads for the shell and nobody else, a mind's token included.
+        if mail_index::is_adapter_method(method) {
+            mail_index::shell_only(peer, method)?;
+            imap_text::check_params(&params)?;
+            let accounts = self.all_accounts()?;
+            return self.mail.call(method, &params, &accounts, &|id| self.get_account(id));
+        }
         // A mail an agent asked about: no peer rule, the grant is its gate. The kernel's account of
         // the caller rides along for the shell's ownership check (an id is the asking agent's).
         if method == method::SEND_ASKED {
@@ -341,6 +352,10 @@ impl ServiceHandler for EmailHandler {
         // Before an account is looked up or a socket opened: text from a caller never reaches an
         // IMAP command unchecked (`imap_text`).
         imap_text::check_params(&params)?;
+        // Not reachable without a peer the shell check could look at.
+        if mail_index::is_adapter_method(method) {
+            return Err(ServiceError { code: -32001, message: format!("{method} answers the shell only.") });
+        }
         let account_id = params["account_id"]
             .as_str()
             .unwrap_or("default");

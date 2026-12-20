@@ -50,6 +50,20 @@ pub mod method {
     pub const OAUTH_STATUS: &str = "email.oauth_status";
     /// Give up on a started sign-in and stop the socket that is waiting for it.
     pub const OAUTH_CANCEL: &str = "email.oauth_cancel";
+    /// The mail adapter (work-and-initiative design, 4.1): what it is, whether it is on, and when
+    /// each account was last read. The shell only; a mind's token is refused.
+    pub const ADAPTER_DESCRIBE: &str = "email.adapter_describe";
+    /// Turn the mail adapter on or off. Off by default; turning it off deletes its index,
+    /// correspondents, cursors and pending signals. The shell only.
+    pub const ADAPTER_SET_ENABLED: &str = "email.adapter_set_enabled";
+    /// Read new headers into the adapter's index and queue `mail.new` signals. It reads and never
+    /// acts. The shell only.
+    pub const SYNC: &str = "email.sync";
+    /// The signals not yet acknowledged, oldest first, at most 50. Asking twice returns the same
+    /// rows. The shell only.
+    pub const PENDING: &str = "email.pending";
+    /// Settle exactly the named pending signals. The shell only.
+    pub const ACK: &str = "email.ack";
 }
 
 /// What mail says while the credential vault is shut, in the one wording the service, the app's
@@ -701,5 +715,74 @@ mod send_asked_tests {
             );
             assert_eq!(card, v["card"], "{}", v["mail"]);
         }
+    }
+}
+
+/// Whether a mail came from the person themselves, someone they have written to and whose mail
+/// their own server vouched for, or anyone else (design 4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailSender {
+    Known,
+    Stranger,
+    #[serde(rename = "self")]
+    SelfSent,
+}
+
+/// What the account's own receiving server said about the sender check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailAuth {
+    Pass,
+    Fail,
+    Unknown,
+}
+
+/// The `mail.new` signal the mail adapter queues and the ingestion takes (design 4.1). The
+/// identity is `account`, `mailbox`, `uidvalidity`, `uid`; `id` is its one-string form, and
+/// `message_id` and `thread_id` are for display grouping only. Headers only: no body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSignal {
+    pub kind: String,
+    pub id: String,
+    pub account: String,
+    pub mailbox: String,
+    pub uidvalidity: u32,
+    pub uid: u32,
+    pub message_id: String,
+    pub thread_id: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub subject: String,
+    pub received_at: i64,
+    pub sender: MailSender,
+    pub authenticated: MailAuth,
+    pub list_mail: bool,
+    pub has_attachments: bool,
+    /// A renumbered mailbox matched this mail only in part: show it to the person, start nothing.
+    #[serde(default)]
+    pub needs_review: bool,
+}
+
+#[cfg(test)]
+mod mail_signal_tests {
+    use super::*;
+
+    #[test]
+    fn the_signal_round_trips_with_lower_case_names() {
+        let s = MailSignal {
+            kind: "mail.new".into(), id: "mail/a/INBOX/1/2".into(), account: "a".into(), mailbox: "INBOX".into(),
+            uidvalidity: 1, uid: 2, message_id: "m".into(), thread_id: "t".into(), from: "f@x".into(),
+            to: vec!["t@x".into()], subject: "s".into(), received_at: 5, sender: MailSender::SelfSent,
+            authenticated: MailAuth::Pass, list_mail: false, has_attachments: true, needs_review: false,
+        };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["sender"], "self");
+        assert_eq!(v["authenticated"], "pass");
+        assert!(v.get("at").is_none());
+        assert_eq!(serde_json::from_value::<MailSignal>(v).unwrap(), s);
+        let mut old = serde_json::to_value(&s).unwrap();
+        old.as_object_mut().unwrap().remove("needs_review");
+        assert!(!serde_json::from_value::<MailSignal>(old).unwrap().needs_review);
     }
 }
