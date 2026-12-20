@@ -26,6 +26,8 @@ struct World {
     fail: bool,
     /// The server refuses the search for lower UIDs.
     fail_search: bool,
+    /// These UIDs vanish right after the next search for lower UIDs.
+    vanish_after_search: Vec<u32>,
     /// Run once, after the last read of a sync (a switch-off in flight).
     after_read: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -88,11 +90,16 @@ impl MailSource for Fake {
 
 impl super::source::Reader for Fake {
     fn uids_below(&mut self, uid: u32) -> Result<Vec<u32>, String> {
-        let w = self.world.lock().unwrap();
+        let mut w = self.world.lock().unwrap();
         if w.fail_search {
             return Err("search refused".into());
         }
-        Ok(w.boxes.get(&self.selected).map(|b| b.msgs.iter().map(|m| m.uid).filter(|u| *u < uid).collect()).unwrap_or_default())
+        let found: Vec<u32> = w.boxes.get(&self.selected).map(|b| b.msgs.iter().map(|m| m.uid).filter(|u| *u < uid).collect()).unwrap_or_default();
+        let gone = std::mem::take(&mut w.vanish_after_search);
+        if !gone.is_empty() {
+            w.boxes.get_mut(&self.selected).unwrap().msgs.retain(|m| !gone.contains(&m.uid));
+        }
+        Ok(found)
     }
     fn headers(&mut self, first: u32, last: u32) -> Result<Vec<Header>, String> {
         let w = self.world.lock().unwrap();
@@ -129,6 +136,7 @@ fn mail(uid: u32, from: &str, date: i64) -> Header {
     Header {
         uid,
         from_count: 1,
+        from_fields: 1,
         message_id: format!("m{uid}-{date}@x"),
         thread_key: format!("m{uid}-{date}@x"),
         from: from.into(),
@@ -853,4 +861,68 @@ fn a_repeated_on_during_a_sync_does_not_stale_it() {
         Db::open(&path).unwrap().set_enabled(true).unwrap();
     }));
     assert_eq!(r.sync().unwrap(), 1, "the plan was written");
+}
+
+// Round 5, finding 1: a page that lost UIDs between search and fetch is an error, not the end.
+#[test]
+fn a_page_that_vanished_between_search_and_fetch_is_retried_not_taken_as_the_end() {
+    struct Gone;
+    impl super::source::Reader for Gone {
+        fn uids_below(&mut self, _: u32) -> Result<Vec<u32>, String> {
+            Ok(vec![2, 4, 5])
+        }
+        fn headers(&mut self, _: u32, _: u32) -> Result<Vec<Header>, String> {
+            Ok(Vec::new())
+        }
+    }
+    assert!(super::source::page_below(&mut Gone, 6, 2).is_err());
+
+    let r = Rig::new("vanish");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        inbox.msgs.clear();
+        for u in 1..=600u32 {
+            inbox.msgs.push(mail(u, "n@x.org", T + u as i64));
+        }
+    }
+    assert_eq!(r.sync().unwrap(), 500);
+    let before = (r.db.cursor("a1", "INBOX").unwrap(), r.db.count("messages"));
+    r.world.lock().unwrap().vanish_after_search = (50..=100).collect();
+    assert!(r.sync().is_err());
+    assert_eq!((r.db.cursor("a1", "INBOX").unwrap(), r.db.count("messages")), before, "the marker and old rows stay");
+    assert_eq!(r.sync().unwrap(), 49, "the retry finds what remains, once");
+    r.sync().unwrap();
+    assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| c.reconcile_below), Some(0));
+}
+
+// Finding 2: an empty second From field is still a second From field.
+#[test]
+fn an_empty_second_from_field_is_not_a_single_sender() {
+    let raw = b"From: a@a.example\r\nFrom: \r\nSubject: s\r\nAuthentication-Results: mx.example.org; dmarc=pass header.from=a.example\r\n\r\n";
+    let h = parse_headers(1, String::new(), T, 10, raw);
+    assert_eq!((h.from_count, h.from_fields), (1, 2));
+    assert!(!h.single_sender());
+
+    let r = Rig::new("emptyfrom");
+    r.add("Sent", sent(1, "a@a.example"));
+    r.sync().unwrap();
+    r.add("INBOX", Header { uid: 1, internal_date: T, size: 9, ..h });
+    r.sync().unwrap();
+    assert_eq!(r.senders(), vec!["stranger"]);
+    assert_eq!(r.pending()[0]["authenticated"], "unknown");
+}
+
+// Finding 3: an index that cannot be opened is an error, not a clean disabled adapter.
+#[test]
+fn an_unreadable_index_is_reported_and_a_missing_one_is_clean() {
+    let (dir, a, _world) = adapter("unreadable");
+    assert_eq!(call(&a, method::ADAPTER_DESCRIBE, json!({}))["enabled"], false);
+    std::fs::write(dir.0.join("mail-index.db"), b"this is not a sqlite database at all, not even close").unwrap();
+    let acct = account();
+    let e = a.call(method::ADAPTER_DESCRIBE, &json!({}), &[acct.clone()], &|_| Ok(acct.clone())).unwrap_err();
+    assert!(e.message.contains("mail index"), "{}", e.message);
 }

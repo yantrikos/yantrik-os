@@ -120,7 +120,7 @@ fn plan_mailbox(
     let server_last = sel.uid_next.saturating_sub(1);
     let cursor = db.cursor(&acct.id, mailbox).map_err(|e| e.to_string())?;
     let auth_of = |h: &Header| {
-        let from = (h.from_count == 1).then_some(h.from.as_str());
+        let from = h.single_sender().then_some(h.from.as_str());
         auth::authenticated(&h.auth_results, &acct.trusted, &acct.imap_host, &acct.email, from)
     };
 

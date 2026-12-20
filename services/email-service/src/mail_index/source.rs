@@ -16,6 +16,8 @@ pub struct Header {
     pub from: String,
     /// How many mailboxes the From header names. Only a message with exactly one can be vouched for.
     pub from_count: usize,
+    /// How many `From` fields the message has. An empty second one still counts.
+    pub from_fields: usize,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub subject: String,
@@ -26,6 +28,13 @@ pub struct Header {
     pub auth_results: Vec<String>,
     pub list_mail: bool,
     pub has_attachments: bool,
+}
+
+impl Header {
+    /// One `From` field naming one mailbox: the only message a sender can be vouched for on.
+    pub fn single_sender(&self) -> bool {
+        self.from_count == 1 && self.from_fields == 1
+    }
 }
 
 pub struct Selected {
@@ -92,6 +101,7 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         thread_key,
         from: from.first().cloned().unwrap_or_default(),
         from_count: from.len(),
+        from_fields: all("From").len(),
         to: all("To").iter().flat_map(|v| addresses(v)).collect(),
         cc: all("Cc").iter().flat_map(|v| addresses(v)).collect(),
         subject: first("Subject").unwrap_or_default().chars().take(SUBJECT_CAP).collect(),
@@ -128,7 +138,13 @@ pub fn page_below(r: &mut dyn Reader, uid: u32, count: u32) -> Result<Vec<Header
     lower.truncate(count as usize);
     let (Some(&high), Some(&low)) = (lower.first(), lower.last()) else { return Ok(Vec::new()) };
     let mut headers = r.headers(low, high)?;
-    headers.retain(|h| h.uid >= low && h.uid <= high);
+    headers.retain(|h| lower.contains(&h.uid));
+    // Every UID the search named must have come back. A page that lost some (expunged between the
+    // search and the fetch, or a record that was incomplete) is not "nothing lower": the call
+    // fails and the next one searches again.
+    if lower.iter().any(|u| !headers.iter().any(|h| h.uid == *u)) {
+        return Err("the mailbox changed while a page was being read; it will be read again".to_string());
+    }
     headers.sort_by_key(|h| std::cmp::Reverse(h.uid));
     headers.truncate(count as usize);
     Ok(headers)

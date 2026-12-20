@@ -127,8 +127,17 @@ impl MailAdapter {
     }
 
     fn describe(&self, accounts: &[Account]) -> Result<Value, ServiceError> {
-        let db = if self.path.exists() { db::Db::open(&self.path).ok() } else { None };
-        let enabled = db.as_ref().and_then(|d| d.enabled().ok()).unwrap_or(false);
+        // A missing index is a clean, disabled adapter; one that cannot be opened or read is an
+        // error, not the same thing.
+        let db = if self.path.exists() {
+            Some(db::Db::open(&self.path).map_err(|e| err(format!("mail index could not be opened: {e}")))?)
+        } else {
+            None
+        };
+        let enabled = match &db {
+            Some(d) => d.enabled().map_err(|e| err(format!("mail index state could not be read: {e}")))?,
+            None => false,
+        };
         let list: Vec<Value> = accounts
             .iter()
             .map(|a| {
