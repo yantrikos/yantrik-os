@@ -433,3 +433,41 @@ fn the_server_id_is_one_valid_label_and_one_trailing_dot_at_most() {
     assert_eq!(verdict(&with(&format!("{}.hostinger.io", "a".repeat(63))), t), "pass", "63 characters");
     assert_eq!(verdict(&with("x.hostinger.io."), t), "pass", "one trailing dot");
 }
+
+// Round 3: a character that is not ASCII is never cut in the middle, and never a date.
+#[test]
+fn a_date_with_a_non_ascii_character_is_none_and_never_panics() {
+    use super::super::source::strict_date;
+    let good = ["Sun,", "20", "Dec", "2026", "04:46:25", "+0000"];
+    assert_eq!(strict_date(&good.join(" ")), Some(fixture_time()));
+    for (field, _) in good.iter().enumerate() {
+        let text = good[field];
+        // The foreign character in each position of the field, one- to three-byte forms.
+        for ch in ['\u{e9}', '\u{20ac}', '\u{1f600}'] {
+            for at in 0..=text.chars().count() {
+                let mut chars: Vec<char> = text.chars().collect();
+                chars.insert(at, ch);
+                let mut parts = good.map(String::from);
+                parts[field] = chars.into_iter().collect();
+                assert_eq!(strict_date(&parts.join(" ")), None, "{:?}", parts);
+                // Replacing a character, so the byte length of the zone stays five.
+                if at < text.chars().count() {
+                    let mut chars: Vec<char> = text.chars().collect();
+                    chars[at] = ch;
+                    let mut parts = good.map(String::from);
+                    parts[field] = chars.into_iter().collect();
+                    assert_eq!(strict_date(&parts.join(" ")), None, "{:?}", parts);
+                }
+            }
+        }
+    }
+    for zone in ["+1\u{e9}2", "-\u{20ac}0", "+\u{e9}\u{e9}0"] {
+        assert_eq!(strict_date(&format!("20 Dec 2026 04:46:25 {zone}")), None, "{zone}");
+    }
+    // A whole header block whose first `Received` line carries such a zone is still a message.
+    let block = FIXTURE.replacen("Sun, 20 Dec 2026 04:46:25 +0000 (UTC)", "Sun, 20 Dec 2026 04:46:25 +1\u{e9}2", 1);
+    let h = parse_headers(1, String::new(), fixture_time(), 10, block.as_bytes());
+    assert_eq!(h.received_at, None);
+    assert_eq!(h.received_by.as_deref(), Some(SERVER));
+    assert_eq!(super::super::auth::authenticated(&h, super::super::profiles::for_host("imap.hostinger.com")).as_str(), "unknown");
+}

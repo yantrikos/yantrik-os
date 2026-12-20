@@ -94,6 +94,10 @@ fn addresses(value: &str) -> (Vec<String>, bool) {
 /// day that does not exist or a time out of range is `None`: `mailparse::dateparse` is more
 /// forgiving than rule 4 allows. Comments are already removed.
 pub(super) fn strict_date(text: &str) -> Option<i64> {
+    // Everything below slices by byte position, so only ASCII is read at all.
+    if !text.is_ascii() {
+        return None;
+    }
     let mut tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.first().is_some_and(|t| t.ends_with(',')) {
         tokens.remove(0);
