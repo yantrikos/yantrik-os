@@ -118,18 +118,39 @@ impl Db {
             == Some("1")
     }
 
+    /// Whether the adapter is on and which generation it is in, in one read.
+    pub fn state(&self) -> (bool, i64) {
+        self.conn
+            .query_row(
+                "SELECT COALESCE((SELECT value FROM settings WHERE key='enabled'), '0'),
+                        COALESCE((SELECT value FROM settings WHERE key='generation'), '0')",
+                [],
+                |r| Ok((r.get::<_, String>(0)? == "1", r.get::<_, String>(1)?.parse().unwrap_or(0))),
+            )
+            .unwrap_or((false, 0))
+    }
+
+    /// Every switch-off starts a new generation and so does going from off to on; asking for what
+    /// is already so leaves it alone, so a repeated "on" cannot invalidate a sync in flight.
     pub fn set_enabled(&self, on: bool) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
+        let was_on = tx
+            .query_row("SELECT value FROM settings WHERE key='enabled'", [], |r| r.get::<_, String>(0))
+            .optional()?
+            .as_deref()
+            == Some("1");
         if !on {
             for t in ["pending_signals", "messages", "correspondents", "cursors", "status"] {
                 tx.execute(&format!("DELETE FROM {t}"), [])?;
             }
         }
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('enabled', ?1)", [if on { "1" } else { "0" }])?;
-        tx.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES ('generation', CAST(COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='generation'), 0) + 1 AS TEXT))",
-            [],
-        )?;
+        if !on || !was_on {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('generation', CAST(COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='generation'), 0) + 1 AS TEXT))",
+                [],
+            )?;
+        }
         tx.commit()
     }
 
@@ -141,18 +162,6 @@ impl Db {
                 |r| Ok(Cursor { uidvalidity: r.get(0)?, last_uid: r.get(1)?, reconcile_below: r.get(2)?, reconciled: r.get(3)?, horizon: r.get(4)?, unreconciled: r.get::<_, i64>(5)? != 0 }),
             )
             .optional()
-    }
-
-    /// Changes whenever the adapter is switched on or off, so a sync that began before a reset
-    /// can tell that its plan is stale even if the switch is on again.
-    pub fn generation(&self) -> i64 {
-        self.conn
-            .query_row("SELECT value FROM settings WHERE key='generation'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
     }
 
     /// Mailboxes of an account whose renumbering could not be reconciled.

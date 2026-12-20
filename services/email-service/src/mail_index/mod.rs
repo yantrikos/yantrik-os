@@ -150,13 +150,21 @@ impl MailAdapter {
 
     fn sync(&self, accounts: &[Account], resolve: &dyn Fn(&str) -> Result<Account, ServiceError>) -> Result<Value, ServiceError> {
         let _one = self.one_sync_at_a_time.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(db) = self.open_if_on()? else { return Ok(json!({ "status": "disabled" })) };
+        if !self.path.exists() {
+            return Ok(json!({ "status": "disabled" }));
+        }
+        let db = db::Db::open(&self.path).map_err(|e| err(format!("mail index: {e}")))?;
+        // Whether it is on and which generation, in one read.
+        let (on, generation) = db.state();
+        if !on {
+            return Ok(json!({ "status": "disabled" }));
+        }
         let own: Vec<String> = accounts.iter().map(|a| a.email.to_ascii_lowercase()).collect();
         let (mut results, mut more, mut total) = (Vec::new(), false, 0usize);
-        let generation = db.generation();
         for a in accounts {
             // Switched off, or reset, since this sync began: no other account is opened.
-            if !db.enabled() || db.generation() != generation {
+            let (still_on, now_gen) = db.state();
+            if !still_on || now_gen != generation {
                 break;
             }
             let run = || -> Result<sync::Report, String> {
@@ -189,10 +197,11 @@ impl MailAdapter {
                 }
             }
         }
-        if !db.enabled() {
+        let (still_on, now_gen) = db.state();
+        if !still_on {
             return Ok(json!({ "status": "disabled" }));
         }
-        if db.generation() != generation {
+        if now_gen != generation {
             return Ok(json!({ "status": "restarted" }));
         }
         tracing::info!(accounts = accounts.len(), new_signals = total, more, "mail adapter synced");

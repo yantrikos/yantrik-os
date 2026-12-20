@@ -39,6 +39,8 @@ type Shared = Arc<Mutex<World>>;
 struct Fake {
     world: Shared,
     selected: String,
+    /// Headers fetched by `before`, counted before any truncation.
+    fetched: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl MailSource for Fake {
@@ -74,11 +76,20 @@ impl MailSource for Fake {
         Ok(m.split_off(skip))
     }
     fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String> {
-        let w = self.world.lock().unwrap();
-        let mut m: Vec<Header> = w.boxes.get(&self.selected).map(|b| b.msgs.iter().filter(|h| h.uid < uid).cloned().collect()).unwrap_or_default();
-        m.sort_by_key(|h| std::cmp::Reverse(h.uid));
-        m.truncate(count as usize);
-        Ok(m)
+        // The production paging function, over this world as the range reader.
+        let world = self.world.clone();
+        let mailbox = self.selected.clone();
+        let fetched = self.fetched.clone();
+        super::source::page_below(
+            uid,
+            count,
+            || Ok(world.lock().unwrap().boxes.get(&mailbox).map(|b| b.msgs.iter().map(|m| m.uid).collect()).unwrap_or_default()),
+            |uids| {
+                fetched.fetch_add(uids.len(), std::sync::atomic::Ordering::SeqCst);
+                let w = world.lock().unwrap();
+                Ok(w.boxes[&mailbox].msgs.iter().filter(|m| uids.contains(&m.uid)).cloned().collect())
+            },
+        )
     }
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
         Ok(Some("Sent".into()))
@@ -89,7 +100,7 @@ struct FakeConnector(Shared, Arc<std::sync::atomic::AtomicUsize>);
 impl Connector for FakeConnector {
     fn open(&self, _: &Account) -> Result<Box<dyn MailSource>, String> {
         self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Box::new(Fake { world: self.0.clone(), selected: String::new() }))
+        Ok(Box::new(Fake { world: self.0.clone(), selected: String::new(), fetched: Default::default() }))
     }
 }
 
@@ -150,7 +161,7 @@ impl Rig {
         Rig { _dir: dir, world: Arc::new(Mutex::new(World::default())), db }
     }
     fn sync(&self) -> Result<usize, String> {
-        let mut src = Fake { world: self.world.clone(), selected: String::new() };
+        let mut src = Fake { world: self.world.clone(), selected: String::new(), fetched: Default::default() };
         sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T, self.db.generation()).map(|r| r.new_signals)
     }
     fn pending(&self) -> Vec<Value> {
@@ -441,10 +452,10 @@ fn a_sync_reads_at_most_500_and_says_more_and_one_failing_account_stops_nobody()
     for u in 2..=701 {
         r.add("INBOX", mail(u, "n@x.org", T + u as i64));
     }
-    let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert_eq!((rep.new_signals, rep.more), (500, true));
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert_eq!((rep.new_signals, rep.more), (200, false));
 
     let (_d, a, world) = adapter("fail");
@@ -519,8 +530,8 @@ fn switching_off_during_a_sync_wins() {
     r.world.lock().unwrap().after_read = Some(Arc::new(move || {
         Db::open(&path).unwrap().set_enabled(false).unwrap();
     }));
-    let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert!(rep.disabled);
     assert_eq!(r.db.state_rows(), 0);
 }
@@ -538,8 +549,8 @@ fn a_sync_that_began_before_a_reset_writes_nothing_and_opens_no_other_account() 
         db.set_enabled(false).unwrap();
         db.set_enabled(true).unwrap();
     }));
-    let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert!(rep.disabled, "the stale plan was written");
     assert_eq!(r.db.state_rows(), 0, "a reset mailbox was repopulated");
     assert!(r.pending().is_empty());
@@ -575,13 +586,13 @@ fn a_renumbering_with_more_than_500_new_mails_reconciles_over_two_calls() {
     for u in 2..=502u32 {
         r.add("INBOX", mail(u, "n@x.org", T + u as i64));
     }
-    let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let first = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
+    let first = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert_eq!((first.new_signals, first.more), (500, true));
     assert!(r.db.count("messages") >= 501, "the old index must stay until the gap is closed");
-    let second = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let second = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert_eq!((second.new_signals, second.more), (1, false));
-    let third = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let third = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert_eq!(third.new_signals, 0);
     assert_eq!(r.db.count("pending_signals"), 501, "each mail once");
     let old: i64 = r.db.conn.query_row("SELECT COUNT(*) FROM pending_signals WHERE uid=2 AND uidvalidity=2 OR (uid=1 AND uidvalidity=2)", [], |x| x.get(0)).unwrap();
@@ -701,13 +712,13 @@ fn both_orderings(old_unchanged: bool) {
         let top = if old_unchanged { Header { uid: 502, ..old } } else { mail(502, "z@x.org", T - 20_000) };
         inbox.msgs.push(top);
     }
-    let mut src = Fake { world: r.world.clone(), selected: String::new() };
-    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
+    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert!(one.more, "call one must report more");
-    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert!(!two.more);
     assert_eq!(one.new_signals + two.new_signals, 501, "all 501 new mails, UIDs 1 and 2 included");
-    let three = sync_account(&r.db, &view(), &[], &mut src, T, r.db.generation()).unwrap();
+    let three = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
     assert_eq!((three.new_signals, three.more), (0, false), "call three is quiet");
     let distinct: i64 = r.db.conn.query_row("SELECT COUNT(DISTINCT id) FROM pending_signals", [], |x| x.get(0)).unwrap();
     assert_eq!(distinct, 501);
@@ -723,4 +734,69 @@ fn the_scan_recovers_uids_1_and_2_when_the_old_message_sits_at_the_top() {
 #[test]
 fn the_scan_recovers_uids_1_and_2_when_a_pre_horizon_message_sits_at_the_top() {
     both_orderings(false);
+}
+
+// Round 4, finding 1: sparse UIDs and the read budget.
+#[test]
+fn a_sparse_mailbox_is_scanned_to_its_end_and_reads_only_what_it_keeps() {
+    let r = Rig::new("sparse");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        inbox.msgs.clear();
+        inbox.msgs.push(mail(2, "n@x.org", T + 2));
+        for u in 2_000_000..2_000_500u32 {
+            inbox.msgs.push(mail(u, "n@x.org", T + u as i64));
+        }
+    }
+    let mut src = Fake { world: r.world.clone(), selected: String::new(), fetched: Default::default() };
+    let one = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    assert!(one.more);
+    let two = sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    assert_eq!(one.new_signals + two.new_signals, 501, "UID 2 sits far below the rest and must be found");
+    // The marker clears only when the source confirms nothing lies lower.
+    sync_account(&r.db, &view(), &[], &mut src, T, r.db.state().1).unwrap();
+    assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| (c.reconcile_below, c.unreconciled)), Some((0, false)));
+
+    // 1,000 UIDs present: a page of 500 fetches 500 headers, not 1,000.
+    let world: Shared = Arc::new(Mutex::new(World::default()));
+    for u in 1..=1000u32 {
+        world.lock().unwrap().put("INBOX", mail(u, "n@x.org", T + u as i64));
+    }
+    let mut f = Fake { world, selected: "INBOX".into(), fetched: Default::default() };
+    let page = f.before(2001, 500).unwrap();
+    assert_eq!(page.len(), 500);
+    assert_eq!(f.fetched.load(std::sync::atomic::Ordering::SeqCst), 500);
+    assert!(f.before(1, 500).unwrap().is_empty(), "nothing lies below UID 1");
+}
+
+// Finding 2: every From field counts.
+#[test]
+fn two_from_fields_are_two_senders_and_nothing_is_vouched_for() {
+    let raw = b"From: a@a.example\r\nFrom: b@b.example\r\nSubject: s\r\nAuthentication-Results: mx.example.org; dmarc=pass header.from=a.example\r\n\r\n";
+    let h = parse_headers(1, String::new(), T, 10, raw);
+    assert_eq!(h.from_count, 2);
+    let from = (h.from_count == 1).then_some(h.from.as_str());
+    assert_eq!(super::auth::authenticated(&h.auth_results, &[], "imap.example.org", "me@example.org", from), super::auth::Auth::Unknown);
+}
+
+// Finding 3: asking for what is already so does not start a new generation.
+#[test]
+fn switching_on_again_keeps_the_generation_and_every_off_starts_a_new_one() {
+    let r = Rig::new("gen");
+    let g = r.db.state();
+    assert!(g.0);
+    r.db.set_enabled(true).unwrap();
+    assert_eq!(r.db.state(), g, "a repeated on");
+    r.db.set_enabled(false).unwrap();
+    let off = r.db.state();
+    assert!(!off.0 && off.1 > g.1);
+    r.db.set_enabled(false).unwrap();
+    assert!(r.db.state().1 > off.1, "every off");
+    let before_on = r.db.state().1;
+    r.db.set_enabled(true).unwrap();
+    assert!(r.db.state().1 > before_on, "off then on is new");
 }

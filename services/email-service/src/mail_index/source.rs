@@ -82,7 +82,8 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         .or_else(|| first("In-Reply-To").map(|v| bare(&v)).filter(|v| !v.is_empty()))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| message_id.clone());
-    let from = first("From").map(|v| addresses(&v)).unwrap_or_default();
+    // Every From field counts: two fields with one mailbox each are two senders, not one.
+    let from: Vec<String> = all("From").iter().flat_map(|v| addresses(v)).collect();
     let content_type = first("Content-Type").unwrap_or_default().to_ascii_lowercase();
     let precedence = first("Precedence").unwrap_or_default().trim().to_ascii_lowercase();
     Header {
@@ -104,6 +105,27 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
             || precedence == "list",
         has_attachments: content_type.starts_with("multipart/mixed") || content_type.starts_with("multipart/report"),
     }
+}
+
+/// One page of the descending scan: the `count` highest UIDs below `uid`, fetched as headers.
+/// `list_uids` answers every UID in the mailbox (metadata only); `fetch` reads headers for exactly
+/// the UIDs it is given. Empty means the source has nothing lower, not that a window was empty.
+pub fn page_below(
+    uid: u32,
+    count: u32,
+    list_uids: impl FnOnce() -> Result<Vec<u32>, String>,
+    fetch: impl FnOnce(&[u32]) -> Result<Vec<Header>, String>,
+) -> Result<Vec<Header>, String> {
+    let mut lower: Vec<u32> = list_uids()?.into_iter().filter(|u| *u < uid).collect();
+    lower.sort_unstable_by(|a, b| b.cmp(a));
+    lower.dedup();
+    lower.truncate(count as usize);
+    if lower.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut headers = fetch(&lower)?;
+    headers.sort_by_key(|h| std::cmp::Reverse(h.uid));
+    Ok(headers)
 }
 
 // ── The real source ──────────────────────────────────────────────────
@@ -162,20 +184,22 @@ impl MailSource for ImapSource {
     }
 
     fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String> {
-        // A window of UIDs below `uid`, doubled while it holds nothing (UIDs can be sparse).
-        let (mut width, mut tries) = (count.max(1), 0);
-        while uid > 1 && tries < 12 {
-            let lo = uid.saturating_sub(width).max(1);
-            let mut found = self.uid_range(lo, uid - 1)?;
-            if !found.is_empty() || lo == 1 {
-                found.sort_by_key(|h| std::cmp::Reverse(h.uid));
-                found.truncate(count as usize);
-                return Ok(found);
-            }
-            width = width.saturating_mul(2);
-            tries += 1;
-        }
-        Ok(Vec::new())
+        // The UIDs only (no headers) say what lies below, so an empty answer is the server's
+        // confirmation that nothing does, and only `count` headers are ever fetched.
+        let session = std::cell::RefCell::new(&mut self.session);
+        page_below(
+            uid,
+            count,
+            || {
+                let all = session.borrow_mut().fetch("1:*", "UID").map_err(|e| format!("IMAP FETCH failed: {e}"))?;
+                Ok(all.iter().filter_map(|m| m.uid).collect())
+            },
+            |uids| {
+                let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+                let fetched = session.borrow_mut().uid_fetch(set, QUERY).map_err(|e| format!("IMAP FETCH failed: {e}"))?;
+                Ok(headers_of(fetched.iter()))
+            },
+        )
     }
 
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
