@@ -27,8 +27,15 @@ pub struct Header {
     pub internal_date: i64,
     pub size: u32,
     pub flags: String,
-    /// Every `Authentication-Results` value in the message, top first.
+    /// Every `Authentication-Results` value in the message, top first. Only the first is read.
     pub auth_results: Vec<String>,
+    /// The top `Authentication-Results` header sits above every `Received` header, and there is
+    /// a `Received` header.
+    pub auth_above_received: bool,
+    /// The `by` host of the first (top) `Received` header, `None` when absent or unreadable.
+    pub received_by: Option<String>,
+    /// The date of that `Received` line as a UTC instant, `None` when absent or unparseable.
+    pub received_at: Option<i64>,
     pub list_mail: bool,
     pub has_attachments: bool,
 }
@@ -83,6 +90,85 @@ fn addresses(value: &str) -> (Vec<String>, bool) {
     (out, group)
 }
 
+/// A complete RFC 5322 date and time with an explicit zone, as a UTC instant. A missing zone, a
+/// day that does not exist or a time out of range is `None`: `mailparse::dateparse` is more
+/// forgiving than rule 4 allows. Comments are already removed.
+pub(super) fn strict_date(text: &str) -> Option<i64> {
+    // Everything below slices by byte position, so only ASCII is read at all.
+    if !text.is_ascii() {
+        return None;
+    }
+    let mut tokens: Vec<&str> = text.split_whitespace().collect();
+    // A weekday, when there is one, is one of the seven names and must be that date's own.
+    let mut weekday = None;
+    if tokens.first().is_some_and(|t| t.ends_with(',')) {
+        // Exactly one comma: `Sun,,` is not a weekday.
+        let name = tokens.remove(0).strip_suffix(',')?;
+        let days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        weekday = Some(days.iter().position(|d| name.eq_ignore_ascii_case(d))?);
+    }
+    let [day, month, year, time, zone] = tokens[..] else { return None };
+    let num = |t: &str, max_len: usize| -> Option<u32> {
+        (!t.is_empty() && t.len() <= max_len && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse().ok())?
+    };
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let month = months.iter().position(|m| month.eq_ignore_ascii_case(m))? as u32 + 1;
+    let mut clock = time.split(':');
+    // Hour, minute and second are two digits each.
+    let two = |t: &str| if t.len() == 2 { num(t, 2) } else { None };
+    let (h, m) = (two(clock.next()?)?, two(clock.next()?)?);
+    let sec = match clock.next() {
+        Some(s) => two(s)?,
+        None => 0,
+    };
+    if clock.next().is_some() || year.len() != 4 {
+        return None;
+    }
+    let offset: i64 = match zone.to_ascii_uppercase().as_str() {
+        "UT" | "GMT" => 0,
+        "EST" => -5 * 3600,
+        "EDT" => -4 * 3600,
+        "CST" => -6 * 3600,
+        "CDT" => -5 * 3600,
+        "MST" => -7 * 3600,
+        "MDT" => -6 * 3600,
+        "PST" => -8 * 3600,
+        "PDT" => -7 * 3600,
+        z if z.len() == 5 && (z.starts_with('+') || z.starts_with('-')) => {
+            let (zh, zm) = (num(&z[1..3], 2)?, num(&z[3..5], 2)?);
+            if zh > 23 || zm > 59 {
+                return None;
+            }
+            let secs = (zh * 3600 + zm * 60) as i64;
+            if z.starts_with('-') { -secs } else { secs }
+        }
+        _ => return None,
+    };
+    let date = chrono::NaiveDate::from_ymd_opt(num(year, 4)? as i32, month, num(day, 2)?)?;
+    // The weekday of the date as written, in its own zone, before the conversion to UTC.
+    if weekday.is_some_and(|w| chrono::Datelike::weekday(&date).num_days_from_monday() as usize != w) {
+        return None;
+    }
+    let at = date.and_hms_opt(h, m, sec)?;
+    Some(at.and_utc().timestamp() - offset)
+}
+
+/// The `by` host and the date of one `Received` value. Comments are dropped first.
+///
+/// The `by` host is the first token `by`, and the `from` clause in front of it holds the sender's
+/// own HELO name. A HELO of `by` shifts the read so that the host no longer equals the server id:
+/// the sender's own mail becomes `unknown`. It cannot produce a `pass`.
+fn received_facts(value: &str) -> (Option<String>, Option<i64>) {
+    let clean = super::auth::strip_quoted(value);
+    let (body, date) = match clean.rsplit_once(';') {
+        Some((b, d)) => (b, strict_date(d)),
+        None => (clean.as_str(), None),
+    };
+    let mut tokens = body.split_whitespace();
+    let by = tokens.find(|t| t.eq_ignore_ascii_case("by")).and_then(|_| tokens.next()).map(str::to_string);
+    (by, date)
+}
+
 /// Read the header block of one message. Never fails: a block that does not parse is still a
 /// message, with the envelope (UID, flags, date, size) and empty parsed fields: no sender, so it
 /// cannot be vouched for.
@@ -102,6 +188,11 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         .or_else(|| first("In-Reply-To").map(|v| bare(&v)).filter(|v| !v.is_empty()))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| message_id.clone());
+    // Order matters: the provider's result counts only above the first `Received`.
+    let position = |name: &str| headers.iter().position(|h| h.get_key_ref().eq_ignore_ascii_case(name));
+    let (ar, rx) = (position("Authentication-Results"), position("Received"));
+    let auth_above_received = matches!((ar, rx), (Some(a), Some(r)) if a < r);
+    let (received_by, received_at) = first("Received").map(|v| received_facts(&v)).unwrap_or((None, None));
     // Every From field counts: two fields with one mailbox each are two senders, not one.
     let from_parsed: Vec<(Vec<String>, bool)> = all("From").iter().map(|v| addresses(v)).collect();
     let from: Vec<String> = from_parsed.iter().flat_map(|(a, _)| a.clone()).collect();
@@ -122,6 +213,9 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         size,
         flags,
         auth_results: all("Authentication-Results"),
+        auth_above_received,
+        received_by,
+        received_at,
         list_mail: first("List-Id").is_some()
             || first("List-Unsubscribe").is_some()
             || precedence == "bulk"

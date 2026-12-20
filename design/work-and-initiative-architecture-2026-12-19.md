@@ -194,6 +194,22 @@ no list a person, a mind or a mail can edit: how often a header is seen is shown
 and decides nothing. `adapter_describe` says per account where the evidence comes from, or why
 there is none.
 
+**What a pass rests on, and what it does not prove.** A `pass` needs all of these on the one
+message: the top-most `Authentication-Results` header sits above the first `Received` header; that
+first `Received` header parses and its `by` host equals the result's server id; the host fits the
+profile's pattern (exactly one label under the provider's domain); the date on that `Received`
+line and the IMAP internal date, as UTC instants, differ by no more than 120 seconds; and the
+result, read structurally, is an explicit `dmarc=pass` for the From domain. Anything missing,
+malformed or inconsistent is `unknown`, and a lower header is never searched for a better answer.
+IMAP cannot prove how a message entered a mailbox: any mailbox writer (a mail client, an import
+tool, a program with insert rights only) can place a copy that keeps matching headers and dates,
+and it will read as delivered. This is accepted for sender labels only. `known` and `self` are
+labels: they need a `pass` (`known` also needs correspondence history), they never prove who a
+person is, create or widen an order, satisfy an approval or select a recipient, and
+`untrusted:mail` stays on the task and on every child for them too. A reply under an order goes to
+the address the order names (4.7), the From address must match it, and a supplied `Reply-To` is
+never a fallback.
+
 **Labels are not authority.** `self` needs the same pass as `known`, because anyone can write a
 From line. Neither label proves the person, and neither is ever the reason an action is allowed.
 No recipient comes from a label or from a `Reply-To` the mail supplies.
@@ -712,5 +728,8 @@ R1 and I1 have no dependencies and can start together once A0 is agreed.
 **Taken by Y after that, his to change:**
 - Who vouches for a sender is decided by provider profiles in code (#1834): no learned trust, no
   editable list. Until an account has a profile, every sender on it is treated as new.
+- Slice V1 (20 December 2026, #1839): the only profile is `hostinger` version 1, bound to the
+  account that opened the connection. The domain rule and `trusted_authserv_ids` are removed; a
+  mail's `pass` rests on the checks in 4.1, "What a pass rests on, and what it does not prove".
 - When the switch is turned on, the dial starts at Prepare: it reads, and makes only what can be
   taken back.
