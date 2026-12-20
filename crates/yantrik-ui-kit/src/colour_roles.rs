@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+mod paper;
+
 fn read(rel: &str) -> String {
     let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
@@ -993,23 +995,6 @@ fn the_frames_colour_tokens_read_on_their_surfaces() {
             }
         }
     }
-    // Paper is one colour in both themes, so what is drawn on it is too.
-    let paper = token(&theme, "paper").trim().to_string();
-    for (name, floor) in [
-        ("paper-ink", 4.5),
-        ("paper-ink-secondary", 4.5),
-        ("paper-ink-disputed", 4.5),
-        ("paper-link", 4.5),
-        ("paper-role-y", 4.5),
-        ("paper-role-needs-you", 4.5),
-        ("paper-role-system", 4.5),
-    ] {
-        let ink = token(&theme, name).trim().to_string();
-        let r = contrast(&ink, &paper);
-        assert!(r >= floor, "{name} {ink} on paper {paper} is {r:.2}:1");
-    }
-    // The bar that says Y wrote a page needs 3:1; the reason paper has its own gold.
-    assert!(contrast("#ffcf79", &paper) < 3.0, "the dark-theme gold is the one that fails on paper");
     // The active structural plane carries the same ink as the plain one.
     let (sa_d, sa_l) = pair(&theme, "surface-structural-active");
     for (c, ink) in [(&sa_d, "#e8eef5"), (&sa_l, "#14253b")] {

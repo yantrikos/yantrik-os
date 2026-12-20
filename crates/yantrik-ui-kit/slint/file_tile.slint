@@ -1,6 +1,6 @@
 // Present the entry metadata already supplied by Files. No path or file content
 // is needed to draw a card, including while scrolling a large directory.
-import { Theme } from "theme.slint";
+import { Theme, ThemeMode } from "theme.slint";
 import { AppColor, AppIdentity } from "app_color.slint";
 import { Icon, Icons } from "icon.slint";
 
@@ -81,7 +81,7 @@ export component FileTile inherits Rectangle {
                 width: min(parent.height, 82px);
                 height: self.width;
                 border-radius: self.width / 2;
-                background: Theme.paper-ink;
+                background: ThemeMode.dark ? Theme.bg-deep : Theme.paper-ink;
                 border-color: root.tone;
                 border-width: Theme.hairline;
                 Rectangle {
@@ -105,14 +105,14 @@ export component FileTile inherits Rectangle {
                 background: Theme.paper;
                 border-radius: Theme.r-xs;
                 border-width: Theme.hairline;
-                border-color: Theme.paper-keyline;
+                border-color: Theme.paper-boundary;
                 Rectangle {
                     height: root.photo ? parent.height - Theme.sp-5 : Theme.sp-1;
                     width: parent.width - Theme.sp-4;
                     x: Theme.sp-2;
                     y: Theme.sp-2;
                     border-radius: Theme.hairline;
-                    background: root.photo ? root.tone.mix(Theme.paper, 0.50) : root.tone;
+                    background: root.photo ? root.tone.mix(Theme.paper, ThemeMode.dark ? 0.25 : 0.50) : root.tone;
                 }
                 Icon {
                     visible: !root.pdf;
