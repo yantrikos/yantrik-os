@@ -22,6 +22,10 @@ pub(super) struct Vault {
     objects: Mutex<HashSet<String>>,
 }
 
+pub(super) fn withdrawn(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied)
+}
+
 fn valid(name: &str) -> bool {
     name.strip_prefix(PREFIX).is_some_and(|s| s.len() == 96 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }

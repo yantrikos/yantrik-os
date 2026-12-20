@@ -55,8 +55,8 @@ impl Agents {
 pub struct Redactor;
 
 impl ShellRedactor for Redactor {
-    fn size(&self, agent: &AgentId) -> u64 {
-        super::store().read(|s| s.erasure_size(agent)).saturating_add(erase::size(agent))
+    fn size(&self, agent: &AgentId) -> Result<u64, String> {
+        Ok(super::store().read(|s| s.erasure_size(agent)).saturating_add(erase::size(agent)?))
     }
 
     fn prepare(&self, agent: &AgentId) -> Result<Box<dyn ShellPlan>, String> {

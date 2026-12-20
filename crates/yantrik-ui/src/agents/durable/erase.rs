@@ -6,8 +6,8 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct Queued(Vec<(u64, Vec<Prepared>, bool)>);
 
-fn objects(host: &Host, agent: &AgentId) -> Result<Vec<(u64, Envelope)>, String> {
-    let Some(Owner { vault: Some(v), runs: Some(db) }) = host.input_owner().and_then(owner) else {
+fn objects(host: &Host, agent: &AgentId) -> Result<Vec<(u64, Option<Envelope>)>, String> {
+    let Some((v, db)) = host.input_owner().and_then(owner).and_then(Owner::storage) else {
         return Ok(Vec::new());
     };
     let mut found = Vec::new();
@@ -15,31 +15,35 @@ fn objects(host: &Host, agent: &AgentId) -> Result<Vec<(u64, Envelope)>, String>
         let Some(run) = db.run(id).map_err(|e| e.to_string())? else { continue };
         if run.harness == agent.harness() && run.conversation == agent.conversation() {
             match v.read(&key) {
-                Ok(input) => found.push((id, input)),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err("could not examine a queued input".into()),
+                Ok(input) => found.push((id, Some(input))),
+                Err(e) if vault::withdrawn(&e) => found.push((id, None)),
+                Err(_) => return Err("Could not read a queued message. Check storage and try Erase again.".into()),
             }
         }
     }
     Ok(found)
 }
 
+// Match the session's free-text erasure. File names and paths are
+// attachment metadata, outside the session search just like tool paths.
 fn fields(input: &Envelope) -> [&str; 3] {
     [&input.text, input.context.as_deref().unwrap_or_default(), &input.title]
 }
 
-pub(crate) fn size(agent: &AgentId) -> u64 {
-    let Some(host) = crate::wire::harness::host() else { return 0 };
-    objects(host, agent).map_or(u64::MAX, |inputs| {
-        inputs.iter().flat_map(|(_, input)| fields(input)).map(|s| s.len() as u64).sum()
-    })
+pub(crate) fn size(agent: &AgentId) -> Result<u64, String> {
+    let Some(host) = crate::wire::harness::host() else { return Ok(0) };
+    Ok(objects(host, agent)?.iter().filter_map(|(_, input)| input.as_ref())
+        .flat_map(fields).fold(0u64, |n, s| n.saturating_add(s.len() as u64)))
 }
 
 impl Queued {
     pub(crate) fn prepare(host: Option<&Host>, agent: &AgentId) -> Result<Self, String> {
         let Some(host) = host else { return Ok(Self::default()) };
         Ok(Self(objects(host, agent)?.iter().map(|(id, input)| {
-            (*id, fields(input).into_iter().map(|s| Prepared::new(&[s])).collect(), false)
+            match input {
+                Some(saved) => (*id, fields(saved).into_iter().map(|s| Prepared::new(&[s])).collect(), false),
+                None => (*id, Vec::new(), true),
+            }
         }).collect()))
     }
 
@@ -49,13 +53,13 @@ impl Queued {
 
     pub(crate) fn search(&mut self, search: &Search) {
         for (_, texts, hit) in &mut self.0 {
-            *hit = texts.iter().any(|text| !search.find(text).is_empty());
+            *hit |= texts.iter().any(|text| !search.find(text).is_empty());
         }
     }
 
     pub(crate) fn apply(self, host: Option<&Host>) -> Result<usize, String> {
         let Some(host) = host else { return Ok(0) };
-        let Some(Owner { vault: Some(v), runs: Some(db) }) = host.input_owner().and_then(owner) else {
+        let Some((v, db)) = host.input_owner().and_then(owner).and_then(Owner::storage) else {
             return Ok(0);
         };
         let mut count = 0;

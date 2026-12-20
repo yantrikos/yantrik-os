@@ -95,7 +95,10 @@ impl Composer {
         let active = host.active_id();
         let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
         let agent = crate::agents::feed::main_agent(&active);
-        Composer { stopping: host.stopping(&agent), turn_id: host.live_turn(&agent), ..Composer::of(&agent, &mind) }
+        let turn_id = host.live_turn(&agent);
+        let mut composer = Composer::of(&agent, &mind);
+        composer.working |= turn_id.is_some();
+        Composer { stopping: host.stopping(&agent), turn_id, ..composer }
     }
 
     /// What the Stop control shows: "" when no turn is running, "running" for the button, and
@@ -359,7 +362,10 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
 /// and the words are handed back, with whether the person typed them, to be sent as a turn. Taken once.
 pub fn due(ui: &App) -> Option<(String, bool)> {
     let transcript = crate::streaming::transcript();
-    let working = |agent: &AgentId| crate::agents::store().read(|s| s.agent(agent).is_some_and(|a| a.open_turn().is_some()));
+    let working = |agent: &AgentId| {
+        super::harness::host().is_some_and(|host| host.live_turn(agent).is_some())
+            || crate::agents::store().read(|s| s.agent(agent).is_some_and(|a| a.open_turn().is_some()))
+    };
     let held = QUEUE.with(|q| q.borrow_mut().due(working, transcript))?;
     with_model(ui, |model| set_role(model, held.row, "user", None));
     publish(ui, false);

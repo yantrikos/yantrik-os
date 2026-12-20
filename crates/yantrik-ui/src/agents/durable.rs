@@ -2,11 +2,11 @@
 //! shell, not to the harness journal or its bounded conversation history.
 
 mod vault;
+mod storage;
 pub(super) mod erase;
 mod policy;
 
 use std::any::Any;
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -34,7 +34,6 @@ struct Envelope {
     version: String,
     reach: Option<Reach>,
     labels: Vec<String>,
-    mode: String,
     started: u64,
     deadline: Option<i64>,
     title: String,
@@ -44,22 +43,14 @@ struct Envelope {
     options: Option<TurnOptions>,
 }
 
-struct Owner {
-    vault: Option<Vault>,
-    runs: Option<Arc<RunStore>>,
+use storage::Owner;
+
+pub(crate) fn install(host: Host, dir: PathBuf) -> Host {
+    host.with_retryable_runs(Arc::new(Owner::new(dir)))
 }
 
-/// A failed open must leave required mode selected, including on a new desktop.
-pub(crate) fn install(host: Host, runs: Option<Arc<RunStore>>, dir: PathBuf) -> Host {
-    let vault = runs.as_deref().and_then(|db| match Vault::open(dir, db) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            tracing::error!(error = %e, "could not open the shell's queued inputs");
-            None
-        }
-    });
-    let runs = runs.filter(|_| vault.is_some());
-    host.with_required_runs(runs.clone(), Arc::new(Owner { vault, runs }))
+pub(crate) fn recovery_notice(host: &Host) -> Option<String> {
+    host.input_owner().and_then(owner)?.take_notice()
 }
 
 fn owner(inputs: &dyn Inputs) -> Option<&Owner> {
@@ -69,10 +60,8 @@ fn owner(inputs: &dyn Inputs) -> Option<&Owner> {
 /// Collect after first claim, Stop, or failed acceptance. An unclean shutdown
 /// is reconciled before the next host opens. An idle desktop does no SQL.
 pub(crate) fn sweep(host: &Host) {
-    if let Some(Owner { vault: Some(vault), runs: Some(db) }) = host.input_owner().and_then(owner) {
-        if let Err(e) = vault.sweep(db) {
-            tracing::warn!(error = %e, "could not retire queued input");
-        }
+    if let Some(owner) = host.input_owner().and_then(owner) {
+        owner.sweep(host.take_retired_inputs());
     }
 }
 
@@ -104,8 +93,7 @@ impl Owner {
     fn stage_for(
         &self, target: &Target, turn: Turn, meta: &AgentMeta, parent: Option<&Parent>, expected: Option<&str>,
     ) -> Result<Submission, AcceptError> {
-        let db = self.runs.as_deref().ok_or_else(unavailable)?;
-        let vault = self.vault.as_ref().ok_or_else(unavailable)?;
+        let (vault, db) = self.storage().ok_or_else(unavailable)?;
         let binding = Binding::capture(target)?;
         let held = reaches::lookup(&target.token);
         let version = policy::verify_role(meta, held.as_ref(), expected, turn.is_remote())?;
@@ -135,7 +123,7 @@ impl Owner {
         }
         let link = if let Some(prior) = previous {
             let task = db.task(prior.task_id)?.ok_or(AcceptError::NoSuchTask(prior.task_id))?;
-            if !policy::mode_allowed(&task.spec.mode) || !self.reach_within(&prior.reach, &reach) {
+            if !self.reach_within(&prior.reach, &reach) {
                 return Err(AcceptError::ReachNotWithin);
             }
             if parent.is_none() && (prior.role_version != version || prior.role != policy::role_id(meta.role.as_ref())) {
@@ -159,7 +147,7 @@ impl Owner {
         let kind = if meta.recipe.is_some() { "recipe" } else if turn.is_remote() { "channel" } else { "person" };
         let saved = Envelope {
             key: key.clone(), binding, agent: meta.id.clone(), parent: meta.parent.clone(), recipe: meta.recipe.clone(),
-            role: meta.role.clone(), version: version.clone(), reach: held, labels: labels.clone(), mode: mode.clone(),
+            role: meta.role.clone(), version: version.clone(), reach: held, labels: labels.clone(),
             started, deadline, title: meta.title.clone(), text: turn.text, context: turn.context,
             origin: turn.origin, options: turn.options,
         };
@@ -193,10 +181,12 @@ impl Authority for Owner {
 }
 
 impl Inputs for Owner {
+    fn reopen(&self) -> Result<Arc<RunStore>, String> {
+        self.open()
+    }
+
     fn submitted(&self, id: &str) {
-        if let Some(vault) = &self.vault {
-            vault.submitted(id);
-        }
+        self.track(id);
     }
 
     fn stage(&self, target: &Target, turn: Turn) -> Result<Submission, AcceptError> {
@@ -205,12 +195,11 @@ impl Inputs for Owner {
         self.stage_for(target, turn, &meta, None, None)
     }
 
-    fn resolve(&self, target: &Target, turn: &run_store::Turn, task: &Task) -> Resolution {
-        let Some(vault) = &self.vault else { return Resolution::Deferred };
+    fn resolve(&self, target: &Target, turn: &run_store::Turn, _task: &Task) -> Resolution {
+        let Some((vault, db)) = self.storage() else { return Resolution::Deferred };
         let saved = match vault.read(&turn.input_ref) {
             Ok(input) => input,
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                | io::ErrorKind::PermissionDenied) => return Resolution::Withdrawn,
+            Err(e) if vault::withdrawn(&e) => return Resolution::Withdrawn,
             Err(_) => return Resolution::Deferred,
         };
         if saved.agent != target.agent || saved.key != turn.key || saved.labels != turn.labels
@@ -219,17 +208,19 @@ impl Inputs for Owner {
         {
             return Resolution::Withdrawn;
         }
-        if !saved.binding.matches(target) || crate::private_mode::is_on() {
+        if !saved.binding.matches(target) {
+            return Resolution::Unbound;
+        }
+        if crate::private_mode::is_on() {
             return Resolution::Deferred;
         }
-        if !policy::mode_allowed(&saved.mode) || !policy::mode_allowed(&task.spec.mode)
-            || saved.deadline.is_some_and(|d| d <= (model::now() as i64) * 1000)
+        // The person's current mode is enforced at each action by mind_mode::decide.
+        if saved.deadline.is_some_and(|d| d <= (model::now() as i64) * 1000)
             || !policy::files_available(saved.options.as_ref())
         {
             return Resolution::Withdrawn;
         }
         if let Some(role) = &saved.role {
-            let Some(db) = &self.runs else { return Resolution::Deferred };
             match db.delivered_before(saved.agent.harness(), saved.agent.conversation(), turn.run_id) {
                 Ok(n) if n >= u64::from(role.turns) => return Resolution::Withdrawn,
                 Err(_) => return Resolution::Deferred,

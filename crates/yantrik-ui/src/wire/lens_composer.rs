@@ -34,6 +34,11 @@ pub fn publish(ui: &App) {
     }
     super::lens_stop::seen(composer.turn_id);
     let asks = composer.asking.as_ref().map(|a| format!("{} asks: {}", composer.mind, clip(&a.prompt, QUESTION_CHARS))).unwrap_or_default();
+    let asks = if asks.is_empty() && composer.turn_id.is_some() {
+        composer.agent.as_ref().and_then(|id| super::harness::host()?.waiting_turns().remove(id)).unwrap_or_default()
+    } else {
+        asks
+    };
     if g.get_lens_composer_asks() != asks.as_str() {
         g.set_lens_composer_asks(asks.into());
     }

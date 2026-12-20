@@ -15,8 +15,7 @@ impl Desk {
     }
 
     fn open(&self) -> Host {
-        let db = RunStore::open(&self.0.path().join("runs.db")).unwrap();
-        install(Host::new(vec![]), Some(Arc::new(db)), self.0.path().join("inputs"))
+        install(Host::new(vec![]), self.0.path().join("inputs"))
     }
 
     fn path(&self, host: &Host, id: u64) -> PathBuf {
@@ -139,16 +138,18 @@ fn verified_parent_must_still_be_in_flight_at_commit() {
 #[test]
 fn unavailable_storage_never_acknowledges_or_queues_a_turn() {
     let desk = Desk::new();
-    let bad = desk.0.path().join("not-a-directory");
+    let bad = desk.0.path().join("inputs");
     fs::write(&bad, b"x").unwrap();
-    for db in [None, Some(Arc::new(RunStore::in_memory().unwrap()))] {
-        let h = install(Host::new(vec![]), db, bad.clone());
-        let s = attach(&h);
-        let agent = h.start_agent("durable-test").unwrap();
-        assert_eq!(h.send_to(&agent, Turn::new("secret")).unwrap_err(), "Not started: could not be saved.");
-        assert!(call(&h, protocol::POLL, json!({"session":s})).is_err());
-        assert!(h.live_turn(&agent).is_none());
-    }
+    let h = desk.open();
+    let s = attach(&h);
+    let agent = h.start_agent("durable-test").unwrap();
+    assert!(h.send_to(&agent, Turn::new("secret")).unwrap_err().contains("0700"));
+    assert!(call(&h, protocol::POLL, json!({"session":s})).is_err());
+    assert!(h.live_turn(&agent).is_none());
+    fs::remove_file(&bad).unwrap();
+    let _rx = h.clone().send_to(&agent, Turn::new("retry")).unwrap();
+    assert_eq!(poll(&h, &s)["text"], "retry");
+    assert!(poll(&h, &s)["turn_id"].is_null());
 }
 
 #[test]
@@ -262,4 +263,186 @@ fn a_changed_attachment_is_blocked_even_when_its_length_matches() {
     fs::write(&path, b"other").unwrap();
     assert!(poll(&h, &s)["turn_id"].is_null());
     assert!(h.run_store().unwrap().attempts(1).unwrap().is_empty());
+}
+
+#[test]
+fn live_mode_changes_do_not_reject_queued_or_subsequent_messages() {
+    use crate::mind_mode::{self, Bypass, Mode};
+    // The real mode setter persists a process-wide preference. Exercise it
+    // in an isolated process and settings directory, away from other tests.
+    if std::env::var_os("YANTRIK_MODE_PROBE").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env("YANTRIK_MODE_PROBE", "1")
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("XDG_STATE_HOME", home.path())
+            .output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{output:?}");
+        return;
+    }
+    for next in [Mode::Auto, Mode::Plan] {
+        mind_mode::person_set_mode(Mode::Ask, Bypass::Minutes15);
+        let desk = Desk::new();
+        let h = desk.open();
+        let (s, a, _answer) = submit(&h);
+        assert_eq!(poll(&h, &s)["turn_id"], 1);
+        call(&h, protocol::COMPLETE, json!({"session":s,"turn_id":1})).unwrap();
+        let main = h.ensure_main("durable-test").unwrap();
+        let _main = h.send_to(&main, Turn::new("queued")).unwrap();
+        mind_mode::person_set_mode(next, Bypass::Minutes15);
+        assert_eq!(mind_mode::current(), next);
+        let meta = AgentMeta::new(a, "Test");
+        let _answer = send(&h, &meta, Turn::new("again"), None, None).unwrap();
+        assert_eq!(poll(&h, &s)["text"], "queued");
+        assert_eq!(poll(&h, &s)["text"], "again");
+        let db = h.run_store().unwrap();
+        assert_eq!(db.task(1).unwrap().unwrap().spec.mode, Mode::Ask.as_str());
+        assert_eq!(db.turn(3).unwrap().unwrap().task_id, 1);
+    }
+}
+
+#[test]
+fn broken_database_is_preserved_together_with_its_inputs() {
+    let desk = Desk::new();
+    let dir = desk.0.path();
+    let db = dir.join("runs.db");
+    fs::write(&db, [0x42; 2048]).unwrap();
+    let inputs = dir.join("inputs");
+    fs::create_dir(&inputs).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&inputs, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(inputs.join("kept"), b"saved").unwrap();
+    let h = desk.open();
+    let backup = fs::read_dir(dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("runs-damaged-")).unwrap().path();
+    assert_eq!(fs::read(backup.join("runs.db")).unwrap(), vec![0x42; 2048]);
+    assert_eq!(fs::read(backup.join("inputs/kept")).unwrap(), b"saved");
+    assert_eq!(backup.metadata().unwrap().mode() & 0o777, 0o700);
+    assert!(recovery_notice(&h).unwrap().contains("set aside"));
+    assert!(recovery_notice(&h).is_none());
+    let (s, _, _rx) = submit(&h);
+    assert_eq!(poll(&h, &s)["turn_id"], 1);
+}
+
+#[test]
+fn retry_after_database_becomes_available_recovers_existing_queue_first() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, a, _rx) = submit(&h);
+    drop(h);
+    let path = desk.0.path().join("runs.db");
+    let saved = path.with_extension("old");
+    fs::rename(&path, &saved).unwrap();
+    fs::create_dir(&path).unwrap();
+    let h = desk.open();
+    let s = attach(&h);
+    let main = h.ensure_main("durable-test").unwrap();
+    assert!(h.send_to(&main, Turn::new("no")).unwrap_err().contains("send again"));
+    assert!(h.run_store().is_none());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&saved, &path).unwrap();
+    let _answer = h.send_to(&main, Turn::new("new")).unwrap();
+    assert_eq!(h.live_turn(&a), Some(1));
+    assert_eq!(poll(&h, &s)["text"], "private payload");
+    assert_eq!(poll(&h, &s)["text"], "new");
+}
+
+#[test]
+fn a_failed_migration_does_not_replace_the_database() {
+    let desk = Desk::new();
+    let path = desk.0.path().join("runs.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE runs (unrecognized TEXT)").unwrap();
+    let h = desk.open();
+    attach(&h);
+    let a = h.ensure_main("durable-test").unwrap();
+    assert!(h.send_to(&a, Turn::new("no")).unwrap_err().contains("upgrade"));
+    assert!(db.prepare("SELECT unrecognized FROM runs").is_ok());
+    assert!(recovery_notice(&h).is_none());
+}
+
+#[test]
+fn an_unbound_turn_is_visible_and_stoppable_before_any_delivery() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, a, _rx) = submit(&h);
+    drop(h);
+    let h = desk.open();
+    assert!(h.waiting_turns()[&a].contains("reconnect"));
+    let uid = Some(unsafe { libc::geteuid() });
+    let args = json!({"id":"durable-test","name":"Test","conversations":true});
+    let s = h.handle_from(protocol::ATTACH, &args, None, uid).unwrap()["session"].clone();
+    let reply = h.handle_from(protocol::POLL, &json!({"session":s}), None, uid).unwrap();
+    assert!(reply["turn_id"].is_null());
+    assert!(h.waiting_turns()[&a].contains("different adapter"));
+    h.pause(Some("private".into()));
+    assert!(h.waiting_turns()[&a].contains("private mode"));
+    assert!(h.stop_turn(&a, 1));
+    assert!(h.waiting_turns().is_empty());
+    assert!(desk.open().waiting_turns().is_empty());
+}
+
+#[test]
+fn erase_withdraws_corrupt_objects_and_keeps_readable_non_matches() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (s, a, _rx) = submit(&h);
+    let path = desk.path(&h, 1);
+    fs::write(&path, b"broken").unwrap();
+    let _other = h.send_to(&a, Turn::new("keep")).unwrap();
+    let mut plan = erase::Queued::prepare(Some(&h), &a).unwrap();
+    plan.search(&Search::new(&[Needle::of("unrelated")]));
+    assert_eq!(plan.apply(Some(&h)).unwrap(), 1);
+    assert!(!path.exists());
+    assert_eq!(poll(&h, &s)["turn_id"], 2);
+}
+
+#[test]
+fn desk_message_explains_an_active_phone_hold() {
+    let desk = Desk::new();
+    let h = desk.open();
+    attach(&h);
+    let a = h.start_agent("durable-test").unwrap();
+    let hold = reaches::hold_remote(&h, &a).unwrap();
+    assert!(h.send_to(&a, Turn::new("desk")).unwrap_err().contains("phone"));
+    drop(hold);
+    assert!(h.send_to(&a, Turn::new("desk")).is_ok());
+}
+
+#[test]
+fn claim_and_stop_retire_objects_even_after_an_idle_sweep() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (s, a, _rx) = submit(&h);
+    let _rx2 = h.send_to(&a, Turn::new("later")).unwrap();
+    let first = desk.path(&h, 1);
+    let second = desk.path(&h, 2);
+    sweep(&h);
+    assert!(!h.take_retired_inputs());
+    assert!(first.exists() && second.exists());
+    assert_eq!(poll(&h, &s)["turn_id"], 1);
+    sweep(&h);
+    assert!(!first.exists() && second.exists());
+    assert!(!h.take_retired_inputs());
+    assert!(h.stop_turn(&a, 2));
+    sweep(&h);
+    assert!(!second.exists());
+}
+
+#[test]
+fn temporary_read_failure_does_not_erase_or_report_a_search_limit() {
+    let desk = Desk::new();
+    let root = desk.0.path().join("root");
+    let h = install(Host::new(vec![]), root.join("inputs"));
+    let (s, a, _rx) = submit(&h);
+    let saved = desk.0.path().join("original");
+    fs::rename(&root, &saved).unwrap();
+    std::os::unix::fs::symlink(&root, &root).unwrap();
+    let result = erase::Queued::prepare(Some(&h), &a);
+    fs::remove_file(&root).unwrap();
+    fs::rename(&saved, &root).unwrap();
+    assert!(result.err().is_some_and(|why| why.contains("try Erase again")));
+    assert_eq!(poll(&h, &s)["turn_id"], 1);
 }

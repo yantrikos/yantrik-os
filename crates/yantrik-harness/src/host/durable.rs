@@ -17,6 +17,7 @@ pub(super) struct Pending {
     // Reuse the proposed identity if polls race or a claim rolls back.
     // Otherwise each retry publishes a new role binding before delivery.
     recovery_token: std::sync::OnceLock<String>,
+    waiting: Option<(&'static str, String)>,
 }
 
 /// Ephemeral snapshot for the trusted shell. Never serialize or log this.
@@ -34,6 +35,8 @@ pub struct Target {
 pub enum Resolution {
     Ready(Box<Turn>),
     Deferred,
+    /// The adapter returned but does not own this input.
+    Unbound,
     /// Permanently erased or revoked. Fail the turn without delivering it.
     Withdrawn,
 }
@@ -41,6 +44,11 @@ pub enum Resolution {
 /// Installed by the input owner. The input callbacks run without the host or database lock.
 /// The inherited reach comparison is pure and runs inside the store transaction.
 pub trait Inputs: Authority + Send + Sync + std::any::Any {
+    /// Required-mode owners can retry an unavailable store on the next send.
+    fn reopen(&self) -> Result<Arc<RunStore>, String> {
+        Err(NOT_SAVED.into())
+    }
+
     /// The acceptance attempt ended, including a rollback. The owner may now
     /// reconcile this object against committed records. Called outside locks.
     fn submitted(&self, _input_ref: &str) {}
@@ -64,6 +72,8 @@ impl Drop for Staged<'_> {
 }
 
 mod parent;
+mod storage;
+pub(super) use storage::Stores;
 pub use parent::Parent;
 
 pub enum Admission {
@@ -110,33 +120,13 @@ fn recover(store: &RunStore) -> Result<(Queue, u64), RunError> {
         for row in page {
             after = row.run_id;
             let agent = AgentId::new(&row.harness, &row.conversation);
-            queue.insert(after, Pending { agent, tx: None, recovery_token: Default::default() });
+            queue.insert(after, Pending { agent, tx: None, recovery_token: Default::default(), waiting: None });
         }
     }
     Ok((queue, store.next_run_id()?))
 }
 
 impl Host {
-    /// Configure a fresh host before sharing it. Missing storage or a failed recovery
-    /// disables attached submissions and claims. Call once at startup, never on reconnect.
-    pub fn with_required_runs(mut self, store: Option<Arc<RunStore>>, inputs: Arc<dyn Inputs>) -> Self {
-        self.inputs = Some(inputs);
-        self.runs = store.and_then(|store| match recover(&store) {
-            Ok((queue, next)) => {
-                let mut state = self.lock();
-                state.next_turn = state.next_turn.max(next);
-                state.issued.extend(queue.values().map(|p| p.agent.conversation().to_owned()));
-                state.pending = queue;
-                Some(store)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "could not recover accepted turns");
-                None
-            }
-        });
-        self
-    }
-
     pub fn input_owner(&self) -> Option<&dyn Inputs> {
         self.inputs.as_deref()
     }
@@ -179,8 +169,8 @@ impl Host {
         if let Some(why) = self.paused() {
             return Err(why);
         }
-        let store = self.runs.as_ref().ok_or(NOT_SAVED)?;
         let inputs = self.inputs.as_deref().ok_or(NOT_SAVED)?;
+        let store = self.ensure_runs(inputs)?;
         if agent.conversation() == AgentId::GATEWAY || self.builtin(agent.harness()).is_some() {
             return Err(format!("{agent} cannot take an attached turn"));
         }
@@ -251,7 +241,7 @@ impl Host {
         let live = h.agents.get_mut(agent.conversation()).expect("binding rechecked");
         live.turns = live.turns.saturating_add(1);
         let wake = h.wake.clone();
-        state.pending.insert(run_id, Pending { agent: agent.clone(), tx, recovery_token: Default::default() });
+        state.pending.insert(run_id, Pending { agent: agent.clone(), tx, recovery_token: Default::default(), waiting: None });
         state.next_turn = state.next_turn.max(run_id + 1);
         wake.notify();
         Ok(reply)
@@ -284,8 +274,9 @@ impl Host {
     }
 
     pub(super) fn cancel_pending(&self, state: &mut State, ids: &[u64]) -> Result<(), RunError> {
-        let store = self.runs.as_ref().ok_or_else(|| RunError::Storage(NOT_SAVED.into()))?;
+        let store = self.runs.current.get().ok_or_else(|| RunError::Storage(NOT_SAVED.into()))?;
         store.cancel_accepted(ids)?;
+        self.runs.retired();
         for id in ids {
             if let Some(tx) = state.pending.remove(id).and_then(|p| p.tx) {
                 let _ = tx.send(Chunk::Failed(STOPPED.into()));
@@ -300,7 +291,7 @@ impl Host {
         if self.inputs.is_none() {
             return true;
         }
-        let Some(store) = &self.runs else { return false };
+        let Some(store) = self.runs.current.get() else { return false };
         matches!(store.run(id), Ok(Some(r)) if r.harness == harness && r.conversation == conversation
             && matches!(r.state, RunState::Running | RunState::Orphaned))
     }
@@ -309,7 +300,7 @@ impl Host {
     // shell, so recheck the session, token, queue and busy state on return.
     pub(super) fn prepare_delivery(&self, params: &serde_json::Value, peer: Peer) -> Result<Option<Prepared>, String> {
         let Some(inputs) = self.inputs.as_deref() else { return Ok(None) };
-        let store = self.runs.as_ref().ok_or(NOT_SAVED)?;
+        let store = self.runs.current.get().ok_or(NOT_SAVED)?;
         if self.paused().is_some() {
             return Ok(None);
         }
@@ -372,7 +363,15 @@ impl Host {
                 match inputs.resolve(&target, &turn, &task) {
                     Resolution::Ready(input) if !occupied || interrupts(&input.text) => Ok(input),
                     Resolution::Ready(_) => continue,
-                    Resolution::Deferred => {
+                    reason @ (Resolution::Deferred | Resolution::Unbound) => {
+                        let why = if matches!(reason, Resolution::Unbound) {
+                            "A different adapter connected. Waiting for the original one."
+                        } else {
+                            "Waiting for access to the saved message."
+                        };
+                        if let Some(p) = self.lock().pending.get_mut(&run_id) {
+                            p.waiting = Some((why, target.session.clone()));
+                        }
                         deferred.insert(target.agent);
                         continue;
                     }
@@ -408,11 +407,12 @@ impl Host {
         {
             return Ok(Some((h, None, String::new())));
         }
-        let store = self.runs.as_ref().ok_or(NOT_SAVED)?;
+        let store = self.runs.current.get().ok_or(NOT_SAVED)?;
         let input = match input {
             Ok(input) => input,
             Err(reason) => {
                 fail_pending(store, &mut state.pending, run_id, reason)?;
+                self.runs.retired();
                 return Ok(None);
             }
         };
@@ -438,12 +438,14 @@ impl Host {
                 ClaimError::NoSession | ClaimError::Storage(_) => return Err(NOT_CLAIMED.into()),
             };
             fail_pending(store, &mut state.pending, run_id, reason)?;
+            self.runs.retired();
             return Ok(None);
         }
         if target.restoring {
             restored.turns = 1;
             h.agents.insert(conversation.to_owned(), restored);
         }
+        self.runs.retired();
         let pending = state.pending.remove(&run_id).expect("present through claim");
         let tx = pending.tx.unwrap_or_else(|| {
             let (tx, answer) = mpsc::channel();

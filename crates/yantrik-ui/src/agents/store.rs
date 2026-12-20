@@ -178,6 +178,10 @@ impl Store {
                 }
                 // A role is set once, when the agent is started as one; nothing takes it away.
                 if meta.role.is_some() {
+                    // A queue placeholder may predate recovery of the original budget.
+                    if known.role.is_none() && meta.started != 0 {
+                        known.started = meta.started;
+                    }
                     known.role = meta.role;
                 }
                 // So is the recipe that started it.

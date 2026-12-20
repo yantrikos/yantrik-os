@@ -249,44 +249,10 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+mod open;
+pub use open::OpenError;
+
 impl RunStore {
-    /// Open (or create) the store at `path`. The parent directory must exist.
-    pub fn open(path: &Path) -> Result<RunStore, RunError> {
-        let db = Connection::open(path)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
-        Self::init(db)
-    }
-
-    /// A store that lives only as long as this value; for tests and hosts with nowhere to write.
-    pub fn in_memory() -> Result<RunStore, RunError> {
-        Self::init(Connection::open_in_memory()?)
-    }
-
-    fn init(mut db: Connection) -> Result<RunStore, RunError> {
-        db.pragma_update(None, "foreign_keys", "ON")?;
-        // One transaction for the whole upgrade: a failure leaves the file as it was.
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        // A store made before these columns: its answers count as typed and as quoting nothing,
-        // and its erasures as erasures.
-        for (table, column, kind) in [
-            ("requests", "by_option", "INTEGER NOT NULL DEFAULT 0"),
-            ("requests", "quoted", "TEXT"),
-            ("redactions", "used_up", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            let has = tx
-                .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{column}'"))?
-                .exists([])?;
-            if !has {
-                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
-            }
-        }
-        records::migrate(&tx)?;
-        tx.commit()?;
-        Ok(RunStore { db: Mutex::new(db) })
-    }
-
     fn with<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R, RunError>) -> Result<R, RunError> {
         let mut db = self.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         f(&mut db)

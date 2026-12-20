@@ -55,11 +55,6 @@ impl Binding {
     }
 }
 
-pub(super) fn mode_allowed(saved: &str) -> bool {
-    crate::mind_mode::Mode::parse(saved)
-        .is_some_and(|mode| crate::mind_mode::current().permissiveness() <= mode.permissiveness())
-}
-
 pub(super) fn stored(held: Option<&Reach>) -> StoredReach {
     let (mut surfaces, ceiling) = match held {
         Some(r) => (r.surfaces.clone(), r.ceiling.clone()),
@@ -113,6 +108,9 @@ pub(super) fn verify_role(
                 return Err(AcceptError::Invalid("the role or its reach changed"));
             }
             Ok(version)
+        }
+        None if !remote && reaches::is_held_remote(&meta.id) => {
+            Err(AcceptError::Invalid("This agent is answering a message from a phone. Try again when it finishes."))
         }
         None if held.is_none() || remote => Ok("1".into()),
         None => Err(AcceptError::Invalid("the agent's reach cannot be verified")),

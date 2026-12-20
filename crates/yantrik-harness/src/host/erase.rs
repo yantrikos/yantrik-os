@@ -61,7 +61,7 @@ pub struct ShellErased {
 /// The shell's half of an erasure, in the same steps as the run store's (see the module docs).
 pub trait ShellRedactor: Send + Sync {
     /// How many raw bytes of text [`ShellRedactor::prepare`] would copy, without copying any.
-    fn size(&self, agent: &AgentId) -> u64;
+    fn size(&self, agent: &AgentId) -> Result<u64, String>;
     /// Copy the agent's texts out of the shell's store, holding its lock only to copy.
     fn prepare(&self, agent: &AgentId) -> Result<Box<dyn ShellPlan>, String>;
 }
@@ -112,7 +112,7 @@ impl Host {
         if size > protocol::MAX_EVENT_BYTES {
             return Err(format!("this event is {size} bytes and one event may be at most {}", protocol::MAX_EVENT_BYTES));
         }
-        let store = self.runs.as_ref().ok_or("this desktop keeps no runs, so it cannot tell what the person answered")?;
+        let store = self.runs.current.get().ok_or("this desktop keeps no runs, so it cannot tell what the person answered")?;
         // The parse error is not repeated: it could quote a digest back.
         let Ok(Event::Redact { request_id, needles }) = serde_json::from_value::<Event>(raw.clone()) else {
             return Err("a malformed `redact`: it needs `request_id` and `needles: [{sha256, len}]`".to_string());
@@ -127,7 +127,7 @@ impl Host {
         let erasure = Erasure { run_id, request_id: &request_id, harness, owner: session, needles: &needles };
         let size = store.redact_size(&erasure, now_ms()).map_err(|r| r.to_string())?;
         let agent = AgentId::new(&size.harness, &size.conversation);
-        let shell_bytes = self.redactor.as_ref().map_or(0, |redactor| redactor.size(&agent));
+        let shell_bytes = self.redactor.as_ref().map_or(Ok(0), |redactor| redactor.size(&agent))?;
         let too_much = || match store.too_much(&erasure) {
             Ok(refusal) | Err(refusal) => refusal.to_string(),
         };
@@ -227,8 +227,8 @@ mod tests {
     }
 
     impl ShellRedactor for FakeShell {
-        fn size(&self, _: &AgentId) -> u64 {
-            self.work
+        fn size(&self, _: &AgentId) -> Result<u64, String> {
+            Ok(self.work)
         }
 
         fn prepare(&self, agent: &AgentId) -> Result<Box<dyn ShellPlan>, String> {

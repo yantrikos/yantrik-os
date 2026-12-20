@@ -449,6 +449,9 @@ fn chat_with(ui: &App, id: &str) -> Result<(), String> {
 fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
     agents::durable::sweep(host);
+    if let Some(why) = agents::durable::recovery_notice(host) {
+        crate::streaming::say(&ui.as_weak(), None, "desktop", &why);
+    }
     for r in host.take_resumed() {
         if host.input_owner().is_some() {
             crate::control_agents::watch_remaining(host, &r.agent);
@@ -543,6 +546,7 @@ fn notice(g: &AgentsState, outcome: Result<(), String>) {
 
 /// What the harness host says right now: the minds attached, and the agents live on them.
 struct Seen {
+    waiting: std::collections::HashMap<AgentId, String>,
     /// Attached minds that can hold agents — every one but the built-in, which answers in the
     /// Lens: (id, name, what it says it runs on).
     minds: Vec<(String, String, String)>,
@@ -557,7 +561,7 @@ impl Seen {
     fn now() -> Seen {
         let approvals = crate::approvals::pending();
         let Some(host) = crate::wire::harness::host() else {
-            return Seen { minds: Vec::new(), agents: Vec::new(), approvals };
+            return Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals };
         };
         Seen {
             minds: host
@@ -567,6 +571,7 @@ impl Seen {
                 .map(|e| (e.id, e.name, e.detail.unwrap_or_default()))
                 .collect(),
             agents: host.agents(),
+            waiting: host.waiting_turns(),
             approvals,
         }
     }
@@ -589,7 +594,7 @@ fn sync_with_host(seen: &Seen) {
     }
     let attached = seen.attached();
     let (unknown, gone) = agents::store().read(|s| {
-        let unknown: Vec<agents::AgentMeta> = seen
+        let mut unknown: Vec<agents::AgentMeta> = seen
             .agents
             .iter()
             .filter(|e| s.agent(&e.id).is_none())
@@ -600,6 +605,15 @@ fn sync_with_host(seen: &Seen) {
                 meta
             })
             .collect();
+        // A pre-poll crash may leave no session row. Give the person a
+        // place to see and stop the work without disclosing its contents.
+        for id in seen.waiting.keys() {
+            if s.agent(id).is_none() && !unknown.iter().any(|meta| &meta.id == id) {
+                let mut meta = agents::AgentMeta::new(id.clone(), id.harness());
+                meta.conversations = id.conversation() != AgentId::MAIN;
+                unknown.push(meta);
+            }
+        }
         let gone: Vec<AgentId> = s
             .agents()
             .iter()
@@ -1152,7 +1166,10 @@ fn header_of(a: &Agent, seen: &Seen) -> AgentHeaderData {
         .filter(|_| reachable && !gone)
         .map(|why| format!("Stuck: {why}. Tell {} what to do differently (this interrupts the stuck step)…", a.meta.mind))
         .unwrap_or_default();
-    let send_hint = if gone {
+    let waiting = seen.waiting.get(&a.meta.id);
+    let send_hint = if let Some(why) = waiting {
+        why.clone()
+    } else if gone {
         "its harness is gone".to_string()
     } else if !attached {
         format!("{} is not attached right now", a.meta.mind)
@@ -1175,14 +1192,14 @@ fn header_of(a: &Agent, seen: &Seen) -> AgentHeaderData {
         title: title.into(),
         raw: raw.into(),
         state: a.state.key().into(),
-        label: a.state.label().into(),
+        label: if waiting.is_some() { "Waiting".into() } else { a.state.label().into() },
         since: since(a).into(),
-        status: a.status.as_str().into(),
+        status: waiting.unwrap_or(&a.status).as_str().into(),
         note: note.into(),
-        can_send: reachable && !gone && (!turn_open || !tell_hint.is_empty()),
+        can_send: waiting.is_none() && reachable && !gone && (!turn_open || !tell_hint.is_empty()),
         send_hint: send_hint.into(),
         tell_hint: tell_hint.into(),
-        can_stop: attached && !builtin && a.busy(),
+        can_stop: waiting.is_some() || (attached && !builtin && a.busy()),
     }
 }
 
@@ -2730,7 +2747,7 @@ mod tests {
         let id = AgentId("deepseek:c-brief1".into());
         s.open_turn(&id, "You are the Researcher on this desktop.\n\nFind out what is true\nand say how you know.");
         let a = s.agent(&id).unwrap();
-        let seen = Seen { minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
+        let seen = Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
         let header = header_of(a, &seen);
         // The heading is the brief's first sentence; the brief itself, on one line, goes under it.
         assert_eq!(header.title.as_str(), "You are the Researcher on this desktop.");
