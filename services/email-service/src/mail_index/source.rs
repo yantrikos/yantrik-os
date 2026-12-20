@@ -102,7 +102,8 @@ pub(super) fn strict_date(text: &str) -> Option<i64> {
     // A weekday, when there is one, is one of the seven names and must be that date's own.
     let mut weekday = None;
     if tokens.first().is_some_and(|t| t.ends_with(',')) {
-        let name = tokens.remove(0).trim_end_matches(',');
+        // Exactly one comma: `Sun,,` is not a weekday.
+        let name = tokens.remove(0).strip_suffix(',')?;
         let days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
         weekday = Some(days.iter().position(|d| name.eq_ignore_ascii_case(d))?);
     }
