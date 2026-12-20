@@ -665,3 +665,31 @@ fn a_queued_turn_with_unreadable_reach_cannot_be_claimed() {
     assert!(store.attempts(run).unwrap().is_empty());
     cleanup(&path);
 }
+
+#[test]
+fn a_replay_ignores_json_key_order_and_an_unreadable_stored_request_is_a_storage_error() {
+    let path = scratch("keyorder");
+    let store = RunStore::open(&path).unwrap();
+    let (task, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
+    let raw = Connection::open(&path).unwrap();
+    let request: String = raw.query_row("SELECT request FROM turns WHERE run_id = ?1", params![run], |r| r.get(0)).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&request).unwrap();
+    // The same object with its top-level keys in reverse order and extra spacing.
+    let reversed = {
+        let obj = value.as_object().unwrap();
+        let parts: Vec<String> = obj.iter().rev().map(|(k, v)| format!("{} : {}", serde_json::to_string(k).unwrap(), v)).collect();
+        format!("{{ {} }}", parts.join(" , "))
+    };
+    assert_ne!(reversed, request);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&reversed).unwrap(), value);
+    raw.execute("UPDATE turns SET request = ?2 WHERE run_id = ?1", params![run, reversed]).unwrap();
+    assert_eq!(acc(&store, "agent", "conv", &root("k")).unwrap(), Admission::Existing { task_id: task, run_id: run });
+    let mut changed = root("k");
+    changed.input_ref = "owner/other/v1".into();
+    assert_eq!(acc(&store, "agent", "conv", &changed), Err(AcceptError::Conflict));
+    raw.execute("UPDATE turns SET request = '{not json' WHERE run_id = ?1", params![run]).unwrap();
+    let baseline = counts(&path);
+    assert!(matches!(acc(&store, "agent", "conv", &root("k")), Err(AcceptError::Storage(_))));
+    assert_eq!(counts(&path), baseline);
+    cleanup(&path);
+}

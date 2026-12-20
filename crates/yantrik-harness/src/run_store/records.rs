@@ -543,7 +543,11 @@ fn accept_in(
         )
         .optional()?;
     if let Some((run_id, task_id, request)) = stored {
-        return if request == canonical(harness, conversation, sub) {
+        // Compared as parsed values, so key order (or spacing) written by another build does not
+        // matter; an unreadable stored request is a storage error, never a conflict.
+        let stored_request: serde_json::Value = serde_json::from_str(&request).map_err(decode_failed)?;
+        let this_request: serde_json::Value = serde_json::from_str(&canonical(harness, conversation, sub)).map_err(decode_failed)?;
+        return if stored_request == this_request {
             Ok(Admission::Existing { task_id: task_id as u64, run_id: run_id as u64 })
         } else {
             Err(AcceptError::Conflict)
