@@ -37,8 +37,8 @@ use serde_json::{json, Value};
 mod erase;
 mod records;
 pub use records::{
-    AcceptError, Admission, Attempt, ClaimError, Edge, ParentLink, Submission, Task, TaskLink, TaskSpec, Turn, REF_MAX,
-    SCHEMA_VERSION, UNCLAIMED_OWNER,
+    AcceptError, Admission, Attempt, Authority, ClaimError, Edge, ParentLink, StoredReach, Submission, Task, TaskLink,
+    TaskSpec, Turn, REF_MAX, SCHEMA_VERSION, UNCLAIMED_OWNER,
 };
 pub use erase::{
     Erased, Erasure, Redaction, Refusal, RunPlan, RunSize, ERASE_ANSWER, ERASE_WINDOW_MS, NOT_IN_QUESTION,

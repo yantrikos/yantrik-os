@@ -20,8 +20,9 @@ use super::{append_in, now_ms, state_in, RunError, RunInfo, RunState, RunStore, 
 pub const SCHEMA_VERSION: i64 = 1;
 /// The most an `input_ref` or `goal_ref` may hold, in bytes.
 pub const REF_MAX: usize = 1024;
-/// The owner of an accepted run: it contains a NUL, which no session id can, so no session matches.
-pub const UNCLAIMED_OWNER: &str = "\0unclaimed";
+/// The owner of an accepted run: the empty string, which no session can be (`claim_first`
+/// refuses an empty session).
+pub const UNCLAIMED_OWNER: &str = "";
 
 const RECORDS_DDL: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -79,7 +80,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS attempts_one_live_per_run ON attempts(run_id) 
 CREATE UNIQUE INDEX IF NOT EXISTS attempts_one_live_wire ON attempts(session, wire_id) WHERE ended_at IS NULL;
 ";
 
-/// A fault for tests: the n-th call to [`fault`] on this thread fails, as a failed write would.
+// A fault for tests: the n-th call to [`fault`] on this thread fails, as a failed write would.
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAIL_NTH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -166,6 +167,20 @@ pub(super) fn close_attempt(tx: &Transaction<'_>, run_id: u64, reason: &str, at:
     Ok(())
 }
 
+/// What a turn may reach: the surfaces it names and the grade ceiling it may act at. What
+/// "within" means (surface patterns, the order of grades) is the caller's rule: see [`Authority`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredReach {
+    pub surfaces: Vec<String>,
+    pub ceiling: String,
+}
+
+/// The caller's judgement of reach. This crate does not know the rule and must not copy it.
+pub trait Authority {
+    /// Whether `child` is within `parent`. Unprovable is `false`.
+    fn reach_within(&self, parent: &StoredReach, child: &StoredReach) -> bool;
+}
+
 /// What starts a task. Everything is a reference or a label; no prompt text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskSpec {
@@ -217,8 +232,8 @@ pub struct Submission {
     pub input_ref: String,
     pub role: String,
     pub role_version: String,
-    /// The authority ceiling. A child's sets must be subsets of its parent's.
-    pub reach: Vec<String>,
+    /// Judged against the parent's by the [`Authority`] passed to `accept`.
+    pub reach: StoredReach,
     pub labels: Vec<String>,
     pub retries_left: u32,
 }
@@ -248,8 +263,10 @@ pub enum AcceptError {
     ParentNotLive(u64),
     /// The submission names a task other than its parent's.
     CrossedTask { parent_task: u64, named: u64 },
-    /// `what` ("reach" or "labels") is wider than the parent's.
-    Wider { what: &'static str },
+    /// The judge does not find the child's reach within the parent's, or the parent has none stored.
+    ReachNotWithin,
+    /// The submission drops a label its task or parent turn carries.
+    MissingLabels,
     Storage(String),
 }
 
@@ -266,7 +283,8 @@ impl std::fmt::Display for AcceptError {
             AcceptError::CrossedTask { parent_task, named } => {
                 write!(f, "the parent is in task {parent_task}, not task {named}")
             }
-            AcceptError::Wider { what } => write!(f, "the child's {what} is wider than its parent's"),
+            AcceptError::ReachNotWithin => write!(f, "the child's reach is not within its parent's"),
+            AcceptError::MissingLabels => write!(f, "the submission drops a label its task or parent carries"),
             AcceptError::Storage(e) => write!(f, "run store: {e}"),
         }
     }
@@ -289,8 +307,11 @@ impl From<RunError> for AcceptError {
 /// Why `claim_first` did not hand out an attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimError {
-    /// The run is not an accepted one, or another caller won it. Nothing changed.
+    /// The run is not an accepted one, another caller won it, or its turn no longer carries every
+    /// label of its task. Nothing changed.
     NotClaimable,
+    /// The session is empty.
+    NoSession,
     Storage(String),
 }
 
@@ -298,6 +319,7 @@ impl std::fmt::Display for ClaimError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ClaimError::NotClaimable => write!(f, "that run cannot be claimed"),
+            ClaimError::NoSession => write!(f, "a claim needs a session"),
             ClaimError::Storage(e) => write!(f, "run store: {e}"),
         }
     }
@@ -327,7 +349,7 @@ pub struct Turn {
     pub input_ref: String,
     pub role: String,
     pub role_version: String,
-    pub reach: Vec<String>,
+    pub reach: StoredReach,
     pub labels: Vec<String>,
     pub retries_left: u32,
 }
@@ -369,8 +391,21 @@ fn from_json(s: &str) -> Vec<String> {
     serde_json::from_str(s).unwrap_or_default()
 }
 
-fn is_subset(child: &[String], parent: &[String]) -> bool {
-    child.iter().all(|c| parent.contains(c))
+fn carries_all(have: &[String], must: &[String]) -> bool {
+    must.iter().all(|m| have.contains(m))
+}
+
+fn norm_reach(r: &StoredReach) -> StoredReach {
+    StoredReach { surfaces: norm(&r.surfaces), ceiling: r.ceiling.clone() }
+}
+
+fn reach_json(r: &StoredReach) -> String {
+    serde_json::to_string(&norm_reach(r)).unwrap_or_default()
+}
+
+/// A stored reach, or none when what is stored does not parse.
+fn reach_from(s: &str) -> Option<StoredReach> {
+    serde_json::from_str(s).ok()
 }
 
 fn read_turn(db: &Connection, run_id: u64) -> rusqlite::Result<Option<Turn>> {
@@ -392,7 +427,7 @@ fn turn_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Turn> {
         input_ref: r.get(4)?,
         role: r.get(5)?,
         role_version: r.get(6)?,
-        reach: from_json(&r.get::<_, String>(7)?),
+        reach: reach_from(&r.get::<_, String>(7)?).unwrap_or(StoredReach { surfaces: vec![], ceiling: String::new() }),
         labels: from_json(&r.get::<_, String>(8)?),
         retries_left: r.get::<_, i64>(9)? as u32,
     })
@@ -480,12 +515,18 @@ fn same_submission(
         && t.input_ref == sub.input_ref
         && t.role == sub.role
         && t.role_version == sub.role_version
-        && t.reach == norm(&sub.reach)
+        && t.reach == norm_reach(&sub.reach)
         && t.labels == norm(&sub.labels)
         && t.retries_left == sub.retries_left)
 }
 
-fn accept_in(db: &mut Connection, harness: &str, conversation: &str, sub: &Submission) -> Result<Admission, AcceptError> {
+fn accept_in(
+    db: &mut Connection,
+    harness: &str,
+    conversation: &str,
+    sub: &Submission,
+    authority: &dyn Authority,
+) -> Result<Admission, AcceptError> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // A duplicate is answered before anything else is checked: it must hold after the parent
     // or the run has finished.
@@ -505,7 +546,7 @@ fn accept_in(db: &mut Connection, harness: &str, conversation: &str, sub: &Submi
         };
     }
 
-    let reach = norm(&sub.reach);
+    let reach = norm_reach(&sub.reach);
     let labels = norm(&sub.labels);
     if let Some(parent) = sub.parent {
         let state = match state_in(&tx, parent.run_id) {
@@ -525,12 +566,32 @@ fn accept_in(db: &mut Connection, harness: &str, conversation: &str, sub: &Submi
             TaskLink::Existing(named) => return Err(AcceptError::CrossedTask { parent_task: pt.task_id, named: *named }),
             TaskLink::Root(_) => return Err(AcceptError::Invalid("a child belongs to its parent's task")),
         }
-        if !is_subset(&reach, &pt.reach) {
-            return Err(AcceptError::Wider { what: "reach" });
+        // The parent's reach must be stored and parse; the caller's rule judges the rest.
+        let stored_reach: Option<String> =
+            tx.query_row("SELECT reach FROM turns WHERE run_id = ?1", params![parent.run_id as i64], |r| r.get(0)).optional()?;
+        let parent_reach = stored_reach.as_deref().and_then(reach_from);
+        if !parent_reach.is_some_and(|p| authority.reach_within(&p, &reach)) {
+            return Err(AcceptError::ReachNotWithin);
         }
-        if !is_subset(&labels, &pt.labels) {
-            return Err(AcceptError::Wider { what: "labels" });
+        // Restrictions are carried, never shed.
+        if !carries_all(&labels, &pt.labels) {
+            return Err(AcceptError::MissingLabels);
         }
+    }
+    // The task's labels too (a root's continuation or child, or the new root's own).
+    let task_labels = match &sub.task {
+        TaskLink::Root(spec) => norm(&spec.labels),
+        TaskLink::Existing(id) => {
+            let stored: Option<String> =
+                tx.query_row("SELECT labels FROM tasks WHERE task_id = ?1", params![*id as i64], |r| r.get(0)).optional()?;
+            match stored {
+                Some(l) => from_json(&l),
+                None => return Err(AcceptError::NoSuchTask(*id)),
+            }
+        }
+    };
+    if !carries_all(&labels, &task_labels) {
+        return Err(AcceptError::MissingLabels);
     }
 
     let at = now_ms();
@@ -589,7 +650,7 @@ fn accept_in(db: &mut Connection, harness: &str, conversation: &str, sub: &Submi
             sub.input_ref,
             sub.role,
             sub.role_version,
-            to_json(&reach),
+            reach_json(&reach),
             to_json(&labels),
             sub.retries_left as i64
         ],
@@ -609,8 +670,24 @@ fn accept_in(db: &mut Connection, harness: &str, conversation: &str, sub: &Submi
 }
 
 fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> Result<Attempt, ClaimError> {
+    if session.is_empty() {
+        return Err(ClaimError::NoSession);
+    }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let at = now_ms();
+    // The task may have gained a label while the turn waited: the turn must still carry them all.
+    let stored: Option<(String, String)> = tx
+        .query_row(
+            "SELECT t.labels, k.labels FROM turns t JOIN tasks k ON k.task_id = t.task_id
+             JOIN runs r ON r.run_id = t.run_id WHERE t.run_id = ?1 AND r.state = 'accepted'",
+            params![run_id as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match stored {
+        Some((turn_labels, task_labels)) if carries_all(&from_json(&turn_labels), &from_json(&task_labels)) => {}
+        _ => return Err(ClaimError::NotClaimable),
+    }
     let won = tx.execute(
         "UPDATE runs SET state = 'running', owner = ?2, updated_at = ?3
          WHERE run_id = ?1 AND state = 'accepted' AND EXISTS (SELECT 1 FROM turns WHERE turns.run_id = runs.run_id)",
@@ -649,9 +726,15 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
 
 impl RunStore {
     /// Accept one turn durably: see the module docs. Nothing is queued, woken or delivered here.
-    pub fn accept(&self, harness: &str, conversation: &str, sub: &Submission) -> Result<Admission, AcceptError> {
+    pub fn accept(
+        &self,
+        harness: &str,
+        conversation: &str,
+        sub: &Submission,
+        authority: &dyn Authority,
+    ) -> Result<Admission, AcceptError> {
         check_shape(sub)?;
-        self.with(|db| Ok(accept_in(db, harness, conversation, sub)))?
+        self.with(|db| Ok(accept_in(db, harness, conversation, sub, authority)))?
     }
 
     /// The first poll of an accepted run: it becomes `running`, bound to `session`, with attempt 1.

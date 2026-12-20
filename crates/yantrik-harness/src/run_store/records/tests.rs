@@ -36,6 +36,32 @@ fn spec() -> TaskSpec {
     }
 }
 
+/// A small judge, standing in for the real rule: a surface covers itself and everything under
+/// it (`notes` covers `notes.read`), and a grade may not rise.
+struct Judge;
+
+fn grade(g: &str) -> Option<u8> {
+    ["read", "write", "send"].iter().position(|x| *x == g).map(|p| p as u8)
+}
+
+impl Authority for Judge {
+    fn reach_within(&self, parent: &StoredReach, child: &StoredReach) -> bool {
+        let (Some(p), Some(c)) = (grade(&parent.ceiling), grade(&child.ceiling)) else { return false };
+        c <= p
+            && child.surfaces.iter().all(|cs| {
+                parent.surfaces.iter().any(|ps| cs == ps || cs.strip_prefix(ps.as_str()).is_some_and(|rest| rest.starts_with('.')))
+            })
+    }
+}
+
+fn acc(store: &RunStore, harness: &str, conversation: &str, sub: &Submission) -> Result<Admission, AcceptError> {
+    store.accept(harness, conversation, sub, &Judge)
+}
+
+fn reach(surfaces: &[&str], ceiling: &str) -> StoredReach {
+    StoredReach { surfaces: strs(surfaces), ceiling: ceiling.into() }
+}
+
 fn root(key: &str) -> Submission {
     Submission {
         scope: "scope".into(),
@@ -45,7 +71,7 @@ fn root(key: &str) -> Submission {
         input_ref: format!("owner/obj-{key}/v1"),
         role: "worker".into(),
         role_version: "3".into(),
-        reach: strs(&["mail.read", "notes.write", "web"]),
+        reach: reach(&["mail.read", "notes", "web"], "write"),
         labels: strs(&["work", "mail"]),
         retries_left: 1,
     }
@@ -55,8 +81,7 @@ fn child(key: &str, task: u64, parent: u64) -> Submission {
     Submission {
         task: TaskLink::Existing(task),
         parent: Some(ParentLink { run_id: parent }),
-        reach: strs(&["mail.read"]),
-        labels: strs(&["work"]),
+        reach: reach(&["mail.read", "notes.read"], "read"),
         ..root(key)
     }
 }
@@ -70,7 +95,7 @@ fn new_ids(a: Admission) -> (u64, u64) {
 
 /// A claimed root: `(task_id, run_id)`.
 fn running_root(store: &RunStore, key: &str, wire: &str) -> (u64, u64) {
-    let (t, r) = new_ids(store.accept("agent", "conv", &root(key)).unwrap());
+    let (t, r) = new_ids(acc(store, "agent", "conv", &root(key)).unwrap());
     store.claim_first(r, "sess-1", wire).unwrap();
     (t, r)
 }
@@ -92,7 +117,7 @@ fn accepted_work_survives_reopening_with_everything_it_was_given_and_no_attempt(
     let (task, parent, kid) = {
         let store = RunStore::open(&path).unwrap();
         let (task, parent) = running_root(&store, "k1", "w1");
-        let (t2, kid) = new_ids(store.accept("agent2", "conv2", &child("k2", task, parent)).unwrap());
+        let (t2, kid) = new_ids(acc(&store, "agent2", "conv2", &child("k2", task, parent)).unwrap());
         assert_eq!(t2, task);
         (task, parent, kid)
     };
@@ -105,8 +130,8 @@ fn accepted_work_survives_reopening_with_everything_it_was_given_and_no_attempt(
         assert_eq!((accepted[0].harness.as_str(), accepted[0].conversation.as_str()), ("agent2", "conv2"));
         let turn = store.turn(kid).unwrap().unwrap();
         assert_eq!(turn.task_id, task);
-        assert_eq!(turn.reach, strs(&["mail.read"]));
-        assert_eq!(turn.labels, strs(&["work"]));
+        assert_eq!(turn.reach, reach(&["mail.read", "notes.read"], "read"));
+        assert_eq!(turn.labels, strs(&["mail", "work"]));
         assert_eq!(turn.input_ref, "owner/obj-k2/v1");
         assert_eq!(turn.retries_left, 1);
         assert_eq!(store.children(parent).unwrap().iter().map(|e| (e.child_run_id, e.task_id)).collect::<Vec<_>>(), vec![(kid, task)]);
@@ -129,7 +154,7 @@ fn a_fault_before_any_write_or_the_commit_leaves_no_row_and_no_id_used() {
     let mut failures = 0;
     for n in 1..=20 {
         FAIL_NTH.with(|f| f.set(Some(n)));
-        let result = store.accept("agent", "conv", &child("kid", task, parent));
+        let result = acc(&store, "agent", "conv", &child("kid", task, parent));
         FAIL_NTH.with(|f| f.set(None));
         match result {
             Err(AcceptError::Storage(_)) => {
@@ -150,7 +175,7 @@ fn a_fault_before_any_write_or_the_commit_leaves_no_row_and_no_id_used() {
     let before = counts(&path);
     for n in 1..=5 {
         FAIL_NTH.with(|f| f.set(Some(n)));
-        let _ = store.accept("agent", "conv", &root("k9"));
+        let _ = acc(&store, "agent", "conv", &root("k9"));
         FAIL_NTH.with(|f| f.set(None));
         if n < 5 {
             assert_eq!(counts(&path), before);
@@ -164,27 +189,27 @@ fn a_fault_before_any_write_or_the_commit_leaves_no_row_and_no_id_used() {
 fn the_same_submission_is_the_same_run_even_when_done_and_changed_content_conflicts() {
     let path = scratch("dupes");
     let store = RunStore::open(&path).unwrap();
-    let first = store.accept("agent", "conv", &root("k1")).unwrap();
+    let first = acc(&store, "agent", "conv", &root("k1")).unwrap();
     let (task, run) = new_ids(first);
-    assert_eq!(store.accept("agent", "conv", &root("k1")).unwrap(), Admission::Existing { task_id: task, run_id: run });
+    assert_eq!(acc(&store, "agent", "conv", &root("k1")).unwrap(), Admission::Existing { task_id: task, run_id: run });
     assert_eq!(store.accepted(10, 0).unwrap().len(), 1);
     let accepted_events = store.events(run, 0, PAGE_MAX).unwrap().events.iter().filter(|e| e.kind == "accepted").count();
     assert_eq!(accepted_events, 1);
     let mut changed = root("k1");
     changed.input_ref = "owner/other/v1".into();
-    assert_eq!(store.accept("agent", "conv", &changed), Err(AcceptError::Conflict));
+    assert_eq!(acc(&store, "agent", "conv", &changed), Err(AcceptError::Conflict));
     let mut wider = root("k1");
-    wider.reach.push("shell".into());
-    assert_eq!(store.accept("agent", "conv", &wider), Err(AcceptError::Conflict));
-    assert_eq!(store.accept("other", "conv", &root("k1")), Err(AcceptError::Conflict));
+    wider.reach.surfaces.push("shell".into());
+    assert_eq!(acc(&store, "agent", "conv", &wider), Err(AcceptError::Conflict));
+    assert_eq!(acc(&store, "other", "conv", &root("k1")), Err(AcceptError::Conflict));
     // A different scope may reuse the key.
     let mut elsewhere = root("k1");
     elsewhere.scope = "other-scope".into();
-    assert!(matches!(store.accept("agent", "conv", &elsewhere), Ok(Admission::New { .. })));
+    assert!(matches!(acc(&store, "agent", "conv", &elsewhere), Ok(Admission::New { .. })));
 
     store.claim_first(run, "sess", "w").unwrap();
     store.transition(run, RunState::Done).unwrap();
-    assert_eq!(store.accept("agent", "conv", &root("k1")).unwrap(), Admission::Existing { task_id: task, run_id: run });
+    assert_eq!(acc(&store, "agent", "conv", &root("k1")).unwrap(), Admission::Existing { task_id: task, run_id: run });
     assert_eq!(store.attempts(run).unwrap()[0].end_reason.as_deref(), Some("done"), "closing the run closed its attempt");
     cleanup(&path);
 }
@@ -193,7 +218,7 @@ fn the_same_submission_is_the_same_run_even_when_done_and_changed_content_confli
 fn two_threads_claiming_one_run_make_one_attempt() {
     let path = scratch("race");
     let store = Arc::new(RunStore::open(&path).unwrap());
-    let (task, run) = new_ids(store.accept("agent", "conv", &root("k1")).unwrap());
+    let (task, run) = new_ids(acc(&store, "agent", "conv", &root("k1")).unwrap());
     let barrier = Arc::new(Barrier::new(2));
     let handles: Vec<_> = (0..2)
         .map(|i| {
@@ -223,7 +248,7 @@ fn two_threads_claiming_one_run_make_one_attempt() {
 fn a_run_that_is_not_accepted_cannot_be_claimed_and_nothing_changes() {
     let path = scratch("notclaimable");
     let store = RunStore::open(&path).unwrap();
-    let (_, cancelled) = new_ids(store.accept("agent", "conv", &root("a")).unwrap());
+    let (_, cancelled) = new_ids(acc(&store, "agent", "conv", &root("a")).unwrap());
     store.transition(cancelled, RunState::Cancelled).unwrap();
     let (_, done) = running_root(&store, "b", "wb");
     store.transition(done, RunState::Done).unwrap();
@@ -238,7 +263,7 @@ fn a_run_that_is_not_accepted_cannot_be_claimed_and_nothing_changes() {
     assert_eq!(store.attempts(legacy).unwrap(), vec![]);
     // A wire id already live in the same session refuses the claim and leaves the run accepted.
     let (_, live) = running_root(&store, "c", "same-wire");
-    let (_, other) = new_ids(store.accept("agent", "conv", &root("d")).unwrap());
+    let (_, other) = new_ids(acc(&store, "agent", "conv", &root("d")).unwrap());
     assert_eq!(store.claim_first(other, "sess-1", "same-wire"), Err(ClaimError::NotClaimable));
     assert_eq!(store.run(other).unwrap().unwrap().state, RunState::Accepted);
     assert!(store.attempts(other).unwrap().is_empty());
@@ -251,7 +276,7 @@ fn restart_cleanup_leaves_accepted_runs_alone_and_still_orphans_the_rest() {
     let path = scratch("orphan");
     let (a, r, w) = {
         let store = RunStore::open(&path).unwrap();
-        let (_, a) = new_ids(store.accept("agent", "conv", &root("a")).unwrap());
+        let (_, a) = new_ids(acc(&store, "agent", "conv", &root("a")).unwrap());
         let (_, r) = running_root(&store, "b", "wb");
         let (_, w) = running_root(&store, "c", "wc");
         store.ask(w, "q", &json!("go?")).unwrap();
@@ -331,7 +356,7 @@ fn an_older_file_opens_keeps_everything_and_the_allocator_starts_above_its_highe
         )
         .unwrap();
     assert_eq!((version, high), (SCHEMA_VERSION, 12));
-    let (_, run) = new_ids(store.accept("agent", "conv", &root("k")).unwrap());
+    let (_, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
     assert_eq!(run, 13);
     cleanup(&path);
 }
@@ -374,12 +399,18 @@ fn a_migration_that_fails_half_way_leaves_the_old_file_as_it_was_and_open_errors
 }
 
 #[test]
-fn a_child_of_a_finished_stranger_or_wider_parent_is_refused_and_writes_nothing() {
+fn authority_is_judged_and_labels_are_carried_and_each_refusal_writes_nothing() {
     let path = scratch("children");
     let store = RunStore::open(&path).unwrap();
-    let (task, parent) = running_root(&store, "p", "wp");
+    let mut mail_spec = spec();
+    mail_spec.labels = strs(&["untrusted:mail"]);
+    let mut mail_root = root("p");
+    mail_root.task = TaskLink::Root(mail_spec);
+    mail_root.labels = strs(&["untrusted:mail"]);
+    let (task, parent) = new_ids(acc(&store, "agent", "conv", &mail_root).unwrap());
+    store.claim_first(parent, "sess-1", "wp").unwrap();
     let (other_task, other) = running_root(&store, "o", "wo");
-    let (_, unstarted) = new_ids(store.accept("agent", "conv", &root("u")).unwrap());
+    let (_, unstarted) = new_ids(acc(&store, "agent", "conv", &root("u")).unwrap());
     let legacy = store.next_run_id().unwrap();
     store.start(legacy, "agent", "legacy", "conn").unwrap();
     let (_, finished) = running_root(&store, "f", "wf");
@@ -387,50 +418,104 @@ fn a_child_of_a_finished_stranger_or_wider_parent_is_refused_and_writes_nothing(
     let baseline = counts(&path);
     let next = store.next_run_id().unwrap();
 
-    let mut wider_reach = child("c1", task, parent);
-    wider_reach.reach.push("shell".into());
-    let mut wider_labels = child("c2", task, parent);
-    wider_labels.labels.push("secret".into());
-    let mut long_ref = child("c3", task, parent);
+    let mail_child = |key: &str| {
+        let mut c = child(key, task, parent);
+        c.labels = strs(&["untrusted:mail"]);
+        c.reach = reach(&["mail.read"], "read");
+        c
+    };
+    let mut no_labels = mail_child("k-nolabel");
+    no_labels.labels = vec![];
+    let mut judged_out = mail_child("k-judged");
+    judged_out.reach = reach(&["shell"], "read");
+    let mut raised = mail_child("k-raised");
+    raised.reach = reach(&["mail.read"], "send");
+    let mut unknown_grade = mail_child("k-grade");
+    unknown_grade.reach = reach(&["mail.read"], "root");
+    let mut long_ref = mail_child("k-long");
     long_ref.input_ref = "x".repeat(REF_MAX + 1);
-    let mut root_with_parent = child("c4", task, parent);
+    let mut root_with_parent = mail_child("k-rootparent");
     root_with_parent.task = TaskLink::Root(spec());
+    let mut continuation = root("k-cont");
+    continuation.task = TaskLink::Existing(task);
+    continuation.labels = vec![];
+    let mut wrong_task = mail_child("k-crossed");
+    wrong_task.task = TaskLink::Existing(other_task);
+    let mut bad_task = mail_child("k-badtask");
+    bad_task.task = TaskLink::Existing(4_000);
+    let mut stray = root("k-stray");
+    stray.task = TaskLink::Existing(4_000);
+    let mut root_drops = root("k-rootdrop");
+    root_drops.labels = vec![];
 
     let cases: Vec<(Submission, AcceptError)> = vec![
-        (child("ka", task, finished), AcceptError::ParentFinished { run_id: finished, state: RunState::Done }),
-        (child("kb", task, 4_000), AcceptError::NoSuchParent(4_000)),
-        (child("kc", other_task, parent), AcceptError::CrossedTask { parent_task: task, named: other_task }),
-        (child("kd", task, other), AcceptError::CrossedTask { parent_task: other_task, named: task }),
-        (child("ke", task, unstarted), AcceptError::ParentNotLive(unstarted)),
-        (child("kf", task, legacy), AcceptError::ParentNotLive(legacy)),
-        (wider_reach, AcceptError::Wider { what: "reach" }),
-        (wider_labels, AcceptError::Wider { what: "labels" }),
+        (mail_child_of("k-fin", task, finished), AcceptError::ParentFinished { run_id: finished, state: RunState::Done }),
+        (mail_child_of("k-nop", task, 4_000), AcceptError::NoSuchParent(4_000)),
+        (mail_child_of("k-other", task, other), AcceptError::CrossedTask { parent_task: other_task, named: task }),
+        (wrong_task, AcceptError::CrossedTask { parent_task: task, named: other_task }),
+        (bad_task, AcceptError::CrossedTask { parent_task: task, named: 4_000 }),
+        (mail_child_of("k-unst", task, unstarted), AcceptError::ParentNotLive(unstarted)),
+        (mail_child_of("k-leg", task, legacy), AcceptError::ParentNotLive(legacy)),
+        (no_labels, AcceptError::MissingLabels),
+        (judged_out, AcceptError::ReachNotWithin),
+        (raised, AcceptError::ReachNotWithin),
+        (unknown_grade, AcceptError::ReachNotWithin),
         (long_ref, AcceptError::Invalid("input_ref is over the limit")),
         (root_with_parent, AcceptError::Invalid("a child belongs to its parent's task")),
-        (child("kg", 4_000, parent), AcceptError::CrossedTask { parent_task: task, named: 4_000 }),
+        (continuation, AcceptError::MissingLabels),
+        (stray, AcceptError::NoSuchTask(4_000)),
+        (root_drops, AcceptError::MissingLabels),
     ];
     for (sub, want) in cases {
-        assert_eq!(store.accept("agent", "conv", &sub), Err(want), "key {}", sub.key);
-        assert_eq!(counts(&path), baseline);
-        assert_eq!(store.next_run_id().unwrap(), next);
+        assert_eq!(acc(&store, "agent", "conv", &sub), Err(want), "key {}", sub.key);
+        assert_eq!(counts(&path), baseline, "key {}", sub.key);
+        assert_eq!(store.next_run_id().unwrap(), next, "key {}", sub.key);
     }
-    // A task that does not exist, or has ended, takes no new turn.
-    let mut stray = root("s");
-    stray.task = TaskLink::Existing(4_000);
-    assert_eq!(store.accept("agent", "conv", &stray), Err(AcceptError::NoSuchTask(4_000)));
-    assert_eq!(counts(&path), baseline);
-    // The same ceiling is allowed.
-    let mut same = child("ok", task, parent);
-    same.reach = store.turn(parent).unwrap().unwrap().reach;
-    same.labels = store.turn(parent).unwrap().unwrap().labels;
-    assert!(matches!(store.accept("agent", "conv", &same), Ok(Admission::New { .. })));
+    // Accepted: it carries the label with a narrower reach (`notes` covers `notes.read`) ...
+    let mut ok = mail_child("k-ok");
+    ok.reach = reach(&["mail.read", "notes.read"], "read");
+    let (_, narrow) = new_ids(acc(&store, "agent", "conv", &ok).unwrap());
+    assert_eq!(store.turn(narrow).unwrap().unwrap().labels, strs(&["untrusted:mail"]));
+    // ... or adds a label; a continuation that carries the label too.
+    let mut adds = mail_child("k-adds");
+    adds.labels = strs(&["untrusted:mail", "private"]);
+    assert!(matches!(acc(&store, "agent", "conv", &adds), Ok(Admission::New { .. })));
+    let mut keeps = root("k-keeps");
+    keeps.task = TaskLink::Existing(task);
+    keeps.labels = strs(&["untrusted:mail"]);
+    assert!(matches!(acc(&store, "agent", "conv", &keeps), Ok(Admission::New { .. })));
+    cleanup(&path);
+}
+
+fn mail_child_of(key: &str, task: u64, parent: u64) -> Submission {
+    let mut c = child(key, task, parent);
+    c.labels = strs(&["untrusted:mail"]);
+    c.reach = reach(&["mail.read"], "read");
+    c
+}
+
+#[test]
+fn a_turn_whose_task_gained_a_label_while_it_waited_is_refused_at_the_claim() {
+    let path = scratch("gained");
+    let store = RunStore::open(&path).unwrap();
+    let (task, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
+    assert_eq!(store.claim_first(run, "", "w"), Err(ClaimError::NoSession), "an empty session claims nothing");
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE tasks SET labels = ?2 WHERE task_id = ?1", params![task, "[\"mail\",\"untrusted:mail\",\"work\"]"])
+        .unwrap();
+    let before = (store.run(run).unwrap(), store.events(run, 0, PAGE_MAX).unwrap());
+    assert_eq!(store.claim_first(run, "sess", "w"), Err(ClaimError::NotClaimable));
+    assert_eq!((store.run(run).unwrap(), store.events(run, 0, PAGE_MAX).unwrap()), before);
+    assert!(store.attempts(run).unwrap().is_empty());
+    assert_eq!(store.task(task).unwrap().unwrap().state, "queued");
     cleanup(&path);
 }
 
 #[test]
 fn an_accepted_run_takes_no_writes_and_cannot_finish_without_starting() {
     let store = RunStore::in_memory().unwrap();
-    let (_, run) = new_ids(store.accept("agent", "conv", &root("k")).unwrap());
+    let (_, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
     let before = store.events(run, 0, PAGE_MAX).unwrap();
     let refused = Err(RunError::NotStarted(run));
     assert_eq!(store.append(run, "text", &json!("x")), refused);
@@ -448,11 +533,11 @@ fn an_accepted_run_takes_no_writes_and_cannot_finish_without_starting() {
     assert_eq!(store.run(run).unwrap().unwrap().owner, UNCLAIMED_OWNER);
     assert!(store.pending_requests(run).unwrap().is_empty());
     // It may be cancelled or failed.
-    let (_, other) = new_ids(store.accept("agent", "conv", &root("k2")).unwrap());
+    let (_, other) = new_ids(acc(&store, "agent", "conv", &root("k2")).unwrap());
     store.transition(run, RunState::Cancelled).unwrap();
     store.transition(other, RunState::Failed).unwrap();
     // The old rules still hold for a running run.
-    let (_, live) = new_ids(store.accept("agent", "conv", &root("k3")).unwrap());
+    let (_, live) = new_ids(acc(&store, "agent", "conv", &root("k3")).unwrap());
     store.claim_first(live, "s", "w").unwrap();
     assert!(store.append(live, "text", &json!("x")).is_ok());
     assert_eq!(
@@ -468,7 +553,7 @@ fn the_legacy_start_and_the_allocator_never_use_an_id_twice() {
     let mut used = std::collections::HashSet::new();
     for i in 0..100 {
         let id = if i % 2 == 0 {
-            new_ids(store.accept("agent", "conv", &root(&format!("k{i}"))).unwrap()).1
+            new_ids(acc(&store, "agent", "conv", &root(&format!("k{i}"))).unwrap()).1
         } else {
             let id = store.next_run_id().unwrap();
             store.start(id, "agent", "legacy", "conn").unwrap();
@@ -480,7 +565,7 @@ fn the_legacy_start_and_the_allocator_never_use_an_id_twice() {
     assert_eq!(count(&Connection::open(&path).unwrap(), "runs"), 100);
     // An id the legacy path chose for itself, ahead of the counter, is skipped by the allocator.
     store.start(500, "agent", "legacy", "conn").unwrap();
-    assert_eq!(new_ids(store.accept("agent", "conv", &root("after")).unwrap()).1, 501);
+    assert_eq!(new_ids(acc(&store, "agent", "conv", &root("after")).unwrap()).1, 501);
     assert_eq!(store.next_run_id().unwrap(), 502);
     // And across a reopen the mark holds even if the highest run is gone from view.
     drop(store);
