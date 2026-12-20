@@ -385,7 +385,8 @@ fn norm(items: &[String]) -> Vec<String> {
 }
 
 fn to_json(items: &[String]) -> String {
-    serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
+    // A Vec<String> always encodes; if it somehow did not, the write must fail, not store "[]".
+    serde_json::to_string(items).expect("a list of strings encodes")
 }
 
 fn decode_failed(e: serde_json::Error) -> rusqlite::Error {
@@ -406,7 +407,7 @@ fn norm_reach(r: &StoredReach) -> StoredReach {
 }
 
 fn reach_json(r: &StoredReach) -> String {
-    serde_json::to_string(&norm_reach(r)).unwrap_or_default()
+    serde_json::to_string(&norm_reach(r)).expect("a reach of strings encodes")
 }
 
 /// A stored reach; unreadable is an error.
@@ -714,10 +715,15 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
         }
         Err(e) => return Err(e.into()),
     }
-    tx.execute(
-        "UPDATE tasks SET state = 'running' WHERE state = 'queued' AND task_id = (SELECT task_id FROM turns WHERE run_id = ?1)",
+    // The task was checked open above, in this transaction: touching no row is an error.
+    let moved = tx.execute(
+        "UPDATE tasks SET state = 'running' WHERE state IN ('queued', 'running')
+         AND task_id = (SELECT task_id FROM turns WHERE run_id = ?1)",
         params![run_id as i64],
     )?;
+    if moved != 1 {
+        return Err(ClaimError::Storage("the task row was not updated".into()));
+    }
     append_in(&tx, run_id, "state", &json!({"from": "accepted", "to": "running", "attempt": 1}), at)?;
     tx.commit()?;
     Ok(Attempt {
