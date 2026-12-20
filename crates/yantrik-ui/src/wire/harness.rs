@@ -108,23 +108,6 @@ impl Harness for Companion {
 
 // ── Wiring ──────────────────────────────────────────────────────────
 
-/// The run store at `$XDG_DATA_HOME/yantrik/runs.db`, or `None` (logged) when it cannot be opened.
-fn open_runs() -> Option<Arc<yantrik_harness::run_store::RunStore>> {
-    let dir = crate::agents::dir().parent()?.to_path_buf();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::warn!(dir = %dir.display(), error = %e, "no directory for the run store; runs are not kept");
-        return None;
-    }
-    let path = dir.join("runs.db");
-    match yantrik_harness::run_store::RunStore::open(&path) {
-        Ok(store) => Some(Arc::new(store)),
-        Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "run store did not open; runs are not kept");
-            None
-        }
-    }
-}
-
 /// How a mind is named in a notification: the catalogue's display name when it has one, since
 /// that is the desktop's own word for it, else what the harness called itself, made safe. The
 /// harness chose that string, and it is drawn under the shell's label: control and bidi
@@ -190,12 +173,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     yantrik_harness::host::detail::set_model_line(crate::answering::model_line);
     // The listing keeps a derived line for a second; an account or its consent changing is not waited out.
     crate::ai_accounts::on_change(yantrik_harness::host::detail::refresh_model_lines);
-    // Every turn a mind takes is kept as a run beside the agents' sessions (#25); without the
-    // file the host still works, it just keeps no runs.
-    let host = match open_runs() {
-        Some(store) => host.with_runs(store),
-        None => host,
-    };
+    // Attached agents must never silently fall back to volatile delivery.
+    let host = crate::agents::durable::install(host, crate::agents::dir().with_file_name("turn-inputs"));
     // A forget the person answered *Erase* to reaches the agent's pane and its saved session as
     // well as the run store, once the host's rule holds (`redact`, docs/harness.md).
     let host = host.with_redactor(crate::agents::Redactor);

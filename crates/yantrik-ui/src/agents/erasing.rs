@@ -10,6 +10,7 @@ use yantrik_harness::host::{ShellErased, ShellErasure, ShellPlan, ShellRedactor}
 use yantrik_harness::redact::Search;
 
 use super::store::{self, ErasurePlan};
+use super::durable::erase::{self, Queued};
 use super::{AgentId, Agents};
 
 impl Agents {
@@ -54,28 +55,33 @@ impl Agents {
 pub struct Redactor;
 
 impl ShellRedactor for Redactor {
-    fn size(&self, agent: &AgentId) -> u64 {
-        super::store().read(|s| s.erasure_size(agent))
+    fn size(&self, agent: &AgentId) -> Result<u64, String> {
+        Ok(super::store().read(|s| s.erasure_size(agent)).saturating_add(erase::size(agent)?))
     }
 
     fn prepare(&self, agent: &AgentId) -> Result<Box<dyn ShellPlan>, String> {
-        Ok(Box::new(Plan(super::store().erasure_plan(agent))))
+        let queued = Queued::prepare(crate::wire::harness::host(), agent)?;
+        Ok(Box::new(Plan(super::store().erasure_plan(agent), queued)))
     }
 }
 
-struct Plan(ErasurePlan);
+struct Plan(ErasurePlan, Queued);
 
 impl ShellPlan for Plan {
     fn work(&self, search: &Search) -> u64 {
-        self.0.cost(search)
+        self.0.cost(search).saturating_add(self.1.work(search))
     }
 
     fn search(&mut self, search: &Search) {
-        self.0.find(search)
+        self.0.find(search);
+        self.1.search(search)
     }
 
     fn apply(self: Box<Self>, erasure: &ShellErasure<'_>) -> Result<ShellErased, String> {
-        super::store().apply_erasure(&self.0, erasure)
+        let queued = self.1.apply(crate::wire::harness::host())?;
+        let mut done = super::store().apply_erasure(&self.0, erasure)?;
+        done.places += queued;
+        Ok(done)
     }
 }
 

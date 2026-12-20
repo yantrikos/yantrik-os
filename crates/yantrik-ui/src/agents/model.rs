@@ -181,6 +181,8 @@ impl Mark {
 /// Who an agent is. What pieces 1 and 2 hand the store through `upsert_agent`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentMeta {
+    /// Local turn number and opaque submission key, never a reusable run number.
+    pub(crate) submission: Option<(u64, String)>,
     pub id: AgentId,
     /// The mind's name as a person reads it: "pi", "Hermes".
     pub mind: String,
@@ -245,6 +247,7 @@ impl AgentMeta {
     pub fn new(id: AgentId, mind: impl Into<String>) -> Self {
         AgentMeta {
             id,
+            submission: None,
             mind: mind.into(),
             model: String::new(),
             title: String::new(),

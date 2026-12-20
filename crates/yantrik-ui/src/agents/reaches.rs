@@ -57,6 +57,26 @@ pub fn hold(host: &Host, agent: &AgentId, role: &Role) -> Result<(), String> {
     write(&entries).map_err(|why| format!("the {}'s reach could not be published: {why}", role.name))
 }
 
+/// Publish against the proposed token before a recovered conversation is
+/// handed to its harness. Never evict a concurrent poll's winning binding.
+pub(super) fn restore(agent: &AgentId, token: &str, role: &Role) -> Result<(), String> {
+    let digest = reach::token_digest(token);
+    let mut entries = live();
+    let held = role.reach_for(&agent.0);
+    if let Some(entry) = entries.iter().find(|e| e.token_sha256 == digest) {
+        return if entry.reach == held { Ok(()) } else { Err("the live role changed".into()) };
+    }
+    if entries.len() >= MOST {
+        return Err("too many saved role bindings".into());
+    }
+    entries.push(Entry { token_sha256: digest, reach: held });
+    if let Err(e) = write(&entries) {
+        entries.pop();
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// The agents held for a turn from a phone: how many such turns each is answering, and the reach
 /// it was under before the first, to put back when the last ends (`None`: it had no role).
 static REMOTE: Mutex<Vec<(String, usize, Option<Entry>)>> = Mutex::new(Vec::new());

@@ -347,16 +347,17 @@ pub fn start_proactive_stream(
     pump(ui_weak, bridge.send_message(hidden_prompt.to_string()), bubble, streams);
 }
 
-/// Add the bubbles an answer streams into. Returns the assistant's bubble.
-///
-/// Its own row, not "the last row": with two answers arriving at once, the last row belongs to
-/// whichever started most recently, and the other one would write its words into it. Rows are
-/// only appended within a transcript, so the row keeps pointing at the same message for as long
-/// as the bubble is [`Bubble::here`].
-fn open_bubbles(ui_weak: &slint::Weak<App>, asked: Option<&str>, speaker: &Speaker) -> Option<Bubble> {
-    let ui = ui_weak.upgrade()?;
-    let messages = ui.get_messages();
-    let model = messages.as_any().downcast_ref::<VecModel<MessageData>>()?;
+/// Restore both sides even if a different mind is active during startup.
+pub fn stream_saved(
+    ui: slint::Weak<App>, prompt: &str, mind: &str, rx: crossbeam_channel::Receiver<String>, streams: &Streams,
+) {
+    let speaker = Speaker { mind: mind.to_string(), model: String::new() };
+    if let Some(bubble) = open_bubbles(&ui, Some(prompt), &speaker) {
+        pump(ui, rx, bubble, streams);
+    }
+}
+
+fn append_bubbles(model: &VecModel<MessageData>, asked: Option<&str>, speaker: &Speaker) -> Bubble {
     if let Some(text) = asked {
         model.push(MessageData {
             run: Default::default(),
@@ -368,7 +369,20 @@ fn open_bubbles(ui_weak: &slint::Weak<App>, asked: Option<&str>, speaker: &Speak
             model: Default::default(),
         });
     }
-    let bubble = Bubble::open(model, speaker);
+    Bubble::open(model, speaker)
+}
+
+/// Add the bubbles an answer streams into. Returns the assistant's bubble.
+///
+/// Its own row, not "the last row": with two answers arriving at once, the last row belongs to
+/// whichever started most recently, and the other one would write its words into it. Rows are
+/// only appended within a transcript, so the row keeps pointing at the same message for as long
+/// as the bubble is [`Bubble::here`].
+fn open_bubbles(ui_weak: &slint::Weak<App>, asked: Option<&str>, speaker: &Speaker) -> Option<Bubble> {
+    let ui = ui_weak.upgrade()?;
+    let messages = ui.get_messages();
+    let model = messages.as_any().downcast_ref::<VecModel<MessageData>>()?;
+    let bubble = append_bubbles(model, asked, speaker);
     ui.set_is_generating(true);
     crate::wire::agents::speed_up();
     ui.set_is_thinking(true);
@@ -611,6 +625,21 @@ mod tests {
 
     fn said(model: &VecModel<MessageData>, bubble: Bubble) -> String {
         model.row_data(bubble.row).map(|m| m.content.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn restored_request_shows_the_prompt_then_streams_in_the_saved_minds_bubble() {
+        let transcript = VecModel::<MessageData>::default();
+        let bubble = append_bubbles(&transcript, Some("Is it ready?"), &speaker("Hermes Agent"));
+        assert_eq!(transcript.row_count(), 2);
+        assert_eq!(transcript.row_data(0).unwrap().content, "Is it ready?");
+        assert_eq!(transcript.row_data(1).unwrap().mind, "Hermes Agent");
+        let mut reply = Reply::new(bubble);
+        assert_eq!(reply.take(&transcript, "READY".into()), Took::More);
+        assert_eq!(reply.take(&transcript, "__DONE__".into()), Took::Done);
+        reply.finish(&transcript);
+        assert_eq!(said(&transcript, bubble), "READY");
+        assert_eq!(transcript.row_count(), 2);
     }
 
     /// Two minds answering at once, their chunks interleaved: each bubble holds its own reply, and

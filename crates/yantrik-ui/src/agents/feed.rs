@@ -255,12 +255,12 @@ pub fn meta_for(agent: &AgentId) -> AgentMeta {
 /// thing the mind says back. If the working turn has ended by then, as it has for a harness that
 /// queues the word behind it, the word is the next turn. If it is still open, the mind answered
 /// beside its work, and the exchange is kept as a note inside the working turn.
-pub fn lens_turn(harness: &str, prompt: &str, answer: Answer, typed: bool) -> Answer {
+pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool, key: Option<String>) -> Answer {
     let agent = main_agent(harness);
     super::store().upsert_agent(meta_for(&agent));
     let working = working(&agent);
     if !working {
-        super::store().open_chat_turn(&agent, prompt);
+        super::store().open_submission(&agent, prompt, key.as_deref(), true);
         if typed {
             crate::turn_now::mark_person_started(&agent.0);
         }
@@ -281,7 +281,7 @@ pub fn lens_turn(harness: &str, prompt: &str, answer: Answer, typed: bool) -> An
                     super::store().note(&agent, &format!("While it worked, you asked: “{}”", brief(&prompt)));
                     *aside = Some(String::new());
                 } else {
-                    super::store().open_chat_turn(&agent, &prompt);
+                    super::store().open_submission(&agent, &prompt, key.as_deref(), true);
                     if typed {
                         crate::turn_now::mark_person_started(&agent.0);
                     }
@@ -340,6 +340,10 @@ pub fn resumed(agent: AgentId, prompt: &str, answer: Answer, forward: bool) -> O
     super::store().upsert_agent(meta_for(&agent));
     super::store().open_turn(&agent, prompt);
     super::store().note(&agent, PICKED_UP);
+    follow(agent, answer, forward)
+}
+
+pub(crate) fn follow(agent: AgentId, answer: Answer, forward: bool) -> Option<Answer> {
     if !forward {
         record(agent, answer, false);
         return None;
@@ -485,11 +489,11 @@ mod tests {
         let _serial = crate::turn_now::serial();
         let agent = main_agent("feed-aside");
         let (work_tx, work) = mpsc::channel();
-        let work = lens_turn("feed-aside", "build the town model", work, true);
+        let work = lens_submission("feed-aside", "build the town model", work, true, None);
         work_tx.send(Chunk::Text("Starting on the roads.".into())).unwrap();
 
         let (status_tx, status) = mpsc::channel();
-        let status = lens_turn("feed-aside", "what's the status?", status, true);
+        let status = lens_submission("feed-aside", "what's the status?", status, true, None);
         status_tx.send(Chunk::Text("Hermes is still working.".into())).unwrap();
         drop(status_tx);
         drain(status);
@@ -513,9 +517,9 @@ mod tests {
         let _serial = crate::turn_now::serial();
         let agent = main_agent("feed-queued");
         let (work_tx, work) = mpsc::channel();
-        let work = lens_turn("feed-queued", "tidy the photos", work, true);
+        let work = lens_submission("feed-queued", "tidy the photos", work, true, None);
         let (next_tx, next) = mpsc::channel();
-        let next = lens_turn("feed-queued", "and then the music", next, true);
+        let next = lens_submission("feed-queued", "and then the music", next, true, None);
 
         work_tx.send(Chunk::Text("Tidied.".into())).unwrap();
         drop(work_tx);

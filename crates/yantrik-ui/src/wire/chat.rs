@@ -296,10 +296,19 @@ fn dispatch(
     }
     crate::picker::files_sent(ui_weak);
     let answering = active.clone();
-    let answer = host.send(turn);
-    // The same turn, recorded as this mind's agent on the Agents screen; the answer passes through.
-    let answer = crate::agents::feed::lens_turn(&host.active_id(), text, answer, typed);
-    let run_of = crate::agents::feed::main_agent(&host.active_id());
+    let run_of = crate::agents::feed::main_agent(&active);
+    let (answer, key) = if host.input_owner().is_some() {
+        let meta = crate::agents::feed::meta_for(&run_of);
+        crate::agents::durable::send_visible(host, &meta, turn, None, None, text, true)
+            .unwrap_or_else(|why| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = tx.send(yantrik_harness::Chunk::Failed(why));
+                (rx, None)
+            })
+    } else {
+        (host.send(turn), None)
+    };
+    let answer = crate::agents::feed::lens_submission(&active, text, answer, typed, key);
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
     let bridge = bridge.clone();
     let asked = text.to_string();
@@ -414,13 +423,13 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
     }
 }
 
-/// An answer the Lens was waiting for when the shell restarted, picked back up after it (#246):
-/// the desktop says what is being continued, and the rest of the answer streams in under it.
+/// Rebuild a queued question and answer, or continue a previously running answer (#246).
 pub fn resume_in_lens(
     ui_weak: &slint::Weak<App>,
     mind: &str,
     prompt: &str,
     answer: yantrik_harness::Answer,
+    saved: bool,
     streams: &streaming::Streams,
 ) {
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
@@ -445,6 +454,10 @@ pub fn resume_in_lens(
         }
         let _ = tx.send("__DONE__".to_string());
     });
+    if saved {
+        streaming::stream_saved(ui_weak.clone(), prompt, mind, rx, streams);
+        return;
+    }
     streaming::say(
         ui_weak,
         None,
@@ -510,7 +523,7 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         // at work is left at work: the desktop says so rather than stopping it on a press that
         // looked like housekeeping.
         if let Some(host) = super::harness::host() {
-            let agent = crate::agents::feed::main_agent(&host.active_id());
+            let agent = super::lens_queue::answering(host);
             // A run that is only waiting on the person's answer is not at work: a new chat drops
             // the question with it, and the card says so.
             let busy = crate::agents::store().read(|s| {
@@ -534,7 +547,7 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
             }
         }
         if let Some(host) = super::harness::host() {
-            let agent = crate::agents::feed::main_agent(&host.active_id());
+            let agent = super::lens_queue::answering(host);
             super::lens_queue::close_questions(&agent, crate::agents::model::Question::NEW_CONVERSATION);
         }
         // A message queued for the old conversation goes with it, unsent.

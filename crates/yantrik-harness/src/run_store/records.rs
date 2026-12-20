@@ -118,22 +118,27 @@ fn fault(_point: &'static str) -> Result<(), RunError> {
 
 /// Create the new tables and seed the version and the allocator, inside the caller's transaction.
 /// Idempotent. A file written by a newer build is refused.
-pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), RunError> {
+pub(super) fn check_version(tx: &Transaction<'_>) -> Result<(), super::OpenError> {
     let has_meta = tx.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")?.exists([])?;
     if has_meta {
         let version: Option<i64> =
             tx.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0)).optional()?;
         if version.is_some_and(|v| v > SCHEMA_VERSION) {
-            return Err(RunError::Storage(format!("runs.db is schema {}, newer than this build", version.unwrap_or(0))));
+            let why = format!("runs.db is schema {}, newer than this build", version.unwrap_or(0));
+            return Err(super::OpenError::Newer(RunError::Storage(why)));
         }
     }
+    Ok(())
+}
+
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), super::OpenError> {
     tx.execute_batch(RECORDS_DDL)?;
-    fault("migrate-tables")?;
+    fault("migrate-tables").map_err(super::OpenError::Unavailable)?;
     tx.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('run_id_high', (SELECT COALESCE(MAX(run_id), 0) FROM runs))",
         [],
     )?;
-    fault("migrate-meta")?;
+    fault("migrate-meta").map_err(super::OpenError::Unavailable)?;
     tx.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)", params![SCHEMA_VERSION])?;
     Ok(())
 }
@@ -816,6 +821,45 @@ impl RunStore {
                 .query_map(params![after_run_id as i64, limit.clamp(1, PAGE_MAX) as i64], super::run_info)?
                 .collect::<Result<_, _>>()?;
             Ok(rows)
+        })
+    }
+
+    /// The last durable turn in a host-issued conversation, for a verified
+    /// continuation. Main is shared across tasks and is not a continuation.
+    pub fn last_turn(&self, harness: &str, conversation: &str) -> Result<Option<Turn>, RunError> {
+        self.with(|db| {
+            let id: Option<u64> = db.query_row(
+                "SELECT MAX(run_id) FROM runs JOIN turns USING(run_id) WHERE harness=?1 AND conversation=?2",
+                params![harness, conversation], |row| row.get(0),
+            )?;
+            match id {
+                None => Ok(None),
+                Some(id) => read_turn(db, id).map_err(record_error),
+            }
+        })
+    }
+
+    /// Count delivered turns, including ones no longer in the shell's
+    /// bounded history. An unclaimed or cancelled submission costs no turn.
+    pub fn delivered_before(&self, harness: &str, conversation: &str, before: u64) -> Result<u64, RunError> {
+        self.with(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM runs WHERE harness=?1 AND conversation=?2 AND run_id < ?3
+                 AND EXISTS (SELECT 1 FROM attempts WHERE attempts.run_id=runs.run_id)",
+                params![harness, conversation, before], |row| row.get(0),
+            ).map_err(Into::into)
+        })
+    }
+
+    /// Input references still needed for first delivery. Do not decode role
+    /// data here. One malformed turn must not prevent cleanup or startup.
+    pub fn queued_inputs(&self) -> Result<Vec<(u64, String)>, RunError> {
+        self.with(|db| {
+            let mut stmt = db.prepare(
+                "SELECT run_id, input_ref FROM turns JOIN runs USING(run_id) WHERE runs.state='accepted'",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
         })
     }
 

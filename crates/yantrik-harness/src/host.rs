@@ -695,7 +695,7 @@ pub struct Host {
     descends: Arc<dyn Fn(u32, u32) -> bool + Send + Sync>,
     /// Where each turn is kept as a run (#25), when the shell gave the host somewhere to keep
     /// them: see [`Host::with_runs`].
-    runs: Option<Arc<RunStore>>,
+    runs: Arc<durable::Stores>,
     inputs: Option<Arc<dyn durable::Inputs>>,
     /// Whether a mind is handed a memory credential with its turns (#447), when the shell said
     /// how to decide: see [`Host::with_memory`].
@@ -755,7 +755,7 @@ impl Host {
             })),
             liveness: Arc::new(pid_alive),
             descends: Arc::new(pid_descends),
-            runs: None,
+            runs: Default::default(),
             inputs: None,
             memory: None,
             paused: Arc::new(std::sync::RwLock::new(None)),
@@ -843,18 +843,18 @@ impl Host {
             }
             Err(e) => tracing::error!(error = %e, "could not read the next run id; turn ids may repeat old runs"),
         }
-        Host { runs: Some(store), ..self }
+        Host { runs: Arc::new(durable::Stores::from(store)), ..self }
     }
 
     /// The run store, for reading runs and their logs, when there is one.
     pub fn run_store(&self) -> Option<Arc<RunStore>> {
-        self.runs.clone()
+        self.runs.current.get().cloned()
     }
 
     /// Write to the run store, if there is one. A failed write is logged and the turn goes on:
     /// losing its record is better than losing the turn.
     fn record<T>(&self, what: &str, run_id: u64, f: impl FnOnce(&RunStore) -> Result<T, RunError>) {
-        if let Some(store) = &self.runs {
+        if let Some(store) = self.runs.current.get() {
             if let Err(e) = f(store) {
                 tracing::error!(run = run_id, what, error = %e, "run not recorded");
             }
@@ -874,7 +874,7 @@ impl Host {
     /// can never receive it. Errors say why nothing was delivered. `by_option`: the person pressed
     /// one of the question's offered answers, rather than typing one (the run store keeps which).
     pub fn answer(&self, run_id: u64, request_id: &str, answer: &serde_json::Value, by_option: bool) -> Result<(), String> {
-        let store = self.runs.as_ref().ok_or("this desktop keeps no runs")?;
+        let store = self.runs.current.get().ok_or("this desktop keeps no runs")?;
         let mut state = self.lock();
         self.reap(&mut state);
         let Some(harness) = state.attached.values_mut().find(|h| h.in_flight.contains_key(&run_id)) else {
@@ -894,7 +894,7 @@ impl Host {
     /// which is what the shell's agent view knows: the run is the one in flight for that agent
     /// that is still waiting on `request_id`.
     pub fn answer_for(&self, agent: &AgentId, request_id: &str, answer: &serde_json::Value, by_option: bool) -> Result<(), String> {
-        let store = self.runs.as_ref().ok_or("this desktop keeps no runs")?;
+        let store = self.runs.current.get().ok_or("this desktop keeps no runs")?;
         let runs: Vec<u64> = {
             let mut state = self.lock();
             self.reap(&mut state);
@@ -2181,7 +2181,7 @@ impl Host {
         }
         if let Event::Request { request_id, prompt, options, .. } = &event {
             // A question is only asked if it can be answered exactly once, which needs the store.
-            let Some(store) = &self.runs else {
+            let Some(store) = self.runs.current.get() else {
                 return Ok(refused("this desktop keeps no runs, so it cannot take a question".to_string()));
             };
             if request_id.trim().is_empty() {
@@ -2241,8 +2241,7 @@ impl Host {
         }
         // A run the person cancelled has already ended; the harness closing it changes nothing.
         let already_ended = self
-            .runs
-            .as_ref()
+            .runs.current.get()
             .and_then(|s| s.run(turn_id).ok().flatten())
             .is_some_and(|r| r.state.is_final());
         if !already_ended {

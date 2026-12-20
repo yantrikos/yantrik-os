@@ -346,6 +346,8 @@ mod tests {
         assert!(control.contains("calling_attached_mind_in_persons_turn()"));
         let feed = include_str!("agents/feed.rs");
         assert_eq!(feed.matches("if typed {").count(), 2, "both places a Lens turn opens mark it only when typed");
-        assert!(include_str!("wire/chat.rs").contains("lens_turn(&host.active_id(), text, answer, typed)"));
+        let chat = include_str!("wire/chat.rs");
+        assert!(chat.contains("let active = host.active_id();"));
+        assert!(chat.contains("lens_submission(&active, text, answer, typed, key)"));
     }
 }

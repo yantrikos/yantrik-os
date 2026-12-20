@@ -30,6 +30,7 @@
 // (design/desk-and-mind-2026-09-23.md, section 5).
 pub mod catalog;
 mod changes;
+pub(crate) mod durable;
 mod erasing;
 pub mod feed;
 pub mod handover;
@@ -130,6 +131,19 @@ impl Agents {
 
     pub fn open_turn(&self, id: &AgentId, prompt: &str) {
         self.lock().open_turn(id, prompt)
+    }
+
+    pub fn open_submission(&self, id: &AgentId, prompt: &str, key: Option<&str>, lens: bool) {
+        if let Some(key) = key {
+            self.lock().open_saved(id, prompt, key, lens);
+            if lens {
+                crate::turn_now::begin(&id.0, id.harness());
+            }
+        } else if lens {
+            self.open_chat_turn(id, prompt);
+        } else {
+            self.open_turn(id, prompt);
+        }
     }
 
     pub fn new_conversation(&self) {

@@ -612,6 +612,7 @@ pub fn hand_off_as(
     let how = launch::Start {
         title: Some(task.trim()),
         role: Some(role.meta()),
+        role_digest: Some(role.digest()),
         before_first_turn: Some(&hold),
         recipe: recipe.cloned(),
         continue_main: false,
@@ -935,7 +936,21 @@ pub fn hand_off_from_screen(role: &str, task: &str) -> Result<AgentId, String> {
 /// go, its place under the desktop's cap freed — and its pane says why. Ends early once it is
 /// stopped some other way.
 fn watch_budget(host: Host, agent: AgentId, name: String, minutes: u32) {
-    let budget = Duration::from_secs(u64::from(minutes) * 60);
+    watch_for(host, agent, name, minutes, Duration::from_secs(u64::from(minutes) * 60));
+}
+
+/// A recovered role keeps the original wall-clock deadline.
+pub(crate) fn watch_remaining(host: &Host, agent: &AgentId) {
+    let Some((started, role)) = agents::store().read(|s| {
+        let meta = &s.agent(agent)?.meta;
+        Some((meta.started, meta.role.clone()?))
+    }) else { return };
+    let elapsed = agents::model::now().saturating_sub(started);
+    let left = (u64::from(role.minutes) * 60).saturating_sub(elapsed);
+    watch_for(host.clone(), agent.clone(), role.name, role.minutes, Duration::from_secs(left));
+}
+
+fn watch_for(host: Host, agent: AgentId, name: String, minutes: u32, budget: Duration) {
     let spawned = std::thread::Builder::new().name("agent-budget".into()).spawn(move || {
         let started = Instant::now();
         let live = |host: &Host| host.agents().iter().any(|a| a.id == agent);

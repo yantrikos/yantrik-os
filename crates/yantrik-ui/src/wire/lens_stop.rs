@@ -115,13 +115,12 @@ fn stop_now(host: &Host, agent: &AgentId, observed: Option<u64>) -> Outcome {
 /// Stop means stop: a message the person queued in the Lens behind the turn (`lens_queue`) is
 /// taken back with it, never sent when the turn ends.
 pub fn press(ui_weak: &slint::Weak<App>, observed: Option<u64>, typed: Option<&str>) {
-    let outcome = match super::harness::host() {
-        Some(host) => stop_now(host, &crate::agents::feed::main_agent(&host.active_id()), observed),
+    let agent = super::harness::host().map(super::lens_queue::answering);
+    let outcome = match super::harness::host().zip(agent.as_ref()) {
+        Some((host, agent)) => stop_now(host, agent, observed),
         None => Outcome::Nothing,
     };
-    let queued = ui_weak.upgrade().zip(super::harness::host()).is_some_and(|(ui, host)| {
-        super::lens_queue::take_back(&ui, &crate::agents::feed::main_agent(&host.active_id()))
-    });
+    let queued = ui_weak.upgrade().zip(agent).is_some_and(|(ui, agent)| super::lens_queue::take_back(&ui, &agent));
     streaming::say(ui_weak, typed, "desktop", &outcome.line(queued));
     if let Some(ui) = ui_weak.upgrade() {
         super::lens_composer::publish(&ui);

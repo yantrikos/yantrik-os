@@ -446,14 +446,45 @@ fn chat_with(ui: &App, id: &str) -> Result<(), String> {
 /// Turns a re-attaching harness picked back up after the shell restarted (#246): back in their
 /// agents, and, for the Lens's own conversation, back in the Lens, where the person was
 /// waiting for the answer.
+fn recovery_notices(host: &yantrik_harness::Host) {
+    use yantrik_app_runtime::notify::{self, Level, Notification};
+    if let Some(why) = agents::durable::recovery_notice(host) {
+        notify::send(Notification::new("Yantrik", "Saved runs were set aside").body(why).urgency(Level::Normal));
+    }
+    if let Some((agent, title)) = agents::durable::saved_notice(host) {
+        notify::send(Notification::new("Yantrik", title)
+            .body("Open Agents to check progress or stop a saved message.")
+            .urgency(Level::Normal)
+            .action_with("show_agent", "Open", serde_json::json!({ "agent": agent.0 })));
+    }
+}
+
 fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
+    agents::durable::sweep(host);
+    recovery_notices(host);
+    for r in agents::durable::take_restored(host) {
+        let mut meta = feed::meta_for(&r.agent);
+        meta.mind = r.mind.clone();
+        agents::store().upsert_agent(meta);
+        agents::store().open_submission(&r.agent, &r.prompt, Some(&r.key), r.lens);
+        if let Some(answer) = feed::follow(r.agent.clone(), r.answer, r.lens) {
+            super::lens_queue::restore(r.agent, r.id);
+            super::chat::resume_in_lens(&ui.as_weak(), &r.mind, &r.prompt, answer, true, streams);
+        }
+    }
+    for agent in host.take_rejoined_claims() {
+        crate::control_agents::watch_remaining(host, &agent);
+    }
     for r in host.take_resumed() {
+        if host.input_owner().is_some() {
+            crate::control_agents::watch_remaining(host, &r.agent);
+        }
         let lens = feed::main_agent(&host.active_id()) == r.agent;
         tracing::info!(agent = %r.agent, lens, "A harness picked a turn back up after the restart");
         let mind = feed::meta_for(&r.agent).mind;
         if let Some(answer) = feed::resumed(r.agent, &r.prompt, r.answer, lens) {
-            crate::wire::chat::resume_in_lens(&ui.as_weak(), &mind, &r.prompt, answer, streams);
+            crate::wire::chat::resume_in_lens(&ui.as_weak(), &mind, &r.prompt, answer, false, streams);
         }
     }
 }
@@ -539,6 +570,7 @@ fn notice(g: &AgentsState, outcome: Result<(), String>) {
 
 /// What the harness host says right now: the minds attached, and the agents live on them.
 struct Seen {
+    waiting: std::collections::HashMap<AgentId, String>,
     /// Attached minds that can hold agents — every one but the built-in, which answers in the
     /// Lens: (id, name, what it says it runs on).
     minds: Vec<(String, String, String)>,
@@ -553,7 +585,7 @@ impl Seen {
     fn now() -> Seen {
         let approvals = crate::approvals::pending();
         let Some(host) = crate::wire::harness::host() else {
-            return Seen { minds: Vec::new(), agents: Vec::new(), approvals };
+            return Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals };
         };
         Seen {
             minds: host
@@ -563,6 +595,7 @@ impl Seen {
                 .map(|e| (e.id, e.name, e.detail.unwrap_or_default()))
                 .collect(),
             agents: host.agents(),
+            waiting: host.waiting_turns(),
             approvals,
         }
     }
@@ -585,7 +618,7 @@ fn sync_with_host(seen: &Seen) {
     }
     let attached = seen.attached();
     let (unknown, gone) = agents::store().read(|s| {
-        let unknown: Vec<agents::AgentMeta> = seen
+        let mut unknown: Vec<agents::AgentMeta> = seen
             .agents
             .iter()
             .filter(|e| s.agent(&e.id).is_none())
@@ -596,11 +629,20 @@ fn sync_with_host(seen: &Seen) {
                 meta
             })
             .collect();
+        // A pre-poll crash may leave no session row. Give the person a
+        // place to see and stop the work without disclosing its contents.
+        for id in seen.waiting.keys() {
+            if s.agent(id).is_none() && !unknown.iter().any(|meta| &meta.id == id) {
+                let mut meta = agents::AgentMeta::new(id.clone(), id.harness());
+                meta.conversations = id.conversation() != AgentId::MAIN;
+                unknown.push(meta);
+            }
+        }
         let gone: Vec<AgentId> = s
             .agents()
             .iter()
             .filter(|a| a.state.working() && a.meta.id.harness() != crate::wire::harness::BUILTIN_ID)
-            .filter(|a| !attached.iter().any(|h| h == a.meta.id.harness()))
+            .filter(|a| !seen.waiting.contains_key(&a.meta.id) && !attached.iter().any(|h| h == a.meta.id.harness()))
             .map(|a| a.meta.id.clone())
             .collect();
         (unknown, gone)
@@ -1148,7 +1190,10 @@ fn header_of(a: &Agent, seen: &Seen) -> AgentHeaderData {
         .filter(|_| reachable && !gone)
         .map(|why| format!("Stuck: {why}. Tell {} what to do differently (this interrupts the stuck step)…", a.meta.mind))
         .unwrap_or_default();
-    let send_hint = if gone {
+    let waiting = seen.waiting.get(&a.meta.id);
+    let send_hint = if let Some(why) = waiting {
+        why.clone()
+    } else if gone {
         "its harness is gone".to_string()
     } else if !attached {
         format!("{} is not attached right now", a.meta.mind)
@@ -1171,14 +1216,14 @@ fn header_of(a: &Agent, seen: &Seen) -> AgentHeaderData {
         title: title.into(),
         raw: raw.into(),
         state: a.state.key().into(),
-        label: a.state.label().into(),
+        label: if waiting.is_some() { "Waiting".into() } else { a.state.label().into() },
         since: since(a).into(),
-        status: a.status.as_str().into(),
+        status: waiting.unwrap_or(&a.status).as_str().into(),
         note: note.into(),
-        can_send: reachable && !gone && (!turn_open || !tell_hint.is_empty()),
+        can_send: waiting.is_none() && reachable && !gone && (!turn_open || !tell_hint.is_empty()),
         send_hint: send_hint.into(),
         tell_hint: tell_hint.into(),
-        can_stop: attached && !builtin && a.busy(),
+        can_stop: waiting.is_some() || (attached && !builtin && a.busy()),
     }
 }
 
@@ -2105,7 +2150,11 @@ fn tell_the_person(ui: &App, state: &Shared, watch: &mut Watch, waiting_jobs: &[
     let lens_open = ui.get_lens_open();
     let lens_agent = crate::wire::harness::host().map(|h| feed::main_agent(&h.active_id()));
     let st = state.borrow();
+    let waiting = crate::wire::harness::host().map(|h| h.waiting_turns()).unwrap_or_default();
     for notice in notices {
+        if matches!(&notice, Notice::Stuck { .. }) && waiting.contains_key(notice.agent()) {
+            continue;
+        }
         if held_for_test(&notice, test_run) {
             tracing::debug!(agent = %notice.agent().0, "turn notice held back: a test run has approvals off");
             continue;
@@ -2726,7 +2775,7 @@ mod tests {
         let id = AgentId("deepseek:c-brief1".into());
         s.open_turn(&id, "You are the Researcher on this desktop.\n\nFind out what is true\nand say how you know.");
         let a = s.agent(&id).unwrap();
-        let seen = Seen { minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
+        let seen = Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
         let header = header_of(a, &seen);
         // The heading is the brief's first sentence; the brief itself, on one line, goes under it.
         assert_eq!(header.title.as_str(), "You are the Researcher on this desktop.");
