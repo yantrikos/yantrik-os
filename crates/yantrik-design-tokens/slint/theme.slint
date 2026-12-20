@@ -342,18 +342,18 @@ export global Theme {
     out property <color> role-person:     Theme.role-system;   // a blue edit edge, paired with "Your correction"
 
     // ─── Paper (DESIGN.md "Paper") ────────────────────────────────
-    // A page read in an app: warm stock and dark ink, in either theme, with its own disputed ink.
-    out property <color> paper:           #fbf7e8;
-    out property <color> paper-ink:       #232f2c;
-    out property <color> paper-ink-secondary: #55605c;
-    out property <color> paper-ink-disputed:  #92421a;
-    out property <color> paper-link:      #1f5f8f;
-    // Gold, ember and ice as they are drawn ON paper. Paper is the same in both themes, so these are
-    // too: the light-theme role values, 3:1 or better for a bar and 4.5:1 for text (colour_roles.rs).
-    out property <color> paper-role-y:          #8a5a00;
-    out property <color> paper-role-needs-you:  #b3401a;
-    out property <color> paper-role-system:     #1f5f8f;
-    out property <color> paper-keyline:   #2328251f;
+    // A reading page sits just above the work surface in dark mode. Keep the warm stock in light.
+    out property <color> paper:                ThemeMode.dark ? #1b2230 : #fbf7e8;
+    out property <color> paper-ink:            ThemeMode.dark ? #f5fbff : #232f2c;
+    out property <color> paper-ink-secondary:  ThemeMode.dark ? #b4c6db : #55605c;
+    out property <color> paper-ink-disputed:   ThemeMode.dark ? #ffb08a : #92421a;
+    out property <color> paper-link:           ThemeMode.dark ? #a5dcff : #1f5f8f;
+    out property <color> paper-role-y:         ThemeMode.dark ? #ffcf79 : #8a5a00;
+    out property <color> paper-role-needs-you: ThemeMode.dark ? #ff956c : #b3401a;
+    out property <color> paper-role-system:    ThemeMode.dark ? #a5dcff : #1f5f8f;
+    // The translucent keyline shades code. Rules and outlines need 3:1 against the page.
+    out property <color> paper-keyline:        ThemeMode.dark ? #a5dcff18 : #2328251f;
+    out property <color> paper-boundary:       ThemeMode.dark ? #687e96 : #83877e;
 
     // ─── Cyan palette ─────────────────────────────────────────────
     // The same crisp cyan as the default accent: most of what reads "cyan" here is the accent
