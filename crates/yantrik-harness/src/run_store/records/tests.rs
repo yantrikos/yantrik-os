@@ -627,7 +627,7 @@ fn unreadable_labels_or_reach_refuse_with_an_error_and_change_nothing() {
     // The waiting turn belongs to its own task; garble that one too.
     let waiting_task = store.turn(waiting).unwrap().unwrap().task_id;
     raw.execute("UPDATE tasks SET labels = 'not json' WHERE task_id = ?1", params![waiting_task]).unwrap();
-    assert!(matches!(store.claim_first(waiting, "sess-2", "w2"), Err(ClaimError::Storage(_))));
+    assert!(matches!(store.claim_first(waiting, "sess-2", "w2"), Err(ClaimError::UnreadableRecord)));
     assert_eq!((store.run(waiting).unwrap(), store.events(waiting, 0, PAGE_MAX).unwrap()), before);
     assert!(store.attempts(waiting).unwrap().is_empty());
     assert!(matches!(acc(&store, "agent", "conv", &child("c1", task, parent)), Err(AcceptError::Storage(_))));
@@ -646,7 +646,7 @@ fn unreadable_labels_or_reach_refuse_with_an_error_and_change_nothing() {
 
     // Garbled turn labels on the waiting run: its claim refuses too.
     raw.execute("UPDATE turns SET labels = '' WHERE run_id = ?1", params![waiting]).unwrap();
-    assert!(matches!(store.claim_first(waiting, "sess-2", "w2"), Err(ClaimError::Storage(_))));
+    assert!(matches!(store.claim_first(waiting, "sess-2", "w2"), Err(ClaimError::UnreadableRecord)));
     assert_eq!(store.run(waiting).unwrap().unwrap().state, RunState::Accepted);
     cleanup(&path);
 }
@@ -658,7 +658,7 @@ fn a_queued_turn_with_unreadable_reach_cannot_be_claimed() {
     let (_, run) = new_ids(acc(&store, "agent", "conv", &root("k")).unwrap());
     Connection::open(&path).unwrap().execute("UPDATE turns SET reach = 'garbage' WHERE run_id = ?1", params![run]).unwrap();
     let before = store.events(run, 0, PAGE_MAX).unwrap();
-    assert!(matches!(store.claim_first(run, "s1", "w"), Err(ClaimError::Storage(_))));
+    assert!(matches!(store.claim_first(run, "s1", "w"), Err(ClaimError::UnreadableRecord)));
     assert_eq!(store.events(run, 0, PAGE_MAX).unwrap(), before);
     let info = store.run(run).unwrap().unwrap();
     assert_eq!((info.state, info.owner.as_str()), (RunState::Accepted, UNCLAIMED_OWNER));

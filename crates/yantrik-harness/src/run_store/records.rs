@@ -4,7 +4,7 @@
 //!
 //! Nothing here stores a prompt, a file path or a credential. `goal_ref` and `input_ref` are opaque
 //! references the owner of the text resolves; they are kept exactly as given and never put in an
-//! event. Nothing calls this yet: the host is wired to it in step 2.
+//! event. The host queues committed turns.
 //!
 //! - A run is *accepted* once its rows are committed: the run (`accepted`), its task, its turn, its
 //!   edge to the parent and one `accepted` event, all in one transaction, or none of them.
@@ -84,6 +84,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS attempts_one_live_wire ON attempts(session, wi
 // A fault for tests: the n-th call to [`fault`] on this thread fails, as a failed write would.
 #[cfg(test)]
 thread_local! {
+    pub(crate) static FAIL_AFTER_ACCEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static FAIL_NTH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static FAULT_POINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -207,6 +208,16 @@ pub struct Task {
     pub spec: TaskSpec,
 }
 
+impl Task {
+    pub(crate) fn permits(&self, turn: &Turn) -> bool {
+        permits_claim(&self.state, &self.spec.labels, &turn.labels)
+    }
+}
+
+fn permits_claim(state: &str, required: &[String], held: &[String]) -> bool {
+    matches!(state, "queued" | "running") && carries_all(held, required)
+}
+
 /// Which task a submission belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskLink {
@@ -247,7 +258,7 @@ pub enum Admission {
     Existing { task_id: u64, run_id: u64 },
 }
 
-/// Why `accept` refused. Every refusal leaves nothing written.
+/// Admission errors. A storage error may require a read to confirm the commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcceptError {
     /// The key was used for a different submission.
@@ -313,6 +324,8 @@ pub enum ClaimError {
     NotClaimable,
     /// The session is empty.
     NoSession,
+    /// A stored turn or task failed to decode during the claim.
+    UnreadableRecord,
     Storage(String),
 }
 
@@ -321,6 +334,7 @@ impl std::fmt::Display for ClaimError {
         match self {
             ClaimError::NotClaimable => write!(f, "that run cannot be claimed"),
             ClaimError::NoSession => write!(f, "a claim needs a session"),
+            ClaimError::UnreadableRecord => write!(f, "unreadable turn or task"),
             ClaimError::Storage(e) => write!(f, "run store: {e}"),
         }
     }
@@ -330,13 +344,16 @@ impl std::error::Error for ClaimError {}
 
 impl From<rusqlite::Error> for ClaimError {
     fn from(e: rusqlite::Error) -> Self {
-        ClaimError::Storage(e.to_string())
+        record_error(e).into()
     }
 }
 
 impl From<RunError> for ClaimError {
     fn from(e: RunError) -> Self {
-        ClaimError::Storage(e.to_string())
+        match e {
+            RunError::UnreadableRecord => ClaimError::UnreadableRecord,
+            other => ClaimError::Storage(other.to_string()),
+        }
     }
 }
 
@@ -387,6 +404,16 @@ fn norm(items: &[String]) -> Vec<String> {
 fn to_json(items: &[String]) -> String {
     // A Vec<String> always encodes; if it somehow did not, the write must fail, not store "[]".
     serde_json::to_string(items).expect("a list of strings encodes")
+}
+
+// Only row conversions identify a permanently unreadable record. A busy
+// database, I/O error or failed write must leave the queue intact.
+fn record_error(e: rusqlite::Error) -> RunError {
+    use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType};
+    match e {
+        FromSqlConversionFailure(..) | InvalidColumnType(..) | IntegralValueOutOfRange(..) => RunError::UnreadableRecord,
+        other => other.into(),
+    }
 }
 
 fn decode_failed(e: serde_json::Error) -> rusqlite::Error {
@@ -525,17 +552,12 @@ fn canonical(harness: &str, conversation: &str, sub: &Submission) -> String {
     .to_string()
 }
 
-fn accept_in(
-    db: &mut Connection,
-    harness: &str,
-    conversation: &str,
-    sub: &Submission,
-    authority: &dyn Authority,
-) -> Result<Admission, AcceptError> {
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    // A duplicate is answered before anything else is checked: it must hold after the parent
-    // or the run has finished.
-    let stored = tx
+// A key alone is insufficient after an uncertain commit. Confirm the target
+// and the entire immutable request with the same comparison as a replay.
+fn existing_submission(
+    db: &Connection, harness: &str, conversation: &str, sub: &Submission,
+) -> Result<Option<Admission>, AcceptError> {
+    let stored = db
         .query_row(
             "SELECT run_id, task_id, request FROM turns WHERE submission_scope = ?1 AND submission_key = ?2",
             params![sub.scope, sub.key],
@@ -548,10 +570,26 @@ fn accept_in(
         let stored_request: serde_json::Value = serde_json::from_str(&request).map_err(decode_failed)?;
         let this_request: serde_json::Value = serde_json::from_str(&canonical(harness, conversation, sub)).map_err(decode_failed)?;
         return if stored_request == this_request {
-            Ok(Admission::Existing { task_id: task_id as u64, run_id: run_id as u64 })
+            Ok(Some(Admission::Existing { task_id: task_id as u64, run_id: run_id as u64 }))
         } else {
             Err(AcceptError::Conflict)
         };
+    }
+    Ok(None)
+}
+
+fn accept_in(
+    db: &mut Connection,
+    harness: &str,
+    conversation: &str,
+    sub: &Submission,
+    authority: &dyn Authority,
+) -> Result<Admission, AcceptError> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // A duplicate is answered before anything else is checked: it must hold after the parent
+    // or the run has finished.
+    if let Some(existing) = existing_submission(&tx, harness, conversation, sub)? {
+        return Ok(existing);
     }
 
     let reach = norm_reach(&sub.reach);
@@ -675,6 +713,10 @@ fn accept_in(
     append_in(&tx, run_id, "accepted", &json!({"task_id": task_id}), at)?;
     fault("commit")?;
     tx.commit()?;
+    #[cfg(test)]
+    if FAIL_AFTER_ACCEPT.replace(false) {
+        return Err(AcceptError::Storage("lost commit acknowledgement".into()));
+    }
     Ok(Admission::New { task_id, run_id })
 }
 
@@ -700,8 +742,7 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
     match stored {
         // The task must still be open, as at acceptance; unreadable labels are an error.
         Some((turn_labels, task_labels, task_state, _))
-            if matches!(task_state.as_str(), "queued" | "running")
-                && carries_all(&from_json(&turn_labels)?, &from_json(&task_labels)?) => {}
+            if permits_claim(&task_state, &from_json(&task_labels)?, &from_json(&turn_labels)?) => {}
         _ => return Err(ClaimError::NotClaimable),
     }
     let won = tx.execute(
@@ -718,7 +759,9 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
         params![run_id as i64, session, wire_id, at],
     ) {
         Ok(_) => {}
-        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => {
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if matches!(e.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY) =>
+        {
             return Err(ClaimError::NotClaimable)
         }
         Err(e) => return Err(e.into()),
@@ -778,11 +821,15 @@ impl RunStore {
 
     /// The turn record of `run_id`; none for a run the legacy `start` made.
     pub fn turn(&self, run_id: u64) -> Result<Option<Turn>, RunError> {
-        self.with(|db| Ok(read_turn(db, run_id)?))
+        self.with(|db| read_turn(db, run_id).map_err(record_error))
     }
 
     pub fn task(&self, task_id: u64) -> Result<Option<Task>, RunError> {
-        self.with(|db| Ok(db.query_row(&format!("{TASK_ROW} WHERE task_id = ?1"), params![task_id as i64], task_row).optional()?))
+        self.with(|db| {
+            db.query_row(&format!("{TASK_ROW} WHERE task_id = ?1"), params![task_id as i64], task_row)
+                .optional()
+                .map_err(record_error)
+        })
     }
 
     /// The delegations out of `run_id`, by child run id.
@@ -813,6 +860,47 @@ impl RunStore {
             )?;
             let rows = stmt.query_map(params![run_id as i64], attempt_row)?.collect::<Result<_, _>>()?;
             Ok(rows)
+        })
+    }
+}
+
+impl RunStore {
+    /// A read-only check after a failed acceptance. Never allocate again on an uncertain commit.
+    pub(crate) fn confirm_submission(
+        &self, harness: &str, conversation: &str, sub: &Submission,
+    ) -> Result<Option<Admission>, AcceptError> {
+        self.with(|db| Ok(existing_submission(db, harness, conversation, sub)))?
+    }
+
+    /// Only fail a still-queued run. A separate claimant may already have won.
+    pub(crate) fn fail_accepted(&self, id: u64, reason: &'static str) -> Result<bool, RunError> {
+        self.with(|db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            match state_in(&tx, id) {
+                Ok(RunState::Accepted) => {}
+                Ok(_) | Err(RunError::NoSuchRun(_)) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+            super::transition_with_reason(&tx, id, RunState::Failed, now_ms(), Some(reason))?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Stop through a queue position atomically. A concurrent claim must never
+    /// be mistaken for cancellation of work that was still waiting.
+    pub(crate) fn cancel_accepted(&self, ids: &[u64]) -> Result<(), RunError> {
+        self.with(|db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let at = now_ms();
+            for &id in ids {
+                if state_in(&tx, id)? != RunState::Accepted {
+                    return Err(RunError::Storage("turn is no longer queued".into()));
+                }
+                super::transition_in(&tx, id, RunState::Cancelled, at)?;
+            }
+            tx.commit()?;
+            Ok(())
         })
     }
 }
