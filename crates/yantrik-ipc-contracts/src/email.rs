@@ -50,6 +50,20 @@ pub mod method {
     pub const OAUTH_STATUS: &str = "email.oauth_status";
     /// Give up on a started sign-in and stop the socket that is waiting for it.
     pub const OAUTH_CANCEL: &str = "email.oauth_cancel";
+    /// The mail adapter (work-and-initiative design, 4.1): what it is, whether it is on, and when
+    /// each account was last read. The shell only; a mind's token is refused.
+    pub const ADAPTER_DESCRIBE: &str = "email.adapter_describe";
+    /// Turn the mail adapter on or off. Off by default; turning it off deletes its index,
+    /// correspondents, cursors and pending signals. The shell only.
+    pub const ADAPTER_SET_ENABLED: &str = "email.adapter_set_enabled";
+    /// Read new headers into the adapter's index and queue `mail.new` signals. It reads and never
+    /// acts. The shell only.
+    pub const SYNC: &str = "email.sync";
+    /// The signals not yet acknowledged, oldest first, at most 50. Asking twice returns the same
+    /// rows. The shell only.
+    pub const PENDING: &str = "email.pending";
+    /// Settle exactly the named pending signals. The shell only.
+    pub const ACK: &str = "email.ack";
 }
 
 /// What mail says while the credential vault is shut, in the one wording the service, the app's
