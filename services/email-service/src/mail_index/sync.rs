@@ -137,6 +137,7 @@ fn plan_mailbox(
             if role == Role::Sent {
                 headers.retain(|h| h.internal_date >= now - SENT_DAYS * 86_400);
             }
+            // No headers read: the cursor is the server's own end.
             let last = headers.iter().map(|h| h.uid).max().unwrap_or(0).max(server_last);
             (headers, false, false, Cursor { uidvalidity: uv, last_uid: last, ..Cursor::default() })
         }
@@ -165,12 +166,16 @@ fn plan_mailbox(
             // ever held: its oldest row, else the last good sync (kept from an earlier rollover
             // that is still reconciling).
             let held = db.old_messages(&acct.id, mailbox, uv).map_err(|e| e.to_string())?;
-            let mut horizon = held.iter().map(|o| o.internal_date).min().or_else(|| db.status(&acct.id).0).unwrap_or(now);
+            let last_good = db.status(&acct.id).map_err(|e| e.to_string())?.0;
+            // `now` only when the index holds nothing and the account was never synced: then there
+            // is no older mail to be mistaken for new.
+            let mut horizon = held.iter().map(|o| o.internal_date).min().or(last_good).unwrap_or(now);
             if c.reconcile_below > 0 {
                 horizon = horizon.min(c.horizon);
             }
             // The whole mailbox fits in this read when it is short: nothing lies below it.
             let whole = headers.len() < REREAD as usize;
+            // Nothing read means nothing to mark below: zero ends the scan.
             let below = if whole { 0 } else { headers.iter().map(|h| h.uid).min().unwrap_or(0) };
             (headers, true, true, Cursor { uidvalidity: uv, last_uid: last, reconcile_below: below, reconciled: 0, horizon, unreconciled: false })
         }
@@ -221,7 +226,7 @@ fn plan_mailbox(
                 let at_horizon = reconcile && verdicts[i].is_none() && h.internal_date == horizon;
                 let announce = !reconcile || verdicts[i] == Some(true) || h.internal_date >= horizon;
                 if signal_ok && announce {
-                    let written = db.written_to(&acct.id, &h.from) || plan.wrote.iter().any(|(a, _)| *a == h.from);
+                    let written = db.written_to(&acct.id, &h.from).map_err(|e| e.to_string())? || plan.wrote.iter().any(|(a, _)| *a == h.from);
                     // `self` and `known` both need the server's pass: a From line proves nothing.
                     let sender = if auth != Auth::Pass {
                         MailSender::Stranger
@@ -255,7 +260,7 @@ fn plan_mailbox(
                         has_attachments: h.has_attachments,
                         needs_review: verdicts[i] == Some(true) || at_horizon,
                     };
-                    plan.signals.push((mailbox.to_string(), uv, h.uid, serde_json::to_value(&s).unwrap_or_default()));
+                    plan.signals.push((mailbox.to_string(), uv, h.uid, serde_json::to_value(&s).expect("MailSignal is plain data and always serialises")));
                 }
             }
         }

@@ -7,6 +7,7 @@
 
 mod auth;
 mod db;
+mod paging;
 mod source;
 mod sync;
 #[cfg(test)]
@@ -52,21 +53,38 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// `trusted_authserv_ids` per account, read from `email.json` beside the other settings.
-fn trusted_ids(config: &Path, id: &str, email: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(config) else { return Vec::new() };
-    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+/// `trusted_authserv_ids` per account, read from `email.json` beside the other settings. A file
+/// that does not exist lists none; one that cannot be read or parsed is an error, since the list
+/// replaces the default rule and guessing the default would trust more than the person allowed.
+fn trusted_ids(config: &Path, id: &str, email: &str) -> Result<Vec<String>, String> {
+    let text = match std::fs::read_to_string(config) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("the accounts file could not be read: {e}")),
+    };
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let Value::Array(list) = serde_json::from_str::<Value>(&text).map_err(|e| format!("the accounts file could not be parsed: {e}"))? else {
+        return Err("the accounts file is not a list of accounts".to_string());
+    };
     for entry in list {
+        // A missing id or email is the same account the loader names by `id_for("")`.
         let eid = entry["id"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string)
             .unwrap_or_else(|| crate::accounts::id_for(entry["email"].as_str().unwrap_or("")));
         if eid == id || entry["email"].as_str() == Some(email) {
-            return entry["trusted_authserv_ids"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
+            // No `trusted_authserv_ids` key means the person listed none.
+            return match entry.get("trusted_authserv_ids") {
+                None | Some(Value::Null) => Ok(Vec::new()),
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string).ok_or_else(|| "trusted_authserv_ids holds something that is not text".to_string()))
+                    .collect(),
+                Some(_) => Err("trusted_authserv_ids is not a list".to_string()),
+            };
         }
     }
-    Vec::new()
+    Ok(Vec::new())
 }
 
 impl MailAdapter {
@@ -108,16 +126,20 @@ impl MailAdapter {
             }
             method::SYNC => self.sync(accounts, resolve),
             method::PENDING => {
+                // No `limit` means the most there is: 50.
                 let limit = params["limit"].as_u64().unwrap_or(50).min(50) as usize;
                 let Some(db) = self.open_if_on()? else { return Ok(json!({ "signals": [] })) };
                 let signals = db.pending(limit).map_err(|e| err(format!("mail index: {e}")))?;
                 Ok(json!({ "signals": signals }))
             }
             method::ACK => {
-                let ids: Vec<String> = params["identities"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                    .unwrap_or_default();
+                // Naming nothing acks nothing; naming something that is not text is a bad request.
+                let bad = || ServiceError { code: -32602, message: "`identities` must be a list of text".into() };
+                let ids: Vec<String> = match params.get("identities") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?,
+                    Some(_) => return Err(bad()),
+                };
                 let Some(db) = self.open_if_on()? else { return Ok(json!({ "acked": 0 })) };
                 let n = db.ack(&ids).map_err(|e| err(format!("mail index: {e}")))?;
                 Ok(json!({ "acked": n }))
@@ -138,20 +160,21 @@ impl MailAdapter {
             Some(d) => d.enabled().map_err(|e| err(format!("mail index state could not be read: {e}")))?,
             None => false,
         };
-        let list: Vec<Value> = accounts
-            .iter()
-            .map(|a| {
-                let (last_sync, last_error) = db.as_ref().map(|d| d.status(&a.id)).unwrap_or((None, None));
-                json!({
-                    "account": a.id, "last_sync": last_sync, "last_error": last_error,
-                    // Not an empty list when the state could not be read: null says so.
-                    "rollover_unreconciled": match db.as_ref() {
-                        None => json!([]),
-                        Some(d) => d.unreconciled(&a.id).map(|v| json!(v)).unwrap_or(Value::Null),
-                    },
-                })
-            })
-            .collect();
+        let mut list = Vec::new();
+        for a in accounts {
+            let unreadable = |e: rusqlite::Error| err(format!("mail index state could not be read: {e}"));
+            let (last_sync, last_error, unreconciled) = match db.as_ref() {
+                Some(d) => {
+                    let (s, e) = d.status(&a.id).map_err(unreadable)?;
+                    (s, e, d.unreconciled(&a.id).map_err(unreadable)?)
+                }
+                None => (None, None, Vec::new()),
+            };
+            list.push(json!({
+                "account": a.id, "last_sync": last_sync, "last_error": last_error,
+                "rollover_unreconciled": unreconciled,
+            }));
+        }
         Ok(json!({
             "system": "mail",
             "signal_kinds": ["mail.new"],
@@ -162,6 +185,7 @@ impl MailAdapter {
     }
 
     fn sync(&self, accounts: &[Account], resolve: &dyn Fn(&str) -> Result<Account, ServiceError>) -> Result<Value, ServiceError> {
+        // The lock only keeps two syncs apart; a panic in an earlier one leaves nothing to protect.
         let _one = self.one_sync_at_a_time.lock().unwrap_or_else(|p| p.into_inner());
         if !self.path.exists() {
             return Ok(json!({ "status": "disabled" }));
@@ -187,7 +211,7 @@ impl MailAdapter {
                     id: a.id.clone(),
                     email: a.email.to_ascii_lowercase(),
                     imap_host: a.imap_server.clone(),
-                    trusted: trusted_ids(&self.config, &a.id, &a.email),
+                    trusted: trusted_ids(&self.config, &a.id, &a.email)?,
                 };
                 sync::sync_account(&db, &view, &own, src.as_mut(), now(), generation)
             };

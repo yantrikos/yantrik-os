@@ -189,21 +189,25 @@ impl Db {
         rows.collect()
     }
 
-    /// Addresses the person has written to at least once, from the given set.
-    pub fn written_to(&self, account: &str, address: &str) -> bool {
-        self.conn
-            .query_row("SELECT times_written FROM correspondents WHERE account=?1 AND address=?2", params![account, address], |r| r.get::<_, i64>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-            > 0
+    /// Whether the person has written to this address at least once.
+    pub fn written_to(&self, account: &str, address: &str) -> rusqlite::Result<bool> {
+        let n: Option<i64> = self
+            .conn
+            .query_row("SELECT times_written FROM correspondents WHERE account=?1 AND address=?2", params![account, address], |r| r.get(0))
+            .optional()?;
+        Ok(n.unwrap_or(0) > 0) // no row is "never written to"; a read error is returned above
     }
 
+    /// The oldest pending signals. A row that cannot be read or parsed is an error for the call.
     pub fn pending(&self, limit: usize) -> rusqlite::Result<Vec<serde_json::Value>> {
         let mut st = self.conn.prepare("SELECT signal FROM pending_signals ORDER BY created_at, rowid LIMIT ?1")?;
         let rows = st.query_map([limit as i64], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
+        let mut out = Vec::new();
+        for row in rows {
+            let text = row?;
+            out.push(serde_json::from_str(&text).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?);
+        }
+        Ok(out)
     }
 
     pub fn ack(&self, identities: &[String]) -> rusqlite::Result<usize> {
@@ -216,16 +220,18 @@ impl Db {
         Ok(n)
     }
 
-    pub fn status(&self, account: &str) -> (Option<i64>, Option<String>) {
-        self.conn
+    /// When the account was last read well and the last error, if there is a row for it.
+    pub fn status(&self, account: &str) -> rusqlite::Result<(Option<i64>, Option<String>)> {
+        let row = self
+            .conn
             .query_row("SELECT last_sync, last_error FROM status WHERE account=?1", [account], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or((None, None))
+            .optional()?;
+        Ok(row.unwrap_or((None, None))) // no row: never synced; a read error is returned above
     }
 
     pub fn set_status(&self, account: &str, when: i64, error: Option<&str>) {
+        // Bookkeeping: a status that cannot be written must not fail or undo a sync, and when the
+        // switch state cannot be read nothing is written.
         if !self.enabled().unwrap_or(false) {
             return;
         }

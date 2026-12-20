@@ -65,6 +65,7 @@ fn server_is_ours(id: &str, trusted: &[String], imap_host: &str, own_address: &s
     if !trusted.is_empty() {
         return trusted.iter().any(|t| t.trim().trim_end_matches('.').eq_ignore_ascii_case(&id));
     }
+    // No domain in the address leaves only the IMAP host's to match against.
     let own_domain = own_address.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
     [imap_host, own_domain]
         .iter()
@@ -82,6 +83,7 @@ pub fn authenticated(results: &[String], trusted: &[String], imap_host: &str, ow
     let Some(top) = results.first() else { return Auth::Unknown };
     let clean = strip_quoted(top);
     let mut parts = clean.split(';');
+    // An empty authserv-id is not ours, and `server_is_ours` says so.
     let id = parts.next().unwrap_or("").split_whitespace().next().unwrap_or("");
     if !server_is_ours(id, trusted, imap_host, own_address) {
         return Auth::Unknown;
