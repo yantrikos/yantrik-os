@@ -55,11 +55,12 @@ impl Host {
     pub fn live_turn(&self, agent: &AgentId) -> Option<u64> {
         let mut state = self.lock();
         self.reap(&mut state);
-        let harness = state.attached.get(agent.harness())?;
+        let pending = state.pending.iter().rev().find(|(_, p)| p.agent == *agent).map(|(&id, _)| id);
+        let Some(harness) = state.attached.get(agent.harness()) else { return pending };
         let conversation = agent.conversation();
         let flying = harness.in_flight.iter().filter(|(_, f)| f.conversation == conversation && f.tx.is_some()).map(|(id, _)| *id);
         let waiting = harness.queued.iter().filter(|w| w.assignment.conversation == conversation).map(|w| w.assignment.turn_id);
-        flying.chain(waiting).max()
+        flying.chain(waiting).chain(pending).max()
     }
 
     /// The turns of `agent` the harness holds, in flight and waited on, up to `upto`: what a
@@ -126,9 +127,15 @@ impl Host {
     fn drop_turn(&self, agent: &AgentId, failure: &str, upto: Option<u64>) -> bool {
         let mut state = self.lock();
         self.reap(&mut state);
-        let Some(harness) = state.attached.get_mut(agent.harness()) else { return false };
+        let mut dropped = match upto {
+            Some(id) => match self.stop_pending(&mut state, agent, id) {
+                Ok(any) => any,
+                Err(_) => return false,
+            },
+            None => false,
+        };
+        let Some(harness) = state.attached.get_mut(agent.harness()) else { return dropped };
         let conversation = agent.conversation();
-        let mut dropped = false;
         if let Some(upto) = upto {
             let (theirs, others): (VecDeque<Waiting>, VecDeque<Waiting>) = std::mem::take(&mut harness.queued)
                 .into_iter()

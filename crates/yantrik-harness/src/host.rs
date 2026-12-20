@@ -61,6 +61,7 @@ use crate::run_store::{RunError, RunState, RunStore};
 use crate::{Answer, Capabilities, Chunk, Harness, Health, Turn};
 
 pub mod detail;
+pub mod durable;
 mod erase;
 mod hold;
 mod notice;
@@ -659,6 +660,7 @@ struct State {
     attached: HashMap<String, Attached>,
     active: String,
     next_turn: u64,
+    pending: durable::Queue,
     next_session: u64,
     /// Every conversation id this host has issued, so none is issued twice.
     issued: HashSet<String>,
@@ -694,6 +696,7 @@ pub struct Host {
     /// Where each turn is kept as a run (#25), when the shell gave the host somewhere to keep
     /// them: see [`Host::with_runs`].
     runs: Option<Arc<RunStore>>,
+    inputs: Option<Arc<dyn durable::Inputs>>,
     /// Whether a mind is handed a memory credential with its turns (#447), when the shell said
     /// how to decide: see [`Host::with_memory`].
     memory: Option<MemoryPolicy>,
@@ -743,6 +746,7 @@ impl Host {
                 attached: HashMap::new(),
                 active,
                 next_turn: 1,
+                pending: durable::Queue::new(),
                 next_session: 1,
                 issued: HashSet::new(),
                 events: EventCounts::default(),
@@ -752,6 +756,7 @@ impl Host {
             liveness: Arc::new(pid_alive),
             descends: Arc::new(pid_descends),
             runs: None,
+            inputs: None,
             memory: None,
             paused: Arc::new(std::sync::RwLock::new(None)),
             late_answer: None,
@@ -823,9 +828,8 @@ impl Host {
     /// The same host, keeping every turn a harness takes as a run in `store` (#25): its state and
     /// a sequenced log of what it streamed, each entry stored before the harness is answered.
     ///
-    /// Whatever the previous host left unfinished is orphaned here, before anything attaches —
-    /// readable, never resumed — and turn ids continue from the store's, so a run id never names
-    /// two runs across restarts.
+    /// Legacy recording at poll. Running and waiting turns are orphaned on startup.
+    /// For durable admission and pre-poll recovery use [`Host::with_required_runs`].
     pub fn with_runs(self, store: Arc<RunStore>) -> Host {
         match store.orphan_unfinished() {
             Ok(0) => {}
@@ -918,6 +922,9 @@ impl Host {
     pub fn cancel_run(&self, run_id: u64) -> bool {
         let mut state = self.lock();
         self.reap(&mut state);
+        if state.pending.contains_key(&run_id) {
+            return self.cancel_pending(&mut state, &[run_id]).is_ok();
+        }
         let found = state.attached.values_mut().find_map(|h| {
             let flight = h.in_flight.get_mut(&run_id)?;
             if flight.tx.is_some() {
@@ -1153,64 +1160,7 @@ impl Host {
     /// starting a new one under the old name would be a pretence. `<harness>:main` is always
     /// there to be talked to while its harness is attached.
     pub fn send_to(&self, agent: &AgentId, turn: Turn) -> Result<Answer, String> {
-        if let Some(why) = self.paused() {
-            return Err(why);
-        }
-        let harness_id = agent.harness();
-        if self.builtin(harness_id).is_some() {
-            return Err(format!(
-                "`{harness_id}` is built into the shell and answers in the Lens; it holds no agents"
-            ));
-        }
-        let conversation = agent.conversation().to_string();
-        if conversation == AgentId::GATEWAY {
-            return Err(format!("`{agent}` is the gateway's own background work and takes no turns from the desktop"));
-        }
-        let mut state = self.lock();
-        self.reap(&mut state);
-        let st = &mut *state;
-        let harness = st
-            .attached
-            .get_mut(harness_id)
-            .ok_or_else(|| format!("`{harness_id}` is no longer attached, so `{agent}` cannot answer"))?;
-        if !harness.announced.takes_turns {
-            return Err(format!(
-                "`{harness_id}` takes its turns in its terminal; leave it a note instead"
-            ));
-        }
-        if !harness.agents.contains_key(&conversation) {
-            if conversation != AgentId::MAIN {
-                return Err(format!(
-                    "there is no agent `{agent}` any more: it was stopped, or `{harness_id}` \
-                     restarted since it began"
-                ));
-            }
-            harness.agents.insert(conversation.clone(), Agent::new(mint_token()?));
-        }
-        let live = harness.agents.get_mut(&conversation).expect("present or just made");
-        live.turns += 1;
-        let agent_token = live.token.clone();
-
-        let turn_id = st.next_turn;
-        st.next_turn += 1;
-        let (tx, rx) = mpsc::channel();
-        harness.queued.push_back(Waiting {
-            assignment: Assignment {
-                turn_id,
-                text: turn.text,
-                context: turn.context,
-                conversation,
-                agent_token,
-                // Decided when the harness takes the turn, not now: see `poll`.
-                memory_credential: String::new(),
-                memory_url: String::new(),
-                origin: turn.origin,
-                options: turn.options.filter(|o| !o.is_empty()),
-            },
-            tx,
-        });
-        harness.wake.notify();
-        Ok(rx)
+        self.send_checked(agent, turn, |_| true)
     }
 
     /// How many live agents count toward [`protocol::MAX_LIVE_AGENTS`] (see [`counted_live`]).
@@ -1231,6 +1181,7 @@ impl Host {
                 if conversation == AgentId::GATEWAY {
                     continue;
                 }
+                let id = AgentId::new(harness_id, conversation);
                 let flights: Vec<&Flight> = harness
                     .in_flight
                     .values()
@@ -1240,7 +1191,7 @@ impl Host {
                     .queued
                     .iter()
                     .filter(|w| w.assignment.conversation == *conversation)
-                    .count();
+                    .count() + state.pending.values().filter(|p| p.agent == id).count();
                 let running = flights.iter().find_map(|f| f.running_tool());
                 let state = match (running, flights.is_empty(), queued) {
                     (Some((call, name)), _, _) => AgentState::RunningTool { call, name },
@@ -1249,7 +1200,7 @@ impl Host {
                     (None, true, _) => AgentState::Queued,
                 };
                 rows.push(AgentEntry {
-                    id: AgentId::new(harness_id, conversation),
+                    id,
                     harness: harness_id.clone(),
                     harness_name: harness.announced.name.clone(),
                     conversations: harness.announced.conversations,
@@ -1411,6 +1362,9 @@ impl Host {
     /// [`Host::send_to`], but only while the agent still holds the token `held` says it held:
     /// an agent stopped and remade between a hold and its turn would carry a token nothing holds.
     pub fn send_to_holding(&self, agent: &AgentId, turn: Turn, held: impl Fn(&str) -> bool) -> Result<Answer, String> {
+        if self.inputs.is_some() {
+            return self.send_checked(agent, turn, held);
+        }
         let still = self.with_agent_token(agent, |t| held(t)).unwrap_or(false);
         if !still {
             return Err(format!("`{agent}` changed before the turn was sent; nothing was sent"));
@@ -1501,7 +1455,8 @@ impl Host {
     pub fn stop_agent(&self, agent: &AgentId) -> bool {
         let mut state = self.lock();
         self.reap(&mut state);
-        let Some(harness) = state.attached.get_mut(agent.harness()) else { return false };
+        let Ok(pending) = self.stop_pending(&mut state, agent, u64::MAX) else { return false };
+        let Some(harness) = state.attached.get_mut(agent.harness()) else { return pending };
         let conversation = agent.conversation();
         // Its token lives and dies with the attach: stopping it would only leave the gateway's
         // tools refused until it attaches again.
@@ -1509,7 +1464,7 @@ impl Host {
             return false;
         }
         let existed = harness.agents.remove(conversation).is_some();
-        let mut stopped = existed;
+        let mut stopped = existed || pending;
 
         let (theirs, others): (VecDeque<Waiting>, VecDeque<Waiting>) = std::mem::take(&mut harness.queued)
             .into_iter()
@@ -1848,6 +1803,10 @@ impl Host {
         let (mut resumed, mut refused) = (Vec::new(), Vec::new());
         let mut taken: HashSet<String> = HashSet::new();
         for r in asked {
+            if r.turn_id.is_some_and(|was| !self.can_resume(was, harness_id, &r.conversation)) {
+                refused.push(serde_json::json!({ "conversation": r.conversation, "why": "no started turn to resume" }));
+                continue;
+            }
             let why = if r.conversation != AgentId::MAIN
                 && (one_conversation || !well_formed_conversation(&r.conversation))
             {
@@ -1994,6 +1953,7 @@ impl Host {
         // The person's grants are the shell's to read, from a file, so they are asked outside the
         // host's lock: every harness and the whole UI wait on that lock. Asked only when a turn is
         // ready to go, and of the mind as it attached (its id and the account the kernel named).
+        let prepared = self.prepare_delivery(params, peer)?;
         let carries_memory = match &self.memory {
             None => None,
             Some(policy) => {
@@ -2001,7 +1961,7 @@ impl Host {
                     let mut state = self.lock();
                     self.reap(&mut state);
                     let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
-                    Self::next_waiting(harness).map(|_| (harness.announced.id.clone(), harness.uid))
+                    (prepared.is_some() || Self::next_waiting(harness).is_some()).then(|| (harness.announced.id.clone(), harness.uid))
                 };
                 asking.map(|(id, uid)| (policy.granted)(&id, uid))
             }
@@ -2011,33 +1971,8 @@ impl Host {
         self.reap(&mut state);
         // Found again by the same session: an attach in between would have minted a new one, so
         // this is the same harness, attached by the same account, that the grants were asked about.
-        let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
-        let next = match (&self.memory, carries_memory) {
-            // A turn that became ready after the grants were asked waits for the next poll, a
-            // fifth of a second, rather than going out with nothing decided about it.
-            (Some(_), None) => None,
-            _ => Self::next_waiting(harness),
-        };
-
-        // The credential is settled before the turn leaves the queue, so a failure to mint one
-        // leaves the turn waiting rather than lost.
-        let memory_credential = match (next, &self.memory, carries_memory) {
-            (Some(i), Some(policy), Some(granted)) => {
-                match harness.agents.get_mut(&harness.queued[i].assignment.conversation) {
-                    Some(agent) if granted => ensure_memory_credential(agent, |s| (policy.hash)(s))?,
-                    Some(agent) => {
-                        // No grant now: whatever it was handed before is withdrawn, so the memory
-                        // server finds nothing behind it.
-                        agent.memory = None;
-                        String::new()
-                    }
-                    None => String::new(),
-                }
-            }
-            _ => String::new(),
-        };
-
-        let mut reply = match next.and_then(|i| harness.queued.remove(i)) {
+        let (harness, waiting, memory_credential) = self.take_waiting(&mut state, params, peer, prepared, carries_memory)?;
+        let mut reply = match waiting {
             Some(Waiting { mut assignment, tx }) => {
                 if !memory_credential.is_empty() {
                     assignment.memory_url = self
@@ -2057,9 +1992,11 @@ impl Host {
                 }
                 let flight = Flight { origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
                 harness.in_flight.insert(assignment.turn_id, flight);
-                // The turn becomes a run when a harness takes it, owned by the session that did.
-                let (run, who, session) = (assignment.turn_id, harness.announced.id.clone(), harness.session.clone());
-                self.record("start", run, |s| s.start(run, &who, &assignment.conversation, &session));
+                // Only legacy hosts start a run here. Durable turns have already been claimed.
+                if self.inputs.is_none() {
+                    let (run, who, session) = (assignment.turn_id, harness.announced.id.clone(), harness.session.clone());
+                    self.record("start", run, |s| s.start(run, &who, &assignment.conversation, &session));
+                }
                 serde_json::to_value(&assignment).unwrap_or_else(|_| serde_json::json!({}))
             }
             // Nothing waiting is an ordinary answer, not an error: a harness polls far more often

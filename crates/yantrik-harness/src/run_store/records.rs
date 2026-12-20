@@ -817,5 +817,34 @@ impl RunStore {
     }
 }
 
+impl RunStore {
+    /// A read-only check after a failed acceptance. Never allocate again on an uncertain commit.
+    pub(crate) fn submission_id(&self, scope: &str, key: &str) -> Result<Option<u64>, RunError> {
+        self.with(|db| {
+            Ok(db.query_row(
+                "SELECT run_id FROM turns WHERE submission_scope = ?1 AND submission_key = ?2",
+                params![scope, key], |row| row.get(0),
+            ).optional()?)
+        })
+    }
+
+    /// Stop through a queue position atomically. A concurrent claim must never
+    /// be mistaken for cancellation of work that was still waiting.
+    pub(crate) fn end_accepted(&self, ids: &[u64], end: RunState) -> Result<(), RunError> {
+        self.with(|db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let at = now_ms();
+            for &id in ids {
+                if state_in(&tx, id)? != RunState::Accepted {
+                    return Err(RunError::Storage("turn is no longer queued".into()));
+                }
+                super::transition_in(&tx, id, end, at)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;
