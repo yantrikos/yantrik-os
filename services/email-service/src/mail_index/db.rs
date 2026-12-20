@@ -178,6 +178,9 @@ impl Db {
     }
 
     pub fn set_status(&self, account: &str, when: i64, error: Option<&str>) {
+        if !self.enabled() {
+            return;
+        }
         let _ = self.conn.execute(
             "INSERT INTO status (account, last_sync, last_error) VALUES (?1, ?2, ?3)
              ON CONFLICT(account) DO UPDATE SET last_error=?3, last_sync=CASE WHEN ?3 IS NULL THEN ?2 ELSE last_sync END",
@@ -205,6 +208,17 @@ impl Db {
 }
 
 impl Writes<'_> {
+    /// Read inside the write transaction, so a switch-off cannot interleave with the writes.
+    pub fn enabled(&self) -> bool {
+        self.tx
+            .query_row("SELECT value FROM settings WHERE key='enabled'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1")
+    }
+
     pub fn commit(self) -> rusqlite::Result<()> {
         self.tx.commit()
     }

@@ -25,6 +25,8 @@ struct Box_ {
 struct World {
     boxes: HashMap<String, Box_>,
     fail: bool,
+    /// Run once, after the last read of a sync (a switch-off in flight).
+    after_read: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl World {
@@ -52,13 +54,24 @@ impl MailSource for Fake {
     }
     fn uid_range(&mut self, first: u32, last: u32) -> Result<Vec<Header>, String> {
         let w = self.world.lock().unwrap();
-        Ok(w.boxes[&self.selected].msgs.iter().filter(|m| m.uid >= first && m.uid <= last).cloned().collect())
+        let out = w.boxes[&self.selected].msgs.iter().filter(|m| m.uid >= first && m.uid <= last).cloned().collect();
+        let hook = w.after_read.clone();
+        drop(w);
+        if let Some(h) = hook {
+            h();
+        }
+        Ok(out)
     }
     fn newest(&mut self, count: u32) -> Result<Vec<Header>, String> {
         let w = self.world.lock().unwrap();
         let mut m = w.boxes.get(&self.selected).map(|b| b.msgs.clone()).unwrap_or_default();
         m.sort_by_key(|h| h.uid);
         let skip = m.len().saturating_sub(count as usize);
+        let hook = w.after_read.clone();
+        drop(w);
+        if let Some(h) = hook {
+            h();
+        }
         Ok(m.split_off(skip))
     }
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
@@ -339,7 +352,7 @@ fn a_uidvalidity_change_matches_what_the_server_keeps_stable() {
     let p = r.pending();
     assert_eq!(p.len(), 1);
     assert_eq!(p[0]["uid"], 200);
-    assert!(p[0].get("needs_review").is_none());
+    assert_eq!(p[0]["needs_review"], false);
     assert_eq!(r.sync().unwrap(), 0);
     // A mail that agrees on date and size but not message id is unclear.
     let ids: Vec<String> = r.pending().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
@@ -433,4 +446,73 @@ fn a_sync_reads_at_most_500_and_says_more_and_one_failing_account_stops_nobody()
     assert_eq!(out["accounts"][0]["ok"], false);
     let d = call(&a, method::ADAPTER_DESCRIBE, json!({}));
     assert!(d["accounts"][0]["last_error"].is_string());
+}
+
+// Review round 1, finding 1.
+#[test]
+fn self_is_proven_by_the_servers_pass_and_not_by_the_from_line() {
+    let r = Rig::new("selfproof");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    let mut none = mail(2, "me@example.org", T);
+    none.auth_results = vec![];
+    let mut failing = mail(3, "me@example.org", T + 1);
+    failing.auth_results = vec!["mx.example.org; dmarc=fail".into()];
+    let real = mail(4, "me@example.org", T + 2);
+    for h in [none, failing, real] {
+        r.add("INBOX", h);
+    }
+    r.sync().unwrap();
+    assert_eq!(r.senders(), vec!["stranger", "stranger", "self"]);
+}
+
+// Finding 2.
+#[test]
+fn a_renumbering_does_not_announce_mail_the_index_never_held() {
+    let r = Rig::new("horizon");
+    for u in 1..=400u32 {
+        r.add("INBOX", mail(u, "old@x.org", T - 100_000 + u as i64 * 10));
+    }
+    assert_eq!(r.sync().unwrap(), 0);
+    assert_eq!(r.db.count("messages"), 200);
+    {
+        let mut w = r.world.lock().unwrap();
+        let inbox = w.boxes.get_mut("INBOX").unwrap();
+        inbox.uv = 2;
+        for m in inbox.msgs.iter_mut() {
+            m.uid += 5000;
+        }
+    }
+    assert_eq!(r.sync().unwrap(), 0, "old mail was announced as new");
+    assert!(r.pending().is_empty());
+    assert_eq!(r.db.cursor("a1", "INBOX").unwrap(), Some((2, 5400)));
+}
+
+// Finding 3.
+#[test]
+fn a_reply_in_the_same_sync_as_the_first_mail_to_that_person_is_known() {
+    let r = Rig::new("samesync");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    r.add("Sent", sent(1, "x@x.org"));
+    r.add("INBOX", mail(2, "x@x.org", T));
+    r.sync().unwrap();
+    assert_eq!(r.senders(), vec!["known"]);
+}
+
+// Finding 4.
+#[test]
+fn switching_off_during_a_sync_wins() {
+    let r = Rig::new("race");
+    r.add("INBOX", mail(1, "old@x.org", T - 9000));
+    r.sync().unwrap();
+    r.add("INBOX", mail(2, "new@x.org", T));
+    let path = r._dir.0.join("mail-index.db");
+    r.world.lock().unwrap().after_read = Some(Arc::new(move || {
+        Db::open(&path).unwrap().set_enabled(false).unwrap();
+    }));
+    let mut src = Fake { world: r.world.clone(), selected: String::new() };
+    let rep = sync_account(&r.db, &view(), &[], &mut src, T).unwrap();
+    assert!(rep.disabled);
+    assert_eq!(r.db.state_rows(), 0);
 }

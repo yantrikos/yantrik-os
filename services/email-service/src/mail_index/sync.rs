@@ -2,6 +2,8 @@
 //! the correspondents, the signals and the cursors in one transaction (design 4.1). Nothing is
 //! written until everything has been read, and a failed write rolls all of it back.
 
+use yantrik_ipc_contracts::email::{MailAuth, MailSender, MailSignal};
+
 use super::auth::{self, Auth};
 use super::db::{Db, Known, MessageRow};
 use super::source::{Header, MailSource};
@@ -26,6 +28,8 @@ pub struct AccountView {
 pub struct Report {
     pub new_signals: usize,
     pub more: bool,
+    /// The switch was off when the writes were about to happen; nothing was written.
+    pub disabled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -79,16 +83,22 @@ pub fn sync_account(
     src: &mut dyn MailSource,
     now: i64,
 ) -> Result<Report, String> {
-    let mut mailboxes = vec![("INBOX".to_string(), Role::Inbox)];
+    // Sent first, so a mail from someone the person has just written to for the first time is
+    // judged with that mail counted.
+    let mut mailboxes = Vec::new();
     if let Some(sent) = src.sent_mailbox()? {
         mailboxes.push((sent, Role::Sent));
     }
+    mailboxes.push(("INBOX".to_string(), Role::Inbox));
     let mut plan = Plan::default();
     for (name, role) in &mailboxes {
         plan_mailbox(db, acct, own, src, now, name, *role, &mut plan)?;
     }
-    apply(db, acct, &plan, now).map_err(|e| format!("could not write the index: {e}"))?;
-    Ok(Report { new_signals: plan.signals.len(), more: plan.more })
+    let wrote = apply(db, acct, &plan, now).map_err(|e| format!("could not write the index: {e}"))?;
+    if !wrote {
+        return Ok(Report { new_signals: 0, more: false, disabled: true });
+    }
+    Ok(Report { new_signals: plan.signals.len(), more: plan.more, disabled: false })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -140,6 +150,19 @@ fn plan_mailbox(
         }
     };
 
+    // On a rollover, a mail that matches nothing is new only if it is not older than what the
+    // index has ever held: the oldest old row, or else the last good sync.
+    let horizon = if rollover {
+        db.old_messages(&acct.id, mailbox, uv)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|o| o.internal_date)
+            .min()
+            .or_else(|| db.status(&acct.id).0)
+            .unwrap_or(now)
+    } else {
+        i64::MIN
+    };
     let mut old = if rollover { db.old_messages(&acct.id, mailbox, uv).map_err(|e| e.to_string())? } else { Vec::new() };
     // On a rollover a header is first matched on all three of date, size and message id; only what
     // is left is judged new or unclear.
@@ -180,28 +203,43 @@ fn plan_mailbox(
                 if !h.from.is_empty() {
                     plan.received.push((h.from.clone(), h.internal_date));
                 }
-                if signal_ok {
-                    let sender = if own.contains(&h.from) {
-                        "self"
-                    } else if auth == Auth::Pass && db.written_to(&acct.id, &h.from) {
-                        "known"
+                let announce = verdicts[i] == Some(true) || h.internal_date >= horizon;
+                if signal_ok && announce {
+                    let written = db.written_to(&acct.id, &h.from) || plan.wrote.iter().any(|(a, _)| *a == h.from);
+                    // `self` and `known` both need the server's pass: a From line proves nothing.
+                    let sender = if auth != Auth::Pass {
+                        MailSender::Stranger
+                    } else if own.contains(&h.from) {
+                        MailSender::SelfSent
+                    } else if written {
+                        MailSender::Known
                     } else {
-                        "stranger"
+                        MailSender::Stranger
                     };
-                    let mut s = serde_json::json!({
-                        "kind": "mail.new",
-                        "id": super::db::id_of(&acct.id, mailbox, uv, h.uid),
-                        "at": h.internal_date,
-                        "account": acct.id, "mailbox": mailbox, "uidvalidity": uv, "uid": h.uid,
-                        "message_id": h.message_id, "thread_id": h.thread_key,
-                        "from": h.from, "to": h.to, "subject": h.subject, "received_at": h.internal_date,
-                        "sender": sender, "authenticated": auth.as_str(),
-                        "list_mail": h.list_mail, "has_attachments": h.has_attachments,
-                    });
-                    if verdicts[i] == Some(true) {
-                        s["needs_review"] = serde_json::Value::Bool(true);
-                    }
-                    plan.signals.push((mailbox.to_string(), uv, h.uid, s));
+                    let s = MailSignal {
+                        kind: "mail.new".into(),
+                        id: super::db::id_of(&acct.id, mailbox, uv, h.uid),
+                        account: acct.id.clone(),
+                        mailbox: mailbox.to_string(),
+                        uidvalidity: uv,
+                        uid: h.uid,
+                        message_id: h.message_id.clone(),
+                        thread_id: h.thread_key.clone(),
+                        from: h.from.clone(),
+                        to: h.to.clone(),
+                        subject: h.subject.clone(),
+                        received_at: h.internal_date,
+                        sender,
+                        authenticated: match auth {
+                            Auth::Pass => MailAuth::Pass,
+                            Auth::Fail => MailAuth::Fail,
+                            Auth::Unknown => MailAuth::Unknown,
+                        },
+                        list_mail: h.list_mail,
+                        has_attachments: h.has_attachments,
+                        needs_review: verdicts[i] == Some(true),
+                    };
+                    plan.signals.push((mailbox.to_string(), uv, h.uid, serde_json::to_value(&s).unwrap_or_default()));
                 }
             }
         }
@@ -213,8 +251,12 @@ fn plan_mailbox(
     Ok(())
 }
 
-fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64) -> rusqlite::Result<()> {
+/// `false` when the adapter was switched off before the writes: then nothing is written.
+fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64) -> rusqlite::Result<bool> {
     let w = db.begin()?;
+    if !w.enabled() {
+        return Ok(false);
+    }
     for (mailbox, old, uv, uid) in &plan.renumber {
         w.renumber(&acct.id, mailbox, old, *uv, *uid)?;
     }
@@ -236,5 +278,6 @@ fn apply(db: &Db, acct: &AccountView, plan: &Plan, now: i64) -> rusqlite::Result
     for (mailbox, uv, last) in &plan.cursors {
         w.cursor(&acct.id, mailbox, *uv, *last)?;
     }
-    w.commit()
+    w.commit()?;
+    Ok(true)
 }

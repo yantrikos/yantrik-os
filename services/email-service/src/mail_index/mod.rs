@@ -163,6 +163,9 @@ impl MailAdapter {
                 sync::sync_account(&db, &view, &own, src.as_mut(), now())
             };
             match run() {
+                Ok(r) if r.disabled => {
+                    results.push(json!({ "account": a.id, "ok": true, "disabled": true }));
+                }
                 Ok(r) => {
                     db.set_status(&a.id, now(), None);
                     more |= r.more;
@@ -176,6 +179,9 @@ impl MailAdapter {
                     results.push(json!({ "account": a.id, "ok": false, "error": e }));
                 }
             }
+        }
+        if !db.enabled() {
+            return Ok(json!({ "status": "disabled" }));
         }
         tracing::info!(accounts = accounts.len(), new_signals = total, more, "mail adapter synced");
         Ok(json!({ "status": "ok", "more": more, "new_signals": total, "accounts": results }))
