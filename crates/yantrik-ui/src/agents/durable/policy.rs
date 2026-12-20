@@ -142,7 +142,8 @@ pub(super) fn restore(saved: &Envelope, target: &Target) -> Result<(), Resolutio
         return Err(Resolution::Deferred);
     }
     if saved.binding.session_hash != token_digest(&target.session) {
-        let mut meta = AgentMeta::new(saved.agent.clone(), saved.agent.harness());
+        let name = saved.display.as_ref().map_or(saved.agent.harness(), |d| d.mind.as_str());
+        let mut meta = AgentMeta::new(saved.agent.clone(), name);
         meta.role = saved.role.clone();
         meta.recipe = saved.recipe.clone();
         meta.parent = saved.parent.clone();

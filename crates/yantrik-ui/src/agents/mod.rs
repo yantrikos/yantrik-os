@@ -133,6 +133,19 @@ impl Agents {
         self.lock().open_turn(id, prompt)
     }
 
+    pub fn open_submission(&self, id: &AgentId, prompt: &str, key: Option<&str>, lens: bool) {
+        if let Some(key) = key {
+            self.lock().open_saved(id, prompt, key, lens);
+            if lens {
+                crate::turn_now::begin(&id.0, id.harness());
+            }
+        } else if lens {
+            self.open_chat_turn(id, prompt);
+        } else {
+            self.open_turn(id, prompt);
+        }
+    }
+
     pub fn new_conversation(&self) {
         self.lock().new_conversation()
     }

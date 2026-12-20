@@ -5,6 +5,7 @@ use rusqlite::ErrorCode;
 #[derive(Debug)]
 pub enum OpenError {
     Damaged(RunError),
+    Newer(RunError),
     Migration(RunError),
     Unavailable(RunError),
 }
@@ -24,7 +25,7 @@ impl From<rusqlite::Error> for OpenError {
 impl From<OpenError> for RunError {
     fn from(e: OpenError) -> Self {
         match e {
-            OpenError::Damaged(e) | OpenError::Migration(e) | OpenError::Unavailable(e) => e,
+            OpenError::Newer(e) | OpenError::Damaged(e) | OpenError::Migration(e) | OpenError::Unavailable(e) => e,
         }
     }
 }
@@ -52,6 +53,7 @@ impl RunStore {
         db.pragma_update(None, "foreign_keys", "ON")?;
         // One transaction for the whole upgrade: a failure leaves the file as it was.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        records::check_version(&tx)?;
         tx.execute_batch(SCHEMA)?;
         // A store made before these columns: its answers count as typed and as quoting nothing,
         // and its erasures as erasures.

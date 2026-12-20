@@ -66,6 +66,28 @@ pub struct Composer {
     pub asking: Option<Asking>,
 }
 
+thread_local! {
+    static RESTORED: RefCell<Option<(AgentId, u64)>> = const { RefCell::new(None) };
+}
+
+pub fn restore(agent: AgentId, id: u64) {
+    RESTORED.with(|r| *r.borrow_mut() = Some((agent, id)));
+}
+
+/// A saved Lens request can be waiting before its adapter has even attached.
+pub fn answering(host: &yantrik_harness::Host) -> AgentId {
+    RESTORED.with(|r| {
+        let mut restored = r.borrow_mut();
+        if let Some((agent, id)) = restored.as_ref() {
+            if host.live_turn(agent) == Some(*id) {
+                return agent.clone();
+            }
+            *restored = None;
+        }
+        crate::agents::feed::main_agent(&host.active_id())
+    })
+}
+
 impl Composer {
     /// The active mind's main agent, read from the Agents store. A mind the store holds nothing for
     /// (the built-in companion) is idle here: it takes a message beside its work itself.
@@ -92,9 +114,9 @@ impl Composer {
     /// The mind answering in the Lens now. Idle when there is no host yet.
     pub fn active() -> Composer {
         let Some(host) = crate::wire::harness::host() else { return Composer::default() };
-        let active = host.active_id();
-        let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
-        let agent = crate::agents::feed::main_agent(&active);
+        let agent = answering(host);
+        let active = agent.harness();
+        let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.to_string());
         let turn_id = host.live_turn(&agent);
         let mut composer = Composer::of(&agent, &mind);
         composer.working |= turn_id.is_some();
@@ -363,7 +385,7 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
 pub fn due(ui: &App) -> Option<(String, bool)> {
     let transcript = crate::streaming::transcript();
     let working = |agent: &AgentId| {
-        super::harness::host().is_some_and(|host| host.live_turn(agent).is_some())
+        super::harness::host().is_some_and(|host| host.active_id() != agent.harness() || host.live_turn(agent).is_some())
             || crate::agents::store().read(|s| s.agent(agent).is_some_and(|a| a.open_turn().is_some()))
     };
     let held = QUEUE.with(|q| q.borrow_mut().due(working, transcript))?;

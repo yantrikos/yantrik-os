@@ -231,6 +231,43 @@ impl Store {
         true
     }
 
+    /// Start or reconnect a turn using its durable submission key.
+    pub fn open_saved(&mut self, id: &AgentId, prompt: &str, key: &str, lens: bool) {
+        // Only an accepted, unclaimed submission may undo the loader's interrupted marker.
+        // Identical prompts can be independent requests, even after a database reset.
+        if let Some(i) = self.index(id) {
+            let now = self.now();
+            let agent = &mut self.agents[i];
+            if let (Some((n, saved)), Some(turn)) = (&agent.meta.submission, agent.turns.last_mut()) {
+                if saved == key && turn.n == *n && (turn.lost || turn.open()) {
+                    if turn.lost && matches!(turn.items.last(), Some(Item::Note(s)) if s == INTERRUPTED) {
+                        turn.items.pop();
+                    }
+                    if lens {
+                        self.fence.insert(id.clone(), turn.n.saturating_sub(1));
+                    }
+                    turn.lost = false;
+                    turn.ended = None;
+                    turn.ok = None;
+                    agent.status.clear();
+                    set_state(agent, State::Thinking, now);
+                    self.mark(i);
+                    return;
+                }
+            }
+        }
+        if lens {
+            self.open_chat_turn(id, prompt);
+        } else {
+            self.open_turn(id, prompt);
+        }
+        if let Some(i) = self.index(id) {
+            let agent = &mut self.agents[i];
+            agent.meta.submission = agent.turns.last().map(|t| (t.n, key.to_string()));
+            self.mark(i);
+        }
+    }
+
     /// The person said something to a mind in the chat (the Lens): a turn begins that is chat,
     /// not agent work. It is listed in Agents as a run only if it goes on to do work.
     pub fn open_chat_turn(&mut self, id: &AgentId, prompt: &str) {
@@ -1435,6 +1472,8 @@ enum Line {
 
 #[derive(Serialize, Deserialize)]
 struct AgentRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submission: Option<(u64, String)>,
     id: AgentId,
     mind: String,
     #[serde(default)]
@@ -1597,6 +1636,7 @@ fn serialize(agent: &Agent) -> String {
         started: meta.started,
         conversations: meta.conversations,
         role: meta.role.clone(),
+        submission: meta.submission.clone(),
         recipe: meta.recipe.clone(),
         state: agent.state,
         since: agent.since,
@@ -1691,6 +1731,8 @@ fn serialize(agent: &Agent) -> String {
     out
 }
 
+const INTERRUPTED: &str = "The shell stopped while this turn was running.";
+
 /// Read one agent back. `None` when the first line is not an agent: the file is not ours.
 fn parse(text: &str, now: u64) -> Option<Agent> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -1705,6 +1747,7 @@ fn parse(text: &str, now: u64) -> Option<Agent> {
             started: record.started,
             conversations: record.conversations,
             role: record.role,
+            submission: record.submission,
             recipe: record.recipe,
         },
         state: record.state,
@@ -1824,7 +1867,7 @@ fn parse(text: &str, now: u64) -> Option<Agent> {
             }
         }
         if turn.open() {
-            turn.items.push(Item::Note("The shell stopped while this turn was running.".into()));
+            turn.items.push(Item::Note(INTERRUPTED.into()));
             turn.ended = Some(now);
             turn.ok = Some(false);
             turn.lost = true;

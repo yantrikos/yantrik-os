@@ -118,7 +118,9 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
     meta.parent = parent.cloned();
     meta.role = how.role;
     meta.recipe = how.recipe;
-    let answer = match super::durable::send(host, &meta, turn(prompt), proof.as_ref(), how.role_digest.as_deref()) {
+    let (answer, key) = match super::durable::send_visible(
+        host, &meta, turn(prompt), proof.as_ref(), how.role_digest.as_deref(), prompt, false,
+    ) {
         Ok(answer) => answer,
         Err(why) => {
             if parent.is_some() || fresh || agent.conversation() != AgentId::MAIN {
@@ -131,7 +133,7 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
         }
     };
     super::store().upsert_agent(meta);
-    super::store().open_turn(&agent, prompt);
+    super::store().open_submission(&agent, prompt, key.as_deref(), false);
     super::feed::record(agent.clone(), answer, false);
     Ok(agent)
 }
@@ -209,9 +211,9 @@ pub fn send_on(host: &Host, agent: &AgentId, text: &str) -> Result<(), String> {
     }
     let meta = super::store().read(|s| s.agent(agent).map(|a| a.meta.clone()))
         .unwrap_or_else(|| super::feed::meta_for(agent));
-    let answer = super::durable::send(host, &meta, turn(text), None, None)?;
+    let (answer, key) = super::durable::send_visible(host, &meta, turn(text), None, None, text, false)?;
     super::store().upsert_agent(super::feed::meta_for(agent));
-    super::store().open_turn(agent, text);
+    super::store().open_submission(agent, text, key.as_deref(), false);
     super::feed::record(agent.clone(), answer, false);
     Ok(())
 }

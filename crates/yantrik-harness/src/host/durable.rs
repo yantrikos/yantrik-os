@@ -14,6 +14,7 @@ pub(super) struct Pending {
     pub(super) agent: AgentId,
     // No listener survives a restart. Rejoin via take_resumed only after a successful claim.
     tx: Option<Sender<Chunk>>,
+    rejoined: Option<String>,
     // Reuse the proposed identity if polls race or a claim rolls back.
     // Otherwise each retry publishes a new role binding before delivery.
     recovery_token: std::sync::OnceLock<String>,
@@ -51,6 +52,8 @@ pub trait Inputs: Authority + Send + Sync + std::any::Any {
 
     /// The acceptance attempt ended, including a rollback. The owner may now
     /// reconcile this object against committed records. Called outside locks.
+    /// Attach a desktop listener to an accepted turn without claiming or authorizing it.
+    fn rejoin(&self, _id: u64, _agent: &AgentId) -> Option<(String, Sender<Chunk>)> { None }
     fn submitted(&self, _input_ref: &str) {}
 
     /// Stage immutable input and verify the caller, parent and policy before returning.
@@ -120,7 +123,7 @@ fn recover(store: &RunStore) -> Result<(Queue, u64), RunError> {
         for row in page {
             after = row.run_id;
             let agent = AgentId::new(&row.harness, &row.conversation);
-            queue.insert(after, Pending { agent, tx: None, recovery_token: Default::default(), waiting: None });
+            queue.insert(after, Pending { rejoined: None, agent, tx: None, recovery_token: Default::default(), waiting: None });
         }
     }
     Ok((queue, store.next_run_id()?))
@@ -241,7 +244,7 @@ impl Host {
         let live = h.agents.get_mut(agent.conversation()).expect("binding rechecked");
         live.turns = live.turns.saturating_add(1);
         let wake = h.wake.clone();
-        state.pending.insert(run_id, Pending { agent: agent.clone(), tx, recovery_token: Default::default(), waiting: None });
+        state.pending.insert(run_id, Pending { rejoined: None, agent: agent.clone(), tx, recovery_token: Default::default(), waiting: None });
         state.next_turn = state.next_turn.max(run_id + 1);
         wake.notify();
         Ok(reply)
@@ -300,10 +303,17 @@ impl Host {
     // shell, so recheck the session, token, queue and busy state on return.
     pub(super) fn prepare_delivery(&self, params: &serde_json::Value, peer: Peer) -> Result<Option<Prepared>, String> {
         let Some(inputs) = self.inputs.as_deref() else { return Ok(None) };
-        let store = self.runs.current.get().ok_or(NOT_SAVED)?;
         if self.paused().is_some() {
             return Ok(None);
         }
+        let store = match self.runs.current.get() {
+            Some(store) => store,
+            None => {
+                // Authenticate first. Reopening does disk IO outside the host lock.
+                Self::touch(&mut self.lock().attached, params, peer, &*self.descends)?;
+                self.poll_runs(inputs)?
+            }
+        };
         let candidates = {
             let mut state = self.lock();
             self.reap(&mut state);
@@ -447,6 +457,9 @@ impl Host {
         }
         self.runs.retired();
         let pending = state.pending.remove(&run_id).expect("present through claim");
+        if pending.rejoined.is_some() {
+            self.runs.claimed.lock().unwrap_or_else(|e| e.into_inner()).push(pending.agent.clone());
+        }
         let tx = pending.tx.unwrap_or_else(|| {
             let (tx, answer) = mpsc::channel();
             state.resumed.push(Resumed { agent: pending.agent, prompt: input.text.clone(), answer });

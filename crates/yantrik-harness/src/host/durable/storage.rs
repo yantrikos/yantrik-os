@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 pub(in crate::host) struct Stores {
     pub(in crate::host) current: OnceLock<Arc<RunStore>>,
     opening: Mutex<()>,
+    retry: Mutex<Option<std::time::Instant>>,
+    pub(super) claimed: Mutex<Vec<AgentId>>,
     dirty: AtomicBool,
 }
 
@@ -43,13 +45,21 @@ impl Host {
     pub fn with_retryable_runs(self, inputs: Arc<dyn Inputs>) -> Self {
         let host = self.with_required_runs(None, inputs.clone());
         if let Err(why) = host.ensure_runs(inputs.as_ref()) {
-            tracing::warn!(%why, "storage unavailable, will retry on the next send");
+            tracing::warn!(%why, "storage unavailable, will retry on poll or send");
         }
         host
     }
 
     pub(super) fn publish_runs(&self, store: Arc<RunStore>) -> Result<(), RunError> {
-        let (queue, next) = recover(&store)?;
+        let (mut queue, next) = recover(&store)?;
+        if let Some(inputs) = &self.inputs {
+            for (&id, pending) in &mut queue {
+                if let Some((name, tx)) = inputs.rejoin(id, &pending.agent) {
+                    pending.tx = Some(tx);
+                    pending.rejoined = Some(name);
+                }
+            }
+        }
         let mut state = self.lock();
         state.next_turn = state.next_turn.max(next);
         state.issued.extend(queue.values().map(|p| p.agent.conversation().to_owned()));
@@ -69,6 +79,24 @@ impl Host {
             })?;
         }
         self.runs.current.get().ok_or_else(|| NOT_SAVED.into())
+    }
+
+    /// A recovered listener can be present before delivery. Start its role clock only on claim.
+    pub fn take_rejoined_claims(&self) -> Vec<AgentId> {
+        std::mem::take(&mut *self.runs.claimed.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(super) fn poll_runs(&self, inputs: &dyn Inputs) -> Result<&Arc<RunStore>, String> {
+        use std::time::{Duration, Instant};
+        let mut retry = self.runs.retry.lock().unwrap_or_else(|e| e.into_inner());
+        if self.runs.current.get().is_none() && retry.is_some_and(|at| Instant::now() < at) {
+            return Err(NOT_SAVED.into());
+        }
+        let result = self.ensure_runs(inputs);
+        if result.is_err() {
+            *retry = Some(Instant::now() + Duration::from_secs(5));
+        }
+        result
     }
 
     /// The first queued turn in each conversation, including before reattach.
@@ -91,7 +119,8 @@ impl Host {
                     _ => format!("Waiting for {} to pick up the message.", h.announced.name),
                 }
             } else {
-                format!("Waiting for {mind} to reconnect.")
+                let name = p.rejoined.as_deref().unwrap_or(mind);
+                format!("Saved. Waiting for {name} to reconnect.")
             };
             waiting.insert(p.agent.clone(), why);
         }

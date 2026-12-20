@@ -3,6 +3,9 @@
 
 mod vault;
 mod storage;
+mod recovery;
+pub(crate) use recovery::{saved_notice, take_restored};
+use recovery::Display;
 pub(super) mod erase;
 mod policy;
 
@@ -25,6 +28,8 @@ use vault::Vault;
 
 #[derive(Serialize, Deserialize)]
 struct Envelope {
+    #[serde(default)]
+    display: Option<Display>,
     key: String,
     binding: Binding,
     agent: AgentId,
@@ -73,16 +78,29 @@ pub(super) fn verify_parent(host: &Host, parent: Option<&AgentId>) -> Result<Opt
     Ok(Some(proof))
 }
 
-pub(super) fn send(
+pub(crate) fn send_visible(
     host: &Host, meta: &AgentMeta, input: Turn, parent: Option<&Parent>, role_digest: Option<&str>,
-) -> Result<Answer, String> {
+    prompt: &str, lens: bool,
+) -> Result<(Answer, Option<String>), String> {
+    let display = Display { prompt: prompt.to_owned(), mind: meta.mind.clone(), lens };
+    submit(host, meta, input, parent, role_digest, Some(display))
+}
+
+fn submit(
+    host: &Host, meta: &AgentMeta, input: Turn, parent: Option<&Parent>, role_digest: Option<&str>,
+    display: Option<Display>,
+) -> Result<(Answer, Option<String>), String> {
     if host.input_owner().is_none() {
-        return host.send_to(&meta.id, input);
+        return host.send_to(&meta.id, input).map(|answer| (answer, None));
     }
-    host.send_staged(&meta.id, parent, |target, inputs| {
+    let mut key = None;
+    let answer = host.send_staged(&meta.id, parent, |target, inputs| {
         let owner = owner(inputs).ok_or(AcceptError::Invalid("the shell input owner is unavailable"))?;
-        owner.stage_for(target, input, meta, parent, role_digest)
-    })
+        let submission = owner.stage_for(target, input, meta, parent, role_digest, display)?;
+        key = Some(submission.key.clone());
+        Ok(submission)
+    })?;
+    Ok((answer, key))
 }
 
 fn unavailable() -> AcceptError {
@@ -92,6 +110,7 @@ fn unavailable() -> AcceptError {
 impl Owner {
     fn stage_for(
         &self, target: &Target, turn: Turn, meta: &AgentMeta, parent: Option<&Parent>, expected: Option<&str>,
+        display: Option<Display>,
     ) -> Result<Submission, AcceptError> {
         let (vault, db) = self.storage().ok_or_else(unavailable)?;
         let binding = Binding::capture(target)?;
@@ -146,6 +165,7 @@ impl Owner {
         let model_pick = turn.options.as_ref().map(|o| o.model.clone()).filter(|m| !m.is_empty());
         let kind = if meta.recipe.is_some() { "recipe" } else if turn.is_remote() { "channel" } else { "person" };
         let saved = Envelope {
+            display,
             key: key.clone(), binding, agent: meta.id.clone(), parent: meta.parent.clone(), recipe: meta.recipe.clone(),
             role: meta.role.clone(), version: version.clone(), reach: held, labels: labels.clone(),
             started, deadline, title: meta.title.clone(), text: turn.text, context: turn.context,
@@ -185,6 +205,9 @@ impl Inputs for Owner {
         self.open()
     }
 
+    fn rejoin(&self, id: u64, agent: &AgentId) -> Option<(String, std::sync::mpsc::Sender<yantrik_harness::Chunk>)> {
+        self.listen(id, agent)
+    }
     fn submitted(&self, id: &str) {
         self.track(id);
     }
@@ -192,7 +215,7 @@ impl Inputs for Owner {
     fn stage(&self, target: &Target, turn: Turn) -> Result<Submission, AcceptError> {
         let meta = super::store().read(|s| s.agent(&target.agent).map(|a| a.meta.clone()))
             .unwrap_or_else(|| AgentMeta::new(target.agent.clone(), target.agent.harness()));
-        self.stage_for(target, turn, &meta, None, None)
+        self.stage_for(target, turn, &meta, None, None, None)
     }
 
     fn resolve(&self, target: &Target, turn: &run_store::Turn, _task: &Task) -> Resolution {

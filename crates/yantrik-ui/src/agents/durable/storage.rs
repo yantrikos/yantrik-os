@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use yantrik_harness::run_store::OpenError;
 
@@ -16,14 +17,19 @@ const PRIVATE: &str = "The turn-inputs folder must belong to your account and be
 
 pub(super) struct Owner {
     dir: PathBuf,
+    pub(super) recovery: recovery::Recovery,
     opened: OnceLock<(Vault, Arc<RunStore>)>,
     dirty: AtomicBool,
+    retry: Mutex<Option<Instant>>,
     notice: Mutex<Option<String>>,
 }
 
 impl Owner {
     pub(super) fn new(dir: PathBuf) -> Self {
-        Self { dir, opened: OnceLock::new(), dirty: AtomicBool::new(false), notice: Mutex::new(None) }
+        Self {
+            dir, opened: OnceLock::new(), dirty: AtomicBool::new(false),
+            notice: Mutex::new(None), retry: Mutex::new(None), recovery: Default::default(),
+        }
     }
 
     pub(super) fn take_notice(&self) -> Option<String> {
@@ -53,11 +59,16 @@ impl Owner {
                 match e {
                     OpenError::Unavailable(_) => return Err(RETRY.into()),
                     OpenError::Migration(_) => return Err("Could not upgrade runs.db. Keep the file and check the installed shell version before retrying.".into()),
-                    OpenError::Damaged(_) => {
-                        let backup = preserve(root, &self.dir)
-                            .map_err(|_| "Damaged runs.db. Could not set it aside safely. Check disk space and permissions before retrying.")?;
+                    OpenError::Damaged(_) | OpenError::Newer(_) => {
+                        let (kind, why) = if matches!(e, OpenError::Newer(_)) {
+                            ("newer", "This desktop was rolled back to an older version.")
+                        } else {
+                            ("damaged", "Saved messages could not be recovered because runs.db was damaged.")
+                        };
+                        let backup = preserve(root, &self.dir, kind)
+                            .map_err(|_| "Could not set runs.db aside safely. Check disk space and permissions before retrying.")?;
                         *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
-                            "Saved messages could not be recovered. The damaged runs.db and its queued inputs were set aside in {}. New messages will use a fresh history.",
+                            "{why} Saved runs and queued inputs were set aside in {}. Erase cannot reach that folder. New messages will use a fresh history.",
                             backup.display()
                         ));
                         RunStore::open(&path).map_err(|_| RETRY)?
@@ -85,7 +96,14 @@ impl Owner {
             return;
         }
         if let Some((vault, db)) = self.storage() {
+            let mut retry = self.retry.lock().unwrap_or_else(|e| e.into_inner());
+            if retry.is_some_and(|at| Instant::now() < at) {
+                self.dirty.store(true, Ordering::Release);
+                return;
+            }
+            *retry = None;
             if let Err(e) = vault.sweep(db) {
+                *retry = Some(Instant::now() + Duration::from_secs(30));
                 self.dirty.store(true, Ordering::Release);
                 tracing::warn!(error = %e, "could not retire queued input");
             }
@@ -95,8 +113,8 @@ impl Owner {
 
 // A private, exclusive directory on the same filesystem. Move the database
 // last so a partial failure cannot make the next start create an empty one.
-fn preserve(root: &Path, inputs: &Path) -> io::Result<PathBuf> {
-    let backup = root.join(chrono::Utc::now().format("runs-damaged-%Y%m%d-%H%M%S-%f").to_string());
+fn preserve(root: &Path, inputs: &Path, kind: &str) -> io::Result<PathBuf> {
+    let backup = root.join(format!("runs-{kind}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S-%f")));
     let db = root.join("runs.db");
     let mut paths = Vec::new();
     for path in [root.join("runs.db-wal"), root.join("runs.db-shm"), root.join("runs.db-journal"), inputs.to_owned(), db.clone()] {

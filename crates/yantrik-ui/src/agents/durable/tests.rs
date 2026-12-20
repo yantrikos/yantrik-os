@@ -7,6 +7,12 @@ use yantrik_harness::protocol;
 use yantrik_harness::redact::{Needle, Search};
 use yantrik_harness::run_store::RunState;
 
+fn send(
+    host: &Host, meta: &AgentMeta, input: Turn, parent: Option<&Parent>, role_digest: Option<&str>,
+) -> Result<Answer, String> {
+    super::submit(host, meta, input, parent, role_digest, None).map(|(answer, _)| answer)
+}
+
 struct Desk(TempDir);
 
 impl Desk {
@@ -125,7 +131,7 @@ fn verified_parent_must_still_be_in_flight_at_commit() {
     let mut meta = AgentMeta::new(child.clone(), "Test");
     meta.parent = Some(a.clone());
     let error = h.send_staged(&child, Some(&proof), |target, inputs| {
-        let staged = owner(inputs).unwrap().stage_for(target, Turn::new("child"), &meta, Some(&proof), None)?;
+        let staged = owner(inputs).unwrap().stage_for(target, Turn::new("child"), &meta, Some(&proof), None, None)?;
         call(&h, protocol::COMPLETE, json!({"session":s, "turn_id":1})).unwrap();
         Ok(staged)
     }).unwrap_err();
@@ -320,7 +326,8 @@ fn broken_database_is_preserved_together_with_its_inputs() {
     assert_eq!(fs::read(backup.join("runs.db")).unwrap(), vec![0x42; 2048]);
     assert_eq!(fs::read(backup.join("inputs/kept")).unwrap(), b"saved");
     assert_eq!(backup.metadata().unwrap().mode() & 0o777, 0o700);
-    assert!(recovery_notice(&h).unwrap().contains("set aside"));
+    let why = recovery_notice(&h).unwrap();
+    assert!(why.contains("set aside") && why.contains("Erase cannot reach"));
     assert!(recovery_notice(&h).is_none());
     let (s, _, _rx) = submit(&h);
     assert_eq!(poll(&h, &s)["turn_id"], 1);
@@ -446,3 +453,5 @@ fn temporary_read_failure_does_not_erase_or_report_a_search_limit() {
     assert!(result.err().is_some_and(|why| why.contains("try Erase again")));
     assert_eq!(poll(&h, &s)["turn_id"], 1);
 }
+
+mod recovery;

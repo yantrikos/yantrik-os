@@ -446,11 +446,35 @@ fn chat_with(ui: &App, id: &str) -> Result<(), String> {
 /// Turns a re-attaching harness picked back up after the shell restarted (#246): back in their
 /// agents, and, for the Lens's own conversation, back in the Lens, where the person was
 /// waiting for the answer.
+fn recovery_notices(host: &yantrik_harness::Host) {
+    use yantrik_app_runtime::notify::{self, Level, Notification};
+    if let Some(why) = agents::durable::recovery_notice(host) {
+        notify::send(Notification::new("Yantrik", "Saved runs were set aside").body(why).urgency(Level::Normal));
+    }
+    if let Some((agent, title)) = agents::durable::saved_notice(host) {
+        notify::send(Notification::new("Yantrik", title)
+            .body("Open Agents to check progress or stop a saved message.")
+            .urgency(Level::Normal)
+            .action_with("show_agent", "Open", serde_json::json!({ "agent": agent.0 })));
+    }
+}
+
 fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
     agents::durable::sweep(host);
-    if let Some(why) = agents::durable::recovery_notice(host) {
-        crate::streaming::say(&ui.as_weak(), None, "desktop", &why);
+    recovery_notices(host);
+    for r in agents::durable::take_restored(host) {
+        let mut meta = feed::meta_for(&r.agent);
+        meta.mind = r.mind.clone();
+        agents::store().upsert_agent(meta);
+        agents::store().open_submission(&r.agent, &r.prompt, Some(&r.key), r.lens);
+        if let Some(answer) = feed::follow(r.agent.clone(), r.answer, r.lens) {
+            super::lens_queue::restore(r.agent, r.id);
+            super::chat::resume_in_lens(&ui.as_weak(), &r.mind, &r.prompt, answer, true, streams);
+        }
+    }
+    for agent in host.take_rejoined_claims() {
+        crate::control_agents::watch_remaining(host, &agent);
     }
     for r in host.take_resumed() {
         if host.input_owner().is_some() {
@@ -460,7 +484,7 @@ fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
         tracing::info!(agent = %r.agent, lens, "A harness picked a turn back up after the restart");
         let mind = feed::meta_for(&r.agent).mind;
         if let Some(answer) = feed::resumed(r.agent, &r.prompt, r.answer, lens) {
-            crate::wire::chat::resume_in_lens(&ui.as_weak(), &mind, &r.prompt, answer, streams);
+            crate::wire::chat::resume_in_lens(&ui.as_weak(), &mind, &r.prompt, answer, false, streams);
         }
     }
 }
@@ -618,7 +642,7 @@ fn sync_with_host(seen: &Seen) {
             .agents()
             .iter()
             .filter(|a| a.state.working() && a.meta.id.harness() != crate::wire::harness::BUILTIN_ID)
-            .filter(|a| !attached.iter().any(|h| h == a.meta.id.harness()))
+            .filter(|a| !seen.waiting.contains_key(&a.meta.id) && !attached.iter().any(|h| h == a.meta.id.harness()))
             .map(|a| a.meta.id.clone())
             .collect();
         (unknown, gone)
@@ -2126,7 +2150,11 @@ fn tell_the_person(ui: &App, state: &Shared, watch: &mut Watch, waiting_jobs: &[
     let lens_open = ui.get_lens_open();
     let lens_agent = crate::wire::harness::host().map(|h| feed::main_agent(&h.active_id()));
     let st = state.borrow();
+    let waiting = crate::wire::harness::host().map(|h| h.waiting_turns()).unwrap_or_default();
     for notice in notices {
+        if matches!(&notice, Notice::Stuck { .. }) && waiting.contains_key(notice.agent()) {
+            continue;
+        }
         if held_for_test(&notice, test_run) {
             tracing::debug!(agent = %notice.agent().0, "turn notice held back: a test run has approvals off");
             continue;

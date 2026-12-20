@@ -26,8 +26,8 @@ fn objects(host: &Host, agent: &AgentId) -> Result<Vec<(u64, Option<Envelope>)>,
 
 // Match the session's free-text erasure. File names and paths are
 // attachment metadata, outside the session search just like tool paths.
-fn fields(input: &Envelope) -> [&str; 3] {
-    [&input.text, input.context.as_deref().unwrap_or_default(), &input.title]
+fn fields(input: &Envelope) -> [&str; 4] {
+    [&input.text, input.context.as_deref().unwrap_or_default(), &input.title, input.display.as_ref().map_or("", |d| d.prompt.as_str())]
 }
 
 pub(crate) fn size(agent: &AgentId) -> Result<u64, String> {
