@@ -4,8 +4,9 @@
 and #1828 (a mail can start work). Pranab's rule for both: "Before building, you need to have a
 solid architecture and data flow and all. Otherwise it will never finish."*
 
-*Status: proposed, revision 4, reviewed three times by Codex, who is comfortable taking it to
-Pranab for the go-ahead (A0). It takes in Codex's second-author reviews and the truth
+*Status: agreed. Pranab said "Go" on 20 December (A0). Revision 5 adds the kernel (4.10), who
+vouches for a sender (4.1) and the door's caller rules, each reviewed by Codex. Revision 4 was
+reviewed three times by Codex before the go-ahead. It takes in Codex's second-author reviews and the truth
 table and first battery score of #1826 S0 (on PR #1829, #1826 and PR #1830). No feature code for either issue starts
 until this is agreed.*
 
@@ -178,11 +179,24 @@ optimisation) through one call, `email.sync`. The service stays on demand. The s
 Private mode, the lock, and the idle budget of 1 % of one core.
 
 **Who counts as known.** `known` needs both: the person has written to that address, and the
-account's own receiving server says the message passed its sender check. Only that server's
-`Authentication-Results` header counts, named per account; a header added by anyone else is
-ignored, and a missing or unclear result is a stranger. This narrows forgery; it does not prove
-who is at the keyboard of Ravi's mailbox. So `known` only lowers friction. What may be done is
-still set by the order's scope, the held send and the gates.
+account's own receiving server says the message passed its sender check. This narrows forgery;
+it does not prove who is at the keyboard of Ravi's mailbox. So `known` only lowers friction.
+What may be done is still set by the order's scope, the held send and the gates.
+
+**Who vouches (#1834).** The receiving server's word is trusted only through a **provider
+profile**: a versioned entry in code, bound to the account and its verified provider settings,
+for a receiving path that is documented to remove or mark claims written by the sender. The
+profile names the one result to read, and it is read structurally: one From mailbox, an explicit
+`dmarc=pass` for its domain. A trusted failure stays a failure; a lower header is never searched
+for a pass. Any account without a profile, any server that adds no result of its own, and any
+unclear case give `authenticated: unknown` and `sender: stranger`. There is no learned trust and
+no list a person, a mind or a mail can edit: how often a header is seen is shown as a diagnostic
+and decides nothing. `adapter_describe` says per account where the evidence comes from, or why
+there is none.
+
+**Labels are not authority.** `self` needs the same pass as `known`, because anyone can write a
+From line. Neither label proves the person, and neither is ever the reason an action is allowed.
+No recipient comes from a label or from a `Reply-To` the mail supplies.
 
 **Adapters after mail.** Sources the OS already reads move onto the contract one at a time: the
 agenda's calendar read, job results, reminders. New ones (files appearing, chat messages, a code
@@ -290,6 +304,12 @@ is recorded when the harness polls, and a failed write is logged and passed over
 the input (or a bounded reference to it) is written first, and only then is the work
 acknowledged. If the store cannot be written, rule 8 applies: no side effects, no automatic
 retry, and the person is told.
+
+What is accepted is the whole start, not only the words: the verified parent, the role, the
+reach, the labels and the bounded input reference are committed with the task, the turn and the
+edge in one transaction, before the work is acknowledged or can be claimed. A crash after that
+commit and before a harness polls leaves exactly one recoverable child. A failed write leaves
+nothing that can be claimed. A desktop with no store says so and starts nothing.
 
 **2. One attempt at a time, by lease.** A turn gets its first attempt and at most one automatic
 retry; the two are counted separately. Before a turn is delivered, the runtime claims the
@@ -512,6 +532,12 @@ no screen:
 claim an attempt, record an intent, settle a receipt, end a task, read the record. Nothing
 reaches the stores any other way.
 
+**Every call names who may make it.** One door does not mean one authority. Only the verified
+owner of an effect settles its receipt. Only the holder of the current lease advances an
+attempt. A mind reads only the part of the record it is allowed to see. Stop, answering or
+withdrawing a card, resume, and replay from an event cursor are each their own call, never a
+side effect of another.
+
 **It serves every harness and every kind of work.** Work the person asks for is its main load:
 a typed request, a helper one mind starts, a recipe, a formation. Work that starts from a signal
 is one more way a task begins, and runs on exactly the same records. Nothing in the kernel
@@ -543,6 +569,14 @@ slices keep it there: moving it first would stall everything else. Because of th
 it can then be lifted into its own always-on service (slice K1) without changing a caller. That
 is what makes a shell restart, a screen lock or an update of the desktop a non-event for work
 in flight, and what lets mail-started work go on while nobody is at the desk.
+
+"A non-event" has a narrow meaning. A turn that is already authorised and needs no answer from
+the person carries on. A turn waiting for an approval stays blocked, or expires: nothing is
+granted because the shell went away. New sensing and new starts still pause as section 7 says,
+and held sends keep the rules of 4.7 under lock and Private mode. When the shell comes back it
+reconnects to the running service, it does not start a second one, and it sees one continuous
+history with no effect doubled. The checks the shell makes today on who is calling and on
+Private mode move with the door; none is dropped in the move.
 
 ## 5. One mail, end to end
 
@@ -646,11 +680,12 @@ VM 541 three runs in a row.
 | R4 | The work tree, the four event kinds, the title fix; the conversation drawn from the same record; a result line from every app action | R2 | A started helper appears as a child, with its goal as title and its log. The 19 December turn replayed: each search row names its words and its count, the steps fold, the ending is its own line. A private argument stays hidden in every view, and a tool result that lies about itself does not reach a row |
 | I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, idle budget held. Nothing lost or doubled across: a crash before the commit, a crash after it and before the acknowledgement, a repeated acknowledgement, the switch turned off with signals pending. A UIDVALIDITY change with two messages at one timestamp, an older message arriving late, and a handled message under a new UID, which must not restart its order |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
-| I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
+| V1 | Who vouches (#1834): provider profiles, the test mailbox's provider first | I1 | The same message bytes under a profiled and an unprofiled path: only the first can pass. A trusted failure above a forged pass, an own address with no proof, a server that adds nothing, an account reconfigured: each is a stranger. The battery's contact scenes read `known` |
+| I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2, V1 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
 | I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
 | I5 | The voice setting | I2 | Reports read in the chosen voice and stay true |
 | T1 | Teams (#1582) on the task runtime | R2, R4 | Two helpers exchange a question; it shows as asked and heard |
-| K1 | The Yantrik kernel as its own always-on service, lifted out of the shell's process | R2, I2 | The shell is killed and restarted mid-task, and locked for ten minutes, while a task runs: the task never pauses, and the tree shows it whole on return. Break battery unchanged or better |
+| K1 | The Yantrik kernel as its own always-on service, lifted out of the shell's process | R2, I2 | The shell is killed and restarted mid-task, and locked for ten minutes, while an authorised task that needs no answer runs: it never pauses, and the tree shows it whole on return, one history, no effect doubled. A task waiting on an approval through the same restart is still waiting, or expired, and nothing was granted. Break battery unchanged or better |
 
 R1 and I1 have no dependencies and can start together once A0 is agreed.
 
@@ -670,6 +705,12 @@ R1 and I1 have no dependencies and can start together once A0 is agreed.
 **Pranab's, decided 19 December:**
 - Mail-started work is off by default, behind a switch in Settings.
 
+**Pranab's, decided 20 December:**
+- "Go": this architecture is agreed (A0), and the slices start.
+- The OS has its own kernel in the sense of 4.10, and it serves every harness.
+
 **Taken by Y after that, his to change:**
+- Who vouches for a sender is decided by provider profiles in code (#1834): no learned trust, no
+  editable list. Until an account has a profile, every sender on it is treated as new.
 - When the switch is turned on, the dial starts at Prepare: it reads, and makes only what can be
   taken back.
