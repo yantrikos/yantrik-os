@@ -11654,6 +11654,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-kernel"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tracing",
+ "yantrik-brain",
+ "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
+]
+
+[[package]]
 name = "yantrik-lock"
 version = "0.1.0"
 dependencies = [

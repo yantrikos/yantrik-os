@@ -1,0 +1,164 @@
+//! The mail adapter over a fake service: what it sends, what it turns the answers into, and that
+//! none of the mail's text reaches the brain's store.
+
+use std::cell::RefCell;
+
+use serde_json::{json, Value};
+use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
+
+use crate::fake::*;
+use crate::mail::{group_key, to_signal, MailAdapter, Rpc};
+use crate::pump::{pump, Budget, Stop};
+use crate::{Adapter, Result};
+
+const MARK: &str = "ZZMARKERZZ";
+
+fn mail(account: &str, uid: u32, thread: &str) -> MailSignal {
+    MailSignal {
+        kind: "mail.new".into(),
+        id: format!("mail/{account}/INBOX/7/{uid}"),
+        account: account.into(),
+        mailbox: "INBOX".into(),
+        uidvalidity: 7,
+        uid,
+        message_id: format!("<{MARK}{uid}@x>"),
+        thread_id: thread.into(),
+        from: format!("{MARK}.sender@example.com"),
+        to: vec![format!("{MARK}.me@example.com")],
+        subject: format!("{MARK} a subject"),
+        received_at: NOW as i64 - 30,
+        sender: MailSender::Stranger,
+        authenticated: MailAuth::Unknown,
+        list_mail: false,
+        has_attachments: false,
+        needs_review: false,
+    }
+}
+
+/// The email service as the shell sees it: a pending list, and a record of what was asked.
+struct Service {
+    pending: RefCell<Vec<MailSignal>>,
+    enabled: bool,
+    asked: RefCell<Vec<(String, Value)>>,
+}
+
+impl Service {
+    fn new(pending: Vec<MailSignal>) -> Self {
+        Service { pending: RefCell::new(pending), enabled: true, asked: RefCell::new(Vec::new()) }
+    }
+}
+
+impl Rpc for &Service {
+    fn call(&self, m: &str, params: Value) -> Result<Value> {
+        self.asked.borrow_mut().push((m.to_string(), params.clone()));
+        Ok(match m {
+            method::ADAPTER_DESCRIBE => json!({ "system": "mail", "enabled": self.enabled, "accounts": [] }),
+            method::SYNC => json!({ "status": "ok", "more": false, "new_signals": 0 }),
+            method::PENDING => {
+                let n = params["limit"].as_u64().unwrap() as usize;
+                json!({ "signals": self.pending.borrow().iter().take(n).collect::<Vec<_>>() })
+            }
+            method::ACK => {
+                let ids: Vec<String> = serde_json::from_value(params["identities"].clone()).unwrap();
+                let before = self.pending.borrow().len();
+                self.pending.borrow_mut().retain(|s| !ids.contains(&s.id));
+                json!({ "acked": before - self.pending.borrow().len() })
+            }
+            _ => panic!("not an adapter method"),
+        })
+    }
+}
+
+/// 9. No outside text: the marker is in the mail's every field and in no row of any table.
+#[test]
+fn no_text_of_a_mail_reaches_any_table() {
+    let svc = Service::new(vec![mail(&format!("{MARK}-me-example-com"), 1, MARK), mail(&format!("{MARK}-me-example-com"), 2, MARK)]);
+    let a = MailAdapter::new(&svc);
+    let c = mem();
+    let r = pump(&c, NOW, ON, &a, Budget { batches: 5, sync_due: true });
+    assert_eq!((r.taken, r.acked, r.stop), (2, 2, Stop::Empty));
+    assert!(svc.pending.borrow().is_empty(), "the service's own identities were acknowledged");
+    let all = dump_all(&c);
+    assert!(all.iter().map(|(_, rows)| rows.len()).sum::<usize>() > 0);
+    for (table, rows) in &all {
+        for row in rows {
+            for cell in row {
+                assert!(!cell.contains(MARK), "{table} holds the marker: {cell}");
+                assert!(!cell.contains("example.com"), "{table} holds an address: {cell}");
+            }
+        }
+    }
+    assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (1, 2), "one thread, one entry, two pieces of evidence");
+}
+
+/// 5 (from the adapter's side). The group key is a hash of account and thread; the text is not in it.
+#[test]
+fn two_accounts_with_one_thread_text_are_two_groups_and_one_thread_is_one() {
+    let (a1, a2) = (mail("acct-one", 1, "thread-x"), mail("acct-two", 1, "thread-x"));
+    assert_ne!(to_signal(&a1).group_key, to_signal(&a2).group_key);
+    assert_ne!(to_signal(&a1).namespace, to_signal(&a2).namespace);
+    assert_eq!(to_signal(&a1).group_key, to_signal(&mail("acct-one", 9, "thread-x")).group_key);
+    assert_ne!(to_signal(&a1).group_key, to_signal(&mail("acct-one", 1, "thread-y")).group_key);
+    assert_eq!(to_signal(&a1).group_key, group_key("acct-one", "thread-x"));
+    for s in [to_signal(&a1), to_signal(&a2)] {
+        assert!(!s.group_key.contains("thread") && !s.identity.contains("acct") && !s.namespace.contains("acct"));
+        assert!(s.labels.untrusted);
+    }
+    let c = mem();
+    let svc = Service::new(vec![a1, a2]);
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false });
+    assert_eq!(count(&c, "agenda"), 2);
+}
+
+/// The labels carry over as labels.
+#[test]
+fn the_labels_and_the_review_flag_carry_over() {
+    let mut m = mail("a", 1, "t");
+    m.sender = MailSender::SelfSent;
+    m.authenticated = MailAuth::Fail;
+    m.list_mail = true;
+    m.needs_review = true;
+    let s = to_signal(&m);
+    let l = &s.labels;
+    assert_eq!(format!("{:?} {:?} {} {}", l.sender, l.authenticated, l.list, s.needs_review), "Own Fail true true");
+    assert_eq!(s.at, m.received_at);
+}
+
+/// Only calls that read or settle: the five methods, and an ack names only what was offered.
+#[test]
+fn the_adapter_makes_only_the_five_calls_and_acks_only_what_it_offered() {
+    let svc = Service::new(vec![mail("a", 1, "t")]);
+    let a = MailAdapter::new(&svc);
+    assert_eq!(a.ack(&["not-offered".to_string()]).unwrap(), 0, "nothing offered yet, nothing to settle");
+    assert!(svc.asked.borrow().is_empty(), "and the service was not even asked");
+    let got = a.pending(50).unwrap();
+    assert_eq!(a.ack(&[got[0].identity.clone(), "someone-else".to_string()]).unwrap(), 1);
+    assert_eq!(a.ack(&[got[0].identity.clone()]).unwrap(), 0, "a second ack settles nothing");
+    let asked = svc.asked.borrow();
+    let ack = asked.iter().find(|(m, _)| m == method::ACK).unwrap();
+    assert_eq!(ack.1["identities"], json!(["mail/a/INBOX/7/1"]));
+    assert!(asked.iter().all(|(m, _)| [method::ADAPTER_DESCRIBE, method::SYNC, method::PENDING, method::ACK].contains(&m.as_str())));
+}
+
+/// 7 (over the mail adapter). Off in the service: no sync, no pending.
+#[test]
+fn a_service_with_the_adapter_off_is_not_synced_or_asked_for_pending() {
+    let mut svc = Service::new(vec![mail("a", 1, "t")]);
+    svc.enabled = false;
+    let c = mem();
+    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 5, sync_due: true });
+    assert_eq!(r.stop, Stop::Disabled);
+    let asked = svc.asked.borrow();
+    assert_eq!(asked.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), [method::ADAPTER_DESCRIBE]);
+}
+
+#[test]
+fn an_answer_that_is_not_a_signal_is_an_error_not_a_guess() {
+    struct Odd;
+    impl Rpc for Odd {
+        fn call(&self, _: &str, _: Value) -> Result<Value> {
+            Ok(json!({ "signals": [{ "kind": "mail.new" }] }))
+        }
+    }
+    assert!(MailAdapter::new(Odd).pending(50).is_err());
+}

@@ -63,6 +63,7 @@ L5  crates/yantrik-companion-tools
 L5  crates/yantrik-chat
 L5  crates/yantrik-ml
 L5  crates/yantrik-brain
+L5  crates/yantrik-kernel
 L5  crates/yantrikdb-server
 L5  crates/yantrik
 # Apps and what an app author copies: L0-L2 only, as a third-party app would be.

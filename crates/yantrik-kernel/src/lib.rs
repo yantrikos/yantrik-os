@@ -1,0 +1,24 @@
+//! The Yantrik kernel's door, first part (design 4.10): the contract every adapter keeps, the
+//! mail adapter over the existing `email.*` calls, and the pump that drives an adapter into the
+//! brain's one ingestion.
+//!
+//! A library with no UI. Nothing here acts: an adapter only reads, the ingestion only records, and
+//! nothing in this crate starts work, calls a model or sends anything. Nothing calls the pump yet;
+//! the shell's timer and the Settings switch come with the next part.
+//!
+//! Nothing here logs an address, a subject, an identity or an error's text above debug level.
+
+pub mod adapter;
+pub mod mail;
+pub mod pump;
+
+#[cfg(test)]
+mod fake;
+#[cfg(test)]
+mod tests_mail;
+#[cfg(test)]
+mod tests_pump;
+
+pub use adapter::{Adapter, Described, Error, Result, Synced};
+pub use mail::{MailAdapter, Rpc};
+pub use pump::{pump, Budget, Report, Step, Stop};

@@ -32,6 +32,8 @@ members = [
     "crates/yantrik-ml",
     "crates/yantrik-os",
     "crates/yantrik-brain",
+    # The Yantrik kernel's door: the adapter contract and the pump into the one ingestion (no UI).
+    "crates/yantrik-kernel",
     "services/weather-service",
     "services/system-monitor-service",
     "services/notes-service",
@@ -241,6 +243,7 @@ yantrik-chat = { path = "crates/yantrik-chat" }
 yantrik-companion = { path = "crates/yantrik-companion" }
 yantrik-os = { path = "crates/yantrik-os" }
 yantrik-brain = { path = "crates/yantrik-brain" }
+yantrik-kernel = { path = "crates/yantrik-kernel" }
 # Upstream yantrikdb, not a vendored fork. The crate is published as `yantrikdb`
 # (it was `yantrikdb-core` at 0.1.0), so the `package =` rename keeps every
 # existing `use yantrikdb_core::…` call site compiling unchanged — the same
