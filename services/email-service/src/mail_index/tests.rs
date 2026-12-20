@@ -14,6 +14,8 @@ use super::MailAdapter;
 use crate::accounts::Account;
 
 const T: i64 = 1_800_000_000;
+/// The server id the hostinger profile accepts, as the real provider writes it.
+const SERVER: &str = "fr-int-smtpin23.hostinger.io";
 
 #[derive(Default, Clone)]
 struct Box_ {
@@ -160,7 +162,10 @@ fn mail(uid: u32, from: &str, date: i64) -> Header {
         subject: "hello".into(),
         internal_date: date,
         size: 100 + uid,
-        auth_results: vec![format!("mx.example.org; dmarc=pass header.from={}", from.rsplit('@').next().unwrap_or(""))],
+        auth_results: vec![format!("{SERVER}; dmarc=pass header.from={}", from.rsplit('@').next().unwrap_or(""))],
+        auth_above_received: true,
+        received_by: Some(SERVER.into()),
+        received_at: Some(date),
         ..Header::default()
     }
 }
@@ -170,11 +175,11 @@ fn sent(uid: u32, to: &str) -> Header {
 }
 
 fn account() -> Account {
-    Account { id: "a1".into(), email: "me@example.org".into(), imap_server: "imap.example.org".into(), ..Account::default() }
+    Account { id: "a1".into(), email: "me@example.org".into(), imap_server: "imap.hostinger.com".into(), imap_port: 993, ..Account::default() }
 }
 
 fn view() -> AccountView {
-    AccountView { id: "a1".into(), email: "me@example.org".into(), imap_host: "imap.example.org".into(), trusted: vec![] }
+    AccountView::of(&account())
 }
 
 struct Rig {
@@ -263,7 +268,7 @@ fn known_needs_both_written_to_and_a_pass() {
     r.sync().unwrap();
     // First sync is silent, so these arrive after it.
     let mut written_no_pass = mail(1, "friend@x.org", T);
-    written_no_pass.auth_results = vec!["mx.example.org; dmarc=fail".into()];
+    written_no_pass.auth_results = vec![format!("{SERVER}; dmarc=fail")];
     let pass_not_written = mail(2, "stranger@x.org", T + 1);
     let both = mail(3, "friend@x.org", T + 2);
     for h in [written_no_pass, pass_not_written, both] {
@@ -282,9 +287,9 @@ fn a_forged_authentication_results_header_is_a_stranger() {
     let mut wrong_id = mail(1, "friend@x.org", T);
     wrong_id.auth_results = vec!["evil.net; dmarc=pass".into()];
     let mut lower = mail(2, "friend@x.org", T + 1);
-    lower.auth_results = vec!["mx.example.org; dmarc=fail".into(), "mx.example.org; dmarc=pass".into()];
+    lower.auth_results = vec![format!("{SERVER}; dmarc=fail"), format!("{SERVER}; dmarc=pass")];
     let mut suffix = mail(3, "friend@x.org", T + 2);
-    suffix.auth_results = vec!["mx.example.org.evil.net; dmarc=pass".into()];
+    suffix.auth_results = vec![format!("{SERVER}.evil.example; dmarc=pass")];
     let control = mail(4, "friend@x.org", T + 3);
     for h in [wrong_id, lower, suffix, control] {
         r.add("INBOX", h);
@@ -506,7 +511,7 @@ fn self_is_proven_by_the_servers_pass_and_not_by_the_from_line() {
     let mut none = mail(2, "me@example.org", T);
     none.auth_results = vec![];
     let mut failing = mail(3, "me@example.org", T + 1);
-    failing.auth_results = vec!["mx.example.org; dmarc=fail".into()];
+    failing.auth_results = vec![format!("{SERVER}; dmarc=fail")];
     let real = mail(4, "me@example.org", T + 2);
     for h in [none, failing, real] {
         r.add("INBOX", h);
@@ -713,9 +718,9 @@ fn a_pass_for_another_domain_or_for_a_message_with_two_froms_is_not_a_pass() {
     r.add("Sent", sent(1, "friend@x.org"));
     r.sync().unwrap();
     let mut other = mail(1, "friend@x.org", T);
-    other.auth_results = vec!["mx.example.org; dmarc=pass header.from=a.example".into()];
+    other.auth_results = vec![format!("{SERVER}; dmarc=pass header.from=a.example")];
     let mut none = mail(2, "friend@x.org", T + 1);
-    none.auth_results = vec!["mx.example.org; dmarc=pass".into()];
+    none.auth_results = vec![format!("{SERVER}; dmarc=pass")];
     let mut two = mail(3, "friend@x.org", T + 2);
     two.from_count = 2;
     let ok = mail(4, "friend@x.org", T + 3);
@@ -811,8 +816,7 @@ fn two_from_fields_are_two_senders_and_nothing_is_vouched_for() {
     let raw = b"From: a@a.example\r\nFrom: b@b.example\r\nSubject: s\r\nAuthentication-Results: mx.example.org; dmarc=pass header.from=a.example\r\n\r\n";
     let h = parse_headers(1, String::new(), T, 10, raw);
     assert_eq!(h.from_count, 2);
-    let from = (h.from_count == 1).then_some(h.from.as_str());
-    assert_eq!(super::auth::authenticated(&h.auth_results, &[], "imap.example.org", "me@example.org", from), super::auth::Auth::Unknown);
+    assert_eq!(super::auth::authenticated(&h, super::profiles::for_host("imap.hostinger.com")), super::auth::Auth::Unknown);
 }
 
 // Finding 3: asking for what is already so does not start a new generation.
@@ -985,7 +989,7 @@ fn a_record_without_its_date_size_or_header_block_is_missing() {
 // Round 5 B: one raw From field naming one mailbox, or no sender is vouched for.
 #[test]
 fn only_one_from_field_naming_one_mailbox_can_be_vouched_for() {
-    let pass = "Authentication-Results: mx.example.org; dmarc=pass header.from=a.example\r\n";
+    let pass = |t: i64| format!("Authentication-Results: {SERVER}; dmarc=pass header.from=a.example\r\n{}", received_line(SERVER, t));
     let cases: [(&str, bool); 5] = [
         ("From: a@a.example\r\n", true),
         ("From: a@a.example\r\nFrom: \r\n", false),
@@ -994,7 +998,7 @@ fn only_one_from_field_naming_one_mailbox_can_be_vouched_for() {
         ("From: team: a@a.example;\r\n", false),
     ];
     for (i, (from, vouched)) in cases.iter().enumerate() {
-        let raw = format!("{from}Subject: s\r\n{pass}\r\n");
+        let raw = format!("{from}Subject: s\r\n{}\r\n", pass(T + i as i64));
         let h = parse_headers(1, String::new(), T + i as i64, 10 + i as u32, raw.as_bytes());
         assert_eq!(h.single_sender(), *vouched, "{from:?}");
         let r = Rig::new(&format!("from{i}"));
@@ -1024,17 +1028,6 @@ fn an_unreadable_stored_signal_and_other_unreadable_state_are_errors() {
     let r = Rig::new("storage2");
     r.db.conn.execute("DROP TABLE status", []).unwrap();
     assert!(r.db.status("a1").is_err());
-}
-
-#[test]
-fn an_accounts_file_that_cannot_be_read_fails_the_sync_instead_of_trusting_the_default() {
-    let (dir, a, world) = adapter("trusted");
-    call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
-    world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
-    std::fs::write(dir.0.join("email.json"), b"{ not a list").unwrap();
-    let out = call(&a, method::SYNC, json!({}));
-    assert_eq!(out["accounts"][0]["ok"], false);
-    assert_eq!(a.call(method::ACK, &json!({"identities": [1]}), &[], &|_| unreachable!()).unwrap_err().code, -32602);
 }
 
 // Round 6, finding 1: a record that is there is a message, whatever its header block says.
@@ -1151,3 +1144,11 @@ fn a_failed_sync_never_sets_the_time_of_the_last_good_sync() {
     assert_eq!(s["last_sync"], good["last_sync"], "a later failure keeps the last good time");
     assert!(s["last_error"].is_string(), "{s}");
 }
+
+/// A `Received` line written by `by` at `t`, in the form the provider uses.
+fn received_line(by: &str, t: i64) -> String {
+    let at = chrono::DateTime::from_timestamp(t, 0).unwrap().format("%a, %d %b %Y %H:%M:%S +0000");
+    format!("Received: from relay.hostinger.io (relay.hostinger.io [192.0.2.10])\r\n\tby {by} (mx.hostinger.com) with ESMTPS id QUEUEID\r\n\tfor <me@account.example>; {at} (UTC)\r\n")
+}
+
+mod vouch;

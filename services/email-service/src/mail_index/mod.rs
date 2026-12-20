@@ -8,6 +8,7 @@
 mod auth;
 mod db;
 mod paging;
+mod profiles;
 mod source;
 mod sync;
 #[cfg(test)]
@@ -40,7 +41,6 @@ pub fn shell_only(peer: Option<yantrik_service_sdk::PeerCred>, m: &str) -> Resul
 
 pub struct MailAdapter {
     path: PathBuf,
-    config: PathBuf,
     connector: Box<dyn Connector>,
     one_sync_at_a_time: Mutex<()>,
 }
@@ -59,45 +59,24 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// `trusted_authserv_ids` per account, read from `email.json` beside the other settings. A file
-/// that does not exist lists none; one that cannot be read or parsed is an error, since the list
-/// replaces the default rule and guessing the default would trust more than the person allowed.
-fn trusted_ids(config: &Path, id: &str, email: &str) -> Result<Vec<String>, String> {
-    let text = match std::fs::read_to_string(config) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("the accounts file could not be read: {e}")),
-    };
-    if text.trim().is_empty() {
-        return Ok(Vec::new());
+/// What was checked for this account's mail server, said plainly. Never "written by".
+fn vouching(imap_host: &str) -> Value {
+    match profiles::for_host(imap_host) {
+        Some(p) => json!({
+            "profile": p.name, "version": p.version,
+            "evidence": "The configured provider, first receiving server, sender domain and arrival times matched. Copied or imported mail can also match these checks.",
+        }),
+        None => json!({
+            "profile": null,
+            "evidence": "No profile for this mail server: every sender is treated as new.",
+        }),
     }
-    let Value::Array(list) = serde_json::from_str::<Value>(&text).map_err(|e| format!("the accounts file could not be parsed: {e}"))? else {
-        return Err("the accounts file is not a list of accounts".to_string());
-    };
-    for entry in list {
-        // A missing id or email is the same account the loader names by `id_for("")`.
-        let eid = entry["id"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string)
-            .unwrap_or_else(|| crate::accounts::id_for(entry["email"].as_str().unwrap_or("")));
-        if eid == id || entry["email"].as_str() == Some(email) {
-            // No `trusted_authserv_ids` key means the person listed none.
-            return match entry.get("trusted_authserv_ids") {
-                None | Some(Value::Null) => Ok(Vec::new()),
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_string).ok_or_else(|| "trusted_authserv_ids holds something that is not text".to_string()))
-                    .collect(),
-                Some(_) => Err("trusted_authserv_ids is not a list".to_string()),
-            };
-        }
-    }
-    Ok(Vec::new())
 }
 
 impl MailAdapter {
     pub fn new(config: &Path, connector: Box<dyn Connector>) -> Self {
         MailAdapter {
             path: config.with_file_name("mail-index.db"),
-            config: config.to_path_buf(),
             connector,
             one_sync_at_a_time: Mutex::new(()),
         }
@@ -179,6 +158,7 @@ impl MailAdapter {
             list.push(json!({
                 "account": a.id, "last_sync": last_sync, "last_error": last_error,
                 "rollover_unreconciled": unreconciled,
+                "vouching": vouching(&a.imap_server),
             }));
         }
         Ok(json!({
@@ -210,23 +190,28 @@ impl MailAdapter {
             if !still_on || now_gen != generation {
                 break;
             }
-            let run = || -> Result<sync::Report, String> {
+            let run = || -> Result<Option<sync::Report>, String> {
                 let full = resolve(&a.id).map_err(|e| e.message)?;
+                // The profile comes from the account that opens the connection. If it is not the
+                // account the list named, this sync is discarded before anything is opened.
+                if full.id != a.id
+                    || !full.email.eq_ignore_ascii_case(&a.email)
+                    || !full.imap_server.eq_ignore_ascii_case(&a.imap_server)
+                    || full.imap_port != a.imap_port
+                {
+                    return Ok(None);
+                }
                 let mut src = self.connector.open(&full)?;
-                let view = AccountView {
-                    id: a.id.clone(),
-                    email: a.email.to_ascii_lowercase(),
-                    imap_host: a.imap_server.clone(),
-                    trusted: trusted_ids(&self.config, &a.id, &a.email)?,
-                };
-                sync::sync_account(&db, &view, &own, src.as_mut(), now(), generation)
+                let view = AccountView::of(&full);
+                sync::sync_account(&db, &view, &own, src.as_mut(), now(), generation).map(Some)
             };
             match run() {
-                Ok(r) if r.disabled => {
+                Ok(None) => results.push(json!({ "account": a.id, "ok": false, "stale": true })),
+                Ok(Some(r)) if r.disabled => {
                     results.push(json!({ "account": a.id, "ok": false, "stale": true }));
                     break;
                 }
-                Ok(r) => {
+                Ok(Some(r)) => {
                     db.set_status(&a.id, now(), None, generation);
                     more |= r.more;
                     total += r.new_signals;

@@ -27,8 +27,15 @@ pub struct Header {
     pub internal_date: i64,
     pub size: u32,
     pub flags: String,
-    /// Every `Authentication-Results` value in the message, top first.
+    /// Every `Authentication-Results` value in the message, top first. Only the first is read.
     pub auth_results: Vec<String>,
+    /// The top `Authentication-Results` header sits above every `Received` header, and there is
+    /// a `Received` header.
+    pub auth_above_received: bool,
+    /// The `by` host of the first (top) `Received` header, `None` when absent or unreadable.
+    pub received_by: Option<String>,
+    /// The date of that `Received` line as a UTC instant, `None` when absent or unparseable.
+    pub received_at: Option<i64>,
     pub list_mail: bool,
     pub has_attachments: bool,
 }
@@ -83,6 +90,18 @@ fn addresses(value: &str) -> (Vec<String>, bool) {
     (out, group)
 }
 
+/// The `by` host and the date of one `Received` value. Comments are dropped first.
+fn received_facts(value: &str) -> (Option<String>, Option<i64>) {
+    let clean = super::auth::strip_quoted(value);
+    let (body, date) = match clean.rsplit_once(';') {
+        Some((b, d)) => (b, mailparse::dateparse(d.trim()).ok()),
+        None => (clean.as_str(), None),
+    };
+    let mut tokens = body.split_whitespace();
+    let by = tokens.find(|t| t.eq_ignore_ascii_case("by")).and_then(|_| tokens.next()).map(str::to_string);
+    (by, date)
+}
+
 /// Read the header block of one message. Never fails: a block that does not parse is still a
 /// message, with the envelope (UID, flags, date, size) and empty parsed fields: no sender, so it
 /// cannot be vouched for.
@@ -102,6 +121,11 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         .or_else(|| first("In-Reply-To").map(|v| bare(&v)).filter(|v| !v.is_empty()))
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| message_id.clone());
+    // Order matters: the provider's result counts only above the first `Received`.
+    let position = |name: &str| headers.iter().position(|h| h.get_key_ref().eq_ignore_ascii_case(name));
+    let (ar, rx) = (position("Authentication-Results"), position("Received"));
+    let auth_above_received = matches!((ar, rx), (Some(a), Some(r)) if a < r);
+    let (received_by, received_at) = first("Received").map(|v| received_facts(&v)).unwrap_or((None, None));
     // Every From field counts: two fields with one mailbox each are two senders, not one.
     let from_parsed: Vec<(Vec<String>, bool)> = all("From").iter().map(|v| addresses(v)).collect();
     let from: Vec<String> = from_parsed.iter().flat_map(|(a, _)| a.clone()).collect();
@@ -122,6 +146,9 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
         size,
         flags,
         auth_results: all("Authentication-Results"),
+        auth_above_received,
+        received_by,
+        received_at,
         list_mail: first("List-Id").is_some()
             || first("List-Unsubscribe").is_some()
             || precedence == "bulk"

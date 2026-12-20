@@ -6,6 +6,7 @@ use yantrik_ipc_contracts::email::{MailAuth, MailSender, MailSignal};
 
 use super::auth::{self, Auth};
 use super::db::{Cursor, Db, Known, MessageRow};
+use super::profiles::{self, Profile};
 use super::source::{Header, MailSource};
 
 pub const PER_CALL: u32 = 500;
@@ -21,9 +22,15 @@ pub const RECONCILE_CAP: u32 = 5000;
 /// What a sync knows about an account.
 pub struct AccountView {
     pub id: String,
-    pub email: String,
-    pub imap_host: String,
-    pub trusted: Vec<String>,
+    /// The provider profile of the host the connection was opened to; none, no voucher.
+    pub profile: Option<&'static Profile>,
+}
+
+impl AccountView {
+    /// From the resolved account that opened the connection.
+    pub fn of(a: &crate::accounts::Account) -> AccountView {
+        AccountView { id: a.id.clone(), profile: profiles::for_host(&a.imap_server) }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -119,10 +126,7 @@ fn plan_mailbox(
     let uv = sel.uidvalidity;
     let server_last = sel.uid_next.saturating_sub(1);
     let cursor = db.cursor(&acct.id, mailbox).map_err(|e| e.to_string())?;
-    let auth_of = |h: &Header| {
-        let from = h.single_sender().then_some(h.from.as_str());
-        auth::authenticated(&h.auth_results, &acct.trusted, &acct.imap_host, &acct.email, from)
-    };
+    let auth_of = |h: &Header| auth::authenticated(h, acct.profile);
 
     // What is read this call, and where the cursor goes. A rollover reads the newest REREAD; if
     // that does not reach known ground the mailbox is *reconciling*: the old rows stay and later
