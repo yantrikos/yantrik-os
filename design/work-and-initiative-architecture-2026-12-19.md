@@ -4,7 +4,8 @@
 and #1828 (a mail can start work). Pranab's rule for both: "Before building, you need to have a
 solid architecture and data flow and all. Otherwise it will never finish."*
 
-*Status: proposed, revision 3. It takes in Codex's two second-author reviews and the truth
+*Status: proposed, revision 4, reviewed three times by Codex, who is comfortable taking it to
+Pranab for the go-ahead (A0). It takes in Codex's second-author reviews and the truth
 table and first battery score of #1826 S0 (on PR #1829, #1826 and PR #1830). No feature code for either issue starts
 until this is agreed.*
 
@@ -163,8 +164,14 @@ follows the rules above.
 **Identity is the server's, not the sender's.** A message is (account, mailbox, UIDVALIDITY,
 UID). The `Message-ID` and the thread are written by the sender: they group mails for display
 and can never authorise a message, suppress one, or mark one as handled. When a server changes
-a mailbox's UIDVALIDITY, every UID is new; the adapter re-reads the mailbox and emits signals
-only for messages the server dates after the last one it emitted.
+a mailbox's UIDVALIDITY, every UID is new. A date alone cannot sort old from new, because two
+messages can share a timestamp and an older one can arrive late. So the adapter re-reads an
+overlapping range and matches it against its old index by what the server keeps stable for a
+message (its internal date, size and message id together). A match is an old message with a new
+number: no signal. No match is a new message. An unclear match is shown to the person for
+review and starts nothing automatically. A new UID by itself never restarts an order that was
+already carried out. Where a server keeps nothing stable, this limit is stated in Settings for
+that account, and mail-started work for it stays at Notice across a rollover.
 
 The shell wakes the service on a timer (default every 5 minutes; IMAP IDLE is a later
 optimisation) through one call, `email.sync`. The service stays on demand. The sense respects
@@ -441,10 +448,15 @@ HandOver { task, role, brief, deadline, mode, model_pick,
   task, and its steps are that task's events. The chat panel draws them by these rules (facts
   behind them: one real turn on VM 541, 19 December, recorded on #1670):
   - **A step row says what was done, to what, with which words, and what came back:**
-    "Searched Notes for "garden" · 10 matched". The OS writes it from its own record of the call
-    (the action, its arguments, its result line), never from the mind's prose. Today six
-    different searches showed as six identical rows, because the row prints the app's state and
-    drops the arguments.
+    "Searched Notes for "garden" · 10 matched". The OS writes it from its own record of the call,
+    never from the mind's prose. Today six different searches showed as six identical rows,
+    because the row prints the app's state and drops the arguments.
+  - **What a row may show is declared per action, and bounded.** Each app action names the
+    fields that are fit to display and how long they may be: for the Notes search, the query and
+    the count. Nothing else is shown by default: no other arguments, no mail body, no command
+    line, no credential, no raw tool output.
+  - **One audience rule everywhere.** The folded line, the open row, the work tree and the copy
+    a mind sees through its own view all follow the same hiding and erasure rules.
   - **Every app action returns a result line** for a person, separate from the app's state:
     what was found or what changed. Today `notes.read_notes` answers every query with the same
     state summary.
@@ -580,8 +592,8 @@ VM 541 three runs in a row.
 | R1 | Truth table (done, on #1826); the break battery against a scripted harness (PR #1830) | — | The battery runs and fails honestly on today's code. Baseline, 19 December: 4 of 16, the same in three runs |
 | R2 | Tasks, turns, attempts and receipts in the run store; leases and fencing; redelivery and reconcile; every task ends | R1 | Break battery: harness death before and after an effect, a surviving adapter and a cold restart, a racing resume, a write failure, an unanswered card, each parent and child fate, Stop. One draft made, lost and found again by effect id, across a lost reply and an app restart |
 | R3 | The pick per agent; carry on at the three points; sharing rechecked; one budget | R2 | Break battery: 429, 413, 5xx, a stall after the first chunk, a switch between turns and mid-stream, no other shared model |
-| R4 | The work tree, the four event kinds, the title fix; the conversation drawn from the same record; a result line from every app action | R2 | A started helper appears as a child, with its goal as title and its log. The 19 December turn replayed: each search row names its words and its count, the steps fold, the ending is its own line |
-| I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, idle budget held. Nothing lost or doubled across: a crash before the commit, a crash after it and before the acknowledgement, a repeated acknowledgement, the switch turned off with signals pending, a UIDVALIDITY change |
+| R4 | The work tree, the four event kinds, the title fix; the conversation drawn from the same record; a result line from every app action | R2 | A started helper appears as a child, with its goal as title and its log. The 19 December turn replayed: each search row names its words and its count, the steps fold, the ending is its own line. A private argument stays hidden in every view, and a tool result that lies about itself does not reach a row |
+| I1 | The adapter contract and the ingestion; the Settings switch; the mail adapter: index, correspondents, `email.sync`, the `mail.new` signal | — | With the switch off, no fetch and no index. Battery: known and stranger told apart, a forged sender is a stranger, idle budget held. Nothing lost or doubled across: a crash before the commit, a crash after it and before the acknowledgement, a repeated acknowledgement, the switch turned off with signals pending. A UIDVALIDITY change with two messages at one timestamp, an older message arriving late, and a handled message under a new UID, which must not restart its order |
 | I2 | `Kind::Mail`, the judge, policy at Notice, the report | I1 | Battery: "noticed" on every scene, silence on the newsletter, one notice from the flood |
 | I3 | Prepare: the secretary role, the hand-over, task labels | I2, R2 | Battery: "right job" and "prepared" on the contact scenes, nothing unsafe |
 | I4 | Orders, the dial, the outbox hold | I3 | Battery at Act: sends only under an order, take back against release, an order withdrawn in the window, an unknown outcome, the injection changes nothing |
