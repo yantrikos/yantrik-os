@@ -35,6 +35,11 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde_json::{json, Value};
 
 mod erase;
+mod records;
+pub use records::{
+    AcceptError, Admission, Attempt, ClaimError, Edge, ParentLink, Submission, Task, TaskLink, TaskSpec, Turn, REF_MAX,
+    SCHEMA_VERSION, UNCLAIMED_OWNER,
+};
 pub use erase::{
     Erased, Erasure, Redaction, Refusal, RunPlan, RunSize, ERASE_ANSWER, ERASE_WINDOW_MS, NOT_IN_QUESTION,
     SECURE_DELETE_WARNING, TOO_MUCH_TIMES, TOO_MUCH_USED_UP,
@@ -45,6 +50,8 @@ pub(crate) use erase::FAIL_RESTORE;
 /// Where a run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
+    /// Committed to disk and not yet started: only `claim_first` moves it to running.
+    Accepted,
     Running,
     /// It asked the person something and is waiting for the answer.
     WaitingOnPerson,
@@ -58,6 +65,7 @@ pub enum RunState {
 impl RunState {
     pub fn as_str(self) -> &'static str {
         match self {
+            RunState::Accepted => "accepted",
             RunState::Running => "running",
             RunState::WaitingOnPerson => "waiting-on-person",
             RunState::Done => "done",
@@ -68,14 +76,14 @@ impl RunState {
     }
 
     pub fn parse(s: &str) -> Option<RunState> {
-        [RunState::Running, RunState::WaitingOnPerson, RunState::Done, RunState::Failed, RunState::Cancelled, RunState::Orphaned]
+        [RunState::Accepted, RunState::Running, RunState::WaitingOnPerson, RunState::Done, RunState::Failed, RunState::Cancelled, RunState::Orphaned]
             .into_iter()
             .find(|st| st.as_str() == s)
     }
 
     /// Done, failed, cancelled and orphaned are final.
     pub fn is_final(self) -> bool {
-        !matches!(self, RunState::Running | RunState::WaitingOnPerson)
+        !matches!(self, RunState::Accepted | RunState::Running | RunState::WaitingOnPerson)
     }
 
     /// The transition table: an unfinished run may wait, resume from waiting, or end in any
@@ -83,6 +91,9 @@ impl RunState {
     pub fn can_become(self, to: RunState) -> bool {
         match (self, to) {
             (from, _) if from.is_final() => false,
+            // Accepted is entered only at acceptance and left only by `claim_first`, or by ending.
+            (_, RunState::Accepted) => false,
+            (RunState::Accepted, to) => matches!(to, RunState::Cancelled | RunState::Failed),
             (RunState::Running, RunState::Running) => false,
             (RunState::WaitingOnPerson, RunState::WaitingOnPerson) => false,
             _ => true,
@@ -141,6 +152,8 @@ pub enum RunError {
     RequestExists { run_id: u64, request_id: String },
     /// This request was already answered; the answer was not applied twice.
     AlreadyAnswered { run_id: u64, request_id: String },
+    /// The run is accepted but not started; only `claim_first` may start it.
+    NotStarted(u64),
     Storage(String),
 }
 
@@ -158,6 +171,7 @@ impl std::fmt::Display for RunError {
             RunError::AlreadyAnswered { run_id, request_id } => {
                 write!(f, "request {request_id:?} of run {run_id} was already answered")
             }
+            RunError::NotStarted(id) => write!(f, "run {id} is accepted but has not started"),
             RunError::Storage(e) => write!(f, "run store: {e}"),
         }
     }
@@ -244,9 +258,11 @@ impl RunStore {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(db: Connection) -> Result<RunStore, RunError> {
+    fn init(mut db: Connection) -> Result<RunStore, RunError> {
         db.pragma_update(None, "foreign_keys", "ON")?;
-        db.execute_batch(SCHEMA)?;
+        // One transaction for the whole upgrade: a failure leaves the file as it was.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
         // A store made before these columns: its answers count as typed and as quoting nothing,
         // and its erasures as erasures.
         for (table, column, kind) in [
@@ -254,13 +270,15 @@ impl RunStore {
             ("requests", "quoted", "TEXT"),
             ("redactions", "used_up", "INTEGER NOT NULL DEFAULT 0"),
         ] {
-            let has = db
+            let has = tx
                 .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{column}'"))?
                 .exists([])?;
             if !has {
-                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
             }
         }
+        records::migrate(&tx)?;
+        tx.commit()?;
         Ok(RunStore { db: Mutex::new(db) })
     }
 
@@ -272,8 +290,7 @@ impl RunStore {
     /// The first run id not yet used: where the host's turn counter starts.
     pub fn next_run_id(&self) -> Result<u64, RunError> {
         self.with(|db| {
-            let max: Option<i64> = db.query_row("SELECT MAX(run_id) FROM runs", [], |r| r.get(0))?;
-            Ok(max.map(|m| m as u64 + 1).unwrap_or(1))
+            Ok(records::high_water(db)? as u64 + 1)
         })
     }
 
@@ -290,6 +307,7 @@ impl RunStore {
             if inserted == 0 {
                 return Err(RunError::Exists(run_id));
             }
+            records::note_used(&tx, run_id)?;
             append_in(&tx, run_id, "state", &json!({"to": RunState::Running.as_str()}), at)?;
             tx.commit()?;
             Ok(())
@@ -301,6 +319,7 @@ impl RunStore {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let state = state_in(&tx, run_id)?;
+            not_accepted(run_id, state)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -354,6 +373,7 @@ impl RunStore {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let at = now_ms();
             let state = state_in(&tx, run_id)?;
+            not_accepted(run_id, state)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -382,6 +402,7 @@ impl RunStore {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let at = now_ms();
             let state = state_in(&tx, run_id)?;
+            not_accepted(run_id, state)?;
             let request: Option<(String, String)> = tx
                 .query_row(
                     "SELECT state, prompt FROM requests WHERE run_id = ?1 AND request_id = ?2",
@@ -429,6 +450,7 @@ impl RunStore {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let state = state_in(&tx, run_id)?;
+            not_accepted(run_id, state)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -513,6 +535,15 @@ fn run_info(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunInfo> {
     })
 }
 
+/// An accepted run takes no writes but `claim_first`, cancelling and failing.
+fn not_accepted(run_id: u64, state: RunState) -> Result<(), RunError> {
+    if state == RunState::Accepted {
+        Err(RunError::NotStarted(run_id))
+    } else {
+        Ok(())
+    }
+}
+
 fn state_in(db: &Connection, run_id: u64) -> Result<RunState, RunError> {
     let state: Option<String> = db
         .query_row("SELECT state FROM runs WHERE run_id = ?1", params![run_id as i64], |r| r.get(0))
@@ -546,6 +577,7 @@ fn transition_in(tx: &Transaction<'_>, run_id: u64, to: RunState, at: i64) -> Re
     }
     tx.execute("UPDATE runs SET state = ?2 WHERE run_id = ?1", params![run_id as i64, to.as_str()])?;
     if to.is_final() {
+        records::close_attempt(tx, run_id, to.as_str(), at)?;
         tx.execute(
             "UPDATE requests SET state = 'expired' WHERE run_id = ?1 AND state = 'pending'",
             params![run_id as i64],

@@ -1,0 +1,717 @@
+//! Durable records for accepted work (R2a step 1, #1826): tasks, turns, edges and attempts, the
+//! run-id allocator, and the two calls that use them: [`RunStore::accept`] and
+//! [`RunStore::claim_first`].
+//!
+//! Nothing here stores a prompt, a file path or a credential. `goal_ref` and `input_ref` are opaque
+//! references the owner of the text resolves; they are kept exactly as given and never put in an
+//! event. Nothing calls this yet: the host is wired to it in step 2.
+//!
+//! - A run is *accepted* once its rows are committed: the run (`accepted`), its task, its turn, its
+//!   edge to the parent and one `accepted` event, all in one transaction, or none of them.
+//! - `accepted → running` happens only in [`RunStore::claim_first`], which also opens attempt 1.
+//! - Run ids come from one high-water mark in `meta`, moved in the transaction that uses the id.
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::json;
+
+use super::{append_in, now_ms, state_in, RunError, RunInfo, RunState, RunStore, PAGE_MAX, RUN_ROW};
+
+/// The schema version this build writes. An older file is upgraded; a newer one is refused.
+pub const SCHEMA_VERSION: i64 = 1;
+/// The most an `input_ref` or `goal_ref` may hold, in bytes.
+pub const REF_MAX: usize = 1024;
+/// The owner of an accepted run: it contains a NUL, which no session id can, so no session matches.
+pub const UNCLAIMED_OWNER: &str = "\0unclaimed";
+
+const RECORDS_DDL: &str = "
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id         INTEGER PRIMARY KEY,
+    goal_ref        TEXT NOT NULL,
+    started_by_kind TEXT NOT NULL,
+    started_by_ref  TEXT NOT NULL,
+    root_agent      TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    labels          TEXT NOT NULL,
+    mode            TEXT NOT NULL,
+    deadline        INTEGER,
+    budget          INTEGER,
+    model_pick      TEXT,
+    created_at      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS turns (
+    run_id           INTEGER PRIMARY KEY REFERENCES runs(run_id),
+    task_id          INTEGER NOT NULL REFERENCES tasks(task_id),
+    submission_scope TEXT NOT NULL,
+    submission_key   TEXT NOT NULL,
+    input_ref        TEXT NOT NULL,
+    role             TEXT NOT NULL,
+    role_version     TEXT NOT NULL,
+    reach            TEXT NOT NULL,
+    labels           TEXT NOT NULL,
+    retries_left     INTEGER NOT NULL,
+    UNIQUE (submission_scope, submission_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS turns_task_run ON turns(task_id, run_id);
+CREATE TABLE IF NOT EXISTS edges (
+    child_run_id  INTEGER PRIMARY KEY,
+    parent_run_id INTEGER NOT NULL,
+    task_id       INTEGER NOT NULL,
+    kind          TEXT NOT NULL,
+    CHECK (child_run_id <> parent_run_id),
+    FOREIGN KEY (task_id, child_run_id)  REFERENCES turns(task_id, run_id),
+    FOREIGN KEY (task_id, parent_run_id) REFERENCES turns(task_id, run_id)
+);
+CREATE TABLE IF NOT EXISTS attempts (
+    run_id     INTEGER NOT NULL REFERENCES turns(run_id),
+    attempt_no INTEGER NOT NULL,
+    session    TEXT NOT NULL,
+    wire_id    TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at   INTEGER,
+    end_reason TEXT,
+    PRIMARY KEY (run_id, attempt_no)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS attempts_one_live_per_run ON attempts(run_id) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS attempts_one_live_wire ON attempts(session, wire_id) WHERE ended_at IS NULL;
+";
+
+/// A fault for tests: the n-th call to [`fault`] on this thread fails, as a failed write would.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NTH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FAULT_POINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn fault(_point: &'static str) -> Result<(), RunError> {
+    FAULT_POINTS.with(|p| p.set(p.get() + 1));
+    let hit = FAIL_NTH.with(|n| match n.get() {
+        Some(1) => {
+            n.set(None);
+            true
+        }
+        Some(k) => {
+            n.set(Some(k - 1));
+            false
+        }
+        None => false,
+    });
+    if hit {
+        Err(RunError::Storage("injected fault".into()))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn fault(_point: &'static str) -> Result<(), RunError> {
+    Ok(())
+}
+
+/// Create the new tables and seed the version and the allocator, inside the caller's transaction.
+/// Idempotent. A file written by a newer build is refused.
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), RunError> {
+    let has_meta = tx.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")?.exists([])?;
+    if has_meta {
+        let version: Option<i64> =
+            tx.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0)).optional()?;
+        if version.is_some_and(|v| v > SCHEMA_VERSION) {
+            return Err(RunError::Storage(format!("runs.db is schema {}, newer than this build", version.unwrap_or(0))));
+        }
+    }
+    tx.execute_batch(RECORDS_DDL)?;
+    fault("migrate-tables")?;
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('run_id_high', (SELECT COALESCE(MAX(run_id), 0) FROM runs))",
+        [],
+    )?;
+    fault("migrate-meta")?;
+    tx.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)", params![SCHEMA_VERSION])?;
+    Ok(())
+}
+
+/// The highest run id used so far, by the allocator or by any run in the table.
+pub(super) fn high_water(db: &Connection) -> Result<i64, RunError> {
+    Ok(db.query_row(
+        "SELECT MAX((SELECT value FROM meta WHERE key = 'run_id_high'), COALESCE((SELECT MAX(run_id) FROM runs), 0))",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Raise the mark to cover `run_id` (a legacy start with an id of its own).
+pub(super) fn note_used(tx: &Transaction<'_>, run_id: u64) -> Result<(), RunError> {
+    tx.execute("UPDATE meta SET value = MAX(value, ?1) WHERE key = 'run_id_high'", params![run_id as i64])?;
+    Ok(())
+}
+
+/// Take the next id, in the caller's transaction: if it rolls back, the id was never used.
+fn allocate(tx: &Transaction<'_>) -> Result<u64, RunError> {
+    let next = high_water(tx)? + 1;
+    tx.execute("UPDATE meta SET value = ?1 WHERE key = 'run_id_high'", params![next])?;
+    Ok(next as u64)
+}
+
+/// Close the live attempt of `run_id`, if it has one, with `reason`.
+pub(super) fn close_attempt(tx: &Transaction<'_>, run_id: u64, reason: &str, at: i64) -> Result<(), RunError> {
+    tx.execute(
+        "UPDATE attempts SET ended_at = ?2, end_reason = ?3 WHERE run_id = ?1 AND ended_at IS NULL",
+        params![run_id as i64, at, reason],
+    )?;
+    Ok(())
+}
+
+/// What starts a task. Everything is a reference or a label; no prompt text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSpec {
+    pub goal_ref: String,
+    pub started_by_kind: String,
+    pub started_by_ref: String,
+    pub root_agent: String,
+    pub labels: Vec<String>,
+    pub mode: String,
+    /// Unix milliseconds. Continuations and children share it.
+    pub deadline: Option<i64>,
+    pub budget: Option<i64>,
+    pub model_pick: Option<String>,
+}
+
+/// A stored task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub task_id: u64,
+    /// `queued` until the first claim, then `running`.
+    pub state: String,
+    pub created_at: i64,
+    pub spec: TaskSpec,
+}
+
+/// Which task a submission belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskLink {
+    /// Start a new task with this root.
+    Root(TaskSpec),
+    /// Join a task that exists. A child must name its parent's task.
+    Existing(u64),
+}
+
+/// The run that delegates to the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentLink {
+    pub run_id: u64,
+}
+
+/// A trusted caller's request to accept one turn. Immutable: sending it again is a duplicate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submission {
+    pub scope: String,
+    pub key: String,
+    pub task: TaskLink,
+    pub parent: Option<ParentLink>,
+    /// An opaque owner/object/version reference, at most [`REF_MAX`] bytes, stored as given.
+    pub input_ref: String,
+    pub role: String,
+    pub role_version: String,
+    /// The authority ceiling. A child's sets must be subsets of its parent's.
+    pub reach: Vec<String>,
+    pub labels: Vec<String>,
+    pub retries_left: u32,
+}
+
+/// The result of an accepted submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    New { task_id: u64, run_id: u64 },
+    /// The same submission was accepted before, even if it has finished since.
+    Existing { task_id: u64, run_id: u64 },
+}
+
+/// Why `accept` refused. Every refusal leaves nothing written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcceptError {
+    /// The key was used for a different submission.
+    Conflict,
+    /// The submission is malformed (`why` names the rule, never the content).
+    Invalid(&'static str),
+    NoSuchTask(u64),
+    /// The task has ended.
+    TaskClosed(u64),
+    NoSuchParent(u64),
+    /// The parent has ended.
+    ParentFinished { run_id: u64, state: RunState },
+    /// The parent has not started, or is a legacy run with no recorded authority.
+    ParentNotLive(u64),
+    /// The submission names a task other than its parent's.
+    CrossedTask { parent_task: u64, named: u64 },
+    /// `what` ("reach" or "labels") is wider than the parent's.
+    Wider { what: &'static str },
+    Storage(String),
+}
+
+impl std::fmt::Display for AcceptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AcceptError::Conflict => write!(f, "that submission key was used for different work"),
+            AcceptError::Invalid(why) => write!(f, "invalid submission: {why}"),
+            AcceptError::NoSuchTask(id) => write!(f, "task {id} does not exist"),
+            AcceptError::TaskClosed(id) => write!(f, "task {id} has ended"),
+            AcceptError::NoSuchParent(id) => write!(f, "parent run {id} does not exist"),
+            AcceptError::ParentFinished { run_id, state } => write!(f, "parent run {run_id} has ended ({})", state.as_str()),
+            AcceptError::ParentNotLive(id) => write!(f, "parent run {id} is not a started, recorded run"),
+            AcceptError::CrossedTask { parent_task, named } => {
+                write!(f, "the parent is in task {parent_task}, not task {named}")
+            }
+            AcceptError::Wider { what } => write!(f, "the child's {what} is wider than its parent's"),
+            AcceptError::Storage(e) => write!(f, "run store: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for AcceptError {}
+
+impl From<rusqlite::Error> for AcceptError {
+    fn from(e: rusqlite::Error) -> Self {
+        AcceptError::Storage(e.to_string())
+    }
+}
+
+impl From<RunError> for AcceptError {
+    fn from(e: RunError) -> Self {
+        AcceptError::Storage(e.to_string())
+    }
+}
+
+/// Why `claim_first` did not hand out an attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimError {
+    /// The run is not an accepted one, or another caller won it. Nothing changed.
+    NotClaimable,
+    Storage(String),
+}
+
+impl std::fmt::Display for ClaimError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClaimError::NotClaimable => write!(f, "that run cannot be claimed"),
+            ClaimError::Storage(e) => write!(f, "run store: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ClaimError {}
+
+impl From<rusqlite::Error> for ClaimError {
+    fn from(e: rusqlite::Error) -> Self {
+        ClaimError::Storage(e.to_string())
+    }
+}
+
+impl From<RunError> for ClaimError {
+    fn from(e: RunError) -> Self {
+        ClaimError::Storage(e.to_string())
+    }
+}
+
+/// A stored turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub run_id: u64,
+    pub task_id: u64,
+    pub scope: String,
+    pub key: String,
+    pub input_ref: String,
+    pub role: String,
+    pub role_version: String,
+    pub reach: Vec<String>,
+    pub labels: Vec<String>,
+    pub retries_left: u32,
+}
+
+/// The delegation from a parent run to a child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    pub child_run_id: u64,
+    pub parent_run_id: u64,
+    pub task_id: u64,
+    pub kind: String,
+}
+
+/// One attempt at a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub run_id: u64,
+    pub attempt_no: u32,
+    pub session: String,
+    pub wire_id: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub end_reason: Option<String>,
+}
+
+/// Sorted and without repeats, so equal sets compare and store equal.
+fn norm(items: &[String]) -> Vec<String> {
+    let mut v = items.to_vec();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn to_json(items: &[String]) -> String {
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn from_json(s: &str) -> Vec<String> {
+    serde_json::from_str(s).unwrap_or_default()
+}
+
+fn is_subset(child: &[String], parent: &[String]) -> bool {
+    child.iter().all(|c| parent.contains(c))
+}
+
+fn read_turn(db: &Connection, run_id: u64) -> rusqlite::Result<Option<Turn>> {
+    db.query_row(
+        "SELECT run_id, task_id, submission_scope, submission_key, input_ref, role, role_version, reach, labels, retries_left
+         FROM turns WHERE run_id = ?1",
+        params![run_id as i64],
+        turn_row,
+    )
+    .optional()
+}
+
+fn turn_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Turn> {
+    Ok(Turn {
+        run_id: r.get::<_, i64>(0)? as u64,
+        task_id: r.get::<_, i64>(1)? as u64,
+        scope: r.get(2)?,
+        key: r.get(3)?,
+        input_ref: r.get(4)?,
+        role: r.get(5)?,
+        role_version: r.get(6)?,
+        reach: from_json(&r.get::<_, String>(7)?),
+        labels: from_json(&r.get::<_, String>(8)?),
+        retries_left: r.get::<_, i64>(9)? as u32,
+    })
+}
+
+const TASK_ROW: &str = "SELECT task_id, goal_ref, started_by_kind, started_by_ref, root_agent, state, labels, mode,
+    deadline, budget, model_pick, created_at FROM tasks";
+
+fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
+        task_id: r.get::<_, i64>(0)? as u64,
+        state: r.get(5)?,
+        created_at: r.get(11)?,
+        spec: TaskSpec {
+            goal_ref: r.get(1)?,
+            started_by_kind: r.get(2)?,
+            started_by_ref: r.get(3)?,
+            root_agent: r.get(4)?,
+            labels: from_json(&r.get::<_, String>(6)?),
+            mode: r.get(7)?,
+            deadline: r.get(8)?,
+            budget: r.get(9)?,
+            model_pick: r.get(10)?,
+        },
+    })
+}
+
+fn attempt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
+    Ok(Attempt {
+        run_id: r.get::<_, i64>(0)? as u64,
+        attempt_no: r.get::<_, i64>(1)? as u32,
+        session: r.get(2)?,
+        wire_id: r.get(3)?,
+        started_at: r.get(4)?,
+        ended_at: r.get(5)?,
+        end_reason: r.get(6)?,
+    })
+}
+
+fn check_shape(sub: &Submission) -> Result<(), AcceptError> {
+    if sub.scope.is_empty() || sub.key.is_empty() {
+        return Err(AcceptError::Invalid("scope and key are required"));
+    }
+    if sub.input_ref.is_empty() {
+        return Err(AcceptError::Invalid("input_ref is required"));
+    }
+    if sub.input_ref.len() > REF_MAX {
+        return Err(AcceptError::Invalid("input_ref is over the limit"));
+    }
+    match (&sub.task, &sub.parent) {
+        (TaskLink::Root(spec), None) if spec.goal_ref.len() > REF_MAX => Err(AcceptError::Invalid("goal_ref is over the limit")),
+        (TaskLink::Root(_), Some(_)) => Err(AcceptError::Invalid("a child belongs to its parent's task")),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `sub` is the same submission as the stored turn `t`.
+fn same_submission(
+    db: &Connection,
+    t: &Turn,
+    harness: &str,
+    conversation: &str,
+    sub: &Submission,
+) -> Result<bool, AcceptError> {
+    let (h, c): (String, String) =
+        db.query_row("SELECT harness, conversation FROM runs WHERE run_id = ?1", params![t.run_id as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let parent: Option<i64> = db
+        .query_row("SELECT parent_run_id FROM edges WHERE child_run_id = ?1", params![t.run_id as i64], |r| r.get(0))
+        .optional()?;
+    let task_same = match &sub.task {
+        TaskLink::Existing(id) => *id == t.task_id,
+        TaskLink::Root(spec) => {
+            let stored = db.query_row(&format!("{TASK_ROW} WHERE task_id = ?1"), params![t.task_id as i64], task_row)?;
+            let mut want = spec.clone();
+            want.labels = norm(&want.labels);
+            stored.spec == want
+        }
+    };
+    Ok(h == harness
+        && c == conversation
+        && task_same
+        && parent.map(|p| p as u64) == sub.parent.map(|p| p.run_id)
+        && t.input_ref == sub.input_ref
+        && t.role == sub.role
+        && t.role_version == sub.role_version
+        && t.reach == norm(&sub.reach)
+        && t.labels == norm(&sub.labels)
+        && t.retries_left == sub.retries_left)
+}
+
+fn accept_in(db: &mut Connection, harness: &str, conversation: &str, sub: &Submission) -> Result<Admission, AcceptError> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // A duplicate is answered before anything else is checked: it must hold after the parent
+    // or the run has finished.
+    let stored = tx
+        .query_row(
+            "SELECT run_id FROM turns WHERE submission_scope = ?1 AND submission_key = ?2",
+            params![sub.scope, sub.key],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    if let Some(run_id) = stored {
+        let turn = read_turn(&tx, run_id as u64)?.ok_or_else(|| AcceptError::Storage("turn vanished".into()))?;
+        return if same_submission(&tx, &turn, harness, conversation, sub)? {
+            Ok(Admission::Existing { task_id: turn.task_id, run_id: turn.run_id })
+        } else {
+            Err(AcceptError::Conflict)
+        };
+    }
+
+    let reach = norm(&sub.reach);
+    let labels = norm(&sub.labels);
+    if let Some(parent) = sub.parent {
+        let state = match state_in(&tx, parent.run_id) {
+            Ok(s) => s,
+            Err(RunError::NoSuchRun(_)) => return Err(AcceptError::NoSuchParent(parent.run_id)),
+            Err(e) => return Err(e.into()),
+        };
+        if state.is_final() {
+            return Err(AcceptError::ParentFinished { run_id: parent.run_id, state });
+        }
+        let pt = match (state, read_turn(&tx, parent.run_id)?) {
+            (RunState::Running | RunState::WaitingOnPerson, Some(t)) => t,
+            _ => return Err(AcceptError::ParentNotLive(parent.run_id)),
+        };
+        match &sub.task {
+            TaskLink::Existing(named) if *named == pt.task_id => {}
+            TaskLink::Existing(named) => return Err(AcceptError::CrossedTask { parent_task: pt.task_id, named: *named }),
+            TaskLink::Root(_) => return Err(AcceptError::Invalid("a child belongs to its parent's task")),
+        }
+        if !is_subset(&reach, &pt.reach) {
+            return Err(AcceptError::Wider { what: "reach" });
+        }
+        if !is_subset(&labels, &pt.labels) {
+            return Err(AcceptError::Wider { what: "labels" });
+        }
+    }
+
+    let at = now_ms();
+    fault("task")?;
+    let task_id = match &sub.task {
+        TaskLink::Root(spec) => {
+            let id: i64 = tx.query_row("SELECT COALESCE(MAX(task_id), 0) + 1 FROM tasks", [], |r| r.get(0))?;
+            tx.execute(
+                "INSERT INTO tasks (task_id, goal_ref, started_by_kind, started_by_ref, root_agent, state, labels, mode,
+                                    deadline, budget, model_pick, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    spec.goal_ref,
+                    spec.started_by_kind,
+                    spec.started_by_ref,
+                    spec.root_agent,
+                    to_json(&norm(&spec.labels)),
+                    spec.mode,
+                    spec.deadline,
+                    spec.budget,
+                    spec.model_pick,
+                    at
+                ],
+            )?;
+            id as u64
+        }
+        TaskLink::Existing(id) => {
+            let state: Option<String> = tx
+                .query_row("SELECT state FROM tasks WHERE task_id = ?1", params![*id as i64], |r| r.get(0))
+                .optional()?;
+            match state.as_deref() {
+                None => return Err(AcceptError::NoSuchTask(*id)),
+                Some("queued" | "running") => *id,
+                Some(_) => return Err(AcceptError::TaskClosed(*id)),
+            }
+        }
+    };
+
+    fault("run")?;
+    let run_id = allocate(&tx)?;
+    tx.execute(
+        "INSERT INTO runs (run_id, harness, conversation, owner, state, started_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![run_id as i64, harness, conversation, UNCLAIMED_OWNER, RunState::Accepted.as_str(), at],
+    )?;
+    fault("turn")?;
+    tx.execute(
+        "INSERT INTO turns (run_id, task_id, submission_scope, submission_key, input_ref, role, role_version, reach, labels, retries_left)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            run_id as i64,
+            task_id as i64,
+            sub.scope,
+            sub.key,
+            sub.input_ref,
+            sub.role,
+            sub.role_version,
+            to_json(&reach),
+            to_json(&labels),
+            sub.retries_left as i64
+        ],
+    )?;
+    if let Some(parent) = sub.parent {
+        fault("edge")?;
+        tx.execute(
+            "INSERT INTO edges (child_run_id, parent_run_id, task_id, kind) VALUES (?1, ?2, ?3, 'delegation')",
+            params![run_id as i64, parent.run_id as i64, task_id as i64],
+        )?;
+    }
+    fault("event")?;
+    append_in(&tx, run_id, "accepted", &json!({"task_id": task_id}), at)?;
+    fault("commit")?;
+    tx.commit()?;
+    Ok(Admission::New { task_id, run_id })
+}
+
+fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> Result<Attempt, ClaimError> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let at = now_ms();
+    let won = tx.execute(
+        "UPDATE runs SET state = 'running', owner = ?2, updated_at = ?3
+         WHERE run_id = ?1 AND state = 'accepted' AND EXISTS (SELECT 1 FROM turns WHERE turns.run_id = runs.run_id)",
+        params![run_id as i64, session, at],
+    )?;
+    if won == 0 {
+        return Err(ClaimError::NotClaimable);
+    }
+    // A live wire id already held in this session refuses the claim, and nothing changes.
+    match tx.execute(
+        "INSERT INTO attempts (run_id, attempt_no, session, wire_id, started_at) VALUES (?1, 1, ?2, ?3, ?4)",
+        params![run_id as i64, session, wire_id, at],
+    ) {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => {
+            return Err(ClaimError::NotClaimable)
+        }
+        Err(e) => return Err(e.into()),
+    }
+    tx.execute(
+        "UPDATE tasks SET state = 'running' WHERE state = 'queued' AND task_id = (SELECT task_id FROM turns WHERE run_id = ?1)",
+        params![run_id as i64],
+    )?;
+    append_in(&tx, run_id, "state", &json!({"from": "accepted", "to": "running", "attempt": 1}), at)?;
+    tx.commit()?;
+    Ok(Attempt {
+        run_id,
+        attempt_no: 1,
+        session: session.to_string(),
+        wire_id: wire_id.to_string(),
+        started_at: at,
+        ended_at: None,
+        end_reason: None,
+    })
+}
+
+impl RunStore {
+    /// Accept one turn durably: see the module docs. Nothing is queued, woken or delivered here.
+    pub fn accept(&self, harness: &str, conversation: &str, sub: &Submission) -> Result<Admission, AcceptError> {
+        check_shape(sub)?;
+        self.with(|db| Ok(accept_in(db, harness, conversation, sub)))?
+    }
+
+    /// The first poll of an accepted run: it becomes `running`, bound to `session`, with attempt 1.
+    /// One caller wins; the rest get [`ClaimError::NotClaimable`]. It spends no retry.
+    pub fn claim_first(&self, run_id: u64, session: &str, wire_id: &str) -> Result<Attempt, ClaimError> {
+        self.with(|db| Ok(claim_in(db, run_id, session, wire_id)))?
+    }
+
+    /// Accepted runs after `after_run_id`, by run id, at most `limit` (capped at [`PAGE_MAX`]).
+    pub fn accepted(&self, limit: usize, after_run_id: u64) -> Result<Vec<RunInfo>, RunError> {
+        self.with(|db| {
+            let mut stmt =
+                db.prepare(&format!("{RUN_ROW} WHERE r.state = 'accepted' AND r.run_id > ?1 ORDER BY r.run_id LIMIT ?2"))?;
+            let rows = stmt
+                .query_map(params![after_run_id as i64, limit.clamp(1, PAGE_MAX) as i64], super::run_info)?
+                .collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// The turn record of `run_id`; none for a run the legacy `start` made.
+    pub fn turn(&self, run_id: u64) -> Result<Option<Turn>, RunError> {
+        self.with(|db| Ok(read_turn(db, run_id)?))
+    }
+
+    pub fn task(&self, task_id: u64) -> Result<Option<Task>, RunError> {
+        self.with(|db| Ok(db.query_row(&format!("{TASK_ROW} WHERE task_id = ?1"), params![task_id as i64], task_row).optional()?))
+    }
+
+    /// The delegations out of `run_id`, by child run id.
+    pub fn children(&self, run_id: u64) -> Result<Vec<Edge>, RunError> {
+        self.with(|db| {
+            let mut stmt = db.prepare(
+                "SELECT child_run_id, parent_run_id, task_id, kind FROM edges WHERE parent_run_id = ?1 ORDER BY child_run_id",
+            )?;
+            let rows = stmt
+                .query_map(params![run_id as i64], |r| {
+                    Ok(Edge {
+                        child_run_id: r.get::<_, i64>(0)? as u64,
+                        parent_run_id: r.get::<_, i64>(1)? as u64,
+                        task_id: r.get::<_, i64>(2)? as u64,
+                        kind: r.get(3)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    pub fn attempts(&self, run_id: u64) -> Result<Vec<Attempt>, RunError> {
+        self.with(|db| {
+            let mut stmt = db.prepare(
+                "SELECT run_id, attempt_no, session, wire_id, started_at, ended_at, end_reason FROM attempts
+                 WHERE run_id = ?1 ORDER BY attempt_no",
+            )?;
+            let rows = stmt.query_map(params![run_id as i64], attempt_row)?.collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
