@@ -162,7 +162,7 @@ impl Rig {
     }
     fn sync(&self) -> Result<usize, String> {
         let mut src = Fake { world: self.world.clone(), selected: String::new(), fetched: Default::default() };
-        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T, self.db.generation()).map(|r| r.new_signals)
+        sync_account(&self.db, &view(), &["me@example.org".to_string()], &mut src, T, self.db.state().1).map(|r| r.new_signals)
     }
     fn pending(&self) -> Vec<Value> {
         self.db.pending(50).unwrap()
