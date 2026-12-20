@@ -299,6 +299,10 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             crate::timer_census::tick(concat!(file!(), ":", line!()));
             agents::store().save_if_due();
             let seen = Seen::now();
+            // A queued Stop is final even when there is no harness to report it.
+            if let Some(host) = super::harness::host() {
+                agents::durable::sweep(host);
+            }
             sync_with_host(&seen);
             // A terminal job sitting at its prompt waits on the person exactly like an approval
             // card does (#182): its row goes to WaitingForYou, and the Active list sorts it top.
@@ -461,7 +465,6 @@ fn recovery_notices(host: &yantrik_harness::Host) {
 
 fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
-    agents::durable::sweep(host);
     recovery_notices(host);
     for r in agents::durable::take_restored(host) {
         let mut meta = feed::meta_for(&r.agent);

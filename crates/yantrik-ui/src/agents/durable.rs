@@ -66,7 +66,11 @@ fn owner(inputs: &dyn Inputs) -> Option<&Owner> {
 /// is reconciled before the next host opens. An idle desktop does no SQL.
 pub(crate) fn sweep(host: &Host) {
     if let Some(owner) = host.input_owner().and_then(owner) {
-        owner.sweep(host.take_retired_inputs());
+        let retired = host.take_retired_inputs();
+        if let Some(db) = host.run_store() {
+            owner.recovery.settle_stops(&db, retired);
+        }
+        owner.sweep(retired);
     }
 }
 
@@ -105,6 +109,10 @@ fn submit(
 
 fn unavailable() -> AcceptError {
     AcceptError::Storage("could not save the shell input".into())
+}
+
+fn scope(id: &AgentId) -> String {
+    format!("shell-v1/{id}")
 }
 
 impl Owner {
@@ -184,7 +192,7 @@ impl Owner {
             model_pick,
         }));
         Ok(Submission {
-            scope: format!("shell-v1/{}", meta.id),
+            scope: scope(&meta.id),
             key, task, input_ref, reach, labels,
             parent: parent.map(|p| ParentLink { run_id: p.run_id() }),
             role: policy::role_id(meta.role.as_ref()).into(),

@@ -455,3 +455,4 @@ fn temporary_read_failure_does_not_erase_or_report_a_search_limit() {
 }
 
 mod recovery;
+mod labels;

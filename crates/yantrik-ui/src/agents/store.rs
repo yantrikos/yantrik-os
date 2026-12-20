@@ -358,7 +358,7 @@ impl Store {
         if state == State::HarnessGone {
             // Its open calls are settled and its turn is over: nothing it started will report back.
             if agent.open_turn().is_some() {
-                settle_turn(agent, false, now, Some("Its harness stopped answering."));
+                settle_turn(agent, false, now, Some(HARNESS_GONE));
             }
         }
         set_state(agent, state, now);
@@ -1731,6 +1731,7 @@ fn serialize(agent: &Agent) -> String {
     out
 }
 
+const HARNESS_GONE: &str = "Its harness stopped answering.";
 const INTERRUPTED: &str = "The shell stopped while this turn was running.";
 
 /// Read one agent back. `None` when the first line is not an agent: the file is not ours.

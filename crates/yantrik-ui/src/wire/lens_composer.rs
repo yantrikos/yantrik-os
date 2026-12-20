@@ -17,6 +17,14 @@ pub fn publish(ui: &App) {
         crate::agents::stopped::settle(host);
     }
     let composer = Composer::active();
+    let header = ui.global::<crate::LensRecovery>();
+    let (id, name) = composer.recovered_header();
+    if header.get_mind_name() != name {
+        header.set_mind_name(name.into());
+    }
+    if header.get_mind_id() != id {
+        header.set_mind_id(id.into());
+    }
     let g = ui.global::<AgentsState>();
     let mode = composer.mode().word();
     if g.get_lens_composer_mode() != mode {

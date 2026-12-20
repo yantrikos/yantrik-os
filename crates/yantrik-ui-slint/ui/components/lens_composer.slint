@@ -3,6 +3,12 @@
 
 import { ChatComposer } from "chat_composer.slint";
 
+// Display only. The picker still selects the mind for new messages.
+export global LensRecovery {
+    in-out property <string> mind-id: "";
+    in-out property <string> mind-name: "";
+}
+
 export global LensStop {
     // "" no turn running, "running" shows Stop, "stopping" from the press until the mind closes
     // the turn.

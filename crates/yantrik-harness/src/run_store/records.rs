@@ -931,6 +931,20 @@ impl RunStore {
         })
     }
 
+    /// A cancelled submission that no adapter ever held needs no acknowledgement.
+    /// The scoped key survives a restart and cannot alias a reused run number.
+    pub fn cancelled_before_delivery(&self, scope: &str, key: &str) -> Result<bool, RunError> {
+        self.with(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns t JOIN runs r USING(run_id)
+                 WHERE t.submission_scope = ?1 AND t.submission_key = ?2 AND r.state = 'cancelled'
+                 AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.run_id = t.run_id))",
+                params![scope, key],
+                |row| row.get(0),
+            ).map_err(Into::into)
+        })
+    }
+
     /// Stop through a queue position atomically. A concurrent claim must never
     /// be mistaken for cancellation of work that was still waiting.
     pub(crate) fn cancel_accepted(&self, ids: &[u64]) -> Result<(), RunError> {
