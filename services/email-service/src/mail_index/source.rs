@@ -83,9 +83,12 @@ fn addresses(value: &str) -> (Vec<String>, bool) {
     (out, group)
 }
 
-/// Read the header block of one message. A block that cannot be read at all is not a record.
-pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw: &[u8]) -> Option<Header> {
-    let (headers, _) = mailparse::parse_headers(raw).ok()?;
+/// Read the header block of one message. Never fails: a block that does not parse is still a
+/// message, with the envelope (UID, flags, date, size) and empty parsed fields: no sender, so it
+/// cannot be vouched for.
+pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw: &[u8]) -> Header {
+    // Unreadable block: no headers, by design (see above).
+    let headers = mailparse::parse_headers(raw).map(|(h, _)| h).unwrap_or_default();
     let first = |name: &str| {
         headers.iter().find(|h| h.get_key_ref().eq_ignore_ascii_case(name)).map(|h| h.get_value())
     };
@@ -104,7 +107,7 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
     let from: Vec<String> = from_parsed.iter().flat_map(|(a, _)| a.clone()).collect();
     let content_type = first("Content-Type").unwrap_or_default().to_ascii_lowercase();
     let precedence = first("Precedence").unwrap_or_default().trim().to_ascii_lowercase();
-    Some(Header {
+    Header {
         uid,
         message_id,
         thread_key,
@@ -124,7 +127,7 @@ pub fn parse_headers(uid: u32, flags: String, internal_date: i64, size: u32, raw
             || precedence == "bulk"
             || precedence == "list",
         has_attachments: content_type.starts_with("multipart/mixed") || content_type.starts_with("multipart/report"),
-    })
+    }
 }
 
 // ── The real source ──────────────────────────────────────────────────
@@ -161,11 +164,12 @@ fn fetched_of<'a>(fetched: impl Iterator<Item = &'a imap::types::Fetch>) -> Vec<
         .collect()
 }
 
-/// A record is a message only with its header block, internal date and size, and a header block
-/// that reads. Anything less is a UID with no header, which a listed UID cannot be satisfied by.
+/// A record is a message when the server sent its header block, internal date and size. A block
+/// that does not parse is still a message (empty fields, unvouchable). Anything not sent is a UID
+/// with no header, which a listed UID cannot be satisfied by.
 pub fn record(uid: u32, flags: String, header: Option<&[u8]>, date: Option<i64>, size: Option<u32>) -> Fetched {
     let header = match (header, date, size) {
-        (Some(raw), Some(date), Some(size)) => parse_headers(uid, flags, date, size, raw),
+        (Some(raw), Some(date), Some(size)) => Some(parse_headers(uid, flags, date, size, raw)),
         _ => None,
     };
     Fetched { uid, header }

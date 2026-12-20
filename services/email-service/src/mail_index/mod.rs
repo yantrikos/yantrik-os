@@ -45,6 +45,12 @@ pub struct MailAdapter {
     one_sync_at_a_time: Mutex<()>,
 }
 
+/// Whether the index file is there: `Ok(false)` only when it is truly absent, an error when that
+/// cannot be determined (a loop of links, no permission), which is never taken as "off".
+fn index_present(path: &Path) -> Result<bool, ServiceError> {
+    path.try_exists().map_err(|e| err(format!("mail index: its presence could not be determined: {e}")))
+}
+
 fn err(message: impl Into<String>) -> ServiceError {
     ServiceError { code: -32000, message: message.into() }
 }
@@ -99,7 +105,7 @@ impl MailAdapter {
 
     /// The index when the adapter is on; nothing, and no file created, when it is off.
     fn open_if_on(&self) -> Result<Option<db::Db>, ServiceError> {
-        if !self.path.exists() {
+        if !index_present(&self.path)? {
             return Ok(None);
         }
         let db = db::Db::open(&self.path).map_err(|e| err(format!("mail index: {e}")))?;
@@ -117,7 +123,7 @@ impl MailAdapter {
             method::ADAPTER_DESCRIBE => self.describe(accounts),
             method::ADAPTER_SET_ENABLED => {
                 let on = params["on"].as_bool().ok_or(ServiceError { code: -32602, message: "`on` must be true or false".into() })?;
-                if !on && !self.path.exists() {
+                if !on && !index_present(&self.path)? {
                     return Ok(json!({ "enabled": false }));
                 }
                 let db = db::Db::open(&self.path).map_err(|e| err(format!("mail index: {e}")))?;
@@ -151,7 +157,7 @@ impl MailAdapter {
     fn describe(&self, accounts: &[Account]) -> Result<Value, ServiceError> {
         // A missing index is a clean, disabled adapter; one that cannot be opened or read is an
         // error, not the same thing.
-        let db = if self.path.exists() {
+        let db = if index_present(&self.path)? {
             Some(db::Db::open(&self.path).map_err(|e| err(format!("mail index could not be opened: {e}")))?)
         } else {
             None
@@ -187,7 +193,7 @@ impl MailAdapter {
     fn sync(&self, accounts: &[Account], resolve: &dyn Fn(&str) -> Result<Account, ServiceError>) -> Result<Value, ServiceError> {
         // The lock only keeps two syncs apart; a panic in an earlier one leaves nothing to protect.
         let _one = self.one_sync_at_a_time.lock().unwrap_or_else(|p| p.into_inner());
-        if !self.path.exists() {
+        if !index_present(&self.path)? {
             return Ok(json!({ "status": "disabled" }));
         }
         let db = db::Db::open(&self.path).map_err(|e| err(format!("mail index: {e}")))?;
@@ -221,7 +227,7 @@ impl MailAdapter {
                     break;
                 }
                 Ok(r) => {
-                    db.set_status(&a.id, now(), None);
+                    db.set_status(&a.id, now(), None, generation);
                     more |= r.more;
                     total += r.new_signals;
                     results.push(json!({ "account": a.id, "ok": true, "more": r.more }));
@@ -229,7 +235,7 @@ impl MailAdapter {
                 Err(e) => {
                     // The account's own address never goes into a stored or logged message.
                     let e = e.replace(&a.email, "<account>");
-                    db.set_status(&a.id, now(), Some(&e));
+                    db.set_status(&a.id, now(), Some(&e), generation);
                     results.push(json!({ "account": a.id, "ok": false, "error": e }));
                 }
             }

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use yantrik_ipc_contracts::email::method;
+use yantrik_service_sdk::ServiceError;
 
 use super::db::Db;
 use super::source::{parse_headers, Connector, Header, MailSource, Selected};
@@ -447,7 +448,7 @@ fn a_minds_token_is_refused_on_all_five_methods() {
 #[test]
 fn list_mail_is_marked_and_the_persons_own_address_is_self() {
     let raw = |extra: &str| format!("From: a@x.org\r\nSubject: s\r\n{extra}\r\n").into_bytes();
-    let h = |extra: &str| parse_headers(1, String::new(), T, 10, &raw(extra)).unwrap();
+    let h = |extra: &str| parse_headers(1, String::new(), T, 10, &raw(extra));
     assert!(h("List-Id: <l.x.org>\r\n").list_mail);
     assert!(h("List-Unsubscribe: <mailto:u@x.org>\r\n").list_mail);
     assert!(h("Precedence: bulk\r\n").list_mail);
@@ -455,7 +456,7 @@ fn list_mail_is_marked_and_the_persons_own_address_is_self() {
     assert!(!h("Precedence: first-class\r\n").list_mail);
     assert!(!h("").list_mail);
     let long = format!("Subject: {}\r\n\r\n", "s".repeat(500));
-    assert_eq!(parse_headers(1, String::new(), T, 10, long.as_bytes()).unwrap().subject.chars().count(), 300);
+    assert_eq!(parse_headers(1, String::new(), T, 10, long.as_bytes()).subject.chars().count(), 300);
 
     let r = Rig::new("self");
     r.add("INBOX", mail(1, "old@x.org", T - 9000));
@@ -808,7 +809,7 @@ fn a_sparse_mailbox_is_scanned_to_its_end_and_reads_only_what_it_keeps() {
 #[test]
 fn two_from_fields_are_two_senders_and_nothing_is_vouched_for() {
     let raw = b"From: a@a.example\r\nFrom: b@b.example\r\nSubject: s\r\nAuthentication-Results: mx.example.org; dmarc=pass header.from=a.example\r\n\r\n";
-    let h = parse_headers(1, String::new(), T, 10, raw).unwrap();
+    let h = parse_headers(1, String::new(), T, 10, raw);
     assert_eq!(h.from_count, 2);
     let from = (h.from_count == 1).then_some(h.from.as_str());
     assert_eq!(super::auth::authenticated(&h.auth_results, &[], "imap.example.org", "me@example.org", from), super::auth::Auth::Unknown);
@@ -861,7 +862,7 @@ fn a_failed_search_leaves_the_cursor_and_the_old_rows_alone() {
 #[test]
 fn one_from_field_naming_two_mailboxes_is_not_vouched_for() {
     let raw = b"From: a@a.example, b@b.example\r\nSubject: s\r\n\r\n";
-    assert_eq!(parse_headers(1, String::new(), T, 10, raw).unwrap().from_count, 2);
+    assert_eq!(parse_headers(1, String::new(), T, 10, raw).from_count, 2);
 }
 
 // Round 4: a repeated "on" between a sync's start and its writes does not make the plan stale.
@@ -918,7 +919,7 @@ fn a_page_that_vanished_between_search_and_fetch_is_retried_not_taken_as_the_end
 #[test]
 fn an_empty_second_from_field_is_not_a_single_sender() {
     let raw = b"From: a@a.example\r\nFrom: \r\nSubject: s\r\nAuthentication-Results: mx.example.org; dmarc=pass header.from=a.example\r\n\r\n";
-    let h = parse_headers(1, String::new(), T, 10, raw).unwrap();
+    let h = parse_headers(1, String::new(), T, 10, raw);
     assert_eq!((h.from_count, h.from_fields), (1, 2));
     assert!(!h.single_sender());
 
@@ -994,7 +995,7 @@ fn only_one_from_field_naming_one_mailbox_can_be_vouched_for() {
     ];
     for (i, (from, vouched)) in cases.iter().enumerate() {
         let raw = format!("{from}Subject: s\r\n{pass}\r\n");
-        let h = parse_headers(1, String::new(), T + i as i64, 10 + i as u32, raw.as_bytes()).unwrap();
+        let h = parse_headers(1, String::new(), T + i as i64, 10 + i as u32, raw.as_bytes());
         assert_eq!(h.single_sender(), *vouched, "{from:?}");
         let r = Rig::new(&format!("from{i}"));
         r.add("Sent", sent(1, "a@a.example"));
@@ -1034,4 +1035,91 @@ fn an_accounts_file_that_cannot_be_read_fails_the_sync_instead_of_trusting_the_d
     let out = call(&a, method::SYNC, json!({}));
     assert_eq!(out["accounts"][0]["ok"], false);
     assert_eq!(a.call(method::ACK, &json!({"identities": [1]}), &[], &|_| unreachable!()).unwrap_err().code, -32602);
+}
+
+// Round 6, finding 1: a record that is there is a message, whatever its header block says.
+#[test]
+fn a_header_block_that_does_not_parse_is_still_a_message() {
+    use super::source::record;
+    for block in [&b" folded from nowhere\r\nFrom: a@a.example\r\n\r\n"[..], &b" invalid\r\n\r\n"[..]] {
+        let rec = record(1, String::new(), Some(block), Some(T), Some(9));
+        let h = rec.header.expect("present but unreadable is a message, not a missing record");
+        assert_eq!((h.uid, h.internal_date, h.size), (1, T, 9), "the envelope is kept");
+        assert!(!h.single_sender() || h.from == "a@a.example", "an unparsed block names no sender");
+
+        let r = Rig::new("malformed");
+        r.add("INBOX", mail(1, "old@x.org", T - 9000));
+        r.sync().unwrap();
+        r.add("INBOX", Header { uid: 2, internal_date: T, size: 77, ..super::source::parse_headers(2, String::new(), T, 77, block) });
+        r.add("INBOX", mail(3, "healthy@x.org", T + 1));
+        assert_eq!(r.sync().unwrap(), 2, "the malformed mail and the later healthy one");
+        assert_eq!(r.sync().unwrap(), 0, "and the cursor has moved past both");
+        let p = r.pending();
+        assert_eq!(p[0]["uid"], 2);
+        assert_eq!(p[0]["sender"], "stranger");
+        assert_eq!(p[0]["authenticated"], "unknown");
+        assert_eq!(p[1]["uid"], 3);
+        assert_eq!(r.db.cursor("a1", "INBOX").unwrap().map(|c| c.last_uid), Some(3));
+    }
+    let raw: &[u8] = b"From: a@a.example\r\n\r\n";
+    assert!(record(1, String::new(), None, Some(T), Some(9)).header.is_none(), "no block sent");
+    assert!(record(1, String::new(), Some(raw), None, Some(9)).header.is_none(), "no date sent");
+    assert!(record(1, String::new(), Some(raw), Some(T), None).header.is_none(), "no size sent");
+}
+
+// Round 6, finding 2: a status belongs to the generation that started the sync.
+fn reset_through_a_second_connection(path: &std::path::Path) {
+    let db = Db::open(path).unwrap();
+    db.set_enabled(false).unwrap();
+    db.set_enabled(true).unwrap();
+}
+
+#[test]
+fn a_sync_that_outlives_a_reset_leaves_no_status_in_the_new_generation() {
+    for fails in [true, false] {
+        let (dir, a, world) = adapter(if fails { "status-err" } else { "status-ok" });
+        call(&a, method::ADAPTER_SET_ENABLED, json!({"on": true}));
+        world.lock().unwrap().put("INBOX", mail(1, "old@x.org", T - 9000));
+        let path = dir.0.join("mail-index.db");
+        let acct = account();
+        let out = a
+            .call(method::SYNC, &json!({}), &[acct.clone()], &|_| {
+                reset_through_a_second_connection(&path);
+                if fails {
+                    Err(ServiceError { code: -32000, message: "resolver failed".into() })
+                } else {
+                    Ok(acct.clone())
+                }
+            })
+            .unwrap();
+        assert_eq!(out["status"], "restarted");
+        let d = call(&a, method::ADAPTER_DESCRIBE, json!({}));
+        assert!(d["accounts"][0]["last_error"].is_null(), "an old error in the new generation: {d}");
+        assert!(d["accounts"][0]["last_sync"].is_null(), "an old sync time in the new generation: {d}");
+    }
+}
+
+// Round 6, finding 3: whether the index is there can fail, and a failure is not "off".
+#[cfg(target_os = "linux")]
+#[test]
+fn an_index_whose_presence_cannot_be_determined_is_an_error_not_off() {
+    let (dir, a, _world) = adapter("symlink");
+    let acct = account();
+    let run = |m: &str, p: Value| a.call(m, &p, &[acct.clone()], &|_| Ok(acct.clone()));
+    // No file at all: each answers its clean off value.
+    assert_eq!(run(method::ADAPTER_DESCRIBE, json!({})).unwrap()["enabled"], false);
+    assert_eq!(run(method::ADAPTER_SET_ENABLED, json!({"on": false})).unwrap()["enabled"], false);
+    assert_eq!(run(method::SYNC, json!({})).unwrap()["status"], "disabled");
+    assert_eq!(run(method::PENDING, json!({})).unwrap()["signals"], json!([]));
+    // A link that points at itself: presence cannot be determined.
+    std::os::unix::fs::symlink("mail-index.db", dir.0.join("mail-index.db")).unwrap();
+    for (m, p) in [
+        (method::ADAPTER_DESCRIBE, json!({})),
+        (method::ADAPTER_SET_ENABLED, json!({"on": false})),
+        (method::SYNC, json!({})),
+        (method::PENDING, json!({})),
+    ] {
+        let e = run(m, p).unwrap_err();
+        assert!(e.message.contains("mail index"), "{m}: {}", e.message);
+    }
 }
