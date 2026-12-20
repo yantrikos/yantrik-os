@@ -223,3 +223,38 @@ fn equal_group_keys_in_two_namespaces_are_two_entries() {
     take(&c, NOW, ON, &[sig("a", "g"), other]).unwrap();
     assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (2, 2));
 }
+
+/// Round 3: the flag marks an entry in any working state; a snoozed, done or dropped one is left alone.
+#[test]
+fn a_flagged_joiner_marks_every_working_state_and_leaves_the_person_s_states_alone() {
+    type Move = fn(&rusqlite::Connection, i64) -> rusqlite::Result<bool>;
+    let moves: [(&str, Move, bool); 7] = [
+        ("waiting_model", |_, _| Ok(true), true),
+        ("open", |c, i| store::open(c, i, NOW + 1.0), true),
+        ("prepared", |c, i| store::prepared(c, i, NOW + 1.0), true),
+        ("waiting_person", |c, i| store::waiting_person(c, i, NOW + 1.0), true),
+        ("snoozed", |c, i| store::snooze(c, i, NOW + 99_999.0, NOW + 1.0), false),
+        ("done", |c, i| store::done(c, i, NOW + 1.0), false),
+        ("dropped", |c, i| store::dropped(c, i, NOW + 1.0), false),
+    ];
+    for (name, mv, marked) in moves {
+        let c = mem();
+        take(&c, NOW, ON, &[sig("a", "g")]).unwrap();
+        let id = store::find(&c, "mail", &sid("g")).unwrap().unwrap().id;
+        mv(&c, id).unwrap();
+        let before = store::find(&c, "mail", &sid("g")).unwrap().unwrap();
+        let rows = dump(&c, "agenda");
+        take(&c, NOW + 9.0, ON, &[flagged("b", "g")]).unwrap();
+        let after = store::find(&c, "mail", &sid("g")).unwrap().unwrap();
+        assert_eq!((after.state, after.surface_count, after.dismiss_count, after.last_moved_at, after.updated_at),
+                   (before.state, before.surface_count, before.dismiss_count, before.last_moved_at, before.updated_at), "{name}");
+        if marked {
+            assert_eq!(after.next_step, NextStep::Person, "{name}");
+            assert_eq!(store::reason_of(&c, id).as_deref(), Some(REASON), "{name}");
+        } else {
+            assert_eq!(dump(&c, "agenda"), rows, "{name} is left exactly as it was");
+        }
+        let bit: i64 = c.query_row("SELECT needs_review FROM agenda_evidence WHERE identity = 'b'", [], |r| r.get(0)).unwrap();
+        assert_eq!(bit, 1, "{name}");
+    }
+}
