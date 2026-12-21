@@ -10,8 +10,7 @@
 //!   network, instead ([`Decision::Lane`]); a call without it still goes to the account.
 //! - **Off:** only then is a call carrying it refused, and the refusal names the fix.
 //!
-//! Private mode is the person's "nothing leaves this machine": every call, from every harness, to
-//! an account that is not local is refused.
+//! Private mode pauses every model call, including calls to a local account.
 
 use yantrik_ml::model_caps::{Effort, Reasoning};
 
@@ -141,15 +140,15 @@ pub fn not_shared(provider: &str) -> Refusal {
     )
 }
 
+pub(crate) fn paused() -> Refusal {
+    Refusal::new(403, "private_mode", "Private mode is on. Model calls are paused, including local models.")
+}
+
 /// Where `grant`'s harness's request to `target` goes, or why it is refused. `private_mode`: the
-/// desktop is in Private mode, when nothing goes off this machine's network.
+/// desktop is in Private mode, when all model calls are paused.
 pub fn decide(grant: &Grant, target: &Target, private_mode: bool) -> Result<Decision, Refusal> {
-    if private_mode && !target.local {
-        return Err(Refusal::new(
-            403,
-            "private_mode",
-            format!("Private mode is on: {} is not on this machine or network, so nothing is sent to it.", target.account),
-        ));
+    if private_mode {
+        return Err(paused());
     }
     if !grant.private_context || target.local {
         return Ok(Decision::Send);
@@ -202,11 +201,11 @@ mod tests {
     }
 
     #[test]
-    fn private_mode_keeps_every_harness_on_this_network() {
+    fn private_mode_pauses_local_and_remote_models() {
         for g in [grant(true), grant(false)] {
             for s in [Sharing::Share, Sharing::Lane, Sharing::Off] {
                 assert_eq!(decide(&g, &target(false, s), true).unwrap_err().code, "private_mode");
-                assert!(decide(&g, &target(true, s), true).is_ok());
+                assert_eq!(decide(&g, &target(true, s), true).unwrap_err().code, "private_mode");
             }
         }
     }

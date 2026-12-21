@@ -576,3 +576,81 @@ fn a_stop_after_the_offer_but_before_claim_still_wins() {
     assert_eq!(state(&h, 1), RunState::Cancelled);
     assert_eq!(h.run_store().unwrap().attempts(1).unwrap().len(), 1);
 }
+
+#[test]
+fn a_cut_hermes_leg_survives_restart_and_a_later_whole_chunk() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, mut msg, resume) = begin(&h, "hermes");
+    let (_, receipt) = h.model_call("hermes", Some("held"), Arc::new(|| {})).unwrap().unwrap();
+    // SIGKILL before delivery. No cleanup callback runs.
+    drop(receipt);
+    drop(h);
+    let h = desk.open();
+    let r = join(&h, "hermes", resume);
+    let rx = h.take_resumed().pop().unwrap().answer;
+    let db = h.run_store().unwrap();
+    assert!(db.model_interrupted(1).unwrap());
+    let (_, delivered) = h.model_call("hermes", None, Arc::new(|| {})).unwrap().unwrap();
+    delivered();
+    assert!(db.model_interrupted(1).unwrap());
+    msg["session"] = r["session"].clone();
+    msg["lease"]["generation"] = 2.into();
+    msg["lease"]["proof"] = r["resumed"][0]["proof"].clone();
+    msg["delta"] = "318\n31\n319".into();
+    rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+    rpc(&h, protocol::COMPLETE, msg).unwrap();
+    assert!(matches!(rx.recv().unwrap(), Chunk::Text(_)));
+    assert!(matches!(rx.recv().unwrap(), Chunk::Failed(s) if s == crate::host::model_calls::INTERRUPTED));
+    assert_eq!(state(&h, 1), RunState::Failed);
+    let events = db.events(1, 0, 100).unwrap().events;
+    let starts: Vec<_> = events.iter().filter(|e| e.kind == "model_started").collect();
+    assert_eq!(starts.len(), 2);
+    assert!(starts.iter().all(|e| e.payload == json!({"attempt":1})));
+}
+
+#[test]
+fn a_delivered_hermes_leg_needs_no_warning() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, msg, _) = begin(&h, "hermes");
+    let (_, delivered) = h.model_call("hermes", Some("held"), Arc::new(|| {})).unwrap().unwrap();
+    delivered();
+    rpc(&h, protocol::COMPLETE, msg).unwrap();
+    assert_eq!(state(&h, 1), RunState::Done);
+    assert!(!h.run_store().unwrap().model_interrupted(1).unwrap());
+}
+
+#[test]
+fn stop_cuts_the_live_leg_and_does_not_recall_a_finished_one() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (agent, _rx, _, _) = begin(&h, "pi");
+    let (_, done) = h.model_call("pi", None, Arc::new(|| panic!("already finished"))).unwrap().unwrap();
+    done();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _live = h.model_call("pi", None, Arc::new(move || tx.send(()).unwrap())).unwrap().unwrap();
+    assert!(h.stop_turn(&agent, 1));
+    rx.try_recv().expect("Stop returned before cancelling the model call");
+}
+
+#[test]
+fn parallel_turns_share_a_harness_but_not_the_stop_handle() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (one, _rx, msg, _) = begin(&h, "pi");
+    let two = h.start_agent("pi").unwrap();
+    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let session = &msg["session"];
+    let offer = ask(&h, session)["offer"].clone();
+    assert_eq!(claim(&h, session, &offer)["text"], "second");
+    assert!(h.model_call("pi", None, Arc::new(|| {})).is_err());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (a, _first) = h.model_call("pi", Some("notes\nheld"), Arc::new(move || tx.send(()).unwrap())).unwrap().unwrap();
+    let (b, other) = h.model_call("pi", Some("second"), Arc::new(|| panic!("wrong turn"))).unwrap().unwrap();
+    assert_eq!(a, one);
+    assert_eq!(b, two);
+    assert!(h.stop_turn(&one, 1));
+    rx.try_recv().unwrap();
+    other();
+}

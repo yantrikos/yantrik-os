@@ -20,7 +20,7 @@
 //!   config through `provider_handoff`, kept here as a SHA-256 only. A wrong token is a 401.
 //! - **Private context goes where the person chose** ([`policy`]): per account, Share (sent
 //!   unchanged), Private lane (a call carrying it is answered by a local model instead) or Off
-//!   (refused, with the fix named); in Private mode only accounts on this machine or network.
+//!   (refused, with the fix named); Private mode stops all model calls, including local calls.
 //! - **Effort in the provider's own words** ([`body`]), with `yantrik_ml::model_caps`.
 //! - **A fall to the private lane** ([`fall`], [`health`]): when the person allows it and an account
 //!   is down before the first byte, the call is answered by their own private model, and said so.
@@ -45,6 +45,9 @@ pub mod server;
 pub mod tokens;
 pub mod upstream;
 mod carry_on;
+mod interrupt;
+#[cfg(test)]
+mod interrupt_tests;
 mod day;
 pub mod cards;
 pub mod spent;

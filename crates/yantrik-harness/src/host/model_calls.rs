@@ -1,0 +1,102 @@
+//! Associate a model connection with the turn that can stop it. This
+//! correlation grants no authority. The gateway still authenticates the
+//! harness, and only the host owns the run and its lease.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::sync::Weak;
+
+pub const INTERRUPTED: &str = "Reply interrupted. Check the answer before using it.";
+type Cancel = dyn Fn() + Send + Sync;
+pub type ModelCall = (AgentId, Box<dyn FnOnce()>);
+
+#[derive(Default)]
+pub(super) struct Models {
+    prompt: Option<(usize, [u8; 32])>,
+    open: Vec<Weak<Cancel>>,
+    stopped: bool,
+}
+
+impl Models {
+    pub(super) fn new(text: &str) -> Self {
+        let text = text.trim();
+        Self {
+            prompt: (!text.is_empty()).then(|| (text.len(), Sha256::digest(text).into())),
+            open: Vec::new(),
+            stopped: false,
+        }
+    }
+
+    // Pi can prepend desktop notes. Compare the end of the user message,
+    // without copying prompts into the connection registry or the journal.
+    fn matches(&self, user: &str) -> bool {
+        let Some((len, digest)) = self.prompt else { return false };
+        let bytes = user.trim_end().as_bytes();
+        let Some(start) = bytes.len().checked_sub(len) else { return false };
+        (start == 0 || bytes[start - 1] == b'\n') && <[u8; 32]>::from(Sha256::digest(&bytes[start..])) == digest
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.stopped = true;
+        for call in self.open.drain(..).filter_map(|c| c.upgrade()) {
+            call();
+        }
+    }
+}
+
+impl Drop for Models {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Host {
+    /// An unrelated background request has no agent. Never pick an arbitrary
+    /// sibling when two conversations are running under one harness.
+    pub fn model_call(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        cancel: Arc<Cancel>,
+    ) -> Result<Option<ModelCall>, &'static str> {
+        let mut state = self.lock();
+        let Some(h) = state.attached.get_mut(harness) else { return Ok(None) };
+        if h.in_flight.is_empty() {
+            return Ok(None);
+        }
+        let mut matching = h.in_flight.iter().filter(|(_, f)| {
+            h.in_flight.len() == 1 || user.is_some_and(|text| f.models.matches(text))
+        });
+        let Some((&run, _)) = matching.next() else { return Err("Could not identify the model call's turn.") };
+        if matching.next().is_some() {
+            return Err("More than one turn matches this model call.");
+        }
+        let f = h.in_flight.get_mut(&run).unwrap();
+        if f.models.stopped {
+            return Err("This turn has stopped.");
+        }
+        let agent = AgentId::new(harness, &f.conversation);
+        let record = if harness == "hermes" {
+            let db = self.runs.current.get().ok_or(leased::PAUSED)?;
+            let holder = f.holder(self);
+            let attempt = db.lease(run).map_err(|_| leased::PAUSED)?.map_or(1, |l| l.attempt_no);
+            let start = db.append_bound(run, "model_started", &serde_json::json!({"attempt":attempt}), holder)
+                .map_err(|_| leased::PAUSED)?;
+            Some((self.clone(), start))
+        } else {
+            None
+        };
+        f.models.open.retain(|c| c.strong_count() != 0);
+        f.models.open.push(Arc::downgrade(&cancel));
+        Ok(Some((agent, Box::new(move || {
+            if let Some((host, start)) = record {
+                let state = host.lock();
+                if let Some(f) = state.attached.get("hermes").and_then(|h| h.in_flight.get(&run)) {
+                    host.record("model delivery", run, |db| {
+                        db.append_bound(run, "model_delivered", &serde_json::json!({"start":start}), f.holder(&host))
+                    });
+                }
+            }
+            drop(cancel);
+        }))))
+    }
+}

@@ -30,6 +30,15 @@ pub(crate) fn sharing(account: &Account, consent: &consent::Consent) -> Sharing 
 }
 
 impl yantrik_gateway::Accounts for ShellAccounts {
+    fn model_call(&self, harness: &str, user: Option<&str>, cancel: std::sync::Arc<dyn Fn() + Send + Sync>)
+        -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
+    {
+        let Some(host) = crate::wire::harness::host() else { return Ok(None) };
+        host.model_call(harness, user, cancel)
+            .map(|tracked| tracked.map(|(agent, done)| (agent.0, done)))
+            .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         let accounts = ai_accounts::accounts();
         let allowed = consent::load(&consent::path());

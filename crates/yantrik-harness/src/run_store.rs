@@ -319,6 +319,20 @@ impl RunStore {
         })
     }
 
+    /// The start is committed before the gateway writes to a provider. An
+    /// unmatched start survives SIGKILL, lease transfer and a later successful
+    /// continuation. Only the delivery for that exact leg can balance it.
+    pub fn model_interrupted(&self, run: u64) -> Result<bool, RunError> {
+        self.with(|db| {
+            db.prepare_cached(
+                "SELECT 1 FROM events AS start WHERE start.run_id=? AND start.kind='model_started'
+                 AND NOT EXISTS (SELECT 1 FROM events AS finish
+                    WHERE finish.run_id=start.run_id AND finish.kind='model_delivered'
+                    AND json_extract(finish.payload,'$.start')=start.seq) LIMIT 1"
+            )?.exists([run]).map_err(Into::into)
+        })
+    }
+
     /// The answer as displayed. Raw events and Erase still see the whole
     /// history, including superseded text on earlier pages of the log.
     pub fn reply_text(&self, run_id: u64) -> Result<String, RunError> {

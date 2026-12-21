@@ -66,6 +66,12 @@ impl Default for Cards {
 }
 
 impl Cards {
+    pub(crate) fn wake_cancelled(&self) {
+        // Pair with the cancellation check under the same lock in ask.
+        let _state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.changed.notify_all();
+    }
+
     pub fn holding(hold_for: Duration) -> Cards {
         Cards { hold_for, state: Mutex::new(State::default()), changed: Condvar::new() }
     }
@@ -105,6 +111,7 @@ impl Cards {
         let id = card.id;
         state.open.push(Slot { card, choice: None });
         let answer = loop {
+            if crate::interrupt::cancelled() { break None; }
             if let Some(c) = state.open.iter().find(|o| o.card.id == id).and_then(|o| o.choice.clone()) {
                 break Some(c);
             }

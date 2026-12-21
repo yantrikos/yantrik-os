@@ -2,8 +2,8 @@
 //!
 //! It opens the TCP connection itself, in the one case the stock connector would open it directly
 //! (no proxy for this address), and hands the transport on to the stock proxy, TCP and TLS
-//! connectors. With a proxy in the way it steps aside, and the call is bounded as before: by the
-//! flag at each line, and by the client timeout.
+//! connectors. For CONNECT, ureq invokes this chain again for the proxy socket with
+//! the proxy setting cleared. That inner socket gets registered before the handshake.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -31,6 +31,9 @@ impl Connector for CutTcp {
             .is_some_and(|p| !p.is_no_proxy(details.uri));
         if through_proxy {
             return Ok(None);
+        }
+        if self.0.is_cut() {
+            return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
         }
         let stream = open(details)?;
         if !self.0.register(&stream) {
@@ -66,7 +69,7 @@ fn open(details: &ConnectionDetails) -> Result<TcpStream, Error> {
 }
 
 /// An agent whose sockets `cut` can close.
-pub(super) fn agent(config: ureq::config::Config, cut: &Arc<CutFlag>) -> ureq::Agent {
+pub fn agent(config: ureq::config::Config, cut: &Arc<CutFlag>) -> ureq::Agent {
     let connector = CutTcp(cut.clone())
         .chain(ConnectProxyConnector::default())
         .chain(TcpConnector::default())

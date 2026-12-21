@@ -34,9 +34,16 @@ pub struct ModelInfo {
     pub sharing: Sharing,
 }
 
+/// Scoped to one gateway request. Drop on interruption. Call only on delivery.
+pub type ModelCall = (String, Box<dyn FnOnce()>);
+
 /// What the gateway asks the OS: its models, an account's key and address at the moment of a
 /// call, and whether Private mode is on. Implemented by the shell (`crates/yantrik-ui/src/gateway`).
 pub trait Accounts: Send + Sync {
+    fn model_call(&self, _harness: &str, _user: Option<&str>, _cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
+        Ok(None)
+    }
+
     fn models(&self) -> Vec<ModelInfo>;
     /// The account and its key for this model. `Err` is a refusal the harness is shown (unknown
     /// account, key missing, vault locked).
@@ -188,6 +195,7 @@ impl Gateway {
         if !stream.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
             return;
         }
+        let Some(_scope) = self.register_call(&stream) else { return };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30).min(deadline)));
         let read = http::read_request(http::Deadline { inner: &mut stream, until: Instant::now() + deadline });
         let req = match read {
@@ -217,7 +225,7 @@ impl Gateway {
             let _ = write_json(
                 out,
                 401,
-                &error_body("invalid_token", "This needs the token the desktop gave this mind (Settings → Minds → Use Yantrik models)."),
+                &error_body("invalid_token", "This needs the token the desktop gave this mind (Settings â†’ Minds â†’ Use Yantrik models)."),
             );
             return;
         };
@@ -246,7 +254,9 @@ impl Gateway {
 
     /// The models this harness may use, in OpenAI's shape, with what each can do beside it.
     pub fn models_for(&self, grant: &Grant) -> Value {
-        let private_mode = self.accounts.private_mode();
+        if self.accounts.private_mode() {
+            return json!({"object":"list", "data":[]});
+        }
         let mut data: Vec<Value> = vec![json!({
             "id": crate::PICKED,
             "object": "model",
@@ -257,7 +267,6 @@ impl Gateway {
             .accounts
             .models()
             .into_iter()
-            .filter(|m| !(private_mode && !m.local))
             // An account set to Off would refuse this harness's every call; Private lane answers
             // them on this computer, so it stays listed.
             .filter(|m| !grant.private_context || m.local || m.sharing != Sharing::Off)
@@ -303,7 +312,7 @@ impl Gateway {
             limit: None,
             moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None,
         };
-        let result = self.forward(grant, req, out, &mut call);
+        let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
             call.status = refusal.status;
             call.outcome = refusal.code.to_string();
@@ -331,9 +340,37 @@ impl Gateway {
         Ok(fresh)
     }
 
-    fn forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
-        let mut body: Value = serde_json::from_slice(&req.body)
+    fn tracked_forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
+        if self.accounts.private_mode() || crate::interrupt::cancelled() {
+            return Err(policy::paused());
+        }
+        let body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
+        let user = body.get("messages").and_then(Value::as_array)
+            .and_then(|m| m.iter().rev().find(|v| v["role"] == "user"))
+            .and_then(|v| v["content"].as_str().or_else(|| {
+                v["content"].as_array()?.iter().rev().find_map(|part| part["text"].as_str())
+            }));
+        let tracked = crate::interrupt::cancel_handle()
+            .map(|cancel| self.accounts.model_call(&grant.harness, user, cancel)).transpose()?.flatten();
+        let Some((agent, delivered)) = tracked else {
+            return self.forward(grant, req, out, call, body);
+        };
+        crate::interrupt::identify(agent);
+        let mut observed = crate::interrupt::Delivery {
+            out, done: false, stream: false, body: false, marker: false, failed: false, line: Vec::new(),
+        };
+        let result = self.forward(grant, req, &mut observed, call, body);
+        if !crate::interrupt::cancelled() && !observed.failed &&
+            (result.is_err() || !call.ok() || (observed.body && (!observed.stream || observed.done)
+                && !call.outcome.ends_with("upstream_cut_off") && !call.outcome.ends_with("harness_left")))
+        {
+            delivered();
+        }
+        result
+    }
+
+    fn forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call, mut body: Value) -> Result<(), Refusal> {
         let named = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let mut named = named;
         let routed = route_call(self.accounts.as_ref(), grant, &named, |r| {
@@ -510,7 +547,7 @@ pub fn route_call(accounts: &dyn Accounts, grant: &Grant, asked: &str, parsed: i
 }
 
 /// The refusal for [`crate::PICKED`] when nothing is picked and nothing usable is there to pick.
-pub const NO_PICK: &str = "No model is picked for this mind yet: pick one in the ask bar, or add an account under Settings → AI & Intelligence.";
+pub const NO_PICK: &str = "No model is picked for this mind yet: pick one in the ask bar, or add an account under Settings â†’ AI & Intelligence.";
 
 pub fn no_pick() -> Refusal {
     Refusal::new(404, "model_not_found", NO_PICK)

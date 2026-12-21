@@ -64,6 +64,7 @@ pub mod detail;
 pub mod durable;
 mod erase;
 mod hold;
+pub mod model_calls;
 mod leased;
 pub use durable::retry::{RetryControl, RetryOffer};
 mod notice;
@@ -112,6 +113,7 @@ thread_local! {
 
 /// A turn handed to a harness and not yet closed by it.
 struct Flight {
+    models: model_calls::Models,
     right: Option<leased::Right>,
     conversation: String,
     /// Where its chunks go. `None` once the desktop has stopped waiting for it, though the harness has not closed it.
@@ -176,6 +178,7 @@ impl Flight {
 
     fn new(conversation: String, tx: Sender<Chunk>) -> Flight {
         Flight {
+            models: Default::default(),
             right: None,
             conversation,
             tx: Some(tx),
@@ -287,6 +290,9 @@ impl Flight {
             Some(INTERRUPTED_TO_TELL) => Gone::Interrupted,
             _ => Gone::NoListener,
         };
+        if self.gone != Gone::NoListener {
+            self.models.stop();
+        }
         self.settle(failure);
         if self.abandoned.is_none() {
             self.abandoned = Some(Instant::now());
@@ -2082,7 +2088,7 @@ impl Host {
                     }
                 }
                 let generation = right.as_ref().map(|r| r.id.generation);
-                let flight = Flight { right, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
+                let flight = Flight { models: model_calls::Models::new(&assignment.text), right, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
                 harness.in_flight.insert(assignment.turn_id, flight);
                 // Only legacy hosts start a run here. Durable turns have already been claimed.
                 if self.inputs.is_none() {
@@ -2335,6 +2341,13 @@ impl Host {
         }
         let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
         self.authorize_turn(harness, turn_id, params, peer)?;
+        let failure = if harness.announced.id == "hermes"
+            && self.runs.current.get().is_some_and(|db| db.model_interrupted(turn_id).unwrap_or(true))
+        {
+            Some(model_calls::INTERRUPTED.into())
+        } else {
+            failure
+        };
         if let Some((id, owner, now)) = harness.in_flight.get(&turn_id).and_then(|f| f.holder(self)) {
             let end = if failure.is_some() { RunState::Failed } else { RunState::Done };
             self.runs.current.get().ok_or(leased::PAUSED)?.settle_lease(id, owner, now, end, failure.as_deref())

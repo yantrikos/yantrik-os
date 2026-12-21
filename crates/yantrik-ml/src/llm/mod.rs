@@ -14,7 +14,10 @@ mod llamacpp;
 mod cognitive_kernel;
 mod cognitive_router;
 mod fallback;
+#[cfg(feature = "api-llm")]
 mod cut_connector;
+#[cfg(feature = "api-llm")]
+pub use self::cut_connector::agent as interruptible_http;
 mod cut_flag;
 mod revocable;
 #[cfg(test)]

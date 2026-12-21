@@ -331,7 +331,7 @@ pub fn settle_approvals(status_of: impl Fn(&str) -> Option<(ApprovalOutcome, Str
 /// waiting on the person for it, and what they had erased. Another mind reading `describe` is told none of them — only that
 /// the agent exists, which mind it is, how it stands and the counts — the same boundary as
 /// `read_agent`, which lets an agent read itself and the agents it started, and nothing else.
-pub const PERSONS_FIELDS: [&str; 7] = ["title", "status", "commands", "files", "pending_approvals", "running_jobs", "erased"];
+pub const PERSONS_FIELDS: [&str; 8] = ["reply_warning", "title", "status", "commands", "files", "pending_approvals", "running_jobs", "erased"];
 
 /// `for_describe`'s answer as an agent may read it: each entry with [`PERSONS_FIELDS`] taken out
 /// and marked `private`.
@@ -379,6 +379,11 @@ impl Store {
                     "since": a.since,
                     "status": a.retry.as_ref().unwrap_or(&a.status),
                     "retry_available": a.retry.is_some(),
+                    "reply_warning": a.turns.last().and_then(|turn| turn.items.iter().find_map(|item| match item {
+                        model::Item::Note(s) if s.contains(yantrik_harness::host::model_calls::INTERRUPTED) =>
+                            Some(yantrik_harness::host::model_calls::INTERRUPTED),
+                        _ => None,
+                    })),
                     // Waiting on the person: an approval card up for it, or one of its commands
                     // sitting at a prompt only the person can answer.
                     "needs_you": a.state == State::WaitingForYou || !a.pending_approvals.is_empty() || waiting_for_input,
@@ -476,6 +481,19 @@ mod tests {
         // The person's own describe is unchanged.
         let theirs = for_describe();
         assert!(theirs.to_string().contains("Lunch with Sam, 12:30"));
+    }
+
+    #[test]
+    fn the_interruption_stays_in_the_transcript_and_describe() {
+        let mut s = Store::new();
+        let id = AgentId("hermes:c-cut".into());
+        let why = yantrik_harness::host::model_calls::INTERRUPTED;
+        s.open_turn(&id, "count");
+        s.note(&id, &format!("The turn failed: {why}"));
+        s.close_turn(&id, false);
+        assert!(s.transcript(&id, 1).unwrap().contains(why));
+        assert_eq!(s.describe(&[], model::now())["agents"][0]["reply_warning"], why);
+        assert!(PERSONS_FIELDS.contains(&"reply_warning"));
     }
 
     #[test]
