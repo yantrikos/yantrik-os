@@ -64,6 +64,7 @@ mod approval_whole;
 mod apps;
 mod bridge;
 mod brief_tick;
+mod mail_tick;
 mod worker_guard;
 /// Who is actually on the socket, as far as the kernel and `/proc` can say. See issue #43.
 mod caller_identity;
@@ -95,6 +96,7 @@ mod control_installer_consent;
 mod control_installer_target;
 mod control_levels;
 mod control_levels_actions;
+mod control_mail_sense;
 mod control_prepare;
 mod control_door;
 mod control_theme;

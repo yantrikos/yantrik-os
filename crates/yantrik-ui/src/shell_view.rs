@@ -141,6 +141,7 @@ mod tests {
             ("control_levels.rs", include_str!("control_levels.rs")),
             ("control_location.rs", include_str!("control_location.rs")),
             ("control_mail.rs", include_str!("control_mail.rs")),
+            ("control_mail_sense.rs", include_str!("control_mail_sense.rs")),
             ("control_mind_desk.rs", include_str!("control_mind_desk.rs")),
             ("control_questions.rs", include_str!("control_questions.rs")),
             ("control_levels_actions.rs", include_str!("control_levels_actions.rs")),

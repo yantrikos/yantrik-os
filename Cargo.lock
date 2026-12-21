@@ -11321,6 +11321,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
+ "yantrik-kernel",
  "yantrik-ml",
  "yantrik-os",
  "yantrik-shown-address",

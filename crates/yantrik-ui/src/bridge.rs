@@ -789,6 +789,8 @@ impl CompanionBridge {
         let memory_db = config.yantrikdb.db_path.clone();
         let vault_lane = crate::vault_lane::VaultLane::start(&memory_db);
         let brief_tick = crate::brief_tick::BriefTick::start(memory_db.clone(), config.user_name.clone());
+        // The mail sense: nothing at all while its switch is off; a switch left half-changed is settled.
+        crate::mail_tick::start_at_boot();
         let self_tx = cmd_tx.clone();
         let board_w = board.clone();
         let llm_switch = Arc::new(yantrik_ml::LlmSwitch::new());
@@ -2088,6 +2090,7 @@ fn worker_loop(
                 }
 
                 crate::agenda_tick::tick_all(&companion); // the agenda, then "Prepare for me" (#1416)
+                crate::mail_tick::on_think(&companion.db.conn()); // the mail sense's pump, if it is on and woken
                 let db = &companion.db;
                 // Disable consolidation: yantrikdb-core's consolidate()
                 // hardcodes domain="general",source="user" on merged records,

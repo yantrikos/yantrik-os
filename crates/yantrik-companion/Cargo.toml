@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Yantrik companion agent — instincts, urges, context, learning, all in-process"
 
+[features]
+# A fake mail service behind `mail_sense`, for the shell's tests (never in a release build).
+test-seams = []
+
 [dependencies]
 yantrik-foundation = { workspace = true }
 yantrik-companion-core = { workspace = true }
@@ -14,6 +18,8 @@ sha2 = { workspace = true }
 yantrik-chat = { workspace = true }
 yantrikdb-core = { workspace = true }
 yantrik-brain = { workspace = true }
+# The mail sense's door (`mail_sense`): the adapter and the pump. Nothing of its types leaves that file.
+yantrik-kernel = { workspace = true }
 yantrik-ml = { workspace = true, features = ["api-llm", "claude-cli"] }
 # The Home Assistant address is logged only as it may be drawn (#856).
 yantrik-shown-address = { workspace = true }

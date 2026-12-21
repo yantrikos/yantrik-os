@@ -1,0 +1,255 @@
+//! The clock over fake ports: no service, no network, no database.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use yantrik_companion::mail_sense::{PumpOutcome, PumpStop, SyncOutcome};
+
+use super::*;
+
+struct P {
+    gated: AtomicBool,
+    syncs: AtomicUsize,
+    answer: Mutex<SyncOutcome>,
+    off_seen: Mutex<Vec<u64>>,
+    /// A sync that has begun says so here and waits for a release there.
+    entered: Mutex<Option<Sender<()>>>,
+    hold: Mutex<Option<Receiver<()>>>,
+    every: Duration,
+}
+
+impl P {
+    fn new(answer: SyncOutcome, every: Duration) -> Arc<P> {
+        Arc::new(P {
+            gated: AtomicBool::new(false),
+            syncs: AtomicUsize::new(0),
+            answer: Mutex::new(answer),
+            off_seen: Mutex::new(Vec::new()),
+            entered: Mutex::new(None),
+            hold: Mutex::new(None),
+            every,
+        })
+    }
+    fn n(&self) -> usize {
+        self.syncs.load(Ordering::SeqCst)
+    }
+}
+
+impl Ports for P {
+    fn gated(&self) -> bool {
+        self.gated.load(Ordering::SeqCst)
+    }
+    fn sync(&self) -> SyncOutcome {
+        self.syncs.fetch_add(1, Ordering::SeqCst);
+        if let Some(tx) = self.entered.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = self.hold.lock().unwrap().take() {
+            let _ = rx.recv();
+        }
+        *self.answer.lock().unwrap()
+    }
+    fn went_off(&self, epoch: u64) {
+        self.off_seen.lock().unwrap().push(epoch);
+    }
+    fn first(&self) -> Duration {
+        Duration::from_millis(50)
+    }
+    fn every(&self) -> Duration {
+        self.every
+    }
+}
+
+fn until(what: &str, f: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn outcome(stop: PumpStop) -> PumpOutcome {
+    PumpOutcome { stop, batches: 0, taken: 0, acked: 0, unreadable: 0 }
+}
+
+/// The start sets the flag, the first sync is 20 s after it (here 50 ms), and a sync that did not
+/// fail sets the flag, whatever the counts were.
+#[test]
+fn the_start_sets_the_flag_and_a_sync_that_did_not_fail_sets_it_again() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Synced { more: false, new_signals: 0 }, Duration::from_secs(300));
+    assert!(!clock.running() && !clock.wake.is_raised());
+    clock.start(p.clone());
+    assert!(clock.running() && clock.wake.is_raised(), "the start sets the flag");
+    assert!(clock.wake.take());
+    assert_eq!(p.n(), 0, "the first sync is not at once");
+    until("the first sync", || p.n() == 1);
+    until("the flag", || clock.wake.is_raised());
+    clock.stop_and_wait(Duration::from_secs(2));
+    assert!(!clock.running());
+}
+
+/// 10. In Private mode or while locked: no sync. It goes on when the gate opens.
+#[test]
+fn a_gated_clock_does_not_sync() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Synced { more: false, new_signals: 0 }, Duration::from_secs(300));
+    p.gated.store(true, Ordering::SeqCst);
+    clock.start(p.clone());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(p.n(), 0, "gated: no sync");
+    p.gated.store(false, Ordering::SeqCst);
+    until("a sync once open", || p.n() == 1);
+    clock.stop_and_wait(Duration::from_secs(2));
+    assert!(pump_allowed(Switch::On, false));
+    assert!(!pump_allowed(Switch::On, true), "locked: no pump");
+    for s in [Switch::Off, Switch::TurningOn, Switch::TurningOff] {
+        assert!(!pump_allowed(s, false), "{s:?}");
+    }
+}
+
+/// 11. A sync that fails sets no flag and is tried again at the next interval, not sooner;
+/// `Restarted` sets the flag and does not stop the clock.
+#[test]
+fn a_failed_sync_waits_for_the_next_interval_and_a_restart_does_not_stop_the_clock() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Failed, Duration::from_millis(500));
+    clock.start(p.clone());
+    let _ = clock.wake.take();
+    until("the failed sync", || p.n() == 1);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(p.n(), 1, "not sooner than the interval");
+    assert!(!clock.wake.is_raised(), "a failure sets no flag");
+    until("the next interval", || p.n() == 2);
+    *p.answer.lock().unwrap() = SyncOutcome::Restarted;
+    until("the restarted sync", || p.n() == 3);
+    until("its flag", || clock.wake.is_raised());
+    assert!(clock.running(), "Restarted is not Off");
+    clock.stop_and_wait(Duration::from_secs(2));
+}
+
+/// 12. The index switched off behind the shell's back: the clock stops, and the shell is told.
+#[test]
+fn a_sync_that_says_off_stops_the_clock_and_tells_the_shell() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Off, Duration::from_secs(300));
+    clock.start(p.clone());
+    let epoch = clock.epoch();
+    until("went off", || !p.off_seen.lock().unwrap().is_empty());
+    assert_eq!(*p.off_seen.lock().unwrap(), [epoch]);
+    // The shell stops the clock for that run (`Machine::behind_our_back`); a later run is not touched.
+    assert!(clock.stop_if(epoch) || !clock.running());
+    assert!(!clock.running());
+    assert!(!clock.stop_if(epoch), "a stopped run is stopped once");
+}
+
+/// 3. A stop waits for a sync that is running, and the result of one that began before the stop
+/// changes nothing; after the stop a tick makes no call.
+#[test]
+fn a_stop_waits_for_a_running_sync_and_what_it_returns_changes_nothing() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Synced { more: false, new_signals: 7 }, Duration::from_secs(300));
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    *p.entered.lock().unwrap() = Some(entered_tx);
+    *p.hold.lock().unwrap() = Some(release_rx);
+    clock.start(p.clone());
+    entered_rx.recv_timeout(Duration::from_secs(5)).expect("the sync began");
+    let _ = clock.wake.take();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (c, s) = (clock.clone(), stopped.clone());
+    let stopper = std::thread::spawn(move || {
+        c.stop_and_wait(Duration::from_secs(10));
+        s.store(true, Ordering::SeqCst);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!stopped.load(Ordering::SeqCst), "the stop is waiting for the sync");
+    release_tx.send(()).unwrap();
+    stopper.join().unwrap();
+    assert!(!clock.running());
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(!clock.wake.is_raised(), "the sync that returned after the stop changed nothing");
+    assert_eq!(p.n(), 1);
+    // After the stop a tick makes no call.
+    let mut called = false;
+    let out = clock.pump_if_running(|| {
+        called = true;
+        outcome(PumpStop::Empty)
+    });
+    assert!(out.is_none() && !called);
+}
+
+/// A stop that is not answered in time does not wait for ever.
+#[test]
+fn a_stop_gives_up_waiting_when_the_sync_is_past_its_deadline() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Failed, Duration::from_secs(300));
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel::<()>();
+    *p.entered.lock().unwrap() = Some(entered_tx);
+    *p.hold.lock().unwrap() = Some(release_rx);
+    clock.start(p.clone());
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let t = Instant::now();
+    clock.stop_and_wait(Duration::from_millis(200));
+    assert!(t.elapsed() < Duration::from_secs(2) && !clock.running());
+    drop(release_tx);
+}
+
+/// 7, 11. The flag is taken before the pump runs: a sync that ends during it survives an `Empty`; a
+/// budget, a deadline and a failure ask again; five failures in a row stop the asking.
+#[test]
+fn the_flag_is_taken_first_and_a_pump_asks_again_only_when_it_has_cause() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Synced { more: false, new_signals: 0 }, Duration::from_secs(300));
+    p.gated.store(true, Ordering::SeqCst); // the clock's own sync does not set the flag during this test
+    clock.start(p);
+    // No flag, no pump.
+    let _ = clock.wake.take();
+    assert!(clock.pump_if_running(|| panic!("no flag: no pump")).is_none());
+    clock.wake.raise();
+    let seen = Mutex::new(None);
+    let out = clock.pump_if_running(|| {
+        *seen.lock().unwrap() = Some(clock.wake.is_raised());
+        clock.wake.raise(); // a sync ends while the pump runs
+        outcome(PumpStop::Empty)
+    });
+    assert!(out.is_some());
+    assert_eq!(*seen.lock().unwrap(), Some(false), "taken before the pump ran");
+    assert!(clock.wake.is_raised(), "an Empty pump leaves the flag as it now is");
+    for stop in [PumpStop::Budget, PumpStop::Deadline, PumpStop::Failed] {
+        clock.wake.raise();
+        clock.pump_if_running(|| outcome(stop));
+        assert!(clock.wake.is_raised(), "{stop:?} asks again");
+    }
+    // Four failures were not enough to stop; the fifth in a row is.
+    clock.wake.raise();
+    clock.pump_if_running(|| outcome(PumpStop::Empty)); // resets the count
+    for _ in 0..4 {
+        clock.wake.raise();
+        clock.pump_if_running(|| outcome(PumpStop::Failed));
+        assert!(clock.wake.is_raised());
+    }
+    clock.wake.raise();
+    clock.pump_if_running(|| outcome(PumpStop::Failed));
+    assert!(!clock.wake.is_raised(), "five in a row: no more asking until the next sync");
+    clock.stop_and_wait(Duration::from_secs(2));
+}
+
+/// 1. Off means nothing: the boot call returns before it reads or starts anything when the mirror
+/// is off, and the Think arm's call is two reads.
+#[test]
+fn the_wiring_does_nothing_while_the_switch_is_off() {
+    let src = include_str!("../mail_tick.rs").split("#[cfg(all(test").next().unwrap();
+    let boot = src.split("pub fn start_at_boot()").nth(1).unwrap();
+    let head = boot.split('}').next().unwrap();
+    assert!(head.contains("mirror() == Switch::Off"), "the boot call looks at the mirror first");
+    let think = src.split("pub fn on_think").nth(1).unwrap().split("let now").next().unwrap();
+    assert!(think.contains("pump_allowed("), "the Think arm asks the mirror before anything");
+    let bridge = include_str!("../bridge.rs");
+    assert_eq!(bridge.matches("crate::mail_tick::start_at_boot()").count(), 1, "the bridge starts it in one place");
+    assert_eq!(bridge.matches("crate::mail_tick::on_think(").count(), 1, "and pumps in one place, in the Think arm");
+    assert!(!clock().running(), "no thread is started by loading the shell");
+}

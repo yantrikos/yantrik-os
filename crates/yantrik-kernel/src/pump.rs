@@ -1,10 +1,12 @@
 //! The pump: one adapter into the one ingestion, a bounded number of batches at a time.
 
+use std::time::{Duration, Instant};
+
 use rusqlite::Connection;
 use yantrik_brain::agenda::Switches;
 use yantrik_brain::ingest;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, SyncState};
 
 /// The most signals one batch holds (the mail adapter answers at most this many).
 pub const BATCH: usize = 50;
@@ -15,6 +17,22 @@ pub struct Budget {
     pub batches: usize,
     /// Whether the adapter is due a `sync` (the caller's timer decides).
     pub sync_due: bool,
+    /// When the pump must be done, and how long one call of the adapter may take at most (its
+    /// timeout). A step that calls the adapter is not begun unless a whole call still fits before
+    /// the deadline, so the pump returns by it. `None`: no deadline.
+    pub deadline: Option<Deadline>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deadline {
+    pub at: Instant,
+    pub call: Duration,
+}
+
+impl Deadline {
+    fn passed(&self) -> bool {
+        Instant::now() + self.call > self.at
+    }
 }
 
 /// Where the pump was when it failed.
@@ -36,6 +54,8 @@ pub enum Stop {
     Budget,
     /// Private mode or the Brain switch: the adapter was not even asked.
     Switches,
+    /// The deadline came before the work was done; more may be waiting.
+    Deadline,
     /// The adapter's own switch is off: neither `sync` nor `pending` was called.
     Disabled,
     Failed(Step),
@@ -67,6 +87,11 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
         r.stop = Stop::Switches;
         return r;
     }
+    let late = |mut r: Report| {
+        r.stop = Stop::Deadline;
+        r
+    };
+    let over = || budget.deadline.is_some_and(|d| d.passed());
     let fail = |mut r: Report, step: Step, e: &dyn std::fmt::Display| {
         // What the system said may hold an address; it is for a debug log and no more.
         tracing::debug!(?step, error = %e, "the pump stopped");
@@ -74,6 +99,9 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
         r.stop = Stop::Failed(step);
         r
     };
+    if over() {
+        return late(r);
+    }
     match adapter.describe() {
         Ok(d) if d.enabled => {}
         Ok(_) => {
@@ -83,12 +111,18 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
         Err(e) => return fail(r, Step::Describe, &e),
     }
     if budget.sync_due {
+        if over() {
+            return late(r);
+        }
         match adapter.sync() {
-            Ok(s) => r.synced = s.ran,
+            Ok(s) => r.synced = s.state == SyncState::Read,
             Err(e) => return fail(r, Step::Sync, &e),
         }
     }
     while r.batches < budget.batches {
+        if over() {
+            return late(r);
+        }
         let offered = match adapter.pending(BATCH) {
             Ok(b) => b,
             Err(e) => return fail(r, Step::Pending, &e),
@@ -112,6 +146,10 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
         if taken.is_empty() {
             // Offered something and kept none of it: asking again would only spin.
             return fail(r, Step::Take, &"nothing was taken");
+        }
+        if over() {
+            // Taken and not acknowledged: the next pump is offered the same and `take` returns them again.
+            return late(r);
         }
         match adapter.ack(&taken) {
             // A batch that settled none would be offered again unchanged, every pump.

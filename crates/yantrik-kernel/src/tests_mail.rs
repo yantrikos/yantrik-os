@@ -75,7 +75,7 @@ fn no_text_of_a_mail_reaches_any_table() {
     let svc = Service::new(vec![mail(&format!("{MARK}-me-example-com"), 1, MARK), mail(&format!("{MARK}-me-example-com"), 2, MARK)]);
     let a = MailAdapter::new(&svc);
     let c = mem();
-    let r = pump(&c, NOW, ON, &a, Budget { batches: 5, sync_due: true });
+    let r = pump(&c, NOW, ON, &a, Budget { batches: 5, sync_due: true, deadline: None });
     assert_eq!((r.taken, r.acked, r.stop), (2, 2, Stop::Empty));
     assert!(svc.pending.borrow().is_empty(), "the service's own identities were acknowledged");
     let all = dump_all(&c);
@@ -106,7 +106,7 @@ fn two_accounts_with_one_thread_text_are_two_groups_and_one_thread_is_one() {
     }
     let c = mem();
     let svc = Service::new(vec![a1, a2]);
-    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false });
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None });
     assert_eq!(count(&c, "agenda"), 2);
 }
 
@@ -149,7 +149,7 @@ fn a_service_with_the_adapter_off_is_not_synced_or_asked_for_pending() {
     let mut svc = Service::new(vec![mail("a", 1, "t")]);
     svc.enabled = false;
     let c = mem();
-    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 5, sync_due: true });
+    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 5, sync_due: true, deadline: None });
     assert_eq!(r.stop, Stop::Disabled);
     let asked = svc.asked.borrow();
     assert_eq!(asked.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), [method::ADAPTER_DESCRIBE]);
@@ -183,7 +183,7 @@ fn one_unreadable_item_among_three_is_counted_and_left_pending() {
         }
     }
     let c = mem();
-    let r = pump(&c, NOW, ON, &MailAdapter::new(Raw(&svc, items)), Budget { batches: 5, sync_due: false });
+    let r = pump(&c, NOW, ON, &MailAdapter::new(Raw(&svc, items)), Budget { batches: 5, sync_due: false, deadline: None });
     assert_eq!((r.taken, r.acked, r.unreadable), (2, 2, 1));
     assert_eq!(svc.pending.borrow().len(), 1, "the one that could not be read is still pending");
 }
@@ -211,7 +211,7 @@ fn a_known_or_own_sender_without_a_pass_is_a_stranger() {
 fn mails_with_no_thread_are_their_own_groups_and_a_kind_is_kept() {
     let svc = Service::new(vec![mail("a", 1, ""), mail("a", 2, "")]);
     let c = mem();
-    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false });
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None });
     assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (2, 2));
     assert_ne!(to_signal(&mail("a", 1, "")).group_key, group_key("a", ""));
 
@@ -220,9 +220,54 @@ fn mails_with_no_thread_are_their_own_groups_and_a_kind_is_kept() {
     assert_eq!(to_signal(&other).kind, "mail.other");
     let svc = Service::new(vec![other]);
     let c = mem();
-    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false });
+    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None });
     assert_eq!((r.taken, r.acked), (1, 1));
     assert!(svc.pending.borrow().is_empty());
     let kind: String = c.query_row("SELECT kind FROM signals_taken", [], |r| r.get(0)).unwrap();
     assert_eq!((kind.as_str(), count(&c, "agenda")), ("mail.other", 0));
+}
+
+/// The door's own words: `describe` keeps counts, a time, one bool and an allow-listed profile word,
+/// and nothing of an account's id or error text; `sync` tells its three answers apart.
+#[test]
+fn describe_keeps_only_what_is_safe_and_sync_tells_three_answers_apart() {
+    use crate::{SyncState, Vouch};
+    struct Canned(Value);
+    impl Rpc for Canned {
+        fn call(&self, m: &str, _: Value) -> Result<Value> {
+            Ok(if m == method::ADAPTER_DESCRIBE { self.0.clone() } else { json!({ "status": self.0["status"], "more": true, "new_signals": 4 }) })
+        }
+    }
+    let d = json!({ "system": "mail", "enabled": true, "accounts": [
+        { "account": format!("{MARK}-a"), "last_sync": 100, "last_error": null, "vouching": { "profile": "hostinger", "version": 1, "evidence": MARK } },
+        { "account": format!("{MARK}-b"), "last_sync": 250, "last_error": format!("{MARK} refused"), "vouching": { "profile": format!("{MARK}-unknown"), "version": 1 } },
+        { "account": format!("{MARK}-c"), "last_sync": null, "last_error": null, "vouching": { "profile": null, "evidence": MARK } },
+    ]});
+    let got = MailAdapter::new(Canned(d)).describe().unwrap();
+    assert_eq!((got.accounts, got.last_sync, got.trouble), (3, Some(250), true));
+    assert_eq!(got.vouching, vec![Vouch::Hostinger, Vouch::Other, Vouch::None]);
+    assert!(!format!("{got:?}").contains(MARK), "no account id, error text or profile name is kept");
+    for (status, want) in [("ok", SyncState::Read), ("disabled", SyncState::Off), ("restarted", SyncState::Restarted)] {
+        let a = MailAdapter::new(Canned(json!({ "status": status })));
+        let s = a.sync().unwrap();
+        assert_eq!((s.state, s.more, s.new_signals), (want, true, 4), "{status}");
+    }
+    assert!(MailAdapter::new(Canned(json!({ "status": "strange" }))).sync().is_err());
+}
+
+#[test]
+fn the_switch_is_a_call_that_answers_what_the_service_holds() {
+    let svc = Service::new(vec![]);
+    struct Set<'a>(&'a Service);
+    impl Rpc for Set<'_> {
+        fn call(&self, m: &str, p: Value) -> Result<Value> {
+            assert_eq!(m, method::ADAPTER_SET_ENABLED);
+            self.0.asked.borrow_mut().push((m.to_string(), p.clone()));
+            Ok(json!({ "enabled": p["on"] }))
+        }
+    }
+    let a = MailAdapter::new(Set(&svc));
+    assert!(a.set_enabled(true).unwrap());
+    assert!(!a.set_enabled(false).unwrap());
+    assert_eq!(svc.asked.borrow()[0].1, json!({ "on": true }));
 }

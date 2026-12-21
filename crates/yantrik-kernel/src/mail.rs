@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use yantrik_brain::ingest::{Authenticated, Labels, Privacy, Sender, Signal};
 use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
 
-use crate::adapter::{Adapter, Described, Error, Pending, Result, Synced};
+use crate::adapter::{Adapter, Described, Error, Pending, Result, SyncState, Synced, Vouch};
 
 /// How long `email.sync` may take: it reads a mailbox over the network.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,13 +41,31 @@ impl MailAdapter<yantrik_ipc_transport::SyncRpcClient> {
     /// Over the email service's socket. Answers only inside the shell's process: the service
     /// refuses anyone else.
     pub fn for_email_service() -> Self {
-        Self::new(yantrik_ipc_transport::SyncRpcClient::for_service("email").with_timeout(SYNC_TIMEOUT))
+        Self::with_timeout(SYNC_TIMEOUT)
+    }
+
+    /// As [`for_email_service`](Self::for_email_service), with `timeout` for every call. The client
+    /// is pinned to the installed `email-service` helper, which it starts if it is not running.
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self::new(
+            yantrik_ipc_transport::SyncRpcClient::for_service("email")
+                .with_timeout(timeout)
+                .expecting_installed_helper("email-service"),
+        )
     }
 }
 
 impl<R: Rpc> MailAdapter<R> {
     pub fn new(rpc: R) -> Self {
         MailAdapter { rpc, names: Mutex::new(HashMap::new()) }
+    }
+
+    /// The person's switch, in the service: on or off. Not part of [`Adapter`], which never acts;
+    /// only the shell's switch calls it. Answers what the service now holds. Turning it off clears
+    /// the service's index.
+    pub fn set_enabled(&self, on: bool) -> Result<bool> {
+        let v = self.rpc.call(method::ADAPTER_SET_ENABLED, json!({ "on": on }))?;
+        v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))
     }
 }
 
@@ -119,16 +137,36 @@ fn bad(what: &str) -> Error {
 impl<R: Rpc> Adapter for MailAdapter<R> {
     fn describe(&self) -> Result<Described> {
         let v = self.rpc.call(method::ADAPTER_DESCRIBE, json!({}))?;
+        let enabled = v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))?;
+        let list: &[Value] = v["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         Ok(Described {
             system: v["system"].as_str().unwrap_or("mail").to_string(),
-            enabled: v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))?,
+            enabled,
+            accounts: list.len(),
+            last_sync: list.iter().filter_map(|a| a["last_sync"].as_i64()).max(),
+            trouble: list.iter().any(|a| !a["last_error"].is_null()),
+            // A name outside the allow-list is `other`; the name itself goes no further.
+            vouching: list
+                .iter()
+                .map(|a| match a["vouching"]["profile"].as_str() {
+                    Some("hostinger") => Vouch::Hostinger,
+                    Some(_) => Vouch::Other,
+                    None => Vouch::None,
+                })
+                .collect(),
         })
     }
 
     fn sync(&self) -> Result<Synced> {
         let v = self.rpc.call(method::SYNC, json!({}))?;
+        let state = match v["status"].as_str() {
+            Some("ok") => SyncState::Read,
+            Some("restarted") => SyncState::Restarted,
+            Some("disabled") => SyncState::Off,
+            _ => return Err(bad("`status`")),
+        };
         Ok(Synced {
-            ran: v["status"] == "ok",
+            state,
             more: v["more"].as_bool().unwrap_or(false),
             new_signals: v["new_signals"].as_u64().unwrap_or(0) as usize,
         })

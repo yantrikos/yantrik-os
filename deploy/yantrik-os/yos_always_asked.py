@@ -18,6 +18,7 @@ ALWAYS_ASKED = (
     ("shell", "set_prepare_for_me"),
     ("shell", "import_from_door"),
     ("shell", "send_mail"),
+    ("shell", "allow_mail_sense"),
 )
 # The names the browser surface answers to.
 BROWSER_APPS = ("browser", "chromium", "app-browser")
