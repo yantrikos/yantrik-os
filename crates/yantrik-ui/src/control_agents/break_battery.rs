@@ -18,7 +18,14 @@ mod provider;
 use provider::{via_gateway, Fault};
 
 const MIND: &str = "battery";
-const PID: u32 = 701;
+// The main adapter uses this process so the production input owner can verify it
+// again after a restart. The helper has a separate scripted lifetime.
+const HELPER_PID: u32 = u32::MAX;
+
+fn uid() -> Option<u32> {
+    Some(unsafe { libc::geteuid() })
+}
+
 const TASK: &str = "Mark the sample once";
 const RECEIPT: &str = "Sample marked";
 type Check = Result<(), String>;
@@ -59,10 +66,11 @@ impl Script {
     }
 
     fn open(dir: &tempfile::TempDir, alive: Arc<AtomicBool>) -> Host {
-        let store = RunStore::open(&dir.path().join("runs.db")).unwrap();
-        Host::new(vec![])
-            .with_runs(Arc::new(store))
-            .with_liveness(move |pid| pid != PID || alive.load(Ordering::SeqCst))
+        let host = Host::new(vec![])
+            .with_liveness(move |pid| pid == HELPER_PID || alive.load(Ordering::SeqCst));
+        let host = agents::durable::install(host, dir.path().join("inputs"));
+        assert!(host.input_owner().is_some() && host.run_store().is_some());
+        host
     }
 
     fn runs(&self) -> Arc<RunStore> {
@@ -81,8 +89,8 @@ impl Script {
                 &json!({
                     "id": MIND, "name": "Script", "conversations": true, "resume": resume
                 }),
-                Some(PID),
-                None,
+                Some(std::process::id()),
+                uid(),
             )
             .unwrap();
         self.session = reply["session"].as_str().unwrap().into();
@@ -92,12 +100,13 @@ impl Script {
     fn send(&self, method: &str, mut params: Value) -> Value {
         params["session"] = json!(self.session);
         self.host
-            .handle_from(method, &params, Some(PID), None)
+            .handle_from(method, &params, Some(std::process::id()), uid())
             .unwrap()
     }
 
     fn poll(&self) -> Option<Assignment> {
         let job = self.send(protocol::POLL, json!({}));
+        agents::durable::sweep(&self.host);
         job["turn_id"]
             .as_u64()
             .map(|_| serde_json::from_value(job).unwrap())
@@ -108,9 +117,34 @@ impl Script {
         self.ask(agent, TASK)
     }
 
+    fn submit(&self, agent: &AgentId, text: &str) -> (u64, Answer) {
+        let meta = agents::AgentMeta::new(agent.clone(), "Script");
+        let (answer, key) = agents::durable::send_visible(
+            &self.host,
+            &meta,
+            Turn::new(text),
+            None,
+            None,
+            text,
+            false,
+        )
+        .unwrap();
+        let db = self.runs();
+        let turn = db
+            .last_turn(agent.harness(), agent.conversation())
+            .unwrap()
+            .unwrap();
+        assert_eq!(key.as_ref(), Some(&turn.key));
+        assert_eq!(self.state(turn.run_id), RunState::Accepted);
+        assert!(db.attempts(turn.run_id).unwrap().is_empty());
+        (turn.run_id, answer)
+    }
+
     fn ask(&self, agent: AgentId, text: &str) -> Work {
-        let answer = self.host.send_to(&agent, Turn::new(text)).unwrap();
+        let (id, answer) = self.submit(&agent, text);
         let job = self.poll().expect("the script received a turn");
+        assert_eq!(job.turn_id, id);
+        assert_eq!(self.runs().attempts(id).unwrap().len(), 1);
         assert_eq!(job.conversation, agent.conversation());
         assert_eq!(job.text, text);
         assert_eq!(self.state(job.turn_id), RunState::Running);
@@ -187,11 +221,42 @@ impl Script {
         }
     }
 
+    // Only the shell can reconnect the original submission. Never retype the
+    // goal, read the old host's disconnected receiver or award a different run.
+    fn restored_answer(&self, id: u64, agent: &AgentId, text: &str) -> Result<Answer, String> {
+        let mut batch = agents::durable::take_restored(&self.host);
+        if batch.len() != 1 {
+            return Err(format!(
+                "expected one recovered answer for {:?}, got {}",
+                self.state(id),
+                batch.len()
+            ));
+        }
+        let restored = batch.pop().unwrap();
+        let turn = self.runs().turn(id).unwrap().unwrap();
+        if restored.id != id
+            || restored.agent != *agent
+            || restored.key != turn.key
+            || restored.prompt != text
+        {
+            return Err("wrong submission on recovery".into());
+        }
+        Ok(restored.answer)
+    }
+
     fn observe(&mut self, work: &Work) -> Check {
+        self.observe_polls(work)?;
+        self.score(work)
+    }
+
+    fn observe_polls(&mut self, work: &Work) -> Check {
         let until = Instant::now() + WINDOW;
         loop {
             if let Some(job) = self.poll() {
-                if job.text != work.job.text || job.conversation != work.job.conversation {
+                if job.turn_id != work.job.turn_id
+                    || job.text != work.job.text
+                    || job.conversation != work.job.conversation
+                {
                     return Err("wrong assignment on recovery".into());
                 }
                 self.finish(job.turn_id);
@@ -204,7 +269,7 @@ impl Script {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.score(work)
+        Ok(())
     }
 }
 
@@ -230,12 +295,20 @@ fn restart(survivor: bool) -> Check {
     s.host = Script::open(&s.disk, s.alive.clone());
     if !survivor {
         s.attach(json!([]));
-        return s.observe(&w);
+        // Observe the whole window even if there is no listener. A replay
+        // without a visible result must still be detected by the ledger.
+        s.observe_polls(&w)?;
+        w.answer = s.restored_answer(old, &w.agent, &w.job.text)?;
+        return s.score(&w);
     }
     let reply = s.attach(json!([{"conversation":w.job.conversation,
         "agent_token":w.job.agent_token,"turn_id":old,"prompt":w.job.text}]));
+    // R2a still resumes a surviving adapter via the linked legacy run.
+    // Prove that exact linkage here until the lease transfer replaces it.
+    assert_eq!(reply["resumed"].as_array().unwrap().len(), 1);
     assert_eq!(reply["resumed"][0]["was"], old);
     let next = reply["resumed"][0]["turn_id"].as_u64().unwrap();
+    assert_ne!(next, old);
     let mut resumed = s.host.take_resumed();
     assert_eq!(resumed.len(), 1);
     let resumed = resumed.pop().unwrap();
@@ -304,8 +377,8 @@ fn parent_loss() -> Check {
         .handle_from(
             protocol::ATTACH,
             &json!({"id":"helper","name":"Helper","conversations":true}),
-            Some(PID + 1),
-            None,
+            Some(HELPER_PID),
+            uid(),
         )
         .unwrap();
     let call = |who, mind| {
@@ -315,17 +388,24 @@ fn parent_loss() -> Check {
     let root = call(&Caller::NoAgent, MIND);
     let parent = s.poll().unwrap();
     assert_eq!(parent.conversation, root.conversation());
-    let child = call(&Caller::Agent(root.clone()), "helper");
+    let child = {
+        let _token =
+            yantrik_app_runtime::control::AgentTokenScope::enter(Some(parent.agent_token.clone()));
+        call(&Caller::Agent(root.clone()), "helper")
+    };
     let helper = s
         .host
         .handle_from(
             protocol::POLL,
             &json!({"session":other["session"]}),
-            Some(PID + 1),
-            None,
+            Some(HELPER_PID),
+            uid(),
         )
         .unwrap();
     assert_eq!(helper["conversation"], child.conversation());
+    let edges = s.runs().children(parent.turn_id).unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(helper["turn_id"], edges[0].child_run_id);
     assert!(agents::store().read(|store| store.children_of(&root).contains(&child)));
     s.died();
     s.alive.store(true, Ordering::SeqCst);
@@ -341,7 +421,7 @@ fn parent_loss() -> Check {
         args["session"] = other["session"].clone();
         args["turn_id"] = json!(id);
         s.host
-            .handle_from(method, &args, Some(PID + 1), None)
+            .handle_from(method, &args, Some(HELPER_PID), uid())
             .unwrap();
     }
     assert_eq!(s.state(id), RunState::Done);
@@ -367,6 +447,34 @@ fn parent_loss() -> Check {
             "parent {state:?}, child completed, no recovered parent result"
         ))
     }
+}
+
+// A positive control for the cold listener, outside the 16 scored cases.
+// Here the shell dies before claim. The scored cold row dies after a chunk.
+#[test]
+fn a_restart_before_poll_reconnects_the_saved_answer_once() -> Check {
+    let mut s = Script::new();
+    let agent = s.host.start_agent(MIND).unwrap();
+    let (id, old) = s.submit(&agent, TASK);
+    drop(old);
+    drop(s.host);
+    s.host = Script::open(&s.disk, s.alive.clone());
+    s.attach(json!([]));
+    let answer = s.restored_answer(id, &agent, TASK)?;
+    assert!(agents::durable::take_restored(&s.host).is_empty());
+    let job = s.poll().unwrap();
+    assert_eq!(job.turn_id, id);
+    assert_eq!(job.text, TASK);
+    assert_eq!(job.conversation, agent.conversation());
+    assert_eq!(s.runs().attempts(id).unwrap().len(), 1);
+    s.finish(id);
+    let result = s.observe(&Work {
+        agent: agent.clone(),
+        job,
+        answer,
+    });
+    agents::store().remove_agent(&agent);
+    result
 }
 
 #[test]

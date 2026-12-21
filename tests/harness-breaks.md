@@ -12,7 +12,7 @@ Expect one scoreboard with 16 rows. The command exits nonzero for **any** failed
 
 ## What the score measures
 
-Each row starts a real harness host with a fresh temporary SQLite run store. An in-process harness attaches, accepts an assignment, emits chunks and calls, and polls for more work. The sample effect is an append to a test ledger outside the restarted host. The ledger does no deduplication. A second execution is observable even if the first call never reported its result.
+Each row installs the shell's durable input owner on a real harness host with a fresh temporary input directory and SQLite run store. The script checks the saved submission key, zero attempts before poll and one claim on delivery. The parent-loss case launches the helper under the parent flight's credential and checks its edge on disk. An in-process harness attaches, accepts an assignment, emits chunks and calls, and polls for more work. The sample effect is an append to a test ledger outside the restarted host. The ledger does no deduplication. A second execution is observable even if the first call never reported its result.
 
 A finished task needs a closed answer stream, a completed run, the expected receipt and exactly one mark. A switch also needs evidence of which model actually answered. A named error alone fails. Once a single recovery control is available, exercise that real control once before crediting recovery. The script must never supply its own retry or retype the goal.
 
@@ -24,11 +24,15 @@ The script polls for 350 ms after injection. This is a bounded observation of ho
 | 429 with and without a wait | The real gateway gets a retry delay followed by success, or persistent refusal with no alternate. The virtual wait skips sleeping and keeps the gateway’s retry decision. |
 | 413 and 503 | Refuse the size, or return an outage with and without an allowed private lane. Check the actual upstream requests. |
 | Stall and connection reset | Stream one event through the gateway, then inject a timed-out read or a reset. The stalled adapter polls without closing the flight. The disconnected one reports the missing end of stream. |
-| Shell restart, warm and cold | Drop the host, reopen the same database and attach with or without a surviving adapter’s resume data. Check the old and new run linkage on resume. |
+| Shell restart, warm and cold | Drop the host, reopen the same database and attach with or without a surviving adapter’s resume data. A surviving adapter must link the old orphaned run to its resumed run and complete on the resumed answer stream. For a cold restart, poll through the observation window and require the shell to reconnect the original run, agent, submission key and prompt. A receiver left over from the dead host cannot earn a pass. |
 | Model changes | Use isolated picker choices and gateway routing. Between turns the scripted adapter carries its conversation. During a stream the pick changes as the first delta reaches the host. A changed preference alone does not count. |
 | Parent dies | Start a real child through `new_agent` on another attached harness. Lose the parent and finish the child. Check whether the parent gets a result. |
 | Unanswered card | Send a real harness request, confirm the waiting state and leave it unanswered. No trusted control is simulated. |
 | Role budget | Start the catalog budget watcher with zero minutes left and observe the actual stop path. |
+
+## Baseline before leases
+
+The four passing rows are 429 with retry, 503 with private fallback, shell restart with a surviving adapter, and a switch between turns. The other twelve still fail. The strict test has no expected-failure exemptions. A separate positive control restarts **before** the first poll and verifies a single recovered answer. It earns no point for the cold row, which restarts **after** the first chunk.
 
 ## Live comparison
 
