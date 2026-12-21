@@ -120,6 +120,15 @@ impl Svc {
     }
 }
 
+/// The calls as the clock makes them: into the run that is current.
+fn sync_once() -> SyncOutcome {
+    super::sync_once(current_run(), &|| true)
+}
+
+fn pump_once(c: &Connection, now: f64, sw: Switches) -> PumpOutcome {
+    super::pump_once(current_run(), c, now, sw)
+}
+
 fn turn() -> std::sync::MutexGuard<'static, ()> {
     let g = TURN.lock().unwrap_or_else(|e| e.into_inner());
     seam::remove();
@@ -149,7 +158,7 @@ fn the_pump_never_syncs_and_a_disabled_sync_asks_only_describe() {
     assert_eq!((r.stop, r.taken, r.acked), (PumpStop::Empty, 1, 1));
     assert_eq!(svc.count(method::SYNC), 0, "the pump never calls sync");
     let src = include_str!("../mail_sense.rs").split("#[cfg(test)]").next().unwrap();
-    assert!(src.contains("pub fn sync_once() -> SyncOutcome") && src.contains("pub fn pump_once(conn: &Connection"));
+    assert!(src.contains("pub fn sync_once(run: u64") && src.contains("pub fn pump_once(run: u64, conn: &Connection"));
     assert!(!src.contains("Connection::open"), "this file opens no connection");
     svc.set(|s| {
         s.enabled = false;
@@ -214,6 +223,7 @@ fn a_restart_with_nothing_new_still_settles_what_was_taken_and_not_acknowledged(
     let before = pump_on_drop_ack(&svc, &c);
     assert_eq!(before, 3);
     assert_eq!(svc.pending(), 3);
+    forget(); // the restart: a new process holds no carry, and finds them by asking
     let wake = Wake::new();
     wake.raise(); // the start
     let s = sync_once();
@@ -364,7 +374,7 @@ fn a_sync_that_is_told_no_between_describe_and_sync_reads_nothing() {
     let _t = turn();
     let svc = Svc::new(vec![]);
     svc.install();
-    assert_eq!(sync_once_if(&|| false), SyncOutcome::Skipped);
+    assert_eq!(super::sync_once(current_run(), &|| false), SyncOutcome::Skipped);
     assert_eq!(svc.count(method::SYNC), 0);
     assert_eq!(svc.count(method::ADAPTER_DESCRIBE), 1);
     seam::remove();
@@ -513,4 +523,142 @@ fn the_switch_is_the_services_and_its_answer_is_what_it_holds() {
     svc.set(|s| s.fail.push("email.adapter_set_enabled"));
     assert_eq!(set_enabled(false), Err(()));
     seam::remove();
+}
+
+/// 6 (round 3). Slow calls AND a database held by another writer into every tick: three ticks settle the
+/// first batch and reach the second, and no tick is longer than its limit plus one call.
+#[test]
+fn a_held_database_and_slow_calls_still_settle_the_first_batch_and_reach_the_second() {
+    let _t = turn();
+    let svc = Svc::new((0..60).map(mail).collect());
+    svc.set(|s| s.delay = Duration::from_millis(900));
+    svc.install();
+    let dir = std::env::temp_dir().join(format!("yantrik-mail-sense-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("agenda.db");
+    let c = Connection::open(&path).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap(); // the worker's own wait is longer than a tick
+    yantrik_brain::ingest::migrate(&c).unwrap();
+    for tick in 0..3 {
+        // Another writer holds the database until 1.06 s into the tick.
+        let held = Connection::open(&path).unwrap();
+        held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let started = Instant::now();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1060));
+            held.execute_batch("COMMIT").unwrap();
+        });
+        let r = pump_once(&c, NOW, ON);
+        let took = started.elapsed();
+        release.join().unwrap();
+        assert!(took < PUMP_DEADLINE + PUMP_CALL, "tick {tick} took {took:?}");
+        eprintln!("tick {tick}: {r:?} carried {}", carried());
+        assert_ne!(r.stop, PumpStop::Failed, "tick {tick}: {r:?}");
+    }
+    assert_eq!(svc.pending(), 10, "the first batch is settled");
+    assert_eq!(agenda(&c), 60, "and the second was reached (taken)");
+    assert_eq!(c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000, "the worker's own wait is put back");
+    seam::remove();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 6 (round 3). The carry is acknowledged before `pending`, waits under the gates, and is emptied by
+/// `forget()` and by a sync that answers `Restarted` or `Off`.
+#[test]
+fn the_carry_is_acknowledged_first_waits_under_the_gates_and_is_emptied_on_a_reset() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let c = mem();
+    let carry_three = |svc: &Svc, c: &Connection| {
+        // A tick that takes and cannot acknowledge: the ack is lost.
+        svc.set(|s| s.fail.push("email.ack"));
+        let r = pump_once(c, NOW, ON);
+        svc.set(|s| s.fail.clear());
+        assert_eq!((r.stop, r.taken, r.acked), (PumpStop::Failed, 3, 0));
+        assert_eq!(carried(), 3);
+    };
+    carry_three(&svc, &c);
+    // Private mode and the Brain switch: the adapter is asked nothing, the carry waits.
+    svc.set(|s| s.calls.clear());
+    for sw in [Switches { private: true, enabled: true }, Switches { private: false, enabled: false }] {
+        assert_eq!(pump_once(&c, NOW, sw).stop, PumpStop::Switches);
+        assert_eq!((carried(), svc.calls().len()), (3, 0));
+    }
+    // The next tick acknowledges it first, then asks pending.
+    let r = pump_once(&c, NOW + 60.0, ON);
+    assert_eq!((r.stop, svc.pending(), carried()), (PumpStop::Empty, 0, 0));
+    let order = svc.calls();
+    assert_eq!(order[0], method::ACK, "the carry is settled before pending is asked: {order:?}");
+    // forget() empties it.
+    svc.set(|s| s.pending = (10..13).map(mail).collect());
+    carry_three(&svc, &c);
+    forget();
+    assert_eq!(carried(), 0);
+    // A sync that answers Restarted or Off empties it too.
+    for (status, enabled) in [("restarted", true), ("ok", false)] {
+        svc.set(|s| {
+            s.pending = (20..23).map(mail).collect();
+            s.enabled = true;
+            s.status = "ok";
+        });
+        carry_three(&svc, &c);
+        svc.set(|s| {
+            s.status = status;
+            s.enabled = enabled;
+        });
+        let _ = sync_once();
+        assert_eq!(carried(), 0, "{status}");
+    }
+    seam::remove();
+}
+
+/// 4 (round 3). A refresh that fails says so: the sync read, and `trouble` is set.
+#[test]
+fn a_refresh_that_fails_sets_trouble() {
+    let _t = turn();
+    let svc = Svc::new(vec![]);
+    let me = svc.clone();
+    let described = Arc::new(AtomicUsize::new(0));
+    let d2 = described.clone();
+    seam::install(Arc::new(move |m, p, _| {
+        if m == method::ADAPTER_DESCRIBE && d2.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err("the refresh failed".into());
+        }
+        me.answer(m, p)
+    }));
+    assert!(matches!(sync_once(), SyncOutcome::Synced { .. }), "the sync itself read");
+    assert!(stats().trouble);
+    seam::remove();
+}
+
+/// 5 (round 3). A stop between the clock's admission and the door: the run it was admitted into is
+/// the one it writes for, so the emptied cache stays empty and a new run's stats are untouched.
+#[test]
+fn a_call_admitted_before_a_stop_writes_into_no_later_run() {
+    let _t = turn();
+    let svc = Svc::new(vec![]);
+    svc.install();
+    let admitted = current_run();
+    forget(); // the stop, between admission and the door
+    assert_eq!(super::sync_once(admitted, &|| false), SyncOutcome::Skipped);
+    assert_eq!(stats(), Stats::default(), "the emptied cache stays empty");
+    // A new run fills it; the old call returning later changes nothing of it.
+    let fresh = current_run();
+    assert!(matches!(super::sync_once(fresh, &|| true), SyncOutcome::Synced { .. }));
+    let before = stats();
+    assert_eq!(before.accounts, 1);
+    assert_eq!(super::sync_once(admitted, &|| false), SyncOutcome::Skipped);
+    assert_eq!(stats(), before, "an earlier run's call touches nothing of the new one");
+    let c = mem();
+    super::pump_once(admitted, &c, NOW, ON);
+    assert_eq!(stats(), before, "nor does an earlier run's pump");
+    seam::remove();
+}
+
+/// 5 (round 3). The stop waits as long as a sync can take, and the constant says so.
+#[test]
+fn the_stop_waits_as_long_as_a_sync_can_take() {
+    assert_eq!(SYNC_BOUND, SYNC_TIMEOUT * SYNC_CALLS + ENSURE_BOUND);
 }

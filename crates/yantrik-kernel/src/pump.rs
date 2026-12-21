@@ -85,6 +85,15 @@ pub struct Report {
 /// switch off the adapter is not asked at all, so it keeps everything. A disabled adapter is
 /// asked nothing past `describe`.
 pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapter, budget: Budget) -> Report {
+    pump_with(conn, now, switches, adapter, budget, &mut Vec::new())
+}
+
+/// [`pump`] with a carry: the identities that an earlier pump took and could not acknowledge in time.
+/// They are acknowledged **before** `pending` is asked, and what this pump takes and cannot acknowledge
+/// is added to them. Only identities (hashes the brain keeps), never a subject or an address. The caller
+/// keeps the carry for the run it belongs to and drops it when the run ends. Under Private mode or with
+/// the Brain switch off the adapter is asked nothing, the carry included.
+pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapter, budget: Budget, owed: &mut Vec<String>) -> Report {
     let mut r = Report { synced: false, batches: 0, taken: 0, acked: 0, unreadable: 0, stop: Stop::Empty };
     if switches.private || !switches.enabled {
         r.stop = Stop::Switches;
@@ -124,6 +133,19 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
             Err(e) => return fail(r, Step::Sync, &e),
         }
     }
+    if !owed.is_empty() {
+        if over() {
+            return late(r);
+        }
+        match adapter.ack(owed) {
+            // Already settled (or no longer named): nothing is owed any more.
+            Ok(n) => {
+                r.acked += n;
+                owed.clear();
+            }
+            Err(e) => return fail(r, Step::Ack, &e),
+        }
+    }
     while r.batches < budget.batches {
         if over() {
             return late(r);
@@ -147,8 +169,10 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
             // offered again, every tick, ahead of everything behind it.
             return late(r);
         }
-        let taken = match ingest::take(conn, now, switches, &batch) {
+        let taken = match take_bounded(conn, now, switches, &batch, budget.deadline) {
             Ok(t) => t,
+            // The database was held past what is left of the tick: nothing was taken.
+            Err(e) if is_busy(&e) => return late(r),
             Err(e) => return fail(r, Step::Take, &e),
         };
         r.batches += 1;
@@ -158,16 +182,45 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
             return fail(r, Step::Take, &"nothing was taken");
         }
         if over() {
-            // Taken and not acknowledged: the next pump is offered the same and `take` returns them again.
+            // Taken and not acknowledged in time: carried, and acknowledged first by the next pump.
+            carry(owed, &taken);
             return late(r);
         }
         match adapter.ack(&taken) {
             // A batch that settled none would be offered again unchanged, every pump.
             Ok(0) => return fail(r, Step::Ack, &"the acknowledgement settled nothing"),
             Ok(n) => r.acked += n,
-            Err(e) => return fail(r, Step::Ack, &e),
+            Err(e) => {
+                carry(owed, &taken);
+                return fail(r, Step::Ack, &e);
+            }
         }
     }
     r.stop = Stop::Budget;
     r
+}
+
+fn carry(owed: &mut Vec<String>, taken: &[String]) {
+    for t in taken {
+        if !owed.contains(t) {
+            owed.push(t.clone());
+        }
+    }
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+}
+
+/// `ingest::take`, waiting on a busy database no longer than what is left of the deadline (the worker's
+/// connection may wait much longer than a tick has). The connection's own wait is put back after.
+fn take_bounded(conn: &Connection, now: f64, switches: Switches, batch: &[yantrik_brain::ingest::Signal], deadline: Option<Deadline>) -> rusqlite::Result<Vec<String>> {
+    let Some(d) = deadline else { return ingest::take(conn, now, switches, batch) };
+    let before: Option<i64> = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).ok();
+    let _ = conn.busy_timeout(d.at.saturating_duration_since(Instant::now()));
+    let taken = ingest::take(conn, now, switches, batch);
+    if let Some(ms) = before {
+        let _ = conn.busy_timeout(Duration::from_millis(ms.max(0) as u64));
+    }
+    taken
 }

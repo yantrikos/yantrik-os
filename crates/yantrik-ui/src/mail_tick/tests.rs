@@ -18,6 +18,10 @@ struct P {
     entered: Mutex<Option<Sender<()>>>,
     hold: Mutex<Option<Receiver<()>>>,
     every: Duration,
+    runs: AtomicUsize,
+    ended: AtomicUsize,
+    /// The run each sync was given.
+    given: Mutex<Vec<u64>>,
 }
 
 impl P {
@@ -30,6 +34,9 @@ impl P {
             entered: Mutex::new(None),
             hold: Mutex::new(None),
             every,
+            runs: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            given: Mutex::new(Vec::new()),
         })
     }
     fn n(&self) -> usize {
@@ -41,7 +48,8 @@ impl Ports for P {
     fn gated(&self) -> bool {
         self.gated.load(Ordering::SeqCst)
     }
-    fn sync(&self, _go: &dyn Fn() -> bool) -> SyncOutcome {
+    fn sync(&self, run: u64, _go: &dyn Fn() -> bool) -> SyncOutcome {
+        self.given.lock().unwrap().push(run);
         self.syncs.fetch_add(1, Ordering::SeqCst);
         if let Some(tx) = self.entered.lock().unwrap().take() {
             let _ = tx.send(());
@@ -50,6 +58,12 @@ impl Ports for P {
             let _ = rx.recv();
         }
         *self.answer.lock().unwrap()
+    }
+    fn admit(&self) -> u64 {
+        self.runs.fetch_add(1, Ordering::SeqCst) as u64 + 1
+    }
+    fn end_run(&self) {
+        self.ended.fetch_add(1, Ordering::SeqCst);
     }
     fn went_off(&self, epoch: u64) {
         self.off_seen.lock().unwrap().push(epoch);
@@ -177,7 +191,7 @@ fn a_stop_waits_for_a_running_sync_and_what_it_returns_changes_nothing() {
     assert_eq!(p.n(), 1);
     // After the stop a tick makes no call.
     let mut called = false;
-    let out = clock.pump_if_running(|| {
+    let out = clock.pump_if_running(|_| {
         called = true;
         outcome(PumpStop::Empty)
     });
@@ -211,10 +225,10 @@ fn the_flag_is_taken_first_and_a_pump_asks_again_only_when_it_has_cause() {
     clock.start(p);
     // No flag, no pump.
     let _ = clock.wake.take();
-    assert!(clock.pump_if_running(|| panic!("no flag: no pump")).is_none());
+    assert!(clock.pump_if_running(|_| panic!("no flag: no pump")).is_none());
     clock.wake.raise();
     let seen = Mutex::new(None);
-    let out = clock.pump_if_running(|| {
+    let out = clock.pump_if_running(|_| {
         *seen.lock().unwrap() = Some(clock.wake.is_raised());
         clock.wake.raise(); // a sync ends while the pump runs
         outcome(PumpStop::Empty)
@@ -224,19 +238,19 @@ fn the_flag_is_taken_first_and_a_pump_asks_again_only_when_it_has_cause() {
     assert!(clock.wake.is_raised(), "an Empty pump leaves the flag as it now is");
     for stop in [PumpStop::Budget, PumpStop::Deadline, PumpStop::Failed] {
         clock.wake.raise();
-        clock.pump_if_running(|| outcome(stop));
+        clock.pump_if_running(|_| outcome(stop));
         assert!(clock.wake.is_raised(), "{stop:?} asks again");
     }
     // Four failures were not enough to stop; the fifth in a row is.
     clock.wake.raise();
-    clock.pump_if_running(|| outcome(PumpStop::Empty)); // resets the count
+    clock.pump_if_running(|_| outcome(PumpStop::Empty)); // resets the count
     for _ in 0..4 {
         clock.wake.raise();
-        clock.pump_if_running(|| outcome(PumpStop::Failed));
+        clock.pump_if_running(|_| outcome(PumpStop::Failed));
         assert!(clock.wake.is_raised());
     }
     clock.wake.raise();
-    clock.pump_if_running(|| outcome(PumpStop::Failed));
+    clock.pump_if_running(|_| outcome(PumpStop::Failed));
     assert!(!clock.wake.is_raised(), "five in a row: no more asking until the next sync");
     clock.stop_and_wait(Duration::from_secs(2));
 }
@@ -293,9 +307,13 @@ fn the_clock_sleeps_until_the_next_sync_and_a_stop_wakes_it() {
             self.0.fetch_add(1, Ordering::SeqCst);
             true
         }
-        fn sync(&self, _go: &dyn Fn() -> bool) -> SyncOutcome {
+        fn sync(&self, _run: u64, _go: &dyn Fn() -> bool) -> SyncOutcome {
             SyncOutcome::Failed
         }
+        fn admit(&self) -> u64 {
+            0
+        }
+        fn end_run(&self) {}
         fn went_off(&self, _epoch: u64) {}
         fn first(&self) -> Duration {
             Duration::from_millis(10)
@@ -319,9 +337,13 @@ fn the_clock_sleeps_until_the_next_sync_and_a_stop_wakes_it() {
         fn gated(&self) -> bool {
             false
         }
-        fn sync(&self, _go: &dyn Fn() -> bool) -> SyncOutcome {
+        fn sync(&self, _run: u64, _go: &dyn Fn() -> bool) -> SyncOutcome {
             SyncOutcome::Failed
         }
+        fn admit(&self) -> u64 {
+            0
+        }
+        fn end_run(&self) {}
         fn went_off(&self, _epoch: u64) {}
     }
     clock.start(Arc::new(Far));
@@ -329,4 +351,22 @@ fn the_clock_sleeps_until_the_next_sync_and_a_stop_wakes_it() {
     let t = Instant::now();
     clock.stop_and_wait(Duration::from_secs(5));
     assert!(t.elapsed() < Duration::from_millis(300) && !clock.running());
+}
+
+/// 5 (round 3). A call is admitted into the run that is current under the clock's lock, and a stop ends
+/// the clock's run and the door's together, once; and the stop waits as long as a sync can take.
+#[test]
+fn a_stop_ends_the_clocks_run_and_the_doors_together_and_waits_long_enough() {
+    let clock = Arc::new(Clock::new());
+    let p = P::new(SyncOutcome::Synced { more: false, new_signals: 0 }, Duration::from_secs(300));
+    clock.start(p.clone());
+    until("the sync", || p.n() == 1);
+    assert_eq!(*p.given.lock().unwrap(), [1], "the sync was given the run it was admitted into");
+    assert_eq!(p.ended.load(Ordering::SeqCst), 0);
+    clock.stop_and_wait(Duration::from_secs(2));
+    assert_eq!(p.ended.load(Ordering::SeqCst), 1, "the door's run ended with the clock's");
+    clock.stop_and_wait(Duration::from_secs(2));
+    assert_eq!(p.ended.load(Ordering::SeqCst), 1, "a stop of a stopped clock ends nothing twice");
+    assert!(STOP_WAIT >= mail_sense::SYNC_BOUND, "the stop waits for every call a sync can make");
+    assert_eq!(mail_sense::SYNC_BOUND, mail_sense::SYNC_TIMEOUT * mail_sense::SYNC_CALLS + mail_sense::ENSURE_BOUND);
 }

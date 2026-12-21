@@ -19,10 +19,15 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use yantrik_brain::agenda::Switches;
-use yantrik_kernel::{pump, Adapter, Budget, MailAdapter, Stop, SyncState};
+use yantrik_kernel::{pump_with, Adapter, Budget, MailAdapter, Names, Stop, SyncState};
 
 /// How long one `email.sync` may take: it reads a mailbox over the network.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+/// A sync is, at most, an `ensure` (the service starting), a `describe`, a `sync` and a `describe` again.
+/// The shell's stop waits for this long (plus a little) for one that is running.
+pub const SYNC_CALLS: u32 = 3;
+pub const ENSURE_BOUND: Duration = Duration::from_secs(5);
+pub const SYNC_BOUND: Duration = Duration::from_secs(SYNC_TIMEOUT.as_secs() * SYNC_CALLS as u64 + ENSURE_BOUND.as_secs());
 /// How long one call of a pump may take, and how long the whole pump may take.
 pub const PUMP_CALL: Duration = Duration::from_secs(1);
 pub const PUMP_DEADLINE: Duration = Duration::from_secs(2);
@@ -106,6 +111,62 @@ static STATS: Mutex<Option<Stats>> = Mutex::new(None);
 /// the same, so a sync that began before a stop writes nothing after it.
 static RUN: AtomicU64 = AtomicU64::new(0);
 
+/// The signals a pump took and could not acknowledge in its time, and the names that let a later adapter
+/// acknowledge them. Held for one run: `forget()`, a sync that answers `Restarted` or `Off`, and the
+/// switch going off all empty it, so a carry from an earlier run is never acknowledged into a later one.
+struct Carry {
+    run: u64,
+    owed: Vec<String>,
+    names: Names,
+}
+
+static CARRY: Mutex<Option<Carry>> = Mutex::new(None);
+
+fn carry_lock() -> std::sync::MutexGuard<'static, Option<Carry>> {
+    CARRY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The carry of `run` (a new one if there is none), its owed list taken out.
+fn take_carry(run: u64) -> (Vec<String>, Names) {
+    let mut c = carry_lock();
+    match c.as_mut() {
+        Some(k) if k.run == run => (std::mem::take(&mut k.owed), k.names.clone()),
+        _ => {
+            let names = Names::default();
+            *c = Some(Carry { run, owed: Vec::new(), names: names.clone() });
+            (Vec::new(), names)
+        }
+    }
+}
+
+fn put_carry(run: u64, owed: Vec<String>) {
+    let mut c = carry_lock();
+    if RUN.load(Ordering::SeqCst) != run {
+        return;
+    }
+    if let Some(k) = c.as_mut().filter(|k| k.run == run) {
+        k.owed = owed;
+    }
+}
+
+fn clear_carry(run: u64) {
+    let mut c = carry_lock();
+    if c.as_ref().is_some_and(|k| k.run == run) {
+        *c = None;
+    }
+}
+
+/// How many signals are carried (for tests and for nothing else: no identity leaves here).
+pub fn carried() -> usize {
+    carry_lock().as_ref().map_or(0, |k| k.owed.len())
+}
+
+/// The run now. The clock reads it under the lock it ends its own run with, so the clock's epoch and the
+/// door's run end together (`forget()` is called under that lock), and hands it to every call it admits.
+pub fn current_run() -> u64 {
+    RUN.load(Ordering::SeqCst)
+}
+
 fn keep(run: u64, change: impl FnOnce(&mut Stats)) {
     let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
     if RUN.load(Ordering::SeqCst) == run {
@@ -124,6 +185,7 @@ pub fn forget() {
     let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
     RUN.fetch_add(1, Ordering::SeqCst);
     *s = None;
+    *carry_lock() = None;
 }
 
 // ---- the line to the service ------------------------------------------------------------------
@@ -137,11 +199,15 @@ enum Door {
 
 impl Door {
     fn open(timeout: Duration) -> Door {
+        Door::open_with(timeout, Names::default())
+    }
+
+    fn open_with(timeout: Duration, names: Names) -> Door {
         #[cfg(any(test, feature = "test-seams"))]
         if let Some(f) = seam::current() {
-            return Door::Fake(MailAdapter::new(seam::Line { service: f, timeout }));
+            return Door::Fake(MailAdapter::with_names(seam::Line { service: f, timeout }, names));
         }
-        Door::Real(MailAdapter::with_timeout(timeout))
+        Door::Real(MailAdapter::with_timeout_and_names(timeout, names))
     }
 
     fn adapter(&self) -> &dyn Adapter {
@@ -232,13 +298,11 @@ fn ensure() -> Result<(), ()> {
 /// `describe`, and only if it says the adapter is on, `sync`, with the 60 s timeout. No database.
 /// The safe stats are cached for [`stats`]: those of the `describe` before the sync, and, after a sync
 /// that read, those of a second `describe`, so `last_sync` and `trouble` are this sync's.
-pub fn sync_once() -> SyncOutcome {
-    sync_once_if(&|| true)
-}
-
-/// As [`sync_once`], asking `go` between the `describe` and the `sync`: false, and nothing is read.
-pub fn sync_once_if(go: &dyn Fn() -> bool) -> SyncOutcome {
-    let run = RUN.load(Ordering::SeqCst);
+///
+/// `run` is the run the clock admitted this call into ([`current_run`], read under the clock's lock); nothing
+/// here reads it for itself. `go` is asked between the `describe` and the `sync`, and again before the
+/// refresh: false, and nothing more is read.
+pub fn sync_once(run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
     if ensure().is_err() {
         tracing::warn!("mail sense: the mail service is not running");
         keep(run, |s| s.trouble = true);
@@ -270,6 +334,7 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
     };
     remember(run, &d);
     if !d.enabled {
+        clear_carry(run);
         return SyncOutcome::Off;
     }
     if !go() {
@@ -279,13 +344,23 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
         Ok(s) => match s.state {
             SyncState::Read => {
                 // What the sync changed: read it again, so the time and the trouble are this sync's.
-                if let Ok(after) = a.describe() {
-                    remember(run, &after);
+                if go() {
+                    match a.describe() {
+                        Ok(after) => remember(run, &after),
+                        // The sync read; what it found cannot be shown. Not well, then.
+                        Err(_) => keep(run, |s| s.trouble = true),
+                    }
                 }
                 SyncOutcome::Synced { more: s.more, new_signals: s.new_signals }
             }
-            SyncState::Off => SyncOutcome::Off,
-            SyncState::Restarted => SyncOutcome::Restarted,
+            SyncState::Off => {
+                clear_carry(run);
+                SyncOutcome::Off
+            }
+            SyncState::Restarted => {
+                clear_carry(run);
+                SyncOutcome::Restarted
+            }
         },
         Err(e) => {
             tracing::debug!(error = %e, "mail sense: sync failed");
@@ -298,12 +373,16 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
 
 /// Take what the service already holds into the agenda: two batches, no `sync`, calls of 1 s, and
 /// 2 s for the whole of it. Uses `conn` (the companion worker's) and opens none.
-pub fn pump_once(conn: &Connection, now: f64, switches: Switches) -> PumpOutcome {
-    pump_on(&Door::open(PUMP_CALL), conn, now, switches)
+/// `run` is the run the clock admitted it into, as for [`sync_once`].
+pub fn pump_once(run: u64, conn: &Connection, now: f64, switches: Switches) -> PumpOutcome {
+    let (mut owed, names) = take_carry(run);
+    let door = Door::open_with(PUMP_CALL, names);
+    let out = pump_on(&door, run, conn, now, switches, &mut owed);
+    put_carry(run, owed);
+    out
 }
 
-fn pump_on(door: &Door, conn: &Connection, now: f64, switches: Switches) -> PumpOutcome {
-    let run = RUN.load(Ordering::SeqCst);
+fn pump_on(door: &Door, run: u64, conn: &Connection, now: f64, switches: Switches, owed: &mut Vec<String>) -> PumpOutcome {
     let budget = Budget {
         batches: PUMP_BATCHES,
         sync_due: false,
@@ -311,7 +390,7 @@ fn pump_on(door: &Door, conn: &Connection, now: f64, switches: Switches) -> Pump
         describe: false,
         deadline: Some(yantrik_kernel::Deadline { at: Instant::now() + PUMP_DEADLINE, call: PUMP_CALL }),
     };
-    let r = pump(conn, now, switches, door.adapter(), budget);
+    let r = pump_with(conn, now, switches, door.adapter(), budget, owed);
     let stop = match r.stop {
         Stop::Empty => PumpStop::Empty,
         Stop::Budget => PumpStop::Budget,

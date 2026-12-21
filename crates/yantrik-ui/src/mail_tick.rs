@@ -31,15 +31,24 @@ pub const GATED_LOOK: Duration = Duration::from_secs(5);
 /// The clock's thread name (at most 15 bytes, which is all Linux keeps).
 pub const THREAD: &str = "yos-mail-sense";
 /// How long a stop waits for a sync that is running: its call may take 60 s.
-/// (a sync is a `describe` and a `sync`, each up to 60 s).
-pub const STOP_WAIT: Duration = Duration::from_secs(125);
+/// A sync is the service starting, a `describe`, a `sync` and a `describe` again (`mail_sense::SYNC_BOUND`),
+/// and a stop waits for that and a little more.
+pub const STOP_WAIT: Duration = Duration::from_secs(mail_sense::SYNC_BOUND.as_secs() + 5);
 
 /// What the clock asks of the shell.
 pub trait Ports: Send + Sync + 'static {
     /// Private mode or a locked session: nothing is synced.
     fn gated(&self) -> bool;
-    /// Read the mailbox. `go` is asked between the `describe` and the `sync`: false, and nothing is read.
-    fn sync(&self, go: &dyn Fn() -> bool) -> SyncOutcome;
+    /// Read the mailbox, as run `run` (what [`admit`](Self::admit) answered). `go` is asked between the calls:
+    /// false, and nothing more is read.
+    fn sync(&self, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome;
+    /// The door's run now. Called under the clock's lock, where the clock admits a call, so the call's run is
+    /// fixed before any stop can end it.
+    fn admit(&self) -> u64;
+    /// The run ends: what a call admitted into it writes when it returns is dropped. Called under the
+    /// clock's lock, in the same step that ends the clock's own run (one order for a stop: the epoch, and the
+    /// door's run with it).
+    fn end_run(&self);
     /// A sync said the index is off. `epoch` names the run that saw it.
     fn went_off(&self, epoch: u64);
     fn first(&self) -> Duration {
@@ -63,6 +72,7 @@ struct St {
     /// returns late cannot clear a newer run's.
     syncing: Option<u64>,
     pumping: Option<u64>,
+    ports: Option<Arc<dyn Ports>>,
 }
 
 pub struct Clock {
@@ -98,6 +108,7 @@ impl Clock {
             }
             st.on = true;
             st.epoch += 1;
+            st.ports = Some(ports.clone());
             st.epoch
         };
         self.wake.raise();
@@ -114,8 +125,7 @@ impl Clock {
     pub fn stop_and_wait(&self, limit: Duration) {
         let mut st = lock(&self.st);
         if st.on {
-            st.on = false;
-            st.epoch += 1;
+            Self::end(&mut st);
         }
         self.cv.notify_all(); // the thread sleeping until the next sync wakes and ends
         let (mut st, _) = self.cv.wait_timeout_while(st, limit, |s| s.syncing.is_some() || s.pumping.is_some()).unwrap_or_else(|e| e.into_inner());
@@ -126,12 +136,20 @@ impl Clock {
         self.wake.take();
     }
 
+    /// The one order for ending a run, under the lock: the clock's epoch, then the door's run.
+    fn end(st: &mut St) {
+        st.on = false;
+        st.epoch += 1;
+        if let Some(p) = st.ports.take() {
+            p.end_run();
+        }
+    }
+
     /// Stop the clock if it is still the run `epoch`. True if this call stopped it.
     pub fn stop_if(&self, epoch: u64) -> bool {
         let mut st = lock(&self.st);
         if st.on && st.epoch == epoch {
-            st.on = false;
-            st.epoch += 1;
+            Self::end(&mut st);
             self.cv.notify_all();
             true
         } else {
@@ -171,6 +189,7 @@ impl Clock {
                 }
                 continue;
             }
+            let admitted;
             // A failed sync is tried again at the next interval, not sooner.
             next = Instant::now() + ports.every();
             {
@@ -179,9 +198,10 @@ impl Clock {
                     return;
                 }
                 st.syncing = Some(epoch);
+                admitted = ports.admit();
             }
             let go = || self.current(epoch) && !ports.gated();
-            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ports.sync(&go))).unwrap_or_else(|_| {
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ports.sync(admitted, &go))).unwrap_or_else(|_| {
                 tracing::warn!("mail sense: a sync panicked; the next interval tries again");
                 SyncOutcome::Failed
             });
@@ -191,7 +211,12 @@ impl Clock {
                     st.syncing = None;
                 }
                 self.cv.notify_all();
-                st.on && st.epoch == epoch
+                let ours = st.on && st.epoch == epoch;
+                // Inside the check: an old sync's result cannot raise a newer run's flag or reset its count.
+                if ours && !matches!(found, SyncOutcome::Off | SyncOutcome::Skipped) {
+                    self.wake.after_sync(found);
+                }
+                ours
             };
             if !still_ours {
                 // It began before a stop and ended after it: its result is dropped.
@@ -205,23 +230,24 @@ impl Clock {
                 }
                 // Held back between its two calls: due again as soon as the gate opens.
                 SyncOutcome::Skipped => next = Instant::now(),
-                other => self.wake.after_sync(other),
+                _ => {}
             }
         }
     }
 
     /// The Think arm's pump: if the clock runs and the wake flag is set (taken first), run `run`,
     /// and let the flag know how it went. Nothing is called when the clock is off.
-    pub fn pump_if_running(&self, run: impl FnOnce() -> PumpOutcome) -> Option<PumpOutcome> {
-        let epoch = {
+    pub fn pump_if_running(&self, run: impl FnOnce(u64) -> PumpOutcome) -> Option<PumpOutcome> {
+        let (epoch, admitted) = {
             let mut st = lock(&self.st);
             if !st.on || !self.wake.take() {
                 return None;
             }
+            let admitted = st.ports.as_ref()?.admit();
             st.pumping = Some(st.epoch);
-            st.epoch
+            (st.epoch, admitted)
         };
-        let outcome = run();
+        let outcome = run(admitted);
         let mut st = lock(&self.st);
         if st.pumping == Some(epoch) {
             st.pumping = None;
@@ -253,8 +279,14 @@ impl Ports for Shell {
     fn gated(&self) -> bool {
         crate::private_mode::is_on() || crate::session_lock::is_locked()
     }
-    fn sync(&self, go: &dyn Fn() -> bool) -> SyncOutcome {
-        mail_sense::sync_once_if(go)
+    fn sync(&self, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
+        mail_sense::sync_once(run, go)
+    }
+    fn admit(&self) -> u64 {
+        mail_sense::current_run()
+    }
+    fn end_run(&self) {
+        mail_sense::forget();
     }
     fn went_off(&self, epoch: u64) {
         crate::control_mail_sense::machine().behind_our_back(epoch);
@@ -266,10 +298,9 @@ pub fn start() {
     clock().start(Arc::new(Shell));
 }
 
-/// Stop it and wait for a call that is running. The door's cache is emptied first, which ends its run:
-/// what a call that began before this writes when it returns is dropped.
+/// Stop it and wait for a call that is running. Ending the clock's run ends the door's with it, under the
+/// clock's lock (`Clock::end`): what a call admitted before this writes when it returns is dropped.
 pub fn stop() {
-    mail_sense::forget();
     clock().stop_and_wait(STOP_WAIT);
 }
 
@@ -285,7 +316,7 @@ pub fn on_think(conn: &Connection) {
     }
     let now = chrono::Local::now().timestamp() as f64;
     let switches = yantrik_companion::agenda::Switches { private: crate::private_mode::is_on(), enabled: crate::agenda_tick::brain_on() };
-    clock().pump_if_running(|| mail_sense::pump_once(conn, now, switches));
+    clock().pump_if_running(|run| mail_sense::pump_once(run, conn, now, switches));
 }
 
 /// The bridge's one call at start: nothing while the switch is off; otherwise the clock, and a

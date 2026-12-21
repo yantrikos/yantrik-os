@@ -88,8 +88,14 @@ pub trait Hand: Send + Sync {
     fn stop_if(&self, epoch: u64) -> bool;
 }
 
+/// The mode, asked at the change.
+pub trait Gate: Send + Sync {
+    fn full_bypass(&self) -> bool;
+}
+
 pub struct Machine {
     store: Box<dyn Store>,
+    gate: Box<dyn Gate>,
     service: Box<dyn Service>,
     hand: Box<dyn Hand>,
     /// One change at a time.
@@ -97,8 +103,8 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn new(store: Box<dyn Store>, service: Box<dyn Service>, hand: Box<dyn Hand>) -> Machine {
-        Machine { store, service, hand, change: Mutex::new(()) }
+    pub fn new(store: Box<dyn Store>, service: Box<dyn Service>, hand: Box<dyn Hand>, gate: Box<dyn Gate>) -> Machine {
+        Machine { store, gate, service, hand, change: Mutex::new(()) }
     }
 
     fn one_change(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -129,6 +135,11 @@ impl Machine {
     /// Turn it on: the intent, the service, the result, the clock.
     pub fn allow(&self) -> Result<Switch, String> {
         let _one = self.one_change();
+        // The mode is asked here, inside the lock, before anything is written: a stop in progress may have
+        // held this change for a long time, and the mode can have moved to full bypass meanwhile.
+        if self.gate.full_bypass() {
+            return Err(REFUSED.to_string());
+        }
         if self.store.read() == Switch::On {
             self.hand.start();
             return Ok(Switch::On);
@@ -240,6 +251,14 @@ impl Store for Settings {
     }
 }
 
+struct Mode;
+
+impl Gate for Mode {
+    fn full_bypass(&self) -> bool {
+        full_bypass()
+    }
+}
+
 struct Door;
 
 impl Service for Door {
@@ -270,7 +289,7 @@ impl Hand for Tick {
 
 pub fn machine() -> &'static Arc<Machine> {
     static MACHINE: OnceLock<Arc<Machine>> = OnceLock::new();
-    MACHINE.get_or_init(|| Arc::new(Machine::new(Box::new(Settings), Box::new(Door), Box::new(Tick))))
+    MACHINE.get_or_init(|| Arc::new(Machine::new(Box::new(Settings), Box::new(Door), Box::new(Tick), Box::new(Mode))))
 }
 
 /// The mirror, read from the settings.

@@ -87,6 +87,14 @@ impl Hand for Clk {
     }
 }
 
+struct Mode(Arc<AtomicBool>);
+
+impl Gate for Mode {
+    fn full_bypass(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// The world a machine lives in; `machine()` makes a new process over the same file and service.
 struct World {
     file: Arc<Mutex<Switch>>,
@@ -97,6 +105,7 @@ struct World {
     refuses: Arc<AtomicBool>,
     describe_down: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    bypass: Arc<AtomicBool>,
     log: Log,
 }
 
@@ -111,6 +120,7 @@ impl World {
             refuses: Arc::new(AtomicBool::new(false)),
             describe_down: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
+            bypass: Arc::new(AtomicBool::new(false)),
             log: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -127,6 +137,7 @@ impl World {
                 describe_down: self.describe_down.clone(),
             }),
             Box::new(Clk { running: self.running.clone(), log: self.log.clone() }),
+            Box::new(Mode(self.bypass.clone())),
         )
     }
     fn log(&self) -> Vec<String> {
@@ -407,4 +418,27 @@ fn only_the_door_starts_the_service_and_the_think_arm_never_does() {
     for f in ["pub fn is_enabled", "pub fn set_enabled"] {
         assert!(door.split(f).nth(1).unwrap().trim_start().lines().nth(1).unwrap().contains("ensure()"), "{f} starts the service first");
     }
+}
+
+/// 3 (round 3). The mode is asked inside the change lock: an `allow` that waited behind a change while the mode
+/// moved to full bypass is refused, writes nothing and calls nothing.
+#[test]
+fn an_allow_that_waited_for_the_lock_is_refused_if_the_mode_moved_meanwhile() {
+    let w = World::new(Switch::Off, false);
+    let m = Arc::new(w.machine());
+    let held = m.one_change(); // a stop in progress holds the change
+    let waiting = {
+        let m = m.clone();
+        std::thread::spawn(move || m.allow())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    w.bypass.store(true, Ordering::SeqCst); // the mode moves to full bypass while it waits
+    drop(held);
+    assert_eq!(waiting.join().unwrap(), Err(REFUSED.to_string()));
+    assert!(w.log().is_empty(), "nothing written, nothing called: {:?}", w.log());
+    assert_eq!(w.file(), Switch::Off);
+    // And the check is the first thing the machine does inside the lock.
+    let code = include_str!("../control_mail_sense.rs").split("#[cfg(all(test").next().unwrap();
+    let allow = code.split("pub fn allow(&self)").nth(1).unwrap();
+    assert!(allow.find("self.gate.full_bypass()").unwrap() < allow.find("self.store.write(Switch::TurningOn)").unwrap());
 }
