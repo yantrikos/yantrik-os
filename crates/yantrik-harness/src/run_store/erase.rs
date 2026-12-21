@@ -515,6 +515,8 @@ fn erase_in(db: &mut rusqlite::Connection, e: &Erasure<'_>, now: i64, plan: &Run
 enum Place {
     /// A run's reply: its `text` chunks, joined.
     Reply(i64),
+    /// Kept separate from the visible reply even when fragments overlap.
+    Fenced(i64),
     /// A run's `thinking` deltas, joined.
     Thinking(i64),
     /// Why a run failed: the `failure` event at this sequence number.
@@ -616,7 +618,7 @@ fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> 
         let rows: Vec<(i64, String, Value)> = {
             let mut stmt = db.prepare(
                 "SELECT seq, kind, payload FROM events WHERE run_id = ?1
-                 AND kind IN ('text', 'event', 'failure', 'request', 'resumed') ORDER BY seq",
+                 AND kind IN ('text', 'event', 'failure', 'request', 'resumed', 'fenced_output') ORDER BY seq",
             )?;
             let rows = stmt
                 .query_map(params![run], |r| {
@@ -627,10 +629,12 @@ fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> 
             rows
         };
         let mut reply = Vec::new();
+        let mut fenced = Vec::new();
         let mut thinking = Vec::new();
         for (seq, kind, payload) in rows {
             let at = RowAt::Event { run, seq };
             match kind.as_str() {
+                "fenced_output" => fenced.extend(Row::new(at, payload, &["delta"])),
                 "text" => reply.extend(Row::new(at, payload, &["delta"])),
                 "event" if payload["kind"] == "thinking" => thinking.extend(Row::new(at, payload, &["delta"])),
                 "event" if payload["kind"] == "status" => {
@@ -645,6 +649,9 @@ fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> 
                 ),
                 _ => {}
             }
+        }
+        if !fenced.is_empty() {
+            texts.push(Text { place: Place::Fenced(run), rows: fenced });
         }
         if !reply.is_empty() {
             texts.push(Text { place: Place::Reply(run), rows: reply });
@@ -678,7 +685,7 @@ fn size_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> R
     let events: i64 = db.query_row(
         "SELECT COALESCE(SUM(LENGTH(CAST(e.payload AS BLOB))), 0) FROM events e JOIN runs r ON r.run_id = e.run_id
          WHERE r.harness = ?1 AND r.conversation = ?2 AND r.owner = ?3
-         AND (e.kind IN ('text', 'failure', 'request', 'resumed')
+         AND (e.kind IN ('text', 'failure', 'request', 'resumed', 'fenced_output')
               OR (e.kind = 'event' AND json_extract(e.payload, '$.kind') IN ('thinking', 'status')))",
         params![harness, conversation, owner],
         |r| r.get(0),

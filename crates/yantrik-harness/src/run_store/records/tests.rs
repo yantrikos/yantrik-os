@@ -5,6 +5,8 @@ use std::sync::{Arc, Barrier};
 use rusqlite::{params, Connection};
 use serde_json::json;
 
+mod leases;
+
 use super::{FAIL_NTH, FAULT_POINTS};
 use crate::run_store::*;
 

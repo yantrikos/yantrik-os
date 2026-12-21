@@ -179,6 +179,43 @@ fn a_changed_or_missing_object_cannot_be_replayed() {
 }
 
 #[test]
+fn erase_withdraws_a_retained_lease_even_without_a_connected_flight() {
+    use yantrik_harness::run_store::{LeaseBinding, LeaseClock};
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, agent, _rx) = submit(&h);
+    let path = desk.path(&h, 1);
+    let clock = LeaseClock { boot: [1; 16], elapsed_ms: 100 };
+    let holder = LeaseBinding::new("adapter-session", "first-proof").unwrap();
+    let lease = h.run_store().unwrap().claim_leased(1, &holder, "1", clock, false).unwrap();
+    sweep(&h);
+    assert!(path.exists());
+    drop(h);
+    let h = desk.open();
+    let db = h.run_store().unwrap();
+    assert!(path.exists());
+    assert_eq!(db.queued_inputs().unwrap().len(), 1);
+    let reply = call(&h, protocol::ATTACH, json!({
+        "id":"durable-test", "name":"Test", "conversations":true,
+        "resume":[{"conversation":agent.conversation(), "agent_token":"", "turn_id":1, "prompt":"private payload"}]
+    })).unwrap();
+    assert_eq!(reply["refused"][0]["conversation"], agent.conversation());
+    assert!(reply["resumed"].as_array().is_none_or(Vec::is_empty));
+    assert!(h.take_resumed().is_empty());
+    assert_eq!(db.next_run_id().unwrap(), 2);
+    let mut plan = erase::Queued::prepare(Some(&h), &agent).unwrap();
+    plan.search(&Search::new(&[Needle::of("private payload")]));
+    assert_eq!(plan.apply(Some(&h)).unwrap(), 1);
+    assert!(!path.exists());
+    assert_eq!(db.run(1).unwrap().unwrap().state, RunState::Cancelled);
+    assert!(db.queued_inputs().unwrap().is_empty());
+    let next = LeaseBinding::new("new-session", "new-proof").unwrap();
+    assert!(db.resume_lease(lease.id, &holder, &next, "1", clock).is_err());
+    assert!(db.retry_leased(lease.id, &next, "2", clock).is_err());
+    assert!(desk.open().run_store().unwrap().queued_inputs().unwrap().is_empty());
+}
+
+#[test]
 fn erase_revokes_matching_input_and_keeps_unrelated_work() {
     let desk = Desk::new();
     let h = desk.open();

@@ -297,6 +297,8 @@ impl Host {
         let Some(store) = self.runs.current.get() else { return false };
         matches!(store.run(id), Ok(Some(r)) if r.harness == harness && r.conversation == conversation
             && matches!(r.state, RunState::Running | RunState::Orphaned))
+            // A legacy resume has no proof for a leased flight.
+            && matches!(store.lease(id), Ok(None))
     }
 
     // Snapshot candidates only after peer validation. Resolution may call into the

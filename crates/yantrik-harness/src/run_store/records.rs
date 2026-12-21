@@ -17,7 +17,7 @@ use serde_json::json;
 use super::{append_in, now_ms, state_in, RunError, RunInfo, RunState, RunStore, PAGE_MAX, RUN_ROW};
 
 /// The schema version this build writes. An older file is upgraded; a newer one is refused.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 /// The most an `input_ref` or `goal_ref` may hold, in bytes.
 pub const REF_MAX: usize = 1024;
 /// The owner of an accepted run: the empty string, which no session can be (`claim_first`
@@ -139,7 +139,16 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), super::OpenError> {
         [],
     )?;
     fault("migrate-meta").map_err(super::OpenError::Unavailable)?;
-    tx.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)", params![SCHEMA_VERSION])?;
+    tx.execute_batch(super::leases::DDL)?;
+    fault("migrate-leases").map_err(super::OpenError::Unavailable)?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE meta.value < excluded.value",
+        params![SCHEMA_VERSION],
+    )?;
+    if !tx.prepare("SELECT 1 FROM meta WHERE key='schema_version' AND value=?")?.exists([SCHEMA_VERSION])? {
+        return Err(super::OpenError::Migration(RunError::Storage("schema version was not saved".into())));
+    }
     Ok(())
 }
 
@@ -219,7 +228,7 @@ impl Task {
     }
 }
 
-fn permits_claim(state: &str, required: &[String], held: &[String]) -> bool {
+pub(super) fn permits_claim(state: &str, required: &[String], held: &[String]) -> bool {
     matches!(state, "queued" | "running") && carries_all(held, required)
 }
 
@@ -426,7 +435,7 @@ fn decode_failed(e: serde_json::Error) -> rusqlite::Error {
 }
 
 /// Stored labels. Unreadable ones are an error, never an empty set: that would drop restrictions.
-fn from_json(s: &str) -> rusqlite::Result<Vec<String>> {
+pub(super) fn from_json(s: &str) -> rusqlite::Result<Vec<String>> {
     serde_json::from_str(s).map_err(decode_failed)
 }
 
@@ -447,7 +456,7 @@ fn reach_from(s: &str) -> rusqlite::Result<StoredReach> {
     serde_json::from_str(s).map_err(decode_failed)
 }
 
-fn read_turn(db: &Connection, run_id: u64) -> rusqlite::Result<Option<Turn>> {
+pub(super) fn read_turn(db: &Connection, run_id: u64) -> rusqlite::Result<Option<Turn>> {
     db.query_row(
         "SELECT run_id, task_id, submission_scope, submission_key, input_ref, role, role_version, reach, labels, retries_left
          FROM turns WHERE run_id = ?1",
@@ -608,6 +617,13 @@ fn accept_in(
         if state.is_final() {
             return Err(AcceptError::ParentFinished { run_id: parent.run_id, state });
         }
+        // The legacy delegation API only has a run id. It cannot prove
+        // which lease generation authorized the child.
+        match super::leases::require_legacy(&tx, parent.run_id) {
+            Ok(()) => {}
+            Err(RunError::LeaseRefused(_)) => return Err(AcceptError::ParentNotLive(parent.run_id)),
+            Err(e) => return Err(e.into()),
+        }
         let pt = match (state, read_turn(&tx, parent.run_id)?) {
             (RunState::Running | RunState::WaitingOnPerson, Some(t)) => t,
             _ => return Err(AcceptError::ParentNotLive(parent.run_id)),
@@ -730,6 +746,12 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
         return Err(ClaimError::NoSession);
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let attempt = claim_first_in(&tx, run_id, session, wire_id)?;
+    tx.commit()?;
+    Ok(attempt)
+}
+
+pub(super) fn claim_first_in(tx: &Transaction<'_>, run_id: u64, session: &str, wire_id: &str) -> Result<Attempt, ClaimError> {
     let at = now_ms();
     // The task may have gained a label while the turn waited: the turn must still carry them all.
     let stored: Option<(String, String, String, String)> = tx
@@ -763,7 +785,8 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
         "INSERT INTO attempts (run_id, attempt_no, session, wire_id, started_at) VALUES (?1, 1, ?2, ?3, ?4)",
         params![run_id as i64, session, wire_id, at],
     ) {
-        Ok(_) => {}
+        Ok(1) => {}
+        Ok(_) => return Err(ClaimError::Storage("the attempt was not saved".into())),
         Err(rusqlite::Error::SqliteFailure(e, _))
             if matches!(e.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY) =>
         {
@@ -780,8 +803,7 @@ fn claim_in(db: &mut Connection, run_id: u64, session: &str, wire_id: &str) -> R
     if moved != 1 {
         return Err(ClaimError::Storage("the task row was not updated".into()));
     }
-    append_in(&tx, run_id, "state", &json!({"from": "accepted", "to": "running", "attempt": 1}), at)?;
-    tx.commit()?;
+    append_in(tx, run_id, "state", &json!({"from": "accepted", "to": "running", "attempt": 1}), at)?;
     Ok(Attempt {
         run_id,
         attempt_no: 1,
@@ -851,12 +873,14 @@ impl RunStore {
         })
     }
 
-    /// Input references still needed for first delivery. Do not decode role
+    /// Inputs for first delivery or lease recovery. Do not decode role
     /// data here. One malformed turn must not prevent cleanup or startup.
     pub fn queued_inputs(&self) -> Result<Vec<(u64, String)>, RunError> {
         self.with(|db| {
             let mut stmt = db.prepare(
-                "SELECT run_id, input_ref FROM turns JOIN runs USING(run_id) WHERE runs.state='accepted'",
+                "SELECT run_id, input_ref FROM turns JOIN runs USING(run_id) WHERE runs.state='accepted'
+                 OR (runs.state IN ('running', 'waiting-on-person')
+                     AND EXISTS (SELECT 1 FROM leases l WHERE l.run_id=turns.run_id))",
             )?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok(rows.collect::<Result<_, _>>()?)
