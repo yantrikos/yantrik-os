@@ -64,6 +64,7 @@ pub mod detail;
 pub mod durable;
 mod erase;
 mod hold;
+mod leased;
 mod notice;
 pub mod stop;
 pub use erase::{Redactor, ShellErased, ShellErasure, ShellPlan, ShellRedactor};
@@ -110,6 +111,7 @@ thread_local! {
 
 /// A turn handed to a harness and not yet closed by it.
 struct Flight {
+    right: Option<leased::Right>,
     conversation: String,
     /// Where its chunks go. `None` once the desktop has stopped waiting for it, though the harness has not closed it.
     tx: Option<Sender<Chunk>>,
@@ -173,6 +175,7 @@ impl Flight {
 
     fn new(conversation: String, tx: Sender<Chunk>) -> Flight {
         Flight {
+            right: None,
             conversation,
             tx: Some(tx),
             abandoned: None,
@@ -376,6 +379,8 @@ pub const MAX_NOTE_BYTES: usize = 1024;
 
 /// One harness that has attached.
 struct Attached {
+    leased: bool,
+    offer: Option<leased::Offer>,
     announced: Attach,
     session: String,
     last_seen: Instant,
@@ -657,6 +662,7 @@ pub struct EventCounts {
 }
 
 struct State {
+    frozen: HashMap<u64, leased::Frozen>,
     attached: HashMap<String, Attached>,
     active: String,
     next_turn: u64,
@@ -685,6 +691,7 @@ pub struct Resumed {
 /// Everything the OS knows about the minds available to it.
 #[derive(Clone)]
 pub struct Host {
+    boot_clock: Arc<dyn Fn() -> crate::run_store::LeaseClock + Send + Sync>,
     builtins: Arc<Vec<Arc<dyn Harness>>>,
     state: Arc<Mutex<State>>,
     /// Asks whether the process that attached still runs — the kernel's `pid_alive` by default,
@@ -747,12 +754,14 @@ impl Host {
                 active,
                 next_turn: 1,
                 pending: durable::Queue::new(),
+                frozen: HashMap::new(),
                 next_session: 1,
                 issued: HashSet::new(),
                 events: EventCounts::default(),
                 resumed: Vec::new(),
                 shared_counters: HashMap::new(),
             })),
+            boot_clock: Arc::new(leased::clock),
             liveness: Arc::new(pid_alive),
             descends: Arc::new(pid_descends),
             runs: Default::default(),
@@ -864,7 +873,22 @@ impl Host {
     /// End these runs in `state`: the harness that held them is gone, or stopped them.
     fn end_runs(&self, ids: &[u64], state: RunState) {
         for &id in ids {
-            self.record("end", id, |s| s.transition(id, state));
+            self.record("end", id, |s| {
+                let Some(l) = s.lease(id)? else { return s.transition(id, state).map(|_| ()) };
+                if state == RunState::Cancelled {
+                    s.withdraw_leased(id)?;
+                } else {
+                    if !l.fenced {
+                        s.fence_lease(l.id, (self.boot_clock)(), true)?;
+                    }
+                    s.close_fenced(l.id)?;
+                }
+                self.runs.retired();
+                if let (Some(inputs), Some(row)) = (&self.inputs, s.run(id)?) {
+                    inputs.fenced(&AgentId::new(&row.harness, &row.conversation));
+                }
+                Ok(())
+            });
         }
     }
 
@@ -884,7 +908,8 @@ impl Host {
                 _ => format!("run {run_id} does not exist"),
             });
         };
-        store.answer(run_id, request_id, answer, by_option).map_err(|e| e.to_string())?;
+        let holder = harness.in_flight[&run_id].holder(self);
+        store.answer_bound(run_id, request_id, answer, by_option, holder).map_err(|e| e.to_string())?;
         harness.answers.push(serde_json::json!({ "turn_id": run_id, "request_id": request_id, "answer": answer }));
         harness.wake.notify();
         Ok(())
@@ -922,6 +947,12 @@ impl Host {
     pub fn cancel_run(&self, run_id: u64) -> bool {
         let mut state = self.lock();
         self.reap(&mut state);
+        if let Some(agent) = state.frozen.get(&run_id).map(|f| f.agent.clone()).or_else(|| {
+            state.attached.iter().find_map(|(name,h)| h.in_flight.get(&run_id)
+                .filter(|f| f.right.is_some()).map(|f| AgentId::new(name, &f.conversation)))
+        }) {
+            return self.stop_pending(&mut state, &agent, run_id).unwrap_or(false);
+        }
         if state.pending.contains_key(&run_id) {
             return self.cancel_pending(&mut state, &[run_id]).is_ok();
         }
@@ -968,6 +999,7 @@ impl Host {
 
     /// Forget harnesses that stopped polling. Called before anything that reads the list.
     fn reap(&self, state: &mut State) {
+        self.expire_rights(state);
         let gone: Vec<String> = state
             .attached
             .iter()
@@ -1230,7 +1262,7 @@ impl Host {
         self.reap(&mut state);
         for (harness_id, harness) in &state.attached {
             for (conversation, agent) in &harness.agents {
-                if same_secret(&agent.token, token) {
+                if same_secret(&agent.token, token) && self.can_act(harness, conversation) {
                     return Some((AgentId::new(harness_id, conversation), harness.pid));
                 }
             }
@@ -1244,7 +1276,7 @@ impl Host {
     pub fn knows_token_digest(&self, digest: &str, hash: impl Fn(&str) -> String) -> bool {
         let mut state = self.lock();
         self.reap(&mut state);
-        state.attached.values().any(|harness| harness.agents.values().any(|agent| hash(&agent.token) == digest))
+        state.attached.values().any(|h| h.agents.iter().any(|(c, a)| hash(&a.token) == digest && self.can_act(h, c)))
     }
 
     /// The live agent whose token's digest is `digest`, as [`Host::knows_token_digest`] asks it:
@@ -1256,7 +1288,7 @@ impl Host {
             harness
                 .agents
                 .iter()
-                .find(|(_, agent)| hash(&agent.token) == digest)
+                .find(|(c, agent)| hash(&agent.token) == digest && self.can_act(harness, c))
                 .map(|(conversation, _)| AgentId::new(harness_id, conversation))
         })
     }
@@ -1527,6 +1559,7 @@ impl Host {
         let peer = Peer { pid: peer_pid, uid: peer_uid };
         match method {
             protocol::ATTACH => self.attach(params, peer_pid, peer_uid),
+            protocol::POLL if params.get("claim_status").is_some() => self.claim_status(params, peer),
             protocol::POLL => self.poll(params, peer),
             protocol::CHUNK => self.chunk(params, peer),
             protocol::EVENT => self.event(params, peer),
@@ -1581,6 +1614,20 @@ impl Host {
         // The counter keeps ids ordered for a reader of the log; the random part is so that one
         // session's id says nothing about another's. A session answers only whoever attached it
         // (`Attached::admits`), so this is the second wall, not the only one.
+        let leased = self.inputs.is_some() && !announced.shared && announced.takes_turns
+            && matches!(announced.id.as_str(), "pi" | "hermes")
+            && params["turn_leases"].as_u64() == Some(1);
+        if leased && (pid.is_none() || uid.is_none()) {
+            return Err("turn leases require a verified local process".into());
+        }
+        if leased {
+            // A proof may authorize only the exact entry checked before the
+            // host lock was reacquired. Never let an earlier duplicate take it.
+            let mut ids = HashSet::new();
+            if announced.resume.iter().filter_map(|r| r.turn_id).any(|id| !ids.insert(id)) {
+                return Err("A turn may be resumed only once.".into());
+            }
+        }
         let salt = random_hex(SESSION_RANDOM_BYTES)?;
         // Asked before the lock: the desk reads the person's settings, which are the shell's.
         let notice_fields = self.notice_attach_fields();
@@ -1589,6 +1636,15 @@ impl Host {
         let session = format!("s{}-{salt}", state.next_session);
         state.next_session += 1;
 
+        let survivors = if leased && !announced.resume.is_empty() {
+            drop(state);
+            let found = self.survivors(&announced, params, &session, Peer { pid, uid });
+            state = self.lock();
+            self.reap(&mut state);
+            found
+        } else {
+            HashMap::new()
+        };
         let key = self.allocate_key(&mut state, &announced, pid)?;
         // Minted before anything is listed, so a failing RNG refuses the attach whole instead of
         // leaving an entry with no token behind it (yantrik-mind-72's C).
@@ -1609,6 +1665,12 @@ impl Host {
         // process of another: that would hand the newcomer the turns it listed as resumed and
         // whoever asks this mind something next. A restart comes back from the same account.
         if let Some(previous) = state.attached.get(&key) {
+            if previous.leased && announced.resume.iter().filter_map(|r| r.turn_id).any(|id| {
+                previous.in_flight.get(&id).and_then(|f| f.right.as_ref())
+                    .is_some_and(|right| survivors.get(&id).is_none_or(|s| s.id != right.id))
+            }) {
+                return Err("Another connection already holds this turn.".into());
+            }
             if previous.uid.is_some() && previous.uid != uid {
                 return Err(format!(
                     "`{}` is attached from another account; it can be replaced only from that one",
@@ -1635,6 +1697,8 @@ impl Host {
         state.attached.insert(
             id.clone(),
             Attached {
+                leased,
+                offer: None,
                 announced,
                 session: session.clone(),
                 last_seen: Instant::now(),
@@ -1663,7 +1727,7 @@ impl Host {
                 .collect();
             (Vec::new(), refused)
         } else {
-            self.resume(&mut state, &id, kept)
+            self.resume(&mut state, &id, kept, survivors)
         };
 
         // The first mind to attach on a machine with no built-in becomes the one answering,
@@ -1680,6 +1744,9 @@ impl Host {
         }
 
         let mut reply = serde_json::json!({ "session": session, "as": id });
+        if leased {
+            reply["turn_leases"] = 1.into();
+        }
         if let Some(token) = gateway_token {
             state
                 .attached
@@ -1791,6 +1858,7 @@ impl Host {
         state: &mut State,
         harness_id: &str,
         mut kept: HashMap<u64, Flight>,
+        mut survivors: HashMap<u64, leased::recovery::Survivor>,
     ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
         let asked = state.attached.get(harness_id).map(|h| h.announced.resume.clone()).unwrap_or_default();
         let one_conversation = state.attached.get(harness_id).is_some_and(|h| !h.announced.conversations);
@@ -1803,7 +1871,9 @@ impl Host {
         let (mut resumed, mut refused) = (Vec::new(), Vec::new());
         let mut taken: HashSet<String> = HashSet::new();
         for r in asked {
-            if r.turn_id.is_some_and(|was| !self.can_resume(was, harness_id, &r.conversation)) {
+            let negotiated = state.attached.get(harness_id).is_some_and(|h| h.leased);
+            if r.turn_id.is_some_and(|was| !survivors.contains_key(&was)
+                && (negotiated || !self.can_resume(was, harness_id, &r.conversation))) {
                 refused.push(serde_json::json!({ "conversation": r.conversation, "why": "no started turn to resume" }));
                 continue;
             }
@@ -1826,6 +1896,13 @@ impl Host {
             }
             // A harness that never used its token (Hermes) presents none: its conversation is
             // taken back under a new one, since nothing it runs was holding the old.
+            if let Some(proof) = r.turn_id.and_then(|id| survivors.remove(&id)) {
+                match self.transfer(state, harness_id, &r, proof, &mut kept) {
+                    Ok(answer) => resumed.push(answer),
+                    Err(why) => refused.push(serde_json::json!({"conversation":r.conversation,"why":why})),
+                }
+                continue;
+            }
             let token = if r.agent_token.is_empty() {
                 match mint_token() {
                     Ok(token) => token,
@@ -1951,7 +2028,7 @@ impl Host {
             }
         };
         let mut state;
-        let (harness, waiting, memory_credential) = loop {
+        let (harness, waiting, memory_credential, right) = loop {
             // The person's grants are the shell's to read, from a file, so they are asked outside the
             // host's lock: every harness and the whole UI wait on that lock. Asked only when a turn is
             // ready to go, and of the mind as it attached (its id and the account the kernel named).
@@ -1997,18 +2074,23 @@ impl Host {
                         assignment.context = with_notes(assignment.context.take(), agent.take_notes());
                     }
                 }
-                let flight = Flight { origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
+                let generation = right.as_ref().map(|r| r.id.generation);
+                let flight = Flight { right, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
                 harness.in_flight.insert(assignment.turn_id, flight);
                 // Only legacy hosts start a run here. Durable turns have already been claimed.
                 if self.inputs.is_none() {
                     let (run, who, session) = (assignment.turn_id, harness.announced.id.clone(), harness.session.clone());
                     self.record("start", run, |s| s.start(run, &who, &assignment.conversation, &session));
                 }
-                serde_json::to_value(&assignment).unwrap_or_else(|_| serde_json::json!({}))
+                let mut delivered = serde_json::to_value(&assignment).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(generation) = generation {
+                    delivered["generation"] = generation.into();
+                }
+                delivered
             }
             // Nothing waiting is an ordinary answer, not an error: a harness polls far more often
             // than a person types.
-            None => serde_json::json!({}),
+            None => harness.offer_reply(),
         };
         if !harness.cancelled.is_empty() {
             reply["cancelled"] = serde_json::json!(std::mem::take(&mut harness.cancelled));
@@ -2032,7 +2114,16 @@ impl Host {
         let turn_id = params["turn_id"].as_u64().ok_or("`turn_id` must be a number")?;
         let delta = params["delta"].as_str().unwrap_or_default().to_string();
         let mut state = self.lock();
+        if params.get("lease").is_some() {
+            self.reap(&mut state);
+            let active = state.attached.values().any(|h| h.in_flight.get(&turn_id)
+                .and_then(|f| f.right.as_ref()).is_some_and(|r| Some(r.id.generation) == params["lease"]["generation"].as_u64()));
+            if !active && self.late_chunk(params, peer, turn_id, &delta) {
+                return Ok(serde_json::json!({"dropped":true}));
+            }
+        }
         let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
+        self.authorize_turn(harness, turn_id, params, peer)?;
         let Some(flight) = harness.in_flight.get_mut(&turn_id) else {
             return Err(harness.not_in_flight(turn_id));
         };
@@ -2049,9 +2140,16 @@ impl Host {
         // An empty delta is a heartbeat: the call has already refreshed this session's presence,
         // which is its whole purpose, and forwarding "" would only wake the panel for nothing.
         if delta.is_empty() {
+            flight.heartbeat(self)?;
             return Ok(serde_json::json!({}));
         }
-        self.record("text", turn_id, |s| s.append(turn_id, "text", &serde_json::json!({ "delta": delta })));
+        let payload = serde_json::json!({ "delta": delta });
+        if let Some(holder) = flight.holder(self) {
+            self.runs.current.get().ok_or(leased::PAUSED)?.append_bound(turn_id, "text", &payload, Some(holder))
+                .map_err(|_| leased::PAUSED)?;
+        } else {
+            self.record("text", turn_id, |s| s.append(turn_id, "text", &payload));
+        }
         if tx.send(Chunk::Text(delta.clone())).is_err() {
             // The panel stopped listening — the person closed it or asked something else. This
             // chunk is the first thing it missed.
@@ -2070,6 +2168,9 @@ impl Host {
         let turn_id = params["turn_id"].as_u64().ok_or("`turn_id` must be a number")?;
         let raw = &params["event"];
         let mut state = self.lock();
+        if params.get("lease").is_some() {
+            self.reap(&mut state);
+        }
         let st = &mut *state;
         let harness = Self::touch(&mut st.attached, params, peer, &*self.descends)?;
         let who = harness.announced.id.clone();
@@ -2080,6 +2181,7 @@ impl Host {
             drop(state);
             return Ok(self.redact(turn_id, &who, &session, raw));
         }
+        self.authorize_turn(harness, turn_id, params, peer)?;
         let counts = &mut st.events;
 
         let size = serde_json::to_string(raw).map(|s| s.len()).unwrap_or(usize::MAX);
@@ -2097,6 +2199,9 @@ impl Host {
             tracing::warn!(harness = %who, turn = turn_id, "event with no `kind`; refused");
             return Ok(refused("an event needs a `kind`".to_string()));
         };
+        if kind == "reply_restarted" {
+            return self.restart_reply(harness, turn_id);
+        }
         if !Event::KINDS.contains(&kind) {
             // A newer harness talking to an older desktop. Not its fault, and not a reason to
             // stop listening to it.
@@ -2188,9 +2293,12 @@ impl Host {
                 counts.malformed += 1;
                 return Ok(refused("a `request` needs a `request_id`".to_string()));
             }
-            if let Err(e) = store.ask(turn_id, request_id, &serde_json::json!({ "prompt": prompt, "options": options })) {
+            if let Err(e) = store.ask_bound(turn_id, request_id, &serde_json::json!({ "prompt": prompt, "options": options }), flight.holder(self)) {
                 return Ok(refused(e.to_string()));
             }
+        } else if let Some(holder) = flight.holder(self) {
+            self.runs.current.get().ok_or(leased::PAUSED)?.append_bound(turn_id, "event", raw, Some(holder))
+                .map_err(|_| leased::PAUSED)?;
         } else {
             self.record("event", turn_id, |s| s.append(turn_id, "event", raw));
         }
@@ -2212,7 +2320,17 @@ impl Host {
     ) -> Result<serde_json::Value, String> {
         let turn_id = params["turn_id"].as_u64().ok_or("`turn_id` must be a number")?;
         let mut state = self.lock();
+        if params.get("lease").is_some() {
+            self.reap(&mut state);
+        }
         let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
+        self.authorize_turn(harness, turn_id, params, peer)?;
+        if let Some((id, owner, now)) = harness.in_flight.get(&turn_id).and_then(|f| f.holder(self)) {
+            let end = if failure.is_some() { RunState::Failed } else { RunState::Done };
+            self.runs.current.get().ok_or(leased::PAUSED)?.settle_lease(id, owner, now, end, failure.as_deref())
+                .map_err(|_| leased::PAUSED)?;
+            self.runs.retired();
+        }
         let Some(mut flight) = harness.in_flight.remove(&turn_id) else {
             return Err(harness.not_in_flight(turn_id));
         };

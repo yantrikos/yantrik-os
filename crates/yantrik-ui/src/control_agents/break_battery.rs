@@ -38,6 +38,7 @@ struct Script {
     host: Host,
     alive: Arc<AtomicBool>,
     session: String,
+    lease: Option<Value>,
     // The provider of the test effect lives outside both sides of a restart.
     marks: Vec<u64>,
     disk: tempfile::TempDir,
@@ -58,6 +59,7 @@ impl Script {
             host,
             alive,
             session: String::new(),
+            lease: None,
             marks: Vec::new(),
             disk,
         };
@@ -99,6 +101,9 @@ impl Script {
 
     fn send(&self, method: &str, mut params: Value) -> Value {
         params["session"] = json!(self.session);
+        if let Some(lease) = &self.lease {
+            params["lease"] = lease.clone();
+        }
         self.host
             .handle_from(method, &params, Some(std::process::id()), uid())
             .unwrap()
@@ -190,6 +195,7 @@ impl Script {
         let mut failure = None;
         let closed = loop {
             match work.answer.try_recv() {
+                Ok(Chunk::ReplyRestarted) => text.clear(),
                 Ok(Chunk::Text(delta)) => text.push_str(&delta),
                 Ok(Chunk::Failed(why)) => failure = Some(why),
                 Ok(Chunk::Event(_)) => {}
@@ -287,44 +293,72 @@ fn death(after_effect: bool) -> (Check, usize) {
 }
 
 fn restart(survivor: bool) -> Check {
+    if survivor {
+        return warm_restart();
+    }
     let mut s = Script::new();
     let mut w = s.start();
-    s.chunk(w.job.turn_id, "Starting…");
     let old = w.job.turn_id;
+    s.chunk(old, "Starting…");
     drop(s.host);
     s.host = Script::open(&s.disk, s.alive.clone());
-    if !survivor {
-        s.attach(json!([]));
-        // Observe the whole window even if there is no listener. A replay
-        // without a visible result must still be detected by the ledger.
-        s.observe_polls(&w)?;
-        w.answer = s.restored_answer(old, &w.agent, &w.job.text)?;
-        return s.score(&w);
+    s.attach(json!([]));
+    // Observe even without a listener. A replay must still reach the ledger.
+    s.observe_polls(&w)?;
+    w.answer = s.restored_answer(old, &w.agent, &w.job.text)?;
+    s.score(&w)
+}
+
+// Exercise Pi's actual lease path. In particular the adapter is speaking
+// during the gap, not waiting quietly for the next attach.
+fn warm_restart() -> Check {
+    let mut s = Script::new();
+    let attach = |host: &Host, resume: Value| {
+        host.handle_from(
+            protocol::ATTACH,
+            &json!({"id":"pi","name":"Script","conversations":true,"turn_leases":1,"resume":resume}),
+            Some(std::process::id()), uid(),
+        ).unwrap()
+    };
+    s.session = attach(&s.host, json!([]))["session"].as_str().unwrap().into();
+    let agent = s.host.start_agent_for("pi", false).unwrap();
+    let (id, first) = s.submit(&agent, TASK);
+    let mut claim = s.send(protocol::POLL, json!({}))["offer"].clone();
+    claim["proof"] = "b".repeat(64).into();
+    let job: Assignment = serde_json::from_value(s.send(protocol::POLL, json!({"claim":claim}))).unwrap();
+    assert_eq!((job.turn_id, job.text.as_str(), job.conversation.as_str()), (id, TASK, agent.conversation()));
+    let lease = json!({"session":s.session,"proof":claim["proof"],"agent_token":job.agent_token,"generation":1});
+    s.lease = Some(lease.clone());
+    s.chunk(id, "Starting…");
+    assert!(matches!(first.recv(), Ok(Chunk::Text(t)) if t == "Starting…"));
+    drop(s.host);
+    s.host = Script::open(&s.disk, s.alive.clone());
+    let answer = s.restored_answer(id, &agent, TASK)?;
+    let usage = json!({"kind":"usage","input_tokens":12});
+    for (method, mut body) in [(protocol::EVENT, json!({"event":usage})), (protocol::CHUNK, json!({"delta":"draft"}))] {
+        body["turn_id"] = id.into();
+        body["session"] = s.session.clone().into();
+        body["lease"] = lease.clone();
+        assert!(s.host.handle_from(method, &body, Some(std::process::id()), uid()).is_err());
     }
-    let reply = s.attach(json!([{"conversation":w.job.conversation,
-        "agent_token":w.job.agent_token,"turn_id":old,"prompt":w.job.text}]));
-    // R2a still resumes a surviving adapter via the linked legacy run.
-    // Prove that exact linkage here until the lease transfer replaces it.
+    assert!(matches!(answer.try_recv(), Err(TryRecvError::Empty)));
+    let reply = attach(&s.host, json!([{"conversation":job.conversation,"agent_token":job.agent_token,"turn_id":id,"lease":lease}]));
+    let grant = &reply["resumed"][0];
     assert_eq!(reply["resumed"].as_array().unwrap().len(), 1);
-    assert_eq!(reply["resumed"][0]["was"], old);
-    let next = reply["resumed"][0]["turn_id"].as_u64().unwrap();
-    assert_ne!(next, old);
-    let mut resumed = s.host.take_resumed();
-    assert_eq!(resumed.len(), 1);
-    let resumed = resumed.pop().unwrap();
-    assert_eq!((&resumed.agent, &resumed.prompt), (&w.agent, &w.job.text));
-    assert_eq!(s.state(old), RunState::Orphaned);
-    assert!(s
-        .runs()
-        .events(next, 0, 20)
-        .unwrap()
-        .events
-        .iter()
-        .any(|e| e.kind == "resumed" && e.payload["was"] == old));
-    w.job.turn_id = next;
-    w.answer = resumed.answer;
-    s.finish(next);
-    s.observe(&w)
+    assert_eq!(grant["was"], id);
+    assert_eq!(grant["turn_id"], id);
+    assert_eq!(grant["generation"], 2);
+    assert!(s.host.take_resumed().is_empty());
+    s.session = reply["session"].as_str().unwrap().into();
+    s.lease = Some(grant.clone());
+    s.event(id, usage);
+    s.chunk(id, "draft");
+    s.event(id, json!({"kind":"reply_restarted"}));
+    s.finish(id);
+    assert_eq!(s.runs().reply_text(id).unwrap(), RECEIPT);
+    assert_eq!(s.runs().attempts(id).unwrap().len(), 1);
+    assert_eq!(s.runs().next_run_id().unwrap(), id + 1);
+    s.observe(&Work {agent, job, answer})
 }
 
 fn unanswered() -> Check {

@@ -696,6 +696,20 @@ mod tests {
         assert!(!hermes.bubble.here() && mind.bubble.here());
     }
 
+    #[test]
+    fn a_retry_clears_the_live_draft_before_the_first_new_word() {
+        let transcript = VecModel::<MessageData>::default();
+        let mut reply = Reply::new(Bubble::open(&transcript, &speaker("Pi")));
+        reply.take(&transcript, "first 2422".into());
+        reply.take(&transcript, "__REPLACE__".into());
+        reply.take(&transcript, String::new());
+        assert!(transcript.row_data(reply.bubble.row).unwrap().content.is_empty());
+        reply.take(&transcript, "1 2".into());
+        reply.take(&transcript, " 3".into());
+        reply.finish(&transcript);
+        assert_eq!(transcript.row_data(reply.bubble.row).unwrap().content.as_str(), "1 2 3");
+    }
+
     /// Within one transcript a reply's run link and `__REPLACE__` still reach its own bubble.
     #[test]
     fn a_reply_keeps_its_run_link_and_replacements_in_its_own_bubble() {

@@ -19,7 +19,7 @@ impl From<Arc<RunStore>> for Stores {
 }
 
 impl Stores {
-    pub(super) fn retired(&self) {
+    pub(in crate::host) fn retired(&self) {
         self.dirty.store(true, Ordering::Release);
     }
 }
@@ -51,6 +51,7 @@ impl Host {
     }
 
     pub(super) fn publish_runs(&self, store: Arc<RunStore>) -> Result<(), RunError> {
+        let frozen = self.freeze_runs(&store)?;
         let (mut queue, next) = recover(&store)?;
         if let Some(inputs) = &self.inputs {
             for (&id, pending) in &mut queue {
@@ -63,6 +64,8 @@ impl Host {
         let mut state = self.lock();
         state.next_turn = state.next_turn.max(next);
         state.issued.extend(queue.values().map(|p| p.agent.conversation().to_owned()));
+        state.issued.extend(frozen.values().map(|f| f.agent.conversation().to_owned()));
+        state.frozen = frozen;
         state.pending = queue;
         self.runs.current.set(store).map_err(|_| RunError::Storage("store already open".into()))
     }
@@ -105,6 +108,9 @@ impl Host {
         let paused = self.paused().is_some();
         let state = self.lock();
         let mut waiting = HashMap::new();
+        for f in state.frozen.values() {
+            waiting.insert(f.agent.clone(), format!("Waiting for {} to reconnect.", f.agent.harness()));
+        }
         for p in state.pending.values() {
             if waiting.contains_key(&p.agent) {
                 continue;

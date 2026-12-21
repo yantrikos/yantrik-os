@@ -91,6 +91,7 @@ fn main() {
                 text.push_str(&part);
                 eprint!("{part}");
             }
+            Chunk::ReplyRestarted => text.clear(),
             Chunk::Failed(why) => {
                 eprintln!("\nfailed: {why}");
                 std::process::exit(1);

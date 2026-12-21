@@ -272,6 +272,25 @@ function builtinToolsOff(argv: string[] = process.argv): boolean {
 }
 
 export default function (pi: ExtensionAPI) {
+	// A gateway failure may cause Pi to ask for the message again while
+	// the adapter is frozen. Guard execution here, before even native tools
+	// run. Only a fresh prompt resets this guard, never an agent retry.
+	let called = false;
+	let interrupted = false;
+	pi.on("before_agent_start", () => {
+		called = interrupted = false;
+	});
+	pi.on("tool_call", () => {
+		if (interrupted) return { block: true, reason: "Check what finished before trying again." };
+		called = true;
+	});
+	pi.on("message_end", ({ message }, ctx) => {
+		if (called && message.role === "assistant" && message.stopReason === "error") {
+			interrupted = true;
+			ctx.abort();
+		}
+	});
+
 	const bridge = new Bridge();
 	const discovered = listToolsSync();
 	const tools = discovered.length ? discovered : FALLBACK;

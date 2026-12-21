@@ -45,6 +45,7 @@ import json
 import os
 import re
 import socket
+import secrets
 import stat
 import subprocess
 import sys
@@ -213,7 +214,7 @@ def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.
     try:
         reply = json.loads(buf)
     except ValueError as exc:
-        raise HarnessError("%s: unreadable reply %r" % (method, buf[:200])) from exc
+        raise HarnessError("%s: unreadable reply" % method) from exc
     if isinstance(reply, dict) and reply.get("error"):
         err = reply["error"]
         message = err.get("message", str(err)) if isinstance(err, dict) else str(err)
@@ -415,8 +416,12 @@ class Turn:
         self._tail = ""          # the last delta, so the trail knows whether a newline is owed
         # While the desktop is gone (#246): what this turn said, and how it ended if it did,
         # held for the desktop that the harness attaches to next.
+        self.lease: Optional[Dict[str, Any]] = None
+        self.last_renewal = self.last_call
         self.away = False
-        self.away_text: List[str] = []
+        self.held: List[Tuple[str, Any]] = []
+        self.restart_failed = False
+        self._wire = threading.RLock()
         self.away_end: Optional[Tuple[Optional[str]]] = None
         self._lock = threading.Lock()
 
@@ -468,6 +473,12 @@ class Turn:
         return "[From the desktop, since your last turn:\n%s]\n\n%s" % (said, text)
 
     # The two calls a handler makes.
+
+    def credentials(self) -> Dict[str, Any]:
+        params = {"session": self.session, "turn_id": self.turn_id}
+        if self.lease:
+            params["lease"] = self.lease
+        return params
 
     def emit(self, delta: str) -> bool:
         """Stream a piece of the answer. False means the panel is no longer listening."""
@@ -532,6 +543,13 @@ class Turn:
         if exit_code is not None:
             event["exit_code"] = int(exit_code)
         return self._event(event)
+
+    def restart_reply(self) -> bool:
+        """Pi started this answer again. Keep the boundary in order with the text."""
+        with self._lock:
+            self.said_anything = False
+            self._tail = ""
+        return self._event({"kind": "reply_restarted"})
 
     def thinking(self, delta: str) -> bool:
         """The mind's reasoning, when it shares it. Shown folded, never as the answer."""
@@ -768,6 +786,16 @@ class PerConversation(Handler):
 # ── The harness ─────────────────────────────────────────────────────────────────────────
 
 
+def _ordered(write):
+    """Do not let a writer race the transfer or overtake its buffered packets."""
+    def send(self, turn, *args, **kwargs):
+        if not turn.lease:
+            return write(self, turn, *args, **kwargs)
+        with turn._wire:
+            return write(self, turn, *args, **kwargs)
+    return send
+
+
 class Harness:
     """Attach, poll, hand each turn to the handler, and close every turn exactly once."""
 
@@ -817,6 +845,7 @@ class Harness:
         self._seen: set = set()
         # What the last attach offered back to the desktop (#246), to know what it took back.
         self._asked_resume: List[Dict[str, Any]] = []
+        self._leases = False
 
     # ── running ─────────────────────────────────────────────────────────
 
@@ -835,6 +864,9 @@ class Harness:
                     reply = self._call(POLL, {"session": self.session, "wait": True},
                                        timeout=POLL_TIMEOUT) or {}
                     waited = self._clock() - asked
+                    if self._leases and "offer" in reply:
+                        self._notices(reply)
+                        reply = self._claim(reply["offer"])
                 except HarnessError as exc:
                     if self._stopping.is_set():
                         # `stop()` shut the held poll's connection. The session is still good, so
@@ -845,6 +877,12 @@ class Harness:
                     # recovers forever and never succeeds.
                     self.log("poll failed (%s); re-attaching" % exc)
                     self.session = None
+                    with self._lock:
+                        turns = list(self._open.values())
+                    for turn in turns:
+                        if turn.lease:
+                            with turn._wire:
+                                turn.away = True
                     self._stopping.wait(min(self.retry_seconds, ERROR_BACKOFF))
                     continue
                 self._notices(reply)
@@ -858,11 +896,16 @@ class Harness:
                     continue
                 conversation = str(reply.get("conversation") or MAIN)
                 self._seen.add(conversation)
-                self._dispatch(Turn(self, self.session, turn_id,
+                turn = Turn(self, self.session, turn_id,
                                     str(reply.get("text") or ""), reply.get("context"),
                                     conversation=conversation,
                                     agent_token=str(reply.get("agent_token") or ""),
-                                    options=reply.get("options")))
+                                    options=reply.get("options"))
+                if self._leases:
+                    if "_lease" not in reply:
+                        continue
+                    turn.lease = reply.pop("_lease")
+                self._dispatch(turn)
         finally:
             self._shutdown()
 
@@ -908,6 +951,9 @@ class Harness:
 
     def stop(self) -> None:
         self._stopping.set()
+        self._wake_poll()
+
+    def _wake_poll(self) -> None:
         # A poll the desktop is holding would keep the loop (and `_shutdown`'s detach) waiting up
         # to 25 s: shutting its connection ends the wait now.
         with self._poll_conn_lock:
@@ -951,6 +997,8 @@ class Harness:
                                   "conversations": bool(getattr(self.handler, "conversations", False))}
         if self.detail:
             params["detail"] = self.detail
+        if self.id == "pi":
+            params["turn_leases"] = 1
         self._asked_resume = self._resume_list()
         if self._asked_resume:
             params["resume"] = self._asked_resume
@@ -967,7 +1015,8 @@ class Harness:
         self._resolved = address
         self._complained_about_socket = False
         self._events_ok = True
-        self.log("attached as `%s` (session %s)" % (self.id, self.session))
+        self._leases = self.id == "pi" and reply.get("turn_leases") == 1
+        self.log("attached as `%s`" % self.id)
         # What the desktop took back carries on under the same tokens (#246). Everything else
         # the last session held, a process and a history for each conversation, was for agents
         # that desktop issued, and its tokens name nothing now.
@@ -976,6 +1025,25 @@ class Harness:
             self._end(conversation)
         self._seen = set(kept)
         return True
+
+    def _claim(self, offer: Dict[str, Any]) -> Dict[str, Any]:
+        """An offer carries no prompt. A lost reply can only be looked up, never executed twice."""
+        proof = secrets.token_hex(32)
+        claim = dict(offer, proof=proof)
+        try:
+            result = self._call(POLL, {"session": self.session, "claim": claim}) or {}
+        except HarnessError:
+            receipt = self._call(POLL, {"session": self.session, "claim_status": claim}) or {}
+            if receipt.get("claimed") != offer["turn_id"] or receipt.get("generation") != 1:
+                raise
+            # Receipt only. We never handed this prompt to the tool loop.
+            self._call(FAIL, {"session": self.session, "turn_id": offer["turn_id"],
+                              "lease": {"generation": 1, "proof": proof},
+                              "error": "The assignment was lost before Pi received it."})
+            return {}
+        if result.get("turn_id") == offer.get("turn_id") and result.get("generation") == 1:
+            result["_lease"] = {"proof": proof, "generation": 1, "agent_token": result["agent_token"]}
+        return result
 
     def _resume_list(self) -> List[Dict[str, Any]]:
         """Each conversation this harness still holds, with its token and its open turn."""
@@ -993,7 +1061,10 @@ class Harness:
             turn = open_turns.get(conversation)
             if turn is not None:
                 entry["turn_id"] = turn.turn_id
-                entry["prompt"] = turn.text
+                if turn.lease:
+                    entry["lease"] = dict(turn.lease, session=turn.session)
+                else:
+                    entry["prompt"] = turn.text
             out.append(entry)
         return out
 
@@ -1008,26 +1079,48 @@ class Harness:
         with self._lock:
             turns = list(self._open.values())
         for turn in turns:
-            if turn.closed:
-                continue
-            new = mapping.get(turn.turn_id)
-            if new is None:
-                if turn.away:
-                    turn.away = False
-                    self._drop(turn)
-                    self._close(turn, error="the desktop restarted and did not take this back")
-                continue
-            with self._lock:
-                self._open.pop(turn.turn_id, None)
-                turn.turn_id, turn.session = new, self.session
-                self._open[new] = turn
-            said, end = "".join(turn.away_text), turn.away_end
-            turn.away, turn.away_text, turn.away_end = False, [], None
-            self.log("picked turn %d back up after the desktop came back" % new)
-            if said:
-                self._chunk(turn, said)
-            if end is not None:
-                self._close(turn, error=end[0])
+            with turn._wire:
+                if turn.closed:
+                    continue
+                new = mapping.get(turn.turn_id)
+                if turn.lease:
+                    renewed = next((r for r in reply.get("resumed") or [] if r.get("was") == turn.turn_id), {})
+                    if not self._leases or new != turn.turn_id or not renewed.get("proof") or renewed.get("generation") != turn.lease["generation"] + 1:
+                        turn.away = False
+                        turn.held.clear()
+                        self._drop(turn)
+                        with self._lock:
+                            self._open.pop(turn.turn_id, None)
+                            turn.closed = True
+                        continue
+                    turn.lease = dict(turn.lease, proof=renewed["proof"], generation=renewed["generation"])
+                if new is None:
+                    if turn.away:
+                        turn.away = False
+                        self._drop(turn)
+                        self._close(turn, error="the desktop restarted and did not take this back")
+                    continue
+                with self._lock:
+                    self._open.pop(turn.turn_id, None)
+                    turn.turn_id, turn.session = new, self.session
+                    self._open[new] = turn
+                held, end = turn.held, turn.away_end
+                turn.away, turn.held, turn.away_end = False, [], None
+                self.log("picked turn %d back up after the desktop came back" % new)
+                # Flush in wire order under the successor proof. If the desktop
+                # disappears again, the unsent suffix goes back on the same queue.
+                if held and not turn.lease:
+                    # Legacy adapters only hold text. Keep their single flush.
+                    held = [(CHUNK, "".join(delta for _, delta in held))]
+                for method, packet in held:
+                    if method == CHUNK:
+                        self._chunk(turn, packet)
+                    else:
+                        self._event(turn, packet)
+                    if turn.dropped:
+                        break
+                if end is not None:
+                    self._close(turn, error=end[0])
         return kept
 
     def _call(self, method: str, params: Dict[str, Any], timeout: Optional[float] = None) -> Any:
@@ -1112,20 +1205,28 @@ class Harness:
             turn.emit("(stopped)" if turn.cancelled.is_set() else "(no answer)")
         self._close(turn)
 
+    @_ordered
     def _chunk(self, turn: Turn, delta: str) -> bool:
-        if turn.closed or self._stopping.is_set():
+        if turn.closed or self._stopping.is_set() or (turn.lease and turn.dropped):
             return False
+        if turn.lease and turn.away:
+            if delta:
+                turn.held.append((CHUNK, delta))
+            return True
         try:
-            reply = self._call(CHUNK, {"session": turn.session, "turn_id": turn.turn_id,
+            reply = self._call(CHUNK, {**turn.credentials(),
                                        "delta": delta}) or {}
         except HarnessError as exc:
-            if exc.gone:
+            if exc.gone or (turn.lease and "not attached" in str(exc)):
                 # No desktop to answer, not a desktop that let the turn go: the answer so far is
                 # kept for the one this harness attaches to next, and the mind works on (#246).
                 if not turn.away:
                     self.log("the desktop is gone; holding turn %d for the next one" % turn.turn_id)
                 turn.away = True
-                turn.away_text.append(delta)
+                if delta:
+                    turn.held.append((CHUNK, delta))
+                if turn.lease:
+                    self._wake_poll()
                 return True
             # The desktop no longer holds this turn — it was failed for us (a re-attach, a
             # restart, a person who moved on). A turn that is dropped is over: the mind behind
@@ -1142,6 +1243,19 @@ class Harness:
             return False
         return True
 
+    def _hold_event(self, turn: Turn, event: Dict[str, Any], reply: Optional[Dict[str, Any]]) -> bool:
+        # Never invent an answer or replay an ambiguously delivered question.
+        # Already accepted requests keep their IDs and waiters on transfer.
+        # Status and thinking are transient. Tool reports, usage and draft
+        # boundaries are observations, never instructions to run a tool.
+        if event["kind"] in ("request", "status", "thinking"):
+            if reply is not None:
+                reply["unsent"] = "the desktop is reconnecting"
+        else:
+            turn.held.append((EVENT, event))
+        return True
+
+    @_ordered
     def _event(self, turn: Turn, event: Dict[str, Any],
                reply_out: Optional[Dict[str, Any]] = None) -> bool:
         """One `harness.event`. False only when the panel is no longer listening. `reply_out`, when
@@ -1150,14 +1264,29 @@ class Harness:
             if reply_out is not None:
                 reply_out["unsent"] = "the turn is over"
             return not turn.dropped
+        if turn.lease and turn.away:
+            return self._hold_event(turn, event, reply_out)
+        boundary = event["kind"] == "reply_restarted"
         if not self._events_ok:
+            if boundary:
+                turn.restart_failed = True
+                self._drop(turn)
+                return False
             if reply_out is not None:
                 reply_out["unsent"] = "this desktop does not take events"
             return True
         try:
-            reply = self._call(EVENT, {"session": turn.session, "turn_id": turn.turn_id,
+            reply = self._call(EVENT, {**turn.credentials(),
                                        "event": event}) or {}
         except HarnessError as exc:
+            if turn.lease and (exc.gone or "not attached" in str(exc)):
+                turn.away = True
+                self._wake_poll()
+                return self._hold_event(turn, event, reply_out)
+            if boundary:
+                turn.restart_failed = True
+                self._drop(turn)
+                return False
             if "unknown method" in str(exc):
                 # A desktop from before events. Nothing is lost that it could have shown: the
                 # trail line is in the text, and the text is all it draws.
@@ -1172,6 +1301,12 @@ class Harness:
             self._drop(turn)
             return False
         turn.last_call = time.monotonic()
+        # An older host may ignore unknown events. Without a committed
+        # boundary the next text would be appended to the abandoned draft.
+        if boundary and (reply.get("ignored") or reply.get("refused")):
+            turn.restart_failed = True
+            self._drop(turn)
+            return False
         if reply_out is not None:
             reply_out.update(reply)
         if reply.get("dropped"):
@@ -1191,7 +1326,7 @@ class Harness:
             return {"unsent": "this desktop does not take events"}
         event = {"kind": "redact", "request_id": request_id, "needles": needles}
         try:
-            reply = self._call(EVENT, {"session": turn.session, "turn_id": turn.turn_id,
+            reply = self._call(EVENT, {**turn.credentials(),
                                        "event": event}) or {}
         except HarnessError as exc:
             self.log("redact on turn %d was not delivered: %s" % (turn.turn_id, exc))
@@ -1246,6 +1381,7 @@ class Harness:
         except Exception as exc:  # noqa: BLE001 — a handler's cancel must not kill the loop
             self.log("cancel raised: %s" % exc)
 
+    @_ordered
     def _close(self, turn: Turn, error: Optional[str] = None) -> None:
         """Complete or fail, once. Every path out of a turn comes through here."""
         with self._lock:
@@ -1255,17 +1391,32 @@ class Harness:
                 # Finished while the desktop was gone: said when the next one takes it back.
                 turn.away_end = (error,)
                 return
-            turn.closed = True
-            self._open.pop(turn.turn_id, None)
+            # A leased close can itself be the first sign of a restart.
+            # Keep it visible to the poll loop until the RPC has settled.
+            if not turn.lease:
+                turn.closed = True
+                self._open.pop(turn.turn_id, None)
+        if turn.restart_failed:
+            error = "Pi stopped. Check what finished before trying again."
         try:
             if error is None:
-                self._call(COMPLETE, {"session": turn.session, "turn_id": turn.turn_id})
+                self._call(COMPLETE, {**turn.credentials()})
             else:
-                self._call(FAIL, {"session": turn.session, "turn_id": turn.turn_id, "error": error})
+                self._call(FAIL, {**turn.credentials(), "error": error})
         except HarnessError as exc:
+            if turn.lease and not turn.dropped and (exc.gone or "not attached" in str(exc)):
+                with self._lock:
+                    turn.away_end = (error,)
+                    turn.away = True
+                self._wake_poll()
+                return
             # The desktop has already given up on this turn (it restarted, or we re-attached and
             # it failed what the old session owed). Nothing left to close.
             self.log("could not close turn %d: %s" % (turn.turn_id, exc))
+        if turn.lease:
+            with self._lock:
+                turn.closed = True
+                self._open.pop(turn.turn_id, None)
 
     def _heartbeat(self) -> None:
         """An empty chunk on every open turn, well inside the desktop's 90-second window.
@@ -1280,11 +1431,16 @@ class Harness:
                 return
             now = time.monotonic()
             for turn in list(self._open.values()):
-                if turn.closed or turn.away or now - turn.last_call < self.heartbeat_seconds:
+                last = turn.last_renewal if turn.lease else turn.last_call
+                if turn.closed or turn.away or now - last < self.heartbeat_seconds:
                     continue
-                turn.last_call = now
+                turn.last_renewal = turn.last_call = now
+                if turn.lease:
+                    # Empty chunks renew only a live lease, never queue a heartbeat.
+                    self._chunk(turn, "")
+                    continue
                 try:
-                    self._call(CHUNK, {"session": turn.session, "turn_id": turn.turn_id, "delta": ""})
+                    self._call(CHUNK, {**turn.credentials(), "delta": ""})
                 except HarnessError:
                     pass
 

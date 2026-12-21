@@ -216,6 +216,10 @@ impl Inputs for Owner {
     fn rejoin(&self, id: u64, agent: &AgentId) -> Option<(String, std::sync::mpsc::Sender<yantrik_harness::Chunk>)> {
         self.listen(id, agent)
     }
+    fn fenced(&self, agent: &AgentId) {
+        crate::approvals::withdraw_for_agent(&agent.0);
+    }
+
     fn submitted(&self, id: &str) {
         self.track(id);
     }

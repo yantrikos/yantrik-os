@@ -292,17 +292,49 @@ impl RunStore {
 
     /// Append an event to an unfinished run; returns its sequence number.
     pub fn append(&self, run_id: u64, kind: &str, payload: &Value) -> Result<u64, RunError> {
+        self.append_bound(run_id, kind, payload, None)
+    }
+
+    pub(crate) fn append_bound(&self, run_id: u64, kind: &str, payload: &Value, lease: Option<leases::Holder<'_>>) -> Result<u64, RunError> {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
-            leases::require_legacy(&tx, run_id)?;
+            leases::authorize(&tx, run_id, lease)?;
+            if kind == "reply_restarted" {
+                // The adapter also stops retries at source after a possible effect.
+                if lease.is_none() || tx.prepare_cached(
+                    "SELECT 1 FROM events WHERE run_id=? AND (kind='request' OR
+                     (kind='event' AND json_extract(payload,'$.kind') IN ('tool_start','tool_output','tool_end')))"
+                )?.exists([run_id])? {
+                    return Err(RunError::LeaseRefused(run_id));
+                }
+            }
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
             let seq = append_in(&tx, run_id, kind, payload, now_ms())?;
             tx.commit()?;
             Ok(seq)
+        })
+    }
+
+    /// The answer as displayed. Raw events and Erase still see the whole
+    /// history, including superseded text on earlier pages of the log.
+    pub fn reply_text(&self, run_id: u64) -> Result<String, RunError> {
+        self.with(|db| {
+            state_in(db, run_id)?;
+            let mut stmt = db.prepare(
+                "SELECT json_extract(payload,'$.delta') FROM events WHERE run_id=?1 AND kind='text'
+                 AND seq > COALESCE((SELECT max(seq) FROM events WHERE run_id=?1 AND kind='reply_restarted'),0)
+                 ORDER BY seq",
+            )?;
+            let mut out = String::new();
+            let mut rows = stmt.query([run_id])?;
+            while let Some(row) = rows.next()? {
+                out.push_str(&row.get::<_, String>(0)?);
+            }
+            Ok(out)
         })
     }
 
@@ -348,12 +380,16 @@ impl RunStore {
     /// The run asks the person something. The run waits until every question it asked is
     /// answered. Returns the sequence number of the event that records the question.
     pub fn ask(&self, run_id: u64, request_id: &str, prompt: &Value) -> Result<u64, RunError> {
+        self.ask_bound(run_id, request_id, prompt, None)
+    }
+
+    pub(crate) fn ask_bound(&self, run_id: u64, request_id: &str, prompt: &Value, lease: Option<leases::Holder<'_>>) -> Result<u64, RunError> {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let at = now_ms();
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
-            leases::require_legacy(&tx, run_id)?;
+            leases::authorize(&tx, run_id, lease)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -378,12 +414,16 @@ impl RunStore {
     /// `by_option`: the person pressed one of the offered answers rather than typing one; kept,
     /// because only a pressed *Erase* lets a `redact` act (`RunStore::redact`).
     pub fn answer(&self, run_id: u64, request_id: &str, answer: &Value, by_option: bool) -> Result<u64, RunError> {
+        self.answer_bound(run_id, request_id, answer, by_option, None)
+    }
+
+    pub(crate) fn answer_bound(&self, run_id: u64, request_id: &str, answer: &Value, by_option: bool, lease: Option<leases::Holder<'_>>) -> Result<u64, RunError> {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let at = now_ms();
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
-            leases::require_legacy(&tx, run_id)?;
+            leases::authorize(&tx, run_id, lease)?;
             let request: Option<(String, String)> = tx
                 .query_row(
                     "SELECT state, prompt FROM requests WHERE run_id = ?1 AND request_id = ?2",

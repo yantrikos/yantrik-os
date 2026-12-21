@@ -53,6 +53,7 @@ pub struct Lease {
 
 /// Call only with a verified session and an independently minted, fresh lease
 /// secret. Neither bearer value is persisted, returned in snapshots or logged.
+#[derive(Clone, PartialEq, Eq)]
 pub struct LeaseBinding {
     session_tag: String,
     proof_hash: [u8; 32],
@@ -61,6 +62,18 @@ pub struct LeaseBinding {
 pub(super) fn session_tag(session: &str) -> String {
     format!("lease:{:x}", Sha256::digest(session.as_bytes()))
 }
+
+pub(crate) type Holder<'a> = (LeaseId, &'a LeaseBinding, LeaseClock);
+
+pub(super) fn authorize(tx: &Transaction<'_>, run: u64, lease: Option<Holder<'_>>) -> Result<(), RunError> {
+    match lease {
+        Some((id, binding, now)) if id.run_id == run => verify(tx, id, binding, now, false).map(|_| ()),
+        Some(_) => Err(RunError::LeaseRefused(run)),
+        None => require_legacy(tx, run),
+    }
+}
+
+mod lifecycle;
 
 impl LeaseBinding {
     pub fn new(session: &str, proof: &str) -> Option<Self> {
@@ -321,6 +334,10 @@ impl RunStore {
         })
     }
 
+    pub(crate) fn check_survivor(&self, id: LeaseId, holder: &LeaseBinding, clock: LeaseClock) -> Result<(), RunError> {
+        self.with(|db| verify(&db.transaction()?, id, holder, clock, true).map(|_| ()))
+    }
+
     /// A verified survivor keeps the same attempt, questions and retry budget.
     pub fn resume_lease(
         &self,
@@ -453,11 +470,18 @@ impl RunStore {
         clock: LeaseClock,
         to: RunState,
     ) -> Result<(), RunError> {
+        self.settle_lease(id, holder, clock, to, None)
+    }
+
+    pub(crate) fn settle_lease(&self, id: LeaseId, holder: &LeaseBinding, clock: LeaseClock, to: RunState, why: Option<&str>) -> Result<(), RunError> {
         self.write_lease(|tx| {
             if !matches!(to, RunState::Done | RunState::Failed) {
                 return Err(RunError::LeaseRefused(id.run_id));
             }
             verify(tx, id, holder, clock, false)?;
+            if let Some(why) = why {
+                append_in(tx, id.run_id, "failure", &json!({"why":why}), now_ms())?;
+            }
             revoke(tx, id)?;
             transition_in(tx, id.run_id, to, now_ms())?;
             Ok(())

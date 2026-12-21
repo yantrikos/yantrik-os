@@ -51,6 +51,49 @@ fn submit(h: &Host) -> (String, AgentId, Answer) {
 }
 
 #[test]
+fn a_proven_adapter_rejoins_the_saved_input_and_can_end_the_same_run() {
+    for name in ["pi", "hermes"] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let mut attach = json!({"id":name, "name":name, "turn_leases":1, "conversations":true});
+        let session = call(&h, protocol::ATTACH, attach.clone()).unwrap()["session"].clone();
+        // Use an issued conversation. Restoring it updates the shared shell
+        // registry, where the person's Lens must never become an agent row.
+        let agent = h.start_agent_for(name, false).unwrap();
+        let meta = AgentMeta::new(agent.clone(), "Test");
+        let (_rx, key) = send_visible(&h, &meta, Turn::new("private payload"), None, None, "visible", false).unwrap();
+        let mut offer = poll(&h, session.as_str().unwrap())["offer"].clone();
+        offer["proof"] = "a".repeat(64).into();
+        let job = call(&h, protocol::POLL, json!({"session":session, "claim":offer})).unwrap();
+        assert_eq!(job["text"], "private payload");
+        attach["resume"] = json!([{
+            "conversation":agent.conversation(), "turn_id":1, "agent_token":job["agent_token"],
+            "lease":{"session":session, "generation":1, "proof":offer["proof"]}
+        }]);
+        let path = desk.path(&h, 1);
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(!file.contains(offer["proof"].as_str().unwrap()));
+        assert!(!file.contains(job["agent_token"].as_str().unwrap()));
+        drop(h);
+        let h = desk.open();
+        let restored = take_restored(&h).pop().unwrap();
+        assert_eq!(Some(restored.key), key);
+        let result = call(&h, protocol::ATTACH, attach).unwrap();
+        let grant = &result["resumed"][0];
+        assert_eq!(grant["generation"], 2);
+        call(&h, protocol::CHUNK, json!({"session":result["session"], "turn_id":1, "lease":grant, "delta":"only"})).unwrap();
+        assert!(matches!(restored.answer.try_recv(), Ok(yantrik_harness::Chunk::Text(t)) if t == "only"));
+        assert!(take_restored(&h).is_empty() && h.take_resumed().is_empty());
+        call(&h, protocol::COMPLETE, json!({"session":result["session"], "turn_id":1, "lease":grant})).unwrap();
+        let db = h.run_store().unwrap();
+        assert_eq!(db.run(1).unwrap().unwrap().state, RunState::Done);
+        assert_eq!(db.attempts(1).unwrap().len(), 1);
+        sweep(&h);
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn child_survives_two_reopens_without_a_transcript_or_an_early_attempt() {
     let desk = Desk::new();
     let child = {
@@ -185,7 +228,7 @@ fn erase_retires_a_live_input_after_reopen_without_stopping_the_holder() {
     let h = desk.open();
     let (_, agent, _rx) = submit(&h);
     let path = desk.path(&h, 1);
-    let clock = LeaseClock { boot: [1; 16], elapsed_ms: 100 };
+    let clock = LeaseClock::current().unwrap();
     let holder = LeaseBinding::new("adapter-session", "first-proof").unwrap();
     let lease = h.run_store().unwrap().claim_leased(1, &holder, "1", clock, false).unwrap();
     sweep(&h);
@@ -209,14 +252,18 @@ fn erase_retires_a_live_input_after_reopen_without_stopping_the_holder() {
     assert!(!path.exists());
     assert_eq!(db.run(1).unwrap().unwrap().state, RunState::Running);
     assert!(db.queued_inputs().unwrap().is_empty());
-    db.check_lease(lease.id, &holder, clock).unwrap();
+    // Reopening freezes the original writer. Only its proven successor can write.
+    assert!(db.check_lease(lease.id, &holder, clock).is_err());
+    let live = LeaseBinding::new("live-session", "live-proof").unwrap();
+    let lease = db.resume_lease(lease.id, &holder, &live, "1", clock).unwrap();
+    db.check_lease(lease.id, &live, clock).unwrap();
     drop(h);
     let reopened = desk.open();
     let db = reopened.run_store().unwrap();
     assert!(db.queued_inputs().unwrap().is_empty());
     db.freeze_leases(clock).unwrap();
     let next = LeaseBinding::new("new-session", "new-proof").unwrap();
-    let resumed = db.resume_lease(lease.id, &holder, &next, "1", clock).unwrap();
+    let resumed = db.resume_lease(lease.id, &live, &next, "1", clock).unwrap();
     assert!(resumed.replay_blocked);
     assert!(db.queued_inputs().unwrap().is_empty());
     db.finish_leased(resumed.id, &next, clock, RunState::Done).unwrap();

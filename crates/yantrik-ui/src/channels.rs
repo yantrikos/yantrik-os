@@ -448,6 +448,10 @@ fn gather(answer: yantrik_harness::Answer) -> String {
     let mut replacing = false;
     while let Ok(chunk) = answer.recv() {
         match chunk {
+            Chunk::ReplyRestarted => {
+                said.clear();
+                replacing = false;
+            }
             Chunk::Text(token) => {
                 if token == "__DONE__" {
                     break;

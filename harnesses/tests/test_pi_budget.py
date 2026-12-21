@@ -45,7 +45,7 @@ DUMP = """
 import { pathToFileURL } from "node:url";
 const mod = await import(pathToFileURL(process.argv[2]).href);
 const tools = [];
-mod.default({ registerTool(t) { tools.push({ name: t.name, description: t.description, parameters: t.parameters }); } });
+mod.default({ on() {}, registerTool(t) { tools.push({ name: t.name, description: t.description, parameters: t.parameters }); } });
 console.log(JSON.stringify(tools));
 process.exit(0);
 """

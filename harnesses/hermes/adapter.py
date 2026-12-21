@@ -52,6 +52,7 @@ from .question import Card as _Card  # noqa: F401  (named in a type comment)
 from .output import CONFIRMED_BY_ASKING, OutputMixin, _quoted  # noqa: F401
 from .questions import QuestionsMixin, _approval_pending, _question_pending
 from .stop import StopMixin
+from .leases import LeaseMixin
 from .chats import LENS_CHAT, Threads, chat_id_for
 
 logger = logging.getLogger(__name__)
@@ -124,7 +125,7 @@ def _detail() -> str:
     return " · ".join(parts)
 
 
-class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter):
+class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter):
     """The desktop's chat, as a Hermes platform."""
 
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
@@ -133,6 +134,9 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
     def __init__(self, config: PlatformConfig):
         super().__init__(config=config, platform=Platform(PLATFORM))
         self._ledger = desktop.Ledger()
+        self._lease_mode = False
+        self._leases = {}
+        self._connected = asyncio.Event()
         self._address: Optional[str] = None
         self._session: Optional[str] = None
         self._tasks: list[asyncio.Task] = []
@@ -229,6 +233,8 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
     async def _call(self, method: str, params: Dict[str, Any], timeout: float = 10.0, track: Any = None) -> Any:
         if not self._address:
             raise desktop.HarnessError("not attached to a desktop")
+        if self._lease_mode and method in (desktop.CHUNK, desktop.EVENT, desktop.COMPLETE, desktop.FAIL):
+            return await self._turn_call(method, params, timeout)
         if track is None:
             return await asyncio.to_thread(desktop.call, self._address, method, params, timeout)
         return await asyncio.to_thread(desktop.call, self._address, method, params, timeout, track)
@@ -267,12 +273,16 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     "conversations": True,
                     # The gateway's own agent (`hermes:gateway`) and its token, for the tools bridge.
                     "gateway": self._tokens is not None,
+                    "turn_leases": 1,
+                    "resume": self._lease_resume(),
                 },
             )
         except desktop.HarnessError as exc:
             logger.warning("[yantrik] could not attach to %s: %s", address, exc)
             return False
         self._session = (result or {}).get("session")
+        if self._session:
+            await self._accept_leases(result)
         if self._tokens is not None:
             self._tokens.set_token((result or {}).get("gateway_token"))
         self._said_no_desktop = False
@@ -293,16 +303,22 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     got = await self._call(desktop.POLL, {"session": self._session, "wait": True},
                                            timeout=POLL_TIMEOUT, track=self._track_poll)
                     waited = time.monotonic() - asked
+                    if self._lease_mode and isinstance(got, dict) and "offer" in got:
+                        self._take_answers(got.get("answers") or [])
+                        await self._stop_runs(got.get("cancelled") or [])
+                        got = await self._claim(got["offer"])
                 except desktop.HarnessError as exc:
-                    # The shell restarted or dropped this session. Whatever it owed is already
-                    # failed on its side; attach again and carry on.
+                    # Keep only proven flights while the shell reconnects.
                     logger.warning("[yantrik] lost the desktop (%s); attaching again", exc)
                     self._session = None
-                    self._forget_stops()
+                    self._connected.clear()
+                    if not self._leases:
+                        self._forget_stops()
                     if self._tokens is not None:
                         self._tokens.set_token(None)
                     for turn in self._ledger.open_turns():
-                        self._ledger.close(turn.turn_id)
+                        if str(turn.turn_id) not in self._leases:
+                            self._ledger.close(turn.turn_id)
                     await asyncio.sleep(min(RETRY_SECONDS, 1.0))
                     continue
                 if isinstance(got, dict):
@@ -315,7 +331,8 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                         if ended_chat != CHAT_ID:
                             self._late.pop(ended_chat, None)
                 if isinstance(got, dict) and got.get("turn_id") is not None:
-                    asyncio.create_task(self._on_turn(got))
+                    if not self._lease_mode or str(got["turn_id"]) in self._leases:
+                        asyncio.create_task(self._on_turn(got))
                     continue
                 said = isinstance(got, dict) and any(key != "initiative" for key in got)
                 if waited < FAST_ANSWER_SECONDS and not said:

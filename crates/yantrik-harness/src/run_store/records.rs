@@ -599,6 +599,7 @@ fn accept_in(
     conversation: &str,
     sub: &Submission,
     authority: &dyn Authority,
+    holder: Option<super::leases::Holder<'_>>,
 ) -> Result<Admission, AcceptError> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // A duplicate is answered before anything else is checked: it must hold after the parent
@@ -618,9 +619,9 @@ fn accept_in(
         if state.is_final() {
             return Err(AcceptError::ParentFinished { run_id: parent.run_id, state });
         }
-        // The legacy delegation API only has a run id. It cannot prove
-        // which lease generation authorized the child.
-        match super::leases::require_legacy(&tx, parent.run_id) {
+        // Check under the same write lock that creates the child. A legacy
+        // submission cannot prove a leased parent's current generation.
+        match super::leases::authorize(&tx, parent.run_id, holder) {
             Ok(()) => {}
             Err(RunError::LeaseRefused(_)) => return Err(AcceptError::ParentNotLive(parent.run_id)),
             Err(e) => return Err(e.into()),
@@ -825,8 +826,19 @@ impl RunStore {
         sub: &Submission,
         authority: &dyn Authority,
     ) -> Result<Admission, AcceptError> {
+        self.accept_bound(harness, conversation, sub, authority, None)
+    }
+
+    pub(crate) fn accept_bound(
+        &self,
+        harness: &str,
+        conversation: &str,
+        sub: &Submission,
+        authority: &dyn Authority,
+        holder: Option<super::leases::Holder<'_>>,
+    ) -> Result<Admission, AcceptError> {
         check_shape(sub)?;
-        self.with(|db| Ok(accept_in(db, harness, conversation, sub, authority)))?
+        self.with(|db| Ok(accept_in(db, harness, conversation, sub, authority, holder)))?
     }
 
     /// The first poll of an accepted run: it becomes `running`, bound to `session`, with attempt 1.

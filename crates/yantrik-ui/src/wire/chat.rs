@@ -327,6 +327,10 @@ fn dispatch(
         // loop ends on recv() failing rather than on a sentinel.
         while let Ok(chunk) = answer.recv() {
             let sent = match chunk {
+                yantrik_harness::Chunk::ReplyRestarted => {
+                    said = false;
+                    tx.send("__REPLACE__".into()).and_then(|_| tx.send(String::new()))
+                }
                 yantrik_harness::Chunk::Text(t) => {
                     said |= !t.trim().is_empty();
                     tx.send(t)
@@ -437,6 +441,7 @@ pub fn resume_in_lens(
     std::thread::spawn(move || {
         while let Ok(chunk) = answer.recv() {
             let sent = match chunk {
+                yantrik_harness::Chunk::ReplyRestarted => tx.send("__REPLACE__".into()).and_then(|_| tx.send(String::new())),
                 yantrik_harness::Chunk::Text(t) => tx.send(t),
                 yantrik_harness::Chunk::Failed(why) => {
                     let why = if lens_provider::transport_failure(&why) {

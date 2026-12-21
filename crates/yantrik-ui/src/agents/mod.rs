@@ -211,6 +211,10 @@ impl Agents {
         self.lock().note(id, text)
     }
 
+    pub fn restart_reply(&self, id: &AgentId) {
+        self.lock().restart_reply(id)
+    }
+
     pub fn replace_text(&self, id: &AgentId, text: &str) {
         self.lock().replace_text(id, text)
     }
