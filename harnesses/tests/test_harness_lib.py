@@ -126,6 +126,51 @@ class Resettable(Handler):
 
 
 @unittest.skipUnless(support.HAS_UNIX_SOCKETS, "the harness socket is a unix socket")
+class PiLeaseTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness("pi", "Pi", Echo(), log=lambda _: None)
+        self.h.session = "old"
+        self.h._leases = True
+
+    def test_lost_claim_looks_up_and_closes_once_without_a_second_dispatch(self):
+        calls = []
+
+        def call(method, params):
+            calls.append((method, params))
+            if "claim" in params:
+                raise yantrik_harness.HarnessError("lost")
+            return {"claimed": 7, "generation": 1}
+
+        self.h._call = call
+        self.assertEqual(self.h._claim({"turn_id": 7, "offer": "opaque"}), {})
+        self.assertEqual([k for k, _ in calls], [yantrik_harness.POLL, yantrik_harness.POLL, yantrik_harness.FAIL])
+        self.assertEqual(calls[0][1]["claim"], calls[1][1]["claim_status"])
+        self.assertEqual(calls[2][1]["lease"]["proof"], calls[0][1]["claim"]["proof"])
+
+    def test_reconnect_only_flushes_held_text_under_the_successor(self):
+        for accepted in [True, False]:
+            with self.subTest(accepted=accepted):
+                t = yantrik_harness.Turn(self.h, "old", 7, "private", agent_token="agent")
+                t.lease = {"proof": "old-proof", "generation": 1, "agent_token": "agent"}
+                t.away = True
+                self.h._open[7] = t
+                calls = []
+                self.h._call = lambda method, params: calls.append((method, params))
+                t.emit("held")
+                self.h._close(t)
+                self.h._asked_resume = self.h._resume_list()
+                self.assertNotIn("prompt", self.h._asked_resume[0])
+                self.h.session = "new"
+                grant = {"was": 7, "turn_id": 7, "generation": 2, "proof": "fresh"}
+                self.h._resumed({"resumed": [grant] if accepted else []})
+                self.assertEqual(t.dropped, not accepted)
+                self.assertFalse(self.h._open)
+                self.assertEqual([m for m, _ in calls], [yantrik_harness.CHUNK, yantrik_harness.COMPLETE] if accepted else [])
+                for _, body in calls:
+                    self.assertEqual(body["session"], "new")
+                    self.assertEqual(body["lease"]["proof"], "fresh")
+
+
 class HarnessTests(unittest.TestCase):
     def setUp(self):
         self.desktop = FakeDesktop()

@@ -74,6 +74,8 @@ class OutputMixin:
         A turn that already said something is completed even when the gateway reports a failure:
         what was streamed stays on screen, and a failure would tell the person nothing was.
         """
+        if turn_id in self._leases and not await self._wait_for_holder(turn_id):
+            return
         turn = self._ledger.close(turn_id)
         if turn is None or not self._session:
             return
@@ -97,18 +99,26 @@ class OutputMixin:
         except desktop.HarnessError as exc:
             logger.info("[yantrik] turn %s was already gone on the desktop: %s", turn_id, exc)
 
+        finally:
+            self._leases.pop(turn_id, None)
+
     async def _stream(self, turn: desktop.Turn, delta: str) -> bool:
-        if not self._session:
+        if not await self._wait_for_holder(turn.turn_id):
             return False
         try:
-            await self._call(
+            reply = await self._call(
                 desktop.CHUNK,
                 {"session": self._session, "turn_id": int(turn.turn_id), "delta": delta},
             )
+            if (reply or {}).get("dropped"):
+                await self._stop_runs([turn.turn_id])
+                return False
             return True
         except desktop.HarnessError as exc:
             # The desktop no longer waits for this turn (it timed out, or the shell restarted).
             logger.info("[yantrik] turn %s is closed on the desktop: %s", turn.turn_id, exc)
+            if self._leases.pop(turn.turn_id, None) is not None:
+                await self._stop_runs([turn.turn_id])
             self._ledger.close(turn.turn_id)
             return False
 

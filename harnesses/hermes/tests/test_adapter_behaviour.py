@@ -207,6 +207,61 @@ class AdapterCase(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class LeaseTests(AdapterCase):
+    async def hold(self):
+        a = self.adapter
+        a._lease_mode = True
+        with mock.patch.object(a, "_call", return_value={
+            "turn_id": 7, "agent_token": "agent", "conversation": "main", "generation": 1
+        }):
+            job = await a._claim({"turn_id": 7, "offer": "opaque"})
+        self.assertNotIn("proof", job)
+        self.assertEqual(a._lease_resume()[0]["turn_id"], 7)
+        turn = self.open_turn()
+        a._session = None
+        a._connected.clear()
+        return turn
+
+    async def test_disconnect_keeps_the_listener_and_rotates_the_proof(self):
+        a = self.adapter
+        turn = await self.hold()
+        waiting = asyncio.create_task(a._stream(turn, "held"))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        a._session = "s2"
+        await a._accept_leases({"turn_leases": 1, "resumed": [
+            {"was": 7, "turn_id": 7, "generation": 2, "proof": "fresh"}]})
+        self.assertTrue(await waiting)
+        await a._finish("7")
+        self.assertEqual(self.fake.said(), "held")
+        for method in (desktop_mod.CHUNK, desktop_mod.COMPLETE):
+            body, = self.fake.of(method)
+            self.assertEqual((body["session"], body["lease"]["proof"]), ("s2", "fresh"))
+        self.assertFalse(a._leases)
+
+    async def test_refusal_discards_held_output_and_stops_the_run(self):
+        a = self.adapter
+        turn = await self.hold()
+        waiting = asyncio.create_task(a._stream(turn, "late"))
+        await asyncio.sleep(0)
+        a._session = "s2"
+        await a._accept_leases({"turn_leases": 1, "resumed": []})
+        self.assertFalse(await waiting)
+        self.assertFalse(a._leases)
+        self.assertIsNone(a._ledger.get("7"))
+        self.assertFalse(self.fake.said())
+
+    async def test_lost_claim_is_settled_by_receipt_without_opening_a_run(self):
+        a = self.adapter
+        with mock.patch.object(a, "_call", side_effect=[
+                desktop_mod.HarnessError("lost"), {"claimed": 7, "generation": 1}]) as call:
+            self.assertEqual(await a._claim({"turn_id": 7, "offer": "opaque"}), {})
+        first, second = call.call_args_list
+        self.assertEqual(first.args[1]["claim"], second.args[1]["claim_status"])
+        self.assertFalse(a._leases)
+        self.assertEqual(self.fake.of(desktop_mod.FAIL)[0]["turn_id"], 7)
+
+
 class ClarifyTests(AdapterCase):
     async def test_a_question_is_a_card_with_its_choices_in_the_turn_that_asked(self):
         self.open_turn()

@@ -56,6 +56,9 @@ pub trait Inputs: Authority + Send + Sync + std::any::Any {
     fn rejoin(&self, _id: u64, _agent: &AgentId) -> Option<(String, Sender<Chunk>)> { None }
     fn submitted(&self, _input_ref: &str) {}
 
+    /// Synchronous revocation hook. Must not reenter the host.
+    fn fenced(&self, _agent: &AgentId) {}
+
     /// Stage immutable input and verify the caller, parent and policy before returning.
     /// Use an opaque reference. Reconcile unlinked staging objects with the store.
     fn stage(&self, target: &Target, turn: Turn) -> Result<Submission, AcceptError>;
@@ -98,7 +101,7 @@ impl Prepared {
 }
 
 /// A completed poll can be idle (no waiting turn).
-pub(super) type Delivery<'a> = (&'a mut Attached, Option<Waiting>, String);
+pub(super) type Delivery<'a> = (&'a mut Attached, Option<Waiting>, String, Option<leased::Right>);
 
 const UNREADABLE: &str = "The saved turn or its task could not be read.";
 const REFUSED: &str = "The saved turn is no longer eligible for its first attempt.";
@@ -205,7 +208,9 @@ impl Host {
         if !state.attached.get(agent.harness()).is_some_and(|h| target.matches(h)) {
             return Err("The agent changed before this turn could be saved.".into());
         }
-        let result = store.accept(agent.harness(), agent.conversation(), &submission, inputs);
+        let holder = parent.and_then(|p| state.attached.values()
+            .find_map(|h| h.in_flight.get(&p.run_id))?.holder(self));
+        let result = store.accept_bound(agent.harness(), agent.conversation(), &submission, inputs, holder);
         let admission = match result {
             Ok(a) => a,
             Err(AcceptError::Storage(_)) => {
@@ -268,11 +273,13 @@ impl Host {
     }
 
     pub(super) fn stop_pending(&self, state: &mut State, agent: &AgentId, upto: u64) -> Result<bool, RunError> {
-        let ids: Vec<_> = state.pending.range(..=upto).filter(|(_, p)| &p.agent == agent).map(|(&id, _)| id).collect();
-        if ids.is_empty() {
-            return Ok(false);
+        let Some(store) = self.runs.current.get() else { return Ok(false) };
+        let ids = store.stop_tasks(agent.harness(), agent.conversation(), upto)?;
+        if ids.is_empty() { return Ok(false) }
+        self.retire_pending(state, &ids);
+        for id in ids {
+            self.retire_turn(state, id, STOPPED);
         }
-        self.cancel_pending(state, &ids)?;
         Ok(true)
     }
 
@@ -352,6 +359,7 @@ impl Host {
                 {
                     continue;
                 }
+                if state.frozen.values().any(|f| f.agent == p.agent) { continue; }
                 let occupied = busy(h, conv);
                 // Only an interrupt may pass earlier turns on a busy conversation.
                 if !occupied && !heads.insert(conv) {
@@ -424,15 +432,18 @@ impl Host {
         let h = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
         if self.inputs.is_none() {
             let (waiting, memory) = self.take_legacy(h, carries_memory)?;
-            return Ok(Some((h, waiting, memory)));
+            return Ok(Some((h, waiting, memory, None)));
         }
-        let Some(Prepared { run_id, target, input, deadline }) = prepared else { return Ok(Some((h, None, String::new()))) };
+        let Some(Prepared { run_id, target, input, deadline }) = prepared else {
+            h.offer = None;
+            return Ok(Some((h, None, String::new(), None)));
+        };
         let conversation = target.agent.conversation();
         if !state.pending.contains_key(&run_id)
             || !target.matches(h)
             || self.paused().is_some()
         {
-            return Ok(Some((h, None, String::new())));
+            return Ok(Some((h, None, String::new(), None)));
         }
         let store = self.runs.current.get().ok_or(NOT_SAVED)?;
         let input = match input {
@@ -447,7 +458,13 @@ impl Host {
             || (target.restoring && !capacity)
             || (busy(h, conversation) && !interrupts(&input.text))
         {
-            return Ok(Some((h, None, String::new())));
+            return Ok(Some((h, None, String::new(), None)));
+        }
+        if !h.leased && params.get("claim").is_some() {
+            return Err("This session cannot claim an offer.".into());
+        }
+        if h.leased && !h.offer_or_claim(run_id, params, peer, (self.boot_clock)())? {
+            return Ok(Some((h, None, String::new(), None)));
         }
         let mut restored = Agent::new(target.token.clone());
         let live = h.agents.get_mut(conversation).unwrap_or(&mut restored);
@@ -458,7 +475,9 @@ impl Host {
                 String::new()
             }
         };
-        if let Err(err) = store.claim_first(run_id, &target.session, &run_id.to_string()) {
+        let right = if h.leased {
+            Some(self.claim_right(store, run_id, &target, params, peer)?)
+        } else if let Err(err) = store.claim_first(run_id, &target.session, &run_id.to_string()) {
             let reason = match err {
                 ClaimError::UnreadableRecord => UNREADABLE,
                 ClaimError::NotClaimable => REFUSED,
@@ -467,7 +486,9 @@ impl Host {
             fail_pending(store, &mut state.pending, run_id, reason)?;
             self.runs.retired();
             return Ok(None);
-        }
+        } else {
+            None
+        };
         if target.restoring {
             restored.turns = 1;
             h.agents.insert(conversation.to_owned(), restored);
@@ -493,7 +514,7 @@ impl Host {
             origin: input.origin,
             options: input.options.filter(|o| !o.is_empty()),
         };
-        Ok(Some((h, Some(Waiting { assignment, tx }), memory)))
+        Ok(Some((h, Some(Waiting { assignment, tx }), memory, right)))
     }
 
     fn take_legacy(

@@ -55,7 +55,8 @@ impl Host {
     pub fn live_turn(&self, agent: &AgentId) -> Option<u64> {
         let mut state = self.lock();
         self.reap(&mut state);
-        let pending = state.pending.iter().rev().find(|(_, p)| p.agent == *agent).map(|(&id, _)| id);
+        let pending = state.pending.iter().rev().find(|(_, p)| p.agent == *agent).map(|(&id, _)| id)
+            .into_iter().chain(state.frozen.iter().filter(|(_, f)| f.agent == *agent).map(|(&id, _)| id)).max();
         let Some(harness) = state.attached.get(agent.harness()) else { return pending };
         let conversation = agent.conversation();
         let flying = harness.in_flight.iter().filter(|(_, f)| f.conversation == conversation && f.tx.is_some()).map(|(id, _)| *id);

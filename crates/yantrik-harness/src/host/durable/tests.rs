@@ -1,4 +1,5 @@
 use super::*;
+mod leases;
 use crate::run_store::{ParentLink, StoredReach, TaskLink, TaskSpec};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -9,6 +10,7 @@ struct Owner {
     // The fake input owner survives host restarts. Its strings never go to runs.db.
     saved: Mutex<HashMap<String, Turn>>,
     defer: AtomicBool,
+    fenced: Mutex<Vec<AgentId>>,
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -19,6 +21,8 @@ impl Authority for Owner {
 }
 
 impl Inputs for Owner {
+    fn fenced(&self, id: &AgentId) { self.fenced.lock().unwrap().push(id.clone()); }
+
     fn stage(&self, target: &Target, input: Turn) -> Result<Submission, AcceptError> {
         let submission = request(&random_hex(12).unwrap(), &target.agent);
         self.saved.lock().unwrap().insert(submission.input_ref.clone(), input);
@@ -30,7 +34,7 @@ impl Inputs for Owner {
         if let Some(hook) = hook {
             hook();
         }
-        if self.defer.load(Ordering::SeqCst) || target.agent.harness() != "pi" {
+        if self.defer.load(Ordering::SeqCst) || !matches!(target.agent.harness(), "pi" | "hermes") {
             return Resolution::Deferred;
         }
         assert_eq!(turn.task_id, task.task_id);

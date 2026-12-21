@@ -97,7 +97,7 @@ def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.
     try:
         reply = json.loads(buf)
     except ValueError as exc:
-        raise HarnessError(f"{method}: unreadable reply {buf[:200]!r}") from exc
+        raise HarnessError(f"{method}: unreadable reply") from exc
     if isinstance(reply, dict) and reply.get("error"):
         err = reply["error"]
         raise HarnessError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
