@@ -36,6 +36,8 @@ use serde_json::{json, Value};
 
 mod erase;
 mod records;
+mod leases;
+pub use leases::{Lease, LeaseBinding, LeaseClock, LeaseId};
 pub use records::{
     AcceptError, Admission, Attempt, Authority, ClaimError, Edge, ParentLink, StoredReach, Submission, Task, TaskLink,
     TaskSpec, Turn, REF_MAX, SCHEMA_VERSION, UNCLAIMED_OWNER,
@@ -158,6 +160,8 @@ pub enum RunError {
     NotStarted(u64),
     /// One turn or task cannot be decoded. Other queued runs may still be usable.
     UnreadableRecord,
+    /// Missing, stale, expired or already fenced authority.
+    LeaseRefused(u64),
     Storage(String),
 }
 
@@ -176,6 +180,7 @@ impl std::fmt::Display for RunError {
                 write!(f, "request {request_id:?} of run {run_id} was already answered")
             }
             RunError::NotStarted(id) => write!(f, "run {id} is accepted but has not started"),
+            RunError::LeaseRefused(id) => write!(f, "run {id} has no matching live lease"),
             RunError::UnreadableRecord => write!(f, "unreadable turn or task"),
             RunError::Storage(e) => write!(f, "run store: {e}"),
         }
@@ -291,6 +296,7 @@ impl RunStore {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
+            leases::require_legacy(&tx, run_id)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -306,7 +312,8 @@ impl RunStore {
         self.with(|db| {
             state_in(db, run_id)?;
             let mut stmt = db.prepare(
-                "SELECT seq, kind, payload, at FROM events WHERE run_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+                "SELECT seq, kind, payload, at FROM events WHERE run_id = ?1 AND seq > ?2
+                 AND kind != 'fenced_output' ORDER BY seq LIMIT ?3",
             )?;
             let mut events: Vec<StoredEvent> = stmt
                 .query_map(params![run_id as i64, after_seq as i64, limit as i64 + 1], |r| {
@@ -331,6 +338,7 @@ impl RunStore {
     pub fn transition(&self, run_id: u64, to: RunState) -> Result<u64, RunError> {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            leases::require_legacy(&tx, run_id)?;
             let seq = transition_in(&tx, run_id, to, now_ms())?;
             tx.commit()?;
             Ok(seq)
@@ -345,6 +353,7 @@ impl RunStore {
             let at = now_ms();
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
+            leases::require_legacy(&tx, run_id)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -374,6 +383,7 @@ impl RunStore {
             let at = now_ms();
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
+            leases::require_legacy(&tx, run_id)?;
             let request: Option<(String, String)> = tx
                 .query_row(
                     "SELECT state, prompt FROM requests WHERE run_id = ?1 AND request_id = ?2",
@@ -422,6 +432,7 @@ impl RunStore {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
+            leases::require_legacy(&tx, run_id)?;
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
@@ -450,14 +461,15 @@ impl RunStore {
         })
     }
 
-    /// At host start: every run left unfinished by the last one becomes orphaned (readable,
-    /// never resumed). Returns how many.
+    /// Only unleased flights use the old orphan rule. A leased turn must go
+    /// through restart arbitration, including when awaiting a replacement.
     pub fn orphan_unfinished(&self) -> Result<usize, RunError> {
         self.with(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let at = now_ms();
             let ids: Vec<u64> = {
-                let mut stmt = tx.prepare("SELECT run_id FROM runs WHERE state IN ('running', 'waiting-on-person')")?;
+                let mut stmt = tx.prepare("SELECT run_id FROM runs WHERE state IN ('running', 'waiting-on-person')
+                    AND NOT EXISTS (SELECT 1 FROM leases WHERE leases.run_id=runs.run_id)")?;
                 let ids = stmt.query_map([], |r| r.get::<_, i64>(0).map(|v| v as u64))?.collect::<Result<_, _>>()?;
                 ids
             };
@@ -529,10 +541,13 @@ fn append_in(tx: &Transaction<'_>, run_id: u64, kind: &str, payload: &Value, at:
         params![run_id as i64],
         |r| r.get(0),
     )?;
-    tx.execute(
+    let written = tx.execute(
         "INSERT INTO events (run_id, seq, kind, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![run_id as i64, seq, kind, payload.to_string(), at],
     )?;
+    if written != 1 {
+        return Err(RunError::Storage("the run event was not saved".into()));
+    }
     tx.execute("UPDATE runs SET updated_at = ?2 WHERE run_id = ?1", params![run_id as i64, at])?;
     Ok(seq as u64)
 }
@@ -552,7 +567,9 @@ fn transition_with_reason(
             RunError::IllegalTransition { run_id, from, to }
         });
     }
-    tx.execute("UPDATE runs SET state = ?2 WHERE run_id = ?1", params![run_id as i64, to.as_str()])?;
+    if tx.execute("UPDATE runs SET state = ?2 WHERE run_id = ?1", params![run_id as i64, to.as_str()])? != 1 {
+        return Err(RunError::Storage("the state change was not saved".into()));
+    }
     if to.is_final() {
         records::close_attempt(tx, run_id, to.as_str(), at)?;
         tx.execute(

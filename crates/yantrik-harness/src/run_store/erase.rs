@@ -400,18 +400,24 @@ impl RunStore {
     }
 }
 
+// The host supplies a live session. Only a leased run stores its digest.
+// Use the same predicate for authorization, the work bound and both text
+// snapshots. Never accept a persisted tag as a leased session credential.
+const OWNED: &str = "r.owner = CASE WHEN EXISTS (SELECT 1 FROM leases l WHERE l.run_id = r.run_id)
+                     THEN ?2 ELSE ?1 END";
+
 /// The acceptance rule (the module docs), read in `db`: the agent whose conversation would be
 /// erased, or why not. Changes nothing.
 fn accept(db: &Connection, e: &Erasure<'_>, now: i64) -> Result<(String, String), Refusal> {
     let run_id = e.run_id;
     let state = state_in(db, run_id)?;
-    let (harness, conversation, owner): (String, String, String) = db.query_row(
-        "SELECT harness, conversation, owner FROM runs WHERE run_id = ?1",
-        params![run_id as i64],
+    let (harness, conversation, owned): (String, String, bool) = db.query_row(
+        &format!("SELECT harness, conversation, {OWNED} FROM runs r WHERE run_id = ?3"),
+        params![e.owner, super::leases::session_tag(e.owner), run_id as i64],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     // (d) the harness and session that hold the run.
-    if harness != e.harness || owner != e.owner {
+    if harness != e.harness || !owned {
         return Err(Refusal::NotYours(run_id));
     }
     // (a) a question this run asked.
@@ -515,6 +521,8 @@ fn erase_in(db: &mut rusqlite::Connection, e: &Erasure<'_>, now: i64, plan: &Run
 enum Place {
     /// A run's reply: its `text` chunks, joined.
     Reply(i64),
+    /// Kept separate from the visible reply even when fragments overlap.
+    Fenced(i64),
     /// A run's `thinking` deltas, joined.
     Thinking(i64),
     /// Why a run failed: the `failure` event at this sequence number.
@@ -605,10 +613,11 @@ impl Row {
 /// question (its `request` event and its `requests` row). Never a tool call, an answer, a state.
 fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> Result<Vec<Text>, Refusal> {
     let runs: Vec<i64> = {
-        let mut stmt = db.prepare(
-            "SELECT run_id FROM runs WHERE harness = ?1 AND conversation = ?2 AND owner = ?3 ORDER BY run_id",
-        )?;
-        let ids = stmt.query_map(params![harness, conversation, owner], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT run_id FROM runs r WHERE harness = ?3 AND conversation = ?4 AND {OWNED} ORDER BY run_id",
+        ))?;
+        let ids = stmt.query_map(params![owner, super::leases::session_tag(owner), harness, conversation], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         ids
     };
     let mut texts = Vec::new();
@@ -616,7 +625,7 @@ fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> 
         let rows: Vec<(i64, String, Value)> = {
             let mut stmt = db.prepare(
                 "SELECT seq, kind, payload FROM events WHERE run_id = ?1
-                 AND kind IN ('text', 'event', 'failure', 'request', 'resumed') ORDER BY seq",
+                 AND kind IN ('text', 'event', 'failure', 'request', 'resumed', 'fenced_output') ORDER BY seq",
             )?;
             let rows = stmt
                 .query_map(params![run], |r| {
@@ -627,10 +636,12 @@ fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> 
             rows
         };
         let mut reply = Vec::new();
+        let mut fenced = Vec::new();
         let mut thinking = Vec::new();
         for (seq, kind, payload) in rows {
             let at = RowAt::Event { run, seq };
             match kind.as_str() {
+                "fenced_output" => fenced.extend(Row::new(at, payload, &["delta"])),
                 "text" => reply.extend(Row::new(at, payload, &["delta"])),
                 "event" if payload["kind"] == "thinking" => thinking.extend(Row::new(at, payload, &["delta"])),
                 "event" if payload["kind"] == "status" => {
@@ -645,6 +656,9 @@ fn texts_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> 
                 ),
                 _ => {}
             }
+        }
+        if !fenced.is_empty() {
+            texts.push(Text { place: Place::Fenced(run), rows: fenced });
         }
         if !reply.is_empty() {
             texts.push(Text { place: Place::Reply(run), rows: reply });
@@ -675,18 +689,19 @@ thread_local! {
 /// The raw bytes of every text [`texts_of`] would read, summed by SQLite without reading them out:
 /// an upper bound on the text itself (each is held inside its JSON).
 fn size_of(db: &Connection, harness: &str, conversation: &str, owner: &str) -> Result<u64, Refusal> {
+    let tag = super::leases::session_tag(owner);
     let events: i64 = db.query_row(
-        "SELECT COALESCE(SUM(LENGTH(CAST(e.payload AS BLOB))), 0) FROM events e JOIN runs r ON r.run_id = e.run_id
-         WHERE r.harness = ?1 AND r.conversation = ?2 AND r.owner = ?3
-         AND (e.kind IN ('text', 'failure', 'request', 'resumed')
-              OR (e.kind = 'event' AND json_extract(e.payload, '$.kind') IN ('thinking', 'status')))",
-        params![harness, conversation, owner],
+        &format!("SELECT COALESCE(SUM(LENGTH(CAST(e.payload AS BLOB))), 0) FROM events e JOIN runs r ON r.run_id = e.run_id
+         WHERE r.harness = ?3 AND r.conversation = ?4 AND {OWNED}
+         AND (e.kind IN ('text', 'failure', 'request', 'resumed', 'fenced_output')
+              OR (e.kind = 'event' AND json_extract(e.payload, '$.kind') IN ('thinking', 'status')))"),
+        params![owner, tag, harness, conversation],
         |r| r.get(0),
     )?;
     let questions: i64 = db.query_row(
-        "SELECT COALESCE(SUM(LENGTH(CAST(q.prompt AS BLOB))), 0) FROM requests q JOIN runs r ON r.run_id = q.run_id
-         WHERE r.harness = ?1 AND r.conversation = ?2 AND r.owner = ?3",
-        params![harness, conversation, owner],
+        &format!("SELECT COALESCE(SUM(LENGTH(CAST(q.prompt AS BLOB))), 0) FROM requests q JOIN runs r ON r.run_id = q.run_id
+         WHERE r.harness = ?3 AND r.conversation = ?4 AND {OWNED}"),
+        params![owner, tag, harness, conversation],
         |r| r.get(0),
     )?;
     Ok((events.max(0) as u64).saturating_add(questions.max(0) as u64))

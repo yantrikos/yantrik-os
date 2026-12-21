@@ -65,11 +65,7 @@ impl Queued {
         let mut count = 0;
         for (id, _, hit) in self.0 {
             if hit {
-                if !host.cancel_run(id) && db.run(id).map_err(|e| e.to_string())?
-                    .is_some_and(|r| r.state == run_store::RunState::Accepted)
-                {
-                    return Err("could not withdraw queued input".into());
-                }
+                host.erase_saved_input(id).map_err(|e| e.to_string())?;
                 count += 1;
             }
         }

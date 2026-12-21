@@ -179,6 +179,79 @@ fn a_changed_or_missing_object_cannot_be_replayed() {
 }
 
 #[test]
+fn erase_retires_a_live_input_after_reopen_without_stopping_the_holder() {
+    use yantrik_harness::run_store::{LeaseBinding, LeaseClock};
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, agent, _rx) = submit(&h);
+    let path = desk.path(&h, 1);
+    let clock = LeaseClock { boot: [1; 16], elapsed_ms: 100 };
+    let holder = LeaseBinding::new("adapter-session", "first-proof").unwrap();
+    let lease = h.run_store().unwrap().claim_leased(1, &holder, "1", clock, false).unwrap();
+    sweep(&h);
+    assert!(path.exists());
+    drop(h);
+    let h = desk.open();
+    let db = h.run_store().unwrap();
+    assert!(path.exists());
+    assert_eq!(db.queued_inputs().unwrap().len(), 1);
+    let reply = call(&h, protocol::ATTACH, json!({
+        "id":"durable-test", "name":"Test", "conversations":true,
+        "resume":[{"conversation":agent.conversation(), "agent_token":"", "turn_id":1, "prompt":"private payload"}]
+    })).unwrap();
+    assert_eq!(reply["refused"][0]["conversation"], agent.conversation());
+    assert!(reply["resumed"].as_array().is_none_or(Vec::is_empty));
+    assert!(h.take_resumed().is_empty());
+    assert_eq!(db.next_run_id().unwrap(), 2);
+    let mut plan = erase::Queued::prepare(Some(&h), &agent).unwrap();
+    plan.search(&Search::new(&[Needle::of("private payload")]));
+    assert_eq!(plan.apply(Some(&h)).unwrap(), 1);
+    assert!(!path.exists());
+    assert_eq!(db.run(1).unwrap().unwrap().state, RunState::Running);
+    assert!(db.queued_inputs().unwrap().is_empty());
+    db.check_lease(lease.id, &holder, clock).unwrap();
+    drop(h);
+    let reopened = desk.open();
+    let db = reopened.run_store().unwrap();
+    assert!(db.queued_inputs().unwrap().is_empty());
+    db.freeze_leases(clock).unwrap();
+    let next = LeaseBinding::new("new-session", "new-proof").unwrap();
+    let resumed = db.resume_lease(lease.id, &holder, &next, "1", clock).unwrap();
+    assert!(resumed.replay_blocked);
+    assert!(db.queued_inputs().unwrap().is_empty());
+    db.finish_leased(resumed.id, &next, clock, RunState::Done).unwrap();
+}
+
+#[test]
+fn erase_withdraws_a_fenced_turn_but_keeps_a_replacement_that_already_won() {
+    use yantrik_harness::run_store::{LeaseBinding, LeaseClock};
+    for replaced in [false, true] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_, agent, _rx) = submit(&h);
+        let path = desk.path(&h, 1);
+        let db = h.run_store().unwrap();
+        let clock = LeaseClock { boot: [1; 16], elapsed_ms: 100 };
+        let holder = LeaseBinding::new("adapter-session", "first-proof").unwrap();
+        let next = LeaseBinding::new("new-session", "new-proof").unwrap();
+        let lease = db.claim_leased(1, &holder, "1", clock, false).unwrap();
+        let mut plan = erase::Queued::prepare(Some(&h), &agent).unwrap();
+        plan.search(&Search::new(&[Needle::of("private payload")]));
+        db.fence_lease(lease.id, clock, true).unwrap();
+        let replacement = replaced.then(|| db.retry_leased(lease.id, &next, "2", clock).unwrap());
+        assert_eq!(plan.apply(Some(&h)).unwrap(), 1);
+        assert!(!path.exists());
+        assert!(db.queued_inputs().unwrap().is_empty());
+        if let Some(active) = replacement {
+            db.finish_leased(active.id, &next, clock, RunState::Done).unwrap();
+        } else {
+            assert_eq!(db.run(1).unwrap().unwrap().state, RunState::Cancelled);
+            assert!(db.retry_leased(lease.id, &next, "2", clock).is_err());
+        }
+    }
+}
+
+#[test]
 fn erase_revokes_matching_input_and_keeps_unrelated_work() {
     let desk = Desk::new();
     let h = desk.open();
