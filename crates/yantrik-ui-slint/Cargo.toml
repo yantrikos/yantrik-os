@@ -12,3 +12,9 @@ yantrik-ui-kit = { workspace = true }
 
 [build-dependencies]
 yantrik-app-build = { workspace = true }
+
+[lib]
+# The library is generated code and has no tests of its own (tests/ holds them). Without this cargo
+# compiles all of it a second time as a unit-test harness that runs nothing.
+test = false
+doctest = false
