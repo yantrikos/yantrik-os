@@ -17,6 +17,14 @@ import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
+// Positive evidence that a pointer went down on "Give <agent> the desktop's tools" / "Take back"
+// (#1791). The shell's press handler refuses the press unless this fired just before it, so a bare
+// callback invocation with no pointer behind it opens nothing. Written by the button's
+// `pointer-event` only, naming the control and the operation (`give:<account>` / `back:<account>`); Rust (`cli_attach::note_pointer_down`) reads it.
+export global PressEvidence {
+    callback pointer-down(string);
+}
+
 // One meter of one account: a plan window (`Session`, `Weekly`) or a count (`Today`).
 export struct AccountMeter {
     name: string,       // "Session", "Weekly", "Today"
@@ -34,6 +42,7 @@ export struct AccountRow {
     program: string,    // "Claude Code": the vendor's program, which a sign-in is for
     used-by: string,    // "Used by Claude Code in a terminal. No mind here runs on it."
     note: string,       // one line under it when there is something to say
+    cli: string,        // a CLI agent's second button: "give" (Give it the desktop's tools) | "back" (Take back) | "" none (#1791)
     meters: [AccountMeter],
 }
 
@@ -116,6 +125,7 @@ component AccountBlock inherits Rectangle {
     callback sign-in(string);
 
     height: 24px + root.account.meters.length * 22px + (root.account.note != "" ? 18px : 0px)
+        + (root.account.cli != "" ? 22px : 0px)
         + (root.detailed && root.account.used-by != "" ? 18px : 0px);
     VerticalLayout {
         spacing: 2px;
@@ -171,6 +181,30 @@ component AccountBlock inherits Rectangle {
             }
         }
         for m in root.account.meters : MeterRow { meter: m; }
+        // "Give <Codex> the desktop's tools", and once given, "Take back". The press is the person's:
+        // the shell refuses a program that drives this callback (#1791).
+        if root.account.cli != "" : Rectangle {
+            height: 20px;
+            border-radius: Theme.r-sm;
+            background: cli-ta.has-hover ? Theme.hover-fill : transparent;
+            cli-ta := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        PressEvidence.pointer-down((root.account.cli == "give" ? "give:" : "back:") + root.account.id);
+                    }
+                }
+                clicked => { root.sign-in((root.account.cli == "give" ? "give:" : "back:") + root.account.id); }
+            }
+            Text {
+                x: 6px;
+                height: parent.height;
+                text: root.account.cli == "give" ? "Give " + root.account.program + " the desktop's tools" : "Take back " + root.account.program + "'s desktop tools";
+                color: root.account.cli == "give" ? Theme.accent : Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+            }
+        }
         if root.detailed && root.account.used-by != "" : Text {
             height: 16px;
             text: root.account.used-by;

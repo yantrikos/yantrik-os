@@ -720,6 +720,11 @@ impl CompanionHandle {
 }
 
 impl CompanionBridge {
+    /// The memory store the person's other harnesses use; an attached CLI agent's `yantrikdb` is pointed at it (#1791).
+    pub fn memory_db(&self) -> &str {
+        &self.memory_db
+    }
+
     /// Protect, open, re-wrap or read the credential vault.
     ///
     /// On `CompanionBridge` and deliberately not on [`CompanionHandle`]. The handle is the part

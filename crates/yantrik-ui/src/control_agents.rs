@@ -262,7 +262,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     yantrik_ipc_transport::reach::read_reach_with(reaches::lookup);
     // And which live agent a token is, role or none: a session rule is that agent's own (#1687).
     yantrik_ipc_transport::reach::read_agent_with(|token| {
-        host().ok().and_then(|h| h.agent_for_token(token)).map(|(id, _)| id.to_string())
+        crate::cli_attach::identity_of_token(token)
+            .or_else(|| host().ok().and_then(|h| h.agent_for_token(token)).map(|(id, _)| id.to_string()))
     });
     // And whether a token is a live agent's, for a mind account's call (#411).
     // In the shell the token is also checked against the caller's descent from the harness that

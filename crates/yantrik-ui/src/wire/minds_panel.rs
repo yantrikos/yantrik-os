@@ -67,6 +67,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (tx, rx) = mpsc::channel::<Job>();
     let weak = ui.as_weak();
     let companion_url = ctx.llm_base_url.clone();
+    crate::cli_attach::set_memory_db(ctx.bridge.memory_db());
 
     let spawned = std::thread::Builder::new().name("minds-panel".into()).spawn(move || {
         let home = home();
@@ -85,6 +86,16 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     Ok(()) => (Some(used_line(&id)), After::Nothing),
                     Err(e) => (Some(e), After::Nothing),
                 },
+                // "Give <agent> the desktop's tools" and "Take back" ride the account row's own
+                // callback, with a prefix; a pointer press only (`cli_attach::press`).
+                Job::SignIn(id) if id.starts_with("give:") || id.starts_with("back:") => {
+                    let done = if let Some(rest) = id.strip_prefix("give:") {
+                        crate::cli_attach::press(rest)
+                    } else {
+                        crate::cli_attach::take_back(&id["back:".len()..])
+                    };
+                    (Some(done.unwrap_or_else(|e| e)), After::Nothing)
+                }
                 Job::SignIn(id) => {
                     let missing = accounts::parse_id(&id).is_some_and(|(v, _)| {
                         matches!(v.sign_in, accounts::vendors::SignIn::Program { .. }) && !facts.installed.contains(&v.id)
@@ -137,9 +148,24 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let tx = tx.clone();
         ui.on_minds_use_account(move |id| send(&tx, Job::Use(id.to_string())));
     }
+    ui.global::<crate::PressEvidence>().on_pointer_down(|target| crate::cli_attach::note_pointer_down(target.as_str()));
     {
         let tx = tx.clone();
-        ui.on_minds_sign_in(move |id| send(&tx, Job::SignIn(id.to_string())));
+        let weak = ui.as_weak();
+        ui.on_minds_sign_in(move |id| {
+            // The press that gives an agent the desktop's tools is a person's: it needs a pointer-down
+            // from the button just before it (`PressEvidence`) and no program on the control socket,
+            // read here on the UI thread where `typed()` can tell the two apart.
+            if id.starts_with("give:") || id.starts_with("back:") {
+                if let Err(why) = crate::cli_attach::admit_press(id.as_str()) {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_minds_status(why.into());
+                    }
+                    return;
+                }
+            }
+            send(&tx, Job::SignIn(id.to_string()))
+        });
     }
     {
         let tx = tx.clone();
@@ -221,7 +247,8 @@ fn slint_groups(groups: &[Group]) -> Vec<ProviderGroup> {
             accounts: ModelRc::new(VecModel::from(
                 g.rows
                     .iter()
-                    .map(|r| AccountRow {
+                    .enumerate()
+                    .map(|(i, r)| AccountRow {
                         id: r.id.as_str().into(),
                         label: r.label.as_str().into(),
                         plan: r.plan.as_str().into(),
@@ -229,6 +256,7 @@ fn slint_groups(groups: &[Group]) -> Vec<ProviderGroup> {
                         program: g.vendor.program.into(),
                         used_by: r.used_by.as_str().into(),
                         note: r.note.as_str().into(),
+                        cli: if i == 0 && r.state.word() != "missing" { crate::cli_attach::button_for(&r.id).into() } else { "".into() },
                         meters: ModelRc::new(VecModel::from(
                             r.meters
                                 .iter()

@@ -1107,6 +1107,24 @@ impl Store {
         withdrawn
     }
 
+    /// Cut every request of a CLI agent's attachments (`<agent>:cli-…`) that has not been spent:
+    /// waiting ones and granted ones alike (#1791, Take back). A grant the person gave to one
+    /// attachment is not carried by anything after it. Only ever less permissive.
+    pub(crate) fn withdraw_attachments(&mut self, agent_id: &str, now: Instant, at: &str) -> Vec<String> {
+        let prefix = format!("{agent_id}:cli-");
+        let mut cut = Vec::new();
+        for record in self.records.iter_mut() {
+            if record.verified.agent.starts_with(&prefix) && matches!(record.status(now), Status::Pending | Status::Granted) {
+                record.state = Status::Expired;
+                record.withdrawn = true;
+                record.decided = Some(now);
+                record.decided_at = at.to_string();
+                cut.push(record.id.clone());
+            }
+        }
+        cut
+    }
+
     /// Where a request stands. `None` means no request by that id — which is not the same as
     /// expired, and a caller that cannot tell those apart will retry forever on a typo.
     pub fn status(&self, id: &str, now: Instant) -> Option<Status> {
@@ -1493,6 +1511,11 @@ pub fn outcome(id: &str) -> Option<(Outcome, String)> {
 /// call when it stops an agent or sees its harness go, never an action on the socket.
 pub(crate) fn withdraw_for_agent(agent: &str) -> Vec<String> {
     locked().withdraw_for_agent(agent, Instant::now(), &hhmm())
+}
+
+/// Take back what a CLI agent's attachments still hold, waiting or granted but unspent.
+pub(crate) fn withdraw_attachments(agent_id: &str) -> Vec<String> {
+    locked().withdraw_attachments(agent_id, Instant::now(), &hhmm())
 }
 
 pub fn consume(id: &str, app: &str, action: &str, args: &serde_json::Value) -> Result<(), String> {
@@ -2600,6 +2623,32 @@ mod approvals_tests {
         let card = store.cards(now).into_iter().find(|c| c.id == ds.id).unwrap();
         assert_eq!(card.verified.agent, "deepseek:c-02be44");
         assert_eq!(card.verified.to_json()["agent"], "deepseek:c-02be44", "describe says which agent asked");
+    }
+
+    /// #1791, Take back: what the person allowed one attachment of a CLI agent, spent or not yet,
+    /// is cut with the attachment, so a fresh one never inherits it; other agents keep theirs.
+    #[test]
+    fn approvals_take_back_cuts_a_cli_agents_waiting_and_unspent_grants_only() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let waiting = ask_as(&mut store, "codex:cli-aaaaaaaa", now).id;
+        let granted = {
+            let r = store
+                .request("codex", for_agent("codex:cli-aaaaaaaa"), "shell", "agent_run", args(serde_json::json!({"command": "ls"})), "sensitive", "", "", "", now, "12:03")
+                .unwrap();
+            store.grant(&r.id, now, "12:04").unwrap();
+            r.id
+        };
+        let other = ask_as(&mut store, "pi:c-7f3a91", now).id;
+        let mut cut = store.withdraw_attachments("codex", now, "12:05");
+        cut.sort();
+        let mut want = vec![waiting.clone(), granted.clone()];
+        want.sort();
+        assert_eq!(cut, want);
+        assert!(store.consume(&granted, "shell", "agent_run", &serde_json::json!({"command": "ls"}), now).is_err(), "an Allow unspent at Take back is gone");
+        assert!(store.grant(&waiting, now, "12:06").is_err());
+        assert_eq!(store.status(&other, now), Some(Status::Pending), "another agent's request is untouched");
+        assert_eq!(store.withdraw_attachments("codex", now, "12:07"), Vec::<String>::new());
     }
 
     /// "When a harness dies": a card for work that is no longer happening is refused, never
