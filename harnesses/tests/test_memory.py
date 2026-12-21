@@ -400,7 +400,7 @@ PI_DRIVER = """
 import { pathToFileURL } from "node:url";
 const mod = await import(pathToFileURL(process.argv[2]).href);
 const tools = {};
-mod.default({ registerTool(tool) { tools[tool.name] = tool; } });
+mod.default({ on() {}, registerTool(tool) { tools[tool.name] = tool; } });
 const out = { names: Object.keys(tools).sort(), results: [] };
 if (tools.memory_remember) {
   out.results.push(await tools.memory_remember.execute("1", { text: "the kettle is blue", source: "user" }));

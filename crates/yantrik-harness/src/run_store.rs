@@ -301,12 +301,40 @@ impl RunStore {
             let state = state_in(&tx, run_id)?;
             not_accepted(run_id, state)?;
             leases::authorize(&tx, run_id, lease)?;
+            if kind == "reply_restarted" {
+                // The adapter also stops retries at source after a possible effect.
+                if lease.is_none() || tx.prepare_cached(
+                    "SELECT 1 FROM events WHERE run_id=? AND (kind='request' OR
+                     (kind='event' AND json_extract(payload,'$.kind') IN ('tool_start','tool_output','tool_end')))"
+                )?.exists([run_id])? {
+                    return Err(RunError::LeaseRefused(run_id));
+                }
+            }
             if state.is_final() {
                 return Err(RunError::Ended { run_id, state });
             }
             let seq = append_in(&tx, run_id, kind, payload, now_ms())?;
             tx.commit()?;
             Ok(seq)
+        })
+    }
+
+    /// The answer as displayed. Raw events and Erase still see the whole
+    /// history, including superseded text on earlier pages of the log.
+    pub fn reply_text(&self, run_id: u64) -> Result<String, RunError> {
+        self.with(|db| {
+            state_in(db, run_id)?;
+            let mut stmt = db.prepare(
+                "SELECT json_extract(payload,'$.delta') FROM events WHERE run_id=?1 AND kind='text'
+                 AND seq > COALESCE((SELECT max(seq) FROM events WHERE run_id=?1 AND kind='reply_restarted'),0)
+                 ORDER BY seq",
+            )?;
+            let mut out = String::new();
+            let mut rows = stmt.query([run_id])?;
+            while let Some(row) = rows.next()? {
+                out.push_str(&row.get::<_, String>(0)?);
+            }
+            Ok(out)
         })
     }
 

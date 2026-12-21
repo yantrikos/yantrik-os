@@ -16,7 +16,7 @@ import unittest
 import support
 from support import FAKE_PI, FakeDesktop, wait_for
 
-from yantrik_harness import Harness
+from yantrik_harness import Harness, Turn
 import yantrik_pi
 from yantrik_pi import PiConfig, PiMind, load_config
 
@@ -344,6 +344,66 @@ class PiEventTests(unittest.TestCase):
             cwd = os.path.realpath(process["cwd"])
             self.assertTrue(cwd.startswith(minds + os.sep), cwd)
             self.assertNotEqual(cwd, home)
+
+
+class PiRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.mind = PiMind(PiConfig({}))
+        self.h = Harness("pi", "Pi", self.mind, log=lambda _: None)
+        self.h._leases = True
+        self.turn = Turn(self.h, "old", 7, "count", agent_token="agent")
+        self.turn.lease = {"proof": "old", "generation": 1, "agent_token": "agent"}
+        self.h._open[7] = self.mind._turn = self.turn
+        self.calls = []
+        self.h._call = lambda method, params: self.calls.append(params)
+        self.commands = []
+        self.mind.proc.send = self.commands.append
+
+    def delta(self, text):
+        self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}})
+
+    def error(self):
+        self.mind._event({"type": "message_end", "message": {"role": "assistant", "stopReason": "error"}})
+        self.mind._event({"type": "agent_end", "willRetry": True})
+        self.mind._event({"type": "auto_retry_start"})
+
+    def retry(self, restart):
+        self.delta("1 2")
+        if restart:
+            self.turn.away = True
+        self.delta(" 3")
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+        self.delta("1 2 3 4")
+        self.mind._event({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}})
+        if restart:
+            self.h._asked_resume = self.h._resume_list()
+            self.h.session = "new"
+            self.h._resumed({"resumed": [{"was": 7, "turn_id": 7, "generation": 2, "proof": "fresh"}]})
+            self.assertTrue(all(p["lease"]["proof"] == "fresh" for p in self.calls[1:]))
+        self.assertEqual([p.get("delta", p.get("event")) for p in self.calls],
+                         ["1 2", " 3", {"kind": "reply_restarted"}, "1 2 3 4"])
+        self.assertIsNone(self.mind._provider_error)
+        self.assertFalse(self.commands)
+
+    def test_provider_retry_without_a_desktop_restart(self):
+        self.retry(False)
+
+    def test_retry_mark_keeps_its_place_across_transfer(self):
+        self.retry(True)
+
+    def test_a_completed_tool_also_rules_out_retry(self):
+        self.mind._event({"type": "tool_execution_start", "toolName": "write", "toolCallId": "a"})
+        self.mind._event({"type": "tool_execution_end", "toolCallId": "a"})
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+        self.delta("ordinary follow-up")
+        self.assertEqual(self.calls[-1]["delta"], "ordinary follow-up")
+        before = len(self.calls)
+        self.error()
+        self.delta("must not escape")
+        self.assertEqual(len(self.calls), before)
+        self.assertEqual(self.commands, [{"type": "abort"}])
+        self.assertIn("Check what finished", self.mind._error)
 
 
 class PiConfigTests(unittest.TestCase):

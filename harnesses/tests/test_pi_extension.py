@@ -50,8 +50,20 @@ import { pathToFileURL } from "node:url";
 const [extension, calls] = process.argv.slice(2, 4);
 const mod = await import(pathToFileURL(extension).href);
 const tools = {};
-mod.default({ registerTool(tool) { tools[tool.name] = tool; } });
+const hooks = {};
+mod.default({ on(name, fn) { hooks[name] = fn; }, registerTool(tool) { tools[tool.name] = tool; } });
 const out = { names: Object.keys(tools).sort(), bash: null, results: [] };
+const ctx = { abort() { out.aborts = (out.aborts || 0) + 1; } };
+const error = { message: { role: "assistant", stopReason: "error" } };
+await hooks.before_agent_start();
+await hooks.message_end(error, ctx);
+out.first = await hooks.tool_call({}) || null;
+await hooks.message_end({ message: { role: "assistant", stopReason: "toolUse" } }, ctx);
+out.next = await hooks.tool_call({}) || null;
+await hooks.message_end(error, ctx);
+out.retry = await hooks.tool_call({});
+await hooks.before_agent_start();
+out.fresh = await hooks.tool_call({}) || null;
 if (tools.bash) {
   out.bash = { parameters: tools.bash.parameters, description: tools.bash.description };
   for (const params of JSON.parse(calls)) {
@@ -128,6 +140,14 @@ class PiExtensionTests(unittest.TestCase):
         return "".join(part["text"] for part in outcome["result"]["content"])
 
     # ── which tools exist ───────────────────────────────────────────────
+
+    def test_pi_stops_inside_the_process_if_the_gateway_fails_after_a_tool(self):
+        out = self.run_pi()
+        self.assertEqual(out["aborts"], 1)
+        self.assertIsNone(out["first"])
+        self.assertIsNone(out["next"])
+        self.assertTrue(out["retry"]["block"])
+        self.assertIsNone(out["fresh"])
 
     def test_bash_is_pis_own_shape_and_only_when_the_bridge_offers_a_terminal(self):
         out = self.run_pi()

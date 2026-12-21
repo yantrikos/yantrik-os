@@ -152,6 +152,11 @@ impl Reader {
         let store = super::store();
         #[allow(unreachable_patterns)]
         match chunk {
+            Chunk::ReplyRestarted => {
+                self.lines = TrailLines::default();
+                self.replace_next = false;
+                store.restart_reply(&self.agent);
+            }
             Chunk::Text(text) => {
                 if self.builtin {
                     match text.as_str() {
@@ -295,6 +300,7 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
         while let Ok(chunk) = answer.recv() {
             place(&mut unplaced, &mut aside);
             match (&mut aside, &chunk) {
+                (Some(said), Chunk::ReplyRestarted) => said.clear(),
                 (Some(said), Chunk::Text(text)) => said.push_str(text),
                 (Some(said), Chunk::Failed(why)) => said.push_str(&format!(" (failed: {why})")),
                 (Some(_), _) => {}
@@ -482,6 +488,31 @@ mod tests {
                 .collect();
             (a.turns.len(), t.prompt.clone(), t.open(), t.ok, notes)
         })
+    }
+
+    #[test]
+    fn a_restarted_reply_replaces_all_prose_but_keeps_the_trail() {
+        use super::super::model::Item;
+        let _serial = crate::turn_now::serial();
+        let agent = main_agent("feed-retry");
+        let (tx, work) = mpsc::channel();
+        let answer = lens_submission("feed-retry", "count", work, true, None);
+        tx.send(Chunk::Text("partial".into())).unwrap();
+        tx.send(Chunk::Event(yantrik_harness::Event::Thinking { delta: "counting".into() })).unwrap();
+        tx.send(Chunk::Text(" tail".into())).unwrap();
+        tx.send(Chunk::ReplyRestarted).unwrap();
+        tx.send(Chunk::Text("complete".into())).unwrap();
+        drop(tx);
+        assert_eq!(yantrik_harness::collect(answer).unwrap(), "complete");
+        super::super::store().read(|s| {
+            let turn = s.agent(&agent).unwrap().turns.last().unwrap();
+            assert!(turn.items.iter().any(|i| matches!(i, Item::Thinking(_))));
+            let text: Vec<_> = turn.items.iter().filter_map(|i| match i {
+                Item::Text(t) => Some(t.text()),
+                _ => None,
+            }).collect();
+            assert_eq!(text, ["complete"]);
+        });
     }
 
     /// A mind that answers beside its work, as Hermes does ("still working"): the word asked

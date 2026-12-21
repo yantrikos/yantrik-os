@@ -327,6 +327,7 @@ class PiMind(Handler):
         self._settle_by: Optional[float] = None
         # Each open tool call's output as sent so far, by Pi's toolCallId (Pi sends it accumulated).
         self._calls: Dict[str, str] = {}
+        self._had_tool = self._retrying = self._draft = False
 
     # ── the turn ────────────────────────────────────────────────────────
 
@@ -338,6 +339,7 @@ class PiMind(Handler):
             self._done = threading.Event()
             self._last_event = time.monotonic()
             self._calls = {}
+            self._had_tool = self._retrying = self._draft = False
         try:
             was_alive = self.proc.alive
             self.proc.start()
@@ -414,18 +416,45 @@ class PiMind(Handler):
         turn = self._turn
 
         if kind == "__exited__":
-            if turn is not None:
+            if turn is not None and not self._error:
                 self._error = ("pi exited (%s) in the middle of this. It will be started again "
                                "for the next message." % event.get("code"))
             self._finish()
             return
+
+        # A transfer does not itself restart an answer. Pi can also retry on
+        # an ordinary provider error, without ever losing the desktop.
+        if turn is not None and turn.lease:
+            if kind.startswith("tool_execution_"):
+                self._had_tool = True
+            if kind == "auto_retry_start" or (kind == "agent_end" and event.get("willRetry")):
+                self._retrying = True
+                self._settle_by = None
+            starts = kind == "message_start" and (event.get("message") or {}).get("role") == "assistant"
+            if self._retrying and self._had_tool and not self._error:
+                # The extension aborts synchronously inside Pi as well. Never
+                # replay the prompt or continue from a possibly executed call.
+                self._error = "Pi stopped. Check what finished before trying again."
+                self.cancel(turn)
+            if self._error and kind not in ("agent_end", "agent_settled"):
+                return
+            if self._retrying and (starts or kind == "message_update"):
+                self._retrying = False
+                if self._draft:
+                    self._draft = False
+                    if not turn.restart_reply():
+                        self._error = "Pi stopped. Check what finished before trying again."
+                        return
 
         if kind == "message_update":
             inner = event.get("assistantMessageEvent") or {}
             if turn is None:
                 return
             if inner.get("type") == "text_delta":
-                turn.emit(str(inner.get("delta") or ""))
+                delta = str(inner.get("delta") or "")
+                if delta:
+                    self._draft = True
+                    turn.emit(delta)
             elif inner.get("type") == "thinking_delta":
                 # The model talking to itself. Not the answer — in the text it reads as the mind
                 # rambling — so it goes beside it, where the pane folds it away.
@@ -435,8 +464,15 @@ class PiMind(Handler):
         if kind == "message_end":
             message = event.get("message")
             if turn is not None and isinstance(message, dict) and message.get("role") == "assistant":
-                self._usage(turn, message)
                 self._provider_error = provider_failure(message)
+                if message.get("stopReason") == "toolUse":
+                    self._had_tool = True
+                if turn.lease and self._provider_error:
+                    self._retrying = True
+                    if self._had_tool:
+                        self._error = "Check what finished before trying again. " + self._provider_error
+                        self.cancel(turn)
+                self._usage(turn, message)
             return
 
         if kind == "tool_execution_start":
@@ -491,12 +527,12 @@ class PiMind(Handler):
             return
 
         if kind == "agent_end":
-            if not event.get("willRetry"):
+            if self._error or not event.get("willRetry"):
                 # Wait a moment for `agent_settled`, which is the event that really means it.
                 self._settle_by = time.monotonic() + self.config.settled_grace
             return
 
-        # turn_end, auto_retry_*, agent_start, message_start: only proof of life (clock refreshed above).
+        # Other lifecycle events are proof of life (clock refreshed above).
 
     @staticmethod
     def _call_id(event: Dict[str, Any]) -> str:

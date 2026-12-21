@@ -188,6 +188,25 @@ impl Host {
         })
     }
 
+    /// A replacement is a presentation change inside a proven flight. No
+    /// prompt is reissued and no attempt or tool is started by the host.
+    pub(super) fn restart_reply(&self, h: &Attached, run: u64) -> Result<Value, String> {
+        if !h.leased || h.announced.id != "pi" {
+            return Err(STALE.into());
+        }
+        let flight = h.in_flight.get(&run).ok_or(STALE)?;
+        let tx = flight.tx.as_ref().ok_or(STALE)?;
+        let holder = flight.holder(self).ok_or(STALE)?;
+        self.runs
+            .current
+            .get()
+            .ok_or(PAUSED)?
+            .append_bound(run, "reply_restarted", &json!({}), Some(holder))
+            .map_err(|_| "Check what finished before trying again.")?;
+        tx.send(Chunk::ReplyRestarted).map_err(|_| STALE)?;
+        Ok(json!({}))
+    }
+
     pub(super) fn claim_status(&self, params: &Value, peer: Peer) -> Result<Value, String> {
         let mut state = self.lock();
         self.reap(&mut state);

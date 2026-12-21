@@ -534,6 +534,15 @@ impl Store {
         self.mark(i);
     }
 
+    /// A retry replaces the entire draft, even across thinking and status
+    /// updates. Keep the non-text record, including desktop notes.
+    pub fn restart_reply(&mut self, id: &AgentId) {
+        let Some(i) = self.index(id) else { return };
+        let Some(turn) = self.agents[i].turns.last_mut().filter(|t| t.open()) else { return };
+        turn.items.retain(|item| !matches!(item, Item::Text(_)));
+        self.mark(i);
+    }
+
     /// Replace the text the mind is writing — the built-in companion's `__REPLACE__`.
     pub fn replace_text(&mut self, id: &AgentId, text: &str) {
         let Some(i) = self.index(id) else { return };

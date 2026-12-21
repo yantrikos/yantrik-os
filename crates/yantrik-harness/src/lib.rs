@@ -112,6 +112,9 @@ impl Turn {
 pub enum Chunk {
     /// Text to append to the reply.
     Text(String),
+    /// The provider started the same assistant reply over. Discard the visible
+    /// draft, including any buffered partial line. The run log retains it.
+    ReplyRestarted,
     /// The turn failed. Carries what to show a person — a stream that simply stopped would be
     /// indistinguishable from a harness that had nothing more to say.
     Failed(String),
@@ -195,6 +198,7 @@ pub fn collect(answer: Answer) -> Result<String, String> {
     for chunk in answer {
         match chunk {
             Chunk::Text(part) => text.push_str(&part),
+            Chunk::ReplyRestarted => text.clear(),
             Chunk::Failed(why) => return Err(why),
             // What the agent did is not what it said.
             Chunk::Event(_) => {}

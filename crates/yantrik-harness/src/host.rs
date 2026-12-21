@@ -2199,6 +2199,9 @@ impl Host {
             tracing::warn!(harness = %who, turn = turn_id, "event with no `kind`; refused");
             return Ok(refused("an event needs a `kind`".to_string()));
         };
+        if kind == "reply_restarted" {
+            return self.restart_reply(harness, turn_id);
+        }
         if !Event::KINDS.contains(&kind) {
             // A newer harness talking to an older desktop. Not its fault, and not a reason to
             // stop listening to it.

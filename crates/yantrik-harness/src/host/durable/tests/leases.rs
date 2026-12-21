@@ -326,3 +326,51 @@ fn a_rejected_stop_does_not_cancel_the_listener_or_lose_a_question() {
     assert!(h.stop_turn(&agent, 1));
     assert!(matches!(rx.recv().unwrap(), Chunk::Failed(_)));
 }
+
+#[test]
+fn a_provider_retry_keeps_the_raw_log_and_replaces_only_the_answer() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_agent, _first, mut msg, resume) = begin(&h, "pi");
+    msg["delta"] = "first 2422".into();
+    rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+    drop(h);
+    let h = desk.open();
+    let next = join(&h, "pi", resume);
+    let rx = h.take_resumed().pop().unwrap().answer;
+    msg["session"] = next["session"].clone();
+    msg["lease"] = next["resumed"][0].clone();
+    msg["delta"] = "27".into();
+    rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+    msg["event"] = json!({"kind":"reply_restarted"});
+    rpc(&h, protocol::EVENT, msg.clone()).unwrap();
+    msg["delta"] = "one answer".into();
+    rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+    rpc(&h, protocol::COMPLETE, msg).unwrap();
+    assert_eq!(crate::collect(rx).unwrap(), "one answer");
+    let db = h.run_store().unwrap();
+    assert_eq!(db.reply_text(1).unwrap(), "one answer");
+    let log = db.events(1, 0, 100).unwrap();
+    let parts: Vec<_> = log
+        .events
+        .iter()
+        .filter_map(|e| match e.kind.as_str() {
+            "text" => e.payload["delta"].as_str(),
+            "reply_restarted" => Some("restart"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parts, ["first 2422", "27", "restart", "one answer"]);
+    assert_eq!(db.attempts(1).unwrap().len(), 1);
+}
+
+#[test]
+fn a_reply_cannot_restart_across_a_reported_tool() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, mut msg, _) = begin(&h, "pi");
+    msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
+    rpc(&h, protocol::EVENT, msg.clone()).unwrap();
+    msg["event"] = json!({"kind":"reply_restarted"});
+    assert!(rpc(&h, protocol::EVENT, msg).is_err());
+}
