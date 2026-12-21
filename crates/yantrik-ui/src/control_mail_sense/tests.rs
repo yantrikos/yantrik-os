@@ -17,6 +17,9 @@ struct File {
     log: Log,
     /// A write of one of these fails (the file keeps what it had).
     fail: Arc<Mutex<Vec<Switch>>>,
+    cleanup: Arc<Mutex<Cleanup>>,
+    /// Saving the cleanup's intent fails.
+    cleanup_fails: Arc<AtomicBool>,
 }
 
 impl Store for File {
@@ -31,6 +34,41 @@ impl Store for File {
         *self.file.lock().unwrap() = s;
         Ok(())
     }
+    fn cleanup(&self) -> Cleanup {
+        *self.cleanup.lock().unwrap()
+    }
+    fn set_cleanup(&self, c: Cleanup) -> Result<(), String> {
+        if self.cleanup_fails.load(Ordering::SeqCst) {
+            return Err("not saved".into());
+        }
+        *self.cleanup.lock().unwrap() = c;
+        Ok(())
+    }
+}
+
+/// The companion worker: what it was asked, in order with the service's `forget()`, and how it answers.
+struct Wk {
+    order: Log,
+    calls: Arc<AtomicUsize>,
+    fails: Arc<AtomicBool>,
+    /// What it removes, when it works.
+    removes: usize,
+    /// While set, the worker has not come to its turn (the call waits).
+    held: Arc<AtomicBool>,
+}
+
+impl Cleaner for Wk {
+    fn run(&self) -> Result<usize, ()> {
+        while self.held.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.order.lock().unwrap().push("clean".into());
+        if self.fails.load(Ordering::SeqCst) {
+            return Err(());
+        }
+        Ok(self.removes)
+    }
 }
 
 /// The mail service's switch.
@@ -44,6 +82,7 @@ struct Svc {
     refuses: Arc<AtomicBool>,
     /// `adapter_describe` fails.
     describe_down: Arc<AtomicBool>,
+    order: Log,
 }
 
 impl Service for Svc {
@@ -65,6 +104,9 @@ impl Service for Svc {
             return Err(());
         }
         Ok(on)
+    }
+    fn forget(&self) {
+        self.order.lock().unwrap().push("forget".into());
     }
 }
 
@@ -107,6 +149,13 @@ struct World {
     running: Arc<AtomicBool>,
     bypass: Arc<AtomicBool>,
     log: Log,
+    cleanup: Arc<Mutex<Cleanup>>,
+    cleanup_fails: Arc<AtomicBool>,
+    order: Log,
+    wk_calls: Arc<AtomicUsize>,
+    wk_fails: Arc<AtomicBool>,
+    wk_held: Arc<AtomicBool>,
+    wk_removes: Arc<AtomicUsize>,
 }
 
 impl World {
@@ -122,12 +171,31 @@ impl World {
             running: Arc::new(AtomicBool::new(false)),
             bypass: Arc::new(AtomicBool::new(false)),
             log: Arc::new(Mutex::new(Vec::new())),
+            cleanup: Arc::new(Mutex::new(Cleanup::Done)),
+            cleanup_fails: Arc::new(AtomicBool::new(false)),
+            order: Arc::new(Mutex::new(Vec::new())),
+            wk_calls: Arc::new(AtomicUsize::new(0)),
+            wk_fails: Arc::new(AtomicBool::new(false)),
+            wk_held: Arc::new(AtomicBool::new(false)),
+            wk_removes: Arc::new(AtomicUsize::new(0)),
         }
+    }
+    fn cleanup(&self) -> Cleanup {
+        *self.cleanup.lock().unwrap()
+    }
+    fn order(&self) -> Vec<String> {
+        self.order.lock().unwrap().clone()
     }
     fn machine(&self) -> Machine {
         self.running.store(false, Ordering::SeqCst);
         Machine::new(
-            Box::new(File { file: self.file.clone(), log: self.log.clone(), fail: self.fail.clone() }),
+            Box::new(File {
+                file: self.file.clone(),
+                log: self.log.clone(),
+                fail: self.fail.clone(),
+                cleanup: self.cleanup.clone(),
+                cleanup_fails: self.cleanup_fails.clone(),
+            }),
             Box::new(Svc {
                 enabled: self.enabled.clone(),
                 log: self.log.clone(),
@@ -135,9 +203,17 @@ impl World {
                 takes_then_loses: self.takes_then_loses.clone(),
                 refuses: self.refuses.clone(),
                 describe_down: self.describe_down.clone(),
+                order: self.order.clone(),
             }),
             Box::new(Clk { running: self.running.clone(), log: self.log.clone() }),
             Box::new(FakeMode(self.bypass.clone())),
+            Box::new(Wk {
+                order: self.order.clone(),
+                calls: self.wk_calls.clone(),
+                fails: self.wk_fails.clone(),
+                removes: self.wk_removes.load(Ordering::SeqCst),
+                held: self.wk_held.clone(),
+            }),
         )
     }
     fn log(&self) -> Vec<String> {
@@ -344,11 +420,16 @@ fn describe_holds_counts_a_time_a_bool_and_allow_listed_words() {
         trouble: true,
         vouching: vec!["hostinger", "other"],
         last_pump: Some(mail_sense::LastPump { at: 5, taken: 3, acked: 3, unreadable: 0, stop: "empty" }),
+        unseen: Some(4),
     };
     let said = status_for(Switch::On, true, &stats);
     let mut keys: Vec<&str> = said.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["accounts", "last_pump", "last_sync", "running", "switch", "trouble", "vouching"]);
+    assert_eq!(keys, ["accounts", "last_pump", "last_sync", "running", "switch", "trouble", "unseen", "vouching"]);
+    assert_eq!(said["unseen"], json!(4));
+    // Not read: absent, never a guess; and with the switch off the count is not shown at all.
+    assert!(status_for(Switch::On, true, &Default::default()).get("unseen").is_none());
+    assert!(status_for(Switch::Off, false, &stats).get("unseen").is_none());
     assert_eq!(said["vouching"], json!(["hostinger", "other"]));
     let mut pump: Vec<&str> = said["last_pump"].as_object().unwrap().keys().map(String::as_str).collect();
     pump.sort_unstable();
@@ -441,4 +522,207 @@ fn an_allow_that_waited_for_the_lock_is_refused_if_the_mode_moved_meanwhile() {
     let code = include_str!("../control_mail_sense.rs").split("#[cfg(all(test").next().unwrap();
     let allow = code.split("pub fn allow(&self)").nth(1).unwrap();
     assert!(allow.find("self.gate.full_bypass()").unwrap() < allow.find("self.store.write(Switch::TurningOn)").unwrap());
+}
+
+// ---- Off removes what the person never saw (#1863) ----------------------------------------------
+
+fn removed_of(done: Result<Stopped, String>) -> Option<usize> {
+    done.unwrap().removed
+}
+
+/// The confirmed stop: intent on disk, mirror off, `forget()` (the run ends and the commit lock is passed
+/// through), and only then the removal; the count is the transaction's, the intent is cleared by it.
+#[test]
+fn a_confirmed_stop_removes_after_forget_and_reports_the_count() {
+    let w = World::new(Switch::Off, false);
+    w.wk_removes.store(3, Ordering::SeqCst);
+    let m = w.machine();
+    m.allow().unwrap();
+    w.order.lock().unwrap().clear();
+    assert_eq!(removed_of(m.stop_counted()), Some(3));
+    assert_eq!(w.order(), ["forget", "clean"], "forget() first, the removal after, and not in forget()");
+    assert_eq!((w.file(), w.cleanup()), (Switch::Off, Cleanup::Done));
+    // The sentence of the action says what Off does, in the words the Settings row will use.
+    assert!(stop_spec().description.contains("Stops mail checks, clears the mail index and removes the notes from mail you have not seen or acted on."));
+}
+
+/// The intent is on disk before the mirror says off: if it cannot be saved the mirror stays at `turning_off`,
+/// nothing is removed, and the next start completes it.
+#[test]
+fn an_intent_that_cannot_be_kept_leaves_the_stop_unfinished_for_the_next_start() {
+    let w = World::new(Switch::On, true);
+    w.cleanup_fails.store(true, Ordering::SeqCst);
+    let m = w.machine();
+    assert!(m.stop().is_err());
+    assert_eq!((w.file(), w.wk_calls.load(Ordering::SeqCst)), (Switch::TurningOff, 0));
+    w.cleanup_fails.store(false, Ordering::SeqCst);
+    let m = w.machine();
+    m.settle_at_start();
+    assert_eq!((w.file(), w.cleanup(), w.wk_calls.load(Ordering::SeqCst)), (Switch::Off, Cleanup::Done, 1));
+}
+
+/// 5. A crash between the service's Off and the removal: the intent is on disk and the rows are there. The next
+/// start removes them without calling the service, and clears the intent.
+#[test]
+fn a_crash_after_the_services_off_is_finished_at_the_next_start_without_the_service() {
+    let w = World::new(Switch::Off, false);
+    *w.cleanup.lock().unwrap() = Cleanup::Pending;
+    let m = w.machine();
+    m.settle_at_start();
+    assert_eq!((w.wk_calls.load(Ordering::SeqCst), w.cleanup(), w.file()), (1, Cleanup::Done, Switch::Off));
+    assert!(w.log().is_empty(), "the service and the clock are not touched: {:?}", w.log());
+    assert_eq!(w.describes.load(Ordering::SeqCst), 0);
+    // Idempotent: the start after it does nothing.
+    let m = w.machine();
+    m.settle_at_start();
+    assert_eq!(w.wk_calls.load(Ordering::SeqCst), 1);
+}
+
+/// 6. The removal fails (or the worker is not there): the sense reads off with `cleanup: pending`, On is refused
+/// with a plain sentence, the next start retries and succeeds.
+#[test]
+fn a_failed_removal_stays_pending_refuses_on_and_is_retried_at_the_next_start() {
+    let w = World::new(Switch::Off, false);
+    let m = w.machine();
+    m.allow().unwrap();
+    w.wk_fails.store(true, Ordering::SeqCst);
+    assert_eq!(removed_of(m.stop_counted()), None, "could not finish");
+    assert_eq!((w.file(), w.cleanup()), (Switch::Off, Cleanup::Pending));
+    assert!(!w.running.load(Ordering::SeqCst), "the sense is stopped");
+    let said = with_cleanup(status_for(Switch::Off, false, &Default::default()), w.cleanup());
+    assert_eq!(said, json!({ "switch": "off", "running": false, "cleanup": "pending" }));
+    w.log.lock().unwrap().clear();
+    assert_eq!(m.allow(), Err(CLEANING.to_string()));
+    assert!(w.log().is_empty(), "On wrote nothing and called nothing: {:?}", w.log());
+    assert_eq!(w.file(), Switch::Off);
+    // The next start retries, and succeeds.
+    w.wk_fails.store(false, Ordering::SeqCst);
+    let m = w.machine();
+    m.settle_at_start();
+    assert_eq!(w.cleanup(), Cleanup::Done);
+    assert!(w.log().is_empty(), "the retry is local: {:?}", w.log());
+    assert!(m.allow().is_ok());
+    // And a stop again with the intent left over finishes it, if the person asks for it.
+    *w.cleanup.lock().unwrap() = Cleanup::Pending;
+    let m = w.machine();
+    m.stop().unwrap();
+}
+
+/// The Think arm finishes a pending removal by itself while the switch is off, and never while a change is
+/// in progress or the switch is not off.
+#[test]
+fn the_think_arm_finishes_a_pending_removal_only_while_off_and_idle() {
+    let w = World::new(Switch::Off, false);
+    *w.cleanup.lock().unwrap() = Cleanup::Pending;
+    let m = w.machine();
+    {
+        let _busy = m.one_change();
+        assert_eq!(m.serve_pending(|| panic!("a change owns the lock")), None);
+    }
+    assert_eq!(m.serve_pending(|| Err(())), None);
+    assert_eq!(w.cleanup(), Cleanup::Pending, "a failed removal keeps the intent");
+    assert_eq!(m.serve_pending(|| Ok(2)), Some(2));
+    assert_eq!(w.cleanup(), Cleanup::Done);
+    assert_eq!(m.serve_pending(|| panic!("nothing pending")), None);
+    *w.file.lock().unwrap() = Switch::On;
+    *w.cleanup.lock().unwrap() = Cleanup::Pending;
+    assert_eq!(m.serve_pending(|| panic!("the switch is not off")), None);
+}
+
+/// 7. Off, then On at once: the On waits for the stop (and its removal); a removal that has not finished
+/// refuses it; a mail taken after the new On is never reached by the old run's removal.
+#[test]
+fn on_waits_for_the_removal_of_the_run_before_it() {
+    let w = World::new(Switch::Off, false);
+    let m = Arc::new(w.machine());
+    m.allow().unwrap();
+    w.wk_held.store(true, Ordering::SeqCst); // the worker has not come to its turn
+    let stop = {
+        let m = m.clone();
+        std::thread::spawn(move || m.stop_counted())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let on = {
+        let m = m.clone();
+        std::thread::spawn(move || m.allow())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_eq!(w.wk_calls.load(Ordering::SeqCst), 0);
+    assert!(!w.running.load(Ordering::SeqCst), "On has not started anything while the removal waits");
+    w.wk_held.store(false, Ordering::SeqCst);
+    assert_eq!(stop.join().unwrap().unwrap().removed, Some(0));
+    assert_eq!(on.join().unwrap(), Ok(Switch::On));
+    // The removal ran once, before the new On, and nothing runs it again: what is taken after the new On stays.
+    assert_eq!(w.wk_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.order().iter().filter(|e| *e == "clean").count(), 1);
+    assert!(w.running.load(Ordering::SeqCst));
+    assert_eq!(m.serve_pending(|| panic!("On: nothing is pending, and nothing is removed")), None);
+}
+
+/// 8. A machine that was already off, with rows from before: the first start sweeps them once, and the service
+/// is not called at all (no describe, no switch, no clock).
+#[test]
+fn an_already_off_machine_is_swept_once_without_waking_the_service() {
+    let w = World::new(Switch::Off, false);
+    *w.cleanup.lock().unwrap() = Cleanup::Unswept;
+    assert!(w.machine().cleanup_due());
+    let m = w.machine();
+    m.settle_at_start();
+    assert_eq!(w.wk_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(w.cleanup(), Cleanup::Done);
+    assert_eq!((w.describes.load(Ordering::SeqCst), w.log().len()), (0, 0), "the service was called {} times: {:?}", w.describes.load(Ordering::SeqCst), w.log());
+    assert!(!w.machine().cleanup_due());
+    w.machine().settle_at_start();
+    assert_eq!(w.wk_calls.load(Ordering::SeqCst), 1, "once");
+}
+
+/// 9. An Off found behind the shell's back, and a stale epoch: the first removes after confirmation, the second
+/// (a run that already ended) removes nothing. A restart, a lock and Private mode never reach the machine.
+#[test]
+fn only_a_confirmed_off_removes_and_a_stale_run_removes_nothing() {
+    let w = World::new(Switch::On, true);
+    let m = w.machine();
+    m.settle_at_start();
+    w.running.store(false, Ordering::SeqCst);
+    m.behind_our_back(1); // the run is no longer the clock's: nothing happens
+    assert_eq!((w.wk_calls.load(Ordering::SeqCst), w.file()), (0, Switch::On));
+    w.running.store(true, Ordering::SeqCst);
+    w.enabled.store(false, Ordering::SeqCst);
+    m.behind_our_back(1);
+    assert_eq!((w.wk_calls.load(Ordering::SeqCst), w.file(), w.cleanup()), (1, Switch::Off, Cleanup::Done));
+    // Nothing else in the shell asks for a removal: not the clock's pauses, not `forget()`.
+    let tick = include_str!("../mail_tick.rs").split("#[cfg(all(test").next().unwrap();
+    let ours = tick.matches("remove_unseen").count() + tick.matches("request_cleanup").count();
+    assert_eq!(ours, 1, "mail_tick has one removal call, in the Think arm's cleanup turn");
+    let door = include_str!("../../../yantrik-companion/src/mail_sense.rs").split("#[cfg(test)]").next().unwrap();
+    let forget = door.split("pub fn forget()").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(!forget.contains("remove_unseen") && !forget.contains("DELETE") && !forget.contains("conn"), "forget() deletes nothing");
+    let sync = door.split("fn sync_on").nth(1).unwrap().split("pub fn pump_once").next().unwrap();
+    assert!(!sync.contains("remove_unseen") && !sync.contains("request_cleanup"), "Restarted and Off from a sync delete nothing");
+}
+
+/// 11. The clock failing to start ends the run through `stop_if` and `forget()` alone: no removal is asked for.
+#[test]
+fn a_run_that_ends_without_a_confirmed_off_removes_nothing() {
+    let w = World::new(Switch::On, true);
+    let m = w.machine();
+    m.settle_at_start();
+    assert!(w.running.load(Ordering::SeqCst));
+    // The shell's `Ports::end_run` is `mail_sense::forget()` and nothing more.
+    let tick = include_str!("../mail_tick.rs").split("#[cfg(all(test").next().unwrap();
+    let end_run = tick.split("fn end_run(&self) {").nth(1).unwrap().split("fn went_off").next().unwrap();
+    assert!(end_run.contains("mail_sense::forget()") && !end_run.contains("remove") && !end_run.contains("cleanup"));
+    assert_eq!(w.wk_calls.load(Ordering::SeqCst), 0);
+}
+
+/// Boot looks at the cleanup while the mirror is off, and only then; the Think arm's cleanup turn is the one
+/// place the worker is asked.
+#[test]
+fn the_boot_call_and_the_think_arm_are_wired_for_the_cleanup() {
+    let tick = include_str!("../mail_tick.rs").split("#[cfg(all(test").next().unwrap();
+    let boot = tick.split("pub fn start_at_boot()").nth(1).unwrap().split('}').next().unwrap();
+    assert!(boot.contains("mirror() == Switch::Off") && boot.contains("cleanup_due()"));
+    let bridge = include_str!("../bridge.rs");
+    assert_eq!(bridge.matches("crate::mail_tick::on_think_cleanup(").count(), 1);
+    assert!(Cleanup::parse("").word().is_empty() && Cleanup::parse("pending") == Cleanup::Pending && Cleanup::parse("done") == Cleanup::Done);
 }

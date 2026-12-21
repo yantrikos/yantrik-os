@@ -101,6 +101,11 @@ pub struct UserSettings {
     /// that tells the shell whether to call it at all.
     #[serde(default)]
     pub mail_sense: String,
+    /// Where the mail sense's cleanup stands (`control_mail_sense`, #1863): empty (never swept: a machine
+    /// from before it existed), `pending` (Off removes what the person never saw, and it has not finished:
+    /// kept until it has) or `done`. Written only by `control_mail_sense`.
+    #[serde(default)]
+    pub mail_sense_cleanup: String,
     /// Where an app a mind opens goes: into Mind View, a desktop of the mind's own inside one
     /// window (#239), or onto the person's desktop over whatever they were doing.
     ///
@@ -136,6 +141,7 @@ impl Default for UserSettings {
             // about a machine somebody already trusts.
             mind_mode: "ask".into(),
             mail_sense: String::new(),
+            mail_sense_cleanup: String::new(),
             minds_open_in_mind_view: true,
         }
     }
@@ -393,6 +399,27 @@ pub fn set_mail_sense(word: &str) -> Result<(), String> {
     }
     let mut settings = load();
     settings.mail_sense = word.to_string();
+    save(&settings)
+}
+
+/// The mail sense's cleanup word: empty, `pending` or `done`.
+pub fn mail_sense_cleanup() -> String {
+    match LIVE.get().and_then(|s| s.lock().ok()) {
+        Some(settings) => settings.mail_sense_cleanup.clone(),
+        None => load().mail_sense_cleanup,
+    }
+}
+
+/// Record the cleanup word. Err where the file cannot be written: the cleanup's intent must be on disk.
+pub fn set_mail_sense_cleanup(word: &str) -> Result<(), String> {
+    if let Some(shared) = LIVE.get() {
+        if let Ok(mut settings) = shared.lock() {
+            settings.mail_sense_cleanup = word.to_string();
+        }
+        return persist(shared);
+    }
+    let mut settings = load();
+    settings.mail_sense_cleanup = word.to_string();
     save(&settings)
 }
 

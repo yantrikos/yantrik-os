@@ -111,6 +111,9 @@ pub struct Stats {
     /// `hostinger`, `other` or `none`, one per account.
     pub vouching: Vec<&'static str>,
     pub last_pump: Option<LastPump>,
+    /// How many entries from mail the person has not been shown or acted on, as the worker last counted
+    /// them. `None` when it could not be read: never a guess.
+    pub unseen: Option<usize>,
 }
 
 static STATS: Mutex<Option<Stats>> = Mutex::new(None);
@@ -260,6 +263,88 @@ pub fn forget() {
     pass_through_commit();
     *STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *carry_lock() = None;
+}
+
+// ---- Off removes what the person never saw (#1863) ---------------------------------------------
+
+/// The start of every namespace the mail adapter uses (`yantrik_kernel::mail::namespace`).
+pub const MAIL_NAMESPACE: &str = "mail/";
+
+/// Remove the mail entries the person never saw or acted on, with their evidence and receipts, and the
+/// mail adapter's orphan receipts: one transaction on `conn`, which must be the companion worker's. The
+/// number is what the transaction removed. Call it only after the service has confirmed Off and `forget()`
+/// has ended the run; it takes no commit lock and calls nothing. Logs a count at most.
+pub fn remove_unseen(conn: &Connection) -> Result<usize, ()> {
+    yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::debug!(error = %e, "mail sense: the unseen notes were not removed"))
+}
+
+/// What a cleanup asked of the worker is at.
+enum Ask {
+    /// Waiting for the worker's next turn.
+    Waiting,
+    /// The worker has it.
+    Running,
+    Done(Result<usize, ()>),
+}
+
+static ASK: Mutex<Option<(u64, Ask)>> = Mutex::new(None);
+static ASK_CV: std::sync::Condvar = std::sync::Condvar::new();
+static ASKS: AtomicU64 = AtomicU64::new(0);
+
+fn ask_lock() -> std::sync::MutexGuard<'static, Option<(u64, Ask)>> {
+    ASK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ask the companion's worker to run [`remove_unseen`] on its own connection at its next turn, and wait
+/// for it: `Err` if it did not answer within `wait` (the request is withdrawn if it had not begun), or if
+/// the transaction failed. Holds no lock of this file while it waits: not the commit lock, not the run's.
+pub fn request_cleanup(wait: Duration) -> Result<usize, ()> {
+    let id = ASKS.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut g = ask_lock();
+    if g.is_some() {
+        return Err(());
+    }
+    *g = Some((id, Ask::Waiting));
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some((_, Ask::Done(r))) = g.as_ref().filter(|(i, _)| *i == id) {
+            let r = *r;
+            *g = None;
+            return r;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        // Begun is waited for a little more (its transaction ends by itself); not begun is withdrawn.
+        let begun = matches!(g.as_ref().map(|(_, a)| a), Some(Ask::Running));
+        if left.is_zero() && (!begun || Instant::now() > deadline + PUMP_DEADLINE * 5) {
+            *g = None;
+            return Err(());
+        }
+        let step = if left.is_zero() { Duration::from_millis(50) } else { left };
+        g = ASK_CV.wait_timeout(g, step).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// The worker's turn: if a cleanup is asked for, do it on `conn` and answer. True if there was one.
+pub fn serve_cleanup(conn: &Connection) -> bool {
+    let id = {
+        let mut g = ask_lock();
+        match g.as_mut() {
+            Some((id, a @ Ask::Waiting)) => {
+                *a = Ask::Running;
+                *id
+            }
+            _ => return false,
+        }
+    };
+    let r = remove_unseen(conn);
+    let mut g = ask_lock();
+    if let Some((i, a)) = g.as_mut() {
+        if *i == id {
+            *a = Ask::Done(r);
+        }
+    }
+    ASK_CV.notify_all();
+    true
 }
 
 // ---- the line to the service ------------------------------------------------------------------
@@ -477,7 +562,14 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
         Stop::Failed(_) => PumpStop::Failed,
         Stop::Cancelled => PumpStop::Reset,
     };
+    // Counted here, where the worker's connection is, so `describe` makes no database call. Not read: absent.
+    // Only after a pump that was not held up by the database (empty or at its budget): a count is a read, and a
+    // read on a held database waits like a write does.
+    let unseen = matches!(stop, PumpStop::Empty | PumpStop::Budget).then(|| yantrik_brain::ingest::count_unseen(conn).ok()).flatten();
     keep(run, |s| {
+        if unseen.is_some() {
+            s.unseen = unseen;
+        }
         s.last_pump = Some(LastPump { at: now as i64, taken: r.taken, acked: r.acked, unreadable: r.unreadable, stop: stop.word() });
         if stop == PumpStop::Failed {
             s.trouble = true;

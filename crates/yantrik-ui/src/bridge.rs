@@ -2090,6 +2090,7 @@ fn worker_loop(
                 }
 
                 crate::agenda_tick::tick_all(&companion); // the agenda, then "Prepare for me" (#1416)
+                crate::mail_tick::on_think_cleanup(&companion.db.conn()); // Off's removal of unseen notes, if asked or pending
                 crate::mail_tick::on_think(&companion.db.conn()); // the mail sense's pump, if it is on and woken
                 let db = &companion.db;
                 // Disable consolidation: yantrikdb-core's consolidate()

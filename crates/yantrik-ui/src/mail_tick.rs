@@ -322,13 +322,23 @@ pub fn on_think(conn: &Connection) {
 /// The bridge's one call at start: nothing while the switch is off; otherwise the clock, and a
 /// switch left half-changed is settled on what the service says (off the calling thread).
 pub fn start_at_boot() {
-    if crate::control_mail_sense::mirror() == Switch::Off {
+    if crate::control_mail_sense::mirror() == Switch::Off && !crate::control_mail_sense::cleanup_due() {
         return;
     }
     let spawned = std::thread::Builder::new().name("yos-mail-boot".into()).spawn(|| crate::control_mail_sense::machine().settle_at_start());
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "could not settle the mail sense switch");
     }
+}
+
+/// The Think arm's other call, on the companion worker with its connection: a cleanup that was asked for
+/// (a stop is waiting for it) is done, and one left pending with the switch off is finished here. With
+/// nothing asked and nothing pending it is a lock look and two reads, and it calls no service.
+pub fn on_think_cleanup(conn: &Connection) {
+    if mail_sense::serve_cleanup(conn) {
+        return;
+    }
+    crate::control_mail_sense::machine().serve_pending(|| mail_sense::remove_unseen(conn));
 }
 
 #[cfg(all(test, target_os = "linux"))]
