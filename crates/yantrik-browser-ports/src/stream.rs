@@ -159,9 +159,41 @@ mod tests {
         }
     }
 
-    /// The environment flag that makes the scenario test below do its work: it runs in a child
-    /// process of this test binary, whose descriptor table this test controls.
+    /// The environment flag that makes the scenario tests below do their work: each runs in a
+    /// child process of this test binary, one test on one thread, so nothing else opens or closes
+    /// a descriptor while it is in `spawn`.
     const SCENARIO: &str = "YANTRIK_STREAM_SCENARIO";
+
+    /// Spawns a command that cannot be executed through `attach`, and prints what `spawn` said
+    /// for the test that started this child to read.
+    fn report_exec_failure() {
+        let mut command = Command::new("/nonexistent/browser");
+        let (_mine, _theirs) = attach(&mut command).unwrap();
+        match command.spawn() {
+            Ok(mut child) => {
+                let _ = child.wait();
+                println!("SCENARIO: spawn returned Ok, the exec error was lost");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("SCENARIO: not found"),
+            Err(e) => println!("SCENARIO: other error {e}"),
+        }
+    }
+
+    /// Runs the named scenario test alone in a child of this test binary and hands back what it
+    /// printed.
+    fn in_a_child(scenario: &str) -> String {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("stream::tests::{scenario}"),
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SCENARIO, "1")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
 
     /// Runs only inside the child the next test starts: fds 3 and 4 are free in this process just
     /// before `spawn`, and the command cannot be executed.
@@ -179,16 +211,7 @@ mod tests {
             libc::close(3);
             libc::close(4);
         }
-        let mut command = Command::new("/nonexistent/browser");
-        let (_mine, _theirs) = attach(&mut command).unwrap();
-        match command.spawn() {
-            Ok(mut child) => {
-                let _ = child.wait();
-                println!("SCENARIO: spawn returned Ok, the exec error was lost");
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("SCENARIO: not found"),
-            Err(e) => println!("SCENARIO: other error {e}"),
-        }
+        report_exec_failure();
     }
 
     /// #1494: with fds 3 and 4 free in the parent, std's exec-error pipe used to land on them and
@@ -200,30 +223,39 @@ mod tests {
         if std::env::var_os(SCENARIO).is_some() {
             return;
         }
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "stream::tests::scenario_exec_failure_with_fds_3_and_4_free",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(SCENARIO, "1")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = in_a_child("scenario_exec_failure_with_fds_3_and_4_free");
         assert!(
             text.contains("SCENARIO: not found"),
             "the exec error was lost: {text}"
         );
     }
 
+    /// Runs only inside the child the next test starts: the descriptors are as the process was
+    /// given them, and the command cannot be executed.
+    #[test]
+    fn scenario_exec_failure_as_the_process_stands() {
+        if std::env::var_os(SCENARIO).is_none() {
+            return;
+        }
+        report_exec_failure();
+    }
+
     /// std's own exec-error pipe survives the pass, so a command that cannot be executed is an
     /// error from `spawn` and not a child that exits at once.
+    ///
+    /// In a child too (#1858): beside the other tests of this binary, one of them could close a
+    /// descriptor it had at 3 or 4 while this one was in `spawn`, the one case
+    /// `hold_fds_3_and_4` says it cannot cover, and the test failed on a change that never
+    /// touched this crate.
     #[test]
     fn a_command_that_cannot_be_executed_is_an_error_from_spawn() {
-        let mut command = Command::new("/nonexistent/browser");
-        let (_mine, _theirs) = attach(&mut command).unwrap();
-        let err = command.spawn().expect_err("the exec error was lost");
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        if std::env::var_os(SCENARIO).is_some() {
+            return;
+        }
+        let text = in_a_child("scenario_exec_failure_as_the_process_stands");
+        assert!(
+            text.contains("SCENARIO: not found"),
+            "the exec error was lost: {text}"
+        );
     }
 }
