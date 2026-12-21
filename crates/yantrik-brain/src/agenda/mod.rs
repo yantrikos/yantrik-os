@@ -71,6 +71,9 @@ pub enum Kind {
     Event,
     /// A note edited lately with unticked items.
     NoteTodo,
+    /// A conversation in a mailbox, made by the ingestion. Inert until the judge exists: an entry
+    /// of this kind waiting for a model is never ranked, told, raised as a moment or prepared.
+    Mail,
 }
 
 impl Kind {
@@ -83,6 +86,7 @@ impl Kind {
             Kind::Task => "task",
             Kind::Event => "event",
             Kind::NoteTodo => "note_todo",
+            Kind::Mail => "mail",
         }
     }
     pub fn parse(s: &str) -> Option<Kind> {
@@ -94,6 +98,7 @@ impl Kind {
             "task" => Kind::Task,
             "event" => Kind::Event,
             "note_todo" => Kind::NoteTodo,
+            "mail" => Kind::Mail,
             _ => return None,
         })
     }

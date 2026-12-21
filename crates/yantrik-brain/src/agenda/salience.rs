@@ -180,8 +180,12 @@ pub fn salience(e: &Entry, now: f64) -> Salience {
 
 /// Active entries, best first. Closed entries, snoozed ones and ones that cannot be read are
 /// left out. One SQL read.
+///
+/// A mail entry waiting for a model is left out too: nothing yet answers it (slice I2), so it is
+/// neither shown nor told. This is the one place `told` and `describe` read the ranking from.
 pub fn ranked(conn: &Connection, now: f64, limit: usize) -> rusqlite::Result<Vec<(Entry, Salience)>> {
-    let sql = format!("SELECT {COLUMNS} FROM agenda WHERE is_open = 1 AND snoozed_until <= ?1");
+    let sql = format!("SELECT {COLUMNS} FROM agenda WHERE is_open = 1 AND snoozed_until <= ?1 \
+         AND NOT (kind = 'mail' AND state = 'waiting_model')");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([now], |r| Ok(read_entry(r)))?;
     let mut scored: Vec<(Entry, Salience)> = Vec::new();

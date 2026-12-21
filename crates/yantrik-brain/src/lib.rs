@@ -14,6 +14,7 @@
 //! - [`agenda`]               — one ordered store of everything worth doing, with a readable score
 
 pub mod agenda;
+pub mod ingest;
 pub mod people;
 pub mod brain;
 pub mod brain_consolidation;
