@@ -47,7 +47,7 @@ POOL=${YANTRIK_CI_POOL:-pve/data}
 # guests need to grow into for the length of a job (about 90 minutes). On 18 Nov at 05:15 UTC the node had 112.5 of
 # 112.6 GB in use with swap full while a 32 GB runner and a build on the build container ran together; its kernel then
 # killed the runner's VM (designed to go first), but the others stalled until it did. 21 GiB of headroom with the
-# 24 GB template is 45 GiB. YANTRIK_CI_MIN_MEM_KB sets the whole figure (the tests do).
+# 28 GB template is 49 GiB. YANTRIK_CI_MIN_MEM_KB sets the whole figure (the tests do).
 HEADROOM_KB=${YANTRIK_CI_HEADROOM_KB:-22020096} # 21 GiB
 MIN_MEM_KB=${YANTRIK_CI_MIN_MEM_KB:-}           # empty: template memory + HEADROOM_KB, worked out at start (derive_mem_thresholds)
 IDLE_MIN_MEM_KB=${YANTRIK_CI_IDLE_MIN_MEM_KB:-} # an idle runner is recycled below this; empty: the same as MIN_MEM_KB
@@ -132,7 +132,7 @@ derive_mem_thresholds() {
       MIN_MEM_KB=$((tkb + HEADROOM_KB))
       log "memory threshold: template $((tkb / 1024)) MiB + headroom $HEADROOM_KB kB = $MIN_MEM_KB kB available before a runner starts"
     else
-      MIN_MEM_KB=47185920 # 45 GiB: what the 24 GB template needs, when its size cannot be read
+      MIN_MEM_KB=51380224 # 49 GiB: what the 28 GB template needs, when its size cannot be read
       log "WARNING: the template's memory could not be read: using $MIN_MEM_KB kB as the memory threshold"
     fi
   fi
