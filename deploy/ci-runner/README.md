@@ -85,7 +85,7 @@ any change of collaborators.
   `yci0` and the table, imports Debian 13's genericcloud image **once** (its checksum is checked and the
   download is deleted), starts it on `yci0` pinned like a clone, reaches it over a throwaway ssh key
   (cloud-init) from the node, provisions it, runs the proofs, seals it and converts it. 32 cores
-  (`x86-64-v2-AES`), 24 GB, no balloon, `cpuunits` 50, 80 GB on `local-lvm` (thin: a linked clone uses only
+  (`x86-64-v2-AES`), 28 GB, no balloon, `cpuunits` 50, 80 GB on `local-lvm` (thin: a linked clone uses only
   what it writes; a cold workspace build and the whole test run peak at 23 GB), one card on `yci0`, a
   cloud-init drive, the QEMU guest agent, a serial console. It contains the build libraries from `ci.yml`,
   `nftables`, Rust 1.92.0 (root-owned in `/opt/rust`), the latest GitHub Actions runner in
@@ -119,7 +119,7 @@ any change of collaborators.
   the launcher gives each job a copy of the runner (`/home/runner/actions-runner`) and leaves `/opt/actions-runner`
   pristine.
 - `yantrik-ci-controller.sh` with `lib/github.sh`, `lib/host.sh` and `lib/net.sh` (installed to
-  `/usr/local/lib/yantrik-ci/`) runs one loop. Before every clone it checks memory (`MemAvailable` at least the template's memory plus 21 GiB of headroom, 45 GiB for the 24 GB template),
+  `/usr/local/lib/yantrik-ci/`) runs one loop. Before every clone it checks memory (`MemAvailable` at least the template's memory plus 21 GiB of headroom, 49 GiB for the 28 GB template),
   the thin pool, and brings up and verifies the network (`net_up`); it refuses to clone without any of them.
   Then: ask GitHub for a one-job runner config, clone template 9540 to a free id in 9541-9549 (linked clone), set
   its one card (`yci0`, its own MAC kept, a static address and the resolver by cloud-init) and refuse a clone
@@ -245,11 +245,12 @@ committed kill-path test (`test/controller-test.sh`, test 15) does. Result: **no
 ### Capacity
 
 The node has 109 GB of RAM with more allotted to guests than that. Before a runner is created the
-controller requires the template's memory plus 21 GiB (`YANTRIK_CI_HEADROOM_KB`) of `MemAvailable` (45 GiB for 24 GB; the VM has no balloon, so after a build the node holds all of it); while a runner idles it checks again on every poll and, if
+controller requires the template's memory plus 21 GiB (`YANTRIK_CI_HEADROOM_KB`) of `MemAvailable` (49 GiB for 28 GB; the VM has no balloon, so after a build the node holds all of it); while a runner idles it checks again on every poll and, if
 memory is short and GitHub says the runner is still not busy, recycles it. The clone's QEMU process gets
 `oom_score_adj` 1000 right after `qm start`, so a global OOM on the node ends the CI job first. `finish_vm` logs
-`memory.peak` and the oom counts of each job (from the VM's cgroup `qemu.slice/<id>.scope`); size the VM's memory
-and `-j` from those after the first real runs. The VM's memory is allocated as the guest touches it, so an idle
+`memory.peak` and the oom counts of each job (from the VM's cgroup `qemu.slice/<id>.scope`). After any build that
+figure is the VM's whole size (the guest's file cache fills it), so it cannot size `-j`: for that, read the line
+`run-test-job.sh` prints after each phase, the least memory the guest had available in it. The VM's memory is allocated as the guest touches it, so an idle
 clone costs well under 1 GB of the node's RAM.
 
 The container design measured, on 15 Nov, a cold `cargo build --workspace --locked -j 24` then `cargo test

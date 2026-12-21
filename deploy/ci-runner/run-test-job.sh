@@ -35,7 +35,7 @@ if [ "$fetched" != 1 ]; then
 fi
 
 # (the OOM priority is set by the controller on the VM's QEMU process on the node, not inside the guest)
-# Memory. The VM has 24 GB and no swap, and shares a node that cannot give it more. Two measures:
+# Memory. The VM has 28 GB and no swap, and shares a node that cannot give it more. Two measures:
 # on the node (gate 5, 18 Nov, the VM's serial console): one rustc of the generated UI crate holds about
 # 15.7 GB resident; at -j 24 and at -j 8 two of them ran together beside the rest (the library and its
 # unit-test harness, which #1853 has since removed) and the kernel killed one, which ended the runner.
@@ -46,12 +46,37 @@ fi
 # time is in the part of the compiler that runs on one thread.
 # So two phases, and the big compile never overlaps anything:
 #   1. everything except the UI crate and the one crate that depends on it, at -j 6: between the measured
-#      8.8 and 16.9 GB, plus the OS, the runner and its 2 GB tmpfs: under 20 GB. Not -j 8 before the node's
-#      own memory.peak for a job at -j 6 has been read: what runs side by side differs from run to run;
+#      8.8 and 16.9 GB, plus the OS, the runner and its 2 GB tmpfs: under 20 GB. On this VM the phase took
+#      20 min 05 s at -j 6 against 29 min 12 s at -j 4 (21 Dec). Not -j 8 before the line `phase` prints
+#      below has been read over several runs: what runs side by side differs from run to run;
 #   2. the rest (the generated library, then its dependent and the tests of both) one job at a time:
 #      about 16 GB at most.
 # Both use the configuration the tests use (the Build step in .github/actions/hosted-setup/action.yml says why), so the test
 # step finds everything built. Tests run at -j 4.
-cargo build --workspace --exclude yantrik-ui --exclude yantrik-ui-slint --locked --lib --bins --tests --examples -j 6
-cargo build --workspace --locked --lib --bins --tests --examples -j 1
-cargo test --workspace --locked -j 4 --no-fail-fast
+
+# Runs one phase and then says how long it took and the least memory the guest had available in it,
+# sampled every 5 s. The node's own figure for a job (the VM's `memory.peak`) cannot tell two job counts
+# apart: the guest's file cache fills the VM on every run, so it reads the VM's whole size each time.
+phase() {
+  local name=$1 samples sampler status=0 began=$SECONDS
+  shift
+  samples=$(mktemp)
+  (while sleep 5; do awk '/^MemAvailable:/ { print $2 }' /proc/meminfo; done > "$samples") 2> /dev/null &
+  sampler=$!
+  "$@" || status=$?
+  kill "$sampler" 2> /dev/null || true
+  wait "$sampler" 2> /dev/null || true
+  awk -v name="$name" -v took=$((SECONDS - began)) -v total="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)" '
+    NR == 1 || $1 < least { least = $1 }
+    END {
+      printf "run-test-job: %s: %d min %02d s", name, took / 60, took % 60
+      if (NR) printf ", least memory available %.1f GB of %.1f (%d samples)", least / 1048576, total / 1048576, NR
+      print ""
+    }' "$samples"
+  rm -f "$samples"
+  return "$status"
+}
+
+phase "build, all but the UI crates (-j 6)" cargo build --workspace --exclude yantrik-ui --exclude yantrik-ui-slint --locked --lib --bins --tests --examples -j 6
+phase "build, the UI crates (-j 1)" cargo build --workspace --locked --lib --bins --tests --examples -j 1
+phase "tests (-j 4)" cargo test --workspace --locked -j 4 --no-fail-fast
