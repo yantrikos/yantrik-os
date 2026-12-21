@@ -271,3 +271,38 @@ fn a_pump_without_describe_asks_none_and_takes_only_what_it_can_acknowledge() {
     assert_eq!((r.stop, r.taken, r.acked), (Stop::Deadline, 0, 0));
     assert_eq!(count(&d, "agenda"), 0);
 }
+
+/// A pump told it may no longer act asks nothing more, takes nothing more and drops what it held. A batch it had
+/// taken and not acknowledged when the reset came is offered again by the adapter, and `take` ignores what is
+/// already in the agenda: the next pump settles it and the agenda is exactly what one pump would have made.
+#[test]
+fn a_cancelled_pump_drops_what_it_holds_and_the_batch_it_took_is_offered_again_and_changes_nothing() {
+    use crate::pump::pump_with;
+    use std::cell::Cell;
+    let c = mem();
+    let f = three();
+    let asked = Cell::new(0);
+    // `still` is asked: at the start, before the carry's ack, before pending, before take, and (the fifth time)
+    // before the ack of what was taken.
+    let still = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 5
+    };
+    let mut owed = vec!["carried-before".to_string()];
+    let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
+    // The carry is acknowledged first: fine, it names nothing the fake holds, and settles nothing.
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &still);
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Cancelled, 3, 0));
+    assert!(owed.is_empty(), "what it held is dropped, not carried");
+    assert_eq!(f.held_identities().len(), 3, "nothing was acknowledged");
+    let after_first = dump_all(&c);
+    assert_eq!(count(&c, "agenda"), 2);
+    // Never asked again once it said no.
+    let g = three();
+    let r = pump_with(&c, NOW, ON, &g, budget, &mut Vec::new(), &|| false);
+    assert_eq!((r.stop, g.pendings.get(), g.acks.get(), g.describes.get()), (Stop::Cancelled, 0, 0, 0));
+    // The next pump is offered the same three, `take` ignores them, and they are settled.
+    let r = pump(&c, NOW, ON, &f, budget);
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    assert_eq!(dump_all(&c), after_first, "the agenda is what the first pump made, once");
+}

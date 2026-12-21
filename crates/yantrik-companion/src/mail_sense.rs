@@ -7,8 +7,11 @@
 //! - [`sync_once`] reads the mailbox through the email service (a 60 s call). It takes no
 //!   database. It is for the shell's own clock thread.
 //! - [`pump_once`] takes the signals the service already holds into the agenda. It is given the
-//!   companion worker's connection and opens none, makes calls of 1 s each at most, never calls
-//!   `sync`, and returns by 2 s whatever the service does.
+//!   companion worker's connection and opens none, makes calls of 1 s each at most (wall time), never
+//!   calls `sync`, and returns by its 2 s deadline: no call is begun that would not fit, and the take's
+//!   waits on a busy database end at the deadline, in all (a busy handler reads it at every wait, 5 ms
+//!   apart). What no wait bounds is a local disk write already in progress. A pump that began before a
+//!   reset (`forget()`, a sync answering `Off` or `Restarted`) does nothing after it.
 //!
 //! [`stats`] says what `describe` may show, from what the two calls cached; it makes no call.
 //! Nothing here logs or keeps an address, a subject, an account's id or the service's error text.
@@ -61,6 +64,9 @@ pub enum PumpStop {
     /// The service's own switch is off.
     Disabled,
     Failed,
+    /// The run was reset (the switch went off, the service restarted, the index was switched off) before or
+    /// while this pump ran: nothing more was asked, taken or acknowledged.
+    Reset,
 }
 
 impl PumpStop {
@@ -72,6 +78,7 @@ impl PumpStop {
             PumpStop::Switches => "switches",
             PumpStop::Disabled => "disabled",
             PumpStop::Failed => "failed",
+            PumpStop::Reset => "reset",
         }
     }
 }
@@ -121,27 +128,48 @@ struct Carry {
 }
 
 static CARRY: Mutex<Option<Carry>> = Mutex::new(None);
+/// "This pump may still act." A pump notes it once, at admission, under the carry's lock; everything that
+/// empties the carry ends it: `forget()` (which also ends the run), a sync that answers `Off` or
+/// `Restarted`. A pump asks it before each `pending`, `take` and acknowledgement, and stops when it moved.
+static PUMPS: AtomicU64 = AtomicU64::new(0);
 
 fn carry_lock() -> std::sync::MutexGuard<'static, Option<Carry>> {
     CARRY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The carry of `run` (a new one if there is none), its owed list taken out.
-fn take_carry(run: u64) -> (Vec<String>, Names) {
+/// What a pump holds from its admission: its carry, the names, and the generation it may act in.
+struct Admitted {
+    owed: Vec<String>,
+    names: Names,
+    gen: u64,
+}
+
+/// Admit a pump into `run`: refused (None) when `run` is no longer the run, before it touches the carry. It
+/// never replaces the carry of a newer run.
+fn admit_pump(run: u64) -> Option<Admitted> {
     let mut c = carry_lock();
+    if RUN.load(Ordering::SeqCst) != run {
+        return None;
+    }
+    let gen = PUMPS.load(Ordering::SeqCst);
     match c.as_mut() {
-        Some(k) if k.run == run => (std::mem::take(&mut k.owed), k.names.clone()),
+        Some(k) if k.run == run => Some(Admitted { owed: std::mem::take(&mut k.owed), names: k.names.clone(), gen }),
+        Some(k) if k.run > run => None,
         _ => {
             let names = Names::default();
             *c = Some(Carry { run, owed: Vec::new(), names: names.clone() });
-            (Vec::new(), names)
+            Some(Admitted { owed: Vec::new(), names, gen })
         }
     }
 }
 
-fn put_carry(run: u64, owed: Vec<String>) {
+fn still(run: u64, gen: u64) -> bool {
+    RUN.load(Ordering::SeqCst) == run && PUMPS.load(Ordering::SeqCst) == gen
+}
+
+fn put_carry(run: u64, gen: u64, owed: Vec<String>) {
     let mut c = carry_lock();
-    if RUN.load(Ordering::SeqCst) != run {
+    if !still(run, gen) {
         return;
     }
     if let Some(k) = c.as_mut().filter(|k| k.run == run) {
@@ -149,8 +177,12 @@ fn put_carry(run: u64, owed: Vec<String>) {
     }
 }
 
-fn clear_carry(run: u64) {
+/// A reset inside the run: empty the carry and end the pumps in flight.
+fn reset_pumps(run: u64) {
     let mut c = carry_lock();
+    if RUN.load(Ordering::SeqCst) == run {
+        PUMPS.fetch_add(1, Ordering::SeqCst);
+    }
     if c.as_ref().is_some_and(|k| k.run == run) {
         *c = None;
     }
@@ -185,7 +217,9 @@ pub fn forget() {
     let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
     RUN.fetch_add(1, Ordering::SeqCst);
     *s = None;
-    *carry_lock() = None;
+    let mut c = carry_lock();
+    PUMPS.fetch_add(1, Ordering::SeqCst);
+    *c = None;
 }
 
 // ---- the line to the service ------------------------------------------------------------------
@@ -334,7 +368,7 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
     };
     remember(run, &d);
     if !d.enabled {
-        clear_carry(run);
+        reset_pumps(run);
         return SyncOutcome::Off;
     }
     if !go() {
@@ -354,11 +388,11 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
                 SyncOutcome::Synced { more: s.more, new_signals: s.new_signals }
             }
             SyncState::Off => {
-                clear_carry(run);
+                reset_pumps(run);
                 SyncOutcome::Off
             }
             SyncState::Restarted => {
-                clear_carry(run);
+                reset_pumps(run);
                 SyncOutcome::Restarted
             }
         },
@@ -375,14 +409,17 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
 /// 2 s for the whole of it. Uses `conn` (the companion worker's) and opens none.
 /// `run` is the run the clock admitted it into, as for [`sync_once`].
 pub fn pump_once(run: u64, conn: &Connection, now: f64, switches: Switches) -> PumpOutcome {
-    let (mut owed, names) = take_carry(run);
+    // Admitted into the door under the carry's lock, or refused before anything is touched or asked.
+    let Some(Admitted { mut owed, names, gen }) = admit_pump(run) else {
+        return PumpOutcome { stop: PumpStop::Reset, batches: 0, taken: 0, acked: 0, unreadable: 0 };
+    };
     let door = Door::open_with(PUMP_CALL, names);
-    let out = pump_on(&door, run, conn, now, switches, &mut owed);
-    put_carry(run, owed);
+    let out = pump_on(&door, run, gen, conn, now, switches, &mut owed);
+    put_carry(run, gen, owed);
     out
 }
 
-fn pump_on(door: &Door, run: u64, conn: &Connection, now: f64, switches: Switches, owed: &mut Vec<String>) -> PumpOutcome {
+fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switches: Switches, owed: &mut Vec<String>) -> PumpOutcome {
     let budget = Budget {
         batches: PUMP_BATCHES,
         sync_due: false,
@@ -390,7 +427,7 @@ fn pump_on(door: &Door, run: u64, conn: &Connection, now: f64, switches: Switche
         describe: false,
         deadline: Some(yantrik_kernel::Deadline { at: Instant::now() + PUMP_DEADLINE, call: PUMP_CALL }),
     };
-    let r = pump_with(conn, now, switches, door.adapter(), budget, owed);
+    let r = pump_with(conn, now, switches, door.adapter(), budget, owed, &|| still(run, gen));
     let stop = match r.stop {
         Stop::Empty => PumpStop::Empty,
         Stop::Budget => PumpStop::Budget,
@@ -398,6 +435,7 @@ fn pump_on(door: &Door, run: u64, conn: &Connection, now: f64, switches: Switche
         Stop::Switches => PumpStop::Switches,
         Stop::Disabled => PumpStop::Disabled,
         Stop::Failed(_) => PumpStop::Failed,
+        Stop::Cancelled => PumpStop::Reset,
     };
     keep(run, |s| {
         s.last_pump = Some(LastPump { at: now as i64, taken: r.taken, acked: r.acked, unreadable: r.unreadable, stop: stop.word() });
@@ -470,7 +508,8 @@ impl Wake {
                 self.raise();
             }
             PumpStop::Switches => self.raise(),
-            PumpStop::Disabled => {}
+            // A reset: whatever caused it (a sync, a stop) says what comes next.
+            PumpStop::Disabled | PumpStop::Reset => {}
             PumpStop::Failed => {
                 if self.failed_pumps.fetch_add(1, Ordering::SeqCst) + 1 < MAX_FAILED_PUMPS {
                     self.raise();

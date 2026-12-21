@@ -525,42 +525,203 @@ fn the_switch_is_the_services_and_its_answer_is_what_it_holds() {
     seam::remove();
 }
 
-/// 6 (round 3). Slow calls AND a database held by another writer into every tick: three ticks settle the
-/// first batch and reach the second, and no tick is longer than its limit plus one call.
-#[test]
-fn a_held_database_and_slow_calls_still_settle_the_first_batch_and_reach_the_second() {
-    let _t = turn();
-    let svc = Svc::new((0..60).map(mail).collect());
-    svc.set(|s| s.delay = Duration::from_millis(900));
-    svc.install();
-    let dir = std::env::temp_dir().join(format!("yantrik-mail-sense-{}", std::process::id()));
+/// A database file of the test's own, as production's (`wal`) or the older journal.
+fn file_db(name: &str, wal: bool) -> (std::path::PathBuf, Connection) {
+    let dir = std::env::temp_dir().join(format!("yantrik-mail-sense-{}-{name}-{wal}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("agenda.db");
     let c = Connection::open(&path).unwrap();
+    if wal {
+        c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)).unwrap();
+    }
     c.busy_timeout(Duration::from_secs(5)).unwrap(); // the worker's own wait is longer than a tick
     yantrik_brain::ingest::migrate(&c).unwrap();
-    for tick in 0..3 {
-        // Another writer holds the database until 1.06 s into the tick.
-        let held = Connection::open(&path).unwrap();
+    (path, c)
+}
+
+/// Another connection takes the write lock (and, in the journal mode, the readers' too), says so, and gives
+/// it back when told or after `hold` if there is one.
+fn hold_writer(path: &std::path::Path, hold: Option<Duration>) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    let path = path.to_path_buf();
+    let t = std::thread::spawn(move || {
+        let held = Connection::open(path).unwrap();
         held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        ready_tx.send(()).unwrap();
+        match hold {
+            Some(d) => std::thread::sleep(d),
+            None => {
+                let _ = go_rx.recv();
+            }
+        }
+        held.execute_batch("COMMIT").unwrap();
+    });
+    ready_rx.recv().unwrap();
+    (go_tx, t)
+}
+
+/// What a tick may take: the deadline, one call, and a second of room for a loaded machine.
+const TICK_LIMIT: Duration = Duration::from_secs(4);
+
+/// 6 (round 4). A database held for the whole tick: the take gives up at the deadline, takes nothing, asks
+/// nothing more, and the next tick, with the database free, settles everything. In the journal mode and in
+/// WAL, as production is.
+#[test]
+fn a_database_held_for_the_whole_tick_costs_a_tick_and_nothing_is_lost() {
+    let _t = turn();
+    for wal in [true, false] {
+        let svc = Svc::new((0..60).map(mail).collect());
+        svc.install();
+        let (path, c) = file_db("held", wal);
+        let (release, writer) = hold_writer(&path, None);
         let started = Instant::now();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1060));
-            held.execute_batch("COMMIT").unwrap();
-        });
         let r = pump_once(&c, NOW, ON);
         let took = started.elapsed();
-        release.join().unwrap();
-        assert!(took < PUMP_DEADLINE + PUMP_CALL, "tick {tick} took {took:?}");
-        eprintln!("tick {tick}: {r:?} carried {}", carried());
-        assert_ne!(r.stop, PumpStop::Failed, "tick {tick}: {r:?}");
+        release.send(()).unwrap();
+        writer.join().unwrap();
+        assert!(took < TICK_LIMIT, "wal={wal}: took {took:?}");
+        assert_eq!((r.stop, r.taken, r.acked), (PumpStop::Deadline, 0, 0), "wal={wal}");
+        assert_eq!(svc.calls(), ["email.pending"], "wal={wal}: asked for the batch, took nothing, acknowledged nothing");
+        assert_eq!((carried(), agenda(&c)), (0, 0));
+        let r = pump_once(&c, NOW + 60.0, ON);
+        assert_eq!((r.taken, r.acked, svc.pending(), agenda(&c)), (60, 60, 0, 60), "wal={wal}: {r:?}");
+        assert_eq!(c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000, "the worker's own wait is put back");
+        seam::remove();
     }
-    assert_eq!(svc.pending(), 10, "the first batch is settled");
-    assert_eq!(agenda(&c), 60, "and the second was reached (taken)");
-    assert_eq!(c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000, "the worker's own wait is put back");
+}
+
+/// 6 (round 4). In the journal mode a reader held for the tick makes the commit wait: the wait ends at the
+/// deadline too, and nothing is half taken.
+#[test]
+fn a_reader_held_in_the_journal_mode_cannot_stretch_the_commit_past_the_deadline() {
+    let _t = turn();
+    let svc = Svc::new((0..5).map(mail).collect());
+    svc.install();
+    let (path, c) = file_db("reader", false);
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT COUNT(*) FROM agenda;").unwrap();
+    let started = Instant::now();
+    let r = pump_once(&c, NOW, ON);
+    let took = started.elapsed();
+    reader.execute_batch("COMMIT").unwrap();
+    assert!(took < TICK_LIMIT, "took {took:?}");
+    assert_eq!((r.stop, r.taken, r.acked), (PumpStop::Deadline, 0, 0));
+    assert_eq!((agenda(&c), svc.pending()), (0, 5), "nothing half taken");
+    let r = pump_once(&c, NOW + 60.0, ON);
+    assert_eq!((r.taken, r.acked), (5, 5));
     seam::remove();
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 6 (round 3, 4). Slow calls and a take that gets the database late: the batch is taken, cannot be
+/// acknowledged in time and is carried; the next tick acknowledges it first, then reaches the second batch.
+/// Decided on what happened (which calls, in which order, what was taken and owed); the times only have
+/// room: calls 0.3 s, the database freed 1.5 s into the first tick, so the take ends 0.5 s past the point where
+/// an acknowledgement still fits and 0.5 s before the deadline.
+#[test]
+fn a_late_take_is_carried_and_the_next_tick_settles_it_and_reaches_the_second_batch() {
+    let _t = turn();
+    for wal in [true, false] {
+        let svc = Svc::new((0..60).map(mail).collect());
+        svc.set(|s| s.delay = Duration::from_millis(300));
+        svc.install();
+        let (path, c) = file_db("late", wal);
+        let (_unused, writer) = hold_writer(&path, Some(Duration::from_millis(1500)));
+        let started = Instant::now();
+        let r = pump_once(&c, NOW, ON);
+        writer.join().unwrap();
+        assert!(started.elapsed() < TICK_LIMIT, "wal={wal}: {:?}", started.elapsed());
+        assert_eq!((r.stop, r.taken, r.acked, carried()), (PumpStop::Deadline, 50, 0, 50), "wal={wal}: {r:?}");
+        assert_eq!(svc.calls(), ["email.pending"], "wal={wal}");
+        svc.set(|s| s.calls.clear());
+        let started = Instant::now();
+        let r = pump_once(&c, NOW + 60.0, ON);
+        assert!(started.elapsed() < TICK_LIMIT, "wal={wal}: {:?}", started.elapsed());
+        let calls = svc.calls();
+        assert_eq!(calls[0], "email.ack", "wal={wal}: the carry is acknowledged before pending is asked: {calls:?}");
+        assert_eq!((svc.pending(), agenda(&c), carried()), (0, 60, 0), "wal={wal}: {r:?} {calls:?}");
+        seam::remove();
+    }
+}
+
+/// 5/6 (round 4, a and b). A pump that began before a reset does nothing after it: `pending` held open across
+/// a sync that answers `Restarted` or `Off`, and across `forget()`, then answers three signals: nothing is
+/// taken, nothing acknowledged, `pending` is not asked a second time, and the service still holds all three.
+#[test]
+fn a_pump_in_flight_across_a_reset_takes_and_acknowledges_nothing() {
+    let _t = turn();
+    for reset in ["restarted", "off", "forget"] {
+        let svc = Svc::new((0..3).map(mail).collect());
+        let (entered, release) = (Arc::new(AtomicBool::new(false)), Arc::new((Mutex::new(false), std::sync::Condvar::new())));
+        let (me, e2, r2, used) = (svc.clone(), entered.clone(), release.clone(), Arc::new(AtomicBool::new(false)));
+        seam::install(Arc::new(move |m, p, _| {
+            if m == method::PENDING && !used.swap(true, Ordering::SeqCst) {
+                e2.store(true, Ordering::SeqCst);
+                let (lock, cv) = &*r2;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+            }
+            me.answer(m, p)
+        }));
+        let run = current_run();
+        let pump = std::thread::spawn(move || {
+            let c = mem();
+            let out = super::pump_once(run, &c, NOW, ON);
+            (out, agenda(&c))
+        });
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        match reset {
+            "restarted" => {
+                svc.set(|s| s.status = "restarted");
+                assert_eq!(sync_once(), SyncOutcome::Restarted);
+            }
+            "off" => {
+                svc.set(|s| s.enabled = false);
+                assert_eq!(sync_once(), SyncOutcome::Off);
+            }
+            _ => forget(),
+        }
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        let (out, in_agenda) = pump.join().unwrap();
+        assert_eq!((out.stop, out.taken, out.acked, in_agenda), (PumpStop::Reset, 0, 0, 0), "{reset}");
+        assert_eq!(svc.count(method::PENDING), 1, "{reset}: pending was not asked a second time");
+        assert_eq!(svc.count(method::ACK), 0, "{reset}");
+        assert_eq!((svc.pending(), carried()), (3, 0), "{reset}");
+        seam::remove();
+    }
+}
+
+/// 5/6 (round 4, c). A pump admitted before `forget()` leaves a fresh carry as it was and makes no call.
+#[test]
+fn a_stale_admission_displaces_no_newer_carry_and_asks_nothing() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let c = mem();
+    let old = current_run();
+    forget(); // the reset after the old pump was admitted, before it reached the door
+    let fresh = current_run();
+    svc.set(|s| s.fail.push("email.ack"));
+    let r = super::pump_once(fresh, &c, NOW, ON);
+    svc.set(|s| {
+        s.fail.clear();
+        s.calls.clear();
+    });
+    assert_eq!((r.taken, carried()), (3, 3), "the new run holds three");
+    let stale = super::pump_once(old, &c, NOW + 1.0, ON);
+    assert_eq!((stale.stop, stale.taken, stale.acked), (PumpStop::Reset, 0, 0));
+    assert_eq!(carried(), 3, "the fresh carry is as it was");
+    assert!(svc.calls().is_empty(), "and the stale pump asked the service nothing");
+    seam::remove();
 }
 
 /// 6 (round 3). The carry is acknowledged before `pending`, waits under the gates, and is emptied by

@@ -59,6 +59,9 @@ pub enum Stop {
     Switches,
     /// The deadline came before the work was done; more may be waiting.
     Deadline,
+    /// The caller said the pump may no longer act (the run it belongs to was reset). Nothing more was
+    /// asked, taken or acknowledged, and what the pump held was dropped.
+    Cancelled,
     /// The adapter's own switch is off: neither `sync` nor `pending` was called.
     Disabled,
     Failed(Step),
@@ -85,7 +88,7 @@ pub struct Report {
 /// switch off the adapter is not asked at all, so it keeps everything. A disabled adapter is
 /// asked nothing past `describe`.
 pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapter, budget: Budget) -> Report {
-    pump_with(conn, now, switches, adapter, budget, &mut Vec::new())
+    pump_with(conn, now, switches, adapter, budget, &mut Vec::new(), &|| true)
 }
 
 /// [`pump`] with a carry: the identities that an earlier pump took and could not acknowledge in time.
@@ -93,7 +96,13 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
 /// is added to them. Only identities (hashes the brain keeps), never a subject or an address. The caller
 /// keeps the carry for the run it belongs to and drops it when the run ends. Under Private mode or with
 /// the Brain switch off the adapter is asked nothing, the carry included.
-pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapter, budget: Budget, owed: &mut Vec<String>) -> Report {
+///
+/// `still` is asked before the carry's acknowledgement, before each `pending`, before each `take` and before
+/// each acknowledgement: false, and the pump stops with [`Stop::Cancelled`], takes and acknowledges nothing
+/// more, and drops what it held in `owed`. A batch already taken and not acknowledged then is offered again by
+/// the adapter, and `take` ignores what is already in the agenda, so nothing is lost or doubled. The kernel
+/// does not know what a reset is; the caller does.
+pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapter, budget: Budget, owed: &mut Vec<String>, still: &dyn Fn() -> bool) -> Report {
     let mut r = Report { synced: false, batches: 0, taken: 0, acked: 0, unreadable: 0, stop: Stop::Empty };
     if switches.private || !switches.enabled {
         r.stop = Stop::Switches;
@@ -104,6 +113,14 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         r
     };
     let over = || budget.deadline.is_some_and(|d| d.passed());
+    let cancelled = |mut r: Report, owed: &mut Vec<String>| {
+        owed.clear();
+        r.stop = Stop::Cancelled;
+        r
+    };
+    if !still() {
+        return cancelled(r, owed);
+    }
     let fail = |mut r: Report, step: Step, e: &dyn std::fmt::Display| {
         // What the system said may hold an address; it is for a debug log and no more.
         tracing::debug!(?step, error = %e, "the pump stopped");
@@ -134,6 +151,9 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         }
     }
     if !owed.is_empty() {
+        if !still() {
+            return cancelled(r, owed);
+        }
         if over() {
             return late(r);
         }
@@ -147,6 +167,9 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         }
     }
     while r.batches < budget.batches {
+        if !still() {
+            return cancelled(r, owed);
+        }
         if over() {
             return late(r);
         }
@@ -164,6 +187,9 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
             r.stop = Stop::Empty;
             return r;
         }
+        if !still() {
+            return cancelled(r, owed);
+        }
         if over() {
             // The acknowledgement would not fit: take nothing. Taking what cannot be settled would only be
             // offered again, every tick, ahead of everything behind it.
@@ -180,6 +206,10 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         if taken.is_empty() {
             // Offered something and kept none of it: asking again would only spin.
             return fail(r, Step::Take, &"nothing was taken");
+        }
+        if !still() {
+            // Taken, and the run was reset: not carried. The adapter offers them again.
+            return cancelled(r, owed);
         }
         if over() {
             // Taken and not acknowledged in time: carried, and acknowledged first by the next pump.
@@ -212,15 +242,37 @@ fn is_busy(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
 }
 
-/// `ingest::take`, waiting on a busy database no longer than what is left of the deadline (the worker's
-/// connection may wait much longer than a tick has). The connection's own wait is put back after.
+thread_local! {
+    /// When the take in progress on this thread must stop waiting (the pump runs on one thread).
+    static TAKE_BY: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// SQLite asks this each time it would wait: another few milliseconds, until the deadline, then no. It
+/// reads the absolute deadline at **every** wait, so a take that waits more than once (the first write,
+/// the commit, a rollback journal's wait for readers) is bounded in all and not per wait.
+fn busy_until_deadline(_tries: i32) -> bool {
+    match TAKE_BY.with(|t| t.get()) {
+        Some(by) if Instant::now() < by => {
+            std::thread::sleep(POLL.min(by.saturating_duration_since(Instant::now())));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// How often a take that cannot get the database looks at the clock again.
+const POLL: Duration = Duration::from_millis(5);
+
+/// `ingest::take`, waiting on a busy database no longer than what is left of the deadline, in all (the
+/// worker's connection may wait much longer than a tick has). The connection's own wait is put back after.
 fn take_bounded(conn: &Connection, now: f64, switches: Switches, batch: &[yantrik_brain::ingest::Signal], deadline: Option<Deadline>) -> rusqlite::Result<Vec<String>> {
     let Some(d) = deadline else { return ingest::take(conn, now, switches, batch) };
     let before: Option<i64> = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).ok();
-    let _ = conn.busy_timeout(d.at.saturating_duration_since(Instant::now()));
+    TAKE_BY.with(|t| t.set(Some(d.at)));
+    let _ = conn.busy_handler(Some(busy_until_deadline));
     let taken = ingest::take(conn, now, switches, batch);
-    if let Some(ms) = before {
-        let _ = conn.busy_timeout(Duration::from_millis(ms.max(0) as u64));
-    }
+    TAKE_BY.with(|t| t.set(None));
+    // `busy_timeout` installs SQLite's own handler again, in place of ours.
+    let _ = conn.busy_timeout(Duration::from_millis(before.unwrap_or(5000).max(0) as u64));
     taken
 }
