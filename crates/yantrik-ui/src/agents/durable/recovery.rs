@@ -24,8 +24,27 @@ pub(crate) struct Restored {
 
 #[derive(Default)]
 pub(super) struct Recovery {
+    stops_checked: std::sync::OnceLock<()>,
     messages: Mutex<VecDeque<Restored>>,
     initial: Mutex<Vec<(u64, AgentId)>>,
+}
+
+impl Recovery {
+    /// Session files can lag behind the committed Stop. Reconcile on first open and
+    /// on queue changes, never on idle ticks. Do not hold the session lock across IO.
+    pub(super) fn settle_stops(&self, db: &RunStore, retired: bool) {
+        let startup = self.stops_checked.set(()).is_ok();
+        if !startup && !retired {
+            return;
+        }
+        let sessions = super::super::store();
+        let candidates = sessions.read(|s| s.unsettled_submissions(startup));
+        for (id, n, key) in candidates {
+            if matches!(db.cancelled_before_delivery(&scope(&id), &key), Ok(true)) {
+                sessions.lock().settle_saved_stop(&id, n, &key);
+            }
+        }
+    }
 }
 
 impl Owner {

@@ -19,7 +19,7 @@ import { Icon, Icons } from "icon.slint";
 import { MessageData, ContentBlock } from "message_bubble.slint";
 import { ChatMessage } from "chat_message.slint";
 import { ChatTranscript } from "chat_transcript.slint";
-import { LensComposer as ChatComposer } from "lens_composer.slint";
+import { LensComposer as ChatComposer, LensRecovery } from "lens_composer.slint";
 import { ChatHeader, ChatEmpty } from "chat_chrome.slint";
 import { YButton } from "y_button.slint";
 import { ForYouSection, InboxState } from "for_you.slint";
@@ -1370,9 +1370,10 @@ export component IntentLens inherits Rectangle {
             // with the conversation as a whole. The Lens is the quick question; the whole of the
             // conversation, every call as a card, is this mind's agent on the Agents screen.
             if root.chat-mode : ChatHeader {
-                mind-name: root.mind-name;
-                mind-id: PickerState.mind-id;
-                identity: root.identity != "" ? root.identity + " · Super+K" : "Lens · Super+K";
+                mind-name: LensRecovery.mind-id != "" ? LensRecovery.mind-name : root.mind-name;
+                mind-id: LensRecovery.mind-id != "" ? LensRecovery.mind-id : PickerState.mind-id;
+                identity: LensRecovery.mind-id != "" ? "Recovered message · Super+K"
+                    : root.identity != "" ? root.identity + " · Super+K" : "Lens · Super+K";
                 can-new-chat: root.messages.length > 0;
                 can-open-in-agents: root.can-open-in-agents;
                 mind-clicked => { root.mind-clicked(); }

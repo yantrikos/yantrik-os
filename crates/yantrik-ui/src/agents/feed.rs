@@ -177,9 +177,13 @@ impl Reader {
                 for piece in self.lines.finish() {
                     self.apply(piece);
                 }
-                store.note(&self.agent, &format!("The turn failed: {why}"));
                 self.failed = true;
                 self.stopped = why == yantrik_harness::host::STOPPED;
+                if self.stopped {
+                    store.note(&self.agent, &format!("The turn {why}."));
+                } else {
+                    store.note(&self.agent, &format!("The turn failed: {why}"));
+                }
             }
             // What the agent is doing, beside the text: a card opening, its output, its end. The
             // harness's own account, so reported — and once a turn has them, the store stops

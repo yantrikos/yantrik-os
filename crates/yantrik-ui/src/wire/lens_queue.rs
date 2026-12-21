@@ -114,6 +114,10 @@ impl Composer {
     /// The mind answering in the Lens now. Idle when there is no host yet.
     pub fn active() -> Composer {
         let Some(host) = crate::wire::harness::host() else { return Composer::default() };
+        Self::for_host(host)
+    }
+
+    pub(crate) fn for_host(host: &yantrik_harness::Host) -> Composer {
         let agent = answering(host);
         let active = agent.harness();
         let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.to_string());
@@ -121,6 +125,17 @@ impl Composer {
         let mut composer = Composer::of(&agent, &mind);
         composer.working |= turn_id.is_some();
         Composer { stopping: host.stopping(&agent), turn_id, ..composer }
+    }
+
+    /// Only override the header for the exact recovered turn this composer follows.
+    /// Clearing both fields lets Slint use the current answerer, even after a switch.
+    pub(crate) fn recovered_header(&self) -> (&str, &str) {
+        if let (Some(agent), Some(id)) = (&self.agent, self.turn_id) {
+            if RESTORED.with(|r| r.borrow().as_ref().is_some_and(|(a, n)| a == agent && *n == id)) {
+                return (agent.harness(), &self.mind);
+            }
+        }
+        ("", "")
     }
 
     /// What the Stop control shows: "" when no turn is running, "running" for the button, and
