@@ -1,0 +1,146 @@
+//! A retry is a live, local capability of the shell. It is never a
+//! message accepted on the harness socket, and never restored from disk.
+use super::*;
+use run_store::LeaseId;
+
+#[derive(Clone, Copy)]
+pub enum RetryControl {
+    Lens,
+    Agents,
+    Card,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetryOffer {
+    pub agent: AgentId,
+    pub run: u64,
+    pub generation: u64,
+}
+impl RetryOffer {
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.run, self.generation)
+    }
+}
+
+pub(in crate::host) struct WaitingPress {
+    pub(super) id: LeaseId,
+    pub(super) old_session: String,
+    pub(super) until: i64,
+    pub(super) pressed: bool,
+    pub(super) withdrawn: bool,
+    wall_end: i64,
+}
+impl Pending {
+    pub(in crate::host) fn wait_for_press(
+        agent: AgentId,
+        tx: Sender<Chunk>,
+        id: LeaseId,
+        old_session: String,
+        until: i64,
+        now: i64,
+    ) -> Self {
+        Self {
+            agent,
+            tx: Some(tx),
+            rejoined: None,
+            recovery_token: Default::default(),
+            waiting: None,
+            retry: Some(WaitingPress {
+                id,
+                old_session,
+                until,
+                pressed: false,
+                withdrawn: false,
+                wall_end: run_store::now_ms().saturating_add(until.saturating_sub(now)),
+            }),
+        }
+    }
+}
+
+impl Host {
+    pub fn retry_offers(&self) -> Vec<RetryOffer> {
+        let mut state = self.lock();
+        self.reap(&mut state);
+        if state.pending.values().any(|p| p.retry.is_some()) {
+            self.expire_retries(&mut state, Some((self.boot_clock)().elapsed_ms));
+        }
+        state
+            .pending
+            .iter()
+            .filter_map(|(&run, p)| {
+                let o = p.retry.as_ref()?;
+                (!o.pressed && !o.withdrawn).then(|| RetryOffer {
+                    agent: p.agent.clone(),
+                    run,
+                    generation: o.id.generation,
+                })
+            })
+            .collect()
+    }
+
+    /// Only the shell's pointer callbacks or a fresh, spent approval card.
+    pub fn press_retry(&self, key: &str, control: RetryControl) -> Result<(), String> {
+        let mut state = self.lock();
+        self.reap(&mut state);
+        let stale = "That retry is no longer available.";
+        if self.paused().is_some() {
+            return Err(stale.into());
+        }
+        let (run, generation) = key.split_once(':').ok_or(stale)?;
+        let run = run.parse::<u64>().map_err(|_| stale)?;
+        let p = state.pending.get_mut(&run).ok_or(stale)?;
+        let o = p.retry.as_mut().ok_or(stale)?;
+        if o.withdrawn || o.pressed || o.id.generation.to_string() != generation {
+            return Err(stale.into());
+        }
+        let source = match control {
+            RetryControl::Lens => "lens",
+            RetryControl::Agents => "agents",
+            RetryControl::Card => "card",
+        };
+        self.runs
+            .current
+            .get()
+            .ok_or(stale)?
+            .press_retry(o.id, (self.boot_clock)(), o.until, source)
+            .map_err(|_| stale)?;
+        o.pressed = true;
+        if let Some(h) = state.attached.get("pi") {
+            h.wake.notify()
+        }
+        Ok(())
+    }
+
+    pub(in crate::host) fn expire_retries(&self, state: &mut State, elapsed: Option<i64>) {
+        // No extra timer, disk access or clock read at idle. The existing
+        // reaper checks a wall cutoff for cleanup; claim checks boot time too.
+        if !state.pending.values().any(|p| p.retry.is_some()) {
+            return;
+        }
+        let paused = self.paused().is_some();
+        let now = run_store::now_ms();
+        let Some(db) = self.runs.current.get() else { return };
+        state.pending.retain(|_, p| {
+            let Some(o) = p.retry.as_mut() else { return true };
+            if !paused && now < o.wall_end && elapsed.is_none_or(|ms| ms < o.until) && !o.withdrawn {
+                return true;
+            }
+            o.withdrawn = true;
+            if db.close_fenced(o.id).is_err() {
+                return true;
+            }
+            self.runs.retired();
+            if let Some(tx) = p.tx.take() {
+                let _ = tx.send(Chunk::Failed(
+                    if paused {
+                        "Private mode ended the retry."
+                    } else {
+                        "The time to try again has passed."
+                    }
+                    .into(),
+                ));
+            }
+            false
+        })
+    }
+}

@@ -112,6 +112,29 @@ was trained on, and each command runs in the agent's own terminal in its pane on
 asked about in `ask` mode, watched, answerable and stoppable there — rather than as an unseen
 child of Pi. With Pi's own tools on, the extension leaves Pi's `bash` alone.
 
+## Trying a stopped turn again
+
+On the shipped Pi 0.99.1 configuration the leased adapter loads the two explicit
+desktop extensions with discovery disabled. A project extension could otherwise
+act before the guard. Custom commands or extensions, extra arguments, built-in
+tools, other versions and command-style prompts are outside this retry path.
+
+Pi can send `event/tool_start` first to show progress. Only the host's
+acknowledgement of a committed `tool_guard` lets the bundled extension run the
+tool. Either record rules out a retry if Pi stops.
+
+The adapter allows 150 ms for the turn lock and 1.5 seconds for the host call. The
+extension stops waiting at two seconds and refuses a missing or late answer with
+“The desktop couldn’t record this action. It didn’t run.” A disconnected guard
+refuses immediately. The guard never buffers permission to execute later.
+
+If Pi stops after the guard is ready and before any possible action, you can
+press **Try again** in the Lens or Agents for up to five minutes. An earlier
+task deadline still applies. The shell control action `retry_agent` takes an
+`agent` such as `pi:main` and asks on a fresh card even in Bypass. It accepts no
+grant from its caller. Stop, Erase, Private mode or restarting the shell ends
+the offer. One retry replaces the draft on the same answer stream.
+
 ## The extension
 
 `extension/yantrik-os.ts` asks `yos-mcp` for its tool list at load and registers each one with

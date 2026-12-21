@@ -105,14 +105,43 @@ impl Host {
     /// The first queued turn in each conversation, including before reattach.
     /// Read only in-memory state. Never expose peer or session identifiers.
     pub fn waiting_turns(&self) -> HashMap<AgentId, String> {
+        self.waiting_snapshot().0
+    }
+
+    /// A single coherent view for the Agents sweep, following list().
+    /// Never reap a second time just to draw the button.
+    pub fn waiting_snapshot(&self) -> (HashMap<AgentId, String>, HashMap<AgentId, String>) {
         let paused = self.paused().is_some();
         let state = self.lock();
+        let mut retries = HashMap::new();
         let mut waiting = HashMap::new();
         for f in state.frozen.values() {
-            waiting.insert(f.agent.clone(), format!("Waiting for {} to reconnect.", f.agent.harness()));
+            waiting.insert(
+                f.agent.clone(),
+                format!("Waiting for {} to reconnect.", f.agent.harness()),
+            );
         }
-        for p in state.pending.values() {
+        for (&run, p) in &state.pending {
             if waiting.contains_key(&p.agent) {
+                continue;
+            }
+            if let Some(o) = &p.retry {
+                if !o.withdrawn && !o.pressed {
+                    let offer = RetryOffer {
+                        agent: p.agent.clone(),
+                        run,
+                        generation: o.id.generation,
+                    };
+                    retries.insert(p.agent.clone(), offer.key());
+                }
+                let line = if o.withdrawn {
+                    leased::PAUSED
+                } else if o.pressed {
+                    "Reconnecting…"
+                } else {
+                    "Pi stopped before it started any action."
+                };
+                waiting.insert(p.agent.clone(), line.into());
                 continue;
             }
             let mind = p.agent.harness();
@@ -130,6 +159,6 @@ impl Host {
             };
             waiting.insert(p.agent.clone(), why);
         }
-        waiting
+        (waiting, retries)
     }
 }

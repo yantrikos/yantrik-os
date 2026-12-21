@@ -44,6 +44,8 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { Socket } from "node:net";
+import { createInterface } from "node:readline";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 
 /** Where the bridge lives. Overridable for a checkout that is not installed. */
@@ -271,18 +273,65 @@ function builtinToolsOff(argv: string[] = process.argv): boolean {
 	return argv.includes("--no-builtin-tools") || argv.includes("-nbt");
 }
 
+// A private duplex fd from the desktop adapter, independent of Pi's
+// stdout, tools and approval dialogs. The adapter's death closes it.
+// Only legacy, unleased processes have no fd at startup.
+function executionGuard() {
+	const fd = process.env.YANTRIK_GUARD_FD;
+	delete process.env.YANTRIK_GUARD_FD;
+	if (!fd) return undefined;
+	const pending = new Map<string, (ok: boolean) => void>();
+	let serial = 0;
+	let socket: Socket;
+	try {
+		socket = new Socket({ fd: Number(fd), readable: true, writable: true });
+	} catch {
+		return async () => false;
+	}
+	socket.unref();
+	const close = () => {
+		for (const settle of pending.values()) settle(false);
+		socket.destroy();
+	};
+	socket.on("error", close);
+	socket.on("close", close);
+	const lines = createInterface({ input: socket });
+	lines.on("error", close);
+	lines.on("line", (line) => {
+		const [key, recorded] = line.split(" ");
+		pending.get(key)?.(recorded === "1");
+	});
+	return (kind: string) => new Promise<boolean>((resolve) => {
+		if (socket.destroyed || !socket.writable) return resolve(false);
+		const key = String(++serial);
+		const timer = setTimeout(() => settle(false), 2000);
+		function settle(ok: boolean) {
+			clearTimeout(timer);
+			pending.delete(key);
+			resolve(ok);
+		}
+		pending.set(key, settle);
+		socket.write(key + " " + kind + "\n");
+	});
+}
+
 export default function (pi: ExtensionAPI) {
+	const record = executionGuard();
 	// A gateway failure may cause Pi to ask for the message again while
 	// the adapter is frozen. Guard execution here, before even native tools
 	// run. Only a fresh prompt resets this guard, never an agent retry.
 	let called = false;
 	let interrupted = false;
-	pi.on("before_agent_start", () => {
+	pi.on("before_agent_start", async () => {
 		called = interrupted = false;
+		if (record) await record("guard_ready");
 	});
-	pi.on("tool_call", () => {
+	pi.on("tool_call", async () => {
 		if (interrupted) return { block: true, reason: "Check what finished before trying again." };
 		called = true;
+		if (record && !(await record("tool_guard"))) {
+			return { block: true, reason: "The desktop couldn’t record this action. It didn’t run." };
+		}
 	});
 	pi.on("message_end", ({ message }, ctx) => {
 		if (called && message.role === "assistant" && message.stopReason === "error") {

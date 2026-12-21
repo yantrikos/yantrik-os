@@ -19,7 +19,7 @@
 //! | `event(&id, &Event, Provenance)` | the host's `Chunk::Event` (`Reported`); anything the shell saw itself (`Verified`) |
 //! | `command_started / command_output / command_finished` | the agent terminal: `Jobs::on_output(agent, job, bytes)` and `Jobs::on_finish` (`Verified`, bytes as read off the PTY) |
 //! | `set_state(&id, State)` | the host (`HarnessGone`) and the approval card (`WaitingForYou`) |
-//! | `jobs_waiting(&[AgentId])` | the shell's tick: which agents have a terminal job at a prompt (`WaitingForYou`, #182) |
+//! | `sync_waits(jobs, offers, lines)` | the shell's tick: terminal prompts and personal retry offers (`WaitingForYou`, #182) |
 //! | `approval_asked / approval_answered / approval_settled` | `control_approvals`: a request carrying this agent's token, and how it came out ([`settle_approvals`]) |
 //! | `remove_agent(&id)` | Close |
 //!
@@ -187,8 +187,13 @@ impl Agents {
         self.lock().set_state(id, state)
     }
 
-    pub fn jobs_waiting(&self, waiting: &[AgentId]) {
-        self.lock().jobs_waiting(waiting)
+    pub fn sync_waits(
+        &self,
+        jobs: &[AgentId],
+        offers: &std::collections::HashMap<AgentId, String>,
+        lines: &std::collections::HashMap<AgentId, String>,
+    ) {
+        self.lock().sync_waits(jobs, offers, lines)
     }
 
     pub fn command_started(&self, id: &AgentId, job: &str, command: &str, cwd: &str) {
@@ -352,12 +357,16 @@ pub fn for_describe() -> serde_json::Value {
     // Read before the store's lock is taken: the terminal has its own.
     let running = crate::control_agent_terminal::running_jobs();
     let now = model::now();
-    store().read(|s| {
-        let counts = s.counts();
-        let agents: Vec<serde_json::Value> = s
+    store().read(|s| s.describe(&running, now))
+}
+
+impl Store {
+    fn describe(&self, running: &[(AgentId, serde_json::Value)], now: u64) -> serde_json::Value {
+        let counts = self.counts();
+        let agents: Vec<serde_json::Value> = self
             .list(Tab::All, None)
             .iter()
-            .filter_map(|id| s.agent(id).map(|a| (a, s.details(id).unwrap_or_default())))
+            .filter_map(|id| self.agent(id).map(|a| (a, self.details(id).unwrap_or_default())))
             .map(|(a, d)| {
                 let jobs: Vec<&serde_json::Value> =
                     running.iter().filter(|(agent, _)| agent == &a.meta.id).map(|(_, job)| job).collect();
@@ -368,7 +377,8 @@ pub fn for_describe() -> serde_json::Value {
                     "title": a.meta.title,
                     "state": a.state.key(),
                     "since": a.since,
-                    "status": a.status,
+                    "status": a.retry.as_ref().unwrap_or(&a.status),
+                    "retry_available": a.retry.is_some(),
                     // Waiting on the person: an approval card up for it, or one of its commands
                     // sitting at a prompt only the person can answer.
                     "needs_you": a.state == State::WaitingForYou || !a.pending_approvals.is_empty() || waiting_for_input,
@@ -389,7 +399,7 @@ pub fn for_describe() -> serde_json::Value {
                     "recipe": a.meta.recipe.as_ref().map(|r| serde_json::json!({ "id": r.id, "name": r.name })),
                     // Who it works for, as its row and its approval cards say it.
                     "on_behalf": a.meta.on_behalf(),
-                    "children": s.children_of(&a.meta.id),
+                    "children": self.children_of(&a.meta.id),
                     "turns": d.turns,
                     "calls": d.calls,
                     "failed_calls": d.failed_calls,
@@ -415,7 +425,7 @@ pub fn for_describe() -> serde_json::Value {
             "all": counts[3],
             "agents": agents,
         })
-    })
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -466,6 +476,28 @@ mod tests {
         // The person's own describe is unchanged.
         let theirs = for_describe();
         assert!(theirs.to_string().contains("Lunch with Sam, 12:30"));
+    }
+
+    #[test]
+    fn describe_shows_a_retry_without_its_press_key() {
+        let mut s = Store::new();
+        let id = AgentId("pi:c-retry".into());
+        s.open_turn(&id, "count");
+        let line = "Pi stopped before it started any action.";
+        let lines = [(id.clone(), line.into())].into();
+        s.sync_waits(&[], &[(id.clone(), "secret-key".into())].into(), &lines);
+        let view = s.describe(&[], model::now());
+        let row = &view["agents"][0];
+        assert_eq!(row["state"], "waiting_for_you");
+        assert_eq!(row["status"], line);
+        assert_eq!(row["needs_you"], true);
+        assert_eq!(row["retry_available"], true);
+        assert_eq!(view["needs_you"], 1);
+        assert!(!view.to_string().contains("secret-key"));
+        s.sync_waits(&[], &Default::default(), &lines);
+        let after = s.describe(&[], model::now());
+        assert_eq!(after["agents"][0]["retry_available"], false);
+        assert_eq!(after["needs_you"], 0);
     }
 
     /// `describe shell` → `agents`: each agent's id, mind, title and state, whether it needs the

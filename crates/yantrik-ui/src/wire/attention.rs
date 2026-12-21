@@ -24,6 +24,17 @@ pub fn read_agents(s: &crate::agents::Store, pending_cards: &BTreeSet<String>, j
         if a.pending_approvals.iter().any(|r| pending_cards.contains(r)) {
             out.agents_with_a_decision.insert(id.clone());
         }
+        if let Some(turn) = a.open_turn().filter(|_| a.retry.is_some()) {
+            out.agents_with_a_decision.insert(id.clone());
+            out.questions.push(AttentionItem {
+                key: DecisionKey::Retry { agent: id.clone(), turn: turn.n },
+                kind: DecisionKind::Retry,
+                verified_actor: None,
+                destination: Destination::Agents,
+                shown_at: Some(n as u64),
+                deadline: None,
+            });
+        }
         for turn in &a.turns {
             for item in &turn.items {
                 let Item::Question(q) = item else { continue };

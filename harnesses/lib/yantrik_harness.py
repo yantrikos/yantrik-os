@@ -544,6 +544,20 @@ class Turn:
             event["exit_code"] = int(exit_code)
         return self._event(event)
 
+    def guard(self, kind: str) -> bool:
+        """A pre-execution write must be acknowledged now. Never queue it for resume."""
+        if kind not in ("guard_ready", "tool_guard") or not self._wire.acquire(timeout=0.15):
+            return False
+        try:
+            if not self.lease or self.away or self.closed or self.dropped or self.cancelled.is_set():
+                return False
+            reply = self.harness._guard_call({**self.credentials(), "event": {"kind": kind}}) or {}
+            return reply.get("recorded") == kind and reply.get("generation") == self.lease["generation"]
+        except HarnessError:
+            return False
+        finally:
+            self._wire.release()
+
     def restart_reply(self) -> bool:
         """Pi started this answer again. Keep the boundary in order with the text."""
         with self._lock:
@@ -1034,15 +1048,17 @@ class Harness:
             result = self._call(POLL, {"session": self.session, "claim": claim}) or {}
         except HarnessError:
             receipt = self._call(POLL, {"session": self.session, "claim_status": claim}) or {}
-            if receipt.get("claimed") != offer["turn_id"] or receipt.get("generation") != 1:
+            generation = receipt.get("generation")
+            if receipt.get("claimed") != offer["turn_id"] or not isinstance(generation, int) or generation < 1:
                 raise
             # Receipt only. We never handed this prompt to the tool loop.
             self._call(FAIL, {"session": self.session, "turn_id": offer["turn_id"],
-                              "lease": {"generation": 1, "proof": proof},
+                              "lease": {"generation": generation, "proof": proof},
                               "error": "The assignment was lost before Pi received it."})
             return {}
-        if result.get("turn_id") == offer.get("turn_id") and result.get("generation") == 1:
-            result["_lease"] = {"proof": proof, "generation": 1, "agent_token": result["agent_token"]}
+        generation = result.get("generation")
+        if result.get("turn_id") == offer.get("turn_id") and isinstance(generation, int) and generation > 0:
+            result["_lease"] = {"proof": proof, "generation": generation, "agent_token": result["agent_token"]}
         return result
 
     def _resume_list(self) -> List[Dict[str, Any]]:
@@ -1122,6 +1138,11 @@ class Harness:
                 if end is not None:
                     self._close(turn, error=end[0])
         return kept
+
+    def _guard_call(self, params: Dict[str, Any]) -> Any:
+        # Separate from the long poll. Its socket must remain interruptible.
+        address = self.address or getattr(self, "_resolved", None) or socket_path()
+        return call(address, EVENT, params, timeout=1.5) if address else None
 
     def _call(self, method: str, params: Dict[str, Any], timeout: Optional[float] = None) -> Any:
         address = self.address or getattr(self, "_resolved", None) or socket_path()

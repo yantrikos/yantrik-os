@@ -199,6 +199,24 @@ class PiLeaseTests(unittest.TestCase):
         self.assertEqual([m for m, _ in calls], [yantrik_harness.EVENT, yantrik_harness.FAIL])
         self.assertIn("Check what finished", calls[-1][1]["error"])
 
+    def test_guard_never_buffers_or_accepts_a_stale_generation(self):
+        t = yantrik_harness.Turn(self.h, "new", 7, "private", agent_token="agent")
+        t.lease = {"proof": "fresh", "generation": 2, "agent_token": "agent"}
+        calls = []
+
+        def record(params):
+            calls.append(params)
+            return {"recorded": "tool_guard", "generation": len(calls)}
+
+        self.h._guard_call = record
+        self.assertFalse(t.guard("tool_guard"))
+        self.assertTrue(t.guard("tool_guard"))
+        self.assertEqual(calls[0]["lease"], t.lease)
+        self.assertNotIn("private", str(calls))
+        t.away = True
+        self.assertFalse(t.guard("tool_guard"))
+        self.assertEqual(len(calls), 2)
+
     def test_lost_claim_looks_up_and_closes_once_without_a_second_dispatch(self):
         calls = []
 

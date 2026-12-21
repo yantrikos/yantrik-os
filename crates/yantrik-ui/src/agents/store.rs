@@ -210,6 +210,7 @@ impl Store {
                     approvals_answered: 0,
                     pending_approvals: Vec::new(),
                     job_waits: false,
+                    retry: None,
                     seq,
                     touched: now,
                     next_turn: 1,
@@ -365,44 +366,45 @@ impl Store {
         self.mark(i);
     }
 
-    /// Which agents have a terminal job sitting at its prompt, as the shell's tick sees it
+    /// Terminal prompts and personal retries, as the shell's tick sees them
     /// (#182). A job waiting on the person's keyboard waits on the person exactly like an
     /// approval card does, and the list sorts the two alike: an agent with any job waiting goes
     /// to `WaitingForYou`, and comes back when none waits by the same rule a settled card uses.
     /// A repeated unchanged report changes nothing — the tick runs four times a second, and a
     /// job still waiting is not news, so it neither re-stamps `since` nor redraws the row.
-    pub fn jobs_waiting(&mut self, waiting: &[AgentId]) {
-        for id in waiting {
+    pub fn sync_waits(
+        &mut self,
+        jobs: &[AgentId],
+        offers: &std::collections::HashMap<AgentId, String>,
+        lines: &std::collections::HashMap<AgentId, String>,
+    ) {
+        for id in jobs {
             self.known(id);
         }
         let now = self.now();
         for i in 0..self.agents.len() {
-            let waits = waiting.contains(&self.agents[i].meta.id);
             let agent = &mut self.agents[i];
-            if waits {
-                if agent.job_waits && agent.state == State::WaitingForYou {
-                    continue;
-                }
-                agent.job_waits = true;
-                set_state(agent, State::WaitingForYou, now);
-            } else if agent.job_waits {
-                agent.job_waits = false;
-                // The card's own rule for coming back, with nothing left holding the row.
-                if agent.state == State::WaitingForYou && agent.pending_approvals.is_empty() {
-                    let next = if agent.cards().any(Card::running) {
-                        State::RunningTool
-                    } else if agent.open_turn().is_some() {
-                        State::Thinking
-                    } else {
-                        State::Idle
-                    };
-                    set_state(agent, next, now);
-                }
-            } else {
+            let id = &agent.meta.id;
+            let job = jobs.contains(id);
+            let retry = if offers.contains_key(id) && agent.open_turn().is_some() { lines.get(id) } else { None };
+            let waits = job || retry.is_some();
+            if agent.job_waits == job && agent.retry.as_ref() == retry && (!waits || agent.state == State::WaitingForYou) {
                 continue;
+            }
+            agent.job_waits = job;
+            agent.retry = retry.cloned();
+            if waits {
+                set_state(agent, State::WaitingForYou, now);
+            } else {
+                back_to_work(agent, now);
             }
             self.mark(i);
         }
+    }
+
+    #[cfg(test)]
+    fn jobs_waiting(&mut self, jobs: &[AgentId]) {
+        self.sync_waits(jobs, &Default::default(), &Default::default());
     }
 
     // ── Beyond the five: what the text path and the approval card add ──
@@ -708,7 +710,7 @@ impl RowKey {
 /// Whether the person still owes this agent an answer: an approval, a job at its prompt (#182),
 /// or a question it asked.
 pub(super) fn waits_on_person(agent: &Agent) -> bool {
-    !agent.pending_approvals.is_empty() || agent.job_waits || agent.waiting_questions().next().is_some()
+    !agent.pending_approvals.is_empty() || agent.job_waits || agent.retry.is_some() || agent.waiting_questions().next().is_some()
 }
 
 /// Back to work once nothing holds the row on the person.
@@ -1163,6 +1165,7 @@ fn append(items: &mut Vec<Item>, delta: &str, thinking: bool) {
 /// answer has nowhere to go. Left open, the card kept its buttons and a click was refused (VM 520,
 /// 4 October: two identical Erase cards, one of them dead, and no telling which).
 fn settle_turn(agent: &mut Agent, ok: bool, now: u64, note: Option<&str>) {
+    agent.retry = None;
     let Some(turn) = agent.turns.last_mut().filter(|t| t.open()) else { return };
     for card in turn.cards_mut() {
         if card.running() && card.provenance == Provenance::Reported {
@@ -1782,6 +1785,7 @@ fn parse(text: &str, now: u64) -> Option<Agent> {
         // A job that waited before a restart is not waiting now: nothing survived to hold the
         // prompt. The shell's next tick says otherwise if one somehow is.
         job_waits: false,
+        retry: None,
         seq: 0,
         touched: record.touched,
         next_turn: record.next_turn,
