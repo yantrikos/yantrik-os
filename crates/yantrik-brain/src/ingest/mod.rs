@@ -18,4 +18,4 @@ mod tests_inert;
 mod tests_take;
 
 pub use signal::{Authenticated, Labels, Privacy, Sender, Signal};
-pub use take::{migrate, take};
+pub use take::{migrate, take, take_gated, Always, CommitGate};

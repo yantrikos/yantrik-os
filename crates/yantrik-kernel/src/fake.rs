@@ -39,6 +39,8 @@ pub struct Fake {
     pub syncs: Cell<usize>,
     pub pendings: Cell<usize>,
     pub acks: Cell<usize>,
+    /// Every call takes this long.
+    pub delay: Cell<std::time::Duration>,
 }
 
 impl Fake {
@@ -53,20 +55,30 @@ impl Fake {
     }
 }
 
+impl Fake {
+    fn slow(&self) {
+        std::thread::sleep(self.delay.get());
+    }
+}
+
 impl Adapter for Fake {
     fn describe(&self) -> Result<Described> {
+        self.slow();
         self.describes.set(self.describes.get() + 1);
-        Ok(Described { system: "fake".into(), enabled: self.enabled.get() })
+        Ok(Described::bare("fake", self.enabled.get()))
     }
     fn sync(&self) -> Result<Synced> {
+        self.slow();
         self.syncs.set(self.syncs.get() + 1);
-        Ok(Synced { ran: true, more: false, new_signals: 0 })
+        Ok(Synced { state: crate::SyncState::Read, more: false, new_signals: 0 })
     }
     fn pending(&self, limit: usize) -> Result<Pending> {
+        self.slow();
         self.pendings.set(self.pendings.get() + 1);
         Ok(Pending { signals: self.held.borrow().iter().take(limit).cloned().collect(), unreadable: self.unreadable.get() })
     }
     fn ack(&self, identities: &[String]) -> Result<usize> {
+        self.slow();
         self.acks.set(self.acks.get() + 1);
         if self.drop_ack.get() {
             return Err(Error("the acknowledgement was lost".into()));

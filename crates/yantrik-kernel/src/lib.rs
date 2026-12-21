@@ -3,8 +3,8 @@
 //! brain's one ingestion.
 //!
 //! A library with no UI. Nothing here acts: an adapter only reads, the ingestion only records, and
-//! nothing in this crate starts work, calls a model or sends anything. Nothing calls the pump yet;
-//! the shell's timer and the Settings switch come with the next part.
+//! nothing in this crate starts work, calls a model or sends anything. The shell's
+//! door to it is `yantrik_companion::mail_sense`.
 //!
 //! Nothing here logs an address, a subject, an identity or an error's text above debug level.
 
@@ -19,6 +19,6 @@ mod tests_mail;
 #[cfg(test)]
 mod tests_pump;
 
-pub use adapter::{Adapter, Described, Error, Pending, Result, Synced};
-pub use mail::{MailAdapter, Rpc};
-pub use pump::{pump, Budget, Report, Step, Stop};
+pub use adapter::{Adapter, Described, Error, Pending, Result, SyncState, Synced, Vouch};
+pub use mail::{Bounded, MailAdapter, Names, Rpc};
+pub use pump::{busy_waits, pump, pump_with, Budget, Run, Whole, Deadline, Report, Step, Stop};

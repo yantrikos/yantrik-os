@@ -96,6 +96,11 @@ pub struct UserSettings {
     /// mode it will fall back to; see `mind_mode::persist`.
     #[serde(default)]
     pub mind_mode: String,
+    /// The mail sense's switch as the shell last knew it: `off`, `turning_on`, `on` or `turning_off`
+    /// (`control_mail_sense`). Empty is `off`. The truth is the mail service's; this is the mirror
+    /// that tells the shell whether to call it at all.
+    #[serde(default)]
+    pub mail_sense: String,
     /// Where an app a mind opens goes: into Mind View, a desktop of the mind's own inside one
     /// window (#239), or onto the person's desktop over whatever they were doing.
     ///
@@ -130,6 +135,7 @@ impl Default for UserSettings {
             // The behaviour that shipped before modes existed, so an upgrade changes nothing
             // about a machine somebody already trusts.
             mind_mode: "ask".into(),
+            mail_sense: String::new(),
             minds_open_in_mind_view: true,
         }
     }
@@ -367,6 +373,27 @@ pub fn set_mind_mode(mode: &str) {
     }
     settings.mind_mode = mode.to_string();
     save(&settings);
+}
+
+/// The mail sense's mirror (`control_mail_sense`): empty or a word.
+pub fn mail_sense() -> String {
+    match LIVE.get().and_then(|s| s.lock().ok()) {
+        Some(settings) => settings.mail_sense.clone(),
+        None => load().mail_sense,
+    }
+}
+
+/// Record the mirror. The live copy changes even where the file cannot be written.
+pub fn set_mail_sense(word: &str) -> Result<(), String> {
+    if let Some(shared) = LIVE.get() {
+        if let Ok(mut settings) = shared.lock() {
+            settings.mail_sense = word.to_string();
+        }
+        return persist(shared);
+    }
+    let mut settings = load();
+    settings.mail_sense = word.to_string();
+    save(&settings)
 }
 
 /// Whether apps a mind opens go into Mind View rather than onto the person's desktop.

@@ -7,7 +7,7 @@
 //! The group key is a hash of the account and `thread_id`: the hash, never the text.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use yantrik_brain::ingest::{Authenticated, Labels, Privacy, Sender, Signal};
 use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
 
-use crate::adapter::{Adapter, Described, Error, Pending, Result, Synced};
+use crate::adapter::{Adapter, Described, Error, Pending, Result, SyncState, Synced, Vouch};
 
 /// How long `email.sync` may take: it reads a mailbox over the network.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -31,23 +31,74 @@ impl Rpc for yantrik_ipc_transport::SyncRpcClient {
     }
 }
 
-pub struct MailAdapter<R: Rpc> {
-    rpc: R,
-    /// Which service identity each brain identity stands for, from the last `pending`.
-    names: Mutex<HashMap<String, String>>,
+/// The shell's client with a limit in wall time: the socket's timeout bounds each read, so a service
+/// that answers a byte at a time could hold a call far longer. The call runs on a thread of its own and
+/// is given up on after `wall`; the thread ends by the socket's own timeout.
+pub struct Bounded {
+    client: Arc<yantrik_ipc_transport::SyncRpcClient>,
+    wall: Duration,
 }
 
-impl MailAdapter<yantrik_ipc_transport::SyncRpcClient> {
+impl Rpc for Bounded {
+    fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let (tx, rx) = mpsc::channel();
+        let (client, name) = (self.client.clone(), method.to_string());
+        std::thread::Builder::new()
+            .name("yos-mail-call".into())
+            .spawn(move || {
+                let _ = tx.send(client.call(&name, params).map_err(|e| Error(e.message)));
+            })
+            .map_err(|_| Error("a call could not be started".into()))?;
+        rx.recv_timeout(self.wall).unwrap_or_else(|_| Err(Error("the call took longer than its limit".into())))
+    }
+}
+
+/// Which service identity each brain identity stands for, until it is acknowledged. A caller that keeps
+/// it for a run lets a later adapter acknowledge what an earlier one offered.
+pub type Names = Arc<Mutex<HashMap<String, String>>>;
+
+pub struct MailAdapter<R: Rpc> {
+    rpc: R,
+    names: Names,
+}
+
+impl MailAdapter<Bounded> {
     /// Over the email service's socket. Answers only inside the shell's process: the service
     /// refuses anyone else.
     pub fn for_email_service() -> Self {
-        Self::new(yantrik_ipc_transport::SyncRpcClient::for_service("email").with_timeout(SYNC_TIMEOUT))
+        Self::with_timeout(SYNC_TIMEOUT)
+    }
+
+    /// As [`for_email_service`](Self::for_email_service), with `timeout` for every call. The client
+    /// is pinned to the installed `email-service` helper, which it starts if it is not running.
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self::with_timeout_and_names(timeout, Names::default())
+    }
+
+    /// As [`with_timeout`](Self::with_timeout), sharing `names` with the caller.
+    pub fn with_timeout_and_names(timeout: Duration, names: Names) -> Self {
+        let client = yantrik_ipc_transport::SyncRpcClient::for_service("email")
+            .with_timeout(timeout)
+            .expecting_installed_helper("email-service");
+        Self::with_names(Bounded { client: Arc::new(client), wall: timeout }, names)
     }
 }
 
 impl<R: Rpc> MailAdapter<R> {
     pub fn new(rpc: R) -> Self {
-        MailAdapter { rpc, names: Mutex::new(HashMap::new()) }
+        Self::with_names(rpc, Names::default())
+    }
+
+    pub fn with_names(rpc: R, names: Names) -> Self {
+        MailAdapter { rpc, names }
+    }
+
+    /// The person's switch, in the service: on or off. Not part of [`Adapter`], which never acts;
+    /// only the shell's switch calls it. Answers what the service now holds. Turning it off clears
+    /// the service's index.
+    pub fn set_enabled(&self, on: bool) -> Result<bool> {
+        let v = self.rpc.call(method::ADAPTER_SET_ENABLED, json!({ "on": on }))?;
+        v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))
     }
 }
 
@@ -119,16 +170,36 @@ fn bad(what: &str) -> Error {
 impl<R: Rpc> Adapter for MailAdapter<R> {
     fn describe(&self) -> Result<Described> {
         let v = self.rpc.call(method::ADAPTER_DESCRIBE, json!({}))?;
+        let enabled = v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))?;
+        let list: &[Value] = v["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         Ok(Described {
             system: v["system"].as_str().unwrap_or("mail").to_string(),
-            enabled: v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))?,
+            enabled,
+            accounts: list.len(),
+            last_sync: list.iter().filter_map(|a| a["last_sync"].as_i64()).max(),
+            trouble: list.iter().any(|a| !a["last_error"].is_null()),
+            // A name outside the allow-list is `other`; the name itself goes no further.
+            vouching: list
+                .iter()
+                .map(|a| match a["vouching"]["profile"].as_str() {
+                    Some("hostinger") => Vouch::Hostinger,
+                    Some(_) => Vouch::Other,
+                    None => Vouch::None,
+                })
+                .collect(),
         })
     }
 
     fn sync(&self) -> Result<Synced> {
         let v = self.rpc.call(method::SYNC, json!({}))?;
+        let state = match v["status"].as_str() {
+            Some("ok") => SyncState::Read,
+            Some("restarted") => SyncState::Restarted,
+            Some("disabled") => SyncState::Off,
+            _ => return Err(bad("`status`")),
+        };
         Ok(Synced {
-            ran: v["status"] == "ok",
+            state,
             more: v["more"].as_bool().unwrap_or(false),
             new_signals: v["new_signals"].as_u64().unwrap_or(0) as usize,
         })
@@ -140,7 +211,6 @@ impl<R: Rpc> Adapter for MailAdapter<R> {
         let mut out = Vec::with_capacity(list.len());
         let mut unreadable = 0;
         let mut names = self.names.lock().unwrap_or_else(|p| p.into_inner());
-        names.clear();
         for item in list.iter().take(limit) {
             // One that cannot be read is not offered and not acknowledged: it must not hold up the rest.
             let Ok(m) = serde_json::from_value::<MailSignal>(item.clone()) else {
@@ -167,6 +237,11 @@ impl<R: Rpc> Adapter for MailAdapter<R> {
             return Ok(0);
         }
         let v = self.rpc.call(method::ACK, json!({ "identities": named }))?;
-        Ok(v["acked"].as_u64().ok_or_else(|| bad("`acked`"))? as usize)
+        let acked = v["acked"].as_u64().ok_or_else(|| bad("`acked`"))? as usize;
+        let mut names = self.names.lock().unwrap_or_else(|p| p.into_inner());
+        for i in identities {
+            names.remove(i);
+        }
+        Ok(acked)
     }
 }

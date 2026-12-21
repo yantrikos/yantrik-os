@@ -2,9 +2,10 @@ use yantrik_brain::agenda::{store, Switches};
 use crate::Adapter;
 
 use crate::fake::*;
-use crate::pump::{pump, Budget, Step, Stop};
+use crate::pump::{pump, Budget, Run, Step, Stop};
+use yantrik_brain::ingest::CommitGate;
 
-const ONE: Budget = Budget { batches: 10, sync_due: true };
+const ONE: Budget = Budget { batches: 10, sync_due: true, deadline: None, describe: true };
 
 fn three() -> Fake {
     Fake::holding(vec![sig("a", "g1"), sig("b", "g1"), sig("c", "g2")])
@@ -86,7 +87,7 @@ fn a_disabled_adapter_is_neither_synced_nor_asked_for_pending() {
 fn the_budget_of_batches_bounds_a_pump_and_the_next_one_continues() {
     let c = mem();
     let f = Fake::holding((0..500).map(|i| sig(&format!("m{i:03}"), &format!("g{}", i % 7))).collect());
-    let budget = Budget { batches: 3, sync_due: false };
+    let budget = Budget { batches: 3, sync_due: false, deadline: None, describe: true };
     let r = pump(&c, NOW, ON, &f, budget);
     assert_eq!((r.stop, r.batches, r.taken, r.acked), (Stop::Budget, 3, 150, 150));
     assert_eq!(f.held.borrow().len(), 350);
@@ -122,7 +123,7 @@ fn only_what_the_ingestion_returned_is_acknowledged() {
     }
     let c = mem();
     let m = Meddler(Fake::holding(vec![sig("a", "g"), sig("b", "g"), sig("a", "g")]));
-    let r = pump(&c, NOW, ON, &m, Budget { batches: 1, sync_due: false });
+    let r = pump(&c, NOW, ON, &m, Budget { batches: 1, sync_due: false, deadline: None, describe: true });
     assert_eq!(r.taken, 2, "the repeated identity is named once");
 }
 
@@ -189,7 +190,7 @@ fn an_ack_that_settles_nothing_stops_and_a_partial_one_goes_on() {
     assert_eq!(pump(&c, NOW + 1.0, ON, &f, ONE).stop, Stop::Empty);
     let c = mem();
     let f = Fake::holding((0..120).map(|i| sig(&format!("m{i:03}"), "g")).collect());
-    let r = pump(&c, NOW, ON, &f, Budget { batches: 5, sync_due: false });
+    let r = pump(&c, NOW, ON, &f, Budget { batches: 5, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.acked, r.stop), (120, Stop::Empty));
 }
 
@@ -215,11 +216,179 @@ fn a_partial_acknowledgement_carries_on_and_the_totals_add_up() {
     let c = mem();
     let f = Fake::holding((0..5).map(|i| sig(&format!("m{i}"), "g")).collect());
     f.settle_at_most.set(Some(1));
-    let r = pump(&c, NOW, ON, &f, Budget { batches: 10, sync_due: false });
+    let r = pump(&c, NOW, ON, &f, Budget { batches: 10, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.batches, r.acked, r.stop), (5, 5, Stop::Empty));
     assert_eq!(r.taken, 5 + 4 + 3 + 2 + 1, "each batch offers the rest again");
     assert!(f.held.borrow().is_empty());
     assert_eq!((count(&c, "signals_taken"), count(&c, "agenda"), count(&c, "agenda_evidence")), (5, 1, 5));
-    let r = pump(&c, NOW + 1.0, ON, &f, Budget { batches: 2, sync_due: false });
+    let r = pump(&c, NOW + 1.0, ON, &f, Budget { batches: 2, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.batches, r.stop), (0, Stop::Empty));
+}
+
+/// A deadline: a step that calls the adapter is not begun unless a whole call fits before it, so
+/// the pump returns by the deadline with its own stop, and a later pump carries on.
+#[test]
+fn a_deadline_stops_the_pump_before_it_is_late_and_the_next_one_carries_on() {
+    use crate::pump::Deadline;
+    use std::time::{Duration, Instant};
+    let c = mem();
+    let f = three();
+    f.delay.set(Duration::from_millis(90));
+    let call = Duration::from_millis(100);
+    let started = Instant::now();
+    let budget = Budget { batches: 10, sync_due: false, deadline: Some(Deadline { at: started + Duration::from_millis(200), call }), describe: true };
+    let r = pump(&c, NOW, ON, &f, budget);
+    assert_eq!(r.stop, Stop::Deadline);
+    assert!(started.elapsed() < Duration::from_millis(260), "returned by the deadline: {:?}", started.elapsed());
+    assert_eq!(f.held_identities().len(), 3, "nothing was acknowledged");
+    f.delay.set(Duration::ZERO);
+    let r = pump(&c, NOW + 60.0, ON, &f, ONE);
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    // A deadline already past: the adapter is not asked at all.
+    let g = three();
+    let past = Budget { batches: 10, sync_due: true, deadline: Some(Deadline { at: Instant::now(), call }), describe: true };
+    assert_eq!(pump(&c, NOW, ON, &g, past).stop, Stop::Deadline);
+    assert_eq!((g.describes.get(), g.pendings.get()), (0, 0));
+}
+
+/// A pump that leaves `describe` out spends no call on it; one that cannot fit the acknowledgement
+/// takes nothing, so what it took is never left unsettled for want of time.
+#[test]
+fn a_pump_without_describe_asks_none_and_takes_only_what_it_can_acknowledge() {
+    use crate::pump::Deadline;
+    use std::time::{Duration, Instant};
+    let c = mem();
+    let f = three();
+    let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
+    assert_eq!(pump(&c, NOW, ON, &f, budget).stop, Stop::Empty);
+    assert_eq!(f.describes.get(), 0);
+    // Room for the listing and no more: nothing is taken, nothing is in the agenda.
+    let g = three();
+    g.delay.set(Duration::from_millis(60));
+    let call = Duration::from_millis(100);
+    let d = mem();
+    let budget = Budget { batches: 10, sync_due: false, deadline: Some(Deadline { at: Instant::now() + Duration::from_millis(150), call }), describe: false };
+    let r = pump(&d, NOW, ON, &g, budget);
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Deadline, 0, 0));
+    assert_eq!(count(&d, "agenda"), 0);
+}
+
+/// A pump told it may no longer act asks nothing more, takes nothing more and drops what it held. A batch it had
+/// taken and not acknowledged when the reset came is offered again by the adapter, and `take` ignores what is
+/// already in the agenda: the next pump settles it and the agenda is exactly what one pump would have made.
+#[test]
+fn a_cancelled_pump_drops_what_it_holds_and_the_batch_it_took_is_offered_again_and_changes_nothing() {
+    use crate::pump::pump_with;
+    use std::cell::Cell;
+    let c = mem();
+    let f = three();
+    let asked = Cell::new(0);
+    // `still` is asked: at the start, before the carry's ack, before pending, before take, and (the fifth time)
+    // before the ack of what was taken.
+    let still = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 5
+    };
+    let mut owed = vec!["carried-before".to_string()];
+    let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
+    // The carry is acknowledged first: fine, it names nothing the fake holds, and settles nothing.
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &Gone(still));
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Cancelled, 3, 0));
+    assert!(owed.is_empty(), "what it held is dropped, not carried");
+    assert_eq!(f.held_identities().len(), 3, "nothing was acknowledged");
+    let after_first = dump_all(&c);
+    assert_eq!(count(&c, "agenda"), 2);
+    // Never asked again once it said no.
+    let g = three();
+    let r = pump_with(&c, NOW, ON, &g, budget, &mut Vec::new(), &Gone(|| false));
+    assert_eq!((r.stop, g.pendings.get(), g.acks.get(), g.describes.get()), (Stop::Cancelled, 0, 0, 0));
+    // The next pump is offered the same three, `take` ignores them, and they are settled.
+    let r = pump(&c, NOW, ON, &f, budget);
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    assert_eq!(dump_all(&c), after_first, "the agenda is what the first pump made, once");
+}
+
+/// A run whose `still` is a closure of the test's; its commits always run.
+struct Gone<F: Fn() -> bool>(F);
+
+impl<F: Fn() -> bool> CommitGate for Gone<F> {
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool> {
+        commit().map(|()| true)
+    }
+}
+
+impl<F: Fn() -> bool> Run for Gone<F> {
+    fn still(&self) -> bool {
+        (self.0)()
+    }
+    fn watcher(&self) -> Box<dyn Fn() -> bool> {
+        Box::new(|| true)
+    }
+}
+
+/// A run that refuses the commit (a reset landed between the check and the commit) or lets it through.
+struct Gate(std::cell::Cell<bool>);
+
+impl CommitGate for Gate {
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool> {
+        if self.0.get() {
+            commit().map(|()| true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+impl Run for Gate {
+    fn still(&self) -> bool {
+        true
+    }
+    fn watcher(&self) -> Box<dyn Fn() -> bool> {
+        Box::new(|| true)
+    }
+}
+
+/// 1 (round 5). A commit the gate refuses writes nothing: no agenda row, no `signals_taken`, nothing acknowledged,
+/// nothing carried. A commit the gate lets through is whole: the rows and the pump's own count agree.
+#[test]
+fn a_refused_commit_writes_nothing_and_a_permitted_one_is_whole() {
+    use crate::pump::pump_with;
+    let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
+    let c = mem();
+    let f = three();
+    let mut owed = Vec::new();
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &Gate(std::cell::Cell::new(false)));
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Cancelled, 0, 0));
+    assert_eq!((count(&c, "agenda"), count(&c, "signals_taken"), count(&c, "agenda_evidence")), (0, 0, 0));
+    assert!(owed.is_empty() && f.acks.get() == 0 && f.held_identities().len() == 3);
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &Gate(std::cell::Cell::new(true)));
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    assert_eq!((count(&c, "signals_taken") as usize, count(&c, "agenda") as usize), (r.taken, 2), "rows and the pump's count agree");
+}
+
+/// 2 (round 5). A take that panics leaves the connection's wait and this thread's deadline as they were, and the
+/// next bounded take behaves.
+#[test]
+fn a_take_that_unwinds_puts_the_connections_wait_and_the_deadline_back() {
+    use crate::pump::{pump_with, Deadline};
+    use std::time::{Duration, Instant};
+    let c = mem();
+    c.busy_timeout(Duration::from_millis(1234)).unwrap();
+    let budget = || Budget { batches: 3, sync_due: false, deadline: Some(Deadline { at: Instant::now() + Duration::from_secs(30), call: Duration::from_millis(1) }), describe: false };
+    // One identity under two namespaces in a batch: the ingestion's own debug assertion panics.
+    let mut a = sig("same", "g1");
+    let mut b = sig("same", "g2");
+    a.namespace = "mail/one".into();
+    b.namespace = "mail/two".into();
+    let bad = Fake::holding(vec![a, b]);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pump_with(&c, NOW, ON, &bad, budget(), &mut Vec::new(), &crate::pump::Whole)));
+    assert!(unwound.is_err(), "the take panicked");
+    let wait: i64 = c.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+    assert_eq!(wait, 1234, "the connection's own wait is back");
+    assert!(!crate::pump::take_deadline_set(), "and no deadline is left on the thread");
+    // The next bounded take behaves.
+    let f = three();
+    let r = pump_with(&c, NOW, ON, &f, budget(), &mut Vec::new(), &crate::pump::Whole);
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    assert_eq!(c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 1234);
 }
