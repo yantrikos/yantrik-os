@@ -130,7 +130,7 @@ pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<En
     // While a question waits its card is what the reply is waiting on; a second line saying so
     // would only repeat it.
     let asking = out.iter().any(|e| matches!(e, Entry::Question { waiting: true, .. }));
-    if let Some(live) = live.filter(|_| !asking) {
+    if let Some(live) = live.filter(|_| !asking && a.retry.is_none()) {
         let steps: Vec<Step> = steps.into_iter().map(|(_, step)| step).collect();
         out.push(Entry::Status(lens_steps::current_line(&steps, live)));
     }
@@ -379,6 +379,7 @@ mod tests {
             approvals_answered: 0,
             pending_approvals: Vec::new(),
             job_waits: false,
+            retry: None,
             seq: 0,
             touched: 100,
             next_turn: 2,

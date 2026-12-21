@@ -672,7 +672,7 @@ export component DesktopScreen inherits Rectangle {
     lens := IntentLens {
         is-open: root.lens-open;
         input-text <=> root.lens-input-text;
-        is-thinking: root.is-thinking;
+        is-thinking: root.is-thinking && root.personal-retry-key == "";
         results: root.lens-results;
         companion-status: root.companion-status;
         companion-online: root.companion-online;

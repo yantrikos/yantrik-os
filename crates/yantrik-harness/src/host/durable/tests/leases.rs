@@ -534,7 +534,7 @@ fn second_death_cannot_offer_a_third_attempt() {
     assert_eq!(job["generation"], 2);
     desk.live.store(false, Ordering::SeqCst);
     assert!(h.retry_offers().is_empty());
-    assert_eq!(crate::collect(rx).unwrap_err(), "It stopped again.");
+    assert_eq!(crate::collect(rx).unwrap_err(), "Pi stopped again. Start a new task to try again.");
     assert!(h.run_store().unwrap().queued_inputs().unwrap().is_empty());
 }
 

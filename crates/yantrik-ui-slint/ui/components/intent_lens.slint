@@ -485,7 +485,7 @@ export component ApprovalCard inherits Rectangle {
                         font-weight: Theme.fw-body-strong;
                         wrap: word-wrap;
                     }
-                    Text {
+                    if root.data.claim != "" : Text {
                         text: root.data.claim + " · not verified";
                         color: Theme.role-needs-you;
                         font-size: Theme.fs-caption;
@@ -2343,7 +2343,7 @@ export component IntentLens inherits Rectangle {
 
                 // While the run waits on a question, the reply box answers it: the question is
                 // said just above the box, so what Enter does is never a guess.
-                if root.composer-asks != "" : Rectangle {
+                if root.composer-asks != "" && root.composer-asks != root.personal-retry-line : Rectangle {
                     height: 32px;
                     background: Theme.chat-bar;
                     asks-line := Text {
@@ -2496,8 +2496,8 @@ export component IntentLens inherits Rectangle {
                     mode-label: root.mode-label;
                     destination: root.destination;
                     run-active: root.is-generating || root.live-runs > 0;
-                    mode: root.composer-mode;
-                    placeholder: root.composer-placeholder;
+                    mode: root.personal-retry-key != "" ? "retry" : root.composer-mode;
+                    placeholder: root.personal-retry-key != "" ? "Try again or stop to continue" : root.composer-placeholder;
                     mic => { root.mic-pressed(); }
                     mode-clicked => { root.mode-clicked(); }
                     escape => { root.close-lens(); }

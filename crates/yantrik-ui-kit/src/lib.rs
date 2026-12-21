@@ -921,15 +921,28 @@ mod consent_buttons_are_pointer_only {
 
     #[test]
     fn only_the_pointer_can_press_a_personal_retry() {
+        // A button somewhere in the file is insufficient. Follow each actual
+        // screen down to its status row, including the task page inside Agents.
+        let agents = read("crates/yantrik-ui-slint/ui/agents.slint");
+        let component = |name: &str| {
+            let start = format!("component {name} inherits ");
+            agents.split_once(start.as_str()).unwrap().1.split_once("\n}").unwrap().0
+        };
+        assert!(read("crates/yantrik-ui-slint/ui/app.slint").contains("AgentsScreen {"));
+        assert!(component("AgentsScreen").contains("if AgentsState.detail-open : TaskDetail {"));
+        assert!(component("AgentWindow").contains("AgentSession {"));
+        for page in ["TaskDetail", "AgentSession"] {
+            assert!(component(page).contains("if AgentsState.header.status != \"\" : TurnStatus {"), "{page}");
+        }
+        let status = component("TurnStatus");
+        assert!(status.contains("if AgentsState.retry-key != \"\" : YButton {"));
+        assert!(status.contains("AgentsState.retry-turn(AgentsState.retry-key)"));
         for (path, press) in [
             (
                 "crates/yantrik-ui-slint/ui/components/intent_lens.slint",
                 "root.personal-retry(root.personal-retry-key)",
             ),
-            (
-                "crates/yantrik-ui-slint/ui/agents.slint",
-                "AgentsState.retry-turn(AgentsState.retry-key)",
-            ),
+            ("crates/yantrik-ui-slint/ui/agents.slint", "AgentsState.retry-turn(AgentsState.retry-key)"),
         ] {
             let src = read(path);
             assert_eq!(src.matches(press).count(), 1, "one press path in {path}");

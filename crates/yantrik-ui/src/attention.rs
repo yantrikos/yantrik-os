@@ -16,6 +16,7 @@ pub enum DecisionKey {
     Approval(String),
     Question { agent: String, run: String, request: String },
     Job { agent: String, job: String },
+    Retry { agent: String, turn: u64 },
     Gateway(String),
     Recipe { recipe: String, execution: String, step: String },
 }
@@ -25,6 +26,7 @@ pub enum DecisionKey {
 pub enum Destination {
     Approval,
     Question,
+    Agents,
     Terminal,
     Gateway,
     Recipe,
@@ -35,6 +37,7 @@ impl Destination {
         match self {
             Destination::Approval => "approval",
             Destination::Question => "question",
+            Destination::Agents => "agents",
             Destination::Terminal => "terminal",
             Destination::Gateway => "gateway",
             Destination::Recipe => "recipe",
@@ -48,6 +51,7 @@ pub enum DecisionKind {
     CommandApproval,
     OtherApproval,
     Question,
+    Retry,
     GatewayChoice,
     Recipe,
     TerminalPrompt,
@@ -60,6 +64,7 @@ impl DecisionKind {
             DecisionKind::CommandApproval => "command_approval",
             DecisionKind::OtherApproval => "other_approval",
             DecisionKind::Question => "question",
+            DecisionKind::Retry => "retry",
             DecisionKind::GatewayChoice => "gateway_choice",
             DecisionKind::Recipe => "recipe",
             DecisionKind::TerminalPrompt => "terminal_prompt",
@@ -70,7 +75,7 @@ impl DecisionKind {
     pub fn priority(self) -> u8 {
         match self {
             DecisionKind::MailApproval | DecisionKind::CommandApproval | DecisionKind::OtherApproval => 1,
-            DecisionKind::Question | DecisionKind::GatewayChoice => 2,
+            DecisionKind::Question | DecisionKind::Retry | DecisionKind::GatewayChoice => 2,
             DecisionKind::Recipe | DecisionKind::TerminalPrompt => 3,
         }
     }
@@ -246,6 +251,7 @@ pub fn headline(item: &AttentionItem) -> String {
         (DecisionKind::MailApproval, _) => "An email needs your approval.".into(),
         (DecisionKind::CommandApproval, Some(n)) => format!("{n} needs permission to run a command."),
         (DecisionKind::CommandApproval, None) | (DecisionKind::OtherApproval, _) => "A request needs your approval.".into(),
+        (DecisionKind::Retry, _) => "Pi stopped. You can try again.".into(),
         (DecisionKind::Question, Some(n)) => format!("{n} has a question for you."),
         (DecisionKind::Question, None) => "A question needs your answer.".into(),
         (DecisionKind::GatewayChoice, _) => "Choose how to continue this answer.".into(),
@@ -261,6 +267,7 @@ pub fn action(item: &AttentionItem) -> &'static str {
         DecisionKind::MailApproval => "Review email",
         DecisionKind::CommandApproval | DecisionKind::OtherApproval => "Review request",
         DecisionKind::Question => "Answer",
+        DecisionKind::Retry => "Open the run",
         DecisionKind::GatewayChoice => "Review choices",
         DecisionKind::Recipe => "Review recipe",
         DecisionKind::TerminalPrompt => "Open terminal",

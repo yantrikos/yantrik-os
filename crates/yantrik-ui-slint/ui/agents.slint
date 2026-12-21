@@ -589,6 +589,24 @@ component ItemView inherits Rectangle {
     }
 }
 
+// Both the task page and the popped-out session must offer the same personal press.
+component TurnStatus inherits HorizontalLayout {
+    spacing: Theme.sp-2;
+    Text {
+        text: AgentsState.header.status;
+        color: Theme.text-secondary;
+        font-size: Theme.fs-caption;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    if AgentsState.retry-key != "" : YButton {
+        label: "Try again";
+        pointer-only: true;
+        clicked => { AgentsState.retry-turn(AgentsState.retry-key); }
+    }
+}
+
 // One agent's session: who and what, then everything that happened, then a box to say more.
 export component AgentSession inherits Rectangle {
     background: Theme.bg-card;
@@ -630,22 +648,7 @@ export component AgentSession inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if AgentsState.header.status != "" : HorizontalLayout {
-            spacing: Theme.sp-2;
-            Text {
-                text: AgentsState.header.status;
-                color: Theme.text-secondary;
-                font-size: Theme.fs-caption;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
-            if AgentsState.retry-key != "" : YButton {
-                label: "Try again";
-                pointer-only: true;
-                clicked => { AgentsState.retry-turn(AgentsState.retry-key); }
-            }
-        }
+        if AgentsState.header.status != "" : TurnStatus {}
         if AgentsState.header.note != "" : Text {
             text: AgentsState.header.note;
             color: Theme.text-dim;
@@ -1054,12 +1057,7 @@ component TaskDetail inherits Rectangle {
                             }
                         }
                     }
-                    if AgentsState.header.status != "" : Text {
-                        text: AgentsState.header.status;
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-caption;
-                        wrap: word-wrap;
-                    }
+                    if AgentsState.header.status != "" : TurnStatus {}
                 }
 
                 ChangesLedger {

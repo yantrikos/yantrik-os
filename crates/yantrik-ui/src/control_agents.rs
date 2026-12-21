@@ -501,6 +501,7 @@ pub fn read_agent(caller: &Caller, target: &AgentId, last: Option<&Value>) -> Re
             "agent": target,
             "mind": agent.meta.mind,
             "state": agent.state.key(),
+            "retry_available": agent.retry.is_some(),
             "needs_you": !agent.pending_approvals.is_empty() || agent.state == agents::State::WaitingForYou,
             "turns": agent.turns.len(),
             "text": transcript,

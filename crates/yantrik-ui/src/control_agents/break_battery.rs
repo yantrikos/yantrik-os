@@ -325,6 +325,12 @@ fn guarded_death(s: &mut Script, card: bool) -> Check {
         settle();
         assert_eq!(s.host.retry_offers(), [offer.clone()]);
         let stale = first["id"].as_str().unwrap();
+        let card = crate::approvals::card(stale).unwrap();
+        assert!(card.args.iter().any(|row| row.contains("request")), "the grant keeps its nonce");
+        let shown = crate::control_approvals::row_for(card);
+        assert!(shown.claim.is_empty() && shown.exactly.is_empty());
+        assert_eq!(shown.what.as_str(), "Sends the saved message to Pi once.");
+        assert!(shown.purpose.starts_with("Try again with Pi?"));
         crate::approvals::deny(stale)?;
         settle();
         assert!(crate::approvals::grant(stale).is_err());

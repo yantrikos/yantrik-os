@@ -119,8 +119,11 @@ desktop extensions with discovery disabled. A project extension could otherwise
 act before the guard. Custom commands or extensions, extra arguments, built-in
 tools, other versions and command-style prompts are outside this retry path.
 
-The bundled extension waits for a committed record before each tool runs. The
-adapter allows 150 ms for the turn lock and 1.5 seconds for the host call. The
+Pi can send `event/tool_start` first to show progress. Only the host's
+acknowledgement of a committed `tool_guard` lets the bundled extension run the
+tool. Either record rules out a retry if Pi stops.
+
+The adapter allows 150 ms for the turn lock and 1.5 seconds for the host call. The
 extension stops waiting at two seconds and refuses a missing or late answer with
 “The desktop couldn’t record this action. It didn’t run.” A disconnected guard
 refuses immediately. The guard never buffers permission to execute later.

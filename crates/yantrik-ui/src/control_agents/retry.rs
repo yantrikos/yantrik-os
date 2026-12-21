@@ -59,9 +59,7 @@ pub(super) fn ask_for(host: &Host, agent: AgentId) -> Result<Value, String> {
         return Err("A question about this retry is already open.".into());
     }
     let args = json!({"agent":agent.0,"retry":key,"request":yantrik_harness::random_hex(16)?});
-    let purpose = format!(
-        "Try again with {agent}? Pi stopped before it started any action. Pi will receive the saved message again."
-    );
+    let purpose = "Try again with Pi? Pi stopped before it started any action. Pi will receive the saved message again.";
     let card = approvals::request_worded(
         "Desktop control",
         approvals::Verified {
@@ -73,8 +71,8 @@ pub(super) fn ask_for(host: &Host, agent: AgentId) -> Result<Value, String> {
             app: "shell",
             action: ACTION,
             grade: "sensitive",
-            purpose: &purpose,
-            published: &purpose,
+            purpose,
+            published: purpose,
             target: "",
             explained: "",
         },

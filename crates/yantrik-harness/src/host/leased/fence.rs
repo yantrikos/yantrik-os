@@ -112,7 +112,7 @@ impl Host {
                     reason = if store.saw_action(run) {
                         "Pi stopped after it started an action. Check what finished before trying again."
                     } else if matches!(store.lease(run),Ok(Some(l)) if l.attempt_no>1) {
-                        "It stopped again."
+                        "Pi stopped again. Start a new task to try again."
                     } else {
                         "Pi stopped. Check what finished before trying again."
                     };
