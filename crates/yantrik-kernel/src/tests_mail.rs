@@ -75,7 +75,7 @@ fn no_text_of_a_mail_reaches_any_table() {
     let svc = Service::new(vec![mail(&format!("{MARK}-me-example-com"), 1, MARK), mail(&format!("{MARK}-me-example-com"), 2, MARK)]);
     let a = MailAdapter::new(&svc);
     let c = mem();
-    let r = pump(&c, NOW, ON, &a, Budget { batches: 5, sync_due: true, deadline: None });
+    let r = pump(&c, NOW, ON, &a, Budget { batches: 5, sync_due: true, deadline: None, describe: true });
     assert_eq!((r.taken, r.acked, r.stop), (2, 2, Stop::Empty));
     assert!(svc.pending.borrow().is_empty(), "the service's own identities were acknowledged");
     let all = dump_all(&c);
@@ -106,7 +106,7 @@ fn two_accounts_with_one_thread_text_are_two_groups_and_one_thread_is_one() {
     }
     let c = mem();
     let svc = Service::new(vec![a1, a2]);
-    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None });
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None, describe: true });
     assert_eq!(count(&c, "agenda"), 2);
 }
 
@@ -149,7 +149,7 @@ fn a_service_with_the_adapter_off_is_not_synced_or_asked_for_pending() {
     let mut svc = Service::new(vec![mail("a", 1, "t")]);
     svc.enabled = false;
     let c = mem();
-    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 5, sync_due: true, deadline: None });
+    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 5, sync_due: true, deadline: None, describe: true });
     assert_eq!(r.stop, Stop::Disabled);
     let asked = svc.asked.borrow();
     assert_eq!(asked.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), [method::ADAPTER_DESCRIBE]);
@@ -183,7 +183,7 @@ fn one_unreadable_item_among_three_is_counted_and_left_pending() {
         }
     }
     let c = mem();
-    let r = pump(&c, NOW, ON, &MailAdapter::new(Raw(&svc, items)), Budget { batches: 5, sync_due: false, deadline: None });
+    let r = pump(&c, NOW, ON, &MailAdapter::new(Raw(&svc, items)), Budget { batches: 5, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.taken, r.acked, r.unreadable), (2, 2, 1));
     assert_eq!(svc.pending.borrow().len(), 1, "the one that could not be read is still pending");
 }
@@ -211,7 +211,7 @@ fn a_known_or_own_sender_without_a_pass_is_a_stranger() {
 fn mails_with_no_thread_are_their_own_groups_and_a_kind_is_kept() {
     let svc = Service::new(vec![mail("a", 1, ""), mail("a", 2, "")]);
     let c = mem();
-    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None });
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None, describe: true });
     assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (2, 2));
     assert_ne!(to_signal(&mail("a", 1, "")).group_key, group_key("a", ""));
 
@@ -220,7 +220,7 @@ fn mails_with_no_thread_are_their_own_groups_and_a_kind_is_kept() {
     assert_eq!(to_signal(&other).kind, "mail.other");
     let svc = Service::new(vec![other]);
     let c = mem();
-    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None });
+    let r = pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.taken, r.acked), (1, 1));
     assert!(svc.pending.borrow().is_empty());
     let kind: String = c.query_row("SELECT kind FROM signals_taken", [], |r| r.get(0)).unwrap();

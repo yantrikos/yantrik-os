@@ -177,11 +177,14 @@ fn allowing_asks_everywhere_and_is_refused_in_full_bypass() {
     assert!(decide(&ruled, "shell", ALLOW, "sensitive", &s.description).is_err(), "no rule answers it");
     // Full bypass asks nothing, so the call arrives with no card: the handler refuses.
     assert!(decide(&authority("bypass_all"), "shell", ALLOW, "sensitive", &s.description).is_ok());
-    assert_eq!(pressed(None), Err("Turn this on in Settings: it is yours to turn on.".to_string()));
-    assert_eq!(pressed(Some("")), Err(REFUSED.to_string()));
-    assert_eq!(pressed(Some("request-1")), Ok(()));
+    assert_eq!(pressed(None, true), Err("Turn this on in Settings: it is yours to turn on.".to_string()));
+    assert_eq!(pressed(None, false), Err(REFUSED.to_string()));
+    assert_eq!(pressed(Some(""), false), Err(REFUSED.to_string()));
+    assert_eq!(pressed(Some("request-1"), false), Ok(()));
+    // A card allowed in Ask and spent after the mode moved to full bypass is refused.
+    assert_eq!(pressed(Some("request-1"), true), Err(REFUSED.to_string()));
     let code = include_str!("../control_mail_sense.rs").split("#[cfg(all(test").next().unwrap();
-    assert!(code.contains("pressed(card.as_deref())?;") && code.contains(".always_asks()"), "the handler checks the card before it does anything");
+    assert!(code.contains("pressed(card.as_deref(), full_bypass())?;") && code.contains(".always_asks()"), "the handler checks the card before it does anything");
     assert!(stop_spec().description.len() > 20 && !always_asked("shell", STOP), "the way back asks nothing");
 }
 
@@ -253,7 +256,7 @@ fn a_lost_reply_or_a_lost_save_is_settled_at_the_next_start_from_one_describe() 
         assert_eq!(w.describes.load(Ordering::SeqCst) - before, 1, "one adapter_describe");
         assert_eq!(w.file(), want);
         assert_eq!(w.running.load(Ordering::SeqCst), want == Switch::On);
-        // Turning off.
+        // Turning off: the intent is kept, and the next start completes it (the service is told off again).
         let w = World::new(Switch::On, true);
         w.describe_down.store(true, Ordering::SeqCst);
         if service_took_it {
@@ -263,11 +266,11 @@ fn a_lost_reply_or_a_lost_save_is_settled_at_the_next_start_from_one_describe() 
         }
         assert!(w.machine().stop().is_err());
         assert_eq!(w.file(), Switch::TurningOff);
+        assert!(!w.running.load(Ordering::SeqCst), "the clock stays stopped");
         w.describe_down.store(false, Ordering::SeqCst);
-        let before = w.describes.load(Ordering::SeqCst);
         w.machine().settle_at_start();
-        assert_eq!(w.describes.load(Ordering::SeqCst) - before, 1);
-        assert_eq!(w.file(), if service_took_it { Switch::Off } else { Switch::On });
+        assert_eq!(w.file(), Switch::Off, "off wins in both cases");
+        assert!(!w.enabled.load(Ordering::SeqCst) && !w.running.load(Ordering::SeqCst));
     }
     // The save of the result fails: the file still holds the intent, and the next start settles it.
     let w = World::new(Switch::Off, false);
@@ -353,5 +356,55 @@ fn the_mirror_is_a_settings_word_and_only_this_file_writes_it() {
     }
     for s in [Switch::Off, Switch::TurningOn, Switch::On, Switch::TurningOff] {
         assert_eq!(Switch::parse(s.word()), s);
+    }
+}
+
+/// 2 (round 2). A stop the service did not confirm leaves the mirror at `turning_off` and the clock stopped,
+/// and says what is true; the next start completes it; a failed intent write still stops it.
+#[test]
+fn a_stop_that_is_not_confirmed_never_restarts_the_clock_and_says_so() {
+    let w = World::new(Switch::On, true);
+    let m = w.machine();
+    m.settle_at_start();
+    assert!(w.running.load(Ordering::SeqCst));
+    w.refuses.store(true, Ordering::SeqCst); // set_enabled(false) fails and the service is still on
+    let said = m.stop().unwrap_err();
+    assert!(said.contains("Nothing more is read") && said.contains("still there"), "{said}");
+    assert_eq!(w.file(), Switch::TurningOff);
+    assert!(!w.running.load(Ordering::SeqCst), "off wins: the clock was not started again");
+    assert_eq!(w.log().iter().filter(|l| *l == "clock:start").count(), 1, "started once, at the start");
+    // The next start completes it.
+    w.machine().settle_at_start();
+    assert_eq!((w.file(), w.enabled.load(Ordering::SeqCst), w.running.load(Ordering::SeqCst)), (Switch::Off, false, false));
+    // A failed intent write: the stop still happens, and the result is written.
+    let w = World::new(Switch::On, true);
+    w.fail.lock().unwrap().push(Switch::TurningOff);
+    let m = w.machine();
+    m.settle_at_start();
+    assert_eq!(m.stop(), Ok(Switch::Off));
+    assert_eq!((w.file(), w.enabled.load(Ordering::SeqCst), w.running.load(Ordering::SeqCst)), (Switch::Off, false, false));
+    // Both the intent and the service fail: the mirror still says on, the clock is stopped, the person is told.
+    let w = World::new(Switch::On, true);
+    w.fail.lock().unwrap().push(Switch::TurningOff);
+    w.refuses.store(true, Ordering::SeqCst);
+    let m = w.machine();
+    m.settle_at_start();
+    assert!(m.stop().is_err());
+    assert_eq!((w.file(), w.running.load(Ordering::SeqCst)), (Switch::On, false));
+}
+
+/// 1 (round 2). With the mirror off nothing starts the service; the machine only reaches it through the
+/// door's calls, which start it (`mail_sense::set_enabled`, `is_enabled`, `sync_once`), and never from the
+/// Think arm.
+#[test]
+fn only_the_door_starts_the_service_and_the_think_arm_never_does() {
+    let tick = include_str!("../mail_tick.rs").split("#[cfg(all(test").next().unwrap();
+    let think = tick.split("pub fn on_think").nth(1).unwrap().split("/// The bridge's one call").next().unwrap();
+    assert!(!think.contains("ensure") && !think.contains("sync_once") && !think.contains("set_enabled"));
+    let door = include_str!("../../../yantrik-companion/src/mail_sense.rs").split("#[cfg(test)]").next().unwrap();
+    let pump = door.split("pub fn pump_once").nth(1).unwrap().split("pub fn is_enabled").next().unwrap();
+    assert!(!pump.contains("ensure()"), "the pump never starts the service");
+    for f in ["pub fn is_enabled", "pub fn set_enabled"] {
+        assert!(door.split(f).nth(1).unwrap().trim_start().lines().nth(1).unwrap().contains("ensure()"), "{f} starts the service first");
     }
 }

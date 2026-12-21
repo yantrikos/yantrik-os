@@ -7,7 +7,7 @@
 //! The group key is a hash of the account and `thread_id`: the hash, never the text.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -31,13 +31,35 @@ impl Rpc for yantrik_ipc_transport::SyncRpcClient {
     }
 }
 
+/// The shell's client with a limit in wall time: the socket's timeout bounds each read, so a service
+/// that answers a byte at a time could hold a call far longer. The call runs on a thread of its own and
+/// is given up on after `wall`; the thread ends by the socket's own timeout.
+pub struct Bounded {
+    client: Arc<yantrik_ipc_transport::SyncRpcClient>,
+    wall: Duration,
+}
+
+impl Rpc for Bounded {
+    fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let (tx, rx) = mpsc::channel();
+        let (client, name) = (self.client.clone(), method.to_string());
+        std::thread::Builder::new()
+            .name("yos-mail-call".into())
+            .spawn(move || {
+                let _ = tx.send(client.call(&name, params).map_err(|e| Error(e.message)));
+            })
+            .map_err(|_| Error("a call could not be started".into()))?;
+        rx.recv_timeout(self.wall).unwrap_or_else(|_| Err(Error("the call took longer than its limit".into())))
+    }
+}
+
 pub struct MailAdapter<R: Rpc> {
     rpc: R,
     /// Which service identity each brain identity stands for, from the last `pending`.
     names: Mutex<HashMap<String, String>>,
 }
 
-impl MailAdapter<yantrik_ipc_transport::SyncRpcClient> {
+impl MailAdapter<Bounded> {
     /// Over the email service's socket. Answers only inside the shell's process: the service
     /// refuses anyone else.
     pub fn for_email_service() -> Self {
@@ -47,11 +69,10 @@ impl MailAdapter<yantrik_ipc_transport::SyncRpcClient> {
     /// As [`for_email_service`](Self::for_email_service), with `timeout` for every call. The client
     /// is pinned to the installed `email-service` helper, which it starts if it is not running.
     pub fn with_timeout(timeout: Duration) -> Self {
-        Self::new(
-            yantrik_ipc_transport::SyncRpcClient::for_service("email")
-                .with_timeout(timeout)
-                .expecting_installed_helper("email-service"),
-        )
+        let client = yantrik_ipc_transport::SyncRpcClient::for_service("email")
+            .with_timeout(timeout)
+            .expecting_installed_helper("email-service");
+        Self::new(Bounded { client: Arc::new(client), wall: timeout })
     }
 }
 

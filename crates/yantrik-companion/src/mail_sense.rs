@@ -13,7 +13,7 @@
 //! [`stats`] says what `describe` may show, from what the two calls cached; it makes no call.
 //! Nothing here logs or keeps an address, a subject, an account's id or the service's error text.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,9 @@ pub enum SyncOutcome {
     Restarted,
     Synced { more: bool, new_signals: usize },
     Failed,
+    /// The caller's `go` said no between the `describe` and the `sync` (Private mode, the lock, a stop):
+    /// nothing was read.
+    Skipped,
 }
 
 /// Why a pump stopped.
@@ -99,10 +102,15 @@ pub struct Stats {
 }
 
 static STATS: Mutex<Option<Stats>> = Mutex::new(None);
+/// Which run the cache belongs to. A call notes it when it begins and writes only while it is still
+/// the same, so a sync that began before a stop writes nothing after it.
+static RUN: AtomicU64 = AtomicU64::new(0);
 
-fn keep(change: impl FnOnce(&mut Stats)) {
+fn keep(run: u64, change: impl FnOnce(&mut Stats)) {
     let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
-    change(s.get_or_insert_with(Stats::default));
+    if RUN.load(Ordering::SeqCst) == run {
+        change(s.get_or_insert_with(Stats::default));
+    }
 }
 
 /// What the last calls cached. Makes no call.
@@ -110,16 +118,19 @@ pub fn stats() -> Stats {
     STATS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
-/// Forget the cache (the switch went off).
+/// Forget the cache (the switch went off) and end the run: what a call that began before this
+/// writes when it returns is dropped.
 pub fn forget() {
-    *STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
+    RUN.fetch_add(1, Ordering::SeqCst);
+    *s = None;
 }
 
 // ---- the line to the service ------------------------------------------------------------------
 
 /// The adapter over the real service, or over a test's fake.
 enum Door {
-    Real(MailAdapter<yantrik_ipc_transport::SyncRpcClient>),
+    Real(MailAdapter<yantrik_kernel::Bounded>),
     #[cfg(any(test, feature = "test-seams"))]
     Fake(MailAdapter<seam::Line>),
 }
@@ -163,6 +174,18 @@ pub mod seam {
     pub type Service = Arc<dyn Fn(&str, Value, Duration) -> Result<Value, String> + Send + Sync>;
 
     static CURRENT: Mutex<Option<Service>> = Mutex::new(None);
+    /// What starting the service does in a test.
+    pub type Ensure = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+    static ENSURE: Mutex<Option<Ensure>> = Mutex::new(None);
+
+    pub(super) fn ensure_hook() -> Option<Option<Ensure>> {
+        // Some(None): a fake service with no start of its own; None: the real one.
+        current().map(|_| ENSURE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    pub fn set_ensure(f: Option<Ensure>) {
+        *ENSURE.lock().unwrap_or_else(|e| e.into_inner()) = f;
+    }
 
     pub(super) fn current() -> Option<Service> {
         CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -175,6 +198,7 @@ pub mod seam {
 
     pub fn remove() {
         *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        set_ensure(None);
     }
 
     pub struct Line {
@@ -191,13 +215,48 @@ pub mod seam {
 
 // ---- the calls --------------------------------------------------------------------------------
 
-/// `describe`, and only if it says the adapter is on, `sync`, with the 60 s timeout. No database.
-/// The safe stats of the `describe` are cached for [`stats`].
-pub fn sync_once() -> SyncOutcome {
-    sync_on(&Door::open(SYNC_TIMEOUT))
+/// Bring the mail service up if it is not running. Called by the switch's two actions, by the settling
+/// at start, and by the clock before a sync: never by the pump, which runs with the worker's
+/// connection held and simply fails while the service is down (the next sync brings it up).
+fn ensure() -> Result<(), ()> {
+    #[cfg(any(test, feature = "test-seams"))]
+    if let Some(hook) = seam::ensure_hook() {
+        return match hook {
+            Some(f) => f().map_err(|_| ()),
+            None => Ok(()),
+        };
+    }
+    yantrik_ipc_transport::service::ensure("email").map_err(|e| tracing::debug!(error = %e, "mail sense: the service did not come up"))
 }
 
-fn sync_on(door: &Door) -> SyncOutcome {
+/// `describe`, and only if it says the adapter is on, `sync`, with the 60 s timeout. No database.
+/// The safe stats are cached for [`stats`]: those of the `describe` before the sync, and, after a sync
+/// that read, those of a second `describe`, so `last_sync` and `trouble` are this sync's.
+pub fn sync_once() -> SyncOutcome {
+    sync_once_if(&|| true)
+}
+
+/// As [`sync_once`], asking `go` between the `describe` and the `sync`: false, and nothing is read.
+pub fn sync_once_if(go: &dyn Fn() -> bool) -> SyncOutcome {
+    let run = RUN.load(Ordering::SeqCst);
+    if ensure().is_err() {
+        tracing::warn!("mail sense: the mail service is not running");
+        keep(run, |s| s.trouble = true);
+        return SyncOutcome::Failed;
+    }
+    sync_on(&Door::open(SYNC_TIMEOUT), run, go)
+}
+
+fn remember(run: u64, d: &yantrik_kernel::Described) {
+    keep(run, |s| {
+        s.accounts = d.accounts;
+        s.last_sync = d.last_sync;
+        s.trouble = d.trouble;
+        s.vouching = d.vouching.iter().map(|v| v.word()).collect();
+    });
+}
+
+fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
     let a = door.adapter();
     let d = match a.describe() {
         Ok(d) => d,
@@ -205,29 +264,33 @@ fn sync_on(door: &Door) -> SyncOutcome {
             // The text is the system's: for a debug log at most.
             tracing::debug!(error = %e, "mail sense: describe failed");
             tracing::warn!("mail sense: the mail service could not be asked");
-            keep(|s| s.trouble = true);
+            keep(run, |s| s.trouble = true);
             return SyncOutcome::Failed;
         }
     };
-    keep(|s| {
-        s.accounts = d.accounts;
-        s.last_sync = d.last_sync;
-        s.trouble = d.trouble;
-        s.vouching = d.vouching.iter().map(|v| v.word()).collect();
-    });
+    remember(run, &d);
     if !d.enabled {
         return SyncOutcome::Off;
     }
+    if !go() {
+        return SyncOutcome::Skipped;
+    }
     match a.sync() {
         Ok(s) => match s.state {
-            SyncState::Read => SyncOutcome::Synced { more: s.more, new_signals: s.new_signals },
+            SyncState::Read => {
+                // What the sync changed: read it again, so the time and the trouble are this sync's.
+                if let Ok(after) = a.describe() {
+                    remember(run, &after);
+                }
+                SyncOutcome::Synced { more: s.more, new_signals: s.new_signals }
+            }
             SyncState::Off => SyncOutcome::Off,
             SyncState::Restarted => SyncOutcome::Restarted,
         },
         Err(e) => {
             tracing::debug!(error = %e, "mail sense: sync failed");
             tracing::warn!("mail sense: a sync failed");
-            keep(|s| s.trouble = true);
+            keep(run, |s| s.trouble = true);
             SyncOutcome::Failed
         }
     }
@@ -240,9 +303,12 @@ pub fn pump_once(conn: &Connection, now: f64, switches: Switches) -> PumpOutcome
 }
 
 fn pump_on(door: &Door, conn: &Connection, now: f64, switches: Switches) -> PumpOutcome {
+    let run = RUN.load(Ordering::SeqCst);
     let budget = Budget {
         batches: PUMP_BATCHES,
         sync_due: false,
+        // The clock knows the switch is on, and a sync that says off stops everything: no call for it here.
+        describe: false,
         deadline: Some(yantrik_kernel::Deadline { at: Instant::now() + PUMP_DEADLINE, call: PUMP_CALL }),
     };
     let r = pump(conn, now, switches, door.adapter(), budget);
@@ -254,17 +320,24 @@ fn pump_on(door: &Door, conn: &Connection, now: f64, switches: Switches) -> Pump
         Stop::Disabled => PumpStop::Disabled,
         Stop::Failed(_) => PumpStop::Failed,
     };
-    keep(|s| s.last_pump = Some(LastPump { at: now as i64, taken: r.taken, acked: r.acked, unreadable: r.unreadable, stop: stop.word() }));
+    keep(run, |s| {
+        s.last_pump = Some(LastPump { at: now as i64, taken: r.taken, acked: r.acked, unreadable: r.unreadable, stop: stop.word() });
+        if stop == PumpStop::Failed {
+            s.trouble = true;
+        }
+    });
     PumpOutcome { stop, batches: r.batches, taken: r.taken, acked: r.acked, unreadable: r.unreadable }
 }
 
 /// Is the service's index on? One `describe`. For the shell to settle its switch after a start.
 pub fn is_enabled() -> Result<bool, ()> {
+    ensure()?;
     Door::open(SYNC_TIMEOUT).adapter().describe().map(|d| d.enabled).map_err(|e| tracing::debug!(error = %e, "mail sense: describe failed"))
 }
 
 /// The switch in the service. Answers what the service now holds. Off clears its index.
 pub fn set_enabled(on: bool) -> Result<bool, ()> {
+    ensure()?;
     Door::open(SYNC_TIMEOUT).set_enabled(on).map_err(|e| tracing::debug!(error = %e, "mail sense: the switch was not set"))
 }
 

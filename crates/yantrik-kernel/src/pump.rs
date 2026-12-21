@@ -21,6 +21,9 @@ pub struct Budget {
     /// timeout). A step that calls the adapter is not begun unless a whole call still fits before
     /// the deadline, so the pump returns by it. `None`: no deadline.
     pub deadline: Option<Deadline>,
+    /// Ask the adapter whether it is on before anything else. A caller whose own clock already knows
+    /// (and which stops when a sync says off) leaves it out and spends no call on it.
+    pub describe: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,13 +105,15 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
     if over() {
         return late(r);
     }
-    match adapter.describe() {
-        Ok(d) if d.enabled => {}
-        Ok(_) => {
-            r.stop = Stop::Disabled;
-            return r;
+    if budget.describe {
+        match adapter.describe() {
+            Ok(d) if d.enabled => {}
+            Ok(_) => {
+                r.stop = Stop::Disabled;
+                return r;
+            }
+            Err(e) => return fail(r, Step::Describe, &e),
         }
-        Err(e) => return fail(r, Step::Describe, &e),
     }
     if budget.sync_due {
         if over() {
@@ -136,6 +141,11 @@ pub fn pump(conn: &Connection, now: f64, switches: Switches, adapter: &dyn Adapt
             }
             r.stop = Stop::Empty;
             return r;
+        }
+        if over() {
+            // The acknowledgement would not fit: take nothing. Taking what cannot be settled would only be
+            // offered again, every tick, ahead of everything behind it.
+            return late(r);
         }
         let taken = match ingest::take(conn, now, switches, &batch) {
             Ok(t) => t,

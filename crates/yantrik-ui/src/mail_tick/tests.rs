@@ -41,7 +41,7 @@ impl Ports for P {
     fn gated(&self) -> bool {
         self.gated.load(Ordering::SeqCst)
     }
-    fn sync(&self) -> SyncOutcome {
+    fn sync(&self, _go: &dyn Fn() -> bool) -> SyncOutcome {
         self.syncs.fetch_add(1, Ordering::SeqCst);
         if let Some(tx) = self.entered.lock().unwrap().take() {
             let _ = tx.send(());
@@ -59,6 +59,9 @@ impl Ports for P {
     }
     fn every(&self) -> Duration {
         self.every
+    }
+    fn gated_look(&self) -> Duration {
+        Duration::from_millis(50)
     }
 }
 
@@ -252,4 +255,78 @@ fn the_wiring_does_nothing_while_the_switch_is_off() {
     assert_eq!(bridge.matches("crate::mail_tick::start_at_boot()").count(), 1, "the bridge starts it in one place");
     assert_eq!(bridge.matches("crate::mail_tick::on_think(").count(), 1, "and pumps in one place, in the Think arm");
     assert!(!clock().running(), "no thread is started by loading the shell");
+}
+
+/// 5 (round 2). A sync from an earlier run that returns after a stop and a new start changes nothing of the
+/// new run: no flag, and it does not end the new run.
+#[test]
+fn a_sync_from_an_earlier_run_changes_nothing_of_the_new_run() {
+    let clock = Arc::new(Clock::new());
+    let old = P::new(SyncOutcome::Synced { more: false, new_signals: 9 }, Duration::from_secs(300));
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    *old.entered.lock().unwrap() = Some(entered_tx);
+    *old.hold.lock().unwrap() = Some(release_rx);
+    clock.start(old.clone());
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    clock.stop_and_wait(Duration::from_millis(100)); // gives up on the old call
+    assert!(!clock.running());
+    let fresh = P::new(SyncOutcome::Synced { more: false, new_signals: 0 }, Duration::from_secs(300));
+    fresh.gated.store(true, Ordering::SeqCst); // the new run syncs nothing in this test
+    clock.start(fresh.clone());
+    assert!(clock.wake.take(), "the new run's start set its flag");
+    release_tx.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(clock.running(), "the old call did not end the new run");
+    assert!(!clock.wake.is_raised(), "and set no flag for it");
+    assert_eq!(fresh.n(), 0);
+    clock.stop_and_wait(Duration::from_secs(2));
+}
+
+/// 7 (round 2). The thread sleeps on the condition variable, not in a 50 ms loop: a stop wakes it at once
+/// even when the next sync is minutes away, and a gated one looks again at its own pace.
+#[test]
+fn the_clock_sleeps_until_the_next_sync_and_a_stop_wakes_it() {
+    struct Slow(Arc<AtomicUsize>);
+    impl Ports for Slow {
+        fn gated(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        fn sync(&self, _go: &dyn Fn() -> bool) -> SyncOutcome {
+            SyncOutcome::Failed
+        }
+        fn went_off(&self, _epoch: u64) {}
+        fn first(&self) -> Duration {
+            Duration::from_millis(10)
+        }
+        fn gated_look(&self) -> Duration {
+            Duration::from_millis(400)
+        }
+    }
+    let looks = Arc::new(AtomicUsize::new(0));
+    let clock = Arc::new(Clock::new());
+    clock.start(Arc::new(Slow(looks.clone())));
+    std::thread::sleep(Duration::from_millis(900));
+    let n = looks.load(Ordering::SeqCst);
+    assert!((1..=4).contains(&n), "a gated clock looked {n} times in 0.9 s");
+    let t = Instant::now();
+    clock.stop_and_wait(Duration::from_secs(5));
+    assert!(t.elapsed() < Duration::from_millis(300), "a stop does not wait for the next look");
+    // Waiting for a far-off first sync is a sleep, and a stop ends it at once.
+    struct Far;
+    impl Ports for Far {
+        fn gated(&self) -> bool {
+            false
+        }
+        fn sync(&self, _go: &dyn Fn() -> bool) -> SyncOutcome {
+            SyncOutcome::Failed
+        }
+        fn went_off(&self, _epoch: u64) {}
+    }
+    clock.start(Arc::new(Far));
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    clock.stop_and_wait(Duration::from_secs(5));
+    assert!(t.elapsed() < Duration::from_millis(300) && !clock.running());
 }

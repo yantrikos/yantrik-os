@@ -1,5 +1,6 @@
 //! The door over a fake service: no network, no real service.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -234,25 +235,138 @@ fn pump_on_drop_ack(svc: &Svc, c: &Connection) -> usize {
     r.taken
 }
 
-/// 9. Every call takes 0.9 s: `pump_once` returns within 2.5 s with the deadline stop, and the next
-/// tick carries on.
+/// 9. Every call takes 0.9 s, on every tick: each pump returns by its deadline, and three ticks settle the
+/// first batch and reach the second (the acknowledgement is never starved).
 #[test]
-fn the_whole_pump_is_bounded_by_its_deadline_and_the_next_tick_carries_on() {
+fn the_whole_pump_is_bounded_and_slow_calls_still_settle_batch_after_batch() {
     let _t = turn();
-    let svc = Svc::new(vec![mail(1), mail(2)]);
+    let svc = Svc::new((0..60).map(mail).collect());
     svc.set(|s| s.delay = Duration::from_millis(900));
     svc.install();
     let c = mem();
     let wake = Wake::new();
-    let t = Instant::now();
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        let r = pump_once(&c, NOW, ON);
+        assert!(t.elapsed() < Duration::from_millis(2500), "took {:?}", t.elapsed());
+        assert!(matches!(r.stop, PumpStop::Deadline | PumpStop::Empty), "{r:?}");
+        assert_eq!(r.taken, r.acked, "nothing is taken that is not acknowledged");
+        wake.after_pump(&r);
+        taken.push(r.taken);
+    }
+    assert_eq!(taken[0], 50, "the first tick settles the first batch");
+    assert_eq!(taken.iter().sum::<usize>(), 60, "and the second is reached: {taken:?}");
+    assert_eq!(svc.pending(), 0);
+    assert_eq!(svc.count(method::ADAPTER_DESCRIBE), 0, "the pump asks no describe");
+    seam::remove();
+}
+
+/// 1 (round 2). The mail service is started by the three places that may start it, and never by the pump.
+#[test]
+fn the_service_is_started_by_the_switch_the_settling_and_the_clock_and_never_by_the_pump() {
+    let _t = turn();
+    let svc = Svc::new(vec![mail(1)]);
+    svc.set(|s| s.enabled = false);
+    let up = Arc::new(AtomicBool::new(false));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (u, n) = (up.clone(), starts.clone());
+    // While the service is down every call fails; `ensure` brings it up.
+    let me = svc.clone();
+    let u2 = up.clone();
+    seam::install(Arc::new(move |m, p, _| if u2.load(Ordering::SeqCst) { me.answer(m, p) } else { Err("down".into()) }));
+    seam::set_ensure(Some(Arc::new(move || {
+        n.fetch_add(1, Ordering::SeqCst);
+        u.store(true, Ordering::SeqCst);
+        Ok(())
+    })));
+    let cold = || {
+        up.store(false, Ordering::SeqCst);
+        starts.store(0, Ordering::SeqCst);
+    };
+    cold();
+    assert_eq!(set_enabled(true), Ok(true));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "the switch's action starts it");
+    cold();
+    assert_eq!(is_enabled(), Ok(true));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "so does the settling at start");
+    cold();
+    assert!(matches!(sync_once(), SyncOutcome::Synced { .. }));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "and the clock before a sync");
+    cold();
+    let c = mem();
     let r = pump_once(&c, NOW, ON);
-    assert!(t.elapsed() < Duration::from_millis(2500), "took {:?}", t.elapsed());
-    assert_eq!(r.stop, PumpStop::Deadline);
-    wake.after_pump(&r);
-    assert!(wake.is_raised(), "a deadline asks for another");
-    svc.set(|s| s.delay = Duration::ZERO);
-    let r = pump_once(&c, NOW, ON);
-    assert_eq!((r.taken, r.acked, r.stop), (2, 2, PumpStop::Empty));
+    assert_eq!((r.stop, starts.load(Ordering::SeqCst)), (PumpStop::Failed, 0), "the pump with the service down fails at once and starts nothing");
+    seam::remove();
+}
+
+/// 4 (round 2). After the first good sync `stats()` holds that sync's time; a pump whose calls fail sets trouble.
+#[test]
+fn stats_after_a_sync_are_that_syncs_and_a_failed_pump_sets_trouble() {
+    let _t = turn();
+    let svc = Svc::new(vec![]);
+    svc.install();
+    // The fake's `last_sync` moves with the sync.
+    let me = svc.clone();
+    let stamp = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let s2 = stamp.clone();
+    seam::install(Arc::new(move |m, p, _| {
+        let mut v = me.answer(m, p)?;
+        if m == method::SYNC {
+            s2.store(1_800_000_123, Ordering::SeqCst);
+        }
+        if m == method::ADAPTER_DESCRIBE {
+            let t = s2.load(Ordering::SeqCst);
+            v["accounts"][0]["last_sync"] = if t == 0 { Value::Null } else { json!(t) };
+        }
+        Ok(v)
+    }));
+    assert!(matches!(sync_once(), SyncOutcome::Synced { .. }));
+    assert_eq!(stats().last_sync, Some(1_800_000_123), "this sync's time, not the one before it");
+    svc.set(|s| s.fail.push("email.pending"));
+    let c = mem();
+    pump_once(&c, NOW, ON);
+    assert!(stats().trouble, "a pump whose calls fail is trouble");
+    seam::remove();
+}
+
+/// 5 (round 2). A sync that began before a stop writes nothing when it returns, after a new run began or not.
+#[test]
+fn a_sync_from_an_earlier_run_writes_no_stats_after_a_stop() {
+    let _t = turn();
+    let svc = Svc::new(vec![]);
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let rx = Arc::new(Mutex::new(rx));
+    let entered = Arc::new(AtomicBool::new(false));
+    let me = svc.clone();
+    let (held, e2) = (rx.clone(), entered.clone());
+    seam::install(Arc::new(move |m, p, _| {
+        if m == method::SYNC {
+            e2.store(true, Ordering::SeqCst);
+            let _ = held.lock().unwrap().recv();
+        }
+        me.answer(m, p)
+    }));
+    let worker = std::thread::spawn(|| sync_once());
+    while !entered.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    forget(); // the stop: the run ends and the cache is emptied
+    tx.send(()).unwrap();
+    let _ = worker.join().unwrap();
+    assert_eq!(stats(), Stats::default(), "what the old run found was dropped");
+    seam::remove();
+}
+
+/// `go` is asked between the describe and the sync: false reads nothing.
+#[test]
+fn a_sync_that_is_told_no_between_describe_and_sync_reads_nothing() {
+    let _t = turn();
+    let svc = Svc::new(vec![]);
+    svc.install();
+    assert_eq!(sync_once_if(&|| false), SyncOutcome::Skipped);
+    assert_eq!(svc.count(method::SYNC), 0);
+    assert_eq!(svc.count(method::ADAPTER_DESCRIBE), 1);
     seam::remove();
 }
 

@@ -4,7 +4,7 @@ use crate::Adapter;
 use crate::fake::*;
 use crate::pump::{pump, Budget, Step, Stop};
 
-const ONE: Budget = Budget { batches: 10, sync_due: true, deadline: None };
+const ONE: Budget = Budget { batches: 10, sync_due: true, deadline: None, describe: true };
 
 fn three() -> Fake {
     Fake::holding(vec![sig("a", "g1"), sig("b", "g1"), sig("c", "g2")])
@@ -86,7 +86,7 @@ fn a_disabled_adapter_is_neither_synced_nor_asked_for_pending() {
 fn the_budget_of_batches_bounds_a_pump_and_the_next_one_continues() {
     let c = mem();
     let f = Fake::holding((0..500).map(|i| sig(&format!("m{i:03}"), &format!("g{}", i % 7))).collect());
-    let budget = Budget { batches: 3, sync_due: false, deadline: None };
+    let budget = Budget { batches: 3, sync_due: false, deadline: None, describe: true };
     let r = pump(&c, NOW, ON, &f, budget);
     assert_eq!((r.stop, r.batches, r.taken, r.acked), (Stop::Budget, 3, 150, 150));
     assert_eq!(f.held.borrow().len(), 350);
@@ -122,7 +122,7 @@ fn only_what_the_ingestion_returned_is_acknowledged() {
     }
     let c = mem();
     let m = Meddler(Fake::holding(vec![sig("a", "g"), sig("b", "g"), sig("a", "g")]));
-    let r = pump(&c, NOW, ON, &m, Budget { batches: 1, sync_due: false, deadline: None });
+    let r = pump(&c, NOW, ON, &m, Budget { batches: 1, sync_due: false, deadline: None, describe: true });
     assert_eq!(r.taken, 2, "the repeated identity is named once");
 }
 
@@ -189,7 +189,7 @@ fn an_ack_that_settles_nothing_stops_and_a_partial_one_goes_on() {
     assert_eq!(pump(&c, NOW + 1.0, ON, &f, ONE).stop, Stop::Empty);
     let c = mem();
     let f = Fake::holding((0..120).map(|i| sig(&format!("m{i:03}"), "g")).collect());
-    let r = pump(&c, NOW, ON, &f, Budget { batches: 5, sync_due: false, deadline: None });
+    let r = pump(&c, NOW, ON, &f, Budget { batches: 5, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.acked, r.stop), (120, Stop::Empty));
 }
 
@@ -215,12 +215,12 @@ fn a_partial_acknowledgement_carries_on_and_the_totals_add_up() {
     let c = mem();
     let f = Fake::holding((0..5).map(|i| sig(&format!("m{i}"), "g")).collect());
     f.settle_at_most.set(Some(1));
-    let r = pump(&c, NOW, ON, &f, Budget { batches: 10, sync_due: false, deadline: None });
+    let r = pump(&c, NOW, ON, &f, Budget { batches: 10, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.batches, r.acked, r.stop), (5, 5, Stop::Empty));
     assert_eq!(r.taken, 5 + 4 + 3 + 2 + 1, "each batch offers the rest again");
     assert!(f.held.borrow().is_empty());
     assert_eq!((count(&c, "signals_taken"), count(&c, "agenda"), count(&c, "agenda_evidence")), (5, 1, 5));
-    let r = pump(&c, NOW + 1.0, ON, &f, Budget { batches: 2, sync_due: false, deadline: None });
+    let r = pump(&c, NOW + 1.0, ON, &f, Budget { batches: 2, sync_due: false, deadline: None, describe: true });
     assert_eq!((r.batches, r.stop), (0, Stop::Empty));
 }
 
@@ -235,7 +235,7 @@ fn a_deadline_stops_the_pump_before_it_is_late_and_the_next_one_carries_on() {
     f.delay.set(Duration::from_millis(90));
     let call = Duration::from_millis(100);
     let started = Instant::now();
-    let budget = Budget { batches: 10, sync_due: false, deadline: Some(Deadline { at: started + Duration::from_millis(200), call }) };
+    let budget = Budget { batches: 10, sync_due: false, deadline: Some(Deadline { at: started + Duration::from_millis(200), call }), describe: true };
     let r = pump(&c, NOW, ON, &f, budget);
     assert_eq!(r.stop, Stop::Deadline);
     assert!(started.elapsed() < Duration::from_millis(260), "returned by the deadline: {:?}", started.elapsed());
@@ -245,7 +245,29 @@ fn a_deadline_stops_the_pump_before_it_is_late_and_the_next_one_carries_on() {
     assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
     // A deadline already past: the adapter is not asked at all.
     let g = three();
-    let past = Budget { batches: 10, sync_due: true, deadline: Some(Deadline { at: Instant::now(), call }) };
+    let past = Budget { batches: 10, sync_due: true, deadline: Some(Deadline { at: Instant::now(), call }), describe: true };
     assert_eq!(pump(&c, NOW, ON, &g, past).stop, Stop::Deadline);
     assert_eq!((g.describes.get(), g.pendings.get()), (0, 0));
+}
+
+/// A pump that leaves `describe` out spends no call on it; one that cannot fit the acknowledgement
+/// takes nothing, so what it took is never left unsettled for want of time.
+#[test]
+fn a_pump_without_describe_asks_none_and_takes_only_what_it_can_acknowledge() {
+    use crate::pump::Deadline;
+    use std::time::{Duration, Instant};
+    let c = mem();
+    let f = three();
+    let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
+    assert_eq!(pump(&c, NOW, ON, &f, budget).stop, Stop::Empty);
+    assert_eq!(f.describes.get(), 0);
+    // Room for the listing and no more: nothing is taken, nothing is in the agenda.
+    let g = three();
+    g.delay.set(Duration::from_millis(60));
+    let call = Duration::from_millis(100);
+    let d = mem();
+    let budget = Budget { batches: 10, sync_due: false, deadline: Some(Deadline { at: Instant::now() + Duration::from_millis(150), call }), describe: false };
+    let r = pump(&d, NOW, ON, &g, budget);
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Deadline, 0, 0));
+    assert_eq!(count(&d, "agenda"), 0);
 }

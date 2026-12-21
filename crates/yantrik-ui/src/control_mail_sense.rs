@@ -158,38 +158,59 @@ impl Machine {
     }
 
     /// Turn it off: the intent, the clock (and what it is doing), the service, the result.
+    ///
+    /// Off wins. The clock is stopped before anything is asked of the service and is never started again
+    /// here: a stop the service did not confirm leaves the mirror at `turning_off`, nothing more is read
+    /// from this side, and the person is told the index is still there until the service answers. The next
+    /// start completes it ([`Machine::settle_at_start`]).
     pub fn stop(&self) -> Result<Switch, String> {
         let _one = self.one_change();
         if self.store.read() == Switch::Off {
             // Off: nothing runs and the service is not called.
             return Ok(Switch::Off);
         }
-        // A lost intent does not keep the person from stopping it.
+        // A lost intent does not keep the person from stopping it. The mirror then still says `on` while the
+        // clock is stopped; if the service is switched off the result is written `off` below, and if it is
+        // not, the next start runs the clock again and its first sync answers `Off` or finds the index on,
+        // and the person is told the stop was not confirmed.
         let _ = self.store.write(Switch::TurningOff);
         self.hand.stop_and_wait();
+        let unconfirmed = || {
+            "Nothing more is read from here, but the mail service has not confirmed that its index is gone: it is still there until the service answers. Try again."
+                .to_string()
+        };
         match self.service.set_enabled(false) {
-            Ok(false) => {
-                let _ = self.store.write(Switch::Off);
-                self.service.forget();
-                Ok(Switch::Off)
-            }
-            Ok(true) => Err("The mail service kept the mail sense on; try again.".into()),
-            Err(()) => match self.settle() {
-                Some(Switch::Off) => Ok(Switch::Off),
-                _ => Err("The mail service did not answer; the mail sense is stopped here and will settle at the next start.".into()),
+            Ok(false) => self.finish_off(),
+            Ok(true) => Err(unconfirmed()),
+            // No answer: ask once. Only an answer that says off ends it; anything else is not confirmed.
+            Err(()) => match self.service.is_enabled() {
+                Ok(false) => self.finish_off(),
+                _ => Err(unconfirmed()),
             },
         }
     }
 
-    /// At the shell's start: off means nothing; on means the clock; an intent is settled on what the
-    /// service says, with one `adapter_describe`.
+    fn finish_off(&self) -> Result<Switch, String> {
+        let _ = self.store.write(Switch::Off);
+        self.service.forget();
+        Ok(Switch::Off)
+    }
+
+    /// At the shell's start: off means nothing; on means the clock; `turning_on` is settled on what the
+    /// service says, with one `adapter_describe`; `turning_off` is completed (the service is told off
+    /// again), never settled to on.
     pub fn settle_at_start(&self) {
         let _one = self.one_change();
         match self.store.read() {
             Switch::Off => {}
             Switch::On => self.hand.start(),
-            Switch::TurningOn | Switch::TurningOff => {
+            Switch::TurningOn => {
                 self.settle();
+            }
+            Switch::TurningOff => {
+                if self.service.set_enabled(false) == Ok(false) {
+                    let _ = self.finish_off();
+                }
             }
         }
     }
@@ -296,12 +317,18 @@ fn stop_spec() -> Action {
     .risk("standard")
 }
 
-/// Only a call that spent a card the person pressed may turn it on; full bypass spends none.
-pub fn pressed(card: Option<&str>) -> Result<(), String> {
+/// Only a call that spent a card the person pressed may turn it on, and never in full bypass: a card
+/// allowed in Ask and spent after the mode moved to full bypass is refused too.
+pub fn pressed(card: Option<&str>, full_bypass: bool) -> Result<(), String> {
     match card {
-        Some(c) if !c.is_empty() => Ok(()),
+        Some(c) if !c.is_empty() && !full_bypass => Ok(()),
         _ => Err(REFUSED.to_string()),
     }
+}
+
+/// The mode now.
+fn full_bypass() -> bool {
+    crate::mind_mode::current() == crate::mind_mode::Mode::Bypass
 }
 
 fn answer(done: Result<Switch, String>) -> Result<Value, String> {
@@ -313,8 +340,12 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
         .action(allow_spec(), |_| {
             // Read here, on the dispatch's thread: the answer is made on a worker that has no dispatch.
             let card = yantrik_app_runtime::grant_id::granted_request_id();
-            pressed(card.as_deref())?;
-            answer_later(|| answer(machine().allow()))
+            pressed(card.as_deref(), full_bypass())?;
+            // And again where it is done: the mode may have moved while the answer waited for a worker.
+            answer_later(move || {
+                pressed(card.as_deref(), full_bypass())?;
+                answer(machine().allow())
+            })
                 .map(|()| json!({ "answering": "off the UI thread" }))
                 .map_err(|_| "the shell has no worker free to answer this; ask again".to_string())
         })
