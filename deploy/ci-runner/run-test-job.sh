@@ -13,6 +13,27 @@ cd "$(dirname "$0")/../.."
 
 rustc --version | grep -q '^rustc 1.92.0 '
 
+# Downloads first, on their own, with a limit (#1680). The VM's registry is empty at the start of every
+# job, and on this network path a transfer sometimes stops with nothing received. Inside the build cargo
+# then waits five minutes a batch and tries again, with no end but the job's own 150 minutes (21 Dec: 40
+# minutes of downloads, and a run with no failing test was cancelled at the limit). Here a try that has
+# not finished in five minutes is stopped and started again on new connections; what it had downloaded
+# is kept, so each try gets further. One request a connection (no HTTP/2 multiplexing), so a connection
+# that stalls holds one crate and not a batch. This is a way round, not the cause: #1680 stays open.
+# The builds below are not made offline: what a fetch missed they download as before.
+fetched=0
+for try in 1 2 3 4; do
+  if CARGO_HTTP_MULTIPLEXING=false CARGO_NET_RETRY=5 timeout 300 cargo fetch --locked; then
+    fetched=1
+    break
+  fi
+  echo "run-test-job: downloading the crates did not finish (try $try of 4)" >&2
+done
+if [ "$fetched" != 1 ]; then
+  echo "::error::the crates could not be downloaded in four tries of five minutes (#1680): the network, not the code"
+  exit 1
+fi
+
 # (the OOM priority is set by the controller on the VM's QEMU process on the node, not inside the guest)
 # Memory, measured on the node (gate 5, 18 Nov; the serial console of the VM, which has 24 GB and no
 # swap, and shares a node that cannot give it more): one rustc of the generated UI crate holds about 15.7 GB resident, and it is compiled twice, as
