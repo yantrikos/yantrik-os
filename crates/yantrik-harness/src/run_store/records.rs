@@ -378,6 +378,7 @@ pub struct Turn {
     pub task_id: u64,
     pub scope: String,
     pub key: String,
+    /// Empty once Erase has retired the input of a live lease.
     pub input_ref: String,
     pub role: String,
     pub role_version: String,
@@ -879,7 +880,7 @@ impl RunStore {
         self.with(|db| {
             let mut stmt = db.prepare(
                 "SELECT run_id, input_ref FROM turns JOIN runs USING(run_id) WHERE runs.state='accepted'
-                 OR (runs.state IN ('running', 'waiting-on-person')
+                 OR (runs.state IN ('running', 'waiting-on-person') AND input_ref <> ''
                      AND EXISTS (SELECT 1 FROM leases l WHERE l.run_id=turns.run_id))",
             )?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;

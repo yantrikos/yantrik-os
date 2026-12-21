@@ -279,13 +279,28 @@ impl Host {
     pub(super) fn cancel_pending(&self, state: &mut State, ids: &[u64]) -> Result<(), RunError> {
         let store = self.runs.current.get().ok_or_else(|| RunError::Storage(NOT_SAVED.into()))?;
         store.cancel_accepted(ids)?;
+        self.retire_pending(state, ids);
+        Ok(())
+    }
+
+    /// Retire a matching input without sending Stop to a live turn. Recheck
+    /// delivery under the queue lock because the search ran without it.
+    pub fn erase_saved_input(&self, id: u64) -> Result<(), RunError> {
+        let mut state = self.lock();
+        let store = self.runs.current.get().ok_or_else(|| RunError::Storage(NOT_SAVED.into()))?;
+        if store.erase_saved_input(id)? {
+            self.retire_pending(&mut state, &[id]);
+        }
+        Ok(())
+    }
+
+    fn retire_pending(&self, state: &mut State, ids: &[u64]) {
         self.runs.retired();
         for id in ids {
             if let Some(tx) = state.pending.remove(id).and_then(|p| p.tx) {
                 let _ = tx.send(Chunk::Failed(STOPPED.into()));
             }
         }
-        Ok(())
     }
 
     // An adapter cannot promote queued work to a running flight by naming it

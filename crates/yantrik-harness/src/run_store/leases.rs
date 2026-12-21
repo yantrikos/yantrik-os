@@ -58,13 +58,17 @@ pub struct LeaseBinding {
     proof_hash: [u8; 32],
 }
 
+pub(super) fn session_tag(session: &str) -> String {
+    format!("lease:{:x}", Sha256::digest(session.as_bytes()))
+}
+
 impl LeaseBinding {
     pub fn new(session: &str, proof: &str) -> Option<Self> {
         if session.is_empty() || proof.is_empty() || session == proof {
             return None;
         }
         Some(Self {
-            session_tag: format!("lease:{:x}", Sha256::digest(session.as_bytes())),
+            session_tag: session_tag(session),
             proof_hash: Sha256::digest(proof.as_bytes()).into(),
         })
     }
@@ -460,7 +464,38 @@ impl RunStore {
         })
     }
 
-    /// Trusted withdrawal (including Erase) wins even between fence and retry,
+    /// Erase and delivery serialize on the same writer. Only an undelivered
+    /// turn needs withdrawal. An active holder may finish, but its input is
+    /// retired before the vault sweeps, even across a crash or transfer.
+    pub(crate) fn erase_saved_input(&self, run: u64) -> Result<bool, RunError> {
+        self.write_lease(|tx| {
+            let state = state_in(tx, run)?;
+            if state.is_final() {
+                return Ok(false);
+            }
+            if let Some(lease) = latest(tx, run)? {
+                if !lease.fenced {
+                    once(
+                        tx.execute(
+                            "UPDATE leases SET replay_blocked=1 WHERE run_id=? AND generation=?",
+                            params![run, lease.id.generation],
+                        )?,
+                        run,
+                    )?;
+                    // The immutable request stays intact for submission deduplication.
+                    once(tx.execute("UPDATE turns SET input_ref='' WHERE run_id=?", [run])?, run)?;
+                    return Ok(false);
+                }
+            } else if state != RunState::Accepted {
+                // Legacy delivery already retired the input while Erase searched.
+                return Ok(false);
+            }
+            transition_in(tx, run, RunState::Cancelled, now_ms())?;
+            Ok(true)
+        })
+    }
+
+    /// Trusted Stop wins even between fence and retry,
     /// or before a disconnected turn has rejoined the host's in-memory queue.
     pub fn withdraw_leased(&self, run: u64) -> Result<bool, RunError> {
         self.write_lease(|tx| {

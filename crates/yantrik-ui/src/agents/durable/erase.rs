@@ -65,13 +65,7 @@ impl Queued {
         let mut count = 0;
         for (id, _, hit) in self.0 {
             if hit {
-                // A retained input can outlive the flight and even its host.
-                // Revoke in the store first so a replacement cannot race Erase.
-                db.withdraw_leased(id).map_err(|e| e.to_string())?;
-                host.cancel_run(id);
-                if db.run(id).map_err(|e| e.to_string())?.is_some_and(|r| !r.state.is_final()) {
-                    return Err("could not withdraw saved input".into());
-                }
+                host.erase_saved_input(id).map_err(|e| e.to_string())?;
                 count += 1;
             }
         }

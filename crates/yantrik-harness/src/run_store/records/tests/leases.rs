@@ -254,6 +254,119 @@ fn a_lease_cannot_be_bypassed_by_legacy_calls_or_restarted_after_stop() {
 }
 
 #[test]
+fn retiring_input_and_blocking_replay_commit_together_even_if_the_host_restarts() {
+    let path = scratch("leases-erase");
+    let db = RunStore::open(&path).unwrap();
+    let id = start(&db, "erase").id;
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("CREATE TRIGGER skip BEFORE UPDATE OF input_ref ON turns BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    assert!(db.erase_saved_input(id.run_id).is_err());
+    assert!(!db.lease(id.run_id).unwrap().unwrap().replay_blocked);
+    assert_eq!(db.queued_inputs().unwrap().len(), 1);
+    raw.execute_batch("DROP TRIGGER skip").unwrap();
+    assert!(!db.erase_saved_input(id.run_id).unwrap());
+    drop((raw, db));
+
+    let db = RunStore::open(&path).unwrap();
+    assert!(db.queued_inputs().unwrap().is_empty());
+    db.check_lease(id, &holder("a"), clock(110)).unwrap();
+    db.fence_lease(id, clock(111), true).unwrap();
+    assert!(db.retry_leased(id, &holder("b"), "2", clock(112)).is_err());
+    drop(db);
+    cleanup(&path);
+}
+
+#[test]
+fn the_attached_holder_can_erase_its_leased_reply_and_late_output_after_transfer() {
+    use crate::{protocol, Host};
+    let db = Arc::new(RunStore::in_memory().unwrap());
+    let host = Host::new(vec![]).with_runs(db.clone());
+    let attached = host
+        .handle(protocol::ATTACH, &json!({"id":"adapter","name":"Adapter"}))
+        .unwrap();
+    let session = attached["session"].as_str().unwrap();
+    let binding = LeaseBinding::new(session, "fresh-proof").unwrap();
+    let first = start(&db, "transfer");
+    let run = first.id.run_id;
+    db.freeze_leases(clock(101)).unwrap();
+    db.resume_lease(first.id, &holder("a"), &binding, "2", clock(102))
+        .unwrap();
+    db.record_fenced_output(first.id, &holder("a"), "late Priya").unwrap();
+
+    // B1 has no adapter writing leased replies or questions yet. Seed the
+    // two records, then go through the actual attached-session event path.
+    let needle = Needle::of("Priya");
+    db.with(|c| {
+        let tx = c.transaction()?;
+        append_in(&tx, run, "text", &json!({"delta":"reply Priya"}), now_ms())?;
+        let question = json!({"prompt":"Forget \"Priya\"?", "options":["Keep","Erase"]});
+        append_in(
+            &tx,
+            run,
+            "request",
+            &json!({"request_id":"forget", "prompt":question}),
+            now_ms(),
+        )?;
+        tx.execute(
+            "INSERT INTO requests(run_id,request_id,prompt,state,answer,asked_at,answered_at,by_option,quoted)
+             VALUES(?1,'forget',?2,'answered',?3,?4,?4,1,?5)",
+            params![
+                run,
+                question.to_string(),
+                json!("Erase").to_string(),
+                now_ms(),
+                json!([needle]).to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
+    let request = Erasure {
+        run_id: run,
+        request_id: "forget",
+        harness: "adapter",
+        owner: session,
+        needles: std::slice::from_ref(&needle),
+    };
+    for other in ["session-secret-a", db.run(run).unwrap().unwrap().owner.as_str()] {
+        assert!(db
+            .redact_size(
+                &Erasure {
+                    owner: other,
+                    ..request
+                },
+                now_ms()
+            )
+            .is_err());
+    }
+    assert!(db.redact_size(&request, now_ms()).unwrap().bytes >= "reply Priyalate Priya".len() as u64);
+    let reply = host
+        .handle(
+            protocol::EVENT,
+            &json!({
+                "session":session, "turn_id":run,
+                "event":{"kind":"redact", "request_id":"forget","needles":[needle]}
+            }),
+        )
+        .unwrap();
+    assert_eq!(reply["redacted"], 3, "{reply}");
+    db.with(|c| {
+        for kind in ["text", "fenced_output"] {
+            let delta: String = c.query_row(
+                "SELECT json_extract(payload,'$.delta') FROM events WHERE run_id=? AND kind=?",
+                params![run, kind],
+                |row| row.get(0),
+            )?;
+            assert!(delta.contains(crate::redact::MARKER) && !delta.contains("Priya"));
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn only_authenticated_late_chunks_enter_the_private_log_and_erase_reaches_split_text() {
     let db = RunStore::in_memory().unwrap();
     let id = start(&db, "late").id;
@@ -278,8 +391,8 @@ fn only_authenticated_late_chunks_enter_the_private_log_and_erase_reaches_split_
         .unwrap()
     };
     assert_eq!(words(), "early Priya late");
-    let owner = db.run(run).unwrap().unwrap().owner;
-    db.start(99, "adapter", "conversation", &owner).unwrap();
+    let owner = "session-secret-a";
+    db.start(99, "adapter", "conversation", owner).unwrap();
     db.ask(
         99,
         "forget",
@@ -291,7 +404,7 @@ fn only_authenticated_late_chunks_enter_the_private_log_and_erase_reaches_split_
         run_id: 99,
         request_id: "forget",
         harness: "adapter",
-        owner: &owner,
+        owner,
         needles: &[Needle::of("Priya")],
     };
     db.redact(&e, now_ms()).unwrap();
