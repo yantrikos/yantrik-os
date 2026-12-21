@@ -87,9 +87,9 @@ impl Hand for Clk {
     }
 }
 
-struct Mode(Arc<AtomicBool>);
+struct FakeMode(Arc<AtomicBool>);
 
-impl Gate for Mode {
+impl Gate for FakeMode {
     fn full_bypass(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
@@ -137,7 +137,7 @@ impl World {
                 describe_down: self.describe_down.clone(),
             }),
             Box::new(Clk { running: self.running.clone(), log: self.log.clone() }),
-            Box::new(Mode(self.bypass.clone())),
+            Box::new(FakeMode(self.bypass.clone())),
         )
     }
     fn log(&self) -> Vec<String> {

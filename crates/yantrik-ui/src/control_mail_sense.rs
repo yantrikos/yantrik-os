@@ -251,9 +251,9 @@ impl Store for Settings {
     }
 }
 
-struct Mode;
+struct Desktop;
 
-impl Gate for Mode {
+impl Gate for Desktop {
     fn full_bypass(&self) -> bool {
         full_bypass()
     }
@@ -289,7 +289,7 @@ impl Hand for Tick {
 
 pub fn machine() -> &'static Arc<Machine> {
     static MACHINE: OnceLock<Arc<Machine>> = OnceLock::new();
-    MACHINE.get_or_init(|| Arc::new(Machine::new(Box::new(Settings), Box::new(Door), Box::new(Tick), Box::new(Mode))))
+    MACHINE.get_or_init(|| Arc::new(Machine::new(Box::new(Settings), Box::new(Door), Box::new(Tick), Box::new(Desktop))))
 }
 
 /// The mirror, read from the settings.
