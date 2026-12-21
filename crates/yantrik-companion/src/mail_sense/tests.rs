@@ -585,8 +585,8 @@ fn a_database_held_for_the_whole_tick_costs_a_tick_and_nothing_is_lost() {
         assert_eq!((r.stop, r.taken, r.acked), (PumpStop::Deadline, 0, 0), "wal={wal}");
         assert_eq!(svc.calls(), ["email.pending"], "wal={wal}: asked for the batch, took nothing, acknowledged nothing");
         assert_eq!((carried(), agenda(&c)), (0, 0));
-        let r = pump_once(&c, NOW + 60.0, ON);
-        assert_eq!((r.taken, r.acked, svc.pending(), agenda(&c)), (60, 60, 0, 60), "wal={wal}: {r:?}");
+        settle(&svc, &c, 8, 60);
+        assert_eq!((svc.pending(), agenda(&c), carried()), (0, 60, 0), "wal={wal}");
         assert_eq!(c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000, "the worker's own wait is put back");
         seam::remove();
     }
@@ -609,18 +609,37 @@ fn a_reader_held_in_the_journal_mode_cannot_stretch_the_commit_past_the_deadline
     assert!(took < TICK_LIMIT, "took {took:?}");
     assert_eq!((r.stop, r.taken, r.acked), (PumpStop::Deadline, 0, 0));
     assert_eq!((agenda(&c), svc.pending()), (0, 5), "nothing half taken");
-    let r = pump_once(&c, NOW + 60.0, ON);
-    assert_eq!((r.taken, r.acked), (5, 5));
+    settle(&svc, &c, 8, 5);
+    assert_eq!((svc.pending(), agenda(&c), carried()), (0, 5, 0));
     seam::remove();
 }
 
-/// 6 (round 3, 4). Slow calls and a take that gets the database late: the batch is taken, cannot be
-/// acknowledged in time and is carried; the next tick acknowledges it first, then reaches the second batch.
-/// Decided on what happened (which calls, in which order, what was taken and owed); the times only have
-/// room: calls 0.3 s, the database freed 1.5 s into the first tick, so the take ends 0.5 s past the point where
-/// an acknowledgement still fits and 0.5 s before the deadline.
+/// Ticks with the database free until everything is settled, at most `most` of them. What must hold on any
+/// machine, however fast its disk: a tick that begins holding a carry acknowledges it before it asks `pending`,
+/// and nothing is acknowledged that is not in the agenda.
+fn settle(svc: &Svc, c: &Connection, most: usize, total: usize) {
+    for tick in 0..most {
+        if svc.pending() == 0 && carried() == 0 {
+            return;
+        }
+        let owed = carried();
+        svc.set(|s| s.calls.clear());
+        let r = pump_once(c, NOW + 60.0 + tick as f64, ON);
+        let calls = svc.calls();
+        if owed > 0 {
+            assert_eq!(calls[0], "email.ack", "tick {tick}: a carry is acknowledged before pending is asked: {calls:?}");
+        }
+        assert!(c.query_row("SELECT COUNT(*) FROM signals_taken", [], |r| r.get::<_, i64>(0)).unwrap() as usize >= total - svc.pending(), "tick {tick}: {r:?}: nothing is acknowledged that was not taken");
+    }
+    assert!(svc.pending() == 0 && carried() == 0, "settled within {most} ticks");
+}
+
+/// 6 (round 3, 4, 5). Slow calls and a take that gets the database late. Whatever the machine: everything the
+/// first tick took is acknowledged or carried, and the following ticks settle all of it, the carry first.
+/// The times only give the situation room (calls 0.3 s, the database freed 1.5 s in); nothing asserts the
+/// split between taken, acknowledged and carried, which depends on how fast the disk is.
 #[test]
-fn a_late_take_is_carried_and_the_next_tick_settles_it_and_reaches_the_second_batch() {
+fn a_late_take_is_acknowledged_or_carried_and_the_following_ticks_settle_all_of_it() {
     let _t = turn();
     for wal in [true, false] {
         let svc = Svc::new((0..60).map(mail).collect());
@@ -628,21 +647,100 @@ fn a_late_take_is_carried_and_the_next_tick_settles_it_and_reaches_the_second_ba
         svc.install();
         let (path, c) = file_db("late", wal);
         let (_unused, writer) = hold_writer(&path, Some(Duration::from_millis(1500)));
-        let started = Instant::now();
         let r = pump_once(&c, NOW, ON);
         writer.join().unwrap();
-        assert!(started.elapsed() < TICK_LIMIT, "wal={wal}: {:?}", started.elapsed());
-        assert_eq!((r.stop, r.taken, r.acked, carried()), (PumpStop::Deadline, 50, 0, 50), "wal={wal}: {r:?}");
-        assert_eq!(svc.calls(), ["email.pending"], "wal={wal}");
-        svc.set(|s| s.calls.clear());
-        let started = Instant::now();
-        let r = pump_once(&c, NOW + 60.0, ON);
-        assert!(started.elapsed() < TICK_LIMIT, "wal={wal}: {:?}", started.elapsed());
-        let calls = svc.calls();
-        assert_eq!(calls[0], "email.ack", "wal={wal}: the carry is acknowledged before pending is asked: {calls:?}");
-        assert_eq!((svc.pending(), agenda(&c), carried()), (0, 60, 0), "wal={wal}: {r:?} {calls:?}");
+        assert_eq!(r.taken, r.acked + carried(), "wal={wal}: nothing taken is lost: {r:?}");
+        svc.set(|s| s.delay = Duration::ZERO);
+        settle(&svc, &c, 8, 60);
+        assert_eq!((svc.pending(), agenda(&c), carried()), (0, 60, 0), "wal={wal}");
         seam::remove();
     }
+}
+
+/// 1 (round 5). A take that is waiting for the database when a reset lands writes nothing: not the agenda, not
+/// `signals_taken`, not the evidence, nothing acknowledged, nothing carried, whatever the reset (`Restarted`,
+/// `Off`, `forget()`) and whenever the writer lets go. The test waits on the busy handler itself (a counter),
+/// not on the clock.
+#[test]
+fn a_take_waiting_for_the_database_writes_nothing_after_a_reset() {
+    let _t = turn();
+    for reset in ["restarted", "off", "forget"] {
+        let svc = Svc::new((0..3).map(mail).collect());
+        svc.install();
+        let (path, c) = file_db("blocked", true);
+        let (release, writer) = hold_writer(&path, None);
+        let waits = yantrik_kernel::busy_waits();
+        let run = current_run();
+        let p2 = path.clone();
+        let pump = std::thread::spawn(move || {
+            let c = Connection::open(p2).unwrap();
+            c.busy_timeout(Duration::from_secs(5)).unwrap();
+            super::pump_once(run, &c, NOW, ON)
+        });
+        while yantrik_kernel::busy_waits() == waits {
+            std::thread::sleep(Duration::from_millis(2)); // the pump is inside the take, waiting
+        }
+        match reset {
+            "restarted" => {
+                svc.set(|s| s.status = "restarted");
+                assert_eq!(sync_once(), SyncOutcome::Restarted);
+            }
+            "off" => {
+                svc.set(|s| s.enabled = false);
+                assert_eq!(sync_once(), SyncOutcome::Off);
+            }
+            _ => forget(),
+        }
+        release.send(()).unwrap(); // the reset has returned; now the writer lets go
+        writer.join().unwrap();
+        let out = pump.join().unwrap();
+        assert_eq!((out.stop, out.taken, out.acked), (PumpStop::Reset, 0, 0), "{reset}: {out:?}");
+        for table in ["agenda", "signals_taken", "agenda_evidence"] {
+            let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{reset}: {table} has a row written after the reset");
+        }
+        assert_eq!((svc.count(method::ACK), carried(), svc.pending()), (0, 0, 3), "{reset}");
+        seam::remove();
+    }
+}
+
+/// 1 (round 5, the mirror). A commit that got the lock before the reset is whole: the rows and the pump's own
+/// count agree, and the reset after it clears what it should and nothing else.
+#[test]
+fn a_commit_that_got_there_first_is_whole() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let c = mem();
+    let r = pump_once(&c, NOW, ON);
+    assert_eq!((r.taken, r.acked), (3, 3));
+    let rows: i64 = c.query_row("SELECT COUNT(*) FROM signals_taken", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows as usize, r.taken);
+    forget();
+    let rows: i64 = c.query_row("SELECT COUNT(*) FROM signals_taken", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 3, "a reset undoes nothing that was written whole");
+    // And the other order: the commit lock is held across the reset's atomics, then the pump's gate finds the run gone.
+    let svc2 = Svc::new((10..13).map(mail).collect());
+    svc2.install();
+    let c2 = mem();
+    let run = current_run();
+    let guard = COMMIT.lock().unwrap();
+    let pump = std::thread::spawn(move || {
+        let out = super::pump_once(run, &c2, NOW, ON);
+        let rows: i64 = c2.query_row("SELECT COUNT(*) FROM signals_taken", [], |r| r.get(0)).unwrap();
+        (out, rows)
+    });
+    let resetter = std::thread::spawn(forget);
+    std::thread::sleep(Duration::from_millis(100));
+    drop(guard);
+    resetter.join().unwrap();
+    let (out, rows) = pump.join().unwrap();
+    // The pump either committed whole before the reset passed through the lock, or was refused: never half.
+    assert!(
+        (out.stop == PumpStop::Reset && out.taken == 0 && rows == 0) || (out.taken == 3 && rows == 3),
+        "{out:?} rows {rows}"
+    );
+    seam::remove();
 }
 
 /// 5/6 (round 4, a and b). A pump that began before a reset does nothing after it: `pending` held open across

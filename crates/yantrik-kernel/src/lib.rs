@@ -21,4 +21,4 @@ mod tests_pump;
 
 pub use adapter::{Adapter, Described, Error, Pending, Result, SyncState, Synced, Vouch};
 pub use mail::{Bounded, MailAdapter, Names, Rpc};
-pub use pump::{pump, pump_with, Budget, Deadline, Report, Step, Stop};
+pub use pump::{busy_waits, pump, pump_with, Budget, Run, Whole, Deadline, Report, Step, Stop};

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use yantrik_brain::agenda::Switches;
-use yantrik_kernel::{pump_with, Adapter, Budget, MailAdapter, Names, Stop, SyncState};
+use yantrik_kernel::{pump_with, Adapter, Budget, MailAdapter, Names, Run, Stop, SyncState};
 
 /// How long one `email.sync` may take: it reads a mailbox over the network.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -163,6 +163,44 @@ fn admit_pump(run: u64) -> Option<Admitted> {
     }
 }
 
+/// The one lock between a reset and a commit. A pump's commit runs under it, after checking the run and the
+/// generation; a reset moves them first (they are atomic) and then passes through it. So after a reset has
+/// returned, a commit either finished whole before it passed through, or finds the run gone and does not
+/// happen. It is held for the check and the commit only: never across a call to the service and never across
+/// a wait for another writer (the busy handler asks the run too, so a take that is waiting gives up within a
+/// poll once the run has moved).
+static COMMIT: Mutex<()> = Mutex::new(());
+
+fn pass_through_commit() {
+    drop(COMMIT.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// The run a pump belongs to, as the kernel asks about it.
+struct Mine {
+    run: u64,
+    gen: u64,
+}
+
+impl yantrik_brain::ingest::CommitGate for Mine {
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool> {
+        let _one = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+        if !still(self.run, self.gen) {
+            return Ok(false);
+        }
+        commit().map(|()| true)
+    }
+}
+
+impl Run for Mine {
+    fn still(&self) -> bool {
+        still(self.run, self.gen)
+    }
+    fn watcher(&self) -> Box<dyn Fn() -> bool> {
+        let (run, gen) = (self.run, self.gen);
+        Box::new(move || still(run, gen))
+    }
+}
+
 fn still(run: u64, gen: u64) -> bool {
     RUN.load(Ordering::SeqCst) == run && PUMPS.load(Ordering::SeqCst) == gen
 }
@@ -179,10 +217,11 @@ fn put_carry(run: u64, gen: u64, owed: Vec<String>) {
 
 /// A reset inside the run: empty the carry and end the pumps in flight.
 fn reset_pumps(run: u64) {
-    let mut c = carry_lock();
     if RUN.load(Ordering::SeqCst) == run {
         PUMPS.fetch_add(1, Ordering::SeqCst);
     }
+    pass_through_commit();
+    let mut c = carry_lock();
     if c.as_ref().is_some_and(|k| k.run == run) {
         *c = None;
     }
@@ -214,12 +253,13 @@ pub fn stats() -> Stats {
 /// Forget the cache (the switch went off) and end the run: what a call that began before this
 /// writes when it returns is dropped.
 pub fn forget() {
-    let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
+    // The run and the pumps' generation move first (atomic), then the reset passes through the commit lock:
+    // after this returns no commit of an earlier run is, or will be, written.
     RUN.fetch_add(1, Ordering::SeqCst);
-    *s = None;
-    let mut c = carry_lock();
     PUMPS.fetch_add(1, Ordering::SeqCst);
-    *c = None;
+    pass_through_commit();
+    *STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *carry_lock() = None;
 }
 
 // ---- the line to the service ------------------------------------------------------------------
@@ -427,7 +467,7 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
         describe: false,
         deadline: Some(yantrik_kernel::Deadline { at: Instant::now() + PUMP_DEADLINE, call: PUMP_CALL }),
     };
-    let r = pump_with(conn, now, switches, door.adapter(), budget, owed, &|| still(run, gen));
+    let r = pump_with(conn, now, switches, door.adapter(), budget, owed, &Mine { run, gen });
     let stop = match r.stop {
         Stop::Empty => PumpStop::Empty,
         Stop::Budget => PumpStop::Budget,

@@ -2,7 +2,8 @@ use yantrik_brain::agenda::{store, Switches};
 use crate::Adapter;
 
 use crate::fake::*;
-use crate::pump::{pump, Budget, Step, Stop};
+use crate::pump::{pump, Budget, Run, Step, Stop};
+use yantrik_brain::ingest::CommitGate;
 
 const ONE: Budget = Budget { batches: 10, sync_due: true, deadline: None, describe: true };
 
@@ -291,7 +292,7 @@ fn a_cancelled_pump_drops_what_it_holds_and_the_batch_it_took_is_offered_again_a
     let mut owed = vec!["carried-before".to_string()];
     let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
     // The carry is acknowledged first: fine, it names nothing the fake holds, and settles nothing.
-    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &still);
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &Gone(still));
     assert_eq!((r.stop, r.taken, r.acked), (Stop::Cancelled, 3, 0));
     assert!(owed.is_empty(), "what it held is dropped, not carried");
     assert_eq!(f.held_identities().len(), 3, "nothing was acknowledged");
@@ -299,10 +300,95 @@ fn a_cancelled_pump_drops_what_it_holds_and_the_batch_it_took_is_offered_again_a
     assert_eq!(count(&c, "agenda"), 2);
     // Never asked again once it said no.
     let g = three();
-    let r = pump_with(&c, NOW, ON, &g, budget, &mut Vec::new(), &|| false);
+    let r = pump_with(&c, NOW, ON, &g, budget, &mut Vec::new(), &Gone(|| false));
     assert_eq!((r.stop, g.pendings.get(), g.acks.get(), g.describes.get()), (Stop::Cancelled, 0, 0, 0));
     // The next pump is offered the same three, `take` ignores them, and they are settled.
     let r = pump(&c, NOW, ON, &f, budget);
     assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
     assert_eq!(dump_all(&c), after_first, "the agenda is what the first pump made, once");
+}
+
+/// A run whose `still` is a closure of the test's; its commits always run.
+struct Gone<F: Fn() -> bool>(F);
+
+impl<F: Fn() -> bool> CommitGate for Gone<F> {
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool> {
+        commit().map(|()| true)
+    }
+}
+
+impl<F: Fn() -> bool> Run for Gone<F> {
+    fn still(&self) -> bool {
+        (self.0)()
+    }
+    fn watcher(&self) -> Box<dyn Fn() -> bool> {
+        Box::new(|| true)
+    }
+}
+
+/// A run that refuses the commit (a reset landed between the check and the commit) or lets it through.
+struct Gate(std::cell::Cell<bool>);
+
+impl CommitGate for Gate {
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool> {
+        if self.0.get() {
+            commit().map(|()| true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+impl Run for Gate {
+    fn still(&self) -> bool {
+        true
+    }
+    fn watcher(&self) -> Box<dyn Fn() -> bool> {
+        Box::new(|| true)
+    }
+}
+
+/// 1 (round 5). A commit the gate refuses writes nothing: no agenda row, no `signals_taken`, nothing acknowledged,
+/// nothing carried. A commit the gate lets through is whole: the rows and the pump's own count agree.
+#[test]
+fn a_refused_commit_writes_nothing_and_a_permitted_one_is_whole() {
+    use crate::pump::pump_with;
+    let budget = Budget { batches: 10, sync_due: false, deadline: None, describe: false };
+    let c = mem();
+    let f = three();
+    let mut owed = Vec::new();
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &Gate(std::cell::Cell::new(false)));
+    assert_eq!((r.stop, r.taken, r.acked), (Stop::Cancelled, 0, 0));
+    assert_eq!((count(&c, "agenda"), count(&c, "signals_taken"), count(&c, "agenda_evidence")), (0, 0, 0));
+    assert!(owed.is_empty() && f.acks.get() == 0 && f.held_identities().len() == 3);
+    let r = pump_with(&c, NOW, ON, &f, budget, &mut owed, &Gate(std::cell::Cell::new(true)));
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    assert_eq!((count(&c, "signals_taken") as usize, count(&c, "agenda") as usize), (r.taken, 2), "rows and the pump's count agree");
+}
+
+/// 2 (round 5). A take that panics leaves the connection's wait and this thread's deadline as they were, and the
+/// next bounded take behaves.
+#[test]
+fn a_take_that_unwinds_puts_the_connections_wait_and_the_deadline_back() {
+    use crate::pump::{pump_with, Deadline};
+    use std::time::{Duration, Instant};
+    let c = mem();
+    c.busy_timeout(Duration::from_millis(1234)).unwrap();
+    let budget = || Budget { batches: 3, sync_due: false, deadline: Some(Deadline { at: Instant::now() + Duration::from_secs(30), call: Duration::from_millis(1) }), describe: false };
+    // One identity under two namespaces in a batch: the ingestion's own debug assertion panics.
+    let mut a = sig("same", "g1");
+    let mut b = sig("same", "g2");
+    a.namespace = "mail/one".into();
+    b.namespace = "mail/two".into();
+    let bad = Fake::holding(vec![a, b]);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pump_with(&c, NOW, ON, &bad, budget(), &mut Vec::new(), &crate::pump::Whole)));
+    assert!(unwound.is_err(), "the take panicked");
+    let wait: i64 = c.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+    assert_eq!(wait, 1234, "the connection's own wait is back");
+    assert!(!crate::pump::take_deadline_set(), "and no deadline is left on the thread");
+    // The next bounded take behaves.
+    let f = three();
+    let r = pump_with(&c, NOW, ON, &f, budget(), &mut Vec::new(), &crate::pump::Whole);
+    assert_eq!((r.taken, r.acked, r.stop), (3, 3, Stop::Empty));
+    assert_eq!(c.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 1234);
 }

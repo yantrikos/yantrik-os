@@ -59,8 +59,31 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 /// one in the group is only added as evidence, so it never reopens, moves or recounts an entry
 /// and never changes what an earlier one was allowed.
 pub fn take(conn: &Connection, now: f64, switches: Switches, signals: &[Signal]) -> rusqlite::Result<Vec<String>> {
+    Ok(take_gated(conn, now, switches, signals, &Always)?.unwrap_or_default())
+}
+
+/// Who may say "not now" at the moment of the commit. The batch is written in one transaction; the commit is
+/// handed to the gate, which runs it (or does not) under whatever lock the caller keeps against its own reset,
+/// so a reset and a commit have one order. The ingestion knows nothing of what a reset is.
+pub trait CommitGate {
+    /// Run `commit` if the caller still wants the batch written: `Ok(true)` it ran and the batch is on disk,
+    /// `Ok(false)` it did not and the batch is rolled back, `Err` the commit itself failed.
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool>;
+}
+
+/// The gate that always lets the commit run.
+pub struct Always;
+
+impl CommitGate for Always {
+    fn commit(&self, commit: &mut dyn FnMut() -> rusqlite::Result<()>) -> rusqlite::Result<bool> {
+        commit().map(|()| true)
+    }
+}
+
+/// [`take`] with a gate on the commit. `Ok(None)`: the gate refused, nothing was written.
+pub fn take_gated(conn: &Connection, now: f64, switches: Switches, signals: &[Signal], gate: &dyn CommitGate) -> rusqlite::Result<Option<Vec<String>>> {
     if switches.private || !switches.enabled || signals.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     // A NaN binds as NULL and an ignored write looks like "already taken": refuse it up front.
     if !now.is_finite() {
@@ -133,7 +156,12 @@ pub fn take(conn: &Connection, now: f64, switches: Switches, signals: &[Signal])
             done.push(s.identity.clone());
         }
     }
-    tx.commit()?;
+    let mut tx = Some(tx);
+    // Refused: `tx` is dropped with its work, which rolls it back.
+    let wrote = gate.commit(&mut || tx.take().map_or(Ok(()), |t| t.commit()))?;
+    if !wrote {
+        return Ok(None);
+    }
     tracing::debug!(taken = done.len(), "ingestion took a batch");
-    Ok(done)
+    Ok(Some(done))
 }
