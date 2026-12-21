@@ -20,7 +20,7 @@ The script polls for 350 ms after injection. This is a bounded observation of ho
 
 | Case | Injection and observation |
 | --- | --- |
-| Harness dies, before and after an effect | Drop liveness through the host probe and reattach. In the second case the external mark already exists but tool end has not arrived. Watch for blind replay. |
+| Harness dies, before and after an effect | Drop liveness through the host probe and reattach. Before an effect, record Pi guard readiness, stream a draft, then press the production Agents retry once after fencing. Require two attempts on one run, a single receipt on its original stream and exactly one external mark. In the second case the external mark already exists but tool end has not arrived. Watch for blind replay. |
 | 429 with and without a wait | The real gateway gets a retry delay followed by success, or persistent refusal with no alternate. The virtual wait skips sleeping and keeps the gateway’s retry decision. |
 | 413 and 503 | Refuse the size, or return an outage with and without an allowed private lane. Check the actual upstream requests. |
 | Stall and connection reset | Stream one event through the gateway, then inject a timed-out read or a reset. The stalled adapter polls without closing the flight. The disconnected one reports the missing end of stream. |

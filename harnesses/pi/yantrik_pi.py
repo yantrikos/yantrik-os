@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -156,6 +157,12 @@ class PiConfig:
             argv += ["--append-system-prompt", self.append_system_prompt]
         return argv + self.extra_args
 
+    def covered(self) -> bool:
+        return (bool(self.extension) and self.extension == _default_extension()
+                and not self.extra_args and not self.builtin_tools
+                and len(self.command) == 1 and Path(self.command[0]).name == "pi"
+                and _pi_version(self) == "0.99.1")
+
     def environ(self) -> Dict[str, str]:
         env = dict(os.environ)
         env.update(self.env)
@@ -176,27 +183,24 @@ def _default_extension(name: str = "yantrik-os.ts") -> str:
     return str(beside) if beside.exists() else ""
 
 
-_VERSION_CACHE: Dict[int, str] = {}
-
-
 def _pi_version(config: PiConfig) -> str:
     """`pi --version`, asked once and never allowed to matter.
 
     It is the `detail` line under the name in the picker. A harness that failed to start because
     it could not learn its own version number would be a poor trade.
     """
-    if id(config) in _VERSION_CACHE:
-        return _VERSION_CACHE[id(config)]
+    if hasattr(config, "_version"):
+        return config._version
     version = ""
     try:
         out = subprocess.run(config.command + ["--version"], capture_output=True, text=True,
                              timeout=10, env=config.environ())
         first = (out.stdout or out.stderr or "").strip().splitlines()
-        if first:
+        if first and out.returncode == 0:
             version = first[0].strip()[:32]
     except Exception:
         pass
-    _VERSION_CACHE[id(config)] = version
+    config._version = version
     return version
 
 
@@ -228,6 +232,7 @@ class PiProcess:
         self.proc: Optional[subprocess.Popen] = None
         self._write_lock = threading.Lock()
         self._command_id = 0
+        self.guard: Optional[Callable[[str], bool]] = None
 
     @property
     def alive(self) -> bool:
@@ -245,17 +250,48 @@ class PiProcess:
             cwd = mind_directory("pi", self.conversation)
         except OSError as exc:
             raise RuntimeError("could not make pi's working directory: %s" % exc) from exc
+        # Only Pi receives this socket. No credential, prompt or tool argument
+        # crosses it, and a model's text or an RPC dialog cannot answer it.
+        env = dict(self.env)
+        env.pop("YANTRIK_GUARD_FD", None)
+        parent = child = None
+        if self.guard is not None:
+            parent, child = socket.socketpair()
+            env["YANTRIK_GUARD_FD"] = str(child.fileno())
         try:
             self.proc = subprocess.Popen(
                 self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1, env=self.env, cwd=cwd,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env, cwd=cwd,
+                pass_fds=(child.fileno(),) if child else (),
             )
         except OSError as exc:
+            if parent:
+                parent.close()
             self.proc = None
             raise RuntimeError(
                 "could not start pi (%s): %s. Check `command` and `path` in the harness config."
                 % (self.argv[0], exc)) from exc
+        finally:
+            if child:
+                child.close()
+        if parent:
+            threading.Thread(target=self._guard, args=(parent, self.proc), name="pi-guard", daemon=True).start()
         threading.Thread(target=self._read, args=(self.proc,), name="pi-reader", daemon=True).start()
+
+    def _guard(self, channel: socket.socket, proc: subprocess.Popen) -> None:
+        try:
+            with channel, channel.makefile("rb") as reader:
+                while self.proc is proc:
+                    line = reader.readline(96)
+                    if not line or not line.endswith(b"\n") or self.proc is not proc:
+                        return
+                    serial, kind = line.decode("ascii").strip().split(" ")
+                    if not serial.isdecimal() or kind not in ("guard_ready", "tool_guard"):
+                        return
+                    ok = self.guard is not None and self.guard(kind)
+                    channel.sendall(("%s %d\n" % (serial, int(ok))).encode("ascii"))
+        except (ValueError, OSError):
+            return  # EOF or malformed frame: the extension blocks the tool.
 
     def _read(self, proc: subprocess.Popen) -> None:
         try:
@@ -342,6 +378,13 @@ class PiMind(Handler):
             self._had_tool = self._retrying = self._draft = False
         try:
             was_alive = self.proc.alive
+            if not was_alive:
+                self.proc.guard = self._record_guard if turn.lease else None
+                self.proc.argv = self.config.argv()
+                # On the pinned build explicit -e paths stay loaded. A hook
+                # discovered in a project must not run ahead of the guard.
+                if turn.lease and self.config.covered():
+                    self.proc.argv.append("--no-extensions")
             self.proc.start()
             self.room.before_turn(was_alive, self.proc.send, self.log)
             # Pi is shown nothing else of the turn's context, so what the desktop has to tell this
@@ -359,6 +402,20 @@ class PiMind(Handler):
                 self._turn = None
         if self._error or self._provider_error:
             raise RuntimeError(self._error or self._provider_error)
+
+    def _record_guard(self, kind: str) -> bool:
+        turn = self._turn
+        if turn is None or turn.cancelled.is_set():
+            return False
+        if kind == "guard_ready":
+            # A custom command, extension or command-style prompt may act
+            # outside the tool loop. Never infer coverage from an empty log.
+            if (not self.config.covered() or "--no-extensions" not in self.proc.argv
+                    or turn.text.lstrip().startswith(("/", "!"))):
+                return False
+        else:
+            self._had_tool = True
+        return turn.guard(kind)
 
     def _await(self, turn: Turn) -> None:
         cancelled_at: Optional[float] = None

@@ -235,6 +235,11 @@ export global AgentsState {
     callback select(string);
     callback pop-out(string);
     callback stop(string);
+    in-out property <string> retry-key;
+    in-out property <string> lens-retry-key;
+    in-out property <string> lens-retry-line;
+    callback retry-turn(string);
+    callback retry-lens-turn(string);
     callback toggle(string, bool);
     callback open-all(string);
     callback pick-mind(string);
@@ -625,11 +630,21 @@ export component AgentSession inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if AgentsState.header.status != "" : Text {
-            text: AgentsState.header.status;
-            color: Theme.text-secondary;
-            font-size: Theme.fs-caption;
-            overflow: elide;
+        if AgentsState.header.status != "" : HorizontalLayout {
+            spacing: Theme.sp-2;
+            Text {
+                text: AgentsState.header.status;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            if AgentsState.retry-key != "" : YButton {
+                label: "Try again";
+                pointer-only: true;
+                clicked => { AgentsState.retry-turn(AgentsState.retry-key); }
+            }
         }
         if AgentsState.header.note != "" : Text {
             text: AgentsState.header.note;

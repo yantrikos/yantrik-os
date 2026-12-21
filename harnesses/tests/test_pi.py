@@ -359,6 +359,24 @@ class PiRetryTests(unittest.TestCase):
         self.commands = []
         self.mind.proc.send = self.commands.append
 
+    def test_ready_requires_the_pinned_isolated_tool_loop(self):
+        self.mind.config._version = "0.99.1"
+        self.h._guard_call = lambda p: {"recorded": p["event"]["kind"], "generation": 1}
+        self.assertFalse(self.mind._record_guard("guard_ready"))
+        self.mind.proc.argv.append("--no-extensions")
+        self.assertTrue(self.mind._record_guard("guard_ready"))
+        self.turn.text = "! command"
+        self.assertFalse(self.mind._record_guard("guard_ready"))
+        self.turn.text = "hello"
+        self.mind.config._version = "other"
+        self.assertFalse(self.mind._record_guard("guard_ready"))
+        self.assertTrue(self.mind._record_guard("tool_guard"))
+        for setting in ({"command": "other"}, {"extra_args": ["-e", "other"]},
+                        {"extension": "other"}, {"builtin_tools": True}):
+            config = PiConfig(setting)
+            config._version = "0.99.1"
+            self.assertFalse(config.covered())
+
     def delta(self, text):
         self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}})
 

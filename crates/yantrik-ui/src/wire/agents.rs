@@ -183,6 +183,15 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     }));
     g.on_chat_with(on(|ui, _state, id| notice(&ui.global::<AgentsState>(), chat_with(ui, &id))));
     g.on_pop_out(on(|ui, state, id| pop_out(ui, state, agent_of_row(&id))));
+    g.on_retry_turn(on(|ui, state, key| {
+        notice(&ui.global::<AgentsState>(), press_retry(&key, RetryControl::Agents));
+        refresh(ui, state, true);
+    }));
+    g.on_retry_lens_turn(on(|ui, state, key| {
+        notice(&ui.global::<AgentsState>(), press_retry(&key, RetryControl::Lens));
+        publish_retry(&ui.global::<AgentsState>(), &Seen::now());
+        refresh(ui, state, true);
+    }));
     g.on_stop(on(|ui, state, id| {
         notice(&ui.global::<AgentsState>(), launch::stop(&agent_of_row(&id)));
         refresh(ui, state, true);
@@ -311,6 +320,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             agents::store().jobs_waiting(&waiting);
             let Some(ui) = weak.upgrade() else { return };
             pick_up_resumed(&ui, &resumed_streams);
+            publish_retry(&ui.global::<AgentsState>(), &seen);
             // The Lens offers "open in Agents" while its conversation is an attached mind's.
             let lens_agent = crate::wire::harness::host()
                 .map(|h| h.active_id())
@@ -564,6 +574,31 @@ fn pick_role(g: &AgentsState, role: &str) {
 }
 
 /// Say how a press went, when it did not go as asked.
+use yantrik_harness::host::RetryControl;
+
+fn press_retry(key: &str, control: RetryControl) -> Result<(), String> {
+    let host = super::harness::host().ok_or("The desktop is restarting.")?;
+    crate::control_agents::retry::press(host, key, control)
+}
+
+fn publish_retry(g: &AgentsState, seen: &Seen) {
+    let Some(host) = super::harness::host() else { return };
+    crate::control_agents::retry::settle(host, &seen.retries);
+    if seen.waiting.is_empty() && g.get_lens_retry_line().is_empty() {
+        return;
+    }
+    let agent = super::lens_queue::answering(host);
+    let key = seen.retries.get(&agent).map(String::as_str).unwrap_or_default();
+    let line = seen.waiting.get(&agent).filter(|s| !key.is_empty() || s.as_str() == "Reconnecting…")
+        .map(String::as_str).unwrap_or_default();
+    if g.get_lens_retry_key() != key {
+        g.set_lens_retry_key(key.into());
+    }
+    if g.get_lens_retry_line() != line {
+        g.set_lens_retry_line(line.into());
+    }
+}
+
 fn notice(g: &AgentsState, outcome: Result<(), String>) {
     match outcome {
         Ok(()) => g.set_notice("".into()),
@@ -573,6 +608,7 @@ fn notice(g: &AgentsState, outcome: Result<(), String>) {
 
 /// What the harness host says right now: the minds attached, and the agents live on them.
 struct Seen {
+    retries: std::collections::HashMap<AgentId, String>,
     waiting: std::collections::HashMap<AgentId, String>,
     /// Attached minds that can hold agents — every one but the built-in, which answers in the
     /// Lens: (id, name, what it says it runs on).
@@ -588,17 +624,19 @@ impl Seen {
     fn now() -> Seen {
         let approvals = crate::approvals::pending();
         let Some(host) = crate::wire::harness::host() else {
-            return Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals };
+            return Seen { retries: Default::default(), waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals };
         };
+        let minds = host.list();
+        let (waiting, retries) = host.waiting_snapshot();
         Seen {
-            minds: host
-                .list()
+            minds: minds
                 .into_iter()
                 .filter(|e| !e.builtin)
                 .map(|e| (e.id, e.name, e.detail.unwrap_or_default()))
                 .collect(),
             agents: host.agents(),
-            waiting: host.waiting_turns(),
+            retries,
+            waiting,
             approvals,
         }
     }
@@ -1059,6 +1097,11 @@ fn draw(g: &AgentsState, surface: &mut Surface, s: &Store, agent: Option<&AgentI
     };
     if !g.get_has_agent() {
         g.set_has_agent(true);
+    }
+    let latest = surface.run.is_none_or(|n| a.turns.last().is_some_and(|t| t.n == n));
+    let key = seen.retries.get(&a.meta.id).filter(|_| latest).map(String::as_str).unwrap_or_default();
+    if g.get_retry_key() != key {
+        g.set_retry_key(key.into());
     }
     let mut header = header_of(a, seen);
     if let Some(t) = surface.run.and_then(|n| a.turns.iter().find(|t| t.n == n)) {
@@ -1880,6 +1923,14 @@ fn wire_window(window: &AgentWindow, state: &Shared, agent: &AgentId, shell: &sl
             popped.surface.toggle(&key, open);
             let seen = Seen::now();
             agents::store().read(|s| draw(&popped.window.global::<AgentsState>(), &mut popped.surface, s, Some(&agent), &seen, false));
+        }
+    });
+    g.on_retry_turn({
+        let weak = weak.clone();
+        move |key| {
+            if let Some(window) = weak.upgrade() {
+                notice(&window.global::<AgentsState>(), press_retry(&key, RetryControl::Agents));
+            }
         }
     });
     g.on_stop({
@@ -2778,7 +2829,7 @@ mod tests {
         let id = AgentId("deepseek:c-brief1".into());
         s.open_turn(&id, "You are the Researcher on this desktop.\n\nFind out what is true\nand say how you know.");
         let a = s.agent(&id).unwrap();
-        let seen = Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
+        let seen = Seen { retries: Default::default(), waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
         let header = header_of(a, &seen);
         // The heading is the brief's first sentence; the brief itself, on one line, goes under it.
         assert_eq!(header.title.as_str(), "You are the Researcher on this desktop.");

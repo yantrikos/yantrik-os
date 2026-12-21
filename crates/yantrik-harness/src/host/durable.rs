@@ -12,6 +12,7 @@ pub(super) type Queue = BTreeMap<u64, Pending>;
 
 pub(super) struct Pending {
     pub(super) agent: AgentId,
+    pub(super) retry: Option<retry::WaitingPress>,
     // No listener survives a restart. Rejoin via take_resumed only after a successful claim.
     tx: Option<Sender<Chunk>>,
     rejoined: Option<String>,
@@ -78,6 +79,7 @@ impl Drop for Staged<'_> {
 }
 
 mod parent;
+pub(super) mod retry;
 mod storage;
 pub(super) use storage::Stores;
 pub use parent::Parent;
@@ -126,7 +128,7 @@ fn recover(store: &RunStore) -> Result<(Queue, u64), RunError> {
         for row in page {
             after = row.run_id;
             let agent = AgentId::new(&row.harness, &row.conversation);
-            queue.insert(after, Pending { rejoined: None, agent, tx: None, recovery_token: Default::default(), waiting: None });
+            queue.insert(after, Pending { retry: None, rejoined: None, agent, tx: None, recovery_token: Default::default(), waiting: None });
         }
     }
     Ok((queue, store.next_run_id()?))
@@ -249,7 +251,7 @@ impl Host {
         let live = h.agents.get_mut(agent.conversation()).expect("binding rechecked");
         live.turns = live.turns.saturating_add(1);
         let wake = h.wake.clone();
-        state.pending.insert(run_id, Pending { rejoined: None, agent: agent.clone(), tx, recovery_token: Default::default(), waiting: None });
+        state.pending.insert(run_id, Pending { retry: None, rejoined: None, agent: agent.clone(), tx, recovery_token: Default::default(), waiting: None });
         state.next_turn = state.next_turn.max(run_id + 1);
         wake.notify();
         Ok(reply)
@@ -353,6 +355,18 @@ impl Host {
                     continue;
                 }
                 let conv = p.agent.conversation();
+                if let Some(offer) = &p.retry {
+                    // A live adapter can outlast its lease. Its next empty
+                    // poll must reconnect before it can claim the retry.
+                    // Leave any other flights alone while they finish.
+                    if offer.pressed && !offer.withdrawn && offer.old_session == h.session && h.in_flight.is_empty() {
+                        return Err("Reconnect to claim a new attempt.".into());
+                    }
+                    if !offer.pressed || !h.leased || offer.old_session == h.session || offer.withdrawn {
+                        heads.insert(conv);
+                        continue;
+                    }
+                }
                 let live = h.agents.get(conv);
                 if conv == AgentId::GATEWAY
                     || (conv != AgentId::MAIN && (!h.announced.conversations || !well_formed_conversation(conv)))
@@ -449,7 +463,14 @@ impl Host {
         let input = match input {
             Ok(input) => input,
             Err(reason) => {
-                fail_pending(store, &mut state.pending, run_id, reason)?;
+                if let Some(offer) = &state.pending[&run_id].retry {
+                    store.close_fenced(offer.id).map_err(|_| NOT_CLAIMED)?;
+                    if let Some(tx) = state.pending.remove(&run_id).and_then(|p| p.tx) {
+                        let _=tx.send(Chunk::Failed(reason.into()));
+                    }
+                } else {
+                    fail_pending(store, &mut state.pending, run_id, reason)?;
+                }
                 self.runs.retired();
                 return Ok(None);
             }
@@ -475,8 +496,12 @@ impl Host {
                 String::new()
             }
         };
+        let retry = state.pending[&run_id].retry.as_ref();
+        if retry.is_some_and(|o| !o.pressed || o.withdrawn || o.old_session == h.session || !h.leased) {
+            return Err(NOT_CLAIMED.into());
+        }
         let right = if h.leased {
-            Some(self.claim_right(store, run_id, &target, params, peer)?)
+            Some(self.claim_right(store, run_id, &target, params, peer, retry.map(|o| (o.id, o.until)))?)
         } else if let Err(err) = store.claim_first(run_id, &target.session, &run_id.to_string()) {
             let reason = match err {
                 ClaimError::UnreadableRecord => UNREADABLE,
@@ -495,6 +520,11 @@ impl Host {
         }
         self.runs.retired();
         let pending = state.pending.remove(&run_id).expect("present through claim");
+        if pending.retry.is_some() {
+            if let Some(tx) = &pending.tx {
+                let _ = tx.send(Chunk::ReplyRestarted);
+            }
+        }
         if pending.rejoined.is_some() {
             self.runs.claimed.lock().unwrap_or_else(|e| e.into_inner()).push(pending.agent.clone());
         }

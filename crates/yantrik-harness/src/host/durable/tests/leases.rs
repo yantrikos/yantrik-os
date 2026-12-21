@@ -374,3 +374,205 @@ fn a_reply_cannot_restart_across_a_reported_tool() {
     msg["event"] = json!({"kind":"reply_restarted"});
     assert!(rpc(&h, protocol::EVENT, msg).is_err());
 }
+
+fn guard(h: &Host, msg: &Value, kind: &str) {
+    let mut m = msg.clone();
+    m["event"] = json!({"kind":kind});
+    assert_eq!(rpc(h, protocol::EVENT, m).unwrap()["recorded"], kind);
+}
+
+#[test]
+fn one_press_is_one_claim_on_the_original_listener() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (agent, rx, mut msg, _) = begin(&h, "pi");
+    guard(&h, &msg, "guard_ready");
+    msg["delta"] = "draft".into();
+    rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+    desk.live.store(false, Ordering::SeqCst);
+    let offer = h.retry_offers().pop().expect("guarded Pi");
+    assert_eq!(offer.agent, agent);
+    desk.live.store(true, Ordering::SeqCst);
+    let session = join(&h, "pi", json!([]))["session"].clone();
+    assert!(ask(&h, &session)["offer"].is_null());
+    assert!(h.press_retry("1:2", RetryControl::Card).is_err());
+    h.press_retry(&offer.key(), RetryControl::Lens).unwrap();
+    assert!(h.press_retry(&offer.key(), RetryControl::Agents).is_err());
+    let o = ask(&h, &session)["offer"].clone();
+    let db = h.run_store().unwrap();
+    assert_eq!(db.attempts(1).unwrap().len(), 1);
+    assert_eq!(db.turn(1).unwrap().unwrap().retries_left, 1);
+    let job = claim(&h, &session, &o);
+    assert_eq!(job["generation"], 2);
+    assert_eq!(job["text"], "held");
+    assert!(db.lease(1).unwrap().unwrap().replay_blocked);
+    assert_eq!(db.turn(1).unwrap().unwrap().retries_left, 0);
+    assert_eq!(db.attempts(1).unwrap().len(), 2);
+    assert!(rpc(&h, protocol::COMPLETE, msg).is_err());
+    let mut next =
+        json!({"turn_id":1,"session":session,"lease":{"generation":2,"proof":"a".repeat(64)},"delta":"done"});
+    rpc(&h, protocol::CHUNK, next.clone()).unwrap();
+    next["delta"] = Value::Null;
+    rpc(&h, protocol::COMPLETE, next).unwrap();
+    assert_eq!(crate::collect(rx).unwrap(), "done");
+    assert_eq!(db.reply_text(1).unwrap(), "done");
+    let events = db.events(1, 0, 100).unwrap().events;
+    for kind in ["retry_pressed", "reply_restarted"] {
+        assert_eq!(events.iter().filter(|e| e.kind == kind).count(), 1);
+    }
+}
+
+#[test]
+fn a_tool_missing_evidence_and_hermes_have_no_retry() {
+    for (name, ready, tool) in [("pi", false, false), ("pi", true, true), ("hermes", false, false)] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_, rx, msg, _) = begin(&h, name);
+        if ready {
+            guard(&h, &msg, "guard_ready");
+        }
+        if tool {
+            guard(&h, &msg, "tool_guard");
+        }
+        desk.live.store(false, Ordering::SeqCst);
+        assert!(h.retry_offers().is_empty());
+        assert!(crate::collect(rx).unwrap_err().contains("Check what finished"));
+        assert_eq!(state(&h, 1), RunState::Orphaned);
+    }
+}
+
+#[test]
+fn stop_erase_pause_and_restart_take_the_offer_away() {
+    for i in 0..4 {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (agent, rx, msg, _) = begin(&h, "pi");
+        guard(&h, &msg, "guard_ready");
+        desk.live.store(false, Ordering::SeqCst);
+        let key = h.retry_offers().pop().unwrap().key();
+        let h = match i {
+            0 => {
+                assert!(h.stop_turn(&agent, 1));
+                h
+            }
+            1 => {
+                h.erase_saved_input(1).unwrap();
+                h
+            }
+            2 => {
+                h.pause(Some("private".into()));
+                h.pause(None);
+                h
+            }
+            _ => {
+                drop(h);
+                desk.open()
+            }
+        };
+        drop(rx);
+        assert!(h.press_retry(&key, RetryControl::Card).is_err());
+        assert!(h.run_store().unwrap().queued_inputs().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn desktop_standing_and_tool_guard_both_block_replay() {
+    for by_token in [true, false] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_, rx, mut msg, _) = begin(&h, "pi");
+        guard(&h, &msg, "guard_ready");
+        if by_token {
+            assert!(h
+                .agent_for_token(msg["lease"]["agent_token"].as_str().unwrap())
+                .is_some());
+        } else {
+            guard(&h, &msg, "tool_guard");
+        }
+        msg["event"] = json!({"kind":"reply_restarted"});
+        assert!(rpc(&h, protocol::EVENT, msg).is_err());
+        desk.live.store(false, Ordering::SeqCst);
+        assert!(h.retry_offers().is_empty());
+        assert!(crate::collect(rx).unwrap_err().contains("after it started an action"));
+    }
+}
+
+#[test]
+fn five_minutes_from_fencing_even_after_a_press() {
+    for pressed in [true, false] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_, rx, msg, _) = begin(&h, "pi");
+        guard(&h, &msg, "guard_ready");
+        desk.live.store(false, Ordering::SeqCst);
+        let key = h.retry_offers().pop().unwrap().key();
+        desk.tick(299_999);
+        assert_eq!(h.retry_offers().len(), 1);
+        if pressed {
+            h.press_retry(&key, RetryControl::Card).unwrap();
+        }
+        desk.tick(1);
+        assert!(h.retry_offers().is_empty());
+        assert!(h.press_retry(&key, RetryControl::Lens).is_err());
+        assert!(crate::collect(rx).unwrap_err().contains("time"));
+        assert!(h.run_store().unwrap().queued_inputs().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn second_death_cannot_offer_a_third_attempt() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, rx, msg, _) = begin(&h, "pi");
+    guard(&h, &msg, "guard_ready");
+    desk.live.store(false, Ordering::SeqCst);
+    let key = h.retry_offers().pop().unwrap().key();
+    h.press_retry(&key, RetryControl::Card).unwrap();
+    desk.live.store(true, Ordering::SeqCst);
+    let session = join(&h, "pi", json!([]))["session"].clone();
+    let job = claim(&h, &session, &ask(&h, &session)["offer"]);
+    assert_eq!(job["generation"], 2);
+    desk.live.store(false, Ordering::SeqCst);
+    assert!(h.retry_offers().is_empty());
+    assert_eq!(crate::collect(rx).unwrap_err(), "It stopped again.");
+    assert!(h.run_store().unwrap().queued_inputs().unwrap().is_empty());
+}
+
+#[test]
+fn lease_timeout_requires_reconnect_and_a_fresh_claim() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, mut msg, resume) = begin(&h, "pi");
+    guard(&h, &msg, "guard_ready");
+    desk.tick(60_000);
+    let key = h.retry_offers().pop().unwrap().key();
+    msg["event"] = json!({"kind":"tool_guard"});
+    assert!(rpc(&h, protocol::EVENT, msg.clone()).is_err());
+    assert!(ask(&h, &msg["session"])["offer"].is_null());
+    h.press_retry(&key, RetryControl::Lens).unwrap();
+    assert!(rpc(&h, protocol::POLL, json!({"session":msg["session"]})).is_err());
+    let session = join(&h, "pi", resume)["session"].clone();
+    let job = claim(&h, &session, &ask(&h, &session)["offer"]);
+    assert_eq!(job["generation"], 2);
+    assert_ne!(job["agent_token"], msg["lease"]["agent_token"]);
+}
+
+#[test]
+fn a_stop_after_the_offer_but_before_claim_still_wins() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (agent, _rx, msg, _) = begin(&h, "pi");
+    guard(&h, &msg, "guard_ready");
+    desk.live.store(false, Ordering::SeqCst);
+    let key = h.retry_offers().pop().unwrap().key();
+    h.press_retry(&key, RetryControl::Card).unwrap();
+    desk.live.store(true, Ordering::SeqCst);
+    let session = join(&h, "pi", json!([]))["session"].clone();
+    let mut offer = ask(&h, &session)["offer"].clone();
+    offer["proof"] = "b".repeat(64).into();
+    assert!(h.stop_turn(&agent, 1));
+    let reply = rpc(&h, protocol::POLL, json!({"session":session,"claim":offer}));
+    assert!(!reply.is_ok_and(|r| r.get("text").is_some()));
+    assert_eq!(state(&h, 1), RunState::Cancelled);
+    assert_eq!(h.run_store().unwrap().attempts(1).unwrap().len(), 1);
+}

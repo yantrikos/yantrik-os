@@ -1123,6 +1123,9 @@ export component IntentLens inherits Rectangle {
     callback open-run(string);
     // The stopped line's Retry: the last message, sent again (wire/lens_retry.rs).
     callback retry();
+    in property <string> personal-retry-key;
+    in property <string> personal-retry-line;
+    callback personal-retry(string);
 
     // ── Chat v2 ──
     //
@@ -2298,6 +2301,24 @@ export component IntentLens inherits Rectangle {
                                 cancel-queued => { root.cancel-queued(); }
                             }
                         }
+                    }
+                }
+
+                if root.personal-retry-line != "" : HorizontalLayout {
+                    padding: Theme.sp-2;
+                    spacing: Theme.sp-2;
+                    Text {
+                        text: root.personal-retry-line;
+                        font-size: Theme.fs-body;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if root.personal-retry-key != "" : YButton {
+                        label: "Try again";
+                        pointer-only: true;
+                        clicked => { root.personal-retry(root.personal-retry-key); }
                     }
                 }
 

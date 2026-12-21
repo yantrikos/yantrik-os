@@ -304,7 +304,7 @@ impl RunStore {
             if kind == "reply_restarted" {
                 // The adapter also stops retries at source after a possible effect.
                 if lease.is_none() || tx.prepare_cached(
-                    "SELECT 1 FROM events WHERE run_id=? AND (kind='request' OR
+                    "SELECT 1 FROM events WHERE run_id=? AND (kind IN ('request','tool_guard','desktop_action') OR
                      (kind='event' AND json_extract(payload,'$.kind') IN ('tool_start','tool_output','tool_end')))"
                 )?.exists([run_id])? {
                     return Err(RunError::LeaseRefused(run_id));

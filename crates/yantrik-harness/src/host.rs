@@ -65,6 +65,7 @@ pub mod durable;
 mod erase;
 mod hold;
 mod leased;
+pub use durable::retry::{RetryControl, RetryOffer};
 mod notice;
 pub mod stop;
 pub use erase::{Redactor, ShellErased, ShellErasure, ShellPlan, ShellRedactor};
@@ -800,6 +801,7 @@ impl Host {
             self.closing.store(why.is_some(), std::sync::atomic::Ordering::SeqCst);
             *paused = why;
         }
+        self.expire_retries(&mut self.lock(), None);
         self.wake_all();
     }
 
@@ -953,6 +955,10 @@ impl Host {
         }) {
             return self.stop_pending(&mut state, &agent, run_id).unwrap_or(false);
         }
+        if let Some(p) = state.pending.get(&run_id).filter(|p| p.retry.is_some()) {
+            let agent = p.agent.clone();
+            return self.stop_pending(&mut state, &agent, run_id).unwrap_or(false);
+        }
         if state.pending.contains_key(&run_id) {
             return self.cancel_pending(&mut state, &[run_id]).is_ok();
         }
@@ -1000,6 +1006,7 @@ impl Host {
     /// Forget harnesses that stopped polling. Called before anything that reads the list.
     fn reap(&self, state: &mut State) {
         self.expire_rights(state);
+        self.expire_retries(state, None);
         let gone: Vec<String> = state
             .attached
             .iter()
@@ -2199,6 +2206,9 @@ impl Host {
             tracing::warn!(harness = %who, turn = turn_id, "event with no `kind`; refused");
             return Ok(refused("an event needs a `kind`".to_string()));
         };
+        if matches!(kind, "guard_ready" | "tool_guard") {
+            return self.pi_guard(harness, turn_id, kind);
+        }
         if kind == "reply_restarted" {
             return self.restart_reply(harness, turn_id);
         }

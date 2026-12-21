@@ -18,7 +18,13 @@ impl Host {
             let run = lease.id.run_id;
             if lease.fenced {
                 if lease.replay_blocked {
+                    let waiting = self.inputs.as_ref().and_then(|i| i.rejoin(run, &agent));
                     store.close_fenced(lease.id)?;
+                    if let Some((_, tx)) = waiting {
+                        let _ = tx.send(Chunk::Failed(
+                            "The adapter disconnected. Check what finished before trying again.".into(),
+                        ));
+                    }
                     self.runs.retired();
                     if let Some(i) = &self.inputs {
                         i.fenced(&agent)
@@ -36,23 +42,6 @@ impl Host {
         Ok(frozen)
     }
 
-    fn expire_one(&self, id: LeaseId, now: LeaseClock, dead: bool) -> bool {
-        let Some(store) = self.runs.current.get() else {
-            return false;
-        };
-        if store.fence_lease(id, now, dead).is_err()
-            && !matches!(store.lease(id.run_id),Ok(Some(l)) if l.fenced && l.id==id)
-        {
-            return false;
-        }
-        // Never replay work whose adapter can act outside the OS.
-        if store.close_fenced(id).is_err() {
-            return false;
-        }
-        self.runs.retired();
-        true
-    }
-
     pub(in crate::host) fn expire_rights(&self, state: &mut State) {
         if state.frozen.is_empty()
             && !state
@@ -66,33 +55,75 @@ impl Host {
         if now.elapsed_ms < 0 {
             return;
         }
+        let Some(store) = self.runs.current.get() else { return };
         let mut expired = Vec::new();
-        for (&run, f) in &state.frozen {
-            if (f.lease.boot != now.boot || f.lease.resume_until.unwrap_or(f.lease.expires) <= now.elapsed_ms)
-                && self.expire_one(f.lease.id, now, false)
-            {
-                expired.push(run);
+        for f in state.frozen.values() {
+            if f.lease.boot != now.boot || f.lease.resume_until.unwrap_or(f.lease.expires) <= now.elapsed_ms {
+                expired.push((f.lease.id, false, None));
             }
         }
-        for h in state.attached.values() {
+        for (name, h) in &state.attached {
             if !h.leased || h.in_flight.is_empty() {
                 continue;
             }
             let dead = h.pid.is_some_and(|pid| !(self.liveness)(pid));
-            for (&run, f) in &h.in_flight {
-                if let Some(r) = &f.right {
-                    if (dead || r.expires <= now.elapsed_ms) && self.expire_one(r.id, now, dead) {
-                        expired.push(run);
+            for flight in h.in_flight.values() {
+                if let Some(r) = &flight.right {
+                    if dead || r.expires <= now.elapsed_ms {
+                        expired.push((r.id, dead, Some(name.clone())));
                     }
                 }
             }
         }
-        for run in expired {
-            self.retire_turn(
-                state,
-                run,
-                "The adapter disconnected. Check what finished before trying again.",
-            );
+        for (id, dead, name) in expired {
+            let run = id.run_id;
+            if store.fence_lease(id, now, dead).is_err()
+                && !matches!(store.lease(run),Ok(Some(l)) if l.fenced && l.id==id)
+            {
+                continue;
+            }
+            let mut reason = "The adapter disconnected. Check what finished before trying again.";
+            if let Some(name) = name {
+                if name == "pi" {
+                    let h = state.attached.get_mut(&name).unwrap();
+                    let flight = h.in_flight.get_mut(&run).unwrap();
+                    if self.paused().is_none()
+                        && flight.tx.is_some()
+                        && !flight.origin.as_ref().is_some_and(|o| o.remote)
+                    {
+                        if let Ok(Some(until)) = store.retry_window(id, now) {
+                            let agent = AgentId::new(&name, &flight.conversation);
+                            let tx = flight.tx.take().unwrap();
+                            state.pending.insert(
+                                run,
+                                durable::Pending::wait_for_press(
+                                    agent,
+                                    tx,
+                                    id,
+                                    h.session.clone(),
+                                    until,
+                                    now.elapsed_ms,
+                                ),
+                            );
+                            self.retire_turn(state, run, reason);
+                            continue;
+                        }
+                    }
+                    reason = if store.saw_action(run) {
+                        "Pi stopped after it started an action. Check what finished before trying again."
+                    } else if matches!(store.lease(run),Ok(Some(l)) if l.attempt_no>1) {
+                        "It stopped again."
+                    } else {
+                        "Pi stopped. Check what finished before trying again."
+                    };
+                } else if name == "hermes" {
+                    reason = "Hermes stopped. Check what finished before trying again.";
+                }
+            }
+            if store.close_fenced(id).is_ok() {
+                self.runs.retired();
+                self.retire_turn(state, run, reason);
+            }
         }
     }
 
