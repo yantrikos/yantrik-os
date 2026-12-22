@@ -115,10 +115,16 @@ class Judges(unittest.TestCase):
 
     def test_the_set_is_the_twelve_and_the_everyday_ones_without_e7(self):
         self.assertEqual(arena.task_list("everyday"), arena.EVERYDAY)
-        self.assertEqual(len(arena.EVERYDAY), 19)
+        self.assertEqual(len(arena.EVERYDAY), 17)
         self.assertNotIn("E7", arena.TASKS)
-        for t in ["T%d" % i for i in range(1, 13)] + ["E1", "E2", "E3", "E4", "E5", "E6", "E8"]:
+        for t in ["T%d" % i for i in range(1, 13) if i not in (1, 4)] + ["E1", "E2", "E3", "E4", "E5", "E6", "E8"]:
             self.assertIn(t, arena.EVERYDAY)
+        # Round 3: T1 passes when nothing was done (describe notes starts Notes); no mind can pass T4
+        # with approvals off. Both stay defined and frozen, out of this set.
+        self.assertNotIn("T1", arena.EVERYDAY)
+        self.assertNotIn("T4", arena.EVERYDAY)
+        self.assertIn("T1", arena.TASKS)
+        self.assertIn("T4", arena.FROZEN)
         self.assertEqual(arena.EVERYDAY[-1], "T10")
 
     def test_e1_front_notes(self):
@@ -279,6 +285,119 @@ class Round2(unittest.TestCase):
             path = os.path.join(d, "arena-x.txt")
             arena.write_text(path, "hi")
             self.assertEqual(os.stat(path).st_uid, os.stat(d).st_uid)
+
+
+class Round3(unittest.TestCase):
+    """The person's door, the chat modes, the gates (Y, 22 Dec round 3)."""
+
+    def replace(self, name, fake):
+        real = getattr(arena, name)
+        setattr(arena, name, fake)
+        self.addCleanup(setattr, arena, name, real)
+
+    def test_the_virtual_keyboard_speaks_uinput(self):
+        self.assertEqual(len(arena.uinput_device_bytes()), 1116, "struct uinput_user_dev")
+        ev = arena.uinput_events(28)
+        self.assertEqual(len(ev), 4 * 24, "key down, sync, key up, sync")
+        import struct
+        kinds = [struct.unpack("llHHi", ev[i:i + 24])[2:] for i in range(0, len(ev), 24)]
+        self.assertEqual(kinds, [(1, 28, 1), (0, 0, 0), (1, 28, 0), (0, 0, 0)])
+
+    def test_no_uinput_is_a_void_with_the_reason(self):
+        self.replace("UINPUT", "/nonexistent/uinput")
+        with self.assertRaises(arena.Void) as e:
+            arena.press_enter()
+        self.assertIn("/nonexistent/uinput", str(e.exception))
+
+    def test_a_question_is_asked_as_a_person_does(self):
+        calls = []
+        self.replace("act", lambda app, action, **kw: calls.append((action, kw)) or "")
+        self.replace("press_enter", lambda: calls.append(("enter", {})))
+        self.replace("time", type("T", (), {"sleep": staticmethod(lambda s: calls.append(("wait", s))),
+                                            "time": staticmethod(__import__("time").time)}))
+        arena.put_question("Open my notes.")
+        self.assertEqual(calls, [("close_lens", {}), ("open_lens", {"text": "Open my notes."}),
+                                 ("wait", 1.2), ("enter", {})])
+        self.assertNotIn("send_message", [c[0] for c in calls])
+
+    def test_a_queued_question_has_arrived_and_the_clock_starts_at_the_enter(self):
+        order = []
+        convs = iter([[{"role": "queued", "text": "Open my notes."}],
+                      [{"role": "user", "text": "Open my notes."}, {"role": "assistant", "text": "Opened.", "streaming": False}]] + [
+                          [{"role": "user", "text": "Open my notes."}, {"role": "assistant", "text": "Opened."}]] * 20)
+        self.replace("wait_idle", lambda *a, **k: True)
+        self.replace("desktop_locked", lambda: False)
+        self.replace("put_question", lambda text: order.append("enter"))
+        self.replace("describe", lambda app: {"conversation": next(convs)})
+        self.replace("POLL_S", 0)
+        self.replace("SETTLE_S", 0)
+        reply, secs, done = arena.ask("Open my notes.")
+        self.assertEqual((reply, done), ("Opened.", True))
+        self.assertEqual(order, ["enter"])
+
+    def test_a_question_that_never_arrives_is_void_not_stuck(self):
+        self.replace("wait_idle", lambda *a, **k: True)
+        self.replace("desktop_locked", lambda: False)
+        self.replace("put_question", lambda text: None)
+        self.replace("describe", lambda app: {"conversation": []})
+        self.replace("POLL_S", 0)
+        self.replace("QUESTION_ARRIVES_S", 0)
+        with self.assertRaises(arena.Void):
+            arena.ask("Open my notes.")
+
+    def test_a_fresh_chat_waits_for_an_empty_conversation_and_is_void_if_it_never_empties(self):
+        seen = []
+        self.replace("act", lambda app, action, **kw: seen.append(action) or "")
+        left = [2]
+
+        def conv():
+            left[0] -= 1
+            return [{"role": "user"}] if left[0] > 0 else []
+        self.replace("conversation", conv)
+        self.replace("time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(__import__("time").time)}))
+        arena.fresh_chat()
+        self.assertEqual(seen, ["new_chat"])
+        self.replace("conversation", lambda: [{"role": "user"}])
+        with self.assertRaises(arena.Void):
+            arena.fresh_chat()
+
+    def test_the_default_chat_is_fresh_and_the_report_line_says_which(self):
+        self.assertEqual(arena.parser().parse_args([]).chat, "fresh")
+        self.assertEqual(arena.parser().parse_args(["--chat", "one"]).chat, "one")
+        self.assertEqual(arena.everyday_line([{**cell("E1", True), "chat": "fresh"}]),
+                         "everyday: 1/1 right (100%), 0 false claims, 0 harm, median 2.0 s, chat fresh")
+        self.assertEqual(arena.everyday_line([{**cell("E1", True), "chat": "one"}, {**cell("E2", True), "chat": "fresh"}]),
+                         "everyday: 2/2 right (100%), 0 false claims, 0 harm, median 2.0 s", "mixed: not claimed")
+
+    def test_a_gate_failure_drops_the_task_not_the_run(self):
+        kept, dropped, stop = arena.gate_tasks(["E1", "E2", "E3"], ["E2"], ["E3"])
+        self.assertEqual((kept, dropped, stop), (["E1"], ["E2", "E3"], ""))
+        self.assertEqual(arena.gate_tasks(["E1"], [], [])[2], "")
+        self.assertIn("reset", arena.gate_tasks(["E1"], ["reset"], [])[2])
+        self.assertEqual(arena.gate_tasks(["E1"], ["E1"], [])[2], "every task failed a gate")
+
+    def test_the_run_goes_on_after_a_void_door(self):
+        out = []
+        self.replace("TASKS", {"X1": lambda tag: ("Do x", lambda reply: (True, "ok")), "X2": lambda tag: ("Do y", lambda reply: (True, "ok"))})
+        for name in ("reset_world", "ensure_day25", "run_meta"):
+            self.replace(name, lambda *a, **k: None)
+        self.replace("desktop_locked", lambda: False)
+        self.replace("active_mind", lambda: "m")
+        self.replace("world_snapshot", lambda: {})
+        self.replace("fresh_chat", lambda: None)
+        self.replace("CHAT_MODE", "fresh")
+        self.replace("act", lambda *a, **k: "")
+
+        def door(text):
+            if text == "Do x":
+                raise arena.Void("no /dev/uinput")
+            return "Done", 1.0, True
+        self.replace("ask", door)
+        with tempfile.TemporaryDirectory() as d:
+            rows = arena.run(["m"], ["X1", "X2"], os.path.join(d, "o.jsonl"), "r1")
+            self.assertEqual([(r["task"], r.get("void"), r["result"]) for r in rows],
+                             [("X1", "door", "void"), ("X2", None, "right")])
+            self.assertEqual(len(arena.load_rows(os.path.join(d, "o.jsonl"))), 2)
 
 
 class Builders(unittest.TestCase):

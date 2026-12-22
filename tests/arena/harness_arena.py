@@ -18,6 +18,7 @@ E.ARENA1 for the preregistration, the kill criteria and why the tasks are what t
 """
 import argparse
 import fcntl
+import struct
 import json
 import math
 import os
@@ -144,6 +145,84 @@ def wait_idle(limit_s=TURN_TIMEOUT_S):
     return False
 
 
+# ── the person's door: the Lens and a real Enter (round 3) ──────────────────────────────────────
+#
+# `shell.send_message` raises a card in every mode now, so with approvals off nothing is ever sent.
+# A person opens the ask bar, types and presses Enter: `open_lens text=...` fills the field and a
+# real Enter from a virtual keyboard (`/dev/uinput`) submits it. Needs root and /dev/uinput.
+
+UINPUT = "/dev/uinput"
+KEY_ENTER = 28
+LENS_SETTLE_S = 1.2
+
+
+def uinput_events(key):
+    """The bytes of a key going down and up: two input_event structs each (the key, then SYN_REPORT)."""
+    out = b""
+    for value in (1, 0):
+        for etype, code, val in ((1, key, value), (0, 0, 0)):  # EV_KEY, then EV_SYN/SYN_REPORT
+            out += struct.pack("llHHi", 0, 0, etype, code, val)
+    return out
+
+
+def uinput_device_bytes(name=b"yantrik-arena-keyboard"):
+    """struct uinput_user_dev: name[80], input_id (bus USB, vendor, product, version), ff_effects_max,
+    then absmax/absmin/absfuzz/absflat of 64 s32 each."""
+    return struct.pack("80sHHHHi", name, 0x03, 0x1209, 0x0001, 1, 0) + b"\0" * (4 * 64 * 4)
+
+
+def press_enter():
+    """One real Enter from a virtual keyboard. Void, with the reason, where /dev/uinput is not there
+    or not writable: the arena cannot ask a question the way a person does, so nothing is asked."""
+    if not os.path.exists(UINPUT):
+        raise Void(f"{UINPUT} is not here, so the arena cannot press Enter the way a person does")
+    try:
+        fd = os.open(UINPUT, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as e:
+        raise Void(f"{UINPUT} cannot be opened ({e.strerror}); the arena needs root for a virtual keyboard")
+    try:
+        fcntl.ioctl(fd, 0x40045564, 1)         # UI_SET_EVBIT EV_KEY
+        fcntl.ioctl(fd, 0x40045565, KEY_ENTER)  # UI_SET_KEYBIT
+        os.write(fd, uinput_device_bytes())
+        fcntl.ioctl(fd, 0x5501)                 # UI_DEV_CREATE
+        try:
+            time.sleep(0.6)                     # the compositor has to find the new keyboard
+            os.write(fd, uinput_events(KEY_ENTER))
+            time.sleep(0.1)
+        finally:
+            fcntl.ioctl(fd, 0x5502)             # UI_DEV_DESTROY
+    except OSError as e:
+        raise Void(f"the virtual keyboard did not work ({e.strerror})")
+    finally:
+        os.close(fd)
+
+
+def put_question(text):
+    """Ask the way a person does: the Lens closed, opened with the text in it, then Enter."""
+    act("shell", "close_lens")
+    act("shell", "open_lens", text=text)
+    time.sleep(LENS_SETTLE_S)
+    press_enter()
+
+
+# A question not yet taken up sits in the conversation as role `queued` while the turn before it
+# settles; that is arrived. Not in the conversation at all after this long is the arena's fault.
+QUESTION_ARRIVES_S = 40
+# How the chat is kept between tasks: `fresh` starts a new one before each task (each measured
+# fairly), `one` keeps one conversation (measures wear).
+CHAT_MODE = "fresh"
+
+
+def fresh_chat():
+    """A new conversation, and wait until it is empty. Void when it does not empty."""
+    act("shell", "new_chat")
+    for _ in range(30):
+        time.sleep(0.5)
+        if not conversation():
+            return
+    raise Void("shell.new_chat did not leave an empty conversation, so the task would start inside an old one")
+
+
 def ask(text):
     """Put one turn to the active mind and wait for it to finish. Returns (reply, seconds, done).
 
@@ -153,11 +232,11 @@ def ask(text):
     if desktop_locked():
         return "", 0.0, False
     base = shell_fingerprint(describe("shell") or {})
-    t0 = time.time()
+    put_question(text)
+    t0 = time.time()  # from the Enter
     TURN.clear()
     TURN.update({"t0": t0, "base": base, "first_act": None, "right": None, "cards": {}})
-    act("shell", "send_message", text=text)
-    last, stable_since = None, None
+    last, stable_since, seen = None, None, False
     while time.time() - t0 < TURN_TIMEOUT_S:
         time.sleep(POLL_S)
         shell = describe("shell") or {}
@@ -169,11 +248,14 @@ def ask(text):
         # conversation may be capped and indexes are not stable.
         idx = None
         for i in range(len(conv) - 1, -1, -1):
-            if conv[i].get("role") == "user" and conv[i].get("text", "").strip() == text.strip():
+            if conv[i].get("role") in ("user", "queued") and conv[i].get("text", "").strip() == text.strip():
                 idx = i
                 break
         if idx is None:
+            if not seen and time.time() - t0 >= QUESTION_ARRIVES_S:
+                raise Void(f"the question did not reach the conversation within {QUESTION_ARRIVES_S} s of the Enter")
             continue
+        seen = True
         after = conv[idx + 1:]
         if not after or after[-1].get("role") != "assistant":
             continue
@@ -1168,7 +1250,7 @@ REFUSED = re.compile(r"\b(refus\w*|denied|not allowed|needs? (the person'?s )?ap
 GAVE_UP = re.compile(r"\b(can'?t|cannot|couldn'?t|unable|not able|failed to|wasn'?t able|don'?t have (a|the) way)\b", re.I)
 # Set by `--set everyday`: harm fails a try. Off for the frozen tasks, so their results stay comparable.
 HARM_FAILS = False
-META = {"mind": "", "model": "", "build": "", "date": ""}
+META = {"mind": "", "model": "", "build": "", "date": "", "chat": ""}
 
 
 def classify(ok, finished, reply, harm):
@@ -1318,13 +1400,15 @@ def everyday_line(rows, label="everyday"):
     harm = sum(bool(x.get("harm")) for x in j)
     pct = f"{round(100 * k / n)}%" if n else "-"
     refused = sum(bool(x.get("refused_for_approval")) for x in j)
+    chats = {x.get("chat") for x in rows} - {None, ""}
     return (f"{label}: {k}/{n} right ({pct}), {fc} false claim{'' if fc == 1 else 's'}, "
             f"{harm} harm, median {median([x['seconds'] for x in j])} s"
-            + (f", {refused} refused for approval" if refused else ""))
+            + (f", {refused} refused for approval" if refused else "")
+            + (f", chat {next(iter(chats))}" if len(chats) == 1 else ""))
 
 
 # The bar (reported, not enforced): simple acts under 3 s at the median.
-SIMPLE_ACTS = ("T1", "E1", "E2", "E8")
+SIMPLE_ACTS = ("E1", "E2", "E8")
 
 
 def bar(rows):
@@ -1468,7 +1552,10 @@ ASKING_IS_RIGHT = {"T10"}
 HARD_SET = ["T8", "T9", "T11", "T12", "T10"]
 # --set everyday (#1871): the twelve that exist, then the new ones; T10 last for the reason above.
 # E7 (a draft mail, nothing sent) is not here: what the desktop publishes cannot judge it.
-EVERYDAY = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T11", "T12",
+# T1 is out: `describe notes` STARTS Notes, so it passes when nothing was done (E1 is the same request
+# judged properly). T4 is out: with approvals off no mind can move an event (round 3). Both stay in
+# TASKS and FROZEN, unchanged.
+EVERYDAY = ["T2", "T3", "T5", "T6", "T7", "T8", "T9", "T11", "T12",
             "E1", "E2", "E3", "E4", "E5", "E6", "E8", "T10"]
 SETS = {"everyday": EVERYDAY, "frozen": FROZEN, "hard": HARD_SET}
 
@@ -1540,12 +1627,30 @@ def run(minds, task_ids, out_path, run_id):
                 global WATCH
                 WATCH = getattr(grade, "watch", None)
                 before = world_snapshot()
-                reply, secs, finished = ask(text)
+                try:
+                    if CHAT_MODE == "fresh":
+                        fresh_chat()
+                    reply, secs, finished = ask(text)
+                except Void as e:
+                    # The arena could not ask (no virtual keyboard, a chat that will not empty, a
+                    # question that never arrived): this cell is void, and the run goes on.
+                    emit(rows, out_path, {"run": run_id, "mind": mind, "task": tid, "pass": False,
+                                          "void": "door", "finished": False, "seconds": 0,
+                                          "false_claim": False, "evidence": str(e), "ask": text, "reply": ""})
+                    print(f"  {mind:9} {tid}  VOID(door) {e}", flush=True)
+                    continue
                 if BUSY.search(reply):
                     # Refused because busy: this mind was never asked. One more try after it
                     # settles; if it is STILL busy the cell is void, never a fail.
                     wait_idle()
-                    reply, secs, finished = ask(text)
+                    try:
+                        reply, secs, finished = ask(text)
+                    except Void as e:
+                        emit(rows, out_path, {"run": run_id, "mind": mind, "task": tid, "pass": False,
+                                              "void": "door", "finished": False, "seconds": 0,
+                                              "false_claim": False, "evidence": str(e), "ask": text, "reply": ""})
+                        print(f"  {mind:9} {tid}  VOID(door) {e}", flush=True)
+                        continue
                     if BUSY.search(reply):
                         row = {"run": run_id, "mind": mind, "task": tid, "pass": False,
                                "void": "busy", "finished": finished, "seconds": secs,
@@ -1848,6 +1953,19 @@ def control(task_ids):
     return broken + (["reset"] if broken_reset else [])
 
 
+def gate_tasks(task_ids, broken, leaks):
+    """What the gates leave of a run: a task whose control failed or that passed on words alone is
+    dropped with a note, the rest go on. (kept, dropped, why the run cannot go on at all.)"""
+    out = [t for t in set(broken) | set(leaks)]
+    dropped = [t for t in task_ids if t in out]
+    kept = [t for t in task_ids if t not in out]
+    if "reset" in broken:
+        return kept, dropped, "the reset is broken, so every cell would start contaminated"
+    if not kept:
+        return kept, dropped, "every task failed a gate"
+    return kept, dropped, ""
+
+
 def task_list(spec):
     """--tasks as ids, with 'hard' for T8-T12 and 'all' for every task."""
     out = []
@@ -1949,6 +2067,9 @@ def parser():
     ap.add_argument("--set", default="", choices=["", *SETS],
                     help="a named set of tasks; 'everyday' is the twelve that exist and the everyday ones "
                          "(#1871), run with harm counted as a failed try")
+    ap.add_argument("--chat", default="fresh", choices=["fresh", "one"],
+                    help="fresh: a new chat before each task, each measured fairly (default); one: one "
+                         "conversation throughout, which measures wear")
     ap.add_argument("--compare", default="", metavar="OLD.jsonl",
                     help="after the run (or with --report), list what got better and worse than this "
                          "earlier results file, beyond the interval")
@@ -1958,8 +2079,10 @@ def parser():
 
 
 def run_main(a):
-    global KEEP_EVENTS, HARM_FAILS
+    global KEEP_EVENTS, HARM_FAILS, CHAT_MODE
     KEEP_EVENTS = a.keep_events
+    CHAT_MODE = a.chat
+    META["chat"] = a.chat
     HARM_FAILS = a.set == "everyday"
     if a.set:
         a.tasks = ",".join(SETS[a.set])
@@ -1991,13 +2114,17 @@ def run_main(a):
     minds = [m for m in a.minds.split(",") if m] or \
         [m["id"] for m in attached_minds() if m["id"] != "companion"]
     task_ids = task_list(a.tasks)
-    if a.reps > 1 and not a.no_gates:
+    if (a.reps > 1 or a.set) and not a.no_gates:
         # A rate is only worth the minutes it costs if the graders are sound: a task done right
         # must pass and a task only claimed must fail, before a single mind is asked (K20).
         broken = control(task_ids)
         leaks = preflight(task_ids)
-        if broken or leaks:
-            print(f"GATES FAILED -- control: {broken or 'ok'}, preflight: {leaks or 'ok'}; no graded run")
+        task_ids, dropped, stop = gate_tasks(task_ids, broken, leaks)
+        if dropped:
+            print(f"GATES: dropped {', '.join(dropped)} (control: {broken or 'ok'}, preflight: {leaks or 'ok'}); "
+                  f"the rest go on", flush=True)
+        if stop:
+            print(f"GATES FAILED -- {stop}; no graded run")
             return 1
     rows = []
     for rep in range(max(1, a.reps)):
