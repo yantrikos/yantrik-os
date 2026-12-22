@@ -38,7 +38,7 @@ Each no-alternate row keeps the original persistent-refusal fixture. It also att
 - On 413 the second request omits complete earlier plain exchanges. The instructions and latest message must match. A single goal, earlier tool calls, or a known limit below the remaining size gives no shortening offer.
 - In the withdrawal cases check the sending side as well as the UI. Stop, Private mode, lost client, expiry, a changed pick, revoked token, withdrawn sharing or exhausted budget must leave the upstream count at one.
 
-The question lasts at most 20 seconds and ends within 40 seconds of socket acceptance. An advertised client read timeout shortens the window by reserving five seconds to reply. A provider delay that cannot fit leaves no button. An early press waits out the remaining delay and the host checks the lease again. For the live walk, count client connections as well as provider sends. Hold an offer to expiry on each adapter and verify that the adapter did not start another request during the hold.
+The question lasts at most five minutes and ends 30 seconds before the shortest limit of the client at hand, counted from socket acceptance: 4 min 30 s for Pi, five minutes for Hermes. An advertised client read timeout shortens the window. At most 16 calls are held at once; a refusal past those goes back as it came. A provider delay that cannot fit leaves no button. An early press waits out the remaining delay and the host checks the lease again. For the live walk, count client connections as well as provider sends. Hold an offer to expiry on each adapter and verify that the adapter did not start another request during the hold.
 
 ## Baseline before leases
 

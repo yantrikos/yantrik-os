@@ -7,19 +7,46 @@ use crate::server::ProviderOffer;
 use crate::upstream::Reply;
 use crate::{fit, interrupt, Gateway, Grant, Refusal, Target};
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const HOLD: Duration = Duration::from_secs(20);
-const MAX_AGE: Duration = Duration::from_secs(40);
+/// The same five minutes a stopped turn's Try again stays (#1857): to a person it is one button.
+const HOLD: Duration = Duration::from_secs(300);
+/// Left of the client's own limit when the offer ends, so it is told before it gives up.
+const RESERVE: Duration = Duration::from_secs(30);
 
-fn deadline(start: Instant, req: &Request) -> Instant {
-    let budget = req
+/// The shortest time the client at hand waits for headers. Pi 0.99.1 ends an idle connection after
+/// 300 s (its adapter after 420 s); Hermes reads for 1,800 s on loopback.
+fn patience(harness: &str) -> Duration {
+    Duration::from_secs(if harness == "hermes" { 1800 } else { 300 })
+}
+
+/// Calls held at once. Each keeps a connection of the gateway's `MAX_CONNECTIONS`; past these a
+/// refusal goes back as it came, so questions nobody answers never close the door to other calls.
+const MAX_HELD: usize = 16;
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+struct Held;
+impl Held {
+    fn take() -> Option<Held> {
+        HELD.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_HELD).then_some(n + 1)).ok().map(|_| Held)
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn deadline(start: Instant, harness: &str, req: &Request) -> Instant {
+    let told = req
         .header("x-stainless-read-timeout")
         .and_then(|v| v.parse::<f64>().ok())
-        .and_then(|s| Duration::try_from_secs_f64(s).ok())
-        .map(|d| d.saturating_sub(Duration::from_secs(5)))
-        .unwrap_or(MAX_AGE);
-    (start + budget.min(MAX_AGE)).min(Instant::now() + HOLD)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok());
+    let limit = told.map_or(patience(harness), |t| t.min(patience(harness)));
+    // A client that waits only seconds keeps most of them for the question.
+    let reserve = if limit > RESERVE * 2 { RESERVE } else { Duration::from_secs(5) };
+    (start + limit.saturating_sub(reserve)).min(Instant::now() + HOLD)
 }
 
 // Pi can encode plain text as an array of content parts.
@@ -80,7 +107,7 @@ impl Gateway {
         if !socket.tracked() {
             return Ok((reply, false));
         }
-        let until = deadline(socket.started, req);
+        let until = deadline(socket.started, &grant.harness, req);
         let Some(cancel) = interrupt::cancel_handle() else {
             return Ok((reply, false));
         };
@@ -113,6 +140,9 @@ impl Gateway {
         };
         let Some(ready) = Instant::now().checked_add(delay).filter(|at| *at < until) else {
             return Err(stopped(&format!("{line} Please try again later.")));
+        };
+        let Some(_held) = Held::take() else {
+            return Ok((reply, false));
         };
         let connected = || socket.connected();
         let Some(pressed) = self.accounts.provider_retry(ProviderOffer {
@@ -235,12 +265,28 @@ mod tests {
             headers: vec![],
             body: vec![],
         };
+        // Pi: 30 s before its 300 s, counted from when it began to wait. Hermes: the five minutes.
         let start = Instant::now() - Duration::from_secs(35);
-        assert_eq!(deadline(start, &req), start + MAX_AGE);
+        assert_eq!(deadline(start, "pi", &req), start + Duration::from_secs(270));
+        let before = Instant::now();
+        let hermes = deadline(start, "hermes", &req);
+        assert!(hermes >= before + HOLD && hermes <= Instant::now() + HOLD);
+        req.headers.push(("X-Stainless-Read-Timeout".into(), "600".into()));
+        assert_eq!(deadline(start, "pi", &req), start + Duration::from_secs(270), "never past what Pi itself waits");
+        req.headers.clear();
         req.headers.push(("X-Stainless-Read-Timeout".into(), "12.0".into()));
         let now = Instant::now();
-        assert_eq!(deadline(now, &req), now + Duration::from_secs(7));
+        assert_eq!(deadline(now, "pi", &req), now + Duration::from_secs(7));
         req.headers[0].1 = "4".into();
-        assert_eq!(deadline(now, &req), now);
+        assert_eq!(deadline(now, "pi", &req), now);
+    }
+
+    #[test]
+    fn only_so_many_calls_are_held_and_an_ended_one_gives_its_place_back() {
+        let mut held: Vec<Held> = std::iter::from_fn(Held::take).collect();
+        assert!(held.len() <= MAX_HELD && Held::take().is_none());
+        held.pop();
+        assert!(Held::take().is_some());
+        assert!(MAX_HELD * 2 < crate::server::MAX_CONNECTIONS, "most connections stay for calls that are not waiting");
     }
 }
