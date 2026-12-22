@@ -271,7 +271,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                  `created` or `existed`, plus `made_parents`",
             )
             .arg(Param::text("name").describe("A name, or a/b, or ~/a/b; in the folder you are in, or in `parent`").optional())
-            .arg(Param::text("path").describe("The folder to make, e.g. /home/user/a/b; missing parents are made too. Touches nobody's screen").optional())
+            .arg(Param::text("path").describe("The folder to make, e.g. /home/user/a/b; missing parents are made too. With `name`, the folder to make it in. Touches nobody's screen").optional())
             .arg(Param::text("parent").describe("The folder to make `name` in. Touches nobody's screen").optional()),
             move |args| make_here(&for_folder, args, true),
         )
@@ -288,7 +288,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             )
             .arg(Param::text("text").describe("What to write into the new file (UTF-8, up to 256 KiB); left out, the file is empty").optional())
             .arg(Param::text("name").describe("The new file's name; in the folder you are in, or in `parent`").optional())
-            .arg(Param::text("path").describe("The file to make, e.g. /home/user/a/b.txt. Touches nobody's screen").optional())
+            .arg(Param::text("path").describe("The file to make, e.g. /home/user/a/b.txt. With `name`, the folder to make it in. Touches nobody's screen").optional())
             .arg(Param::text("parent").describe("The folder to make `name` in. Touches nobody's screen").optional()),
             move |args| make_here(&for_file, args, false),
         )
