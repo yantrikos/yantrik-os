@@ -398,7 +398,12 @@ impl RunStore {
                 params![at,id.run_id,was.attempt_no],
             )?,id.run_id)?;
             tx.execute("UPDATE requests SET state='expired' WHERE run_id=? AND state='pending'",[id.run_id])?;
-            append_in(tx,id.run_id,"fenced",&json!({"generation":id.generation}),at)?;
+            // Anchor the offer to this fence on the lease's boot. A later
+            // shell cannot grant another five minutes by reopening runs.db.
+            append_in(tx,id.run_id,"fenced",&json!({
+                "generation":id.generation,
+                "elapsed_ms":clock.elapsed_ms
+            }),at)?;
             Ok(())
         })
     }

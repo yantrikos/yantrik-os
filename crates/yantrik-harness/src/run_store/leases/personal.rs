@@ -1,5 +1,5 @@
-//! A press on one fenced generation. The journal records the decision, but
-//! only a live host has the short-lived offer. Startup never replays a press.
+//! A press on one fenced generation. A new shell can reconstruct the
+//! remainder of an unpressed offer. Startup never replays a press.
 use super::*;
 
 fn evidence(tx: &Transaction<'_>, id: LeaseId, pressed: bool) -> Result<bool, RunError> {
@@ -46,13 +46,24 @@ impl RunStore {
             if !evidence(tx, l.id, false)? {
                 return Ok(None);
             }
-            let deadline: Option<i64> = tx.query_row(
-                "SELECT deadline FROM tasks JOIN turns USING(task_id) WHERE run_id=?",
-                [id.run_id],
-                |r| r.get(0),
-            )?;
-            let remaining = deadline.map_or(300_000, |d| d.saturating_sub(now_ms()).min(300_000));
-            Ok((remaining > 0).then(|| clock.elapsed_ms.saturating_add(remaining)))
+            // Older fences have no boot-relative timestamp. Their age is
+            // unknown, so they cannot supply a fresh offer on upgrade.
+            let fence: Option<(i64, i64, Option<i64>)> = tx.query_row(
+                "SELECT json_extract(e.payload,'$.elapsed_ms'),e.at,k.deadline
+                 FROM events e JOIN turns t USING(run_id) JOIN tasks k USING(task_id)
+                 WHERE e.run_id=? AND e.kind='fenced' AND k.state IN ('queued','running')
+                   AND json_extract(e.payload,'$.generation')=?
+                   AND json_type(e.payload,'$.elapsed_ms')='integer'",
+                params![id.run_id, id.generation],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).optional()?;
+            let Some((start, at, deadline)) = fence else { return Ok(None) };
+            if start < l.issued || clock.elapsed_ms < start {
+                return Ok(None);
+            }
+            let window = deadline.map_or(300_000, |d| d.saturating_sub(at).min(300_000));
+            let until = start.saturating_add(window);
+            Ok((clock.elapsed_ms < until && deadline.is_none_or(|d| d > now_ms())).then_some(until))
         })
     }
 

@@ -10,6 +10,7 @@ struct Owner {
     // The fake input owner survives host restarts. Its strings never go to runs.db.
     saved: Mutex<HashMap<String, Turn>>,
     defer: AtomicBool,
+    listeners: Mutex<Option<Vec<Answer>>>,
     fenced: Mutex<Vec<AgentId>>,
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -21,6 +22,12 @@ impl Authority for Owner {
 }
 
 impl Inputs for Owner {
+    fn rejoin(&self, _: u64, agent: &AgentId) -> Option<(String, Sender<Chunk>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.listeners.lock().unwrap().as_mut()?.push(rx);
+        Some((agent.harness().to_owned(), tx))
+    }
+
     fn fenced(&self, id: &AgentId) { self.fenced.lock().unwrap().push(id.clone()); }
 
     fn stage(&self, target: &Target, input: Turn) -> Result<Submission, AcceptError> {
