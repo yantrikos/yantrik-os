@@ -445,13 +445,13 @@ class PiMind(Handler):
                 return
 
     def reset(self) -> None:
-        """/new — Pi keeps the conversation, so Pi is the one that has to forget it."""
-        if self.proc.alive:
-            try:
-                self.proc.send({"type": "new_session"})
-                return
-            except RuntimeError as exc:
-                self.log("new_session failed (%s); restarting pi" % exc)
+        """/new — Pi keeps the conversation, so Pi ends with it; the next message starts another.
+
+        Not `new_session`: on a real machine the prompt sent behind it was lost, sometimes at the
+        first new chat, and Pi then sat silent for the whole silence limit while the + was refused
+        because it "was still working". It also loads the extension again after the guard's
+        descriptor is gone, so no tool was recorded before it ran and no retry could be offered.
+        """
         self.proc.stop()
 
     def cancel(self, turn: Turn) -> None:
