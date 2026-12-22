@@ -4005,7 +4005,8 @@ mod open_lens_tests {
     #[test]
     fn words_put_in_the_lens_are_sent_as_they_are() {
         let src = include_str!("control.rs");
-        let open = &src[src.find("Action::new(\"open_lens\"").unwrap()..src.find("Action::new(\"close_lens\"").unwrap()];
+        let open = &src[src.find("Action::new(\"open_lens\"").unwrap()..];
+        let open = &open[..open.find("\"close_lens\"").unwrap()];
         assert!(open.contains("set_lens_input_text("));
         assert!(!open.contains("invoke_lens_query"), "typing does not search, so neither does this");
     }
