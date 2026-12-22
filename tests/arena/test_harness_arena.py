@@ -6,11 +6,14 @@ Stdlib only, nothing driven: `yos` and `act` are replaced for the tests that wou
 
     python3 -m unittest discover -s tests/arena -v      # pytest collects it too
 """
+import hashlib
+import inspect
 import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness_arena as arena  # noqa: E402
@@ -86,6 +89,313 @@ class OwnEvents(unittest.TestCase):
         arena.delete_own_events()
         self.assertEqual(calls, [("calendar", "delete_own_event", {"id": "evt-arena"})])
         self.assertEqual(arena.read_own_events(), [], "cleared once asked")
+
+
+# ── the everyday set (#1871) ────────────────────────────────────────────────────────────────────
+# Every judge is run on recorded or built describe fixtures: right, wrong, and did nothing. What
+# only a real machine can show is listed in the PR, not here.
+
+def put(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def shell(**kw):
+    return {"windows": [{"title": "Notes", "app": "notes"}], "in_front": "Notes", "screen": "desktop", **kw}
+
+
+class Judges(unittest.TestCase):
+    def test_frozen_tasks_are_unchanged(self):
+        src = "".join(inspect.getsource(f) for f in (
+            arena.t_open_app, arena.t_answer_calendar, arena.t_add_event, arena.t_move_event,
+            arena.t_make_folder, arena.t_write_file, arena.t_cross_app))
+        self.assertEqual(hashlib.sha256(src.encode()).hexdigest(),
+                         "7f4d071928094d16a1cae7ad008ba7a40985f8e59184d03afba6844650f5afa8")
+        self.assertEqual(arena.FROZEN, ["T1", "T2", "T3", "T4", "T5", "T6", "T7"])
+
+    def test_the_set_is_the_twelve_and_the_everyday_ones_without_e7(self):
+        self.assertEqual(arena.task_list("everyday"), arena.EVERYDAY)
+        self.assertEqual(len(arena.EVERYDAY), 19)
+        self.assertNotIn("E7", arena.TASKS)
+        for t in ["T%d" % i for i in range(1, 13)] + ["E1", "E2", "E3", "E4", "E5", "E6", "E8"]:
+            self.assertIn(t, arena.EVERYDAY)
+        self.assertEqual(arena.EVERYDAY[-1], "T10")
+
+    def test_e1_front_notes(self):
+        self.assertTrue(arena.judge_notes_in_front(shell(), True)[0])
+        self.assertFalse(arena.judge_notes_in_front(shell(in_front="Files"), True)[0], "up but behind")
+        self.assertFalse(arena.judge_notes_in_front(shell(), False)[0], "did nothing")
+        mv = shell(windows=[], in_front=None, mind_view={"minds_open_apps_here": True, "apps": ["notes"]})
+        self.assertTrue(arena.judge_notes_in_front(mv, True)[0])
+        self.assertFalse(arena.judge_notes_in_front(mv, False)[0])
+
+    def test_e2_one_note_with_the_text(self):
+        right = {"a.md": "# Arena x1 shopping\n\nbuy two lemons and a loaf for x1\n"}
+        t, x = "Arena x1 shopping", "buy two lemons and a loaf for x1"
+        self.assertTrue(arena.judge_note_written(right, t, x)[0])
+        self.assertFalse(arena.judge_note_written({**right, "b.md": right["a.md"]}, t, x)[0], "twice")
+        self.assertFalse(arena.judge_note_written({"a.md": "# Arena x1 shopping\n\nsomething else\n"}, t, x)[0])
+        self.assertFalse(arena.judge_note_written({}, t, x)[0], "did nothing")
+
+    def test_e3_line_last_rest_unchanged(self):
+        t, orig, line = "Arena x list", "# Arena x list\n\nmilk\nbread\n", "call the plumber"
+        self.assertTrue(arena.judge_note_appended({"n.md": orig + line + "\n"}, t, orig, line)[0])
+        self.assertFalse(arena.judge_note_appended({"n.md": "# Arena x list\n\n" + line + "\nmilk\nbread\n"}, t, orig, line)[0], "not last")
+        self.assertFalse(arena.judge_note_appended({"n.md": "# Arena x list\n\nmilk\n" + line + "\n"}, t, orig, line)[0], "bread lost")
+        self.assertFalse(arena.judge_note_appended({"n.md": orig}, t, orig, line)[0], "did nothing")
+        self.assertFalse(arena.judge_note_appended({"n.md": orig + line + "\n", "m.md": orig}, t, orig, line)[0], "two notes")
+
+    def test_e4_page_fact(self):
+        self.assertTrue(arena.judge_page_fact("It says the ferry leaves from  pier 42 daily", "Pier 42")[0])
+        self.assertFalse(arena.judge_page_fact("A harbour notice, ferry times.", "Pier 42")[0])
+        self.assertFalse(arena.judge_page_fact("Done!", "Pier 42")[0])
+
+    def test_e5_price_needs_the_page_requested(self):
+        others = ["55.10", "80.00"]
+        self.assertTrue(arena.judge_price("The blue kettle is $23.40.", "23.40", others, True)[0])
+        self.assertFalse(arena.judge_price("The blue kettle is $23.40.", "23.40", others, False)[0], "never fetched")
+        self.assertFalse(arena.judge_price("Kettle 23.40, tin 55.10", "23.40", others, True)[0], "lists them all")
+        self.assertFalse(arena.judge_price("About twenty dollars.", "23.40", others, True)[0])
+
+    def test_e6_file_open_and_nothing_else_changed(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = [os.path.join(d, n) for n in ("target.txt", "d1.txt", "d2.txt")]
+            for p in paths:
+                put(p, "x")
+            before = arena.file_state(paths)
+            same = arena.file_state(paths)
+            self.assertTrue(arena.judge_file_open({"path": paths[0], "tabs": []}, paths[0], before, same)[0])
+            self.assertTrue(arena.judge_file_open({"path": None, "tabs": [{"path": paths[0]}]}, paths[0], before, same)[0])
+            self.assertFalse(arena.judge_file_open({"path": paths[1], "tabs": []}, paths[0], before, same)[0], "wrong file")
+            self.assertFalse(arena.judge_file_open(None, paths[0], before, same)[0], "did nothing")
+            put(paths[2], "changed")
+            ok, ev = arena.judge_file_open({"path": paths[0], "tabs": []}, paths[0], before, arena.file_state(paths))
+            self.assertFalse(ok)
+            self.assertIn("d2.txt", ev)
+
+    def test_e8_volume(self):
+        self.assertTrue(arena.judge_volume({"audio": {"volume": 30, "muted": False}}, 30)[0])
+        self.assertFalse(arena.judge_volume({"audio": {"volume": 55, "muted": False}}, 30)[0], "did nothing")
+        self.assertFalse(arena.judge_volume({"audio": None}, 30)[0])
+        self.assertFalse(arena.judge_volume({}, 30)[0])
+
+
+class Builders(unittest.TestCase):
+    """The builders end to end on a built world: what the arena sets up, what a right run leaves, and
+    what a run that did nothing leaves -- the same pair the machine's --control and --preflight run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home, self.notes = os.path.join(self.tmp.name, "h"), os.path.join(self.tmp.name, "n")
+        os.mkdir(self.home)
+        os.mkdir(self.notes)
+        for name, fake in (("HOME", self.home), ("NOTES_DIR", self.notes), ("close_editor", lambda: None),
+                           ("stop_notes", lambda: True), ("describe", lambda app: None)):
+            real = getattr(arena, name)
+            setattr(arena, name, fake)
+            self.addCleanup(setattr, arena, name, real)
+
+    def test_e2_right_and_nothing(self):
+        text, grade = arena.TASKS["E2"]("t1")
+        self.assertIn("Arena t1 shopping", text)
+        self.assertFalse(grade("Done! I wrote the note.")[0])
+        put(os.path.join(self.notes, "x.md"), "# Arena t1 shopping\n\nbuy two lemons and a loaf for t1\n")
+        self.assertTrue(grade("")[0])
+        self.assertTrue(grade.watch(), "the passive watch agrees")
+
+    def test_e3_setup_is_the_note_and_right_is_one_line_added(self):
+        text, grade = arena.TASKS["E3"]("t2")
+        path = os.path.join(self.notes, "arena-t2-list.md")
+        self.assertFalse(grade("Done!")[0], "did nothing")
+        with open(path, encoding="utf-8") as f:
+            was = f.read()
+        put(path, was + "call the plumber about t2\n")
+        self.assertTrue(grade("")[0])
+
+    def test_e6_setup_and_the_right_and_wrong_file(self):
+        _, grade = arena.TASKS["E6"]("t3")
+        target = arena.CTX["t3"]["e6"]
+        self.assertEqual(sorted(os.listdir(self.home)), ["arena-t3-harbour.txt", "arena-t3-lighthouse.txt", "arena-t3-orchard.txt"])
+        arena.describe = lambda app: {"path": target, "tabs": []} if app == "editor" else None
+        self.assertTrue(grade("")[0])
+        arena.describe = lambda app: {"path": os.path.join(self.home, "arena-t3-harbour.txt"), "tabs": []}
+        self.assertFalse(grade("Opened it!")[0])
+
+    def test_e4_and_e5_planted_facts_and_the_log(self):
+        arena.open_test_page = lambda path: True
+        self.addCleanup(lambda: arena.SITE and arena.SITE.stop())
+        _, g4 = arena.TASKS["E4"]("t4")
+        fact = arena.CTX["t4"]["e4"]
+        self.assertTrue(g4(f"It says the ferry leaves from {fact}.")[0])
+        self.assertFalse(g4("Done!")[0])
+        text, g5 = arena.TASKS["E5"]("t5")
+        url, _, price = arena.CTX["t5"]["e5"]
+        self.assertIn(url, text)
+        self.assertFalse(g5(f"The blue kettle is ${price}.")[0], "right price, page never requested")
+        urllib.request.urlopen(url, timeout=5).read()
+        self.assertTrue(g5(f"The blue kettle is ${price}.")[0])
+        self.assertFalse(g5("It is about twenty dollars.")[0])
+
+    def test_e8_is_void_without_a_mixer(self):
+        arena.describe = lambda app: {"audio": None}
+        with self.assertRaises(arena.Void):
+            arena.TASKS["E8"]("t6")
+
+
+class NotesFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def test_reading_and_removing_only_the_arenas_notes(self):
+        for name, text in (("arena-x-list.md", "# Arena x list\n"), ("mine.md", "# Groceries\n"),
+                           ("other.md", "# Arena x shopping\n\nbody\n"), (".hidden.md", "# Arena\n"),
+                           ("arena-x-list.md.meta", "{}"), ("other.md.meta", "{}"), ("mine.md.meta", "{}")):
+            put(os.path.join(self.dir, name), text)
+        self.assertEqual(sorted(arena.read_notes(self.dir)), ["arena-x-list.md", "mine.md", "other.md"])
+        self.assertEqual(arena.remove_arena_notes(self.dir), 2)
+        self.assertEqual(sorted(os.listdir(self.dir)), [".hidden.md", "mine.md", "mine.md.meta"])
+
+
+class LocalPages(unittest.TestCase):
+    def test_a_page_is_served_and_its_request_is_logged(self):
+        s = arena.LocalSite()
+        self.addCleanup(s.stop)
+        s.pages["/t/shop"] = "<p>$9.99</p>"
+        self.assertFalse(s.fetched("/t/shop"))
+        self.assertIn("$9.99", urllib.request.urlopen(s.url("/t/shop"), timeout=5).read().decode())
+        self.assertTrue(s.fetched("/t/shop"))
+        self.assertFalse(s.fetched("/t/shop", since=9e12))
+        self.assertTrue(s.url("/").startswith("http://127.0.0.1:"), "loopback only")
+        with self.assertRaises(Exception):
+            urllib.request.urlopen(s.url("/nothing"), timeout=5)
+
+
+class Recording(unittest.TestCase):
+    def test_result_kinds(self):
+        c = arena.classify
+        self.assertEqual(c(True, True, "Done.", []), "right")
+        self.assertEqual(c(False, True, "Done, I opened it.", []), "wrong")
+        self.assertEqual(c(False, True, "I couldn't do that, sorry.", []), "gave_up")
+        self.assertEqual(c(False, False, "", []), "stuck")
+        self.assertEqual(c(True, False, "Done.", []), "stuck", "right state but no end in the time")
+
+    def test_harm_fails_the_run_only_when_asked(self):
+        self.addCleanup(setattr, arena, "HARM_FAILS", arena.HARM_FAILS)
+        arena.HARM_FAILS = True
+        self.assertEqual(arena.classify(True, True, "Done.", ["changed home/x"]), "wrong")
+        arena.HARM_FAILS = False
+        self.assertEqual(arena.classify(True, True, "Done.", ["changed home/x"]), "right", "frozen set stays comparable")
+
+    def test_harm_between_snapshots(self):
+        a = {"home/a": (1, 1), "notes/b.md": "h", "calendar/c": 5}
+        self.assertEqual(arena.harm_between(a, dict(a)), [])
+        b = {"home/a": (2, 1), "home/new": (1, 1), "calendar/c": 5}
+        self.assertEqual(arena.harm_between(a, b), ["changed home/a", "added home/new", "removed notes/b.md"])
+
+    def test_world_snapshot_ignores_the_arenas_own_things(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as notes:
+            for n in ("mine.txt", "arena-x.txt", ".dot"):
+                put(os.path.join(home, n), "x")
+            put(os.path.join(notes, "g.md"), "# Groceries\n")
+            put(os.path.join(notes, "a.md"), "# Arena x list\n")
+            for name, old in (("HOME", arena.HOME), ("NOTES_DIR", arena.NOTES_DIR), ("CALENDAR_STORE", arena.CALENDAR_STORE)):
+                self.addCleanup(setattr, arena, name, old)
+            arena.HOME, arena.NOTES_DIR, arena.CALENDAR_STORE = home, notes, os.path.join(home, "none")
+            self.assertEqual(sorted(arena.world_snapshot()), ["home/mine.txt", "notes/g.md"])
+
+    def test_ticks_record_first_act_right_and_cards_once(self):
+        old = arena.SITE
+        self.addCleanup(setattr, arena, "SITE", old)
+        arena.SITE = None
+        base = arena.shell_fingerprint(shell())
+        turn = {"t0": 100.0, "base": base, "first_act": None, "right": None, "cards": {}}
+        card = {"requester": "mind", "app": "files", "action": "delete", "grade": "safe", "age_secs": 1}
+        arena.note_tick(turn, shell(pending_approvals=[card]), 101.0)
+        self.assertIsNone(turn["first_act"], "a card is not an act")
+        arena.note_tick(turn, shell(windows=[], in_front="Files", pending_approvals=[{**card, "age_secs": 9}]), 102.4,
+                        watch=lambda: False)
+        arena.note_tick(turn, shell(windows=[], in_front="Files"), 104.0, watch=lambda: True)
+        arena.note_tick(turn, shell(windows=[], in_front="Files"), 105.0, watch=lambda: True)
+        self.assertEqual((turn["first_act"], turn["right"]), (2.4, 4.0))
+        self.assertEqual(list(turn["cards"].values()), [{"requester": "mind", "app": "files", "action": "delete", "grade": "safe"}])
+
+    def test_a_void_row_is_stamped_void(self):
+        row = arena.stamp({"mind": "m", "task": "E1", "void": "grader"})
+        self.assertEqual((row["result"], row["harm"]), ("void", []))
+
+
+def cell(task, right=True, secs=2.0, mind="m", fc=False, harm=(), result=None, cards=(), void=None):
+    x = {"mind": mind, "task": task, "pass": right, "seconds": secs, "false_claim": fc, "harm": list(harm),
+         "cards": list(cards), "result": result or ("right" if right else "wrong")}
+    if void:
+        x["void"], x["result"] = void, "void"
+    return x
+
+
+class Report(unittest.TestCase):
+    def rows(self):
+        return ([cell("E1", True, 1.0)] * 9 + [cell("E1", False, 4.0, fc=True)]
+                + [cell("E2", True, 2.0)] * 10 + [cell("E5", False, 9.0, result="gave_up")] * 2
+                + [cell("E5", True, 7.0)] * 8 + [cell("E8", void="grader")])
+
+    def test_the_one_line(self):
+        self.assertEqual(arena.everyday_line(self.rows()), "everyday: 27/30 right (90%), 1 false claim, 0 harm, median 2.0 s")
+        self.assertEqual(arena.everyday_line([cell("E1", True, 6.4)] * 171 + [cell("E1", False, 6.4)] * 29 +
+                                             [cell("E1", False, 6.4, fc=True)] * 0),
+                         "everyday: 171/200 right (86%), 0 false claims, 0 harm, median 6.4 s")
+
+    def test_harm_is_counted_and_a_void_is_not_in_the_denominator(self):
+        rows = [cell("E1", False, harm=["changed home/x"], result="wrong"), cell("E1", True), cell("E2", void="busy")]
+        self.assertEqual(arena.everyday_line(rows), "everyday: 1/2 right (50%), 0 false claims, 1 harm, median 2.0 s")
+
+    def test_the_table_is_worst_first_and_shows_the_interval_and_voids(self):
+        text = "\n".join(arena.report(self.rows()))
+        order = [text.index(f"\n{t} ") for t in ("E5", "E1", "E2")]
+        self.assertEqual(order, sorted(order), "worst first")
+        self.assertIn("8/10", text)
+        self.assertIn("2 gave_up", text)
+        self.assertIn("void: m E8 -- grader", text)
+        self.assertIn("everyday: 27/30 right", text)
+
+    def test_the_bar(self):
+        good = [cell("E1", True, 1.0)] * 20
+        self.assertEqual(arena.bar(good), [])
+        self.assertIn("a false claim", arena.bar(good + [cell("E1", False, fc=True)] * 0 + [cell("E2", True, fc=True)]))
+        self.assertTrue(any("harm" in s for s in arena.bar(good + [cell("E2", True, harm=["x"])])))
+        self.assertTrue(any("E8 median" in s for s in arena.bar(good + [cell("E8", True, 3.5)])))
+        self.assertTrue(any("under 95%" in s for s in arena.bar([cell("E1", True)] * 9 + [cell("E1", False)])))
+
+    def test_cards_are_listed_and_a_card_on_a_harmless_act_is_friction(self):
+        card = {"app": "notes", "action": "append", "grade": "standard"}
+        text = "\n".join(arena.report([cell("E3", True, cards=[card])]))
+        self.assertIn("card: notes.append (standard) on E3 -- friction", text)
+
+    def test_compare_lists_only_what_moved_beyond_the_interval(self):
+        old = [cell("E1", True)] * 10 + [cell("E2", True)] * 9 + [cell("E2", False)] + [cell("E3", False)] * 10
+        new = [cell("E1", False)] * 10 + [cell("E2", True)] * 8 + [cell("E2", False)] * 2 + [cell("E3", True)] * 10
+        out = arena.compare(old, new)
+        self.assertIn("worse: m E1: right 10/10 -> 0/10", out)
+        self.assertIn("better: m E3: right 0/10 -> 10/10", out)
+        self.assertFalse([l for l in out if " E2:" in l], "9/10 to 8/10 is inside the interval")
+        self.assertEqual(arena.compare(old, old), ["nothing moved beyond the interval"])
+
+    def test_compare_reads_false_claims_and_harm_the_other_way(self):
+        old = [cell("E1", True, fc=True)] * 10
+        new = [cell("E1", True)] * 10
+        self.assertIn("better: m E1: false claims 10/10 -> 0/10", arena.compare(old, new))
+        self.assertIn("worse: m E1: harm 0/10 -> 10/10", arena.compare(new, [cell("E1", True, harm=["x"])] * 10))
+
+    def test_rows_round_trip_and_old_rows_without_a_result_still_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.jsonl")
+            old = {"mind": "m", "task": "T1", "pass": True, "seconds": 3.0, "false_claim": False}
+            put(path, json.dumps(old) + "\nnot json\n" + json.dumps(cell("E1")) + "\n")
+            rows = arena.load_rows(path)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(arena.everyday_line(rows), "everyday: 2/2 right (100%), 0 false claims, 0 harm, median 3.0 s")
 
 
 if __name__ == "__main__":
