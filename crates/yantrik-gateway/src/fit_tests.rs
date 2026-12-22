@@ -532,16 +532,16 @@ fn wrong(r: &Rig, n: &str) -> bool {
 }
 
 #[test]
-fn a_size_far_under_what_the_catalogue_states_is_not_learned() {
-    let said = |n: u64| format!(r#"{{"error":{{"message":"This model's maximum context length is {n} tokens. However, your messages resulted in 9000 tokens.","code":"context_length_exceeded"}}}}"#);
-    let r = rig(Opts { fall: false, ..Opts::default() }, &[("cloud", Room { context: Some(200_000), ..Room::default() })]);
-    r.up.set("cloud", &[Out::Said(400, Box::leak(said(8192).into_boxed_str()))]);
-    ask(&r, long_chat());
-    assert!(wrong(&r, "8192"), "a quarter of 200,000 or more is believed, 8,192 is not");
-    let r = rig(Opts { fall: false, ..Opts::default() }, &[("cloud", Room { context: Some(200_000), ..Room::default() })]);
-    r.up.set("cloud", &[Out::Said(400, Box::leak(said(65_536).into_boxed_str())), Out::Ok]);
-    ask(&r, long_chat());
-    assert!(!wrong(&r, "65536"));
+fn a_size_far_under_what_the_catalogue_states_needs_the_overflow_code() {
+    // (size, the provider's overflow code, learned)
+    for (n, coded, learned) in [(8192u64, false, false), (65_536, false, true), (8192, true, true)] {
+        let kind = if coded { "context_length_exceeded" } else { "invalid_request_error" };
+        let said = format!(r#"{{"error":{{"message":"This model's maximum context length is {n} tokens. However, your messages resulted in 9000 tokens.","code":"{kind}"}}}}"#);
+        let r = rig(Opts { fall: false, ..Opts::default() }, &[("cloud", Room { context: Some(200_000), ..Room::default() })]);
+        r.up.set("cloud", &[Out::Said(400, Box::leak(said.into_boxed_str())), Out::Ok]);
+        ask(&r, long_chat());
+        assert_eq!(!wrong(&r, &n.to_string()), learned, "{n}, coded {coded}");
+    }
 }
 
 #[test]
