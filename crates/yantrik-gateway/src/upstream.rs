@@ -91,7 +91,7 @@ impl Upstream for Http {
 mod tests {
     use super::*;
 
-    /// Review of #856: "Could not reach â€¦" goes back to the mind that asked, and names the
+    /// Review of #856: "Could not reach …" goes back to the mind that asked, and names the
     /// account's host only as it may be drawn.
     #[test]
     fn could_not_reach_never_names_a_part_of_the_sign_in_details() {

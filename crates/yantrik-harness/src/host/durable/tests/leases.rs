@@ -644,7 +644,9 @@ fn parallel_turns_share_a_harness_but_not_the_stop_handle() {
     let session = &msg["session"];
     let offer = ask(&h, session)["offer"].clone();
     assert_eq!(claim(&h, session, &offer)["text"], "second");
-    assert!(h.model_call("pi", None, Arc::new(|| {})).is_err());
+    for text in [None, Some("unrelated")] {
+        assert!(h.model_call("pi", text, Arc::new(|| {})).unwrap().is_none());
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let (a, _first) = h.model_call("pi", Some("notes\nheld"), Arc::new(move || tx.send(()).unwrap())).unwrap().unwrap();
     let (b, other) = h.model_call("pi", Some("second"), Arc::new(|| panic!("wrong turn"))).unwrap().unwrap();
@@ -653,4 +655,45 @@ fn parallel_turns_share_a_harness_but_not_the_stop_handle() {
     assert!(h.stop_turn(&one, 1));
     rx.try_recv().unwrap();
     other();
+}
+
+#[test]
+fn identical_briefs_can_finish_together_or_stop_one_without_cutting_a_sibling() {
+    for count in [2, 3] {
+        for stop_one in [false, true] {
+            let desk = Desk::new();
+            let h = desk.open();
+            let (first, rx, msg, _) = begin(&h, "pi");
+            let session = msg["session"].clone();
+            let mut jobs = vec![(rx, msg)];
+            for _ in 1..count {
+                let agent = h.start_agent("pi").unwrap();
+                let rx = h.send_to(&agent, Turn::new("held")).unwrap();
+                let job = claim(&h, &session, &ask(&h, &session)["offer"]);
+                assert_eq!(job["text"], "held");
+                let lease = json!({"generation":1,"proof":"a".repeat(64),"agent_token":job["agent_token"],"session":session});
+                jobs.push((rx, json!({"session":session,"turn_id":job["turn_id"],"lease":lease})));
+            }
+            let cancel = Arc::new(|| panic!("an ambiguous leg was cut"));
+            for _ in 0..count {
+                assert!(h.model_call("pi", Some("held"), cancel.clone()).unwrap().is_none());
+            }
+            if stop_one {
+                assert!(h.stop_turn(&first, 1));
+            }
+            for (rx, mut msg) in jobs {
+                let run = msg["turn_id"].as_u64().unwrap();
+                if stop_one && run == 1 {
+                    assert_eq!(rx.recv().unwrap(), Chunk::Failed(crate::host::STOPPED.into()));
+                    assert_eq!(state(&h, run), RunState::Cancelled);
+                    continue;
+                }
+                msg["delta"] = "answer".into();
+                rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+                rpc(&h, protocol::COMPLETE, msg).unwrap();
+                assert_eq!(rx.recv().unwrap(), Chunk::Text("answer".into()));
+                assert_eq!(state(&h, run), RunState::Done);
+            }
+        }
+    }
 }

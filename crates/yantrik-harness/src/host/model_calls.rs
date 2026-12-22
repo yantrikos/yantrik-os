@@ -66,9 +66,12 @@ impl Host {
         let mut matching = h.in_flight.iter().filter(|(_, f)| {
             h.in_flight.len() == 1 || user.is_some_and(|text| f.models.matches(text))
         });
-        let Some((&run, _)) = matching.next() else { return Err("Could not identify the model call's turn.") };
+        // Attribution is optional. A shared brief or an unrecognised message
+        // still has its harness grant and the gateway's global Private cut.
+        // No sibling gets a Stop handle (or a delivery record) by guesswork.
+        let Some((&run, _)) = matching.next() else { return Ok(None) };
         if matching.next().is_some() {
-            return Err("More than one turn matches this model call.");
+            return Ok(None);
         }
         let f = h.in_flight.get_mut(&run).unwrap();
         if f.models.stopped {

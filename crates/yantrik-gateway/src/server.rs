@@ -225,7 +225,7 @@ impl Gateway {
             let _ = write_json(
                 out,
                 401,
-                &error_body("invalid_token", "This needs the token the desktop gave this mind (Settings â†’ Minds â†’ Use Yantrik models)."),
+                &error_body("invalid_token", "This needs the token the desktop gave this mind (Settings → Minds → Use Yantrik models)."),
             );
             return;
         };
@@ -547,7 +547,7 @@ pub fn route_call(accounts: &dyn Accounts, grant: &Grant, asked: &str, parsed: i
 }
 
 /// The refusal for [`crate::PICKED`] when nothing is picked and nothing usable is there to pick.
-pub const NO_PICK: &str = "No model is picked for this mind yet: pick one in the ask bar, or add an account under Settings â†’ AI & Intelligence.";
+pub const NO_PICK: &str = "No model is picked for this mind yet: pick one in the ask bar, or add an account under Settings → AI & Intelligence.";
 
 pub fn no_pick() -> Refusal {
     Refusal::new(404, "model_not_found", NO_PICK)

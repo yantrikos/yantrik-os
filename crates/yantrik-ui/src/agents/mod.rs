@@ -371,19 +371,22 @@ impl Store {
                 let jobs: Vec<&serde_json::Value> =
                     running.iter().filter(|(agent, _)| agent == &a.meta.id).map(|(_, job)| job).collect();
                 let waiting_for_input = jobs.iter().any(|j| j["waiting_for_input"] == true);
+                // A closed turn clears live status. Keep the warning visible
+                // for this reply, including notes saved with the old prefix.
+                let reply_warning = a.turns.last().and_then(|turn| turn.items.iter().find_map(|item| match item {
+                    model::Item::Note(s) if s.contains(yantrik_harness::host::model_calls::INTERRUPTED) =>
+                        Some(yantrik_harness::host::model_calls::INTERRUPTED),
+                    _ => None,
+                }));
                 serde_json::json!({
                     "id": a.meta.id,
                     "mind": a.meta.mind,
                     "title": a.meta.title,
                     "state": a.state.key(),
                     "since": a.since,
-                    "status": a.retry.as_ref().unwrap_or(&a.status),
+                    "status": a.retry.as_deref().or(reply_warning).unwrap_or(&a.status),
                     "retry_available": a.retry.is_some(),
-                    "reply_warning": a.turns.last().and_then(|turn| turn.items.iter().find_map(|item| match item {
-                        model::Item::Note(s) if s.contains(yantrik_harness::host::model_calls::INTERRUPTED) =>
-                            Some(yantrik_harness::host::model_calls::INTERRUPTED),
-                        _ => None,
-                    })),
+                    "reply_warning": reply_warning,
                     // Waiting on the person: an approval card up for it, or one of its commands
                     // sitting at a prompt only the person can answer.
                     "needs_you": a.state == State::WaitingForYou || !a.pending_approvals.is_empty() || waiting_for_input,
@@ -484,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn the_interruption_stays_in_the_transcript_and_describe() {
+    fn a_legacy_interruption_warns_only_for_the_affected_reply() {
         let mut s = Store::new();
         let id = AgentId("hermes:c-cut".into());
         let why = yantrik_harness::host::model_calls::INTERRUPTED;
@@ -492,8 +495,15 @@ mod tests {
         s.note(&id, &format!("The turn failed: {why}"));
         s.close_turn(&id, false);
         assert!(s.transcript(&id, 1).unwrap().contains(why));
-        assert_eq!(s.describe(&[], model::now())["agents"][0]["reply_warning"], why);
+        let view = s.describe(&[], model::now());
+        assert_eq!(view["agents"][0]["reply_warning"], why);
+        assert_eq!(view["agents"][0]["status"], why);
         assert!(PERSONS_FIELDS.contains(&"reply_warning"));
+        assert!(PERSONS_FIELDS.contains(&"status"));
+        s.open_turn(&id, "something else");
+        let next = s.describe(&[], model::now());
+        assert!(next["agents"][0]["reply_warning"].is_null());
+        assert_ne!(next["agents"][0]["status"], why);
     }
 
     #[test]
