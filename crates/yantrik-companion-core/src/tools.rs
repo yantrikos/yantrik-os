@@ -470,8 +470,11 @@ pub fn validate_write_path(path: &str) -> Result<String, String> {
         return Ok(expanded);
     }
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|h| h.is_absolute());
-    if home.is_some_and(|home| yantrik_ipc_contracts::home_paths::where_programs_look(at, &home)) {
-        return Err(format!("Access denied: {}", yantrik_ipc_contracts::home_paths::HIDDEN_RULE));
+    if let Some(home) = home {
+        if yantrik_ipc_contracts::home_paths::where_programs_look(at, &home) {
+            return Err(format!("Access denied: {}", yantrik_ipc_contracts::home_paths::HIDDEN_RULE));
+        }
+        yantrik_ipc_contracts::home_paths::left_for_others(at, &home).map_err(|why| format!("Access denied: {why}"))?;
     }
     Ok(expanded)
 }

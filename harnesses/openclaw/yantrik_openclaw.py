@@ -94,7 +94,7 @@ _LIB = Path(__file__).resolve().parent.parent / "lib"
 if _LIB.is_dir() and str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
-from yantrik_harness import Handler, Harness, Turn, mind_directory, program_path  # noqa: E402
+from yantrik_harness import FILES_LINE, Handler, Harness, Turn, mind_directory, program_path  # noqa: E402
 
 VERSION = "1.1"
 
@@ -157,6 +157,8 @@ ENDPOINT_OFF = ("OpenClaw's gateway is running but its OpenAI-compatible route i
 DESKTOP_PROMPT = """You are answering the Yantrik OS desktop: the chat panel of the computer you are running on, used by its owner. Markdown renders.
 
 This machine is the MCP server registered as `yantrik-os`, so its tools carry that prefix: `yantrik-os__os_apps`, `yantrik-os__os_describe`, `yantrik-os__os_act`, `yantrik-os__os_perception`, and `yantrik-os__web_*`. Start with os_apps, which says what is open and what can be opened. Use os_describe on an app before acting on it.
+
+""" + FILES_LINE + """
 
 A tool result whose first word is REFUSED is an answer, not an error: the desktop declined that action under the person's current mode or ceiling. Do not retry it and do not look for another route to the same thing — say what was refused and stop. A denied approval is the person saying no; stop and tell them what you were doing.
 
