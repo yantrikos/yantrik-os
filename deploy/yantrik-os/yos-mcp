@@ -513,6 +513,14 @@ def os_describe_text(dirs=None):
 # arguments; `timeout` is generous where the work is genuinely slow (transcription runs
 # at well under real time on this hardware) and short everywhere else, so a hung browser
 # surfaces as a timeout rather than a stalled mind.
+# For files and folders there is a door that needs no command, and nothing else says so (#1877). Said in
+# `os_act`'s description and at the end of the refusal of a command from a conversation that has read
+# private state, from this one place. The names are the shell's own `files_*` actions; a test in
+# yantrik-ui fails when one is renamed. Not said for a web address or a hand-off: they are not files.
+FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
+              "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
+              "files_list, files_go. A command is for what these cannot do.")
+
 TOOLS = [
     {
         "name": "os_apps",
@@ -619,7 +627,7 @@ TOOLS = [
                        "full, and leave it with them. Never tell a person to edit a setting or an "
                        "environment variable to get past any of this; the card and the mode chip "
                        "are the way, and you can set a STRICTER mode yourself with shell's "
-                       "set_mind_mode.",
+                       "set_mind_mode. " + FILES_DOOR,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2297,7 +2305,7 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
             "asked about every time, whatever the mode and whatever this conversation was allowed "
             "before: not a fault. If the person says no, do not look for another route to the "
             "same address or the same data — another command, a script, a sub-agent or the "
-            "browser is the same route." % (saw, app, action))
+            "browser is the same route. %s" % (saw, app, action, FILES_DOOR))
 
 
 def private_card_line(app, action, args=None, purpose=""):
@@ -2323,7 +2331,7 @@ def private_card_line(app, action, args=None, purpose=""):
                 "undone. %s" % (saw, fresh_card_line()))
     return ("This conversation has already read private state (%s), and a command can carry "
             "anything off this machine, so you are asked whatever the mode. What leaves cannot be "
-            "undone. %s" % (saw, fresh_card_line()))
+            "undone. %s %s" % (saw, fresh_card_line(), FILES_DOOR))
 
 
 def fresh_card_line():
@@ -2990,8 +2998,8 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         return False, (
             "the person could not be asked about %s.%s, and from a conversation that has read "
             "private state it is never run unasked, so nothing was run: %s. Do not look for "
-            "another route to the same effect: tell them what you wanted to do and let them decide."
-            % (app, action, err)), None
+            "another route to the same effect: tell them what you wanted to do and let them decide.%s"
+            % (app, action, err, " " + FILES_DOOR if FILES_DOOR in (purpose or "") else "")), None
     if request is None:
         return False, (
             "%s.%s is graded %s, above this session's %s ceiling, so it needs the person at the "
