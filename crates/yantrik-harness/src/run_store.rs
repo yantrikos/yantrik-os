@@ -322,14 +322,29 @@ impl RunStore {
     /// The start is committed before the gateway writes to a provider. An
     /// unmatched start survives SIGKILL, lease transfer and a later successful
     /// continuation. Only the delivery for that exact leg can balance it.
-    pub fn model_interrupted(&self, run: u64) -> Result<bool, RunError> {
+    ///
+    /// `running` are the starts whose calls are still open in this shell. Hermes opens a call of its
+    /// own as it hands over a finished answer, so an open call is no cut, as long as nothing that
+    /// started after it has been delivered: a call left hanging while a later one completed the
+    /// answer is how a seam is made.
+    pub fn model_interrupted(&self, run: u64, running: &[i64]) -> Result<bool, RunError> {
         self.with(|db| {
-            db.prepare_cached(
-                "SELECT 1 FROM events AS start WHERE start.run_id=? AND start.kind='model_started'
-                 AND NOT EXISTS (SELECT 1 FROM events AS finish
+            let mut legs = db.prepare_cached(
+                "SELECT start.seq, EXISTS (SELECT 1 FROM events AS finish
                     WHERE finish.run_id=start.run_id AND finish.kind='model_delivered'
-                    AND json_extract(finish.payload,'$.start')=start.seq) LIMIT 1"
-            )?.exists([run]).map_err(Into::into)
+                    AND json_extract(finish.payload,'$.start')=start.seq)
+                 FROM events AS start WHERE start.run_id=? AND start.kind='model_started' ORDER BY start.seq DESC"
+            )?;
+            let mut rows = legs.query([run])?;
+            let mut later_delivered = false;
+            while let Some(row) = rows.next()? {
+                let (start, delivered): (i64, bool) = (row.get(0)?, row.get(1)?);
+                if !delivered && (later_delivered || !running.contains(&start)) {
+                    return Ok(true);
+                }
+                later_delivered |= delivered;
+            }
+            Ok(false)
         })
     }
 
