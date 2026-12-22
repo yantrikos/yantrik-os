@@ -54,7 +54,7 @@ if _LIB.is_dir() and str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
 from yantrik_harness import (  # noqa: E402
-    AGENT_TOKEN_ENV, MAIN, Handler, Harness, PerConversation, Turn, end_process,
+    AGENT_TOKEN_ENV, FILES_LINE, MAIN, Handler, Harness, PerConversation, Turn, end_process,
     YANTRIKDB_MCP, memory_env, memory_on, mind_directory, private_memory_dir, program_path,
     summary_line, tool_target,
 )
@@ -91,6 +91,8 @@ MAX_CONVERSATIONS = 8
 DESKTOP_PROMPT = """You are answering the Yantrik OS desktop: the chat panel of the computer you are running on, used by its owner. Markdown renders.
 
 The os_* and web_* tools are this machine. Start with os_apps, which says what is open and what can be opened. Use os_describe on an app before acting on it.
+
+""" + FILES_LINE + """
 
 A tool result whose first word is REFUSED is an answer, not an error: the desktop declined that action under the person's current mode or ceiling, or because this conversation has read private state. Do not retry it and do not look for another route to the same thing — say what was refused and stop. When it is because this conversation read private state, tell the person what the refusal says and nothing more hopeful: they can do that part themselves, or start a new conversation with + in the Lens and ask there. Do not tell them a new chat, /new or a restart clears it; only their + does. A denied approval is the person saying no; stop and tell them what you were doing.
 

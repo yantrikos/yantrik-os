@@ -57,6 +57,14 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 # ── The wire ────────────────────────────────────────────────────────────────────────────
 
+# What every mind is told about files and folders, once: the desktop's prompt for Pi, DeepSeek and
+# OpenClaw all carry this line (#1877). A command from a conversation that has read private state
+# asks a person, whatever the mode; these actions do not, and each name is on the shell's surface
+# (a test in yantrik-ui fails when one is renamed). Short: every token is paid on every turn.
+FILES_LINE = ("To make, rename or list files and folders, or to write a new text file, use os_act on app "
+              "`shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
+              "files_list, files_go. A command is for what these cannot do.")
+
 ATTACH = "harness.attach"
 POLL = "harness.poll"
 CHUNK = "harness.chunk"
