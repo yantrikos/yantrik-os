@@ -5,6 +5,7 @@ conversation only in its process, so it is never restarted for that. Between tur
 
 import os
 import threading
+import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 COMMAND = "/yantrik-room"
@@ -51,4 +52,40 @@ class RoomReload:
         if event.get("type") == "response" and self._asked is not None and str(event.get("id")) == str(self._asked):
             self._answered.set()
             return True
+        return False
+
+
+class Idle:
+    """RPC equivalent of Pi's isIdle. Never wait on the stdout reader."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reply = threading.Event()
+        self._id: Optional[int] = None
+        self._idle = False
+
+    def saw(self, event: Dict[str, Any]) -> bool:
+        if event.get("type") != "response" or event.get("command") != "get_state":
+            return False
+        with self._lock:
+            if self._id is not None and str(event.get("id")) == str(self._id):
+                data = event.get("data") or {}
+                self._idle = (event.get("success") is True and isinstance(data, dict)
+                              and data.get("isStreaming") is False
+                              and data.get("isCompacting") is False)
+                self._reply.set()
+        return True
+
+    def wait(self, send: Callable[[Dict[str, Any]], int], cancelled: threading.Event,
+             timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while not cancelled.is_set():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Pi did not become idle. Stop the turn or start a new chat.")
+            with self._lock:
+                self._reply.clear()
+                self._id = send({"type": "get_state"})
+            if self._reply.wait(0.5) and self._idle:
+                return not cancelled.is_set()
+            cancelled.wait(0.2)
         return False

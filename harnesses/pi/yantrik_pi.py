@@ -58,7 +58,7 @@ from yantrik_harness import (  # noqa: E402
     YANTRIKDB_MCP, memory_env, memory_on, mind_directory, private_memory_dir, program_path,
     summary_line, tool_target,
 )
-from pi_room import RoomReload  # noqa: E402
+from pi_room import Idle, RoomReload  # noqa: E402
 from provider_failure import provider_failure  # noqa: E402
 
 VERSION = "1.0"
@@ -75,8 +75,8 @@ CONFIG_PATH = "~/.config/yantrik/pi.json"
 DEFAULT_SILENCE_TIMEOUT = 420.0
 
 # `agent_settled` is the event that means "this turn is over and nothing more is coming". If a
-# version of Pi does not send one, `agent_end` with willRetry false means the same thing a moment
-# later; this is how long to wait for the better event before accepting the weaker one.
+# version of Pi does not send one, ask for its actual state after this
+# grace period. A timer alone never closes a running turn.
 SETTLED_GRACE = 5.0
 
 # After /stop, how long to let Pi wind itself down before closing the turn regardless. An abort
@@ -355,6 +355,9 @@ class PiMind(Handler):
             env[AGENT_TOKEN_ENV] = token
         self.proc = PiProcess(config.argv(), env, self._event, self.log,
                               conversation=conversation)
+        self.idle = Idle()
+        self._busy = False
+        self._waiting = False
         self.room = RoomReload(env, bool(config.room_extension))
         self._lock = threading.Lock()
         self._turn: Optional[Turn] = None
@@ -379,7 +382,9 @@ class PiMind(Handler):
             self._calls = {}
             self._had_tool = self._retrying = self._draft = False
         try:
+            self._busy = False
             was_alive = self.proc.alive
+            self._waiting = was_alive
             if not was_alive:
                 self.proc.guard = self._record_guard if turn.lease else None
                 self.proc.argv = self.config.argv()
@@ -388,20 +393,37 @@ class PiMind(Handler):
                 if turn.lease and self.config.covered():
                     self.proc.argv.append("--no-extensions")
             self.proc.start()
+            if was_alive and not self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout):
+                return
             self.room.before_turn(was_alive, self.proc.send, self.log)
             # Pi is shown nothing else of the turn's context, so what the desktop has to tell this
             # agent — a command that finished after its call returned — goes in front of the
             # person's message, once.
-            self.proc.send({"type": "prompt", "message": turn.notes_before(turn.text)})
-        except RuntimeError:
-            with self._lock:
-                self._turn = None
-            raise
-        try:
-            self._await(turn)
+            prompt = {"type": "prompt", "message": turn.notes_before(turn.text)}
+            busy_since = None
+            while not turn.cancelled.is_set():
+                self._waiting = False
+                self._last_event = time.monotonic()
+                self.proc.send(prompt)
+                self._await(turn)
+                if not self._busy or self._error:
+                    break
+                # Pi explicitly rejected preflight. Nothing was accepted,
+                # so only this prompt may be submitted again, after idle.
+                self._waiting = True
+                busy_since = busy_since or time.monotonic()
+                if turn.cancelled.wait(0.2):
+                    break
+                remaining = self.config.silence_timeout - (time.monotonic() - busy_since)
+                if not self.idle.wait(self.proc.send, turn.cancelled, remaining):
+                    break
+                self._busy = False
+                self._done.clear()
+                self._settle_by = None
         finally:
             with self._lock:
                 self._turn = None
+                self._waiting = False
         if self._error or self._provider_error:
             raise RuntimeError(self._error or self._provider_error)
 
@@ -432,7 +454,14 @@ class PiMind(Handler):
                 return
             settle_by = self._settle_by
             if settle_by is not None and now >= settle_by:
-                # `agent_end` came and `agent_settled` never did. Same meaning, one event later.
+                # Compaction and automatic continuations may still be
+                # running well beyond the grace period.
+                try:
+                    self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout)
+                except RuntimeError:
+                    # The answer was delivered (agent_end came with no retry). A Pi that is late to
+                    # report idle only delays the next prompt, which waits for idle itself.
+                    self.log("pi did not report idle after its answer; the answer stands")
                 return
             if now - self._last_event > self.config.silence_timeout:
                 # Failing beats hanging: the desktop is holding this turn open and the person is
@@ -470,6 +499,8 @@ class PiMind(Handler):
 
     def _event(self, event: Dict[str, Any]) -> None:
         """Every stdout line from Pi, on Pi's reader thread."""
+        if self.idle.saw(event) or self.room.saw(event):
+            return
         self._last_event = time.monotonic()
         kind = str(event.get("type") or "")
         turn = self._turn
@@ -480,6 +511,16 @@ class PiMind(Handler):
                                "for the next message." % event.get("code"))
             self._finish()
             return
+
+        if self._waiting or self._busy:
+            return
+        if kind in ("agent_start", "auto_retry_start", "compaction_start"):
+            self._settle_by = None
+        if kind == "compaction_end":
+            if turn is not None and event.get("result") and not event.get("aborted"):
+                turn.status("Older messages were summarised")
+            if not event.get("willRetry"):
+                self._settle_by = time.monotonic() + self.config.settled_grace
 
         # A transfer does not itself restart an answer. Pi can also retry on
         # an ordinary provider error, without ever losing the desktop.
@@ -574,9 +615,11 @@ class PiMind(Handler):
                 turn.emit("\n\n(an extension reported: %s)\n\n" % detail)
             return
 
-        if self.room.saw(event):
-            return
         if kind == "response" and event.get("command") == "prompt" and not event.get("success"):
+            if str(event.get("error", "")).startswith("Agent is already processing") and not (self._draft or self._had_tool):
+                self._busy = True
+                self._finish()
+                return
             self._error = "pi refused the message: %s" % (event.get("error") or "no reason given")
             self._finish()
             return

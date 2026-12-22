@@ -45,6 +45,26 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             .map_err(|why| Refusal::new(409, "turn_unavailable", why))
     }
 
+    fn learn_context(&self, account: &str, model: &str, limit: u64) {
+        if let Some(a) = ai_accounts::accounts().iter().find(|a| a.id == account) {
+            super::windows::learn(account, &a.base_url, model, limit);
+        }
+    }
+
+    fn stated_context(&self, account: &str, model: &str) -> Option<u64> {
+        let accounts = ai_accounts::accounts();
+        let a = accounts.iter().find(|a| a.id == account)?;
+        let tier = (a.source == ai_accounts::account::Source::Free)
+            .then(|| yantrik_ml::provider::pool::tiers::tier(&a.provider_type))
+            .flatten();
+        yantrik_gateway::Room::of_tier(tier, model).context.or_else(|| {
+            ai_accounts::catalogue()
+                .find(&ai_accounts::models::gateway_id(account, model))
+                .map(|m| u64::from(m.caps.context))
+                .filter(|c| *c > 0)
+        })
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         let accounts = ai_accounts::accounts();
         let allowed = consent::load(&consent::path());
@@ -56,7 +76,13 @@ impl yantrik_gateway::Accounts for ShellAccounts {
                     id: m.id.clone(),
                     account: m.account.clone(),
                     name: m.name.clone(),
-                    caps: m.caps.clone(),
+                    caps: {
+                        let mut caps = m.caps.clone();
+                        if let Some(window) = super::windows::get(&a.id, &a.base_url, &m.model) {
+                            caps.context = window as u32;
+                        }
+                        caps
+                    },
                     local: a.local,
                     sharing: sharing(a, &allowed),
                 })
@@ -225,6 +251,8 @@ mod tests {
 /// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
+    // What was learned of an account that was removed, or pointed at another address, is forgotten.
+    super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
     accounts.iter().find(|a| a.id == account).map(|a| room_for(a, model)).unwrap_or_default()
 }
 
@@ -233,5 +261,9 @@ pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> 
     let tier = (account.source == ai_accounts::account::Source::Free)
         .then(|| yantrik_ml::provider::pool::tiers::tier(&account.provider_type))
         .flatten();
-    yantrik_gateway::Room::of_tier(tier, model)
+    let mut room = yantrik_gateway::Room::of_tier(tier, model);
+    if let Some(window) = super::windows::get(&account.id, &account.base_url, model) {
+        room.context = Some(window);
+    }
+    room
 }
