@@ -30,6 +30,16 @@ The script observes polls for 350 ms after injection or recovery. The cold resta
 | Unanswered card | Send a real harness request, confirm the waiting state and leave it unanswered. No trusted control is simulated. |
 | Role budget | Start the catalog budget watcher with zero minutes left and observe the actual stop path. |
 
+### Provider controls before output
+
+Each no-alternate row keeps the original persistent-refusal fixture. It also attaches the Pi and Hermes protocols separately to a real local gateway socket with a scripted upstream. Run the paired cases alone with `cargo test --locked -p yantrik-ui --bin yantrik-ui control_agents::break_battery::provider`.
+
+- Before the personal press the upstream must see one call. A second press on the other surface must fail. A permanent refusal must close with zero marks after exactly two calls. A recovered request needs one completed answer, one receipt and one mark on the original turn. The provider and model must stay the same.
+- On 413 the second request omits complete earlier plain exchanges. The instructions and latest message must match. A single goal, earlier tool calls, or a known limit below the remaining size gives no shortening offer.
+- In the withdrawal cases check the sending side as well as the UI. Stop, Private mode, lost client, expiry, a changed pick, revoked token, withdrawn sharing or exhausted budget must leave the upstream count at one.
+
+The question lasts at most five minutes and ends 30 seconds before the shortest limit of the client at hand, counted from socket acceptance: 4 min 30 s for Pi, five minutes for Hermes. An advertised client read timeout shortens the window. At most 16 calls are held at once; a refusal past those goes back as it came. A provider delay that cannot fit leaves no button. An early press waits out the remaining delay and the host checks the lease again. For the live walk, count client connections as well as provider sends. Hold an offer to expiry on each adapter and verify that the adapter did not start another request during the hold.
+
 ## Baseline before leases
 
 The four passing rows are 429 with retry, 503 with private fallback, shell restart with a surviving adapter, and a switch between turns. The other twelve still fail. The strict test has no expected-failure exemptions. A separate positive control restarts **before** the first poll and verifies a single recovered answer. It earns no point for the cold row, which restarts **after** the first chunk.

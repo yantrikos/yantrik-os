@@ -236,6 +236,8 @@ export global AgentsState {
     callback pop-out(string);
     callback stop(string);
     in-out property <string> retry-key;
+    in-out property <string> retry-label: "Try again";
+    in-out property <string> lens-retry-label: "Try again";
     in-out property <string> lens-retry-key;
     in-out property <string> lens-retry-line;
     callback retry-turn(string);
@@ -601,7 +603,7 @@ component TurnStatus inherits HorizontalLayout {
         wrap: word-wrap;
     }
     if AgentsState.retry-key != "" : YButton {
-        label: "Try again";
+        label: AgentsState.retry-label;
         pointer-only: true;
         clicked => { AgentsState.retry-turn(AgentsState.retry-key); }
     }

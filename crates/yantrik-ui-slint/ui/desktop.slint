@@ -110,6 +110,7 @@ export component DesktopScreen inherits Rectangle {
     callback open-run(string);
     callback lens-retry();
     in property <string> personal-retry-key;
+    in property <string> personal-retry-label;
     in property <string> personal-retry-line;
     callback personal-retry(string);
     callback approval-allow(string);
@@ -715,6 +716,7 @@ export component DesktopScreen inherits Rectangle {
         open-run(run) => { root.open-run(run); }
         retry => { root.lens-retry(); }
         personal-retry-key: root.personal-retry-key;
+        personal-retry-label: root.personal-retry-label;
         personal-retry-line: root.personal-retry-line;
         personal-retry(key) => { root.personal-retry(key); }
         query-changed(text) => { root.lens-query(text); }

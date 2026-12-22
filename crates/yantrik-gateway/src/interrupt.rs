@@ -11,6 +11,9 @@ use yantrik_ml::CutFlag;
 pub(crate) struct Active(Mutex<Vec<Weak<Call>>>);
 
 pub(crate) struct Call {
+    pub(crate) started: std::time::Instant,
+    client: Option<TcpStream>,
+    cancel: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     sockets: Arc<CutFlag>,
     agent: OnceLock<String>,
     holds: Weak<Holds>,
@@ -19,6 +22,28 @@ pub(crate) struct Call {
 }
 
 impl Call {
+    pub(crate) fn tracked(&self) -> bool {
+        self.agent.get().is_some()
+    }
+
+    /// The gateway handles one HTTP request per socket. While the caller
+    /// waits for headers any EOF, error or additional input ends the hold.
+    pub(crate) fn connected(&self) -> bool {
+        if self.sockets.is_cut() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let Some(client) = &self.client else { return false };
+            let mut fd = libc::pollfd { fd: client.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one live descriptor, one writable pollfd, zero timeout.
+            unsafe { libc::poll(&mut fd, 1, 0) == 0 }
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
     fn cancel(&self) {
         self.sockets.cut();
         let _guard = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
@@ -44,6 +69,9 @@ impl Drop for Scope {
 impl Gateway {
     pub(crate) fn register_call(&self, client: &TcpStream) -> Option<Scope> {
         let call = Arc::new(Call {
+            started: std::time::Instant::now(),
+            client: client.try_clone().ok(),
+            cancel: OnceLock::new(),
             agent: OnceLock::new(),
             sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
             waiting: Mutex::default(), changed: Condvar::new(),
@@ -76,7 +104,7 @@ impl Gateway {
     }
 }
 
-fn current() -> Option<Arc<Call>> {
+pub(crate) fn current() -> Option<Arc<Call>> {
     CURRENT.with_borrow(Clone::clone)
 }
 
@@ -89,12 +117,13 @@ pub(crate) fn cancelled() -> bool {
 }
 
 pub(crate) fn cancel_handle() -> Option<Arc<dyn Fn() + Send + Sync>> {
-    let call = Arc::downgrade(&current()?);
-    Some(Arc::new(move || {
-        if let Some(call) = call.upgrade() {
+    let call = current()?;
+    let weak = Arc::downgrade(&call);
+    Some(call.cancel.get_or_init(|| Arc::new(move || {
+        if let Some(call) = weak.upgrade() {
             call.cancel();
         }
-    }))
+    })).clone())
 }
 
 pub(crate) fn wait(d: Duration) {

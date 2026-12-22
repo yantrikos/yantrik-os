@@ -579,6 +579,8 @@ fn a_stop_after_the_offer_but_before_claim_still_wins() {
     assert_eq!(h.run_store().unwrap().attempts(1).unwrap().len(), 1);
 }
 
+mod provider;
+
 #[test]
 fn a_cut_hermes_leg_survives_restart_and_a_later_whole_chunk() {
     let desk = Desk::new();

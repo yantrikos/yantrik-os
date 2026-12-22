@@ -583,6 +583,10 @@ fn press_retry(key: &str, control: RetryControl) -> Result<(), String> {
     crate::control_agents::retry::press(host, key, control)
 }
 
+fn retry_label(key: &str) -> &'static str {
+    if key.starts_with("shorten:") { "Shorten and retry" } else { "Try again" }
+}
+
 fn publish_retry(g: &AgentsState, seen: &Seen) {
     let Some(host) = super::harness::host() else { return };
     crate::control_agents::retry::settle(host, &seen.retries);
@@ -594,6 +598,7 @@ fn publish_retry(g: &AgentsState, seen: &Seen) {
     let line = seen.waiting.get(&agent).filter(|s| !key.is_empty() || s.as_str() == "Reconnecting…")
         .map(String::as_str).unwrap_or_default();
     if g.get_lens_retry_key() != key {
+        g.set_lens_retry_label(retry_label(key).into());
         g.set_lens_retry_key(key.into());
     }
     if g.get_lens_retry_line() != line {
@@ -1103,6 +1108,7 @@ fn draw(g: &AgentsState, surface: &mut Surface, s: &Store, agent: Option<&AgentI
     let latest = surface.run.is_none_or(|n| a.turns.last().is_some_and(|t| t.n == n));
     let key = seen.retries.get(&a.meta.id).filter(|_| latest).map(String::as_str).unwrap_or_default();
     if g.get_retry_key() != key {
+        g.set_retry_label(retry_label(key).into());
         g.set_retry_key(key.into());
     }
     let mut header = header_of(a, seen);
@@ -2062,7 +2068,10 @@ impl Notice {
                 turn_title(mind, false, *calls),
                 format!("{} Its turn ended without finishing. Open it to see where it stopped.", you_asked(title)),
             ),
-            Notice::Retry { line, .. } => ("Pi needs you".into(), format!("{line} Open the task to try again or stop.")),
+            Notice::Retry { agent, line } => {
+                let name = if agent.harness() == "hermes" { "Hermes" } else { "Pi" };
+                (format!("{name} needs you"), format!("{line} Open the task to try again or stop."))
+            }
             Notice::NeedsYou { mind, what, .. } => (format!("{} needs you", mind_name(mind)), what.clone()),
             Notice::Stuck { mind, title, why, .. } => (
                 format!("{} looks stuck", mind_name(mind)),
@@ -2666,15 +2675,26 @@ mod tests {
 
     #[test]
     fn a_personal_retry_is_one_decision_one_notice_and_no_work() {
+        check_retry("pi:c-offer", "Pi", "43:1", "Pi stopped before it started any action.");
+    }
+
+    #[test]
+    fn a_held_provider_request_is_one_decision_on_the_original_task() {
+        check_retry("hermes:c-offer", "Hermes", "provider:sample", "The provider is unavailable.");
+        check_retry("pi:c-size", "Pi", "shorten:sample", "The request is too long.");
+        assert_eq!(retry_label("shorten:sample"), "Shorten and retry");
+        assert_eq!(retry_label("provider:sample"), "Try again");
+    }
+
+    fn check_retry(agent: &str, mind: &str, key: &str, line: &str) {
         let mut s = Store::new();
-        let id = AgentId("pi:c-offer".into());
-        s.upsert_agent(agents::AgentMeta::new(id.clone(), "Pi"));
+        let id = AgentId(agent.into());
+        s.upsert_agent(agents::AgentMeta::new(id.clone(), mind));
         s.open_turn(&id, "count to 400");
         let mut watch = Watch::default();
         assert!(watch.changes(&s, &[], 0).is_empty());
-        let line = "Pi stopped before it started any action.";
         let seen = Seen {
-            retries: HashMap::from([(id.clone(), "43:1".into())]),
+            retries: HashMap::from([(id.clone(), key.into())]),
             waiting: HashMap::from([(id.clone(), line.into())]),
             minds: Vec::new(),
             agents: Vec::new(),
@@ -2706,6 +2726,7 @@ mod tests {
         let news = watch.changes(&s, &[], now());
         assert!(matches!(&news[..], [Notice::Retry { agent, .. }] if agent == &id));
         assert!(format!("{:?}", news[0].notification()).contains("try again"));
+        assert!(format!("{:?}", news[0].notification()).contains(&format!("{mind} needs you")));
         s.sync_waits(&[], &seen.retries, &seen.waiting);
         assert_eq!(s.revision(), rev, "no additional dirty row at rest");
         assert!(watch.changes(&s, &[], now() + 300).is_empty());

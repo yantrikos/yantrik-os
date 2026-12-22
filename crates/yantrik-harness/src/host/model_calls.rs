@@ -5,6 +5,8 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::Weak;
 
+mod retry;
+
 pub const INTERRUPTED: &str = "Reply interrupted. Check the answer before using it.";
 type Cancel = dyn Fn() + Send + Sync;
 pub type ModelCall = (AgentId, Box<dyn FnOnce()>);
@@ -13,6 +15,7 @@ pub type ModelCall = (AgentId, Box<dyn FnOnce()>);
 pub(super) struct Models {
     prompt: Option<(usize, [u8; 32])>,
     open: Vec<Weak<Cancel>>,
+    offer: Option<retry::Offer>,
     /// Hermes calls of this shell that have not ended, by the start they wrote. A call the gateway
     /// dropped without a delivery is gone from here, so its start counts as cut.
     legs: Vec<(Weak<Cancel>, i64)>,
@@ -25,6 +28,7 @@ impl Models {
         Self {
             prompt: (!text.is_empty()).then(|| (text.len(), Sha256::digest(text).into())),
             open: Vec::new(),
+            offer: None,
             legs: Vec::new(),
             stopped: false,
         }
@@ -46,6 +50,7 @@ impl Models {
 
     pub(super) fn stop(&mut self) {
         self.stopped = true;
+        self.offer = None;
         for call in self.open.drain(..).filter_map(|c| c.upgrade()) {
             call();
         }
