@@ -68,7 +68,22 @@ def assistant_end(text):
                            "total": 0.003}}}})
 
 
+blocked_until = 0.0
+
+
 def handle_prompt(command):
+    global blocked_until
+    if SCENARIO == "busy" and not blocked_until:
+        blocked_until = time.monotonic() + 0.6
+        emit({"type": "response", "command": "prompt", "id": command["id"], "success": False,
+              "error": "Agent is already processing. Specify streamingBehavior"})
+        return
+    if SCENARIO == "compacting":
+        blocked_until = time.monotonic() + 0.8
+        emit({"type": "agent_end", "willRetry": False})
+        time.sleep(0.55)
+        emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "After compaction."}})
+        return
     record(PROMPTS_DUMP, json.dumps({"pid": os.getpid(), "message": command.get("message"),
                                      "at": time.time()}))
     if command.get("message") == "/yantrik-room":  # an extension command: a response, no run
@@ -228,6 +243,7 @@ def main():
             settle()
         elif kind == "get_state":
             emit({"type": "response", "command": "get_state", "id": command.get("id"),
+                  "data": {"isStreaming": False, "isCompacting": time.monotonic() < blocked_until},
                   "success": True})
 
 
