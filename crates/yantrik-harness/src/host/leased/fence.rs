@@ -21,9 +21,12 @@ impl Host {
                     let waiting = self.inputs.as_ref().and_then(|i| i.rejoin(run, &agent));
                     store.close_fenced(lease.id)?;
                     if let Some((_, tx)) = waiting {
-                        let _ = tx.send(Chunk::Failed(
-                            "The adapter disconnected. Check what finished before trying again.".into(),
-                        ));
+                        let reason = if h == "hermes" && store.model_interrupted(run)? {
+                            crate::host::model_calls::INTERRUPTED
+                        } else {
+                            "The adapter disconnected. Check what finished before trying again."
+                        };
+                        let _ = tx.send(Chunk::Failed(reason.into()));
                     }
                     self.runs.retired();
                     if let Some(i) = &self.inputs {
@@ -129,6 +132,11 @@ impl Host {
 
     /// Called under the host lock, only after the store decision committed.
     pub(in crate::host) fn retire_turn(&self, state: &mut State, run: u64, reason: &str) {
+        let reason = if self.runs.current.get().is_some_and(|db| db.model_interrupted(run).unwrap_or(false)) {
+            crate::host::model_calls::INTERRUPTED
+        } else {
+            reason
+        };
         if let Some(f) = state.frozen.remove(&run) {
             if let Some(tx) = f.tx {
                 let _ = tx.send(Chunk::Failed(reason.into()));

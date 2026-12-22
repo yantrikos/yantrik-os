@@ -44,6 +44,8 @@ mod token_stream;
 
 // LLM backend modules
 mod llm;
+#[cfg(feature = "api-llm")]
+pub use llm::interruptible_http;
 
 // The companion's model when none is chosen: its chat says how to choose one.
 pub mod not_set_up;

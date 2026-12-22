@@ -80,19 +80,16 @@ fn the_setting_is_read_again_before_the_second_send() {
 }
 
 #[test]
-fn private_mode_behaves_as_before_with_the_setting_on() {
+fn private_mode_blocks_the_local_lane_even_with_fallback_on() {
     let r = rig(Opts { private_mode: true, ..Opts::default() });
     r.up.set("cloud", &[Out::Down]);
     let a = ask(&r);
     assert_eq!((a.status, a.body.contains("private_mode")), (403, true), "{}", a.body);
     assert!(r.up.sent.lock().unwrap().is_empty(), "nothing is sent to the cloud, so nothing falls");
-    // The lane itself is local, and answers.
     let b = ask_as(&r, &r.pi, "home/qwen3:8b", false);
-    assert!(b.status == 200 && b.body.contains("from home"), "{}", b.body);
-    // The local lane down in Private mode: refused as before, one send, no other target.
-    r.up.set("home", &[Out::Down]);
-    assert_eq!(ask_as(&r, &r.pi, "home/qwen3:8b", false).status, 502);
-    assert_eq!(r.up.count("cloud") + r.up.count("elsewhere"), 0);
+    assert_eq!(b.status, 403);
+    assert!(b.body.contains("private_mode"));
+    assert!(r.up.sent.lock().unwrap().is_empty());
 }
 
 #[test]

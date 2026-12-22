@@ -182,6 +182,7 @@ pub fn release(agent: &AgentId) {
     let before = entries.len();
     entries.retain(|e| e.reach.agent != agent.0);
     if entries.len() != before {
+        crate::gateway::cancel_agent(&agent.0);
         if let Err(why) = write(&entries) {
             tracing::warn!(agent = %agent, error = %why, "could not write the agents' reach after a stop");
         }

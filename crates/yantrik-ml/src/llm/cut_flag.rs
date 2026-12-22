@@ -42,7 +42,7 @@ impl CutFlag {
 
     /// Remember `socket` so a cut can close it. Returns false, with the socket shut, when the cut
     /// came first: the caller must not use it.
-    pub(super) fn register(&self, socket: &TcpStream) -> bool {
+    pub fn register(&self, socket: &TcpStream) -> bool {
         let Ok(handle) = socket.try_clone() else {
             // Without a handle the cut could not close it: do not run the call on it.
             return false;

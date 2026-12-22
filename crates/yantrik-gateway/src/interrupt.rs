@@ -1,0 +1,152 @@
+//! A gateway worker serves one synchronous request, including its waits and
+//! resends. Scope cancellation to that request, never the account or harness.
+use crate::{hold::Holds, Gateway};
+use std::cell::RefCell;
+use std::net::TcpStream;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::Duration;
+use yantrik_ml::CutFlag;
+
+#[derive(Default)]
+pub(crate) struct Active(Mutex<Vec<Weak<Call>>>);
+
+pub(crate) struct Call {
+    sockets: Arc<CutFlag>,
+    agent: OnceLock<String>,
+    holds: Weak<Holds>,
+    waiting: Mutex<()>,
+    changed: Condvar,
+}
+
+impl Call {
+    fn cancel(&self) {
+        self.sockets.cut();
+        let _guard = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        self.changed.notify_all();
+        if let Some(holds) = self.holds.upgrade() {
+            holds.cards.wake_cancelled();
+        }
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Arc<Call>>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct Scope(Option<Arc<Call>>);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        CURRENT.set(self.0.take());
+    }
+}
+
+impl Gateway {
+    pub(crate) fn register_call(&self, client: &TcpStream) -> Option<Scope> {
+        let call = Arc::new(Call {
+            agent: OnceLock::new(),
+            sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
+            waiting: Mutex::default(), changed: Condvar::new(),
+        });
+        if !call.sockets.register(client) {
+            return None;
+        }
+        let mut active = self.holds.active.0.lock().unwrap_or_else(|e| e.into_inner());
+        active.retain(|c| c.strong_count() != 0);
+        active.push(Arc::downgrade(&call));
+        Some(Scope(CURRENT.replace(Some(call))))
+    }
+
+    pub fn cancel_agent(&self, agent: &str) {
+        let active = self.holds.active.0.lock().unwrap_or_else(|e| e.into_inner());
+        for call in active.iter().filter_map(Weak::upgrade) {
+            if call.agent.get().is_some_and(|a| a == agent) {
+                call.cancel();
+            }
+        }
+    }
+
+    /// Publish Private first. Registrations which miss this snapshot must
+    /// then pass the live Private gate before they can send.
+    pub fn cancel_all(&self) {
+        let calls = std::mem::take(&mut *self.holds.active.0.lock().unwrap_or_else(|e| e.into_inner()));
+        for call in calls.into_iter().filter_map(|c| c.upgrade()) {
+            call.cancel();
+        }
+    }
+}
+
+fn current() -> Option<Arc<Call>> {
+    CURRENT.with_borrow(Clone::clone)
+}
+
+pub(crate) fn sockets() -> Arc<CutFlag> {
+    current().map(|c| c.sockets.clone()).unwrap_or_default()
+}
+
+pub(crate) fn cancelled() -> bool {
+    current().is_some_and(|c| c.sockets.is_cut())
+}
+
+pub(crate) fn cancel_handle() -> Option<Arc<dyn Fn() + Send + Sync>> {
+    let call = Arc::downgrade(&current()?);
+    Some(Arc::new(move || {
+        if let Some(call) = call.upgrade() {
+            call.cancel();
+        }
+    }))
+}
+
+pub(crate) fn wait(d: Duration) {
+    let Some(call) = current() else { return std::thread::sleep(d) };
+    let guard = call.waiting.lock().unwrap_or_else(|e| e.into_inner());
+    let _result = call.changed.wait_timeout_while(guard, d, |_| !call.sockets.is_cut());
+}
+
+pub(crate) fn identify(agent: String) {
+    if let Some(c) = current() {
+        let _ = c.agent.set(agent);
+    }
+}
+
+/// The upstream may end an SSE stream with clean TCP EOF in the middle
+/// of a token. Observe only bytes written to the adapter. Never retain
+/// the answer, and never accept a marker inside a JSON string.
+pub(crate) struct Delivery<'a, W> {
+    pub out: &'a mut W,
+    pub done: bool,
+    pub stream: bool,
+    pub line: Vec<u8>,
+    pub body: bool,
+    pub marker: bool,
+    pub failed: bool,
+}
+
+impl<W: std::io::Write> std::io::Write for Delivery<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(bytes).inspect_err(|_| self.failed = true)?;
+        for part in bytes[..n].split_inclusive(|b| *b == b'\n') {
+            if self.done || (self.body && !self.stream) { break; }
+            let room = 128 - self.line.len();
+            self.line.extend_from_slice(&part[..part.len().min(room)]);
+            if !part.ends_with(b"\n") { continue; }
+            let line = self.line.trim_ascii();
+            if !self.body {
+                if line.starts_with(b"Content-Type:") {
+                    self.stream = line.windows(12).any(|s| s.eq_ignore_ascii_case(b"event-stream"));
+                }
+                self.body = line.is_empty();
+            } else if line.is_empty() {
+                self.done = self.marker;
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                self.marker = data.trim_ascii() == b"[DONE]";
+            }
+            self.line.clear();
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush().inspect_err(|_| self.failed = true)
+    }
+}

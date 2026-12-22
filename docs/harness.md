@@ -597,7 +597,15 @@ POST /v1/chat/completions    → OpenAI chat completions; "stream": true streams
   the private lane, and the call log records which model answered (`lane_for` names the one the
   call asked for); **Off** ("Don't share") refuses it with 403 `private_context_not_shared` and the
   fix: "Set up a private lane, or allow sharing with <provider> in AI accounts". An account on this
-  machine or network is always Share. In Private mode only those are used, for every call.
+  machine or network is always Share. Private mode stops all gateway calls, including local ones, and blocks new calls until it ends.
+- **Stop and parallel turns.** The host can cut a specific model connection when the harness has
+  one active turn or the user's text identifies a single turn. If several helpers share the same
+  brief or none matches, the call proceeds under the same harness checks. Stop ends the selected
+  turn at the host. Its unattributed provider connection can keep running because cutting it could
+  interrupt another helper. Private still cuts every connection. A connection without a unique
+  turn cannot supply a per-turn Hermes delivery receipt.
+  A known interruption appears in the transcript and the person's latest-turn status as
+  “Reply interrupted. Check the answer before using it.”
 - **Every call is logged without content**: harness, account, model, effort, status, tokens, time
   (`~/.local/state/yantrik/gateway-calls.jsonl`). The status shown for a mind comes from these.
 
