@@ -99,13 +99,15 @@ pub use state::State;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loaded {
     Valid(State),
-    /// Cannot be read, or holds a word this code does not know (or could not be made from the settings).
+    /// Cannot be read, or holds a word this code does not know.
     Unreadable,
+    /// The last write is in place but its directory could not be flushed: not certain until a flush succeeds.
+    Unsure,
 }
 
 /// Where the state is kept: a file, which is the truth.
 pub trait Store: Send + Sync {
-    /// Read it (making it once from the legacy settings if there is none).
+    /// A pure read: nothing is written. No file is off, nothing owed, generation 0.
     fn load(&self) -> Loaded;
     /// Write it whole. Err: nothing changed, neither on disk nor as `load` sees it.
     fn save(&self, s: &State) -> Result<(), String>;
@@ -130,6 +132,8 @@ pub struct Stopped {
 
 /// Said when On is asked for while the cleanup of the last Off has not finished.
 pub const UNREADABLE: &str = "The mail sense's setting could not be read, so nothing is read from your mail and nothing is removed. Restore or remove the settings file and start again.";
+
+pub const UNSURE: &str = "The mail sense's last change was written but could not be flushed to disk, so nothing is read from your mail and nothing is removed until it can be.";
 
 pub const CLEANING: &str = "The last time the mail sense was turned off, removing the notes from mail you had not seen has not finished yet. It finishes by itself; try again in a moment.";
 
@@ -187,7 +191,20 @@ impl Machine {
     pub fn state(&self) -> Option<State> {
         match self.store.load() {
             Loaded::Valid(s) => Some(s),
-            Loaded::Unreadable => None,
+            Loaded::Unreadable | Loaded::Unsure => None,
+        }
+    }
+
+    /// `unsure` or `unreadable`: what `describe` says when the state cannot be used.
+    pub fn unusable_word(&self) -> &'static str {
+        if matches!(self.store.load(), Loaded::Unsure) { "unsure" } else { "unreadable" }
+    }
+
+    /// The plain sentence for a state that cannot be used: unreadable, or written but not certain.
+    fn refusal(&self) -> String {
+        match self.store.load() {
+            Loaded::Unsure => UNSURE.to_string(),
+            _ => UNREADABLE.to_string(),
         }
     }
 
@@ -297,7 +314,7 @@ impl Machine {
             return Err(REFUSED.to_string());
         }
         // A state that cannot be read: nothing is read from mail, nothing is deleted, nothing is turned on.
-        let Some(st) = self.state() else { return Err(UNREADABLE.to_string()) };
+        let Some(st) = self.state() else { return Err(self.refusal()) };
         // A removal owed holds On: it must never delete a new run's rows.
         if st.cleanup == Cleanup::Pending {
             return Err(CLEANING.to_string());
@@ -354,7 +371,7 @@ impl Machine {
     }
 
     fn stop_locked(&self) -> Result<Next, String> {
-        let Some(st) = self.state() else { return Err(UNREADABLE.to_string()) };
+        let Some(st) = self.state() else { return Err(self.refusal()) };
         if st.switch == Switch::Off {
             // Off: nothing runs and the service is not called. A removal still owed is asked for again.
             return Ok(match st.cleanup {
@@ -389,7 +406,7 @@ impl Machine {
     /// lost rolled back). The caller removes, for the generation returned, after it has let go of the lock.
     fn finish_off(&self) -> Result<u64, String> {
         let cannot = || "The mail sense is off, but the setting that remembers to remove the notes from mail you had not seen could not be saved. Try again.".to_string();
-        let st = self.state().ok_or_else(|| UNREADABLE.to_string())?;
+        let st = self.state().ok_or_else(|| self.refusal())?;
         let next = self.save(State { switch: Switch::Off, cleanup: Cleanup::Pending, generation: st.generation + 1 }).map_err(|()| cannot())?;
         self.service.forget();
         Ok(next.generation)
@@ -454,14 +471,19 @@ impl Machine {
 // ---- the shell's own parts ---------------------------------------------------------------------
 
 /// The state file, beside the settings.
+fn disk() -> &'static state::File {
+    static FILE: OnceLock<state::File> = OnceLock::new();
+    FILE.get_or_init(|| state::File::new(crate::wire::settings::mail_sense_state_path()))
+}
+
 struct Disk;
 
 impl Store for Disk {
     fn load(&self) -> Loaded {
-        state::load(&crate::wire::settings::mail_sense_state_path(), crate::wire::settings::raw_text)
+        disk().load()
     }
     fn save(&self, s: &State) -> Result<(), String> {
-        state::write(&crate::wire::settings::mail_sense_state_path(), s).map_err(|_| "not saved".to_string())
+        disk().save(s)
     }
 }
 
@@ -539,16 +561,16 @@ const COUNT_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 /// only while the switch is `on`, and absent otherwise: **`describe` never starts a count and never waits**.
 pub fn status() -> Value {
     let Some(st) = machine().state() else {
-        return with_unreadable(json!({ "switch": "off", "running": false }));
+        return with_unreadable(json!({ "switch": "off", "running": false }), machine().unusable_word());
     };
     let mut stats = mail_sense::stats();
     stats.unseen = if st.switch == Switch::On && st.cleanup == Cleanup::Done { mail_sense::recent_unseen(COUNT_FRESH) } else { None };
     with_cleanup(status_for(st.switch, crate::mail_tick::clock().running(), &stats), st.cleanup)
 }
 
-/// `setting: "unreadable"` beside `switch`.
-pub fn with_unreadable(mut said: Value) -> Value {
-    said["setting"] = json!("unreadable");
+/// `setting: "unreadable"` (or `"unsure"`: written but not certain) beside `switch`.
+pub fn with_unreadable(mut said: Value, word: &str) -> Value {
+    said["setting"] = json!(word);
     said
 }
 

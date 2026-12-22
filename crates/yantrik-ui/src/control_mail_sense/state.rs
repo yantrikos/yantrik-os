@@ -1,4 +1,4 @@
-//! The mail sense's own state, in a file of its own (#1863, round 3).
+//! The mail sense's own state, in a file of its own (#1863).
 //!
 //! It holds three things and nothing else: the switch (`off`, `turning_on`, `on`, `turning_off`), the cleanup
 //! (`pending`, `done`) and a **generation**, a number that goes up with every Off. One writer
@@ -6,21 +6,22 @@
 //! file, written whole to a temporary file, flushed, renamed over it and the directory flushed, and only then
 //! acted on. A write that fails changes nothing.
 //!
-//! Reading is strict: no file, a file this code understands, or unreadable (cannot be opened, not this format,
-//! an unknown word, a missing or null field, a field it does not know). The general settings never write this
-//! file, so an unrelated save cannot clear it.
+//! **Reading never writes.** No file means off, nothing owed, generation 0 (there is nobody to carry over: the
+//! switch has only been reachable since #1849 and no person has turned it on). Reading is strict: no file, a
+//! file this code understands, or unreadable (cannot be opened, not this format, an unknown word, a missing or
+//! null field, a field it does not know). The general settings never write this file.
 //!
-//! Migration, once, when there is no file: the two legacy keys of the settings (`mail_sense`,
-//! `mail_sense_cleanup`) are read only if the settings could be read and each key is absent or a word this code
-//! knows (an explicit `null` is not "absent"). After the file exists they are never read again and are left in
-//! the settings untouched.
+//! **A write reports the truth.** The directory is opened before anything is staged; if it cannot be, nothing
+//! was written. If the flush of the directory fails after the rename the new state is on disk but not certain:
+//! the file then reads as *unsure* (nothing is read from mail, nothing is removed) until a later flush succeeds.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Cleanup, Loaded, Switch};
+use super::{Cleanup, Loaded, Store, Switch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct State {
@@ -28,6 +29,11 @@ pub struct State {
     pub cleanup: Cleanup,
     /// Goes up with every Off: a cleanup belongs to the Off that began it.
     pub generation: u64,
+}
+
+impl State {
+    /// No file: off, nothing owed.
+    pub const FRESH: State = State { switch: Switch::Off, cleanup: Cleanup::Done, generation: 0 };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +77,7 @@ fn switch_of(word: &str) -> Option<Switch> {
 }
 
 /// Read the state file. Absent only when there is no such file; anything else that is not whole is unreadable.
+/// A pure read: nothing is written.
 pub fn read(path: &Path) -> Read {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -86,14 +93,38 @@ pub fn read(path: &Path) -> Read {
     }
 }
 
-/// Write the state: a temporary file in the same directory, flushed; renamed over the file; the directory
-/// flushed. Err leaves the old file whole (the temporary one is removed).
-pub fn write(path: &Path, state: &State) -> std::io::Result<()> {
+/// Why a write failed.
+#[derive(Debug)]
+pub enum WriteError {
+    /// Nothing was written: the old file is whole.
+    NotSaved(std::io::Error),
+    /// The new state is on disk (renamed) but its directory could not be flushed: not certain.
+    Uncertain(std::io::Error),
+}
+
+/// How the directory is opened and flushed: the real ones, or a test's that fail.
+pub struct DirOps {
+    pub open: Box<dyn Fn(&Path) -> std::io::Result<std::fs::File> + Send + Sync>,
+    pub sync: Box<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + Sync>,
+}
+
+impl Default for DirOps {
+    fn default() -> DirOps {
+        DirOps { open: Box::new(|d| std::fs::File::open(d)), sync: Box::new(|f| f.sync_all()) }
+    }
+}
+
+/// Write the state: the directory opened first; a temporary file in it, flushed; renamed over the file; the
+/// directory flushed. `NotSaved` leaves the old file whole (the temporary one is removed); `Uncertain` means the
+/// new file is in place and only its durability is in doubt.
+pub fn write(path: &Path, state: &State, ops: &DirOps) -> Result<(), WriteError> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).map_err(WriteError::NotSaved)?;
+    // Before anything is staged: a directory that cannot be opened means nothing is written.
+    let dirf = (ops.open)(dir).map_err(WriteError::NotSaved)?;
     let tmp = path.with_extension("tmp");
     let body = serde_json::to_vec(&Disk { switch: state.switch.word().into(), cleanup: word_of(state.cleanup).into(), generation: state.generation })
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        .map_err(|e| WriteError::NotSaved(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
     let staged = (|| {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -106,55 +137,56 @@ pub fn write(path: &Path, state: &State) -> std::io::Result<()> {
     })();
     if let Err(e) = staged {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+        return Err(WriteError::NotSaved(e));
     }
     // The rename is only as durable as its directory.
-    std::fs::File::open(dir)?.sync_all()
+    (ops.sync)(&dirf).map_err(WriteError::Uncertain)
 }
 
-/// What the legacy keys of the settings say, as a first state. `text`: the settings file's text (`Ok(None)`: no
-/// file; `Err`: it is there and could not be read). `Err` here: the state cannot be made, so nothing is written
-/// and nothing is deleted.
-pub fn migrate(text: Result<Option<String>, ()>) -> Result<State, ()> {
-    let text = text?;
-    let (mut switch, mut cleanup) = (None, None);
-    if let Some(text) = text {
-        let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|_| ())?;
-        let map = match &doc {
-            serde_yaml::Value::Mapping(m) => Some(m),
-            // An empty file has no keys.
-            serde_yaml::Value::Null => None,
-            _ => return Err(()),
-        };
-        if let Some(map) = map {
-            // A key that is there must be a string this code knows: an explicit `null` is not "absent".
-            if let Some(v) = map.get("mail_sense") {
-                let w = v.as_str().ok_or(())?;
-                switch = Some(if w.is_empty() { Switch::Off } else { switch_of(w).ok_or(())? });
+/// The state file with its own memory of one thing: that a write is in place but its flush has not succeeded.
+pub struct File {
+    path: PathBuf,
+    ops: DirOps,
+    unsure: AtomicBool,
+}
+
+impl File {
+    pub fn new(path: PathBuf) -> File {
+        File::with_ops(path, DirOps::default())
+    }
+
+    pub fn with_ops(path: PathBuf, ops: DirOps) -> File {
+        File { path, ops, unsure: AtomicBool::new(false) }
+    }
+}
+
+impl Store for File {
+    /// A pure read. While a write is unsure, a flush of the directory is tried first: until it succeeds the
+    /// state is `Unsure` (nothing read, nothing removed).
+    fn load(&self) -> Loaded {
+        if self.unsure.load(Ordering::SeqCst) {
+            let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+            let flushed = (self.ops.open)(dir).and_then(|f| (self.ops.sync)(&f));
+            if flushed.is_err() {
+                return Loaded::Unsure;
             }
-            if let Some(v) = map.get("mail_sense_cleanup") {
-                cleanup = Some(cleanup_of(v.as_str().ok_or(())?).ok_or(())?);
-            }
+            self.unsure.store(false, Ordering::SeqCst);
+        }
+        match read(&self.path) {
+            Read::Valid(s) => Loaded::Valid(s),
+            Read::Absent => Loaded::Valid(State::FRESH),
+            Read::Unreadable => Loaded::Unreadable,
         }
     }
-    let switch = switch.unwrap_or(Switch::Off);
-    Ok(match (switch, cleanup) {
-        // The sweep a machine from before this change owes, once.
-        (_, Some(Cleanup::Pending)) | (Switch::Off, None) => State { switch, cleanup: Cleanup::Pending, generation: 1 },
-        (_, Some(Cleanup::Done)) | (_, None) => State { switch, cleanup: Cleanup::Done, generation: 0 },
-    })
-}
 
-/// The state: the file if there is one; if there is none, made once from the legacy settings (`settings`: its
-/// text, read only now) and written. A file that cannot be read is never replaced by a migration, and a
-/// migration that cannot be written leaves nothing known: `Unreadable`, and nothing is deleted.
-pub fn load(path: &Path, settings: impl FnOnce() -> Result<Option<String>, ()>) -> Loaded {
-    match read(path) {
-        Read::Valid(s) => Loaded::Valid(s),
-        Read::Unreadable => Loaded::Unreadable,
-        Read::Absent => match migrate(settings()) {
-            Ok(s) if write(path, &s).is_ok() => Loaded::Valid(s),
-            _ => Loaded::Unreadable,
-        },
+    fn save(&self, s: &State) -> Result<(), String> {
+        match write(&self.path, s, &self.ops) {
+            Ok(()) => Ok(()),
+            Err(WriteError::NotSaved(_)) => Err("not saved".into()),
+            Err(WriteError::Uncertain(_)) => {
+                self.unsure.store(true, Ordering::SeqCst);
+                Err("saved but not certain".into())
+            }
+        }
     }
 }

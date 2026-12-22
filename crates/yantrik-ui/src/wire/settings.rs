@@ -96,11 +96,6 @@ pub struct UserSettings {
     /// mode it will fall back to; see `mind_mode::persist`.
     #[serde(default)]
     pub mind_mode: String,
-    /// The mail sense's switch as the shell last knew it: `off`, `turning_on`, `on` or `turning_off`
-    /// (`control_mail_sense`). Empty is `off`. The truth is the mail service's; this is the mirror
-    /// that tells the shell whether to call it at all.
-    #[serde(default)]
-    pub mail_sense: String,
     /// Where an app a mind opens goes: into Mind View, a desktop of the mind's own inside one
     /// window (#239), or onto the person's desktop over whatever they were doing.
     ///
@@ -135,7 +130,6 @@ impl Default for UserSettings {
             // The behaviour that shipped before modes existed, so an upgrade changes nothing
             // about a machine somebody already trusts.
             mind_mode: "ask".into(),
-            mail_sense: String::new(),
             minds_open_in_mind_view: true,
         }
     }
@@ -373,17 +367,6 @@ pub fn set_mind_mode(mode: &str) {
     }
     settings.mind_mode = mode.to_string();
     save(&settings);
-}
-
-/// The settings file's text, for the mail sense's one-time migration (`control_mail_sense::state`): `Ok(None)`
-/// when there is no file, `Err` when it is there and cannot be read. Read straight from the disk: not through
-/// the live copy, which falls back to defaults when a read fails.
-pub fn raw_text() -> Result<Option<String>, ()> {
-    match std::fs::read_to_string(settings_path()) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(()),
-    }
 }
 
 /// Where the mail sense keeps its own state: a file of its own, beside the settings, with one writer
