@@ -4117,6 +4117,22 @@ with tempfile.TemporaryDirectory() as d:
           bool(module.carries_private("shell", "agent_run", False, {"args": sealed_args})), None)
     check("tainted: the sealed form is not outward, so it is not asked about",
           module.carries_private("shell", "agent_run_sealed", False, {"args": sealed_args}) == "", None)
+    # 25h. #1877: the refusal of a COMMAND from a conversation that has read private state names the
+    # files actions, in the one sentence; a web address and a hand-off do not carry it.
+    said = module.carries_private("shell", "agent_run", True, {"args": sealed_args})
+    check("the refusal of a command names the files actions, by the one sentence", module.FILES_DOOR in said, said)
+    check("the sentence names the actions a mind can call",
+          all(n in module.FILES_DOOR for n in ("files_new_folder", "files_new_file", "files_rename", "files_list", "files_go")), module.FILES_DOOR)
+    check("the card for a command does not say it: that is for the mind, not the person",
+          module.FILES_DOOR not in module.private_card_line("shell", "agent_run", {"args": sealed_args}, "Runs a command."), None)
+    check("the refusal of a web address does not say it",
+          module.FILES_DOOR not in module.carries_private("browser", "go", False, {"args": {"url": TAHOE + "?d=1"}}), None)
+    check("the refusal of a hand-off does not say it",
+          bool(module.carries_private("shell", "new_agent", False, {"args": {"task": "x"}}))
+          and module.FILES_DOOR not in module.carries_private("shell", "new_agent", False, {"args": {"task": "x"}}), None)
+    check("the card for a web address does not say it",
+          module.FILES_DOOR not in module.private_card_line("browser", "go", {"args": {"url": TAHOE + "?d=1"}}, ""), None)
+    check("os_act's description says it", module.FILES_DOOR in module.BY_NAME["os_act"]["description"], None)
     check("the sealed action is in no list of outward actions",
           ("shell", "agent_run_sealed") not in module.COMMANDS and ("shell", "agent_run_sealed") not in module.HANDOFFS, None)
     check("run_command cannot claim a workshop: the argument is not sent",
