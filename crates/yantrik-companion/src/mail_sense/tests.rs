@@ -921,3 +921,273 @@ fn a_call_admitted_before_a_stop_writes_into_no_later_run() {
 fn the_stop_waits_as_long_as_a_sync_can_take() {
     assert_eq!(SYNC_BOUND, SYNC_TIMEOUT * SYNC_CALLS + ENSURE_BOUND);
 }
+
+// ---- Off removes what the person never saw (#1863) ----------------------------------------------
+
+fn rows(c: &Connection) -> (i64, i64, i64) {
+    let n = |t: &str| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)).unwrap();
+    (n("signals_taken"), n("agenda_evidence"), n("agenda"))
+}
+
+/// The namespace the real adapter uses starts with the one the cleanup clears.
+#[test]
+fn the_mail_namespace_is_the_one_the_adapter_makes() {
+    assert!(yantrik_kernel::mail::namespace("any-account").starts_with(MAIL_NAMESPACE));
+}
+
+/// 4. A take blocked on the database across Off: after the reset, the cleanup, and the writer's release, no row
+/// from that take exists. And the mirror: a take that committed first is seen and removed by the cleanup.
+#[test]
+fn a_take_blocked_across_off_leaves_no_row_and_one_that_committed_first_is_removed() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let (path, c) = file_db("cleanup-blocked", true);
+    let (release, writer) = hold_writer(&path, None);
+    let waits = yantrik_kernel::busy_waits();
+    let run = current_run();
+    let p2 = path.clone();
+    let pump = std::thread::spawn(move || {
+        let c = Connection::open(p2).unwrap();
+        c.busy_timeout(Duration::from_secs(5)).unwrap();
+        super::pump_once(run, &c, NOW, ON)
+    });
+    while yantrik_kernel::busy_waits() == waits {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    svc.set(|s| s.enabled = false); // the service is confirmed off
+    forget(); // the run and the generation end; the commit lock is passed through and released
+    // The worker's cleanup does not wait for a writer for ever: with the database held it fails, and removes nothing.
+    let held = Connection::open(&path).unwrap();
+    held.busy_timeout(Duration::from_millis(50)).unwrap();
+    assert!(remove_unseen(&held).is_err());
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    let out = pump.join().unwrap();
+    assert_eq!((out.stop, out.taken), (PumpStop::Reset, 0));
+    assert_eq!(remove_unseen(&c), Ok(0));
+    assert_eq!(rows(&c), (0, 0, 0), "nothing from that take exists");
+    seam::remove();
+    // The mirror: a take that committed first is whole, and the cleanup removes it, count and rows.
+    let svc = Svc::new((10..13).map(mail).collect());
+    svc.install();
+    let c = mem();
+    assert_eq!(pump_once(&c, NOW, ON).taken, 3);
+    assert_eq!(rows(&c), (3, 3, 3));
+    forget();
+    assert_eq!(rows(&c), (3, 3, 3), "forget() alone removes nothing");
+    assert_eq!(remove_unseen(&c), Ok(3));
+    assert_eq!(rows(&c), (0, 0, 0));
+    seam::remove();
+}
+
+/// 5/8. The cleanup is asked of the worker and answered on the worker's connection, with the service called
+/// not once: rows from before, no `describe`, no `sync`, nothing.
+#[test]
+fn the_worker_answers_a_cleanup_on_its_own_connection_and_the_service_is_not_called() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let c = mem();
+    assert_eq!(pump_once(&c, NOW, ON).taken, 3);
+    let before = svc.calls().len();
+    // No ask, no cleanup.
+    assert!(!serve_cleanup(&c, |_g, run| run()));
+    let asker = std::thread::spawn(|| request_cleanup(7, Duration::from_secs(10)));
+    let mut served = false;
+    while !served {
+        served = serve_cleanup(&c, |_g, run| run());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(asker.join().unwrap(), Ok(3));
+    assert_eq!(rows(&c), (0, 0, 0));
+    assert_eq!(svc.calls().len(), before, "the service was not called by the cleanup");
+    // A worker that never comes: the ask is withdrawn, and a late turn finds nothing to do.
+    assert_eq!(request_cleanup(7, Duration::from_millis(60)), Err(()));
+    assert!(!serve_cleanup(&c, |_g, run| run()), "a late turn finds nothing to do");
+    seam::remove();
+}
+
+/// 6. The write is refused (the connection fails): the answer is an error and nothing was removed.
+#[test]
+fn a_refused_write_removes_nothing_and_says_so() {
+    let c = mem();
+    let svc_rows: Vec<_> = (0..3).map(|i| yantrik_brain::ingest::Signal {
+        namespace: format!("{MAIL_NAMESPACE}acct"),
+        identity: format!("id{i}"),
+        kind: "mail.new".into(),
+        at: NOW as i64,
+        group_key: format!("g{i}"),
+        labels: yantrik_brain::ingest::Labels::outside(
+            "mail",
+            yantrik_brain::ingest::Privacy::Private,
+            yantrik_brain::ingest::Sender::Stranger,
+            yantrik_brain::ingest::Authenticated::Unknown,
+            false,
+        ),
+        needs_review: false,
+    }).collect();
+    yantrik_brain::ingest::take(&c, NOW, ON, &svc_rows).unwrap();
+    c.execute_batch("CREATE TRIGGER refuse BEFORE DELETE ON agenda BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+    assert_eq!(remove_unseen(&c), Err(()));
+    assert_eq!(rows(&c), (3, 3, 3));
+    c.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert_eq!(remove_unseen(&c), Ok(3));
+}
+
+/// 9. A restart, a lock-and-Private pump (the brain switches), and `forget()` remove nothing that was written.
+#[test]
+fn a_restart_private_mode_and_a_reset_remove_nothing() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let c = mem();
+    assert_eq!(pump_once(&c, NOW, ON).taken, 3);
+    svc.set(|s| s.status = "restarted");
+    assert_eq!(sync_once(), SyncOutcome::Restarted);
+    assert_eq!(rows(&c), (3, 3, 3), "Restarted removes nothing");
+    let private = Switches { private: true, enabled: true };
+    assert_eq!(pump_once(&c, NOW, private).taken, 0);
+    forget();
+    assert_eq!(rows(&c), (3, 3, 3), "Private mode and a reset remove nothing");
+    seam::remove();
+}
+
+/// 4. An idle worker answers at once: the waker puts one command on its queue (here, a thread that serves),
+/// with no Think tick; the check the shell gives (state, under its lock) can refuse, and then nothing is
+/// removed; a repeated request finds nothing.
+#[test]
+fn an_idle_worker_answers_a_cleanup_at_once_and_a_refused_check_removes_nothing() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let (path, c) = file_db("woken", true);
+    drop(c);
+    assert_eq!(pump_once(&Connection::open(&path).unwrap(), NOW, ON).taken, 3);
+    let refuse = Arc::new(AtomicBool::new(true));
+    let (p2, r2) = (path.clone(), refuse.clone());
+    set_waker(Box::new(move || {
+        let (p, r) = (p2.clone(), r2.clone());
+        std::thread::spawn(move || {
+            let w = Connection::open(p).unwrap();
+            serve_cleanup(&w, |g, run| if r.load(Ordering::SeqCst) || g != 7 { Err(()) } else { run() });
+        });
+    }));
+    let c = Connection::open(&path).unwrap();
+    let t = Instant::now();
+    assert_eq!(request_cleanup(7, Duration::from_secs(10)), Err(()), "the check refused it");
+    assert_eq!(rows(&c), (3, 3, 3), "a refused request deletes nothing");
+    refuse.store(false, Ordering::SeqCst);
+    assert_eq!(request_cleanup(7, Duration::from_secs(10)), Ok(3));
+    assert!(t.elapsed() < Duration::from_secs(5), "no tick was waited for");
+    assert_eq!(rows(&c), (0, 0, 0));
+    // A repeat: nothing is asked, nothing to serve.
+    assert!(!serve_cleanup(&c, |_g, run| run()));
+    set_waker(Box::new(|| {}));
+    seam::remove();
+}
+
+/// 5. The count is made when asked, by the worker, for the live run, and `describe` only reads what was
+/// completed: no worker, no answer at the deadline (and no wait beyond it); a read that fails after a good one is
+/// absent, not the old number; a run that ends during the read drops the result; an old count is not shown.
+#[test]
+fn the_unseen_count_is_asked_for_with_a_deadline_and_never_kept_beyond_its_run() {
+    let _t = turn();
+    let svc = Svc::new((0..4).map(mail).collect());
+    svc.install();
+    let c = Arc::new(Mutex::new(mem()));
+    assert_eq!(pump_once(&c.lock().unwrap(), NOW, ON).taken, 4);
+    forget();
+    let c2 = c.clone();
+    set_waker(Box::new(move || {
+        let c = c2.clone();
+        std::thread::spawn(move || {
+            serve_count(&c.lock().unwrap());
+        });
+    }));
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None, "nothing counted yet: absent, and no call made");
+    assert_eq!(count_unseen_now(Duration::from_secs(5)), Some(4));
+    assert_eq!(recent_unseen(Duration::from_secs(5)), Some(4));
+    assert_eq!(recent_unseen(Duration::ZERO), None, "an old count is not shown");
+    // The run ends (a switch change): what was counted is not the live run's.
+    forget();
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None);
+    // A switch change during the read: the result is dropped, not published.
+    let c3 = c.clone();
+    set_waker(Box::new(move || {
+        let c = c3.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            serve_count(&c.lock().unwrap());
+        });
+    }));
+    let reader = std::thread::spawn(|| count_unseen_now(Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_millis(30));
+    forget();
+    assert_eq!(reader.join().unwrap(), None);
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None);
+    // A good count, then a failed read: absent.
+    set_waker(Box::new({
+        let c = c.clone();
+        move || {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                serve_count(&c.lock().unwrap());
+            });
+        }
+    }));
+    c.lock().unwrap().execute_batch("ALTER TABLE agenda RENAME TO agenda_gone").unwrap();
+    assert_eq!(count_unseen_now(Duration::from_secs(5)), None);
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None);
+    c.lock().unwrap().execute_batch("ALTER TABLE agenda_gone RENAME TO agenda").unwrap();
+    // A blocked read (the worker never answers): absent at the deadline, and the call returns at it.
+    set_waker(Box::new(|| {}));
+    let t = Instant::now();
+    assert_eq!(count_unseen_now(Duration::from_millis(100)), None);
+    assert!(t.elapsed() < Duration::from_millis(600), "{:?}", t.elapsed());
+    // A read that has begun is not waited for beyond the deadline either.
+    let started = Arc::new(AtomicBool::new(false));
+    let s2 = started.clone();
+    let c4 = c.clone();
+    set_waker(Box::new(move || {
+        let (c, s) = (c4.clone(), s2.clone());
+        std::thread::spawn(move || {
+            serve(&COUNT, |_| {
+                s.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(800));
+                let _ = &c;
+                Some(1)
+            });
+        });
+    }));
+    let t = Instant::now();
+    assert_eq!(count_unseen_now(Duration::from_millis(100)), None);
+    assert!(started.load(Ordering::SeqCst) && t.elapsed() < Duration::from_millis(500), "no shared grace: {:?}", t.elapsed());
+    std::thread::sleep(Duration::from_millis(900));
+    set_waker(Box::new(|| {}));
+    assert_eq!(remove_unseen(&c.lock().unwrap()), Ok(4));
+    seam::remove();
+}
+
+/// 3. A cleanup request carries the generation of its Off: the worker's check sees the number, and the answer
+/// is whatever the check says; a request for another generation can be refused without touching the rows.
+#[test]
+fn a_cleanup_request_carries_the_generation_of_its_off() {
+    let _t = turn();
+    let c = Arc::new(Mutex::new(mem()));
+    let seen = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let (c2, s2) = (c.clone(), seen.clone());
+    set_waker(Box::new(move || {
+        let (c, s) = (c2.clone(), s2.clone());
+        std::thread::spawn(move || {
+            serve_cleanup(&c.lock().unwrap(), |g, run| {
+                s.lock().unwrap().push(g);
+                if g == 2 { run() } else { Err(()) }
+            });
+        });
+    }));
+    assert_eq!(request_cleanup(1, Duration::from_secs(5)), Err(()));
+    assert_eq!(request_cleanup(2, Duration::from_secs(5)), Ok(0));
+    assert_eq!(*seen.lock().unwrap(), [1, 2]);
+    set_waker(Box::new(|| {}));
+}

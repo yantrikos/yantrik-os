@@ -111,6 +111,9 @@ pub struct Stats {
     /// `hostinger`, `other` or `none`, one per account.
     pub vouching: Vec<&'static str>,
     pub last_pump: Option<LastPump>,
+    /// How many entries from mail the person has not been shown or acted on, from a count the worker completed
+    /// for this run a few seconds ago ([`recent_unseen`]). `None` when unknown. `describe` never starts one.
+    pub unseen: Option<usize>,
 }
 
 static STATS: Mutex<Option<Stats>> = Mutex::new(None);
@@ -259,7 +262,155 @@ pub fn forget() {
     PUMPS.fetch_add(1, Ordering::SeqCst);
     pass_through_commit();
     *STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *COUNTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *carry_lock() = None;
+}
+
+// ---- Off removes what the person never saw (#1863) ---------------------------------------------
+
+/// The start of every namespace the mail adapter uses (`yantrik_kernel::mail::namespace`).
+pub const MAIL_NAMESPACE: &str = "mail/";
+
+/// Remove the mail entries the person never saw or acted on, with their evidence and receipts, and the
+/// mail adapter's orphan receipts: one transaction on `conn`, which must be the companion worker's. The
+/// number is what the transaction removed. Call it only after the service has confirmed Off and `forget()`
+/// has ended the run; it takes no commit lock and calls nothing. Logs a count at most.
+pub fn remove_unseen(conn: &Connection) -> Result<usize, ()> {
+    yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::debug!(error = %e, "mail sense: the unseen notes were not removed"))
+}
+
+/// How a request reaches the companion worker at once, with no Think tick (the shell sets it: one command on
+/// the queue the worker already reads). Without it the Think arm answers at its next turn.
+type Waker = Box<dyn Fn() + Send + Sync>;
+static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
+
+pub fn set_waker(f: Waker) {
+    *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+}
+
+fn wake() {
+    if let Some(f) = WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        f();
+    }
+}
+
+/// What a request to the worker is at.
+enum Ask<T> {
+    /// Waiting for the worker's turn.
+    Waiting,
+    /// The worker has it.
+    Running,
+    Done(T),
+}
+
+/// `(request id, what it carries, where it is)`.
+type Slot<T> = Mutex<Option<(u64, u64, Ask<T>)>>;
+
+static CLEAN: Slot<Result<usize, ()>> = Mutex::new(None);
+static COUNT: Slot<Option<usize>> = Mutex::new(None);
+static ASK_CV: std::sync::Condvar = std::sync::Condvar::new();
+static ASKS: AtomicU64 = AtomicU64::new(0);
+
+fn slot_lock<T>(m: &'static Slot<T>) -> std::sync::MutexGuard<'static, Option<(u64, u64, Ask<T>)>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Put a request carrying `payload` in `slot`, wake the worker, wait for its answer for `wait`, and no longer:
+/// at the deadline the request is withdrawn, begun or not (an answer that comes later lands nowhere). `None`:
+/// no answer in time. No lock of this file but the slot's own is held, and not while waiting.
+fn ask<T: Copy>(slot: &'static Slot<T>, wait: Duration, payload: u64) -> Option<T> {
+    let id = ASKS.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut g = slot_lock(slot);
+        if g.is_some() {
+            return None;
+        }
+        *g = Some((id, payload, Ask::Waiting));
+    }
+    wake();
+    let mut g = slot_lock(slot);
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some((_, _, Ask::Done(r))) = g.as_ref().filter(|(i, _, _)| *i == id) {
+            let r = *r;
+            *g = None;
+            return Some(r);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            if g.as_ref().is_some_and(|(i, _, _)| *i == id) {
+                *g = None;
+            }
+            return None;
+        }
+        g = ASK_CV.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// The worker's turn for one slot: claim a waiting request, answer it with `work(payload)`.
+fn serve<T>(slot: &'static Slot<T>, work: impl FnOnce(u64) -> T) -> bool {
+    let (id, payload) = {
+        let mut g = slot_lock(slot);
+        match g.as_mut() {
+            Some((id, payload, a @ Ask::Waiting)) => {
+                *a = Ask::Running;
+                (*id, *payload)
+            }
+            _ => return false,
+        }
+    };
+    let r = work(payload);
+    let mut g = slot_lock(slot);
+    if let Some((i, _, a)) = g.as_mut() {
+        if *i == id {
+            *a = Ask::Done(r);
+        }
+    }
+    ASK_CV.notify_all();
+    true
+}
+
+/// Ask the companion's worker to run [`remove_unseen`] on its own connection for the Off of `generation`, and
+/// wait for it, for `wait` and no longer: `Err` if it did not answer in time or the transaction failed (or the
+/// worker's check refused it).
+pub fn request_cleanup(generation: u64, wait: Duration) -> Result<usize, ()> {
+    ask(&CLEAN, wait, generation).unwrap_or(Err(()))
+}
+
+/// The worker's turn: if a cleanup is asked for, `check` is given the generation the request carries and the
+/// removal, and decides whether it may run (the shell checks, under its change lock, that the switch is off and
+/// the intent is pending for that same generation); its answer is the reply. True if there was a request.
+pub fn serve_cleanup(conn: &Connection, check: impl FnOnce(u64, &dyn Fn() -> Result<usize, ()>) -> Result<usize, ()>) -> bool {
+    serve(&CLEAN, |generation| check(generation, &|| remove_unseen(conn)))
+}
+
+/// The last count that was completed: the run it was made in, when, and how many.
+static COUNTED: Mutex<Option<(u64, Instant, usize)>> = Mutex::new(None);
+
+/// Ask the worker to count the mail entries the person has not seen or acted on, for `wait` and no longer. For
+/// whoever needs the number, off the UI thread: never `describe`. The result is kept (for [`recent_unseen`])
+/// only if the run it was asked in is still the live one when it arrives; otherwise it is dropped.
+pub fn count_unseen_now(wait: Duration) -> Option<usize> {
+    let run = current_run();
+    let n = ask(&COUNT, wait, 0)??;
+    if current_run() != run {
+        return None;
+    }
+    *COUNTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((run, Instant::now(), n));
+    Some(n)
+}
+
+/// The count of the live run, if one was completed within `max_age`. Makes no call and waits for nothing.
+pub fn recent_unseen(max_age: Duration) -> Option<usize> {
+    match *COUNTED.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some((run, at, n)) if run == current_run() && at.elapsed() <= max_age => Some(n),
+        _ => None,
+    }
+}
+
+/// The worker's turn for a count asked for. True if there was a request.
+pub fn serve_count(conn: &Connection) -> bool {
+    serve(&COUNT, |_| yantrik_brain::ingest::count_unseen(conn).ok())
 }
 
 // ---- the line to the service ------------------------------------------------------------------
@@ -477,6 +628,7 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
         Stop::Failed(_) => PumpStop::Failed,
         Stop::Cancelled => PumpStop::Reset,
     };
+    // Counted here, where the worker's connection is, so `describe` makes no database call. Not read: absent.
     keep(run, |s| {
         s.last_pump = Some(LastPump { at: now as i64, taken: r.taken, acked: r.acked, unreadable: r.unreadable, stop: stop.word() });
         if stop == PumpStop::Failed {
