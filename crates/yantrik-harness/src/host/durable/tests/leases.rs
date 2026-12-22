@@ -3,6 +3,8 @@ use super::*;
 use crate::run_store::LeaseClock;
 use std::sync::atomic::AtomicI64;
 
+mod cold;
+
 struct Desk {
     disk: Disk,
     owner: Arc<Owner>,

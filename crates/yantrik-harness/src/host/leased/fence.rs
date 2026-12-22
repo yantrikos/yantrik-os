@@ -3,7 +3,11 @@
 use super::*;
 
 impl Host {
-    pub(in crate::host) fn freeze_runs(&self, store: &RunStore) -> Result<HashMap<u64, Frozen>, RunError> {
+    pub(in crate::host) fn freeze_runs(
+        &self,
+        store: &RunStore,
+        retries: &mut durable::Queue,
+    ) -> Result<HashMap<u64, Frozen>, RunError> {
         let mut frozen = HashMap::new();
         if store.unfinished_leases()?.is_empty() {
             return Ok(frozen);
@@ -19,6 +23,15 @@ impl Host {
             if lease.fenced {
                 if lease.replay_blocked {
                     let waiting = self.inputs.as_ref().and_then(|i| i.rejoin(run, &agent));
+                    if let Some((_, tx)) = &waiting {
+                        if let Some(p) = self.cold_offer(store, &agent, tx, lease.id, now)? {
+                            retries.insert(run, p);
+                            if let Some(i) = &self.inputs {
+                                i.fenced(&agent);
+                            }
+                            continue;
+                        }
+                    }
                     store.close_fenced(lease.id)?;
                     if let Some((_, tx)) = waiting {
                         let _ = tx.send(Chunk::Failed(
@@ -40,6 +53,26 @@ impl Host {
             frozen.insert(run, Frozen { agent, lease, tx });
         }
         Ok(frozen)
+    }
+
+    /// Only the trusted owner's rejoined display can receive a cold
+    /// offer. No saved prompt is read or sent by the lease reaper.
+    fn cold_offer(
+        &self,
+        store: &RunStore,
+        agent: &AgentId,
+        tx: &Sender<Chunk>,
+        id: LeaseId,
+        now: LeaseClock,
+    ) -> Result<Option<durable::Pending>, RunError> {
+        if agent.harness() != "pi" || self.paused().is_some() {
+            return Ok(None);
+        }
+        let Some(until) = store.retry_window(id, now)? else { return Ok(None) };
+        let nonce = random_hex(16).map_err(|_| RunError::Storage(PAUSED.into()))?;
+        Ok(Some(durable::Pending::cold_retry(
+            agent.clone(), tx.clone(), id, until, now.elapsed_ms, nonce,
+        )))
     }
 
     pub(in crate::host) fn expire_rights(&self, state: &mut State) {
@@ -83,6 +116,22 @@ impl Host {
                 continue;
             }
             let mut reason = "The adapter disconnected. Check what finished before trying again.";
+            // No survivor proved its lease in time. The fence already
+            // committed, so a late resume cannot race the new offer.
+            if let Some(f) = state.frozen.get_mut(&run) {
+                if let Some(tx) = &f.tx {
+                    match self.cold_offer(store, &f.agent, tx, id, now) {
+                        Ok(Some(p)) => {
+                            f.tx = None;
+                            state.pending.insert(run, p);
+                            self.retire_turn(state, run, reason);
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(_) => continue, // Try again with the same fence and deadline.
+                    }
+                }
+            }
             if let Some(name) = name {
                 if name == "pi" {
                     let h = state.attached.get_mut(&name).unwrap();

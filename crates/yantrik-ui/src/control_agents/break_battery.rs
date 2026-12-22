@@ -277,7 +277,13 @@ impl Script {
     }
 }
 
-fn guarded_death(s: &mut Script, card: bool) -> Check {
+enum Interruption {
+    Death,
+    DeathWithCard,
+    ColdRestart,
+}
+
+fn guarded_retry(s: &mut Script, interruption: Interruption) -> Check {
     let attach = |host: &Host| {
         host.handle_from(
             protocol::ATTACH,
@@ -314,10 +320,39 @@ fn guarded_death(s: &mut Script, card: bool) -> Check {
     };
     record(s, "guard_ready");
     s.chunk(id, "Starting…");
-    s.died();
+    let cold = matches!(interruption, Interruption::ColdRestart);
+    let answer = if cold {
+        drop(answer);
+        s.lease = None;
+        drop(std::mem::replace(&mut s.host, Host::new(vec![])));
+        s.host = Script::open(&s.disk, s.alive.clone());
+        s.session = attach(&s.host);
+        let restored = s.restored_answer(id, &agent, TASK)?;
+        // A fresh adapter without proof must receive nothing, even as
+        // the real 30-second survivor window expires and the button appears.
+        let until = Instant::now() + Duration::from_secs(35);
+        loop {
+            let poll = s.send(protocol::POLL, json!({}));
+            if !poll["offer"].is_null() || !poll["turn_id"].is_null() {
+                return Err("replayed before the person's press".into());
+            }
+            if !s.host.retry_offers().is_empty() {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err("no way forward after the survivor window".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(s.runs().attempts(id).unwrap().len(), 1);
+        restored
+    } else {
+        s.died();
+        answer
+    };
     let offer = s.host.retry_offers().pop().ok_or("no personal retry")?;
     assert_eq!(offer.agent, agent);
-    if card {
+    if matches!(interruption, Interruption::DeathWithCard) {
         let ask = || super::retry::ask_for(&s.host, agent.clone());
         let settle = || super::retry::settle(&s.host, &s.host.waiting_snapshot().1);
         let first = ask()?;
@@ -346,9 +381,11 @@ fn guarded_death(s: &mut Script, card: bool) -> Check {
     } else {
         super::retry::press(&s.host, &offer.key(), yantrik_harness::host::RetryControl::Agents)?;
     }
-    s.alive.store(true, Ordering::SeqCst);
-    s.lease = None;
-    s.session = attach(&s.host);
+    if !cold {
+        s.alive.store(true, Ordering::SeqCst);
+        s.lease = None;
+        s.session = attach(&s.host);
+    }
     let next = claim(s, 2);
     assert_eq!(
         (next.turn_id, next.text, next.conversation),
@@ -360,6 +397,10 @@ fn guarded_death(s: &mut Script, card: bool) -> Check {
     assert_eq!(s.runs().reply_text(id).unwrap(), RECEIPT);
     assert_eq!(s.runs().attempts(id).unwrap().len(), 2);
     assert_eq!(s.runs().next_run_id().unwrap(), id + 1);
+    let events = s.runs().events(id, 0, 100).unwrap().events;
+    for kind in ["retry_pressed", "reply_restarted"] {
+        assert_eq!(events.iter().filter(|e| e.kind == kind).count(), 1);
+    }
     s.observe(&Work { agent, job, answer })
 }
 
@@ -373,13 +414,13 @@ fn one_personal_retry_finishes_on_the_original_stream() -> Check {
 
 #[test]
 fn only_a_fresh_answer_on_a_personal_card_can_retry() -> Check {
-    guarded_death(&mut Script::new(), true)
+    guarded_retry(&mut Script::new(), Interruption::DeathWithCard)
 }
 
 fn death(after_effect: bool) -> (Check, usize) {
     let mut s = Script::new();
     if !after_effect {
-        return (guarded_death(&mut s, false), s.marks.len());
+        return (guarded_retry(&mut s, Interruption::Death), s.marks.len());
     }
     let w = s.start();
     s.chunk(w.job.turn_id, "Starting…");
@@ -394,17 +435,12 @@ fn restart(survivor: bool) -> Check {
     if survivor {
         return warm_restart();
     }
-    let mut s = Script::new();
-    let mut w = s.start();
-    let old = w.job.turn_id;
-    s.chunk(old, "Starting…");
-    drop(s.host);
-    s.host = Script::open(&s.disk, s.alive.clone());
-    s.attach(json!([]));
-    // Observe even without a listener. A replay must still reach the ledger.
-    s.observe_polls(&w)?;
-    w.answer = s.restored_answer(old, &w.agent, &w.job.text)?;
-    s.score(&w)
+    guarded_retry(&mut Script::new(), Interruption::ColdRestart)
+}
+
+#[test]
+fn cold_restart_requires_one_press_on_the_restored_submission() -> Check {
+    restart(false)
 }
 
 // Exercise Pi's actual lease path. In particular the adapter is speaking

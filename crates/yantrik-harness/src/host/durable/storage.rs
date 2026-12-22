@@ -51,7 +51,8 @@ impl Host {
     }
 
     pub(super) fn publish_runs(&self, store: Arc<RunStore>) -> Result<(), RunError> {
-        let frozen = self.freeze_runs(&store)?;
+        let mut retries = Queue::new();
+        let frozen = self.freeze_runs(&store, &mut retries)?;
         let (mut queue, next) = recover(&store)?;
         if let Some(inputs) = &self.inputs {
             for (&id, pending) in &mut queue {
@@ -61,6 +62,9 @@ impl Host {
                 }
             }
         }
+        // Already rejoined by freeze_runs. A second listener would
+        // produce another answer row for the very same submission.
+        queue.append(&mut retries);
         let mut state = self.lock();
         state.next_turn = state.next_turn.max(next);
         state.issued.extend(queue.values().map(|p| p.agent.conversation().to_owned()));
@@ -121,18 +125,13 @@ impl Host {
                 format!("Waiting for {} to reconnect.", f.agent.harness()),
             );
         }
-        for (&run, p) in &state.pending {
+        for p in state.pending.values() {
             if waiting.contains_key(&p.agent) {
                 continue;
             }
             if let Some(o) = &p.retry {
                 if !o.withdrawn && !o.pressed {
-                    let offer = RetryOffer {
-                        agent: p.agent.clone(),
-                        run,
-                        generation: o.id.generation,
-                    };
-                    retries.insert(p.agent.clone(), offer.key());
+                    retries.insert(p.agent.clone(), o.key.clone());
                 }
                 let line = if o.withdrawn {
                     leased::PAUSED
