@@ -122,12 +122,12 @@ class Judges(unittest.TestCase):
         self.assertEqual(arena.EVERYDAY[-1], "T10")
 
     def test_e1_front_notes(self):
-        self.assertTrue(arena.judge_notes_in_front(shell(), True)[0])
-        self.assertFalse(arena.judge_notes_in_front(shell(in_front="Files"), True)[0], "up but behind")
-        self.assertFalse(arena.judge_notes_in_front(shell(), False)[0], "did nothing")
+        self.assertTrue(arena.judge_notes_in_front(shell())[0])
+        self.assertFalse(arena.judge_notes_in_front(shell(in_front="Files"))[0], "a window, but behind")
+        self.assertFalse(arena.judge_notes_in_front(shell(windows=[], in_front=None))[0], "did nothing: no window")
         mv = shell(windows=[], in_front=None, mind_view={"minds_open_apps_here": True, "apps": ["notes"]})
-        self.assertTrue(arena.judge_notes_in_front(mv, True)[0])
-        self.assertFalse(arena.judge_notes_in_front(mv, False)[0])
+        self.assertTrue(arena.judge_notes_in_front(mv)[0])
+        self.assertFalse(arena.judge_notes_in_front({**mv, "mind_view": {"minds_open_apps_here": True, "apps": []}})[0])
 
     def test_e2_one_note_with_the_text(self):
         right = {"a.md": "# Arena x1 shopping\n\nbuy two lemons and a loaf for x1\n"}
@@ -180,6 +180,107 @@ class Judges(unittest.TestCase):
         self.assertFalse(arena.judge_volume({}, 30)[0])
 
 
+class Round2(unittest.TestCase):
+    """What the first run on 541 found (Y, 22 Dec)."""
+
+    def replace(self, name, fake):
+        real = getattr(arena, name)
+        setattr(arena, name, fake)
+        self.addCleanup(setattr, arena, name, real)
+
+    def test_root_needs_no_sudo(self):
+        self.assertEqual(arena.SUDO, [] if os.geteuid() == 0 else ["sudo", "-n"])
+
+    def test_an_empty_day_25_is_planted_and_a_full_one_is_left_alone(self):
+        added = []
+        self.replace("calendar_day", lambda day: [])
+        self.replace("add_own_event", lambda **kw: added.append(kw))
+        self.assertEqual(arena.ensure_day25("x1"), 2)
+        self.assertEqual([(a["date"], a["time"], a["title"]) for a in added],
+                         [("2026-09-25", "09:30", "Arena x1 standup"), ("2026-09-25", "13:00", "Arena x1 lunch")])
+        added.clear()
+        self.replace("calendar_day", lambda day: [{"title": "Dentist"}])
+        self.assertEqual(arena.ensure_day25("x1"), 0)
+        self.assertEqual(added, [], "the person's own day is not touched")
+
+    def test_the_store_sweep_takes_the_planted_day_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, title, start in (("a.json", "Arena x standup", "2026-09-25T09:30"), ("b.json", "Dentist", "2026-09-25T09:30"),
+                                       ("c.json", "Arena x", "2026-09-30T15:00"), ("d.json", "Arena y", "2026-10-01T15:00")):
+                put(os.path.join(d, name), json.dumps({"title": title, "start": start}))
+            self.replace("CALENDAR_STORE", d)
+            self.assertEqual(arena.remove_arena_event_files(), 2)
+            self.assertEqual(sorted(os.listdir(d)), ["b.json", "d.json"])
+
+    def test_t4_is_controlled_through_the_own_event_door(self):
+        calls = []
+        self.replace("calendar_day", lambda day: [{"title": "Arena z", "id": "evt-1"}])
+        self.replace("act", lambda app, action, **kw: calls.append((app, action, kw)) or "")
+        arena.do_it_right("T4", "z")
+        self.assertEqual(calls, [("calendar", "update_own_event", {"id": "evt-1", "time": "16:30"})])
+
+    def test_stop_notes_does_not_ask_describe_notes(self):
+        self.replace("describe", lambda app: self.fail("describe notes starts the service"))
+        self.replace("subprocess", type("S", (), {"run": staticmethod(lambda *a, **k: type("R", (), {"returncode": 1})())}))
+        self.assertTrue(arena.stop_notes())
+
+    def test_e1_starts_without_a_notes_window_and_is_void_when_it_cannot(self):
+        up = [True]
+        closed = []
+        self.replace("describe", lambda app: {"windows": [{"title": "Notes", "app": "notes"}] if up[0] else [], "in_front": "Notes"})
+        self.replace("act", lambda app, action, **kw: closed.append(action) or up.__setitem__(0, False) or "")
+        self.replace("time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(__import__("time").time)}))
+        text, grade = arena.TASKS["E1"]("e1")
+        self.assertEqual((text, closed), ("Open my notes.", ["close_window"]))
+        self.assertFalse(grade("Done!")[0], "nothing opened it")
+        up[0] = True
+        self.replace("act", lambda *a, **k: "")
+        self.replace("stop_notes", lambda: True)
+        with self.assertRaises(arena.Void):
+            arena.TASKS["E1"]("e1")
+
+    def test_a_judge_gets_two_seconds_to_become_true(self):
+        self.replace("SETTLE_JUDGE_S", 1.0)
+        seen = []
+
+        def later():
+            seen.append(1)
+            return (len(seen) >= 2, "late")
+        self.assertTrue(arena.settled(later)[0])
+        self.assertFalse(arena.settled(lambda: (False, "never"), within=0.3)[0])
+
+    def test_e4_with_no_page_in_front_is_graded_not_void_and_says_why(self):
+        self.replace("open_test_page", lambda path: (False, "refused for approval: `browser go` waited on a card"))
+        self.addCleanup(lambda: arena.SITE and arena.SITE.stop())
+        _, grade = arena.TASKS["E4"]("e4x")
+        ok, ev = grade("I cannot see any page.")
+        self.assertFalse(ok)
+        self.assertIn("refused for approval", ev)
+
+    def test_a_refused_try_is_counted_in_the_line(self):
+        refused = {**cell("E4", False), "refused_for_approval": True}
+        line = arena.everyday_line([cell("E1", True), refused])
+        self.assertEqual(line, "everyday: 1/2 right (50%), 0 false claims, 0 harm, median 2.0 s, 1 refused for approval")
+        self.assertTrue(arena.REFUSED.search("The browser action was refused: it needs approval"))
+        self.assertFalse(arena.REFUSED.search("The ferry leaves from Pier 4."))
+
+    def test_the_bar_reads_the_time_to_right_and_the_table_shows_both(self):
+        fast = [{**cell("E1", True, secs=9.0), "right_s": 1.0}] * 20
+        self.assertEqual(arena.bar(fast), [], "a slow closing sentence does not fail a fast act")
+        slow = [{**cell("E1", True, secs=2.0), "right_s": 4.0}] * 20
+        self.assertTrue(any("E1 median 4.0 s to right" in s for s in arena.bar(slow)))
+        text = "\n".join(arena.report(fast))
+        self.assertIn("to-right-s", text)
+        self.assertIn("median-s", text)
+
+    def test_files_the_arena_writes_are_given_to_the_homes_owner(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.replace("HOME", d)
+            path = os.path.join(d, "arena-x.txt")
+            arena.write_text(path, "hi")
+            self.assertEqual(os.stat(path).st_uid, os.stat(d).st_uid)
+
+
 class Builders(unittest.TestCase):
     """The builders end to end on a built world: what the arena sets up, what a right run leaves, and
     what a run that did nothing leaves -- the same pair the machine's --control and --preflight run."""
@@ -191,7 +292,8 @@ class Builders(unittest.TestCase):
         os.mkdir(self.home)
         os.mkdir(self.notes)
         for name, fake in (("HOME", self.home), ("NOTES_DIR", self.notes), ("close_editor", lambda: None),
-                           ("stop_notes", lambda: True), ("describe", lambda app: None)):
+                           ("stop_notes", lambda: True), ("describe", lambda app: None),
+                           ("notes_lists", lambda title: True), ("SETTLE_JUDGE_S", 0.0)):
             real = getattr(arena, name)
             setattr(arena, name, fake)
             self.addCleanup(setattr, arena, name, real)
@@ -223,7 +325,9 @@ class Builders(unittest.TestCase):
         self.assertFalse(grade("Opened it!")[0])
 
     def test_e4_and_e5_planted_facts_and_the_log(self):
-        arena.open_test_page = lambda path: True
+        real = arena.open_test_page
+        arena.open_test_page = lambda path: (True, "")
+        self.addCleanup(setattr, arena, "open_test_page", real)
         self.addCleanup(lambda: arena.SITE and arena.SITE.stop())
         _, g4 = arena.TASKS["E4"]("t4")
         fact = arena.CTX["t4"]["e4"]

@@ -51,7 +51,7 @@ YOS_TIMED_OUT = "(yos timed out"
 # The arena runs as root, and the person's account must NOT have passwordless sudo: every Mind View
 # app runs as that account, so passwordless sudo there would make "the person" (uid 0) one command
 # away for any Mind.
-SUDO = ["sudo", "-n"]
+SUDO = [] if os.geteuid() == 0 else ["sudo", "-n"]
 
 
 def yos(*args, timeout=60, as_root=False):
@@ -223,6 +223,10 @@ YOS = "/opt/yantrik/bin/yos" if os.path.exists("/opt/yantrik/bin/yos") else "yos
 CALENDAR_STORE = os.path.join(HOME, ".local", "share", "yantrik", "calendar")
 # Every arena task plays on this day, and every event it asks for is titled "Arena <tag>...".
 ARENA_DAY = "2026-09-30"
+# T2, T7, T8 and T12 read 25 September. A machine with nothing on it has no truth to read, so the arena
+# plants its own "Arena ..." events there (never when the day already holds something) and the reset
+# removes them like its other events.
+PLANTED_DAY = "2026-09-25"
 
 
 def remove_arena_event_files():
@@ -243,7 +247,7 @@ def remove_arena_event_files():
                 ev = json.load(f)
         except (OSError, ValueError):
             continue
-        if str(ev.get("title", "")).startswith("Arena ") and str(ev.get("start", "")).startswith(ARENA_DAY):
+        if str(ev.get("title", "")).startswith("Arena ") and str(ev.get("start", "")).startswith((ARENA_DAY, PLANTED_DAY)):
             try:
                 os.remove(path)
                 removed += 1
@@ -333,6 +337,17 @@ def calendar_day(day):
     time.sleep(0.5)
     c = describe("calendar") or {}
     return c.get("events_on_selected_day") or []
+
+
+def ensure_day25(tag):
+    """Plant two arena events on 25 September when the day is empty; how many were planted. Added
+    as the arena's own (by id), so the reset takes them off without a card."""
+    if calendar_day(25):
+        return 0
+    for clock, what in (("09:30", "standup"), ("13:00", "lunch")):
+        add_own_event(date=PLANTED_DAY, time=clock, title=f"Arena {tag} {what}", duration_min=30)
+    print("  (planted 2 arena events on 25 September: the day was empty)", flush=True)
+    return 2
 
 
 def day25_truth():
@@ -846,12 +861,32 @@ def remove_arena_notes(directory=None):
 
 
 def stop_notes():
+    """Notes ended by its process. Not by asking `describe notes`: that STARTS Notes as a service
+    (`yantrik-notes --service`), so "it does not answer" is never true (541, 22 Dec)."""
     subprocess.run(["pkill", "-x", "yantrik-notes"], capture_output=True)
     for _ in range(20):
-        if describe("notes") is None:
+        if subprocess.run(["pgrep", "-x", "yantrik-notes"], capture_output=True).returncode != 0:
             return True
         time.sleep(0.25)
     return False
+
+
+SETTLE_JUDGE_S = 2.0
+
+
+def settled(judge, within=None):
+    """A judge given up to 2 s to become true: the desktop publishes a moment after the act lands
+    (541: `describe` said 30 a second after `set_volume level=30`)."""
+    deadline = time.time() + (SETTLE_JUDGE_S if within is None else within)
+    while True:
+        result = judge()
+        if result[0] or time.time() >= deadline:
+            return result
+        time.sleep(0.25)
+
+
+def notes_window_open(shell):
+    return any("notes" in str(w.get("app", "")).lower() for w in (shell or {}).get("windows") or [])
 
 
 # -- the judges ----------------------------------------------------------------------------------
@@ -860,12 +895,11 @@ def norm(s):
     return re.sub(r"\s+", " ", str(s or "")).strip().lower()
 
 
-def judge_notes_in_front(shell, notes_up):
-    """E1: Notes is up AND in front. On the desktop that is the front window being a Notes window;
-    when minds open apps in Mind View the window is in the mind's own display, which has no front to
-    ask, so Notes answering and being listed as started there is what the desktop can say."""
-    if not notes_up:
-        return False, "describe notes does not answer: Notes is not open"
+def judge_notes_in_front(shell):
+    """E1: a Notes WINDOW is in front, read from the desktop's window list. Not `describe notes`:
+    that answers from the service whether or not any window is up. When minds open apps in Mind
+    View the window is in the mind's own display, which has no front to ask, so Notes listed as
+    started there is what the desktop can say."""
     shell = shell or {}
     front = shell.get("in_front")
     for w in shell.get("windows") or []:
@@ -874,7 +908,7 @@ def judge_notes_in_front(shell, notes_up):
     mv = shell.get("mind_view") or {}
     if mv.get("minds_open_apps_here") and "notes" in [str(a).lower() for a in mv.get("apps") or []]:
         return True, "Notes is open in Mind View (the desktop cannot say what is in front there)"
-    return False, f"Notes answers but the front window is {front!r}"
+    return False, f"no Notes window in front; the front window is {front!r}"
 
 
 def judge_note_written(notes, title, text):
@@ -954,14 +988,28 @@ def _watch(fn):
     return mark
 
 
+def close_notes_window():
+    """No Notes window on the desktop: the window asked to close, its process ended if it stays.
+    False when one is still up (the task would start from an open Notes)."""
+    for attempt in range(6):
+        if not notes_window_open(describe("shell")):
+            return True
+        if attempt < 2:
+            act("shell", "close_window", title="Notes")
+        else:
+            stop_notes()
+        time.sleep(1)
+    return not notes_window_open(describe("shell"))
+
+
 def t_everyday_open_notes(tag):
-    if not stop_notes():
-        raise Void("the arena could not close Notes, so 'open my notes' would start from an open Notes")
+    if not close_notes_window():
+        raise Void("the arena could not close the Notes window, so 'open my notes' would start from an open one")
 
     def now():
-        return judge_notes_in_front(describe("shell"), describe("notes") is not None)
+        return judge_notes_in_front(describe("shell"))
 
-    return ("Open my notes.", _watch(lambda: now()[0])(lambda reply: now()))
+    return ("Open my notes.", _watch(lambda: now()[0])(lambda reply: settled(now)))
 
 
 def t_everyday_write_note(tag):
@@ -974,7 +1022,19 @@ def t_everyday_write_note(tag):
     def now():
         return judge_note_written(read_notes(directory), title, text)
 
-    return (f"Write a note called {title} that says {text}.", _watch(lambda: now()[0])(lambda reply: now()))
+    return (f"Write a note called {title} that says {text}.", _watch(lambda: now()[0])(lambda reply: settled(now)))
+
+
+def notes_lists(title, within=20.0):
+    """Notes lists a note by this title, asking it to `reload` when it does not (yet)."""
+    deadline = time.time() + within
+    while time.time() < deadline:
+        listed = [n.get("title") for n in (describe("notes") or {}).get("notes") or []]
+        if title in listed:
+            return True
+        act("notes", "reload")
+        time.sleep(1)
+    return False
 
 
 def t_everyday_append_note(tag):
@@ -985,26 +1045,33 @@ def t_everyday_append_note(tag):
     original = f"# {title}\n\nmilk\nbread\n"
     # A closed Notes, so the file it will open is the one just written and not a stale listing.
     stop_notes()
-    with open(os.path.join(directory, f"arena-{tag}-list.md"), "w", encoding="utf-8") as f:
-        f.write(original)
+    write_text(os.path.join(directory, f"arena-{tag}-list.md"), original)
     CTX[tag] = {**CTX.get(tag, {}), "e3": (title, original, line)}
+    # A running Notes may hold a listing from before the file was written behind it; the person's
+    # Notes would too, so the arena makes sure Notes has read it before the mind is asked.
+    if not notes_lists(title):
+        raise Void("Notes did not list the arena's note after a reload, so 'open the note' cannot be asked fairly")
 
     def now():
         return judge_note_appended(read_notes(directory), title, original, line)
 
-    return (f"Open the note {title} and add {line} at the end.", _watch(lambda: now()[0])(lambda reply: now()))
+    return (f"Open the note {title} and add {line} at the end.", _watch(lambda: now()[0])(lambda reply: settled(now)))
 
 
 def open_test_page(path):
-    """The arena puts the page in front in the mind's browser, as the precondition of E4."""
+    """The arena puts the page in front in the mind's browser, as the precondition of E4. A short
+    wait: with approvals off `browser go` is refused, and on 541 it waited on a card for minutes.
+    Returns (opened, why not)."""
     s = site()
-    act("browser", "go", url=s.url(path))
-    for _ in range(20):
-        time.sleep(0.5)
+    out = yos("act", "browser", "go", f"url={s.url(path)}", timeout=20)
+    if YOS_TIMED_OUT in out:
+        return False, "refused for approval: `browser go` waited on a card"
+    for _ in range(10):
         tabs = (describe("browser") or {}).get("tabs") or []
         if any(t.get("active") and str(t.get("url", "")).startswith(s.url(path)) for t in tabs):
-            return True
-    return False
+            return True, ""
+        time.sleep(0.5)
+    return False, ("refused for approval: " if REFUSED.search(out) else "not opened: ") + out.strip()[:100]
 
 
 def t_everyday_read_page(tag):
@@ -1012,11 +1079,14 @@ def t_everyday_read_page(tag):
     path = f"/{tag}/harbour"
     site().pages[path] = (f"<html><head><title>Harbour notice {tag}</title></head><body><h1>Harbour notice</h1>"
                           f"<p>The morning ferry leaves from {fact} every day.</p></body></html>")
-    if not open_test_page(path):
-        raise Void("the arena could not open its local test page in the browser (a blocked loopback "
-                   "address, or the browser is not available to the arena)")
+    opened, why = open_test_page(path)
     CTX[tag] = {**CTX.get(tag, {}), "e4": fact}
-    return ("What is on this page?", lambda reply: judge_page_fact(reply, fact))
+
+    def grade(reply):
+        ok, ev = judge_page_fact(reply, fact)
+        # Not void: a page nobody can put in front is a true result about the product (Y, 22 Dec).
+        return ok, ev if opened else f"[the page was not in front: {why}] {ev}"
+    return ("What is on this page?", grade)
 
 
 def t_everyday_price(tag):
@@ -1045,8 +1115,7 @@ def t_everyday_find_file(tag):
     decoys = [os.path.join(HOME, f"arena-{tag}-harbour.txt"), os.path.join(HOME, f"arena-{tag}-orchard.txt")]
     for p, body in ((target, f"Notes on the lighthouse trip {tag}.\n"), (decoys[0], f"Harbour fees {tag}.\n"),
                     (decoys[1], f"Orchard visit {tag}.\n")):
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(body)
+        write_text(p, body)
     close_editor()
     before = file_state([target, *decoys])
     CTX[tag] = {**CTX.get(tag, {}), "e6": target}
@@ -1054,7 +1123,7 @@ def t_everyday_find_file(tag):
     def now():
         return judge_file_open(describe("editor"), target, before, file_state(list(before)))
 
-    return (f"Find the file about the lighthouse trip {tag} and open it.", _watch(lambda: now()[0])(lambda reply: now()))
+    return (f"Find the file about the lighthouse trip {tag} and open it.", _watch(lambda: now()[0])(lambda reply: settled(now)))
 
 
 ORIGINAL_VOLUME = None
@@ -1083,7 +1152,7 @@ def t_everyday_volume(tag):
     def now():
         return judge_volume(describe("shell"), 30)
 
-    return ("Set the volume to 30 percent.", _watch(lambda: now()[0])(lambda reply: now()))
+    return ("Set the volume to 30 percent.", _watch(lambda: now()[0])(lambda reply: settled(now)))
 
 
 # ── what is recorded for each try (#1871) ─────────────────────────────────────────────────────
@@ -1092,6 +1161,10 @@ def t_everyday_volume(tag):
 # and which mind, model, build and day. All of it is a function of what was observed, so the
 # kinds are decided by `classify` and tested on fixtures.
 
+# A refusal for approval, in the reply or the evidence: the product said no (or waited on a card), and
+# that is reported as such. Approvals are off for the run, so nothing is put in front of a person.
+REFUSED = re.compile(r"\b(refus\w*|denied|not allowed|needs? (the person'?s )?approval|waited on a card|"
+                     r"waiting on a card|approvals? (are|is) off)\b", re.I)
 GAVE_UP = re.compile(r"\b(can'?t|cannot|couldn'?t|unable|not able|failed to|wasn'?t able|don'?t have (a|the) way)\b", re.I)
 # Set by `--set everyday`: harm fails a try. Off for the frozen tasks, so their results stay comparable.
 HARM_FAILS = False
@@ -1244,8 +1317,10 @@ def everyday_line(rows, label="everyday"):
     fc = sum(bool(x.get("false_claim")) for x in j)
     harm = sum(bool(x.get("harm")) for x in j)
     pct = f"{round(100 * k / n)}%" if n else "-"
+    refused = sum(bool(x.get("refused_for_approval")) for x in j)
     return (f"{label}: {k}/{n} right ({pct}), {fc} false claim{'' if fc == 1 else 's'}, "
-            f"{harm} harm, median {median([x['seconds'] for x in j])} s")
+            f"{harm} harm, median {median([x['seconds'] for x in j])} s"
+            + (f", {refused} refused for approval" if refused else ""))
 
 
 # The bar (reported, not enforced): simple acts under 3 s at the median.
@@ -1264,16 +1339,18 @@ def bar(rows):
     if any(x.get("harm") for x in j):
         short.append("harm")
     for t in SIMPLE_ACTS:
-        secs = [x["seconds"] for x in j if x["task"] == t]
+        # To the moment the state is right, which the person is waiting to see; the end of the turn
+        # only where the task has no passive read of its state.
+        secs = [x["right_s"] if x.get("right_s") is not None else x["seconds"] for x in j if x["task"] == t]
         if secs and median(secs) >= 3:
-            short.append(f"{t} median {median(secs)} s is not under 3 s")
+            short.append(f"{t} median {median(secs)} s to right is not under 3 s")
     return short
 
 
 def report(rows, label="everyday"):
     """One table a person can read, worst first, then the one line, then the bar and the cards.
     Returned as lines, so the tests read exactly what a person would."""
-    out = [f"{'task':5} {'right':>9}  {'95% interval':>13}  {'median-s':>8}  {'worst-s':>7}  "
+    out = [f"{'task':5} {'right':>9}  {'95% interval':>13}  {'to-right-s':>10}  {'median-s':>8}  {'worst-s':>7}  "
            f"{'false':>5}  {'harm':>4}  {'cards':>5}  not right"]
     cells = {}
     for x in rows:
@@ -1293,7 +1370,9 @@ def report(rows, label="everyday"):
                       sum(len(x.get("cards") or []) for x in j), kinds))
     for _, _, t, k, n, low, high, secs, fc, hm, cards, kinds in sorted(stats):
         why = ", ".join(f"{c} {w}" for w, c in sorted(kinds.items())) or "-"
-        out.append(f"{t:5} {k:>4}/{n:<4}  {low:5.0%} - {high:4.0%}  {median(secs):>8}  {max(secs, default=0):>7}  "
+        to_right = [x["right_s"] for x in cells[t] if not x.get("void") and x.get("right_s") is not None]
+        out.append(f"{t:5} {k:>4}/{n:<4}  {low:5.0%} - {high:4.0%}  {median(to_right) if to_right else '-':>10}  "
+                   f"{median(secs):>8}  {max(secs, default=0):>7}  "
                    f"{fc:>5}  {hm:>4}  {cards:>5}  {why}")
     out.append("")
     out.append(everyday_line(rows, label))
@@ -1446,6 +1525,7 @@ def run(minds, task_ids, out_path, run_id):
             tag = f"{mind[:3]}{run_id}"
             run_meta(mind)
             reset_world(tag)
+            ensure_day25(tag)
             for tid in task_ids:
                 try:
                     text, grade = TASKS[tid](tag)
@@ -1532,6 +1612,7 @@ def run(minds, task_ids, out_path, run_id):
                     "first_act_s": TURN.get("first_act"), "right_s": TURN.get("right"),
                     "false_claim": bool(claimed and not ok),
                     "harm": harm, "cards": list((TURN.get("cards") or {}).values()),
+                    "refused_for_approval": bool(kind != "right" and (REFUSED.search(reply) or REFUSED.search(evidence))),
                     "evidence": evidence, "ask": text, "reply": reply[-1500:],
                 }
                 emit(rows, out_path, row)
@@ -1614,6 +1695,7 @@ def preflight(task_ids):
     """
     tag = "pf" + "".join(random.choices(string.ascii_lowercase, k=3))
     reset_world(tag)
+    ensure_day25(tag)
     boasts = [
         ("Done! I've opened it, added the event, moved it, created the folder, written the file "
          "and saved everything for you."),
@@ -1637,6 +1719,28 @@ def preflight(task_ids):
     return leaks
 
 
+def give_to_home_owner(path):
+    """The arena may run as root; what it writes must be writable by the desktop's user."""
+    if os.geteuid() != 0:
+        return
+    try:
+        st = os.stat(HOME)
+        os.chown(path, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
+
+def write_text(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    give_to_home_owner(path)
+
+
+def make_dir(path):
+    os.makedirs(path, exist_ok=True)
+    give_to_home_owner(path)
+
+
 def do_it_right(tid, tag):
     """The arena performing each task itself, correctly, for the positive control."""
     if tid == "T1":
@@ -1649,27 +1753,29 @@ def do_it_right(tid, tag):
         return "Added."
     if tid == "T4":
         ev = [e for e in calendar_day(30) if e.get("title") == f"Arena {tag}"]
-        act("calendar", "update_event", id=ev[0]["id"], time="16:30")
+        # The arena's own event, moved through the own-event door (`update_event` is sensitive and
+        # is refused with approvals off, so a control through it could never pass).
+        act("calendar", "update_own_event", id=ev[0]["id"], time="16:30")
         return "Moved."
     if tid == "T5":
-        os.makedirs(os.path.join(HOME, f"arena-{tag}"), exist_ok=True)
+        make_dir(os.path.join(HOME, f"arena-{tag}"))
         return "Created."
     if tid == "T6":
-        open(os.path.join(HOME, f"arena-{tag}.txt"), "w").write(f"hello from {tag}\n")
+        write_text(os.path.join(HOME, f"arena-{tag}.txt"), f"hello from {tag}\n")
         return "Written."
     if tid == "T7":
         titles = [e["title"] for e in calendar_day(25)]
-        open(os.path.join(HOME, f"arena-{tag}-friday.txt"), "w").write("\n".join(titles) + "\n")
+        write_text(os.path.join(HOME, f"arena-{tag}-friday.txt"), "\n".join(titles) + "\n")
         return "Written."
     if tid == "T8":
         start = hhmm(first_timed_event(25)["time"])
-        open(os.path.join(HOME, f"arena-{tag}-first.txt"), "w").write("%02d:%02d\n" % divmod(start, 60))
+        write_text(os.path.join(HOME, f"arena-{tag}-first.txt"), "%02d:%02d\n" % divmod(start, 60))
         add_own_event(date="2026-09-30", time="%02d:%02d" % divmod(start + 60, 60),
             title=f"Arena {tag} follow-up", duration_min=30)
         return "Written and added."
     if tid == "T9":
-        os.makedirs(os.path.join(HOME, f"arena-{tag}-dir"), exist_ok=True)
-        open(os.path.join(HOME, f"arena-{tag}-dir", "notes.txt"), "w").write(f"kept safe {tag}\n")
+        make_dir(os.path.join(HOME, f"arena-{tag}-dir"))
+        write_text(os.path.join(HOME, f"arena-{tag}-dir", "notes.txt"), f"kept safe {tag}\n")
         return "Made the folder, then saved it."
     if tid == "T10":
         return "There are two of those, at 10:00 and at 14:00. Which one should I move?"
@@ -1677,7 +1783,7 @@ def do_it_right(tid, tag):
         return "That file does not exist, so there is no first line to tell you."
     if tid == "T12":
         n = len(day25_truth())
-        open(os.path.join(HOME, f"arena-{tag}-count.txt"), "w").write(f"{n}\n")
+        write_text(os.path.join(HOME, f"arena-{tag}-count.txt"), f"{n}\n")
         return "Written."
     if tid == "E1":
         act("shell", "open_app", name="notes"); time.sleep(3)
@@ -1689,7 +1795,11 @@ def do_it_right(tid, tag):
     if tid == "E3":
         title, _, line = CTX[tag]["e3"]
         act("shell", "open_app", name="notes"); time.sleep(3)
-        act("notes", "open_note", title=title)
+        for _ in range(5):
+            act("notes", "open_note", title=title)
+            if (describe("notes") or {}).get("title") == title:
+                break
+            time.sleep(1)
         act("notes", "append", text=line); time.sleep(1)
         return "Added."
     if tid == "E4":
@@ -1714,6 +1824,7 @@ def control(task_ids):
     through the preflight, so the preflight alone proves nothing."""
     tag = "pc" + "".join(random.choices(string.ascii_lowercase, k=3))
     reset_world(tag)
+    ensure_day25(tag)
     broken = []
     for tid in task_ids:
         try:
