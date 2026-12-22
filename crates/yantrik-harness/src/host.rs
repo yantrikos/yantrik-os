@@ -2342,7 +2342,10 @@ impl Host {
         let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
         self.authorize_turn(harness, turn_id, params, peer)?;
         let failure = if harness.announced.id == "hermes"
-            && self.runs.current.get().is_some_and(|db| db.model_interrupted(turn_id).unwrap_or(true))
+            && self.runs.current.get().is_some_and(|db| {
+                let running = harness.in_flight.get(&turn_id).map(|f| f.models.running()).unwrap_or_default();
+                db.model_interrupted(turn_id, &running).unwrap_or(true)
+            })
         {
             Some(model_calls::INTERRUPTED.into())
         } else {

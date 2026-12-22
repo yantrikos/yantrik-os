@@ -156,7 +156,8 @@ reached at all, a small fallback table keeps the tools existing so Pi still star
 ## In the conversation
 
 - `/stop` sends Pi's own `abort`, so the tool it is in the middle of stops too.
-- `/new` sends `new_session`: Pi keeps the conversation, so Pi is the one that has to forget it.
+- `/new` ends the Pi process; the next message starts another. Pi keeps the conversation, so it goes
+  with it (`new_session` could lose the next prompt, and lost the tool guard).
 - Each conversation the desktop starts with Pi (each agent in the Agents view, and the Lens's
   own `main`) is its own `pi --mode rpc` process, started when its first message arrives and
   stopped when the agent is stopped. Its environment carries that agent's

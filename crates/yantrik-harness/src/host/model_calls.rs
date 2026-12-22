@@ -16,6 +16,9 @@ pub(super) struct Models {
     prompt: Option<(usize, [u8; 32])>,
     open: Vec<Weak<Cancel>>,
     offer: Option<retry::Offer>,
+    /// Hermes calls of this shell that have not ended, by the start they wrote. A call the gateway
+    /// dropped without a delivery is gone from here, so its start counts as cut.
+    legs: Vec<(Weak<Cancel>, i64)>,
     stopped: bool,
 }
 
@@ -26,6 +29,7 @@ impl Models {
             prompt: (!text.is_empty()).then(|| (text.len(), Sha256::digest(text).into())),
             open: Vec::new(),
             offer: None,
+            legs: Vec::new(),
             stopped: false,
         }
     }
@@ -37,6 +41,11 @@ impl Models {
         let bytes = user.trim_end().as_bytes();
         let Some(start) = bytes.len().checked_sub(len) else { return false };
         (start == 0 || bytes[start - 1] == b'\n') && <[u8; 32]>::from(Sha256::digest(&bytes[start..])) == digest
+    }
+
+    /// The starts whose calls are still running.
+    pub(super) fn running(&self) -> Vec<i64> {
+        self.legs.iter().filter(|(c, _)| c.strong_count() != 0).map(|(_, start)| *start).collect()
     }
 
     pub(super) fn stop(&mut self) {
@@ -98,6 +107,10 @@ impl Host {
         };
         f.models.open.retain(|c| c.strong_count() != 0);
         f.models.open.push(Arc::downgrade(&cancel));
+        f.models.legs.retain(|(c, _)| c.strong_count() != 0);
+        if let Some((_, start)) = &record {
+            f.models.legs.push((Arc::downgrade(&cancel), *start as i64));
+        }
         Ok(Some((agent, Box::new(move || {
             if let Some((host, start)) = record {
                 let state = host.lock();

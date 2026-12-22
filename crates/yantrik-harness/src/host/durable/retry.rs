@@ -1,5 +1,5 @@
-//! A retry is a live, local capability of the shell. It is never a
-//! message accepted on the harness socket, and never restored from disk.
+//! A retry is a live, local capability of the shell. Reopening may restore
+//! the question, never a previous shell's button, card or press.
 use super::*;
 use run_store::LeaseId;
 
@@ -15,10 +15,11 @@ pub struct RetryOffer {
     pub agent: AgentId,
     pub run: u64,
     pub generation: u64,
+    key: String,
 }
 impl RetryOffer {
     pub fn key(&self) -> String {
-        format!("{}:{}", self.run, self.generation)
+        self.key.clone()
     }
 }
 
@@ -28,6 +29,7 @@ pub(in crate::host) struct WaitingPress {
     pub(super) until: i64,
     pub(super) pressed: bool,
     pub(super) withdrawn: bool,
+    pub(super) key: String,
     wall_end: i64,
 }
 impl Pending {
@@ -51,9 +53,26 @@ impl Pending {
                 until,
                 pressed: false,
                 withdrawn: false,
+                key: format!("{}:{}", id.run_id, id.generation),
                 wall_end: run_store::now_ms().saturating_add(until.saturating_sub(now)),
             }),
         }
+    }
+    /// The saved display was rejoined by the input owner. There is no
+    /// session from the old host in this process. Every claim still needs
+    /// a verified, leased attachment and a fresh resolution of the input.
+    pub(in crate::host) fn cold_retry(
+        agent: AgentId,
+        tx: Sender<Chunk>,
+        id: LeaseId,
+        until: i64,
+        now: i64,
+        nonce: String,
+    ) -> Self {
+        let mut p = Self::wait_for_press(agent, tx, id, String::new(), until, now);
+        p.rejoined = Some("Pi".into());
+        p.retry.as_mut().unwrap().key = format!("{}:{}:{nonce}", id.run_id, id.generation);
+        p
     }
 }
 
@@ -73,6 +92,7 @@ impl Host {
                     agent: p.agent.clone(),
                     run,
                     generation: o.id.generation,
+                    key: o.key.clone(),
                 })
             })
             .collect()
@@ -92,11 +112,11 @@ impl Host {
         if self.paused().is_some() {
             return Err(stale.into());
         }
-        let (run, generation) = key.split_once(':').ok_or(stale)?;
+        let (run, _) = key.split_once(':').ok_or(stale)?;
         let run = run.parse::<u64>().map_err(|_| stale)?;
         let p = state.pending.get_mut(&run).ok_or(stale)?;
         let o = p.retry.as_mut().ok_or(stale)?;
-        if o.withdrawn || o.pressed || o.id.generation.to_string() != generation {
+        if o.withdrawn || o.pressed || o.key != key {
             return Err(stale.into());
         }
         let source = match control {

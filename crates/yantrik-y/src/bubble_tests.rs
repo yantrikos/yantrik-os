@@ -471,6 +471,7 @@ fn typing_stops_at_the_cap_and_backspace_still_works() {
 
 #[test]
 fn a_pressed_link_reaches_the_opener_with_its_address() {
+    skip_without_fonts!();
     use slint::ComponentHandle;
     let (view, _) = bubble();
     let seen = Rc::new(RefCell::new(Vec::new()));

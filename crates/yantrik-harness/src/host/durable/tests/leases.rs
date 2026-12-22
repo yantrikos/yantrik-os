@@ -3,6 +3,8 @@ use super::*;
 use crate::run_store::LeaseClock;
 use std::sync::atomic::AtomicI64;
 
+mod cold;
+
 struct Desk {
     disk: Disk,
     owner: Arc<Owner>,
@@ -592,10 +594,10 @@ fn a_cut_hermes_leg_survives_restart_and_a_later_whole_chunk() {
     let r = join(&h, "hermes", resume);
     let rx = h.take_resumed().pop().unwrap().answer;
     let db = h.run_store().unwrap();
-    assert!(db.model_interrupted(1).unwrap());
+    assert!(db.model_interrupted(1, &[]).unwrap());
     let (_, delivered) = h.model_call("hermes", None, Arc::new(|| {})).unwrap().unwrap();
     delivered();
-    assert!(db.model_interrupted(1).unwrap());
+    assert!(db.model_interrupted(1, &[]).unwrap());
     msg["session"] = r["session"].clone();
     msg["lease"]["generation"] = 2.into();
     msg["lease"]["proof"] = r["resumed"][0]["proof"].clone();
@@ -620,7 +622,46 @@ fn a_delivered_hermes_leg_needs_no_warning() {
     delivered();
     rpc(&h, protocol::COMPLETE, msg).unwrap();
     assert_eq!(state(&h, 1), RunState::Done);
-    assert!(!h.run_store().unwrap().model_interrupted(1).unwrap());
+    assert!(!h.run_store().unwrap().model_interrupted(1, &[]).unwrap());
+}
+
+/// Hermes opens a call of its own as it hands over a finished answer: every plain reply on a real
+/// machine ended "Reply interrupted" while an open call counted as a cut one.
+#[test]
+fn a_call_hermes_opens_after_the_answer_is_no_interruption() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, msg, _) = begin(&h, "hermes");
+    let (_, answered) = h.model_call("hermes", Some("held"), Arc::new(|| {})).unwrap().unwrap();
+    answered();
+    let (_, _title) = h.model_call("hermes", None, Arc::new(|| {})).unwrap().unwrap();
+    rpc(&h, protocol::COMPLETE, msg).unwrap();
+    assert_eq!(state(&h, 1), RunState::Done);
+}
+
+/// The gateway drops a call it could not finish. A later one that ends well does not mend the answer.
+#[test]
+fn a_call_that_ended_without_its_answer_is_an_interruption() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, msg, _) = begin(&h, "hermes");
+    let (_, cut) = h.model_call("hermes", Some("held"), Arc::new(|| {})).unwrap().unwrap();
+    drop(cut);
+    rpc(&h, protocol::COMPLETE, msg).unwrap();
+    assert_eq!(state(&h, 1), RunState::Failed);
+}
+
+/// Left hanging while a second call completed the answer: that is how a seam is made.
+#[test]
+fn a_call_left_hanging_under_a_later_finished_one_is_an_interruption() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_, _rx, msg, _) = begin(&h, "hermes");
+    let (_, _hanging) = h.model_call("hermes", Some("held"), Arc::new(|| {})).unwrap().unwrap();
+    let (_, again) = h.model_call("hermes", None, Arc::new(|| {})).unwrap().unwrap();
+    again();
+    rpc(&h, protocol::COMPLETE, msg).unwrap();
+    assert_eq!(state(&h, 1), RunState::Failed);
 }
 
 #[test]
