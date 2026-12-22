@@ -181,7 +181,11 @@ impl Host {
         let (Some(tx), Some(holder), Some(db)) = (f.tx.as_ref(), f.holder(self), self.runs.current.get()) else {
             return false;
         };
-        if f.models.stopped || self.paused().is_some() || db.append_bound(run, "reply_restarted", &serde_json::json!({}), Some(holder)).is_err() {
+        // The half answer's call is replaced, not left as a seam: legs before this one no longer count
+        // as an interruption. This leg, and any later cut of it, still do.
+        let before = f.models.legs.iter().find(|(c, _)| c.ptr_eq(&handle)).map(|(_, start)| *start);
+        let payload = before.map_or_else(|| serde_json::json!({}), |b| serde_json::json!({"before": b}));
+        if f.models.stopped || self.paused().is_some() || db.append_bound(run, "reply_restarted", &payload, Some(holder)).is_err() {
             return false;
         }
         tx.send(Chunk::ReplyRestarted).is_ok()

@@ -141,3 +141,21 @@ fn a_pressed_send_replaces_the_half_answer_for_pi_and_hermes_and_never_after_an_
         drop(rx);
     }
 }
+
+#[test]
+fn a_replaced_half_answer_is_no_interruption_but_a_cut_of_the_replacement_still_is() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_agent, _rx, _, _) = begin(&h, "hermes");
+    let db = h.run_store().unwrap();
+    // The first call was cut: started, never delivered, and no longer running.
+    let first: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (_, _gone) = h.model_call("hermes", Some("held"), first.clone()).unwrap().unwrap();
+    drop(first);
+    assert!(db.model_interrupted(1, &[]).unwrap());
+    let second: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (_, delivered) = h.model_call("hermes", Some("held"), second.clone()).unwrap().unwrap();
+    assert!(h.restart_for_press(&second));
+    delivered();
+    assert!(!db.model_interrupted(1, &[]).unwrap(), "replaced, so no seam");
+}
