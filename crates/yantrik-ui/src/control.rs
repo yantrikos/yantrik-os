@@ -110,7 +110,29 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
     crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into()));
-    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+    Ok(serde_json::json!({
+        "shown": shown.app_id,
+        "receipt": shown.receipt,
+        // Settles it: nothing more to look at, launch or present (#1882).
+        "answer": yantrik_shell_core::show_app::in_front_line(&shown.name),
+    }))
+}
+
+/// `open_app` for a mind that may not hold the window: in a turn the person started, the show
+/// `show_to_person` makes (decided by the shell's record of the turn, three a turn, the receipt
+/// kept, the same grade); anywhere else the refusal `why`, as it always was, no new way to put a
+/// window up. The caller is placed by `show_to_person`, not by anything it sends.
+fn in_persons_turn_show_or(
+    ui: &crate::App,
+    name: &str,
+    catalogue: &[crate::apps::DesktopEntry],
+    why: String,
+) -> Result<serde_json::Value, String> {
+    if crate::turn_source::a_persons_turn_is_running_for_caller() {
+        show_to_person(ui, name, catalogue)
+    } else {
+        Err(why)
+    }
 }
 
 /// Open the Apps launcher where a person can see it, and answer with what is observed.
@@ -1317,7 +1339,11 @@ pub fn publish(
                 // A screen of the shell is the person's view, and a Mind is never sent there: it
                 // reads it with `describe shell` and drives it with the shell's actions (#1033).
                 if let Some((screen, _)) = switches_the_shell(&name) {
-                    crate::shell_view::refuse_for_mind(screen)?;
+                    if let Err(why) = crate::shell_view::refuse_for_mind(screen) {
+                        // In the person's own turn "open Files" is what they asked: the same show
+                        // `show_to_person` makes, decided by the shell's own record (part 2, #1882).
+                        return in_persons_turn_show_or(&ui, &name, &catalogue, why);
+                    }
                 }
                 // A Mind that opens the Terminal gets a Terminal window of its own, and never the
                 // person's (#1742): a second instance, named `terminal#N`, that only it acts on.
@@ -1337,13 +1363,16 @@ pub fn publish(
                 }
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
                 // In a turn the person started, the refusal also names the way to show them the app (#1774).
-                crate::control_files_mind::may_launch(&name, &catalogue).map_err(|why| {
-                    if crate::turn_source::a_persons_turn_is_running_for_caller() && why.contains("cannot open in your view") {
-                        format!("{why} {}", yantrik_shell_core::show_app::open_app_hint(&name))
-                    } else {
-                        why
+                // In a turn the person started, a refusal "cannot open in your view" is not the end: the
+                // person asked to see the app, so `open_app` does the one show `show_to_person` does,
+                // for every mind, and says so in words that need no second look (#1882). Outside the
+                // person's turn the refusal stands as it was.
+                if let Err(why) = crate::control_files_mind::may_launch(&name, &catalogue) {
+                    if why.contains("cannot open in your view") {
+                        return in_persons_turn_show_or(&ui, &name, &catalogue, why);
                     }
-                })?;
+                    return Err(why);
+                }
                 // The launcher is drawn by the shell itself and settles on return, so it is
                 // answered with what is observed — open, on which screen, raised or not —
                 // rather than with "launching" and an empty screen. See `open_launcher`.
@@ -1430,11 +1459,14 @@ pub fn publish(
                 "show_to_person",
                 "Show an app to the person: opens it on their own screen, or brings it forward if it is already open, exactly as pressing its dock icon does. Use it first for \"open / show / bring up X\". Works only in a turn the person started (words they typed or said), at most three per turn; you get no window and keep driving the app through its actions.",
             )
-            .arg(Param::text("name").describe("App id, e.g. notes, email, files"))
+            .arg(Param::text("name").describe("App id, e.g. notes, email, files").optional())
+            .arg(Param::text("target").describe("The same argument as `name`").optional())
+            .arg(Param::text("app").describe("The same argument as `name`").optional())
             .risk("safe"),
             move |args| {
                 let ui = show_ui()?;
-                let name = args["name"].as_str().unwrap_or_default().trim().to_string();
+                let said = |k: &str| args[k].as_str();
+                let name = yantrik_shell_core::show_app::name_argument(said("name"), said("target"), said("app"))?;
                 show_to_person(&ui, &name, &show_catalogue.get())
             },
         )
@@ -3468,6 +3500,57 @@ mod open_app_answer_tests {
             note.contains("`about`") && note.contains("wlrctl: no compositor"),
             "the note does not say which screen is up, or why it could not be raised: {note}"
         );
+    }
+}
+
+#[cfg(test)]
+mod open_is_one_step_tests {
+    //! #1882 part 2: in the person's own turn `open_app` opens and fronts in one call, for every mind.
+    //! Pinned against the source, as the neighbouring tests are (the shell cannot be built here).
+    fn src() -> &'static str {
+        include_str!("control.rs")
+    }
+
+    fn handler(name: &str) -> &'static str {
+        let s = src();
+        let from = s.find(&format!("\"{name}\",\n")).expect(name);
+        let rest = &s[from..];
+        &rest[..rest.find(".action(").unwrap_or(rest.len())]
+    }
+
+    #[test]
+    fn open_app_shows_in_the_persons_turn_instead_of_pointing_at_another_action() {
+        let h = handler("open_app");
+        assert!(h.contains("in_persons_turn_show_or("), "open_app must do the person's show itself");
+        assert!(!h.contains("open_app_hint("), "no refusal that sends the mind to another action");
+        // Both refusals a mind meets (a screen of the shell, an app it may not hold) take the same road.
+        assert_eq!(h.matches("in_persons_turn_show_or(").count(), 2, "{h}");
+        // The shell's own door stays the only mover: open_app never launches for a mind outside it.
+        let helper = &src()[src().find("fn in_persons_turn_show_or(").unwrap()..];
+        let helper = &helper[..helper.find("\n}\n").unwrap()];
+        assert!(helper.contains("a_persons_turn_is_running_for_caller()"), "{helper}");
+        assert!(helper.contains("show_to_person(ui, name, catalogue)"), "{helper}");
+        assert!(helper.contains("Err(why)"), "outside the person's turn the refusal stands: {helper}");
+        assert!(!helper.contains("invoke_launch_app"), "the helper moves no window itself");
+    }
+
+    #[test]
+    fn show_to_person_answers_in_words_that_settle_it_and_takes_target_and_app() {
+        let h = handler("show_to_person");
+        assert!(h.contains("name_argument("), "`target` and `app` are `name`");
+        for arg in ["\"target\"", "\"app\""] {
+            assert!(h.contains(arg), "{arg} is published, so a dispatcher that checks arguments lets it through");
+        }
+        let f = &src()[src().find("fn show_to_person(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        assert!(f.contains("in_front_line("), "the answer says it is open and in front");
+        assert!(f.contains("note_shown()"), "the three-a-turn count and the receipt stay");
+        assert!(f.contains("tracing::info!(app = %shown.app_id, \"{}\", shown.receipt)"));
+    }
+
+    #[test]
+    fn the_grade_of_show_to_person_is_unchanged() {
+        assert!(handler("show_to_person").contains(".risk(\"safe\")"));
     }
 }
 
