@@ -59,7 +59,14 @@ fn sentence(message: &str) -> Option<(Option<u64>, u64)> {
 /// What a 400-class reply says of the window: `(tokens counted, limit)`. Only the provider's own
 /// overflow code (`context_length_exceeded`, `exceed_context_size_error`) or a whole known sentence
 /// counts; a size outside 4,096 to 16,777,216 is no size.
+#[cfg(test)]
 fn overflow(text: &str) -> Option<(Option<u64>, u64)> {
+    overflow_said(text).map(|(count, limit, _)| (count, limit))
+}
+
+/// [`overflow`], and whether the size came with the provider's overflow code. That is a field of the
+/// error, which text quoted back from a request cannot write; a sentence is weaker evidence.
+fn overflow_said(text: &str) -> Option<(Option<u64>, u64, bool)> {
     let doc = serde_json::from_str::<Value>(text).ok();
     let error = doc.as_ref().map(|d| d.get("error").unwrap_or(d));
     let message = error
@@ -83,7 +90,7 @@ fn overflow(text: &str) -> Option<(Option<u64>, u64)> {
         said?.1
     };
     let count = field("n_prompt_tokens").or_else(|| field("requested_tokens")).or_else(|| said.and_then(|(c, _)| c));
-    (FLOOR..=CEILING).contains(&limit).then_some((count, limit))
+    (FLOOR..=CEILING).contains(&limit).then_some((count, limit, overflow_code))
 }
 
 impl Gateway {
@@ -95,11 +102,12 @@ impl Gateway {
         }
         let mut prefix = Vec::new();
         let _ = (&mut reply.body).take(16 * 1024).read_to_end(&mut prefix);
-        let said = overflow(&String::from_utf8_lossy(&prefix))
-            // A size far under what the catalogue or the server states is not believed: whatever
-            // wrote it, no mind may teach a small window for everybody.
-            .filter(|(_, limit)| self.accounts.stated_context(&target.account, &target.model).is_none_or(|stated| limit.saturating_mul(4) >= stated));
-        if let Some((count, limit)) = said {
+        let said = overflow_said(&String::from_utf8_lossy(&prefix))
+            // From a sentence alone, a size far under what the catalogue states is not believed: no
+            // mind may teach a small window for everybody. With the overflow code it is: a local
+            // server often runs a 128K model at 8K, and has to be learned.
+            .filter(|(_, limit, coded)| *coded || self.accounts.stated_context(&target.account, &target.model).is_none_or(|stated| limit.saturating_mul(4) >= stated));
+        if let Some((count, limit, _)) = said {
             self.accounts.learn_context(&target.account, &target.model, limit);
             reply.status = 413;
             // Only the two counts reach the existing 413 path.
@@ -275,6 +283,14 @@ mod tests {
         ] {
             assert_eq!(overflow(message), None, "{message}");
         }
+    }
+
+    #[test]
+    fn a_size_with_the_overflow_code_is_told_from_one_in_a_sentence() {
+        let coded = r#"{"error":{"message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","code":400,"n_ctx":8192}}"#;
+        assert_eq!(overflow_said(coded), Some((Some(9000), 8192, true)));
+        let plain = r#"{"error":{"message":"This model's maximum context length is 8192 tokens.","type":"invalid_request_error"}}"#;
+        assert_eq!(overflow_said(plain), Some((None, 8192, false)));
     }
 
     #[test]
