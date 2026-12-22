@@ -118,6 +118,10 @@ impl Gateway {
                 .flatten()
                 .min();
             let Some(smaller) = shorter(body, limit) else {
+                // Hermes shortens its own chat when it is told 413; any other answer ends its turn.
+                if grant.harness == "hermes" {
+                    return Ok((reply, false));
+                }
                 return Err(stopped(
                     "The provider could not fit the request. Edit your message or start a new chat.",
                 ));
@@ -154,6 +158,10 @@ impl Gateway {
         }) else {
             return Ok((reply, false));
         };
+        if !pressed && reply.status == 413 && grant.harness == "hermes" && connected() {
+            // Nobody pressed: it does what it does without the question.
+            return Ok((reply, false));
+        }
         if !pressed {
             return Err(stopped("The offer ended. Nothing was sent again."));
         }

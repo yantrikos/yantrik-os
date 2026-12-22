@@ -53,9 +53,13 @@ impl Host {
                         .map(|(&run, f)| (name.clone(), run, f))
                 })?;
             f.models.open.retain(|c| c.strong_count() > 0);
+            // Several calls at once (a helper, a side question): one question per turn, and only for the
+            // call the turn is waiting on. The others get the provider's own answer, as before there
+            // was any question, and their client deals with it.
+            if f.models.open.len() != 1 || f.models.offer.is_some() {
+                return None;
+            }
             if self.paused().is_some()
-                || f.models.open.len() != 1
-                || f.models.offer.is_some()
                 || !f.may_retry(self)
                 || !connected()
                 || Instant::now() >= until

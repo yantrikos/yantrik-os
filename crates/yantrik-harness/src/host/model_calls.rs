@@ -91,9 +91,6 @@ impl Host {
         if f.models.stopped {
             return Err("This turn has stopped.");
         }
-        if f.models.offer.is_some() {
-            return Err("This turn is waiting for your decision.");
-        }
         let agent = AgentId::new(harness, &f.conversation);
         let record = if harness == "hermes" {
             let db = self.runs.current.get().ok_or(leased::PAUSED)?;

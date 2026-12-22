@@ -37,10 +37,15 @@ fn one_live_call_one_press_and_an_independent_sibling() {
         worker.wait_for_model_retry(&cancel, "Hold", false, Instant::now()..until, &|| true)
     });
     let key = wait_key(&h, &one);
-    assert!(h.model_call("pi", Some("held"), Arc::new(|| {})).is_err());
+    // Another call of the same turn (a helper, a side question) goes on while one is held. It gets no
+    // question of its own, so its client is handed the provider's answer.
+    let side: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (_, side_done) = h.model_call("pi", Some("held"), side.clone()).unwrap().unwrap();
+    assert_eq!(h.wait_for_model_retry(&side, "Side", false, Instant::now()..until, &|| true), None);
     let (sibling, finish) = h.model_call("pi", Some("second"), other).unwrap().unwrap();
     assert_eq!(sibling, two);
     finish();
+    side_done();
     assert!(h.press_retry(&key, RetryControl::Card).is_err());
     h.press_retry(&key, RetryControl::Lens).unwrap();
     assert!(h.press_retry(&key, RetryControl::Agents).is_err());
