@@ -34,7 +34,7 @@ impl Host {
                     }
                     store.close_fenced(lease.id)?;
                     if let Some((_, tx)) = waiting {
-                        let reason = if h == "hermes" && store.model_interrupted(run)? {
+                        let reason = if h == "hermes" && store.model_interrupted(run, &[])? {
                             crate::host::model_calls::INTERRUPTED
                         } else {
                             "The adapter disconnected. Check what finished before trying again."
@@ -181,7 +181,7 @@ impl Host {
 
     /// Called under the host lock, only after the store decision committed.
     pub(in crate::host) fn retire_turn(&self, state: &mut State, run: u64, reason: &str) {
-        let reason = if self.runs.current.get().is_some_and(|db| db.model_interrupted(run).unwrap_or(false)) {
+        let reason = if self.runs.current.get().is_some_and(|db| db.model_interrupted(run, &[]).unwrap_or(false)) {
             crate::host::model_calls::INTERRUPTED
         } else {
             reason
