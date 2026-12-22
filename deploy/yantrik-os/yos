@@ -671,8 +671,11 @@ def request(name, method, params=None, timeout=40, waited=False):
                     "%s is part of the desktop's plumbing, not an app or a service to describe: "
                     "it does not answer describe. `yos ls` lists what can be described. "
                     "(%s said: %s)" % (name, name, reply["error"].get("message", "unknown")))
+            # -32000 is the surface's "I could not answer in time" (yantrik-surface's UNANSWERED): the
+            # act may have run, so it is not called a refusal.
+            verb = "did not answer" if reply["error"].get("code") == -32000 else "refused"
             raise Unreachable(
-                "%s.%s refused: %s" % (name, method, reply["error"].get("message", "unknown")))
+                "%s.%s %s: %s" % (name, method, verb, reply["error"].get("message", "unknown")))
         return reply["result"]
 
     # The caller asked about something that is closed. Say how to open it: "its socket is

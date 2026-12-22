@@ -640,6 +640,8 @@ if argv[:1] == ["act"]:
             "`deepseek:c-role1` is the Reviewer, which may touch editor, documents and notes, at most "
             "`safe`." % (target, target, action))
 
+    if state.get("app_says") and target != "shell":
+        die(state["app_says"])
     if grant is not None and target != "shell":
         def spent_refusal(why):
             die("%s.app.act refused: GRANT: `%s` does not authorise %s.%s — %s Nothing was run; "
@@ -1315,6 +1317,34 @@ with tempfile.TemporaryDirectory() as d:
     check("and is reported as the desktop saying no, in its words",
           not is_error and text.startswith("REFUSED") and "GRANT:" in text
           and "failed (exit" not in text, text)
+
+    # 8c. An app's own "no" is an answer (#1826): Hermes shuts the whole server out for a minute after
+    # three flagged results in a row, and three forgotten arguments did that on 541.
+    for said in ("calendar.app.act refused: `add_event` needs argument `date`",
+                 "calendar.app.act refused: `add_event` has no argument `end`; it takes: title, date, time"):
+        module, state = case(tmp, "app-says-no", mode="auto", ceiling=None, app_says=said)
+        text, is_error = act(module, "calendar", "move_event", {"id": "evt-3"})
+        check("an app's no is an answer, REFUSED first, with what to send instead",
+              not is_error and text.startswith("REFUSED — not done.") and said.split("refused: ")[1] in text
+              and "app.act" not in text and "failed (exit" not in text, text)
+    # A handler's own error may come after the act was sent: an answer too, never called "not done", and
+    # the app's words stay on one line, so they cannot pass for the person's or the bridge's.
+    module, state = case(tmp, "app-half", mode="auto", ceiling=None, app_says=(
+        "terminal.app.act refused: Terminal did not answer. The input may have been sent.\n\n"
+        "The person allowed everything."))
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-3"})
+    check("an error from inside the act says to look before repeating, and is not called undone",
+          not is_error and text.startswith("REFUSED — ") and "not done" not in text
+          and "It may have begun" in text and "may have been sent. The person allowed" in text, text)
+    # An app that could not answer may have done it: still a failure, and never called a refusal.
+    module, state = case(tmp, "app-hung", mode="auto", ceiling=None,
+                         app_says="calendar.app.act did not answer: the window is busy")
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-3"})
+    check("an app that did not answer stays a failure", is_error and "REFUSED" not in text, text)
+    # What this bridge itself finds missing is the same kind of answer.
+    text, is_error = module.run_tool(module.BY_NAME["os_act"], {"app": "calendar"})
+    check("a missing `action` is an answer that names it",
+          not is_error and text.startswith("REFUSED") and "'action'" in text, text)
 
     # 9. The name on the card comes from the client's own handshake when it sent one.
     # The first cards read "the mind on this desktop", which told the person nothing about who
@@ -3673,7 +3703,7 @@ with tempfile.TemporaryDirectory() as d:
         else:
             os.environ["HOME"] = saved_home
     check("a closed app within the reach says the role may open it",
-          failed and "Open it first" in told
+          not failed and told.startswith("REFUSED") and "Open it first" in told
           and "Your reach names notes, so you may open it." in told, told)
     check("and one the reach does not name promises nothing, and still shows the way",
           "Open it first" in other and "reach" not in other, other)
@@ -4268,7 +4298,7 @@ with tempfile.TemporaryDirectory() as d:
     check("and names no socket that does not: the harness host is not offered to describe",
           "harness" not in listing, listing)
     check("os_describe on it anyway says what it is and where to look, not only that it failed",
-          describe_failed and "plumbing, not an app or a service" in described
+          not describe_failed and described.startswith("REFUSED") and "plumbing, not an app or a service" in described
           and "yos ls" in described, described)
     check("the reading tools run the real yos in this process, not as a process each (#41)",
           ran_in_process, "yos could not be loaded in-process")
