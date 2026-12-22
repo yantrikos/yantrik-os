@@ -55,13 +55,22 @@ fn a_free_groq_model_is_told_the_eight_thousand_it_takes_and_a_large_paid_one_it
 }
 
 #[test]
-fn a_model_whose_room_nothing_states_is_told_the_old_128k() {
+fn an_unknown_model_starts_small_and_a_learned_window_reaches_the_pick() {
     let home = Home::new("pi-room-unknown");
     let plan = adapter_for("pi").unwrap().plan_gateway(&home.0, &offer("picked", HashMap::new())).unwrap();
     apply(&home.0, &plan).unwrap();
     let models = models_of(&home);
-    assert_eq!((models[0]["contextWindow"].as_u64(), models[0]["maxTokens"].as_u64()), (Some(128_000), Some(32_768)));
-    assert!(!home.0.join(".pi/agent/settings.json").exists(), "no settings file is made for nothing");
+    assert_eq!((models[0]["contextWindow"].as_u64(), models[0]["maxTokens"].as_u64()), (Some(16_384), Some(4_096)));
+    let learned = [(BIG.to_string(), Room { context: Some(32_768), ..Room::default() })].into();
+    let refresh = pi_refresh(&home.0, true, |_| Ok(offer(BIG, learned))).unwrap();
+    assert!(matches!(refresh, PiRefresh::Written(_)));
+    let models = models_of(&home);
+    for id in ["picked", BIG] {
+        let m = models.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!((m["contextWindow"].as_u64(), m["maxTokens"].as_u64()), (Some(32_768), Some(8_192)));
+    }
+    let settings = json(&home.0.join(".pi/agent/settings.json"));
+    assert_eq!(settings["compaction"]["modelOverrides"]["yantrik/picked"]["reserveTokens"], 8_192);
 }
 
 #[test]

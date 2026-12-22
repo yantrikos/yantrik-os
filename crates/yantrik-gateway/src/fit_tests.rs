@@ -21,6 +21,7 @@ use crate::tokens::{mint, Grant, Tokens};
 /// `Switch`'s accounts, with a room per account.
 struct Roomy {
     inner: Switch,
+    learned: std::sync::Mutex<HashMap<(String, String), u64>>,
     rooms: HashMap<&'static str, Room>,
 }
 
@@ -40,8 +41,15 @@ impl Accounts for Roomy {
     fn fall_to_lane(&self) -> bool {
         self.inner.fall_to_lane()
     }
-    fn room(&self, account: &str, _model: &str) -> Room {
-        self.rooms.get(account).copied().unwrap_or_default()
+    fn learn_context(&self, account: &str, model: &str, n: u64) {
+        self.learned.lock().unwrap().insert((account.to_string(), model.to_string()), n);
+    }
+    fn room(&self, account: &str, model: &str) -> Room {
+        let mut room = self.rooms.get(account).copied().unwrap_or_default();
+        if let Some(n) = self.learned.lock().unwrap().get(&(account.to_string(), model.to_string())) {
+            room.context = Some(*n);
+        }
+        room
     }
 }
 
@@ -68,7 +76,7 @@ fn rig(o: Opts, rooms: &[(&'static str, Room)]) -> Rig {
     };
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Roomy { inner: switch, rooms: rooms.iter().copied().collect() }),
+        accounts: Arc::new(Roomy { inner: switch, learned: Default::default(), rooms: rooms.iter().copied().collect() }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -462,4 +470,56 @@ fn a_self_started_call_kept_out_of_the_minute_is_not_counted_as_a_request() {
     assert_eq!(ask_marked(&r, &r.companion, 6_300).status, 429);
     assert_eq!(ask_marked(&r, &r.companion, 6_300).status, 429);
     assert_eq!(r.g.holds.requests_last_minute("cloud/gpt-oss-120b"), 1, "only the call that was sent counts against the account's requests a minute");
+}
+
+const LLAMA: &str = r#"{"error":{"message":"request (32953 tokens) exceeds the available context size (32768 tokens), try increasing it.","type":"exceed_context_size_error","code":400}}"#;
+
+fn long_chat() -> Value {
+    let mut messages = vec![json!({"role":"system","content":"Instructions"}),json!({"role":"user","content":"My fruit is kiwi."})];
+    messages.push(json!({"role":"assistant","content":"Understood."}));
+    for _ in 0..16 {
+        messages.push(json!({"role":"user","content":"Continue"}));
+        messages.push(json!({"role":"assistant","content":"a long result ".repeat(600)}));
+    }
+    messages.extend([
+        json!({"role":"user","content":"What fruit? "}),
+        json!({"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"lookup","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"a","content":"kiwi"}),
+    ]);
+    json!({"model":"cloud/gpt-oss-120b","messages":messages})
+}
+
+#[test]
+fn learns_real_context_before_generic_error_retries_and_keeps_the_current_tool_pair() {
+    for status in [400, 413, 422, 429, 500] {
+        let r = rig(Opts { fall: false, ..Opts::default() }, &[]);
+        r.up.set("cloud", &[Out::Said(status, LLAMA), Out::Ok]);
+        let original = long_chat();
+        assert_eq!(ask(&r,original.clone()).status,200);
+        assert_eq!(r.up.count("cloud"),2);
+        assert_eq!(last(&r).outcome,crate::SUMMARISED);
+        assert_eq!((last(&r).counted,last(&r).limit),(Some(32953),Some(32768)));
+        let second = sent(&r,1);
+        assert!(estimate(&second) < 32768);
+        let messages = second["messages"].as_array().unwrap();
+        assert_eq!(messages[0],original["messages"][0]);
+        assert_eq!(messages[1],original["messages"][1]);
+        assert!(messages.ends_with(&original["messages"].as_array().unwrap()[35..]));
+        assert_eq!(r.g.accounts.room("cloud","gpt-oss-120b").context,Some(32768));
+        assert_eq!(r.g.accounts.room("other","gpt-oss-120b").context,None);
+        assert_eq!(r.g.accounts.room("cloud","other").context,None);
+        assert_eq!(ask(&r,original).status,200);
+        assert_eq!(r.up.count("cloud"),3);
+        assert!(estimate(&sent(&r,2)) < 32768);
+    }
+}
+
+#[test]
+fn second_refusal_ends_automatic_shortening_and_never_returns_provider_text() {
+    let r = rig(Opts { fall: false, ..Opts::default() }, &[]);
+    r.up.set("cloud", &[Out::Said(400, LLAMA)]);
+    let answer = ask(&r, long_chat());
+    assert_eq!(answer.status,413);
+    assert_eq!(r.up.count("cloud"),2);
+    assert!(!answer.body.contains("32953"));
 }

@@ -98,6 +98,23 @@ class PiHarnessTests(unittest.TestCase):
         # arguments under the call, the way the approval card for the same call does.
         self.assertIn('{"args":{"title":"dentist"}}', text.split("Added it.")[0])
 
+    def test_busy_preflight_waits_then_delivers_one_accepted_prompt(self):
+        self.start("busy")
+        turn = self.desktop.ask("remember me")
+        self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
+        self.assertEqual(self.desktop.text(turn), "Two windows.")
+        commands = self.commands()
+        prompts = [c["message"] for c in commands if c["type"] == "prompt"]
+        self.assertEqual(prompts, ["remember me", "remember me"])
+        self.assertGreater(sum(c["type"] == "get_state" for c in commands), 1)
+
+    def test_grace_does_not_finish_a_busy_compaction(self):
+        self.start("compacting", settled_grace=0.01)
+        turn = self.desktop.ask("wait for me")
+        self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
+        self.assertEqual(self.desktop.text(turn), "After compaction.")
+        self.assertEqual(len(self.desktop.closes_for(turn)), 1)
+
     def test_agent_end_without_agent_settled_still_closes_the_turn(self):
         self.start("noend")
         turn = self.desktop.ask("hello")

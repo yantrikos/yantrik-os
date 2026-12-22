@@ -45,6 +45,9 @@ pub trait Accounts: Send + Sync {
     }
 
     fn models(&self) -> Vec<ModelInfo>;
+
+    /// A model explicitly reported its context limit. No request text leaves the gateway.
+    fn learn_context(&self, _account: &str, _model: &str, _tokens: u64) {}
     /// The account and its key for this model. `Err` is a refusal the harness is shown (unknown
     /// account, key missing, vault locked).
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal>;
@@ -445,8 +448,10 @@ impl Gateway {
                 None => return Err(Refusal::new(502, u.code, u.message)),
             },
         };
+        self.check_context(&target, &mut reply);
         if reply.status == 400 {
             reply = self.resend_without_refused(grant, &named, &target, &mut body, reply, call)?;
+            self.check_context(&target, &mut reply);
         }
         if reply.status == 400 && target.reasoning == switch && effort.is_some() {
             // The switch was the gateway's, not the caller's: the call goes again without it, once.
@@ -457,6 +462,7 @@ impl Gateway {
                 .upstream
                 .chat(&fresh.base_url, fresh.key.as_deref(), &bytes)
                 .map_err(|u| Refusal::new(502, u.code, u.message))?;
+            self.check_context(&target, &mut reply);
             // Remembered only when the switch was the difference: a 400 for another reason (a context
             // too long, a bad tool schema) fails again without it, and leaves the switch on.
             if (200..300).contains(&reply.status) {

@@ -10,9 +10,9 @@
 //!    account's own 413 decides, and counts as a predicted overflow ([`Gateway::refit_after_413`]).
 //! 2. **Wait, when it is the minute**: the call would fit an empty minute but not what this minute
 //!    has used: wait the window out by [`crate::wait`]'s budget, then send.
-//! 3. **Shrink, when it is the size**: the largest earlier tool results are cut to their head, on
-//!    a line boundary, each ending in a line that says so, the newest tool result last
-//!    ([`shrink`]). The system prompt and the person's messages are never cut.
+//! 3. **Shrink, when it is the size**: summarise older complete exchanges
+//!    (`context::shorten`) and then cut large tool results ([`shrink`]).
+//!    Preserve instructions, the first request and the current request.
 //! 4. **Move, when it cannot fit this account at all**: answered from the private lane by the
 //!    rules of [`crate::fall`] (only where the person allowed it, only where `policy::decide`
 //!    agrees, routed again before the send), when the lane has room.
@@ -216,6 +216,12 @@ impl Gateway {
     /// [`Self::refit_after_413`].
     pub(crate) fn fit_before_send(&self, grant: &crate::tokens::Grant, asked: &str, target: &Target, body: &mut Value, call: &mut Call) -> Result<Vec<u8>, Refusal> {
         let room = self.accounts.room(&target.account, &target.model);
+        if let Some(window) = room.context {
+            let goal = crate::context::goal(body, window, None);
+            if crate::context::shorten(body, goal) {
+                call.outcome = crate::SUMMARISED.into();
+            }
+        }
         let mut tokens = estimate(body);
         if let Some(limit) = room.prompt_limit(answer_asked(body)) {
             if tokens > limit {
@@ -259,24 +265,38 @@ impl Gateway {
         }
     }
 
-    /// An upstream 413: the call is cut to about half of what it was counted as (or of the room, if
-    /// that is less) and sent once more. A call that cannot be cut, or that is refused again, is
+    /// A size refusal, including a context error normalized to 413. Fit
+    /// once using the provider's count if given. An unsalvageable call is
     /// moved or ended in the gateway's own words.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn refit_after_413(&self, grant: &crate::tokens::Grant, asked: &str, target: &Target, pristine: Option<&Value>, body: &mut Value, call: &mut Call, refused: Reply) -> Result<Refit, Refusal> {
         note_refusal(call, refused);
         let tokens = estimate(body);
-        let room = self.accounts.room(&target.account, &target.model).prompt_limit(answer_asked(body));
-        let goal = room.map_or(tokens, |r| r.min(tokens)) / 2;
-        let again = match shrink(body, goal) {
-            Some(done) if done.results > 0 => {
-                note_shrunk(call, done);
-                let fresh = self.resolve_again(grant, asked, target)?;
-                let bytes = Self::encode(body)?;
-                self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?
-            }
-            _ => return self.moved_or_said(grant, asked, target, pristine, call, tokens),
-        };
+        let window = call.limit.or(self.accounts.room(&target.account, &target.model).context);
+        let goal = window.map_or(tokens / 2, |n| crate::context::goal(body, n, call.counted).min(tokens * 3 / 4));
+        let summarised = crate::context::shorten(body, goal);
+        if summarised {
+            call.outcome = crate::SUMMARISED.into();
+        }
+        if let Some(done) = shrink(body, goal).filter(|s| s.results > 0) {
+            note_shrunk(call, done);
+        } else if !summarised {
+            return self.moved_or_said(grant, asked, target, pristine, call, tokens);
+        }
+        let fresh = self.resolve_again(grant, asked, target)?;
+        if fresh.base_url != target.base_url {
+            return Err(Refusal::new(503, "route_changed", "The account changed. Ask again."));
+        }
+        let prompt = estimate(body);
+        self.holds.day.settle(call.rid, Some(0));
+        let daily = self.accounts.daily(&fresh.account, &fresh.model);
+        if !daily.is_none() && !daily.takes(&self.today_of(&fresh, &daily), crate::day::needed(body)) {
+            return self.moved_or_said(grant, asked, target, pristine, call, tokens);
+        }
+        self.day_fit(grant, &fresh, body, prompt, call);
+        let bytes = Self::encode(body)?;
+        let mut again = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
+        self.check_context(&fresh, &mut again);
         if again.status == 413 {
             return self.moved_or_said(grant, asked, target, pristine, call, tokens);
         }

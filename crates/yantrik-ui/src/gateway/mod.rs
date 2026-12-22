@@ -11,6 +11,7 @@
 pub(crate) mod accounts;
 pub(crate) mod auto;
 pub(crate) mod card;
+mod windows;
 
 pub(crate) use accounts::{room_of, sharing};
 

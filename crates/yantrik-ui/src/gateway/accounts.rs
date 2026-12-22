@@ -39,6 +39,10 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             .map_err(|why| Refusal::new(409, "turn_unavailable", why))
     }
 
+    fn learn_context(&self, account: &str, model: &str, limit: u64) {
+        super::windows::learn(account, model, limit);
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         let accounts = ai_accounts::accounts();
         let allowed = consent::load(&consent::path());
@@ -50,7 +54,13 @@ impl yantrik_gateway::Accounts for ShellAccounts {
                     id: m.id.clone(),
                     account: m.account.clone(),
                     name: m.name.clone(),
-                    caps: m.caps.clone(),
+                    caps: {
+                        let mut caps = m.caps.clone();
+                        if let Some(window) = super::windows::get(&a.id, &m.model) {
+                            caps.context = window as u32;
+                        }
+                        caps
+                    },
                     local: a.local,
                     sharing: sharing(a, &allowed),
                 })
@@ -227,5 +237,9 @@ pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> 
     let tier = (account.source == ai_accounts::account::Source::Free)
         .then(|| yantrik_ml::provider::pool::tiers::tier(&account.provider_type))
         .flatten();
-    yantrik_gateway::Room::of_tier(tier, model)
+    let mut room = yantrik_gateway::Room::of_tier(tier, model);
+    if let Some(window) = super::windows::get(&account.id, model) {
+        room.context = Some(window);
+    }
+    room
 }
