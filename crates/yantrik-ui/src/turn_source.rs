@@ -27,14 +27,37 @@ static PERSONS_TURNS: AtomicUsize = AtomicUsize::new(0);
 /// Reset when the outermost such turn begins, so it is the shell's own count and not the caller's.
 static SHOWN_THIS_TURN: AtomicUsize = AtomicUsize::new(0);
 
-/// Apps shown so far in this turn.
-pub fn shown_this_turn() -> u32 {
-    SHOWN_THIS_TURN.load(Ordering::SeqCst) as u32
+/// The same count for the attached minds, per agent, from zero at each turn begun for it
+/// ([`attached_turn_begins`]). There was one count for every mind, and only the companion's turns
+/// started it again: after three apps in the life of the shell, no attached mind could open one (541,
+/// 22 December).
+static SHOWN_BY_ATTACHED: std::sync::Mutex<Option<std::collections::HashMap<String, u32>>> = std::sync::Mutex::new(None);
+
+fn by_attached<R>(f: impl FnOnce(&mut std::collections::HashMap<String, u32>) -> R) -> R {
+    f(SHOWN_BY_ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default))
 }
 
-/// One more app shown in this turn.
-pub fn note_shown() {
-    SHOWN_THIS_TURN.fetch_add(1, Ordering::SeqCst);
+/// Apps opened for the person so far in this turn: the attached mind's own, or the companion's.
+pub fn shown_this_turn(attached: Option<&crate::agents::AgentId>) -> u32 {
+    match attached {
+        Some(agent) => by_attached(|m| m.get(&agent.0).copied().unwrap_or(0)),
+        None => SHOWN_THIS_TURN.load(Ordering::SeqCst) as u32,
+    }
+}
+
+/// An app was opened for the person in this turn.
+pub fn note_shown(attached: Option<&crate::agents::AgentId>) {
+    match attached {
+        Some(agent) => by_attached(|m| *m.entry(agent.0.clone()).or_insert(0) += 1),
+        None => {
+            SHOWN_THIS_TURN.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A turn begins for `agent` (`turn_now::begin`): its count starts again.
+pub fn attached_turn_begins(agent: &str) {
+    by_attached(|m| m.remove(agent));
 }
 
 thread_local! {
@@ -240,6 +263,23 @@ fn refuse_the_companion_when(who: &Requester, persons_turn: bool) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apps_opened_are_counted_per_turn_for_each_attached_mind() {
+        use crate::agents::AgentId;
+        let (a, b) = (AgentId("pi:test-shown".into()), AgentId("hermes:test-shown".into()));
+        for turn in 0..3 {
+            attached_turn_begins(&a.0);
+            assert_eq!(shown_this_turn(Some(&a)), 0, "turn {turn} starts from none");
+            (0..3).for_each(|_| note_shown(Some(&a)));
+            assert_eq!(shown_this_turn(Some(&a)), 3);
+        }
+        assert_eq!(shown_this_turn(Some(&b)), 0, "another mind's turn has its own count");
+        // The turn's begin is what starts it again, wherever a turn is begun.
+        let begin = include_str!("turn_now.rs");
+        let begin = &begin[begin.find("fn begin_at(").unwrap()..begin.find("pub fn mark_person_started").unwrap()];
+        assert!(begin.contains("attached_turn_begins(agent)"));
+    }
 
     #[test]
     fn a_shared_bridge_answers_for_the_chat_only_in_the_chats_own_turn() {

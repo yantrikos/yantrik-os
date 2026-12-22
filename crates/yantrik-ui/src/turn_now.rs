@@ -35,6 +35,7 @@ pub fn begin(agent: &str, harness: &str) {
 }
 
 fn begin_at(agent: &str, harness: &str, at: Instant) {
+    crate::turn_source::attached_turn_begins(agent);
     // A new turn is not the person's until the shell marks it so ([`mark_person_started`]).
     if let Some(set) = PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         set.remove(agent);
