@@ -270,6 +270,10 @@ pub enum CompanionCommand {
     RenameUser { name: String },
     /// Rename the companion (persists to config).
     RenameCompanion { name: String },
+    /// The mail sense asks something of the worker's connection (the removal of what the person never saw
+    /// after Off, a count): answered at once by an idle worker, with no Think tick (#1863). Not dropped in
+    /// Private mode: it only removes.
+    MailSenseAsk,
     /// A press on a meeting brief's card, kept in the prepared-items table across restarts.
     MeetingBriefPress { id: String, press: yantrik_companion::meeting_brief::Press },
     /// Request a structured morning brief for the desktop card.
@@ -789,6 +793,13 @@ impl CompanionBridge {
         let memory_db = config.yantrikdb.db_path.clone();
         let vault_lane = crate::vault_lane::VaultLane::start(&memory_db);
         let brief_tick = crate::brief_tick::BriefTick::start(memory_db.clone(), config.user_name.clone());
+        // The mail sense asks the worker through its queue (the removal after Off, a count), not at a Think tick.
+        {
+            let wake_tx = cmd_tx.clone();
+            yantrik_companion::mail_sense::set_waker(Box::new(move || {
+                let _ = wake_tx.send(CompanionCommand::MailSenseAsk);
+            }));
+        }
         // The mail sense: nothing at all while its switch is off; a switch left half-changed is settled.
         crate::mail_tick::start_at_boot();
         let self_tx = cmd_tx.clone();
@@ -2090,7 +2101,7 @@ fn worker_loop(
                 }
 
                 crate::agenda_tick::tick_all(&companion); // the agenda, then "Prepare for me" (#1416)
-                crate::mail_tick::on_think_cleanup(&companion.db.conn()); // Off's removal of unseen notes, if asked or pending
+                crate::mail_tick::on_worker_turn(&companion.db.conn()); // Off's removal of unseen notes and the count, if asked or pending
                 crate::mail_tick::on_think(&companion.db.conn()); // the mail sense's pump, if it is on and woken
                 let db = &companion.db;
                 // Disable consolidation: yantrikdb-core's consolidate()
@@ -3097,6 +3108,9 @@ fn worker_loop(
             Ok(CompanionCommand::RenameUser { name }) => {
                 companion.config.user_name = name.clone();
                 tracing::info!(user_name = %name, "User renamed at runtime");
+            }
+            Ok(CompanionCommand::MailSenseAsk) => {
+                crate::mail_tick::on_worker_turn(&companion.db.conn());
             }
             Ok(CompanionCommand::RenameCompanion { name }) => {
                 companion.config.personality.name = name.clone();

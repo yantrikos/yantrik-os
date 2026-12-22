@@ -101,11 +101,12 @@ pub struct UserSettings {
     /// that tells the shell whether to call it at all.
     #[serde(default)]
     pub mail_sense: String,
-    /// Where the mail sense's cleanup stands (`control_mail_sense`, #1863): empty (never swept: a machine
-    /// from before it existed), `pending` (Off removes what the person never saw, and it has not finished:
-    /// kept until it has) or `done`. Written only by `control_mail_sense`.
+    /// Where the mail sense's cleanup stands (`control_mail_sense`, #1863): absent (a file from before it
+    /// existed: swept once), `pending` (Off removes what the person never saw, and it has not finished: kept
+    /// until it has) or `done`. A fresh or defaulted settings value is `done`, so a damaged file read as
+    /// defaults never looks like an old one. Written only by `control_mail_sense`.
     #[serde(default)]
-    pub mail_sense_cleanup: String,
+    pub mail_sense_cleanup: Option<String>,
     /// Where an app a mind opens goes: into Mind View, a desktop of the mind's own inside one
     /// window (#239), or onto the person's desktop over whatever they were doing.
     ///
@@ -141,7 +142,7 @@ impl Default for UserSettings {
             // about a machine somebody already trusts.
             mind_mode: "ask".into(),
             mail_sense: String::new(),
-            mail_sense_cleanup: String::new(),
+            mail_sense_cleanup: Some("done".into()),
             minds_open_in_mind_view: true,
         }
     }
@@ -402,8 +403,17 @@ pub fn set_mail_sense(word: &str) -> Result<(), String> {
     save(&settings)
 }
 
-/// The mail sense's cleanup word: empty, `pending` or `done`.
-pub fn mail_sense_cleanup() -> String {
+/// Set when the settings file exists but could not be read or parsed, so what was loaded is defaults and
+/// not what the person had. The mail sense reads nothing and deletes nothing while it is set.
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last load of the settings fell back to defaults because the file could not be read.
+pub fn unreadable() -> bool {
+    UNREADABLE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The mail sense's cleanup word: `None` (a file from before it existed), `pending` or `done`.
+pub fn mail_sense_cleanup() -> Option<String> {
     match LIVE.get().and_then(|s| s.lock().ok()) {
         Some(settings) => settings.mail_sense_cleanup.clone(),
         None => load().mail_sense_cleanup,
@@ -412,14 +422,29 @@ pub fn mail_sense_cleanup() -> String {
 
 /// Record the cleanup word. Err where the file cannot be written: the cleanup's intent must be on disk.
 pub fn set_mail_sense_cleanup(word: &str) -> Result<(), String> {
+    set_mail_sense_words(None, word)
+}
+
+/// Record the mirror and the cleanup word in ONE write of the settings: `off` and `pending` are never apart.
+pub fn set_mail_sense_off_pending() -> Result<(), String> {
+    set_mail_sense_words(Some("off"), "pending")
+}
+
+fn set_mail_sense_words(mirror: Option<&str>, cleanup: &str) -> Result<(), String> {
     if let Some(shared) = LIVE.get() {
         if let Ok(mut settings) = shared.lock() {
-            settings.mail_sense_cleanup = word.to_string();
+            if let Some(m) = mirror {
+                settings.mail_sense = m.to_string();
+            }
+            settings.mail_sense_cleanup = Some(cleanup.to_string());
         }
         return persist(shared);
     }
     let mut settings = load();
-    settings.mail_sense_cleanup = word.to_string();
+    if let Some(m) = mirror {
+        settings.mail_sense = m.to_string();
+    }
+    settings.mail_sense_cleanup = Some(cleanup.to_string());
     save(&settings)
 }
 
@@ -521,10 +546,14 @@ fn offered_choices(mut settings: UserSettings) -> UserSettings {
 
 fn load_file() -> UserSettings {
     let path = settings_path();
-    match crate::config_store::load(&path).and_then(|v| v.ok_or_else(|| "No settings file".into()))
+    let read = crate::config_store::load(&path);
+    // A file that is there and cannot be read is not a file that is not there: the mail sense must know.
+    UNREADABLE.store(read.is_err(), std::sync::atomic::Ordering::SeqCst);
+    match read.and_then(|v| v.ok_or_else(|| "No settings file".into()))
     {
         Ok(content) => serde_yaml::from_str(&content).unwrap_or_else(|e| {
             tracing::warn!("Corrupt settings.yaml, using defaults; original file preserved");
+            UNREADABLE.store(true, std::sync::atomic::Ordering::SeqCst);
             UserSettings::default()
         }),
         Err(_) => {

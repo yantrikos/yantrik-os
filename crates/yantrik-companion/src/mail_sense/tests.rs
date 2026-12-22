@@ -992,11 +992,11 @@ fn the_worker_answers_a_cleanup_on_its_own_connection_and_the_service_is_not_cal
     assert_eq!(pump_once(&c, NOW, ON).taken, 3);
     let before = svc.calls().len();
     // No ask, no cleanup.
-    assert!(!serve_cleanup(&c));
+    assert!(!serve_cleanup(&c, |run| run()));
     let asker = std::thread::spawn(|| request_cleanup(Duration::from_secs(10)));
     let mut served = false;
     while !served {
-        served = serve_cleanup(&c);
+        served = serve_cleanup(&c, |run| run());
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(asker.join().unwrap(), Ok(3));
@@ -1004,7 +1004,7 @@ fn the_worker_answers_a_cleanup_on_its_own_connection_and_the_service_is_not_cal
     assert_eq!(svc.calls().len(), before, "the service was not called by the cleanup");
     // A worker that never comes: the ask is withdrawn, and a late turn finds nothing to do.
     assert_eq!(request_cleanup(Duration::from_millis(60)), Err(()));
-    assert!(!serve_cleanup(&c));
+    assert!(!serve_cleanup(&c, |run| run()), "a late turn finds nothing to do");
     seam::remove();
 }
 
@@ -1053,22 +1053,66 @@ fn a_restart_private_mode_and_a_reset_remove_nothing() {
     seam::remove();
 }
 
-/// `describe`'s count: what the worker counted after its pump is the number an Off would remove; it is empty
-/// when nothing was read, and a reset forgets it.
+/// 4. An idle worker answers at once: the waker puts one command on its queue (here, a thread that serves),
+/// with no Think tick; the check the shell gives (state, under its lock) can refuse, and then nothing is
+/// removed; a repeated request finds nothing.
 #[test]
-fn the_unseen_count_is_the_one_the_removal_reports() {
+fn an_idle_worker_answers_a_cleanup_at_once_and_a_refused_check_removes_nothing() {
+    let _t = turn();
+    let svc = Svc::new((0..3).map(mail).collect());
+    svc.install();
+    let (path, c) = file_db("woken", true);
+    drop(c);
+    assert_eq!(pump_once(&Connection::open(&path).unwrap(), NOW, ON).taken, 3);
+    let refuse = Arc::new(AtomicBool::new(true));
+    let (p2, r2) = (path.clone(), refuse.clone());
+    set_waker(Box::new(move || {
+        let (p, r) = (p2.clone(), r2.clone());
+        std::thread::spawn(move || {
+            let w = Connection::open(p).unwrap();
+            serve_cleanup(&w, |run| if r.load(Ordering::SeqCst) { Err(()) } else { run() });
+        });
+    }));
+    let c = Connection::open(&path).unwrap();
+    let t = Instant::now();
+    assert_eq!(request_cleanup(Duration::from_secs(10)), Err(()), "the check refused it");
+    assert_eq!(rows(&c), (3, 3, 3), "a refused request deletes nothing");
+    refuse.store(false, Ordering::SeqCst);
+    assert_eq!(request_cleanup(Duration::from_secs(10)), Ok(3));
+    assert!(t.elapsed() < Duration::from_secs(5), "no tick was waited for");
+    assert_eq!(rows(&c), (0, 0, 0));
+    // A repeat: nothing is asked, nothing to serve.
+    assert!(!serve_cleanup(&c, |run| run()));
+    set_waker(Box::new(|| {}));
+    seam::remove();
+}
+
+/// 5. The count is made when asked, by the worker, and is never an earlier number: no worker, no answer; a read
+/// that fails after a good one is absent, not the old number.
+#[test]
+fn the_unseen_count_is_made_now_and_never_kept() {
     let _t = turn();
     let svc = Svc::new((0..4).map(mail).collect());
     svc.install();
-    let c = mem();
-    forget();
-    let run = current_run();
-    assert_eq!(stats().unseen, None, "not read: absent");
-    let out = super::pump_once(run, &c, NOW, ON);
-    assert_eq!(out.taken, 4);
-    assert_eq!(stats().unseen, Some(4));
-    forget();
+    let c = Arc::new(Mutex::new(mem()));
+    assert_eq!(pump_once(&c.lock().unwrap(), NOW, ON).taken, 4);
+    let c2 = c.clone();
+    set_waker(Box::new(move || {
+        let c = c2.clone();
+        std::thread::spawn(move || {
+            serve_count(&c.lock().unwrap());
+        });
+    }));
+    assert_eq!(fresh_unseen(Duration::from_secs(5)), Some(4));
+    // The same pump leaves no count in the stats: it is not kept.
     assert_eq!(stats().unseen, None);
-    assert_eq!(remove_unseen(&c), Ok(4));
+    // A good count, then a failed read: absent.
+    c.lock().unwrap().execute_batch("ALTER TABLE agenda RENAME TO agenda_gone").unwrap();
+    assert_eq!(fresh_unseen(Duration::from_secs(5)), None);
+    c.lock().unwrap().execute_batch("ALTER TABLE agenda_gone RENAME TO agenda").unwrap();
+    // No worker: no number.
+    set_waker(Box::new(|| {}));
+    assert_eq!(fresh_unseen(Duration::from_millis(80)), None);
+    assert_eq!(remove_unseen(&c.lock().unwrap()), Ok(4));
     seam::remove();
 }

@@ -111,8 +111,8 @@ pub struct Stats {
     /// `hostinger`, `other` or `none`, one per account.
     pub vouching: Vec<&'static str>,
     pub last_pump: Option<LastPump>,
-    /// How many entries from mail the person has not been shown or acted on, as the worker last counted
-    /// them. `None` when it could not be read: never a guess.
+    /// How many entries from mail the person has not been shown or acted on, counted by the worker when
+    /// `describe` asked ([`fresh_unseen`]); never kept from an earlier count. `None` when unknown.
     pub unseen: Option<usize>,
 }
 
@@ -278,56 +278,78 @@ pub fn remove_unseen(conn: &Connection) -> Result<usize, ()> {
     yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::debug!(error = %e, "mail sense: the unseen notes were not removed"))
 }
 
-/// What a cleanup asked of the worker is at.
-enum Ask {
-    /// Waiting for the worker's next turn.
+/// How a request reaches the companion worker at once, with no Think tick (the shell sets it: one command on
+/// the queue the worker already reads). Without it the Think arm answers at its next turn.
+type Waker = Box<dyn Fn() + Send + Sync>;
+static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
+
+pub fn set_waker(f: Waker) {
+    *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+}
+
+fn wake() {
+    if let Some(f) = WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        f();
+    }
+}
+
+/// What a request to the worker is at.
+enum Ask<T> {
+    /// Waiting for the worker's turn.
     Waiting,
     /// The worker has it.
     Running,
-    Done(Result<usize, ()>),
+    Done(T),
 }
 
-static ASK: Mutex<Option<(u64, Ask)>> = Mutex::new(None);
+type Slot<T> = Mutex<Option<(u64, Ask<T>)>>;
+
+static CLEAN: Slot<Result<usize, ()>> = Mutex::new(None);
+static COUNT: Slot<Option<usize>> = Mutex::new(None);
 static ASK_CV: std::sync::Condvar = std::sync::Condvar::new();
 static ASKS: AtomicU64 = AtomicU64::new(0);
+/// A request that has begun is waited for this much longer than `wait` (its transaction ends by itself).
+const BEGUN_GRACE: Duration = Duration::from_secs(5);
 
-fn ask_lock() -> std::sync::MutexGuard<'static, Option<(u64, Ask)>> {
-    ASK.lock().unwrap_or_else(|e| e.into_inner())
+fn slot_lock<T>(m: &'static Slot<T>) -> std::sync::MutexGuard<'static, Option<(u64, Ask<T>)>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Ask the companion's worker to run [`remove_unseen`] on its own connection at its next turn, and wait
-/// for it: `Err` if it did not answer within `wait` (the request is withdrawn if it had not begun), or if
-/// the transaction failed. Holds no lock of this file while it waits: not the commit lock, not the run's.
-pub fn request_cleanup(wait: Duration) -> Result<usize, ()> {
+/// Put a request in `slot`, wake the worker, wait for its answer for `wait`. `None`: no answer (the request is
+/// withdrawn if it had not begun). No lock of this file but the slot's own is held, and not while waiting.
+fn ask<T: Copy>(slot: &'static Slot<T>, wait: Duration) -> Option<T> {
     let id = ASKS.fetch_add(1, Ordering::SeqCst) + 1;
-    let mut g = ask_lock();
-    if g.is_some() {
-        return Err(());
+    {
+        let mut g = slot_lock(slot);
+        if g.is_some() {
+            return None;
+        }
+        *g = Some((id, Ask::Waiting));
     }
-    *g = Some((id, Ask::Waiting));
+    wake();
+    let mut g = slot_lock(slot);
     let deadline = Instant::now() + wait;
     loop {
         if let Some((_, Ask::Done(r))) = g.as_ref().filter(|(i, _)| *i == id) {
             let r = *r;
             *g = None;
-            return r;
+            return Some(r);
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        // Begun is waited for a little more (its transaction ends by itself); not begun is withdrawn.
         let begun = matches!(g.as_ref().map(|(_, a)| a), Some(Ask::Running));
-        if left.is_zero() && (!begun || Instant::now() > deadline + PUMP_DEADLINE * 5) {
+        if left.is_zero() && (!begun || Instant::now() > deadline + BEGUN_GRACE) {
             *g = None;
-            return Err(());
+            return None;
         }
         let step = if left.is_zero() { Duration::from_millis(50) } else { left };
         g = ASK_CV.wait_timeout(g, step).unwrap_or_else(|e| e.into_inner()).0;
     }
 }
 
-/// The worker's turn: if a cleanup is asked for, do it on `conn` and answer. True if there was one.
-pub fn serve_cleanup(conn: &Connection) -> bool {
+/// The worker's turn for one slot: claim a waiting request, answer it with `work`.
+fn serve<T>(slot: &'static Slot<T>, work: impl FnOnce() -> T) -> bool {
     let id = {
-        let mut g = ask_lock();
+        let mut g = slot_lock(slot);
         match g.as_mut() {
             Some((id, a @ Ask::Waiting)) => {
                 *a = Ask::Running;
@@ -336,8 +358,8 @@ pub fn serve_cleanup(conn: &Connection) -> bool {
             _ => return false,
         }
     };
-    let r = remove_unseen(conn);
-    let mut g = ask_lock();
+    let r = work();
+    let mut g = slot_lock(slot);
     if let Some((i, a)) = g.as_mut() {
         if *i == id {
             *a = Ask::Done(r);
@@ -345,6 +367,30 @@ pub fn serve_cleanup(conn: &Connection) -> bool {
     }
     ASK_CV.notify_all();
     true
+}
+
+/// Ask the companion's worker to run [`remove_unseen`] on its own connection and wait for it: `Err` if it did
+/// not answer within `wait` or the transaction failed (or the worker's check refused it).
+pub fn request_cleanup(wait: Duration) -> Result<usize, ()> {
+    ask(&CLEAN, wait).unwrap_or(Err(()))
+}
+
+/// The worker's turn: if a cleanup is asked for, `check` is given the removal and decides whether it may run
+/// (the shell checks that the switch is off and the intent is pending, under its change lock); its answer is
+/// the reply. True if there was a request.
+pub fn serve_cleanup(conn: &Connection, check: impl FnOnce(&dyn Fn() -> Result<usize, ()>) -> Result<usize, ()>) -> bool {
+    serve(&CLEAN, || check(&|| remove_unseen(conn)))
+}
+
+/// How many mail entries the person has not seen or acted on, counted now by the worker. `None` when the
+/// worker did not answer in `wait` or the count could not be read: never an earlier number.
+pub fn fresh_unseen(wait: Duration) -> Option<usize> {
+    ask(&COUNT, wait).flatten()
+}
+
+/// The worker's turn for a count asked for. True if there was a request.
+pub fn serve_count(conn: &Connection) -> bool {
+    serve(&COUNT, || yantrik_brain::ingest::count_unseen(conn).ok())
 }
 
 // ---- the line to the service ------------------------------------------------------------------
@@ -563,13 +609,7 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
         Stop::Cancelled => PumpStop::Reset,
     };
     // Counted here, where the worker's connection is, so `describe` makes no database call. Not read: absent.
-    // Only after a pump that was not held up by the database (empty or at its budget): a count is a read, and a
-    // read on a held database waits like a write does.
-    let unseen = matches!(stop, PumpStop::Empty | PumpStop::Budget).then(|| yantrik_brain::ingest::count_unseen(conn).ok()).flatten();
     keep(run, |s| {
-        if unseen.is_some() {
-            s.unseen = unseen;
-        }
         s.last_pump = Some(LastPump { at: now as i64, taken: r.taken, acked: r.acked, unreadable: r.unreadable, stop: stop.word() });
         if stop == PumpStop::Failed {
             s.trouble = true;
