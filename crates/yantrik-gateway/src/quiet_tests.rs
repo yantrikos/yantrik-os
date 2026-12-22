@@ -32,6 +32,9 @@ fn a_tool_call_is_remembered() {
 struct Spy {
     lines: Mutex<Vec<(Instant, bool, Arc<Pressed>)>>,
     cleared: Arc<AtomicU64>,
+    /// The desk declines the line.
+    none: bool,
+    asked: AtomicU64,
 }
 
 struct Guard(Arc<AtomicU64>);
@@ -46,6 +49,10 @@ impl crate::Accounts for Spy {
     fn target(&self, _: &str, _: &str) -> Result<crate::Target, crate::Refusal> { unreachable!() }
     fn private_mode(&self) -> bool { false }
     fn quiet_line(&self, q: QuietCall) -> Option<Box<dyn Send>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.none {
+            return None;
+        }
         self.lines.lock().unwrap().push((q.since, q.can_retry, q.press));
         Some(Box::new(Guard(self.cleared.clone())))
     }
@@ -68,7 +75,7 @@ impl Read for Pipe {
 
 fn watch(first_ms: u64, between_ms: u64, after_text: bool) -> (Watched, Arc<Note>, mpsc::Sender<Option<Vec<u8>>>, Arc<Spy>) {
     let (tx, rx) = mpsc::channel();
-    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)) });
+    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)), none: false, asked: AtomicU64::new(0) });
     let cfg = Quiet {
         patience: Patience { first: Duration::from_millis(first_ms), between: Duration::from_millis(between_ms) },
         accounts: spy.clone(),
@@ -126,13 +133,13 @@ fn a_clean_close_before_the_end_is_a_cut_and_a_finished_stream_is_not() {
 }
 
 #[test]
-fn a_cut_after_a_tool_call_began_is_left_as_it_always_was() {
+fn a_cut_after_a_tool_call_began_ends_like_any_other_cut() {
     let (mut w, note, tx, _) = watch(5_000, 5_000, true);
     tx.send(Some(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n".to_vec())).unwrap();
     assert!(read_some(&mut w).contains("tool_calls"));
     tx.send(None).unwrap();
-    let mut buf = [0u8; 64];
-    assert!(w.read(&mut buf).is_err(), "no error event, no second try offered");
+    let tail = rest(&mut w);
+    assert_eq!(tail, CUT_EVENT, "a cut after a tool call began is asked about like any other");
     assert!(note.tools.load(Ordering::SeqCst));
 }
 
@@ -232,7 +239,7 @@ fn a_press_ends_the_quiet_call_with_the_error_event_and_marks_it_pressed() {
 fn stop_ends_a_quiet_call_without_an_error_event_or_a_press() {
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)) });
+    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)), none: false, asked: AtomicU64::new(0) });
     let flag = stop.clone();
     let cfg = Quiet {
         patience: Patience { first: Duration::from_millis(50), between: Duration::from_millis(50) },
@@ -264,4 +271,83 @@ fn a_call_quiet_is_kept_alive_toward_the_harness_only_while_quiet() {
     // The comment is what keeps Pi's own idle timer from firing a retry under the question. It is
     // written by the call that is open, never by anything at rest.
     assert!(KEEP_ALIVE < Duration::from_secs(300) && KEEP_ALIVE >= Duration::from_secs(30));
+}
+
+#[test]
+fn a_cut_at_any_byte_leaves_only_whole_events_and_then_one_clean_error() {
+    let stream = format!("{}{}{}", delta("1 2 3"), delta("4 5 6"), delta("7 8 9")).into_bytes();
+    for at in 0..stream.len() {
+        let (mut w, note, tx, _) = watch(5_000, 5_000, true);
+        tx.send(Some(stream[..at].to_vec())).unwrap();
+        tx.send(None).unwrap();
+        let text = rest(&mut w);
+        assert!(text.ends_with(CUT_EVENT), "at {at}: {text}");
+        let events: Vec<&str> = text.split("\n\n").filter(|e| !e.is_empty()).collect();
+        for e in events {
+            let json = e.strip_prefix("data: ").unwrap_or_else(|| panic!("at {at}: not an event: {e:?}"));
+            serde_json::from_str::<serde_json::Value>(json).unwrap_or_else(|_| panic!("at {at}: half an event reached the harness: {e:?}"));
+        }
+        assert_eq!(note.end(), Some(End::ProviderCut));
+    }
+}
+
+#[test]
+fn a_finish_in_the_same_chunk_as_text_or_a_client_closing_at_done_is_a_finished_answer() {
+    // finish_reason in the chunk that carries the last text, and no [DONE].
+    let last = format!("data: {}\n\n", serde_json::json!({"choices":[{"delta":{"content":"end"},"finish_reason":"stop"}]}));
+    let (mut w, note, tx, _) = watch(5_000, 5_000, true);
+    tx.send(Some(last.clone().into_bytes())).unwrap();
+    drop(tx);
+    let text = rest(&mut w);
+    assert!(!text.contains("cut off") && text.contains("end"), "{text}");
+    assert_eq!(note.end(), Some(End::Finished));
+    // The client goes away right after [DONE], before the provider closes: still finished.
+    let (tx, rx) = mpsc::channel();
+    let gone = Arc::new(AtomicBool::new(false));
+    let flag = gone.clone();
+    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)), none: false, asked: AtomicU64::new(0) });
+    let cfg = Quiet {
+        patience: Patience { first: Duration::from_secs(5), between: Duration::from_secs(5) },
+        accounts: spy,
+        cancel: Arc::new(|| {}),
+        retries_after_text: true,
+        replaces: false,
+        connected: Arc::new(move || !flag.load(Ordering::SeqCst)),
+        end_upstream: Arc::new(|| {}),
+        cancelled: Arc::new(|| false),
+    };
+    let (mut w, note) = Watched::new(Box::new(Pipe(rx)), cfg);
+    tx.send(Some(format!("{}data: [DONE]\n\n", delta("x")).into_bytes())).unwrap();
+    assert!(read_some(&mut w).contains("x"));
+    gone.store(true, Ordering::SeqCst);
+    let mut buf = [0u8; 64];
+    let _ = w.read(&mut buf);
+    assert_eq!(note.end(), Some(End::Finished));
+}
+
+#[test]
+fn a_desk_that_declines_the_line_is_asked_once_and_the_call_still_waits_without_spinning() {
+    let (tx, rx) = mpsc::channel();
+    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)), none: true, asked: AtomicU64::new(0) });
+    let cfg = Quiet {
+        patience: Patience { first: Duration::from_millis(50), between: Duration::from_millis(50) },
+        accounts: spy.clone(),
+        cancel: Arc::new(|| {}),
+        retries_after_text: true,
+        replaces: false,
+        connected: Arc::new(|| true),
+        end_upstream: Arc::new(|| {}),
+        cancelled: Arc::new(|| false),
+    };
+    let (mut w, _note) = Watched::new(Box::new(Pipe(rx)), cfg);
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        w.read_to_string(&mut all).unwrap();
+        all
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(spy.asked.load(Ordering::SeqCst), 1, "the desk is asked once per quiet stretch");
+    tx.send(Some(format!("{}data: [DONE]\n\n", delta("late")).into_bytes())).unwrap();
+    drop(tx);
+    assert!(reader.join().unwrap().contains("late"));
 }

@@ -87,50 +87,45 @@ impl End {
 /// treats as a spent allowance.
 pub const CUT_EVENT: &str = "data: {\"error\":{\"message\":\"Connection lost: the answer was cut off.\",\"type\":\"answer_cut\",\"code\":\"answer_cut\"}}\n\n";
 
-/// What a line of an event stream is.
-#[derive(Debug, PartialEq, Eq)]
-enum Line {
-    /// Keep-alive comment, empty chunk, blank line, a field that carries no answer.
-    Nothing,
-    Answer,
-    Tool,
-    /// `finish_reason` or `[DONE]`: the provider said the answer is complete.
-    Finish,
+/// What a line of an event stream carries.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Line {
+    /// Part of an answer. A keep-alive comment, an empty chunk or a blank line is not.
+    answer: bool,
+    tool: bool,
+    /// `finish_reason` or `[DONE]`: the provider said the answer is complete. Recorded on its own,
+    /// whatever else the same chunk carries.
+    finish: bool,
 }
 
 fn classify(line: &[u8]) -> Line {
     let line = line.trim_ascii();
+    let some = |answer, tool, finish| Line { answer, tool, finish };
     if line.is_empty() || line[0] == b':' {
-        return Line::Nothing;
+        return Line::default();
     }
-    let Some(data) = line.strip_prefix(b"data:") else { return Line::Nothing };
+    let Some(data) = line.strip_prefix(b"data:") else { return Line::default() };
     let data = data.trim_ascii();
     if data.is_empty() {
-        return Line::Nothing;
+        return Line::default();
     }
     if data == b"[DONE]" {
-        return Line::Finish;
+        return some(true, false, true);
     }
-    let Ok(v) = serde_json::from_slice::<Value>(data) else { return Line::Answer };
+    let Ok(v) = serde_json::from_slice::<Value>(data) else { return some(true, false, false) };
     if !v["error"].is_null() {
-        return Line::Answer;
+        return some(true, false, false);
     }
     let Some(choice) = v["choices"].as_array().and_then(|c| c.first()) else {
         // A usage-only chunk ends the stream; an object with nothing in it is an empty chunk.
-        return if v["usage"].is_null() { Line::Nothing } else { Line::Finish };
+        return if v["usage"].is_null() { Line::default() } else { some(true, false, true) };
     };
     let delta = &choice["delta"];
-    if !delta["tool_calls"].is_null() || !delta["function_call"].is_null() {
-        return Line::Tool;
-    }
+    let tool = !delta["tool_calls"].is_null() || !delta["function_call"].is_null();
     let said = |k: &str| delta[k].as_str().is_some_and(|s| !s.is_empty());
-    if said("content") || said("reasoning_content") || said("reasoning") || said("refusal") {
-        return Line::Answer;
-    }
-    if !choice["finish_reason"].is_null() {
-        return Line::Finish;
-    }
-    Line::Nothing
+    let text = said("content") || said("reasoning_content") || said("reasoning") || said("refusal");
+    let finish = !choice["finish_reason"].is_null();
+    some(tool || text || finish, tool, finish)
 }
 
 /// Reads an event stream line by line, as it arrives, keeping only what it needs to know.
@@ -150,16 +145,20 @@ impl Scan {
             if !part.ends_with(b"\n") {
                 continue;
             }
-            match classify(&self.carry) {
-                Line::Nothing => {}
-                Line::Answer => answered = true,
-                Line::Tool => (self.tools, answered) = (true, true),
-                Line::Finish => (self.finished, answered) = (true, true),
-            }
+            let line = classify(&self.carry);
+            answered |= line.answer;
+            self.tools |= line.tool;
+            self.finished |= line.finish;
             self.carry.clear();
         }
         answered
     }
+}
+
+/// How much of `bytes` is whole events: up to and including the last blank line.
+fn whole(bytes: &[u8]) -> usize {
+    let at = |pat: &[u8]| bytes.windows(pat.len()).rposition(|w| w == pat).map(|i| i + pat.len());
+    at(b"\n\n").max(at(b"\r\n\r\n")).unwrap_or(0)
 }
 
 /// A press on the quiet line. The desktop holds it for Try again; the gateway's reader wakes on it.
@@ -211,6 +210,13 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    fn new() -> Arc<Shared> {
+        Arc::new(Shared {
+            state: Mutex::new(Chunks { queue: VecDeque::new(), eof: false, broke: false, closed: false }),
+            changed: Condvar::new(),
+        })
+    }
+
     fn nudge(&self) {
         let _guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.changed.notify_all();
@@ -242,7 +248,7 @@ pub(crate) struct Quiet {
     pub patience: Patience,
     pub accounts: Arc<dyn crate::Accounts>,
     pub cancel: Arc<dyn Fn() + Send + Sync>,
-    /// Pi asks again by itself after any cut. Hermes does before its first text only.
+    /// Pi asks again by itself after any cut. Hermes does too, before and after text.
     pub retries_after_text: bool,
     /// This stream is the one send a press paid for: its first answer byte replaces the half answer.
     pub replaces: bool,
@@ -257,21 +263,23 @@ pub(crate) struct Watched {
     note: Arc<Note>,
     cfg: Quiet,
     scan: Scan,
+    /// Bytes of an event that is not whole yet: forwarded when it is, dropped on a cut.
+    held: Vec<u8>,
     pending: Vec<u8>,
     at: usize,
     answered: bool,
     since: Instant,
     last_keep: Instant,
+    /// This quiet stretch was announced (whatever the desktop answered): never asked again, and the
+    /// keep-alives run.
+    quiet_on: bool,
     line: Option<(Box<dyn Send>, Arc<Pressed>)>,
     done: bool,
 }
 
 impl Watched {
     pub fn new(mut body: Box<dyn Read + Send>, cfg: Quiet) -> (Watched, Arc<Note>) {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(Chunks { queue: VecDeque::new(), eof: false, broke: false, closed: false }),
-            changed: Condvar::new(),
-        });
+        let shared = Shared::new();
         let reader = shared.clone();
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 16 * 1024];
@@ -299,8 +307,8 @@ impl Watched {
         let now = Instant::now();
         (
             Watched {
-                shared, note: note.clone(), cfg, scan: Scan::default(), pending: Vec::new(), at: 0, answered: false,
-                since: now, last_keep: now, line: None, done: false,
+                shared, note: note.clone(), cfg, scan: Scan::default(), held: Vec::new(), pending: Vec::new(), at: 0,
+                answered: false, since: now, last_keep: now, quiet_on: false, line: None, done: false,
             },
             note,
         )
@@ -310,29 +318,40 @@ impl Watched {
         if self.answered { self.cfg.patience.between } else { self.cfg.patience.first }
     }
 
-    /// The harness is given the error event and then a clean end; the call is over either way.
+    /// The harness is given the error event and then a clean end. An event the cut left half written
+    /// is dropped, so the error is never joined to it.
     fn finish(&mut self, end: End) {
         self.note.set(end);
         self.line = None;
         self.done = true;
         (self.cfg.end_upstream)();
-        // A tool call that had started is left as it always was: no event, no second try.
-        if !self.note.tools.load(Ordering::SeqCst) && matches!(end, End::ProviderCut | End::QuietEnded) {
+        self.held.clear();
+        if matches!(end, End::ProviderCut | End::QuietEnded) {
             self.pending = CUT_EVENT.as_bytes().to_vec();
             self.at = 0;
         }
     }
 
+    /// The stream ended whole: what is held goes out with it.
+    fn complete(&mut self) {
+        self.note.set(End::Finished);
+        self.line = None;
+        self.done = true;
+        self.pending = std::mem::take(&mut self.held);
+        self.at = 0;
+    }
+
     fn quiet(&mut self) {
         let press = Arc::new(Pressed::default());
         *press.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.shared.clone());
-        let can_retry = (!self.answered || self.cfg.retries_after_text) && !self.scan.tools;
+        let can_retry = !self.answered || self.cfg.retries_after_text;
         let guard = self.cfg.accounts.quiet_line(QuietCall {
             cancel: self.cfg.cancel.clone(),
             since: self.since,
             can_retry,
             press: press.clone(),
         });
+        self.quiet_on = true;
         self.last_keep = Instant::now();
         self.line = guard.map(|g| (g, press));
     }
@@ -350,16 +369,15 @@ impl Read for Watched {
             self.pending.clear();
             self.at = 0;
             if self.done {
-                // The cut left no end for a tool call: the harness sees the break itself.
-                return if self.note.end() == Some(End::ProviderCut) && self.note.tools.load(Ordering::SeqCst) {
-                    Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the answer was cut off"))
-                } else {
-                    Ok(0)
-                };
+                return Ok(0);
             }
             // Stop and Private come first, whatever is still queued: nothing more is written and
-            // nothing is asked again.
+            // nothing is asked again. A stream that had already said it was complete stays complete.
             if (self.cfg.cancelled)() || !(self.cfg.connected)() {
+                if self.scan.finished {
+                    self.complete();
+                    continue;
+                }
                 let end = if self.line.is_some() && (self.cfg.cancelled)() { End::QuietEnded } else { End::ClientGone };
                 self.note.set(end);
                 self.line = None;
@@ -380,19 +398,23 @@ impl Read for Watched {
                     self.answered = true;
                     self.since = Instant::now();
                     self.line = None;
+                    self.quiet_on = false;
                     self.note.answered.store(true, Ordering::SeqCst);
                 }
                 self.note.tools.fetch_or(self.scan.tools, Ordering::SeqCst);
                 self.note.bytes.fetch_add(chunk.len() as u64, Ordering::SeqCst);
-                self.pending = chunk;
+                // Only whole events go on; the rest waits for its end (or is dropped on a cut).
+                self.held.extend_from_slice(&chunk);
+                let n = whole(&self.held);
+                self.pending = self.held.drain(..n).collect();
                 continue;
             }
             if s.eof || s.broke {
-                let eof = s.eof;
                 drop(s);
-                if eof && self.scan.finished {
-                    self.note.set(End::Finished);
-                    self.done = true;
+                // `finish_reason` or `[DONE]` is recorded on its own: once the provider said it was
+                // complete, however the connection then ends, it is complete.
+                if self.scan.finished {
+                    self.complete();
                 } else {
                     self.finish(End::ProviderCut);
                 }
@@ -407,7 +429,7 @@ impl Read for Watched {
             // Wait for the next thing that can change: a chunk, a press, the end, the threshold, or
             // (only while quiet) the next keep-alive. Nothing runs when the call is not open.
             let now = Instant::now();
-            let wake = if self.line.is_none() {
+            let wake = if !self.quiet_on {
                 let left = self.limit().saturating_sub(now.saturating_duration_since(self.since));
                 if left.is_zero() {
                     drop(s);
@@ -448,9 +470,63 @@ impl Drop for Watched {
     }
 }
 
-/// A fingerprint of what a turn asked, never the text: the last user message.
-pub(crate) fn digest(body: &Value) -> Option<[u8; 32]> {
-    let m = body.get("messages")?.as_array()?.iter().rev().find(|m| m["role"] == "user")?;
+/// The quiet watch over a send that has not answered yet, before response headers: the same line,
+/// with Try again, counted from the send.
+pub(crate) struct SendWatch {
+    shared: Arc<Shared>,
+    press: Arc<Pressed>,
+}
+
+impl SendWatch {
+    pub fn start(
+        patience: Duration,
+        accounts: Arc<dyn crate::Accounts>,
+        cancel: Arc<dyn Fn() + Send + Sync>,
+        end_upstream: Arc<dyn Fn() + Send + Sync>,
+    ) -> SendWatch {
+        let shared = Shared::new();
+        let press = Arc::new(Pressed::default());
+        *press.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.clone());
+        let (s2, p2) = (shared.clone(), press.clone());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut s = s2.state.lock().unwrap_or_else(|e| e.into_inner());
+            while !s.closed {
+                let left = patience.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                s = s2.changed.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            if s.closed {
+                return;
+            }
+            drop(s);
+            let guard = accounts.quiet_line(QuietCall { cancel, since: start, can_retry: true, press: p2.clone() });
+            let mut s = s2.state.lock().unwrap_or_else(|e| e.into_inner());
+            while !s.closed && !p2.pressed() {
+                s = s2.changed.wait_timeout(s, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            if p2.pressed() && !s.closed {
+                end_upstream();
+            }
+            drop(guard);
+        });
+        SendWatch { shared, press }
+    }
+
+    /// The send has answered (or failed). True when the person pressed Try again while it was quiet.
+    pub fn finish(self) -> bool {
+        let pressed = self.press.pressed();
+        let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.closed = true;
+        self.shared.changed.notify_all();
+        pressed
+    }
+}
+
+/// A fingerprint of one user message, never the text.
+fn hash(m: &Value) -> Option<[u8; 32]> {
     let text = m["content"].as_str().map(str::to_owned).or_else(|| {
         let parts = m["content"].as_array()?;
         Some(parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"))
@@ -458,17 +534,42 @@ pub(crate) fn digest(body: &Value) -> Option<[u8; 32]> {
     Some(Sha256::digest(text.as_bytes()).into())
 }
 
-/// One cut answer waiting for its harness to ask again.
-struct Cut {
-    agent: String,
-    digest: [u8; 32],
-    /// `<account>/<model>` that was answering: the only one a press may send to.
-    model: String,
-    pressed: bool,
-    at: Instant,
+/// The last user message's fingerprint.
+pub(crate) fn digest(body: &Value) -> Option<[u8; 32]> {
+    hash(body.get("messages")?.as_array()?.iter().rev().find(|m| m["role"] == "user")?)
 }
 
-/// The cut answers, in memory, as a name, a hash and an instant each. At most a few at once.
+/// Every user message's fingerprint: a harness asking again for the same turn carries the original
+/// goal somewhere in its history, whatever it appended (Hermes adds the partial answer and a nudge).
+fn digests(body: &Value) -> Vec<[u8; 32]> {
+    body.get("messages")
+        .and_then(Value::as_array)
+        .map(|m| m.iter().filter(|m| m["role"] == "user").filter_map(hash).collect())
+        .unwrap_or_default()
+}
+
+/// One cut answer waiting for its harness to ask again.
+pub(crate) struct Cut {
+    pub agent: String,
+    /// The turn's run: another turn is never the same ask.
+    pub run: Option<u64>,
+    pub digest: [u8; 32],
+    /// What the turn first asked, kept for the one send a press pays for: a harness's own second ask
+    /// carries the half answer and a nudge, and is never what is sent.
+    pub body: Value,
+    /// What the call named before any move, and what finally answered, with that account's address.
+    pub requested: String,
+    pub answered: String,
+    pub base_url: String,
+    pub pressed: bool,
+    /// Whether any text or tool call had reached the harness.
+    pub shown: bool,
+    /// Drops in a row before anything was shown.
+    pub drops: u8,
+    pub at: Instant,
+}
+
+/// The cut answers, in memory. At most a few at once, each gone with its turn, its Stop or its window.
 #[derive(Default)]
 pub struct Cuts {
     open: Mutex<Vec<Cut>>,
@@ -479,25 +580,26 @@ pub struct Cuts {
 const MAX_CUTS: usize = 16;
 
 impl Cuts {
-    pub(crate) fn record(&self, agent: &str, digest: [u8; 32], model: String, pressed: bool) {
+    pub(crate) fn record(&self, cut: Cut) {
         let window = self.window();
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        open.retain(|c| c.at.elapsed() < window && c.agent != agent);
+        open.retain(|c| c.at.elapsed() < window && c.agent != cut.agent);
         if open.len() >= MAX_CUTS {
             open.remove(0);
         }
-        open.push(Cut { agent: agent.into(), digest, model, pressed, at: Instant::now() });
+        open.push(cut);
     }
 
-    /// The cut this request asks again for, if there is one that is still open. Taken: it is used up
-    /// whether or not the person presses.
-    pub(crate) fn take(&self, agent: &str, digest: [u8; 32]) -> Option<(String, bool)> {
+    /// The cut this request asks again for, if it is still open. Taken: it is used up whether or not
+    /// the person presses. Another turn's request (a different run, or one that does not carry the
+    /// goal) is not it, and the cut is dropped.
+    pub(crate) fn take(&self, agent: &str, run: Option<u64>, body: &Value) -> Option<Cut> {
         let window = self.window();
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|c| c.at.elapsed() < window);
-        let i = open.iter().position(|c| c.agent == agent && c.digest == digest)?;
-        let c = open.remove(i);
-        Some((c.model, c.pressed))
+        let i = open.iter().position(|c| c.agent == agent)?;
+        let cut = open.remove(i);
+        (cut.run == run && digests(body).contains(&cut.digest)).then_some(cut)
     }
 
     /// Stop on one agent.

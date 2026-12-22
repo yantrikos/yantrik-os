@@ -163,6 +163,16 @@ impl Host {
 }
 
 impl Host {
+    /// The run of the turn the call behind `cancel` belongs to.
+    pub fn run_of(&self, cancel: &Arc<Cancel>) -> Option<u64> {
+        let state = self.lock();
+        let handle = Arc::downgrade(cancel);
+        state
+            .attached
+            .values()
+            .find_map(|h| h.in_flight.iter().find(|(_, f)| f.models.open.iter().any(|c| c.ptr_eq(&handle))).map(|(&r, _)| r))
+    }
+
     /// The one send a press paid for is about to answer: replace the half answer on the turn by the
     /// mark that exists for it, for Pi and Hermes alike. The journal refuses it after any action.
     pub fn restart_for_press(&self, cancel: &Arc<Cancel>) -> bool {
@@ -216,7 +226,10 @@ impl Host {
         if f.models.stopped || f.models.open.len() != 1 {
             return None;
         }
-        f.models.quiet = Some(Quiet { key: key.clone(), since, press });
+        // A run that already acted is never offered Try again, whatever this stream held; a store
+        // that cannot say counts as acted.
+        let acted = self.runs.current.get().is_none_or(|db| db.saw_action(run));
+        f.models.quiet = Some(Quiet { key: key.clone(), since, press: press.filter(|_| !acted) });
         Some(QuietGuard { host: self.clone(), name, run, key })
     }
 }
@@ -264,9 +277,12 @@ impl State {
         let press = self
             .attached
             .values_mut()
-            .flat_map(|h| h.in_flight.values_mut())
-            .find(|f| f.models.quiet.as_ref().is_some_and(|q| q.key == key))
-            .filter(|f| f.may_retry(host))
+            .flat_map(|h| h.in_flight.iter_mut())
+            .find(|(_, f)| f.models.quiet.as_ref().is_some_and(|q| q.key == key))
+            .filter(|(run, f)| {
+                f.may_retry(host) && host.runs.current.get().is_some_and(|db| !db.saw_action(**run))
+            })
+            .map(|(_, f)| f)
             .and_then(|f| f.models.quiet.as_mut())
             .and_then(|q| q.press.take());
         press.map(|p| p()).is_some()

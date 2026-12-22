@@ -159,3 +159,21 @@ fn a_replaced_half_answer_is_no_interruption_but_a_cut_of_the_replacement_still_
     delivered();
     assert!(!db.model_interrupted(1, &[]).unwrap(), "replaced, so no seam");
 }
+
+#[test]
+fn a_quiet_call_of_a_run_that_already_acted_gets_no_try_again_and_a_press_does_nothing() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (agent, _rx, mut msg, _) = begin(&h, "pi");
+    msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
+    rpc(&h, protocol::EVENT, msg).unwrap();
+    let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (_, _done) = h.model_call("pi", Some("held"), cancel.clone()).unwrap().unwrap();
+    assert_eq!(h.run_of(&cancel), Some(1));
+    let (pressed, press) = press_counter();
+    let _guard = h.quiet_line(&cancel, Instant::now(), Some(press)).unwrap();
+    let (line, key) = lines(&h, &agent);
+    assert!(line.unwrap().starts_with("No reply for"), "the line still says so");
+    assert_eq!(key, None, "no Try again after an action");
+    assert_eq!(pressed.load(Ordering::SeqCst), 0);
+}

@@ -18,6 +18,8 @@ struct Desk {
     lines: Mutex<Vec<(bool, Arc<Pressed>)>>,
     cleared: Arc<AtomicUsize>,
     private: AtomicBool,
+    run: std::sync::atomic::AtomicU64,
+    pick: Mutex<String>,
     restarts: AtomicUsize,
     restart_ok: AtomicBool,
 }
@@ -38,8 +40,13 @@ impl Accounts for Desk {
     }
     fn private_mode(&self) -> bool { self.private.load(Ordering::SeqCst) }
     fn asks_after_a_cut(&self) -> bool { true }
-    fn model_call(&self, _: &str, user: Option<&str>, cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
-        Ok(Some((user.unwrap().into(), Box::new(move || drop(cancel)))))
+    fn model_call(&self, _: &str, _: Option<&str>, cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
+        // The agent has a name of its own, never the person's text.
+        Ok(Some(("pi:main".into(), Box::new(move || drop(cancel)))))
+    }
+    fn picked_model(&self, _: &str) -> Result<String, Refusal> { Ok(self.pick.lock().unwrap().clone()) }
+    fn turn_of(&self, _: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
+        Some(self.run.load(Ordering::SeqCst))
     }
     fn cut_retry(&self, offer: ProviderOffer<'_>) -> Option<bool> {
         assert_eq!(offer.line, "The answer was cut off.");
@@ -75,6 +82,8 @@ fn rig() -> Rig {
         lines: Mutex::new(Vec::new()),
         cleared: Arc::new(AtomicUsize::new(0)),
         private: AtomicBool::new(false),
+        run: std::sync::atomic::AtomicU64::new(1),
+        pick: Mutex::new("home/qwen3:8b".into()),
         restarts: AtomicUsize::new(0),
         restart_ok: AtomicBool::new(true),
     });
@@ -226,7 +235,7 @@ fn stop_in_the_quiet_ends_it_and_the_next_ask_is_an_ordinary_one() {
     up.write_all(HEAD).unwrap();
     up.write_all(delta("1").as_bytes()).unwrap();
     wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    r.g.cancel_agent("q");
+    r.g.cancel_agent("pi:main");
     let text = all(&mut first);
     assert!(!text.contains("cut off"), "{text}");
     closed(&mut up);
@@ -257,7 +266,7 @@ fn private_after_a_press_sends_nothing() {
 #[test]
 fn a_press_never_sends_to_another_model() {
     let r = rig();
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
+    let (mut first, _) = ask(&r, "q", "picked");
     let mut up = upstream(&r.provider);
     up.write_all(HEAD).unwrap();
     up.write_all(delta("1").as_bytes()).unwrap();
@@ -265,25 +274,27 @@ fn a_press_never_sends_to_another_model() {
     press.press();
     all(&mut first);
     // The pick changed meanwhile.
-    let (mut second, _) = ask(&r, "q", "home/other");
+    *r.desk.pick.lock().unwrap() = "home/other".into();
+    let (mut second, _) = ask(&r, "q", "picked");
     let text = all(&mut second);
     assert!(text.contains("request_ended"), "{text}");
     nothing_arrives(&r);
 }
 
 #[test]
-fn a_cut_after_a_tool_call_began_is_left_alone_and_offers_nothing() {
+fn a_cut_after_a_tool_call_began_is_asked_about_like_any_other() {
     let r = rig();
     let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
     let mut up = upstream(&r.provider);
     up.write_all(HEAD).unwrap();
     up.write_all(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"x\"}}]}}]}\n\n").unwrap();
     drop(up);
-    let text = all(&mut first);
-    assert!(!text.contains("cut off"), "{text}");
-    let (_second, _) = ask(&r, "q", "home/qwen3:8b");
-    let _ = upstream(&r.provider);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0, "no question after a tool call");
+    assert!(all(&mut first).ends_with(CUT_EVENT));
+    let (mut second, _) = ask(&r, "q", "home/qwen3:8b");
+    r.say.send(Some(false)).unwrap();
+    assert!(all(&mut second).contains("request_ended"));
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "held, not sent");
+    nothing_arrives(&r);
 }
 
 #[test]
@@ -304,4 +315,135 @@ fn an_answer_that_cannot_replace_the_half_one_is_never_written_after_it() {
     drop(up);
     let text = all(&mut second);
     assert!(!text.contains("\"31\"") && text.ends_with(CUT_EVENT), "joined text must never reach the harness: {text}");
+}
+
+fn ask_body(r: &Rig, body: serde_json::Value) -> (TcpStream, mpsc::Receiver<()>) {
+    let (mut client, server) = pair();
+    let (tx, done) = mpsc::channel();
+    let g = r.g.clone();
+    std::thread::spawn(move || {
+        g.handle(server);
+        let _ = tx.send(());
+    });
+    let body = body.to_string();
+    write!(client, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}", r.token, body.len()).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    (client, done)
+}
+
+/// What the provider is sent: the model's messages as it reads them.
+fn sent(provider: &TcpListener) -> (TcpStream, serde_json::Value) {
+    let start = Instant::now();
+    let mut s = loop {
+        if let Ok((s, _)) = provider.accept() { break s; }
+        assert!(start.elapsed() < Duration::from_secs(4), "provider never called");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    s.set_nonblocking(false).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let request = crate::http::read_request(&mut s).unwrap();
+    let body = serde_json::from_slice(&request.body).unwrap();
+    (s, body)
+}
+
+#[test]
+fn hermes_continuing_a_cut_answer_by_itself_is_held_and_the_original_is_what_a_press_sends() {
+    let r = rig();
+    let goal = serde_json::json!({"role":"user","content":"count to 400"});
+    let first = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[goal]});
+    let (mut c1, _) = ask_body(&r, first);
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30").as_bytes()).unwrap();
+    drop(up);
+    assert!(all(&mut c1).ends_with(CUT_EVENT));
+    // Hermes's own continuation: the partial answer and a nudge, a different last message.
+    let second = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        goal,
+        {"role":"assistant","content":"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"},
+        {"role":"user","content":"[System: The previous response was cut off by a network error. Continue.]"}]});
+    let (mut c2, _) = ask_body(&r, second);
+    nothing_arrives(&r);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "held for the person, not sent by itself");
+    r.say.send(Some(true)).unwrap();
+    let (mut up, body) = sent(&r.provider);
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1, "the original, with no partial answer and no nudge: {body}");
+    assert_eq!(body["messages"][0]["content"], "count to 400");
+    finish_answer(&mut up, "1 2 3 4");
+    drop(up);
+    assert!(all(&mut c2).contains("1 2 3 4"));
+}
+
+#[test]
+fn a_drop_before_anything_was_shown_is_the_harnesses_own_retry_once_and_the_second_is_asked_about() {
+    let r = rig();
+    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    up.write_all(HEAD).unwrap();
+    drop(up); // closed before a byte of answer
+    assert!(all(&mut c1).ends_with(CUT_EVENT));
+    // The harness's own retry goes through, without a question.
+    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
+    up.write_all(HEAD).unwrap();
+    drop(up); // and drops again, still before anything was shown
+    all(&mut c2);
+    let (mut c3, _) = ask(&r, "q", "home/qwen3:8b");
+    nothing_arrives(&r);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "the second drop is asked about");
+    r.say.send(Some(false)).unwrap();
+    assert!(all(&mut c3).contains("request_ended"));
+}
+
+#[test]
+fn another_turn_with_the_same_words_is_not_the_cut_ask() {
+    let r = rig();
+    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1").as_bytes()).unwrap();
+    drop(up);
+    all(&mut c1);
+    r.desk.run.store(2, Ordering::SeqCst);
+    let (_c2, _) = ask(&r, "q", "home/qwen3:8b");
+    let _ = upstream(&r.provider);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_press_before_the_provider_has_answered_ends_the_wait_and_the_ask_that_follows_goes_once() {
+    let r = rig();
+    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
+    let up = upstream(&r.provider); // accepted, never answered
+    let (can_retry, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    assert!(can_retry);
+    press.press();
+    let text = all(&mut c1);
+    assert!(text.starts_with("HTTP/1.1 502") && text.contains("cut off"), "{text}");
+    drop(up);
+    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    finish_answer(&mut up, "ok");
+    drop(up);
+    assert!(all(&mut c2).contains("ok"));
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0, "the press was the answer");
+}
+
+#[test]
+fn a_press_that_cannot_reach_the_provider_is_a_plain_end_not_a_status_the_harness_retries_on() {
+    let r = rig();
+    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1").as_bytes()).unwrap();
+    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    press.press();
+    all(&mut c1);
+    // The provider is gone: nothing listens.
+    let mut r = r;
+    r.provider = TcpListener::bind("127.0.0.1:0").unwrap(); // the old address is closed now
+    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
+    let text = all(&mut c2);
+    assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
 }

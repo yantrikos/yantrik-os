@@ -105,6 +105,10 @@ impl Accounts for Provider {
         self.held.as_ref()?.host.wait_for_cut_retry(offer.cancel, offer.line, offer.send_window, offer.connected)
     }
 
+    fn turn_of(&self, cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
+        self.held.as_ref()?.host.run_of(cancel?)
+    }
+
     fn answer_restarted(&self, cancel: &Arc<dyn Fn() + Send + Sync>) -> bool {
         self.held.as_ref().is_some_and(|h| h.host.restart_for_press(cancel))
     }

@@ -16,8 +16,14 @@ pub(crate) struct Call {
     cancel: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     sockets: Arc<CutFlag>,
     agent: OnceLock<String>,
-    /// `<account>/<model>` the one send after a personal press must go to, and no other.
-    pinned: OnceLock<String>,
+    /// What the one send after a personal press must go to, and nothing else.
+    pinned: OnceLock<Pin>,
+    /// What this call named before any move (`<account>/<model>`).
+    requested: OnceLock<String>,
+    /// How many drops in a row before anything was shown this call is the harness's ordinary retry of.
+    chain: OnceLock<u8>,
+    /// The request as the harness sent it, before the gateway rewrote it for an account.
+    original: OnceLock<serde_json::Value>,
     /// The sockets of this call's upstream send alone, so a quiet or cut answer can be ended
     /// without closing the harness's own connection.
     upstream: Mutex<Option<Arc<CutFlag>>>,
@@ -80,6 +86,9 @@ impl Gateway {
             cancel: OnceLock::new(),
             agent: OnceLock::new(),
             pinned: OnceLock::new(),
+            requested: OnceLock::new(),
+            chain: OnceLock::new(),
+            original: OnceLock::new(),
             upstream: Mutex::new(None),
             sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
             waiting: Mutex::default(), changed: Condvar::new(),
@@ -138,25 +147,62 @@ pub(crate) fn upstream_flag() -> Arc<CutFlag> {
 }
 
 
-/// Pin the call to one `<account>/<model>`: what a personal press may send to.
-pub(crate) fn end_upstream_of_current() {
+/// What a personal press may send to: the model the call named, the one that answered, and where.
+#[derive(Clone, Debug)]
+pub(crate) struct Pin {
+    pub requested: String,
+    pub answered: String,
+    pub base_url: String,
+}
+
+pub(crate) fn pin(pin: Pin) {
     if let Some(call) = current() {
-        call.cut_upstream();
+        let _ = call.pinned.set(pin);
     }
 }
 
-pub(crate) fn pin(id: String) {
-    if let Some(call) = current() {
-        let _ = call.pinned.set(id);
-    }
+pub(crate) fn pinned() -> Option<Pin> {
+    current().and_then(|c| c.pinned.get().cloned())
 }
 
 pub(crate) fn agent() -> Option<String> {
     current().and_then(|c| c.agent.get().cloned())
 }
 
-pub(crate) fn pinned() -> Option<String> {
-    current().and_then(|c| c.pinned.get().cloned())
+pub(crate) fn note_requested(id: String) {
+    if let Some(call) = current() {
+        let _ = call.requested.set(id);
+    }
+}
+
+pub(crate) fn requested() -> Option<String> {
+    current().and_then(|c| c.requested.get().cloned())
+}
+
+pub(crate) fn note_original(body: serde_json::Value) {
+    if let Some(call) = current() {
+        let _ = call.original.set(body);
+    }
+}
+
+pub(crate) fn original() -> Option<serde_json::Value> {
+    current().and_then(|c| c.original.get().cloned())
+}
+
+pub(crate) fn note_chain(drops: u8) {
+    if let Some(call) = current() {
+        let _ = call.chain.set(drops);
+    }
+}
+
+pub(crate) fn chain() -> u8 {
+    current().and_then(|c| c.chain.get().copied()).unwrap_or(0)
+}
+
+pub(crate) fn end_upstream_of_current() {
+    if let Some(call) = current() {
+        call.cut_upstream();
+    }
 }
 
 pub(crate) fn current() -> Option<Arc<Call>> {

@@ -489,7 +489,10 @@ class PiMind(Handler):
             if kind == "auto_retry_start" or (kind == "agent_end" and event.get("willRetry")):
                 self._retrying = True
                 self._settle_by = None
-            starts = kind == "message_start" and (event.get("message") or {}).get("role") == "assistant"
+            message = event.get("message") or {}
+            # A failed message is not a new answer: when nobody presses, the half answer stays.
+            starts = (kind == "message_start" and message.get("role") == "assistant"
+                      and message.get("stopReason") != "error")
             if self._retrying and self._had_tool and not self._error:
                 # The extension aborts synchronously inside Pi as well. Never
                 # replay the prompt or continue from a possibly executed call.

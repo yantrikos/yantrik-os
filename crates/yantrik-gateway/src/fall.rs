@@ -265,7 +265,7 @@ impl Gateway {
     }
 
     /// Write the lane's answer back, naming who gave it.
-    pub(crate) fn finish_fall(&self, fall: Fall, target: &Target, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
+    pub(crate) fn finish_fall(&self, fall: Fall, target: &Target, out: &mut impl Write, call: &mut Call, body: &serde_json::Value) -> Result<(), Refusal> {
         call.status = fall.reply.status;
         // The status the account gave stays in the row, which `status` (the lane's) cannot hold. A
         // call another account answered is an ordinary answered call, with its move in the row.
@@ -279,7 +279,12 @@ impl Gateway {
         let answered = format!("{}/{}", fall.lane.account, fall.lane.model);
         let asked = format!("{}/{}", target.account, target.model);
         let _ = http::write_head_with(out, fall.reply.status, &fall.reply.content_type, &[(ANSWERED_BY, &answered), (FELL_FROM, &asked)]);
-        crate::server::pump(fall.reply.body, out, call);
+        // The answer of the other account or the private lane is watched like any other.
+        let (reply, watched) = self.watch(&call.harness.clone(), &fall.lane, fall.reply);
+        crate::server::pump(reply.body, out, call);
+        if let Some(note) = watched {
+            self.after_stream(&note, &fall.lane, body, call);
+        }
         if call.outcome != fell && !fell.is_empty() {
             call.outcome = format!("{fell}+{}", call.outcome);
         }

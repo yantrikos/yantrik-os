@@ -138,6 +138,7 @@ impl RunStore {
                 )?
                 .exists([run])?)
         })
-        .unwrap_or(false)
+        // A store that cannot say counts as acted: no button on a guess.
+        .unwrap_or(true)
     }
 }

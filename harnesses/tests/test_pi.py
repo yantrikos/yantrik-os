@@ -404,6 +404,14 @@ class PiRetryTests(unittest.TestCase):
         self.assertIsNone(self.mind._provider_error)
         self.assertFalse(self.commands)
 
+    def test_a_failed_message_does_not_erase_the_half_answer(self):
+        # Nobody pressed: Pi's retry came back as an error message, and what was shown stays.
+        self.delta("1 2")
+        self.delta(" 3")
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant", "stopReason": "error"}})
+        self.assertEqual([p.get("delta", p.get("event")) for p in self.calls], ["1 2", " 3"])
+
     def test_provider_retry_without_a_desktop_restart(self):
         self.retry(False)
 

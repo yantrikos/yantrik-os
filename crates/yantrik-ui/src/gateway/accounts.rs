@@ -46,6 +46,10 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         crate::wire::harness::host()?.wait_for_cut_retry(offer.cancel, offer.line, offer.send_window, offer.connected)
     }
 
+    fn turn_of(&self, cancel: Option<&std::sync::Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
+        crate::wire::harness::host()?.run_of(cancel?)
+    }
+
     fn answer_restarted(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) -> bool {
         crate::wire::harness::host().is_some_and(|host| host.restart_for_press(cancel))
     }

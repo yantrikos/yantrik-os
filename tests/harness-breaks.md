@@ -64,3 +64,5 @@ The stall row and the reset row now earn their points the same way the provider 
 
 The fixture plays the harness asking again for both Pi and Hermes. Pi does that by itself after a cut. Hermes does it before its first text, and not after it (`_handle_stream_error`); a Hermes turn that does not ask again simply ends with the error, with no button, so no Try again is shown for it. Y's walk on 541 settles it with the real adapters.
 
+Round 2 (review of 854152a): a cut is kept by agent and run, with what the turn first asked; the harness's own second ask (Hermes's carries the partial answer and a nudge) is held, and the original is what a press sends. A drop before anything was shown is the harness's own retry once; the second is asked about. Only whole events are forwarded and a cut leaves no half event. The quiet line also starts before response headers. Known limit: Pi's adapter fails a turn after `silence_timeout` (420 s) with no Pi event, so "nothing is cut by itself" holds to 7 minutes for Pi only. A cut of a background call in the turn (Pi's compaction) is another ask and is dropped, not held, because it does not carry the turn's goal.
+

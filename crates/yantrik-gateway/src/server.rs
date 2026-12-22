@@ -16,6 +16,7 @@ use crate::log::{Call, CallLog};
 use crate::policy::{self, Decision, Refusal, Sharing, Target};
 use crate::route;
 use crate::tokens::{Grant, Tokens};
+use crate::quiet::SendWatch;
 use crate::upstream::Upstream;
 
 pub use crate::usage::usage;
@@ -74,6 +75,10 @@ pub trait Accounts: Send + Sync {
     /// The press sent a new request and its first answer byte is about to reach the harness: the
     /// half answer on the turn is replaced by it (`reply_restarted`), never joined to it.
     /// False when it could not be done: the new answer is then not written either (never joined).
+    /// The run of the turn the call behind `cancel` belongs to: a cut belongs to one turn.
+    fn turn_of(&self, _cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
+        None
+    }
     fn answer_restarted(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) -> bool {
         true
     }
@@ -381,7 +386,7 @@ impl Gateway {
         if self.accounts.private_mode() || crate::interrupt::cancelled() {
             return Err(policy::paused());
         }
-        let body: Value = serde_json::from_slice(&req.body)
+        let mut body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
         let user = body.get("messages").and_then(Value::as_array)
             .and_then(|m| m.iter().rev().find(|v| v["role"] == "user"))
@@ -395,11 +400,17 @@ impl Gateway {
         };
         crate::interrupt::identify(agent.clone());
         // A harness asking again for an answer that was cut off is held for the person's press.
-        self.after_cut(grant, req, &agent, &body)?;
+        self.after_cut(grant, req, &agent, &mut body)?;
+        crate::interrupt::note_original(body.clone());
         let mut observed = crate::interrupt::Delivery {
             out, done: false, stream: false, body: false, marker: false, failed: false, line: Vec::new(),
         };
-        let result = self.forward(grant, req, &mut observed, call, body);
+        let mut result = self.forward(grant, req, &mut observed, call, body);
+        // One press, one send: when it could not be made, the harness is told plainly and not in a
+        // status it retries on its own, which would be a send nobody pressed for.
+        if crate::interrupt::pinned().is_some() && result.as_ref().is_err_and(|r| r.status == 429 || r.status >= 500) {
+            result = Err(crate::recovery::stopped("The request could not be sent again. Nothing more was sent."));
+        }
         if !crate::interrupt::cancelled() && !observed.failed &&
             (result.is_err() || !call.ok() || (observed.body && (!observed.stream || observed.done)
                 && !call.outcome.ends_with("upstream_cut_off") && !call.outcome.ends_with("harness_left")))
@@ -417,7 +428,9 @@ impl Gateway {
             call.model = r.model.clone();
         })?;
         let to_lane = routed.lane_for.is_some();
-        self.check_pin(&routed.target, to_lane)?;
+        // What the call named, before any move: what a cut keeps and a press must meet again.
+        crate::interrupt::note_requested(format!("{}/{}", call.account, call.model));
+        self.check_requested_named(&call.account, &call.model)?;
         let (mut asked, mut target) = (routed.asked, routed.target);
         if let Some(meant) = routed.lane_for {
             // The log keeps which model answered, and which account it was meant for.
@@ -437,8 +450,6 @@ impl Gateway {
         // Know before sending what the day can take: moved to a model with room, or refused at once.
         if !to_lane {
             if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
-                // A press sends to the model that was answering: a day that cannot take it ends here.
-                self.check_pin(&sibling, true)?;
                 call.moved_from = Some(format!("{}/{}", target.account, target.model));
                 call.moved_why.get_or_insert_with(|| "day".into());
                 (named, asked, target) = (moved_to.clone(), moved_to, sibling);
@@ -458,6 +469,7 @@ impl Gateway {
             target.efforts = Vec::new();
         }
         // What a fall would send to the private lane, kept before this account's own rewriting.
+        self.check_answered(&target)?;
         let pinned = crate::interrupt::pinned().is_some();
         let pristine = (!to_lane && !pinned && self.can_move(&target)).then(|| body.clone());
         let effort = body::rewrite(&mut body, &target)?;
@@ -476,15 +488,24 @@ impl Gateway {
         }
         // The one place the call is fitted to the account before it is sent (and once more on a 413).
         let bytes = self.fit_before_send(grant, &named, &target, &mut body, call)?;
+        let quiet = self.watch_send(&grant.harness, &target);
         let sent = match pristine.as_ref().map(|p| self.skip_dead(grant, &named, &target, p, call)).transpose()?.flatten() {
             Some(fall) => Err(fall),
             None => Ok(self.upstream.chat(&target.base_url, target.key.as_deref(), &bytes)),
         };
+        if quiet.is_some_and(SendWatch::finish) {
+            // Quiet before any answer, and the person pressed Try again: the call is ended and the
+            // harness asks again, to be sent once.
+            call.outcome = "quiet_ended".into();
+            self.keep_cut(&target, &body, false, true);
+            return Err(Refusal::new(502, "answer_cut", "Connection lost: the answer was cut off."));
+        }
         let mut reply = match sent {
-            Err(fall) => return self.finish_fall(fall, &target, out, call),
+            Err(fall) => return self.finish_fall(fall, &target, out, call, &body),
             Ok(Ok(reply)) => reply,
+            Ok(Err(u)) if pinned => return Err(crate::recovery::stopped(&format!("{} Nothing was sent again.", u.message))),
             Ok(Err(u)) => match pristine.as_ref().map(|p| self.fall(grant, &named, &target, p, call, crate::fall::Cause::unreachable())).transpose()?.flatten() {
-                Some(fall) => return self.finish_fall(fall, &target, out, call),
+                Some(fall) => return self.finish_fall(fall, &target, out, call, &body),
                 None => return Err(Refusal::new(502, u.code, u.message)),
             },
         };
@@ -518,7 +539,7 @@ impl Gateway {
         if reply.status == 413 {
             reply = match self.refit_after_413(grant, &named, &target, pristine.as_ref(), &mut body, call, reply)? {
                 crate::fit::Refit::Sent(r) => r,
-                crate::fit::Refit::Fell(fall) => return self.finish_fall(fall, &target, out, call),
+                crate::fit::Refit::Fell(fall) => return self.finish_fall(fall, &target, out, call, &body),
             };
         }
         // An answer that is not an outage means the account is back, whatever happens to the wait
@@ -530,7 +551,7 @@ impl Gateway {
         if let Some(p) = &pristine {
             if crate::fall::outage(reply.status) || reply.status == 429 {
                 if let Some(fall) = self.fall(grant, &named, &target, p, call, crate::fall::Cause::answered(&reply))? {
-                    return self.finish_fall(fall, &target, out, call);
+                    return self.finish_fall(fall, &target, out, call, &body);
                 }
             } else {
                 self.health.recovered(&target.account);
@@ -551,13 +572,14 @@ impl Gateway {
         extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
         let content_type = reply.content_type.clone();
-        let (reply, watched) = self.watch(grant, &target, reply);
+        let (reply, watched) = self.watch(&grant.harness, &target, reply);
         self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
+        let watched_it = watched.is_some();
         if let Some(note) = watched {
             self.after_stream(&note, &target, &body, call);
         }
         self.learn_spent(&target, call);
-        if pristine.is_some() {
+        if pristine.is_some() && !watched_it {
             crate::fall::say_cut(out, &content_type, call);
         }
         Ok(())
