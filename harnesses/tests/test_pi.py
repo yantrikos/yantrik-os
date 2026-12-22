@@ -162,14 +162,14 @@ class PiHarnessTests(unittest.TestCase):
         self.assertTrue(any(c.get("type") == "abort" for c in self.commands()))
         self.assertEqual(len(self.desktop.closes_for(working)), 1)
 
-    def test_new_becomes_pis_own_new_session(self):
+    def test_new_ends_pi_and_the_next_message_starts_another(self):
         self.start("text")
-        first = self.desktop.ask("hello")
-        self.desktop.wait_closed(first)
-        turn = self.desktop.ask("/new")
-        self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
-        self.assertTrue(wait_for(
-            lambda: any(c.get("type") == "new_session" for c in self.commands()), timeout=3))
+        self.desktop.wait_closed(self.desktop.ask("hello"))
+        for _ in range(3):
+            self.assertEqual(self.desktop.wait_closed(self.desktop.ask("/new"))[1], "complete")
+            self.assertFalse(any(c.get("type") == "new_session" for c in self.commands()))
+            again = self.desktop.ask("hello again")
+            self.assertEqual(self.desktop.wait_closed(again, timeout=8)[1], "complete")
 
     def test_pi_exiting_mid_turn_fails_the_turn_with_a_sentence(self):
         self.start("exit")
