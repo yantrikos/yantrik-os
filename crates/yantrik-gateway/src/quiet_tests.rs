@@ -1,0 +1,267 @@
+use super::*;
+use std::sync::mpsc;
+
+fn delta(s: &str) -> String {
+    format!("data: {}\n\n", serde_json::json!({"choices":[{"delta":{"content":s}}]}))
+}
+
+#[test]
+fn keep_alives_and_empty_chunks_are_not_an_answer() {
+    let mut scan = Scan::default();
+    assert!(!scan.feed(b": keep-alive\n\n"));
+    assert!(!scan.feed(b"data:\n\n"));
+    assert!(!scan.feed(b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n"));
+    assert!(!scan.feed(b"data: {}\n\n"));
+    assert!(!scan.feed(b"event: ping\n\n"));
+    // A line split across reads is one line.
+    assert!(!scan.feed(b"data: {\"choices\":[{\"delta\":{\"con"));
+    assert!(scan.feed(b"tent\":\"1\"}}]}\n\n"));
+    assert!(scan.feed(delta("2").as_bytes()));
+    assert!(!scan.finished && !scan.tools);
+    assert!(scan.feed(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n"), "thinking is bytes");
+    assert!(scan.feed(b"data: [DONE]\n\n") && scan.finished);
+}
+
+#[test]
+fn a_tool_call_is_remembered() {
+    let mut scan = Scan::default();
+    assert!(scan.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n"));
+    assert!(scan.tools);
+}
+
+struct Spy {
+    lines: Mutex<Vec<(Instant, bool, Arc<Pressed>)>>,
+    cleared: Arc<AtomicU64>,
+}
+
+struct Guard(Arc<AtomicU64>);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl crate::Accounts for Spy {
+    fn models(&self) -> Vec<crate::ModelInfo> { Vec::new() }
+    fn target(&self, _: &str, _: &str) -> Result<crate::Target, crate::Refusal> { unreachable!() }
+    fn private_mode(&self) -> bool { false }
+    fn quiet_line(&self, q: QuietCall) -> Option<Box<dyn Send>> {
+        self.lines.lock().unwrap().push((q.since, q.can_retry, q.press));
+        Some(Box::new(Guard(self.cleared.clone())))
+    }
+}
+
+/// A provider that writes what it is told and stops, errors or ends when it is told.
+struct Pipe(mpsc::Receiver<Option<Vec<u8>>>);
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.recv() {
+            Ok(Some(b)) => {
+                buf[..b.len()].copy_from_slice(&b);
+                Ok(b.len())
+            }
+            Ok(None) => Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset")),
+            Err(_) => Ok(0),
+        }
+    }
+}
+
+fn watch(first_ms: u64, between_ms: u64, after_text: bool) -> (Watched, Arc<Note>, mpsc::Sender<Option<Vec<u8>>>, Arc<Spy>) {
+    let (tx, rx) = mpsc::channel();
+    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)) });
+    let cfg = Quiet {
+        patience: Patience { first: Duration::from_millis(first_ms), between: Duration::from_millis(between_ms) },
+        accounts: spy.clone(),
+        cancel: Arc::new(|| {}),
+        retries_after_text: after_text,
+        replaces: false,
+        connected: Arc::new(|| true),
+        end_upstream: Arc::new(|| {}),
+        cancelled: Arc::new(|| false),
+    };
+    let (w, note) = Watched::new(Box::new(Pipe(rx)), cfg);
+    (w, note, tx, spy)
+}
+
+fn read_some(w: &mut Watched) -> String {
+    let mut buf = [0u8; 4096];
+    let n = w.read(&mut buf).unwrap();
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+fn rest(w: &mut Watched) -> String {
+    let mut text = String::new();
+    w.read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn a_connection_reset_ends_with_one_error_event_and_a_clean_end() {
+    let (mut w, note, tx, _) = watch(5_000, 5_000, true);
+    tx.send(Some(delta("1 2").into_bytes())).unwrap();
+    assert!(read_some(&mut w).contains("1 2"));
+    tx.send(None).unwrap();
+    let tail = rest(&mut w);
+    assert_eq!(tail, CUT_EVENT);
+    assert_eq!(note.end(), Some(End::ProviderCut));
+    assert_eq!(End::ProviderCut.outcome(), "upstream_cut_off");
+}
+
+#[test]
+fn a_clean_close_before_the_end_is_a_cut_and_a_finished_stream_is_not() {
+    let (mut w, note, tx, _) = watch(5_000, 5_000, true);
+    tx.send(Some(delta("1").into_bytes())).unwrap();
+    drop(tx);
+    let all = rest(&mut w);
+    assert!(all.ends_with(CUT_EVENT), "{all}");
+    assert_eq!(note.end(), Some(End::ProviderCut));
+
+    let (mut w, note, tx, _) = watch(5_000, 5_000, true);
+    tx.send(Some(format!("{}data: [DONE]\n\n", delta("1")).into_bytes())).unwrap();
+    drop(tx);
+    let all = rest(&mut w);
+    assert!(!all.contains("cut off"), "{all}");
+    assert_eq!(note.end(), Some(End::Finished));
+    assert_eq!(End::Finished.outcome(), "");
+}
+
+#[test]
+fn a_cut_after_a_tool_call_began_is_left_as_it_always_was() {
+    let (mut w, note, tx, _) = watch(5_000, 5_000, true);
+    tx.send(Some(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n".to_vec())).unwrap();
+    assert!(read_some(&mut w).contains("tool_calls"));
+    tx.send(None).unwrap();
+    let mut buf = [0u8; 64];
+    assert!(w.read(&mut buf).is_err(), "no error event, no second try offered");
+    assert!(note.tools.load(Ordering::SeqCst));
+}
+
+fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(started.elapsed() < Duration::from_secs(3), "never happened");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn quiet_says_so_after_the_threshold_and_goes_away_when_bytes_come() {
+    let (mut w, note, tx, spy) = watch(5_000, 120, true);
+    tx.send(Some(delta("1").into_bytes())).unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        w.read_to_string(&mut all).unwrap();
+        all
+    });
+    let (since, can_retry, _) = wait_for(|| spy.lines.lock().unwrap().first().map(|l| (l.0, l.1, ())));
+    assert!(can_retry, "Pi asks again by itself");
+    assert!(since.elapsed() >= Duration::from_millis(100), "the count starts at the last answer byte");
+    assert_eq!(spy.cleared.load(Ordering::SeqCst), 0, "still quiet");
+    tx.send(Some(format!("{}data: [DONE]\n\n", delta("2")).into_bytes())).unwrap();
+    drop(tx);
+    let text = reader.join().unwrap();
+    assert!(text.contains("\"2\""), "the answer goes on: {text}");
+    assert_eq!(spy.lines.lock().unwrap().len(), 1, "one line, not one per check");
+    assert_eq!(spy.cleared.load(Ordering::SeqCst), 1, "the line went away");
+    assert_eq!(note.end(), Some(End::Finished));
+}
+
+#[test]
+fn upstream_keep_alives_do_not_reset_the_count() {
+    let (mut w, _note, tx, spy) = watch(5_000, 150, true);
+    tx.send(Some(delta("1").into_bytes())).unwrap();
+    read_some(&mut w);
+    let feeder = tx.clone();
+    std::thread::spawn(move || {
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(50));
+            if feeder.send(Some(b": ping\n\n".to_vec())).is_err() {
+                return;
+            }
+        }
+    });
+    let started = Instant::now();
+    while spy.lines.lock().unwrap().is_empty() {
+        // Each read returns the comment; the count still runs.
+        let _ = read_some(&mut w);
+        assert!(started.elapsed() < Duration::from_secs(2), "never called quiet");
+    }
+    assert!(started.elapsed() < Duration::from_millis(900));
+}
+
+#[test]
+fn the_first_byte_may_take_longer_than_the_gap_between_bytes() {
+    let (mut w, _note, tx, spy) = watch(600, 100, true);
+    let late = tx.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        late.send(Some(delta("1").into_bytes())).unwrap();
+        late.send(Some(b"data: [DONE]\n\n".to_vec())).unwrap();
+    });
+    drop(tx);
+    let text = rest(&mut w);
+    assert!(text.contains("\"1\""));
+    assert!(spy.lines.lock().unwrap().is_empty(), "a slow first token is not called broken");
+    assert!(Patience::for_target(true).first > Duration::from_secs(75), "a 75 s local first token is not broken");
+    assert!(Patience::for_target(false).first <= Duration::from_secs(120), "told before Hermes's own cloud read timeout");
+}
+
+#[test]
+fn a_press_ends_the_quiet_call_with_the_error_event_and_marks_it_pressed() {
+    let (mut w, note, tx, spy) = watch(5_000, 100, true);
+    tx.send(Some(delta("1 2").into_bytes())).unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        w.read_to_string(&mut all).unwrap();
+        all
+    });
+    let press = wait_for(|| spy.lines.lock().unwrap().first().map(|l| l.2.clone()));
+    assert!(press.press(), "the first press counts");
+    assert!(!press.press(), "a second press does nothing");
+    let text = reader.join().unwrap();
+    assert!(text.starts_with(&delta("1 2")) && text.ends_with(CUT_EVENT), "{text}");
+    assert_eq!(note.end(), Some(End::QuietEnded));
+    assert!(note.pressed.load(Ordering::SeqCst));
+    drop(tx);
+}
+
+#[test]
+fn stop_ends_a_quiet_call_without_an_error_event_or_a_press() {
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let spy = Arc::new(Spy { lines: Mutex::new(Vec::new()), cleared: Arc::new(AtomicU64::new(0)) });
+    let flag = stop.clone();
+    let cfg = Quiet {
+        patience: Patience { first: Duration::from_millis(50), between: Duration::from_millis(50) },
+        accounts: spy.clone(),
+        cancel: Arc::new(|| {}),
+        retries_after_text: true,
+        replaces: false,
+        connected: Arc::new(|| true),
+        end_upstream: Arc::new(|| {}),
+        cancelled: Arc::new(move || flag.load(Ordering::SeqCst)),
+    };
+    let (mut w, note) = Watched::new(Box::new(Pipe(rx)), cfg);
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        let r = w.read_to_string(&mut all);
+        (all, r.is_err())
+    });
+    wait_for(|| spy.lines.lock().unwrap().first().map(|_| ()));
+    stop.store(true, Ordering::SeqCst);
+    let (text, failed) = reader.join().unwrap();
+    assert!(failed && !text.contains("cut off"));
+    assert_eq!(note.end(), Some(End::QuietEnded));
+    assert!(!note.pressed.load(Ordering::SeqCst));
+    drop(tx);
+}
+
+#[test]
+fn a_call_quiet_is_kept_alive_toward_the_harness_only_while_quiet() {
+    // The comment is what keeps Pi's own idle timer from firing a retry under the question. It is
+    // written by the call that is open, never by anything at rest.
+    assert!(KEEP_ALIVE < Duration::from_secs(300) && KEEP_ALIVE >= Duration::from_secs(30));
+}

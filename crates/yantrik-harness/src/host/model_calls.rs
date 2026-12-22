@@ -16,6 +16,8 @@ pub(super) struct Models {
     prompt: Option<(usize, [u8; 32])>,
     open: Vec<Weak<Cancel>>,
     offer: Option<retry::Offer>,
+    /// A call that has gone quiet: the turn's line counts, and Try again may be offered (#1888).
+    quiet: Option<retry::Quiet>,
     /// Hermes calls of this shell that have not ended, by the start they wrote. A call the gateway
     /// dropped without a delivery is gone from here, so its start counts as cut.
     legs: Vec<(Weak<Cancel>, i64)>,
@@ -29,6 +31,7 @@ impl Models {
             prompt: (!text.is_empty()).then(|| (text.len(), Sha256::digest(text).into())),
             open: Vec::new(),
             offer: None,
+            quiet: None,
             legs: Vec::new(),
             stopped: false,
         }
@@ -51,6 +54,7 @@ impl Models {
     pub(super) fn stop(&mut self) {
         self.stopped = true;
         self.offer = None;
+        self.quiet = None;
         for call in self.open.drain(..).filter_map(|c| c.upgrade()) {
             call();
         }

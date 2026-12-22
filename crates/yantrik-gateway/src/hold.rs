@@ -35,6 +35,8 @@ pub struct Holds {
     pub now: Arc<crate::now::Now>,
     /// The spent-quota cards waiting on the person ([`crate::cards`]).
     pub cards: crate::cards::Cards,
+    /// Answers cut or ended while quiet, waiting for their harness to ask again ([`crate::quiet`]).
+    pub cuts: crate::quiet::Cuts,
 }
 
 impl Default for Holds {
@@ -49,7 +51,7 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), day, now: Arc::default(), cards: Default::default() }
+        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), day, now: Arc::default(), cards: Default::default(), cuts: Default::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.

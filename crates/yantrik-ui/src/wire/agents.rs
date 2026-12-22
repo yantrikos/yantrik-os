@@ -595,7 +595,7 @@ fn publish_retry(g: &AgentsState, seen: &Seen) {
     }
     let agent = super::lens_queue::answering(host);
     let key = seen.retries.get(&agent).map(String::as_str).unwrap_or_default();
-    let line = seen.waiting.get(&agent).filter(|s| !key.is_empty() || s.as_str() == "Reconnecting…")
+    let line = seen.waiting.get(&agent).filter(|s| !key.is_empty() || s.as_str() == "Reconnecting…" || s.starts_with("No reply for"))
         .map(String::as_str).unwrap_or_default();
     if g.get_lens_retry_key() != key {
         g.set_lens_retry_label(retry_label(key).into());

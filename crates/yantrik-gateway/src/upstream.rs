@@ -65,7 +65,10 @@ impl Upstream for Http {
             .max_redirects(0)
             .max_idle_connections(0)
             .build();
-        let agent = yantrik_ml::interruptible_http(config, &cut);
+        // This send's own sockets: Stop and Private cut them with the call, and a quiet or cut answer
+        // can be ended on the provider side without closing the harness's connection.
+        let upstream_cut = crate::interrupt::upstream_flag();
+        let agent = yantrik_ml::interruptible_http(config, &upstream_cut);
         let mut req = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream");
         if let Some(k) = key.filter(|k| !k.is_empty()) {
             req = req.header("Authorization", format!("Bearer {k}"));

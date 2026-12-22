@@ -47,6 +47,10 @@ pub mod upstream;
 mod carry_on;
 mod interrupt;
 mod recovery;
+pub mod quiet;
+mod stall;
+#[cfg(test)]
+mod stall_tests;
 #[cfg(test)]
 mod interrupt_tests;
 mod day;

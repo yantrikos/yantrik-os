@@ -55,6 +55,28 @@ pub trait Accounts: Send + Sync {
         None
     }
 
+    /// Whether a person is there to press Try again for a cut answer. A gateway without one lets a
+    /// harness's own second ask through, as it always has.
+    fn asks_after_a_cut(&self) -> bool {
+        false
+    }
+    /// The same single question as [`Self::provider_retry`], for a harness asking again after its
+    /// answer was cut off ([`crate::quiet`]). `None` is "nobody to ask".
+    fn cut_retry(&self, _offer: ProviderOffer<'_>) -> Option<bool> {
+        None
+    }
+    /// A call has been quiet for its threshold: the turn's own line says so and counts, with Stop
+    /// and, when `can_retry`, Try again. The line goes away when the returned guard is dropped (bytes
+    /// came again, or the call ended). `None` when there is no such turn.
+    fn quiet_line(&self, _quiet: crate::quiet::QuietCall) -> Option<Box<dyn Send>> {
+        None
+    }
+    /// The press sent a new request and its first answer byte is about to reach the harness: the
+    /// half answer on the turn is replaced by it (`reply_restarted`), never joined to it.
+    /// False when it could not be done: the new answer is then not written either (never joined).
+    fn answer_restarted(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) -> bool {
+        true
+    }
     fn model_call(&self, _harness: &str, _user: Option<&str>, _cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
         Ok(None)
     }
@@ -371,7 +393,9 @@ impl Gateway {
         let Some((agent, delivered)) = tracked else {
             return self.forward(grant, req, out, call, body);
         };
-        crate::interrupt::identify(agent);
+        crate::interrupt::identify(agent.clone());
+        // A harness asking again for an answer that was cut off is held for the person's press.
+        self.after_cut(grant, req, &agent, &body)?;
         let mut observed = crate::interrupt::Delivery {
             out, done: false, stream: false, body: false, marker: false, failed: false, line: Vec::new(),
         };
@@ -393,6 +417,7 @@ impl Gateway {
             call.model = r.model.clone();
         })?;
         let to_lane = routed.lane_for.is_some();
+        self.check_pin(&routed.target, to_lane)?;
         let (mut asked, mut target) = (routed.asked, routed.target);
         if let Some(meant) = routed.lane_for {
             // The log keeps which model answered, and which account it was meant for.
@@ -412,6 +437,8 @@ impl Gateway {
         // Know before sending what the day can take: moved to a model with room, or refused at once.
         if !to_lane {
             if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
+                // A press sends to the model that was answering: a day that cannot take it ends here.
+                self.check_pin(&sibling, true)?;
                 call.moved_from = Some(format!("{}/{}", target.account, target.model));
                 call.moved_why.get_or_insert_with(|| "day".into());
                 (named, asked, target) = (moved_to.clone(), moved_to, sibling);
@@ -431,7 +458,8 @@ impl Gateway {
             target.efforts = Vec::new();
         }
         // What a fall would send to the private lane, kept before this account's own rewriting.
-        let pristine = (!to_lane && self.can_move(&target)).then(|| body.clone());
+        let pinned = crate::interrupt::pinned().is_some();
+        let pristine = (!to_lane && !pinned && self.can_move(&target)).then(|| body.clone());
         let effort = body::rewrite(&mut body, &target)?;
         call.effort = effort.map(|e| e.as_str().to_string());
         // What this model is known to refuse goes before the first send: from the model's caps, or
@@ -460,6 +488,10 @@ impl Gateway {
                 None => return Err(Refusal::new(502, u.code, u.message)),
             },
         };
+        if pinned && !(200..300).contains(&reply.status) {
+            // One press, one send: a refusal of it is the harness's plain answer, not another wait.
+            return Err(crate::recovery::stopped("The provider still refused the request. Nothing was sent again."));
+        }
         if reply.status == 400 {
             reply = self.resend_without_refused(grant, &named, &target, &mut body, reply, call)?;
         }
@@ -519,7 +551,11 @@ impl Gateway {
         extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
         let content_type = reply.content_type.clone();
+        let (reply, watched) = self.watch(grant, &target, reply);
         self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
+        if let Some(note) = watched {
+            self.after_stream(&note, &target, &body, call);
+        }
         self.learn_spent(&target, call);
         if pristine.is_some() {
             crate::fall::say_cut(out, &content_type, call);

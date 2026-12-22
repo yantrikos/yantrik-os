@@ -32,6 +32,7 @@ pub(super) enum Fault {
 }
 use Fault::*;
 pub(super) mod recovery;
+pub(super) mod stalled;
 
 const FIRST: &str = "cloud/first";
 const NEXT: &str = "home/second";
@@ -94,6 +95,18 @@ impl Accounts for Provider {
         self.held.as_ref()?.host.wait_for_model_retry(
             offer.cancel, offer.line, offer.shorten, offer.send_window, offer.connected,
         )
+    }
+
+    fn asks_after_a_cut(&self) -> bool {
+        self.held.is_some()
+    }
+
+    fn cut_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
+        self.held.as_ref()?.host.wait_for_cut_retry(offer.cancel, offer.line, offer.send_window, offer.connected)
+    }
+
+    fn answer_restarted(&self, cancel: &Arc<dyn Fn() + Send + Sync>) -> bool {
+        self.held.as_ref().is_some_and(|h| h.host.restart_for_press(cancel))
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -196,8 +209,10 @@ impl Upstream for Provider {
         }
         let delta = |s: &str| format!("data: {}\n\n", json!({"choices":[{"delta":{"content":s}}]}));
         let first = Cursor::new(delta("Ready").into_bytes());
+        // A press's one new send may be answered whole (the recovering row) or cut again (the permanent one).
+        let again = self.held.as_ref().is_some_and(|h| h.recovers) && calls.len() == 2;
         let body: Box<dyn Read + Send> = match self.fault {
-            Stall | Reset => Box::new(first.chain(Cut(self.fault))),
+            Stall | Reset if !again => Box::new(first.chain(Cut(self.fault))),
             _ => Box::new(first.chain(Cursor::new(b"data: [DONE]\n\n"))),
         };
         Ok(Reply {

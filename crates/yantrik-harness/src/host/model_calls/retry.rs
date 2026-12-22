@@ -11,6 +11,34 @@ pub(super) struct Offer {
     press: Option<Sender<()>>,
 }
 
+/// A call with no answer byte for its threshold. It lives while the gateway holds the call quiet
+/// and goes with the guard: no clock, no timer, no sweep.
+pub(super) struct Quiet {
+    key: String,
+    since: Instant,
+    /// Try again, when the harness will ask again by itself and no tool call had begun.
+    press: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Held by the gateway for as long as the call is quiet. Dropping it takes the line away.
+pub struct QuietGuard {
+    host: Host,
+    name: String,
+    run: u64,
+    key: String,
+}
+
+impl Drop for QuietGuard {
+    fn drop(&mut self) {
+        let mut state = self.host.lock();
+        if let Some(f) = state.attached.get_mut(&self.name).and_then(|h| h.in_flight.get_mut(&self.run)) {
+            if f.models.quiet.as_ref().is_some_and(|q| q.key == self.key) {
+                f.models.quiet = None;
+            }
+        }
+    }
+}
+
 impl Flight {
     fn may_retry(&self, host: &Host) -> bool {
         !self.models.stopped
@@ -32,6 +60,31 @@ impl Host {
         cancel: &Arc<Cancel>,
         line: &str,
         shorten: bool,
+        send_window: std::ops::Range<Instant>,
+        connected: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        self.wait_for_press(cancel, line, shorten, false, send_window, connected)
+    }
+
+    /// The same one question for a harness that is asking again after its answer was cut off. A turn
+    /// whose journal shows an action (a tool call, a request, a desktop action) is never offered it:
+    /// asking again must not do anything twice.
+    pub fn wait_for_cut_retry(
+        &self,
+        cancel: &Arc<Cancel>,
+        line: &str,
+        send_window: std::ops::Range<Instant>,
+        connected: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        self.wait_for_press(cancel, line, false, true, send_window, connected)
+    }
+
+    fn wait_for_press(
+        &self,
+        cancel: &Arc<Cancel>,
+        line: &str,
+        shorten: bool,
+        after_cut: bool,
         send_window: std::ops::Range<Instant>,
         connected: &dyn Fn() -> bool,
     ) -> Option<bool> {
@@ -63,6 +116,7 @@ impl Host {
                 || !f.may_retry(self)
                 || !connected()
                 || Instant::now() >= until
+                || (after_cut && self.runs.current.get().is_none_or(|db| db.saw_action(run)))
             {
                 return Some(false);
             }
@@ -108,6 +162,61 @@ impl Host {
     }
 }
 
+impl Host {
+    /// The one send a press paid for is about to answer: replace the half answer on the turn by the
+    /// mark that exists for it, for Pi and Hermes alike. The journal refuses it after any action.
+    pub fn restart_for_press(&self, cancel: &Arc<Cancel>) -> bool {
+        let state = self.lock();
+        let handle = Arc::downgrade(cancel);
+        let Some((run, f)) = state
+            .attached
+            .iter()
+            .filter(|(name, _)| matches!(name.as_str(), "pi" | "hermes"))
+            .find_map(|(_, h)| {
+                h.in_flight.iter().find(|(_, f)| f.models.open.iter().any(|c| c.ptr_eq(&handle))).map(|(&r, f)| (r, f))
+            })
+        else {
+            return false;
+        };
+        let (Some(tx), Some(holder), Some(db)) = (f.tx.as_ref(), f.holder(self), self.runs.current.get()) else {
+            return false;
+        };
+        if f.models.stopped || self.paused().is_some() || db.append_bound(run, "reply_restarted", &serde_json::json!({}), Some(holder)).is_err() {
+            return false;
+        }
+        tx.send(Chunk::ReplyRestarted).is_ok()
+    }
+
+    /// The call behind `cancel` has been quiet since `since`: the turn's own line counts from it, and
+    /// `press`, when there is one, makes Try again available. Match the very same handle model_call
+    /// registered. The line goes when the guard is dropped.
+    pub fn quiet_line(
+        &self,
+        cancel: &Arc<Cancel>,
+        since: Instant,
+        press: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Option<QuietGuard> {
+        let key = format!("quiet:{}", random_hex(16).ok()?);
+        let mut state = self.lock();
+        let handle = Arc::downgrade(cancel);
+        let (name, run, f) = state
+            .attached
+            .iter_mut()
+            .filter(|(name, _)| matches!(name.as_str(), "pi" | "hermes"))
+            .find_map(|(name, h)| {
+                h.in_flight
+                    .iter_mut()
+                    .find(|(_, f)| f.models.open.iter().any(|c| c.ptr_eq(&handle)))
+                    .map(|(&run, f)| (name.clone(), run, f))
+            })?;
+        if f.models.stopped || f.models.open.len() != 1 {
+            return None;
+        }
+        f.models.quiet = Some(Quiet { key: key.clone(), since, press });
+        Some(QuietGuard { host: self.clone(), name, run, key })
+    }
+}
+
 impl State {
     pub(in crate::host) fn model_waits(
         &self,
@@ -116,6 +225,15 @@ impl State {
     ) {
         for (name, h) in &self.attached {
             for f in h.in_flight.values() {
+                if let Some(q) = &f.models.quiet {
+                    // Counted when asked for, from the instant of the last answer byte: no timer here.
+                    let agent = AgentId::new(name, &f.conversation);
+                    waiting.insert(agent.clone(), no_reply(q.since.elapsed()));
+                    if q.press.is_some() {
+                        retries.insert(agent, q.key.clone());
+                    }
+                    continue;
+                }
                 let Some(o) = &f.models.offer else { continue };
                 if o.press.is_some() && Instant::now() < o.until {
                     let agent = AgentId::new(name, &f.conversation);
@@ -135,4 +253,24 @@ impl State {
             .and_then(|o| o.press.take())
             .is_some_and(|tx| tx.send(()).is_ok())
     }
+
+    /// Only for a call that is still quiet, whose turn the person has not stopped and whose lease is
+    /// still held. A second press finds nothing.
+    pub(in crate::host) fn press_quiet(&mut self, host: &Host, key: &str) -> bool {
+        let press = self
+            .attached
+            .values_mut()
+            .flat_map(|h| h.in_flight.values_mut())
+            .find(|f| f.models.quiet.as_ref().is_some_and(|q| q.key == key))
+            .filter(|f| f.may_retry(host))
+            .and_then(|f| f.models.quiet.as_mut())
+            .and_then(|q| q.press.take());
+        press.map(|p| p()).is_some()
+    }
+}
+
+/// The turn's own line while a call is quiet.
+pub(crate) fn no_reply(quiet: Duration) -> String {
+    let s = quiet.as_secs();
+    format!("No reply for {s} second{}.", if s == 1 { "" } else { "s" })
 }

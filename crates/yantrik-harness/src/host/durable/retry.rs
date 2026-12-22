@@ -109,6 +109,13 @@ impl Host {
             }
             return Ok(());
         }
+        // A quiet answer's Try again (#1888): the same pointer-only rule, one press.
+        if key.starts_with("quiet:") {
+            if self.paused().is_some() || matches!(control, RetryControl::Card) || !state.press_quiet(self, key) {
+                return Err(stale.into());
+            }
+            return Ok(());
+        }
         if self.paused().is_some() {
             return Err(stale.into());
         }

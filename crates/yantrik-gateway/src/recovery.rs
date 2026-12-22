@@ -26,9 +26,9 @@ fn patience(harness: &str) -> Duration {
 const MAX_HELD: usize = 16;
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
-struct Held;
+pub(crate) struct Held;
 impl Held {
-    fn take() -> Option<Held> {
+    pub(crate) fn take() -> Option<Held> {
         HELD.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_HELD).then_some(n + 1)).ok().map(|_| Held)
     }
 }
@@ -38,7 +38,7 @@ impl Drop for Held {
     }
 }
 
-fn deadline(start: Instant, harness: &str, req: &Request) -> Instant {
+pub(crate) fn deadline(start: Instant, harness: &str, req: &Request) -> Instant {
     let told = req
         .header("x-stainless-read-timeout")
         .and_then(|v| v.parse::<f64>().ok())
@@ -81,7 +81,7 @@ fn shorter(body: &Value, limit: Option<u64>) -> Option<Value> {
     Some(candidate)
 }
 
-fn stopped(why: &str) -> Refusal {
+pub(crate) fn stopped(why: &str) -> Refusal {
     // Do not forward another retryable HTTP status to the client's retry loop.
     Refusal::new(400, "request_ended", why)
 }

@@ -51,3 +51,16 @@ The two additional passing rows are harness death before an effect and cold shel
 ## Live comparison
 
 Y owns the VM walk. Repeat these rows with Hermes, Pi and Yantrik Mind using disposable data. Record the adapter, case, trial, first visible outcome, elapsed time, actual answering model, recovery control and count of effects. Mark unsupported combinations separately. Keep account data, credentials, message bodies and model traces out of the report. Local protocol results cannot establish the visibility or behavior of an on-screen action, a process supervisor, or a real provider.
+
+## After cut and quiet answers (#1888)
+
+The stall row and the reset row now earn their points the same way the provider rows do, for Pi and Hermes separately, through a real gateway socket: one chunk reaches the harness and the stream is cut (a reset, or a timed-out read). Run the pair alone with `cargo test --locked -p yantrik-ui --bin yantrik-ui control_agents::break_battery::provider::stalled`.
+
+- The cut ends with one error event ("Connection lost: the answer was cut off.") and no `[DONE]`, never a bare end of stream. The unowned fixture still fails as before.
+- The harness asks again. Before any press the provider must have seen one call and the turn's line reads "The answer was cut off." with Try again (pointer only, never the approval card). A press is one new send of the same request to the same model. A second press fails. Stop in the question leaves the count at one.
+- The recovering press ends with one `reply_restarted` (the half answer is replaced, not joined), one receipt and one mark. The persistent cut ends honestly with another error event, no third send and no mark.
+- A cut after a tool call began, or a run whose journal shows an action, gets no question and no replacement.
+- The quiet line ("No reply for N seconds.") is covered in the gateway and host tests, not in this scoreboard: thresholds, keep-alives and empty chunks that do not reset the count, Stop and Private in the quiet, and a first token later than the gap between bytes that is not called broken.
+
+The fixture plays the harness asking again for both Pi and Hermes. Pi does that by itself after a cut. Hermes does it before its first text, and not after it (`_handle_stream_error`); a Hermes turn that does not ask again simply ends with the error, with no button, so no Try again is shown for it. Y's walk on 541 settles it with the real adapters.
+

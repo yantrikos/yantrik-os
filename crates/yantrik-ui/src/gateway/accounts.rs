@@ -36,6 +36,33 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         )
     }
 
+    /// A harness asking again for an answer that was cut off: the same one question, refused for a run
+    /// that already acted (#1888).
+    fn asks_after_a_cut(&self) -> bool {
+        true
+    }
+
+    fn cut_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
+        crate::wire::harness::host()?.wait_for_cut_retry(offer.cancel, offer.line, offer.send_window, offer.connected)
+    }
+
+    fn answer_restarted(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.restart_for_press(cancel))
+    }
+
+    /// A call with no answer byte for its threshold: the turn's own line counts it, with Stop and,
+    /// when the gateway says the harness will ask again, Try again.
+    fn quiet_line(&self, quiet: yantrik_gateway::quiet::QuietCall) -> Option<Box<dyn Send>> {
+        let press = quiet.can_retry.then(|| {
+            let pressed = quiet.press.clone();
+            std::sync::Arc::new(move || {
+                pressed.press();
+            }) as std::sync::Arc<dyn Fn() + Send + Sync>
+        });
+        let guard = crate::wire::harness::host()?.quiet_line(&quiet.cancel, quiet.since, press)?;
+        Some(Box::new(guard))
+    }
+
     fn model_call(&self, harness: &str, user: Option<&str>, cancel: std::sync::Arc<dyn Fn() + Send + Sync>)
         -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
     {
