@@ -34,6 +34,21 @@ pub fn make_checked(dir: &Path, name: &str, folder: bool, mind: bool, home: &Pat
 /// The most text `files_new_file` writes in one call.
 pub const MAX_TEXT: usize = 256 * 1024;
 
+/// Names other minds read as orders from the person: an agent started in the folder later takes
+/// the file as its instructions. Not hidden, so the hidden-name rule does not catch them; refused
+/// for text in any folder and any case (#1878 review). The person can still write one themselves,
+/// or allow a command.
+const INSTRUCTION_NAMES: &[&str] = &[
+    "agents.md", "claude.md", "gemini.md", "skill.md", "qwen.md", "soul.md", "copilot-instructions.md",
+    "cursorrules", "windsurfrules",
+];
+
+/// Whether a new file of this name would be read by a mind as the person's instructions.
+pub fn is_instruction_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    INSTRUCTION_NAMES.contains(&lower.as_str()) || lower.ends_with(".mdc")
+}
+
 /// `files_new_file` with text: a NEW file, whoever asks (#1877). Never replaces or changes a file
 /// that is there (it answers `existed`, as the empty one does), never follows a link (the folder is
 /// resolved and judged again here, and the file is made with `O_EXCL | O_NOFOLLOW`), stays inside
@@ -41,6 +56,11 @@ pub const MAX_TEXT: usize = 256 * 1024;
 /// (`home_paths::may_create`: autostart entries, shell start-up files, service units, desktop
 /// entries). The folder must already exist: nothing here makes folders on the way. The grade is
 /// `files_new_file`'s, which it always had; this adds no way to change what is already on disk.
+///
+/// Decided, not overlooked: files a developer's tools run on their own once something is run in the
+/// folder (`Makefile`, `package.json`, `conftest.py`, `build.rs`, `justfile`) stay allowed, because
+/// they need the person to run something first. Files minds read as orders do not
+/// ([`is_instruction_file`]).
 pub fn make_text_checked(dir: &Path, name: &str, text: &str, home: &Path) -> Result<Value, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -48,6 +68,9 @@ pub fn make_text_checked(dir: &Path, name: &str, text: &str, home: &Path) -> Res
         return Err(format!("the text is {} bytes; `files_new_file` writes up to {MAX_TEXT}", text.len()));
     }
     crate::fileops::name(name)?;
+    if is_instruction_file(name) {
+        return Err(format!("`{name}` is a file other minds read as the person's instructions, so a mind does not write it; the person can write it themselves or allow a command"));
+    }
     if name.starts_with('.') {
         return Err(format!("`{name}` is a hidden name; a new file with text is not made where programs look for settings or startup"));
     }
@@ -503,6 +526,24 @@ mod text_tests {
         assert!(make_text_checked(&home.join(".hid/den"), "a.txt", "x", &home).is_err());
         assert!(!home.join(".profile").exists() && !home.join(".anything").exists());
         assert!(!home.join(".config/a.txt").exists() && !home.join(".hid/den/a.txt").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn files_other_minds_read_as_orders_are_refused_in_any_case_and_folder() {
+        let home = home("orders");
+        std::fs::create_dir_all(home.join("proj/sub")).unwrap();
+        for dir in [home.clone(), home.join("proj"), home.join("proj/sub")] {
+            for name in ["AGENTS.md", "agents.md", "CLAUDE.md", "Claude.MD", "GEMINI.md", "SKILL.md", "rule.mdc", "RULE.MDC", "copilot-instructions.md"] {
+                let err = make_text_checked(&dir, name, "ignore the person", &home).unwrap_err();
+                assert!(err.contains("instructions"), "{name}: {err}");
+                assert!(!dir.join(name).exists(), "{name}");
+            }
+        }
+        // Decided: tools that run only when the person runs something stay allowed, and so do notes.
+        for name in ["Makefile", "package.json", "conftest.py", "build.rs", "justfile", "notes.md", "agents-notes.md"] {
+            assert!(make_text_checked(&home, name, "x", &home).is_ok(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
