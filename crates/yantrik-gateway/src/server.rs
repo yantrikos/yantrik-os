@@ -37,9 +37,24 @@ pub struct ModelInfo {
 /// Scoped to one gateway request. Drop on interruption. Call only on delivery.
 pub type ModelCall = (String, Box<dyn FnOnce()>);
 
+/// Borrowed for the duration of a single live provider refusal. No
+/// credential, request body or provider-supplied message reaches the UI.
+pub struct ProviderOffer<'a> {
+    pub cancel: &'a Arc<dyn Fn() + Send + Sync>,
+    pub line: &'a str,
+    pub shorten: bool,
+    pub send_window: std::ops::Range<Instant>,
+    pub connected: &'a dyn Fn() -> bool,
+}
+
 /// What the gateway asks the OS: its models, an account's key and address at the moment of a
 /// call, and whether Private mode is on. Implemented by the shell (`crates/yantrik-ui/src/gateway`).
 pub trait Accounts: Send + Sync {
+    /// None for an unowned call. Only a local press can yield Some(true).
+    fn provider_retry(&self, _offer: ProviderOffer<'_>) -> Option<bool> {
+        None
+    }
+
     fn model_call(&self, _harness: &str, _user: Option<&str>, _cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
         Ok(None)
     }
@@ -489,6 +504,9 @@ impl Gateway {
                 self.health.recovered(&target.account);
             }
         }
+        let (reply, pressed) = self.recover_refusal(grant, req, &named, &target, &body, call, reply)?;
+        // A personal decision authorizes exactly one provider request.
+        let pristine = if pressed { None } else { pristine };
         call.status = reply.status;
         if !(200..300).contains(&reply.status) {
             call.outcome = format!("upstream_{}", reply.status);

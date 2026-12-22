@@ -30,6 +30,12 @@ pub(crate) fn sharing(account: &Account, consent: &consent::Consent) -> Sharing 
 }
 
 impl yantrik_gateway::Accounts for ShellAccounts {
+    fn provider_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
+        crate::wire::harness::host()?.wait_for_model_retry(
+            offer.cancel, offer.line, offer.shorten, offer.send_window, offer.connected,
+        )
+    }
+
     fn model_call(&self, harness: &str, user: Option<&str>, cancel: std::sync::Arc<dyn Fn() + Send + Sync>)
         -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
     {

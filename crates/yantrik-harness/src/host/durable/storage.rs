@@ -159,6 +159,7 @@ impl Host {
             };
             waiting.insert(p.agent.clone(), why);
         }
+        state.model_waits(&mut waiting, &mut retries);
         (waiting, retries)
     }
 }

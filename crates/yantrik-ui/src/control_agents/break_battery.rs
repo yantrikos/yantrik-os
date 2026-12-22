@@ -1,5 +1,5 @@
 //! #1826 S0. The strict run is intentionally red while recovery is incomplete.
-//! See tests/harness-breaks.md. No network, real accounts, model or desktop.
+//! See tests/harness-breaks.md. Loopback only. No real accounts, model or desktop.
 use super::{agents, new_agent, watch_budget, Caller};
 use serde_json::{json, Value};
 use std::sync::{
@@ -657,10 +657,10 @@ fn every_break_has_a_safe_way_forward() {
         ("harness death before effect", death(false).0),
         ("harness death after effect", death(true).0),
         ("429 with retry", via_gateway(Retry)),
-        ("429 without alternate", via_gateway(Quota)),
-        ("413 without alternate", via_gateway(TooLarge)),
+        ("429 without alternate", provider::recovery::pair(Quota)),
+        ("413 without alternate", provider::recovery::pair(TooLarge)),
         ("503 with private fallback", via_gateway(Fallback)),
-        ("503 without alternate", via_gateway(Unavailable)),
+        ("503 without alternate", provider::recovery::pair(Unavailable)),
         ("stall after first chunk", via_gateway(Stall)),
         ("shell restart, adapter survives", restart(true)),
         ("shell restart, cold", restart(false)),

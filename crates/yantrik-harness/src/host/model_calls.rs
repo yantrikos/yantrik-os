@@ -5,6 +5,8 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::Weak;
 
+mod retry;
+
 pub const INTERRUPTED: &str = "Reply interrupted. Check the answer before using it.";
 type Cancel = dyn Fn() + Send + Sync;
 pub type ModelCall = (AgentId, Box<dyn FnOnce()>);
@@ -13,6 +15,7 @@ pub type ModelCall = (AgentId, Box<dyn FnOnce()>);
 pub(super) struct Models {
     prompt: Option<(usize, [u8; 32])>,
     open: Vec<Weak<Cancel>>,
+    offer: Option<retry::Offer>,
     stopped: bool,
 }
 
@@ -22,6 +25,7 @@ impl Models {
         Self {
             prompt: (!text.is_empty()).then(|| (text.len(), Sha256::digest(text).into())),
             open: Vec::new(),
+            offer: None,
             stopped: false,
         }
     }
@@ -37,6 +41,7 @@ impl Models {
 
     pub(super) fn stop(&mut self) {
         self.stopped = true;
+        self.offer = None;
         for call in self.open.drain(..).filter_map(|c| c.upgrade()) {
             call();
         }
@@ -76,6 +81,9 @@ impl Host {
         let f = h.in_flight.get_mut(&run).unwrap();
         if f.models.stopped {
             return Err("This turn has stopped.");
+        }
+        if f.models.offer.is_some() {
+            return Err("This turn is waiting for your decision.");
         }
         let agent = AgentId::new(harness, &f.conversation);
         let record = if harness == "hermes" {

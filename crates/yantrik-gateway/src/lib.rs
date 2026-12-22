@@ -46,6 +46,7 @@ pub mod tokens;
 pub mod upstream;
 mod carry_on;
 mod interrupt;
+mod recovery;
 #[cfg(test)]
 mod interrupt_tests;
 mod day;

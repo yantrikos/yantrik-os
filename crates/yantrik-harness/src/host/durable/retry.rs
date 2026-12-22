@@ -83,6 +83,12 @@ impl Host {
         let mut state = self.lock();
         self.reap(&mut state);
         let stale = "That retry is no longer available.";
+        if key.starts_with("provider:") || key.starts_with("shorten:") {
+            if self.paused().is_some() || matches!(control, RetryControl::Card) || !state.press_model_retry(key) {
+                return Err(stale.into());
+            }
+            return Ok(());
+        }
         if self.paused().is_some() {
             return Err(stale.into());
         }
