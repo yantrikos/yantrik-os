@@ -3833,12 +3833,7 @@ def run_tool_once(tool, args, present=None):
         if command:
             return failure_answer(note, p.returncode, out, err, command), not SAID_NO.search(err)
         if SAID_NO.search(err):
-            # The app answered, and the answer was no. What it said is the way forward, so it is
-            # kept whole, with what the person decided after it: REFUSED stays the first word.
-            # "Not done", not "nothing was run": the app may have begun before it found out.
-            why = re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", err)
-            return prefix("REFUSED — not done. refused: " + why, note) if note else (
-                "REFUSED — not done. refused: " + why), False
+            return app_said_no(note, err), False
         return failure_answer(note, p.returncode, out, err, command), True
     if tool["name"] == "os_act" and p.returncode == 0 and not agent_call:
         # Not for a command in the agent's own terminal: it is drawn in the agent's pane, and
@@ -3952,6 +3947,28 @@ def short_note(note):
     line = ("(Ran without asking anyone: %s. It is in the machine's record of unasked actions; "
             "report it as something you did.)" % why)
     return line + (("\n" + rest) if rest else "")
+
+
+# The surface's own check of a call, before any handler sees it (yantrik-surface's args.rs and
+# registry.rs): only of these is it certain that nothing ran.
+_NEVER_BEGAN = re.compile(r"^(`[^`]+` (needs argument |has no argument |argument `[^`]+` must be )|(this app|\S+) has no action |"
+                          r"\S+ is part of the (shell|desktop's plumbing), not an app)")
+
+
+def app_said_no(note, err):
+    """An app's no, as an answer: REFUSED first, then what it said, then what the person decided.
+
+    What it said is the way forward, so it is kept whole, on one line: an app's text cannot open a
+    paragraph that reads as this bridge's or the person's. "Not done" is said only of a call the
+    surface turned away unread. A handler's own error has the same code, and it may come after the
+    act was sent (the browser took the press and its answer was lost, the terminal "may have been
+    sent" the input), so of those it says to look before repeating.
+    """
+    why = " ".join(re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", err).split())
+    lead = ("REFUSED — not done. refused: " if _NEVER_BEGAN.search(why) else
+            "REFUSED — the app answered with an error. It may have begun: read its state before you "
+            "repeat it. refused: ")
+    return lead + why + (("\n\n" + note) if note else "")
 
 
 def failure_answer(note, code, out, err, command):

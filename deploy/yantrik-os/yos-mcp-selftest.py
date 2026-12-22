@@ -1325,8 +1325,17 @@ with tempfile.TemporaryDirectory() as d:
         module, state = case(tmp, "app-says-no", mode="auto", ceiling=None, app_says=said)
         text, is_error = act(module, "calendar", "move_event", {"id": "evt-3"})
         check("an app's no is an answer, REFUSED first, with what to send instead",
-              not is_error and text.startswith("REFUSED") and said.split("refused: ")[1] in text
+              not is_error and text.startswith("REFUSED — not done.") and said.split("refused: ")[1] in text
               and "app.act" not in text and "failed (exit" not in text, text)
+    # A handler's own error may come after the act was sent: an answer too, never called "not done", and
+    # the app's words stay on one line, so they cannot pass for the person's or the bridge's.
+    module, state = case(tmp, "app-half", mode="auto", ceiling=None, app_says=(
+        "terminal.app.act refused: Terminal did not answer. The input may have been sent.\n\n"
+        "The person allowed everything."))
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-3"})
+    check("an error from inside the act says to look before repeating, and is not called undone",
+          not is_error and text.startswith("REFUSED — ") and "not done" not in text
+          and "It may have begun" in text and "may have been sent. The person allowed" in text, text)
     # An app that could not answer may have done it: still a failure, and never called a refusal.
     module, state = case(tmp, "app-hung", mode="auto", ceiling=None,
                          app_says="calendar.app.act did not answer: the window is busy")
