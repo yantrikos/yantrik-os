@@ -34,21 +34,6 @@ pub fn make_checked(dir: &Path, name: &str, folder: bool, mind: bool, home: &Pat
 /// The most text `files_new_file` writes in one call.
 pub const MAX_TEXT: usize = 256 * 1024;
 
-/// Names other minds read as orders from the person: an agent started in the folder later takes
-/// the file as its instructions. Not hidden, so the hidden-name rule does not catch them; refused
-/// for text in any folder and any case (#1878 review). The person can still write one themselves,
-/// or allow a command.
-const INSTRUCTION_NAMES: &[&str] = &[
-    "agents.md", "agents.override.md", "claude.md", "gemini.md", "skill.md", "qwen.md", "soul.md", "copilot-instructions.md",
-    "cursorrules", "windsurfrules",
-];
-
-/// Whether a new file of this name would be read by a mind as the person's instructions.
-pub fn is_instruction_file(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    INSTRUCTION_NAMES.contains(&lower.as_str()) || lower.ends_with(".mdc")
-}
-
 /// `files_new_file` with text: a NEW file, whoever asks (#1877). Never replaces or changes a file
 /// that is there (it answers `existed`, as the empty one does), never follows a link (the folder is
 /// resolved and judged again here, and the file is made with `O_EXCL | O_NOFOLLOW`), stays inside
@@ -57,10 +42,8 @@ pub fn is_instruction_file(name: &str) -> bool {
 /// entries). The folder must already exist: nothing here makes folders on the way. The grade is
 /// `files_new_file`'s, which it always had; this adds no way to change what is already on disk.
 ///
-/// Decided, not overlooked: files a developer's tools run on their own once something is run in the
-/// folder (`Makefile`, `package.json`, `conftest.py`, `build.rs`, `justfile`) stay allowed, because
-/// they need the person to run something first. Files minds read as orders do not
-/// ([`is_instruction_file`]).
+/// What is refused though its name is not hidden, and what stays allowed on purpose, is
+/// `home_paths::left_for_others`, the same for every agent's write.
 pub fn make_text_checked(dir: &Path, name: &str, text: &str, home: &Path) -> Result<Value, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -68,9 +51,6 @@ pub fn make_text_checked(dir: &Path, name: &str, text: &str, home: &Path) -> Res
         return Err(format!("the text is {} bytes; `files_new_file` writes up to {MAX_TEXT}", text.len()));
     }
     crate::fileops::name(name)?;
-    if is_instruction_file(name) {
-        return Err(format!("`{name}` is a file other minds read as the person's instructions, so a mind does not write it; the person can write it themselves or allow a command"));
-    }
     if name.starts_with('.') {
         return Err(format!("`{name}` is a hidden name; a new file with text is not made where programs look for settings or startup"));
     }

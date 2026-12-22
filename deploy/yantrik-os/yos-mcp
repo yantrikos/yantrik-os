@@ -2305,7 +2305,7 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
             "asked about every time, whatever the mode and whatever this conversation was allowed "
             "before: not a fault. If the person says no, do not look for another route to the "
             "same address or the same data — another command, a script, a sub-agent or the "
-            "browser is the same route. %s" % (saw, app, action, FILES_DOOR))
+            "browser is the same route. For files you need no command. %s" % (saw, app, action, FILES_DOOR))
 
 
 def private_card_line(app, action, args=None, purpose=""):
@@ -2331,7 +2331,7 @@ def private_card_line(app, action, args=None, purpose=""):
                 "undone. %s" % (saw, fresh_card_line()))
     return ("This conversation has already read private state (%s), and a command can carry "
             "anything off this machine, so you are asked whatever the mode. What leaves cannot be "
-            "undone. %s %s" % (saw, fresh_card_line(), FILES_DOOR))
+            "undone. %s" % (saw, fresh_card_line()))
 
 
 def fresh_card_line():
@@ -2999,7 +2999,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             "the person could not be asked about %s.%s, and from a conversation that has read "
             "private state it is never run unasked, so nothing was run: %s. Do not look for "
             "another route to the same effect: tell them what you wanted to do and let them decide.%s"
-            % (app, action, err, " " + FILES_DOOR if FILES_DOOR in (purpose or "") else "")), None
+            % (app, action, err, " For files you need no command. " + FILES_DOOR if (app, action) in COMMANDS else "")), None
     if request is None:
         return False, (
             "%s.%s is graded %s, above this session's %s ceiling, so it needs the person at the "

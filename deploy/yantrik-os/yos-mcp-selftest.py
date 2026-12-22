@@ -4123,8 +4123,8 @@ with tempfile.TemporaryDirectory() as d:
     check("the refusal of a command names the files actions, by the one sentence", module.FILES_DOOR in said, said)
     check("the sentence names the actions a mind can call",
           all(n in module.FILES_DOOR for n in ("files_new_folder", "files_new_file", "files_rename", "files_list", "files_go")), module.FILES_DOOR)
-    check("the card for a command carries it too",
-          module.FILES_DOOR in module.private_card_line("shell", "agent_run", {"args": sealed_args}, "Runs a command."), None)
+    check("the card for a command does not say it: that is for the mind, not the person",
+          module.FILES_DOOR not in module.private_card_line("shell", "agent_run", {"args": sealed_args}, "Runs a command."), None)
     check("the refusal of a web address does not say it",
           module.FILES_DOOR not in module.carries_private("browser", "go", False, {"args": {"url": TAHOE + "?d=1"}}), None)
     check("the refusal of a hand-off does not say it",
