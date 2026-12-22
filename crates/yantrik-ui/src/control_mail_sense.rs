@@ -2,7 +2,7 @@
 //! on"; #1828).
 //!
 //! The truth is the mail service's: `email.adapter_set_enabled`. The shell keeps a mirror of it in
-//! its settings (`wire::settings::mail_sense`) with four values, `off`, `turning_on`, `on` and
+//! its own state file (`state`, #1863: not the settings) with four values, `off`, `turning_on`, `on` and
 //! `turning_off`. **With the mirror at `off` the shell makes no call to the mail service at all**,
 //! not at start and not at rest, and does not start it.
 //!
@@ -20,14 +20,20 @@
 //! **Off removes what the person never saw** (#1863). Once the service has confirmed Off (the explicit stop,
 //! the reconciliation at start, an Off found behind the shell's back) every mail entry the person was never
 //! shown and never acted on is removed from the companion's database, with its evidence and receipts, by the
-//! companion worker on its own connection (`mail_sense::request_cleanup`). `forget()` never deletes: it also
-//! runs when the clock fails to start. The order is the one the commit lock built: the run and the pumps'
-//! generation end (`forget()`), the commit lock is passed through, and only then is the cleanup asked for.
-//! Before the mirror is written `off` the cleanup's intent (`mail_sense_cleanup = pending`) is on disk, and
-//! it stays until the transaction has committed; a start that finds it retries (idempotent). **On is
-//! refused while it is pending**, and a stop holds the change lock until the cleanup has answered or given
-//! up, so the cleanup of an old run can never delete a new run's rows. A machine that was already off when
-//! this landed has its rows swept once, at its first start, without calling the service.
+//! companion worker on its own connection (a command on its queue: `mail_sense::request_cleanup`). `forget()`
+//! never deletes: it also runs when the clock fails to start. The order is the one the commit lock built: the
+//! run and the pumps' generation end (`forget()`), the commit lock is passed through, and only then is the
+//! cleanup asked for.
+//!
+//! **The state is a file of its own** (`state`): the switch, the cleanup (`pending` / `done`) and a generation
+//! that goes up with every Off. The file is the truth: every change is read, written whole to a temporary file,
+//! renamed over it and flushed, under the change lock, and only then acted on; a write that fails changes
+//! nothing. `off` and `pending` are one write. A cleanup request carries the generation of its Off, and the
+//! worker's commit is the only thing that writes `done`, only if the file still says `pending` for that same
+//! generation: a late success for an older Off writes nothing. **On is refused while `pending`**, and a
+//! `pending` marker wins at start and at the pump's gate (no clock, no read, no call to the service, only the
+//! local retry). A state that cannot be read, or holds a word this code does not know, reads nothing and
+//! deletes nothing. No lock is held while waiting for the worker.
 //!
 //! `describe shell` shows where it stands under `settings.mail_sense`: counts, a time, one bool and
 //! allow-listed words. No account id, address, subject or error text.
@@ -40,6 +46,10 @@ use yantrik_companion::mail_sense;
 
 pub const ALLOW: &str = "allow_mail_sense";
 pub const STOP: &str = "stop_mail_sense";
+pub const COUNT: &str = "count_mail_sense_unseen";
+
+/// How long a count asked for may take: the worker's turn, and no longer.
+const COUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Said when a call arrives with no card the person pressed (full bypass).
 pub const REFUSED: &str = "Turn this on in Settings: it is yours to turn on.";
@@ -63,18 +73,6 @@ impl Switch {
         }
     }
 
-    /// A word this code knows (empty is `off`: the shell has not been told otherwise); `None` for any other.
-    /// Off is the right reading for what may be READ; for what may be DELETED an unknown word is unreadable.
-    pub fn try_parse(word: &str) -> Option<Switch> {
-        match word {
-            "" | "off" => Some(Switch::Off),
-            "turning_on" => Some(Switch::TurningOn),
-            "on" => Some(Switch::On),
-            "turning_off" => Some(Switch::TurningOff),
-            _ => None,
-        }
-    }
-
     /// An empty or unknown word is `off`: the shell has not been told otherwise.
     pub fn parse(word: &str) -> Switch {
         match word {
@@ -89,60 +87,37 @@ impl Switch {
 /// Where the cleanup of what the person never saw stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cleanup {
-    /// Never swept: a machine from before the cleanup existed (or a fresh one).
-    Unswept,
     /// Off is confirmed and the removal has not committed: kept until it has.
     Pending,
     Done,
 }
 
-impl Cleanup {
-    pub fn word(self) -> &'static str {
-        match self {
-            Cleanup::Unswept => "",
-            Cleanup::Pending => "pending",
-            Cleanup::Done => "done",
-        }
-    }
+mod state;
+pub use state::State;
 
-    /// Lenient: an unknown word reads as `Pending` (it blocks On and deletes nothing: see `readable`).
-    pub fn parse(word: Option<&str>) -> Cleanup {
-        Cleanup::try_parse(word).unwrap_or(Cleanup::Pending)
-    }
-
-    /// `None` (absent: a file from before the cleanup existed) is `Unswept`; a word this code does not know
-    /// is `None` here: the state cannot be read.
-    pub fn try_parse(word: Option<&str>) -> Option<Cleanup> {
-        match word {
-            None => Some(Cleanup::Unswept),
-            Some("pending") => Some(Cleanup::Pending),
-            Some("done") => Some(Cleanup::Done),
-            Some(_) => None,
-        }
-    }
+/// What the state file says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loaded {
+    Valid(State),
+    /// Cannot be read, or holds a word this code does not know (or could not be made from the settings).
+    Unreadable,
 }
 
-/// Where the mirror is kept.
+/// Where the state is kept: a file, which is the truth.
 pub trait Store: Send + Sync {
-    fn read(&self) -> Switch;
-    /// Err: the save failed (the live copy may still have changed).
-    fn write(&self, s: Switch) -> Result<(), String>;
-    fn cleanup(&self) -> Cleanup;
-    /// Err: the save failed.
-    fn set_cleanup(&self, c: Cleanup) -> Result<(), String>;
-    /// `off` and `pending` in ONE write: never one without the other.
-    fn write_off_pending(&self) -> Result<(), String>;
-    /// False when the settings could not be read, or hold a word this code does not know. Then nothing is
-    /// read from mail and nothing is deleted.
-    fn readable(&self) -> bool;
+    /// Read it (making it once from the legacy settings if there is none).
+    fn load(&self) -> Loaded;
+    /// Write it whole. Err: nothing changed, neither on disk nor as `load` sees it.
+    fn save(&self, s: &State) -> Result<(), String>;
 }
 
 /// The companion worker's removal of what the person never saw.
 pub trait Cleaner: Send + Sync {
-    /// Ask the worker to remove it and wait (bounded) for its answer: the number of entries removed. Err:
-    /// the worker did not answer in time or the transaction failed; nothing was removed or it is not known.
-    /// Never called with the commit lock held.
-    fn run(&self) -> Result<usize, ()>;
+    /// Ask the worker to remove it for the Off of `generation` and wait (bounded) for its answer: the number of
+    /// entries removed. The worker's own commit (`Machine::serve_cleanup`, which `machine` is) is what writes
+    /// `done`. Err: no answer in time, the check refused it, or the transaction failed. Never called with the
+    /// change lock or the commit lock held.
+    fn run(&self, generation: u64, machine: &Machine) -> Result<usize, ()>;
 }
 
 /// What a stop did.
@@ -195,8 +170,8 @@ pub struct Machine {
 /// What a change under the lock leaves to do outside it.
 enum Next {
     Done(Stopped),
-    /// The intent is `pending` on disk: ask the worker, with no lock held.
-    Clean,
+    /// The Off of this generation is `pending` on disk: ask the worker, with no lock held.
+    Clean(u64),
 }
 
 impl Machine {
@@ -208,45 +183,47 @@ impl Machine {
         self.change.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn mirror(&self) -> Switch {
-        self.store.read()
+    /// The state as the file says it, or `None` when it cannot be read.
+    pub fn state(&self) -> Option<State> {
+        match self.store.load() {
+            Loaded::Valid(s) => Some(s),
+            Loaded::Unreadable => None,
+        }
     }
 
-    /// The cleanup the last Off began has not committed.
-    pub fn cleanup(&self) -> Cleanup {
-        self.store.cleanup()
+    /// The switch as a clock or pump may read it: **only `on` with nothing owed lets anything be read from
+    /// mail**. A state that cannot be read, and a removal owed (whatever the switch says), read as off.
+    pub fn mirror(&self) -> Switch {
+        match self.state() {
+            Some(s) if s.cleanup == Cleanup::Done => s.switch,
+            _ => Switch::Off,
+        }
     }
 
     /// The settings can be read and say words this code knows.
     pub fn readable(&self) -> bool {
-        self.store.readable()
+        self.state().is_some()
     }
 
-    /// On is held back: a removal is owed (`pending`), or the machine is off and was never swept.
-    fn blocked(&self) -> bool {
-        match self.store.cleanup() {
-            Cleanup::Pending => true,
-            Cleanup::Unswept => self.store.read() != Switch::On,
-            Cleanup::Done => false,
-        }
+    /// A removal is owed, as the file says it.
+    pub fn pending(&self) -> bool {
+        self.state().is_some_and(|s| s.cleanup == Cleanup::Pending)
     }
 
-    /// Under the change lock: the intent is `pending` on disk before anything is asked of the worker. If it
-    /// cannot be kept, nothing is asked and nothing is deleted. Only a committed cleanup writes `done`.
-    fn owe(&self) -> bool {
-        self.store.cleanup() == Cleanup::Pending || self.store.set_cleanup(Cleanup::Pending).is_ok()
+    /// A start has something to finish: a removal owed.
+    pub fn cleanup_due(&self) -> bool {
+        self.pending()
     }
 
-    /// With NO lock held: ask the worker to remove, and wait for it (bounded). The worker checks the request
-    /// against the state (off, `pending`) under the change lock and writes `done` itself when it commits; the
-    /// same is repeated here (idempotent) for a worker that answered but whose write was lost.
-    fn dispatch(&self) -> Option<usize> {
-        match self.cleaner.run() {
+    fn save(&self, s: State) -> Result<State, ()> {
+        self.store.save(&s).map(|()| s).map_err(|_| ())
+    }
+
+    /// With NO lock held: ask the worker to remove for the Off of `generation`, and wait for it (bounded). The
+    /// worker's own commit writes `done`, only for that generation; nothing here does.
+    fn dispatch(&self, generation: u64) -> Option<usize> {
+        match self.cleaner.run(generation, self) {
             Ok(n) => {
-                let _one = self.one_change();
-                if self.store.read() == Switch::Off && self.store.cleanup() == Cleanup::Pending && self.store.set_cleanup(Cleanup::Done).is_err() {
-                    tracing::warn!("mail sense: the cleanup is done but could not be recorded; it will be asked again");
-                }
                 tracing::info!(removed = n, "mail sense: notes from unseen mail removed");
                 Some(n)
             }
@@ -257,10 +234,11 @@ impl Machine {
         }
     }
 
-    /// The worker's turn, on its own connection (`run` removes on it): only while the setting is readable, the
-    /// switch is off and the intent is `pending`, under the change lock, so it completes in order with On and
-    /// a stale or repeated request deletes nothing. A change in progress is waited for only briefly.
-    pub fn serve_cleanup(&self, run: &dyn Fn() -> Result<usize, ()>) -> Result<usize, ()> {
+    /// The worker's commit, on its own connection (`run` removes on it), for the request of `generation`: under
+    /// the change lock (waited for only briefly), only while the state is readable, the switch is off and the
+    /// file says `pending` **for that same generation**. A stale or repeated request deletes nothing and writes
+    /// nothing. `done` is written here and nowhere else, and only if the file still says the same.
+    pub fn serve_cleanup(&self, generation: u64, run: &dyn Fn() -> Result<usize, ()>) -> Result<usize, ()> {
         let mut tries = 0;
         let _one = loop {
             match self.change.try_lock() {
@@ -273,31 +251,30 @@ impl Machine {
                 Err(_) => return Err(()),
             }
         };
-        if !self.store.readable() || self.store.read() != Switch::Off || self.store.cleanup() != Cleanup::Pending {
+        let Some(st) = self.state() else { return Err(()) };
+        if st.switch != Switch::Off || st.cleanup != Cleanup::Pending || st.generation != generation {
             return Err(());
         }
         let n = run()?;
-        if self.store.set_cleanup(Cleanup::Done).is_err() {
+        if self.save(State { cleanup: Cleanup::Done, ..st }).is_err() {
             tracing::warn!("mail sense: the cleanup is done but could not be recorded; it will be asked again");
         }
         Ok(n)
     }
 
-    /// The Think arm's turn: a cleanup left pending is finished without a restart.
+    /// The Think arm's turn: a cleanup left pending is finished without a restart, for the generation the file
+    /// says.
     pub fn serve_pending(&self, run: impl Fn() -> Result<usize, ()>) -> Option<usize> {
-        self.serve_cleanup(&run).ok()
-    }
-
-    /// Whether a start has cleanup to do (or a setting to say could not be read) while the mirror says off.
-    pub fn cleanup_due(&self) -> bool {
-        self.store.readable() && self.store.read() == Switch::Off && self.store.cleanup() != Cleanup::Done
+        let generation = self.state().filter(|s| s.switch == Switch::Off && s.cleanup == Cleanup::Pending)?.generation;
+        self.serve_cleanup(generation, &run).ok()
     }
 
     /// Settle on what the service says, after a change whose result is not known.
     fn settle(&self) -> Option<Switch> {
         match self.service.is_enabled() {
             Ok(true) => {
-                let _ = self.store.write(Switch::On);
+                let st = self.state()?;
+                let _ = self.save(State { switch: Switch::On, ..st });
                 self.hand.start();
                 Some(Switch::On)
             }
@@ -319,29 +296,27 @@ impl Machine {
         if self.gate.full_bypass() {
             return Err(REFUSED.to_string());
         }
-        // Settings that cannot be read: nothing is read from mail, nothing is deleted, nothing is turned on.
-        if !self.store.readable() {
-            return Err(UNREADABLE.to_string());
-        }
-        // A removal owed (or never done) holds On: it must never delete a new run's rows.
-        if self.blocked() {
+        // A state that cannot be read: nothing is read from mail, nothing is deleted, nothing is turned on.
+        let Some(st) = self.state() else { return Err(UNREADABLE.to_string()) };
+        // A removal owed holds On: it must never delete a new run's rows.
+        if st.cleanup == Cleanup::Pending {
             return Err(CLEANING.to_string());
         }
-        if self.store.read() == Switch::On {
+        if st.switch == Switch::On {
             self.hand.start();
             return Ok(Switch::On);
         }
         // Nothing has been done yet: if the intent cannot be kept, nothing is.
-        self.store.write(Switch::TurningOn).map_err(|_| "The setting could not be saved, so the mail sense was not turned on.".to_string())?;
+        self.save(State { switch: Switch::TurningOn, ..st }).map_err(|()| "The setting could not be saved, so the mail sense was not turned on.".to_string())?;
         match self.service.set_enabled(true) {
             Ok(true) => {
-                let _ = self.store.write(Switch::On);
+                let _ = self.save(State { switch: Switch::On, ..st });
                 self.hand.start();
                 Ok(Switch::On)
             }
             // The service answered that it is off: it refused, and nothing is running.
             Ok(false) => {
-                let _ = self.store.write(Switch::Off);
+                let _ = self.save(State { switch: Switch::Off, ..st });
                 self.service.forget();
                 Err("The mail service did not turn the mail sense on.".into())
             }
@@ -374,155 +349,132 @@ impl Machine {
         };
         match next {
             Next::Done(s) => Ok(s),
-            Next::Clean => Ok(Stopped { switch: Switch::Off, removed: self.dispatch() }),
+            Next::Clean(generation) => Ok(Stopped { switch: Switch::Off, removed: self.dispatch(generation) }),
         }
     }
 
     fn stop_locked(&self) -> Result<Next, String> {
-        if !self.store.readable() {
-            return Err(UNREADABLE.to_string());
-        }
-        if self.store.read() == Switch::Off {
-            // Off: nothing runs and the service is not called. A cleanup left over is finished, if it can be
-            // owed (written `pending`) first.
-            return Ok(match self.store.cleanup() {
+        let Some(st) = self.state() else { return Err(UNREADABLE.to_string()) };
+        if st.switch == Switch::Off {
+            // Off: nothing runs and the service is not called. A removal still owed is asked for again.
+            return Ok(match st.cleanup {
                 Cleanup::Done => Next::Done(Stopped { switch: Switch::Off, removed: Some(0) }),
-                _ if self.owe() => Next::Clean,
-                _ => Next::Done(Stopped { switch: Switch::Off, removed: None }),
+                Cleanup::Pending => Next::Clean(st.generation),
             });
         }
         // A lost intent does not keep the person from stopping it. The mirror then still says `on` while the
         // clock is stopped; if the service is switched off the result is written `off` below, and if it is
         // not, the next start runs the clock again and its first sync answers `Off` or finds the index on,
         // and the person is told the stop was not confirmed.
-        let _ = self.store.write(Switch::TurningOff);
+        let _ = self.save(State { switch: Switch::TurningOff, ..st });
         self.hand.stop_and_wait();
         let unconfirmed = || {
             "Nothing more is read from here, but the mail service has not confirmed that its index is gone: it is still there until the service answers. Try again."
                 .to_string()
         };
         match self.service.set_enabled(false) {
-            Ok(false) => self.finish_off().map(|()| Next::Clean),
+            Ok(false) => self.finish_off().map(Next::Clean),
             Ok(true) => Err(unconfirmed()),
             // No answer: ask once. Only an answer that says off ends it; anything else is not confirmed.
             Err(()) => match self.service.is_enabled() {
-                Ok(false) => self.finish_off().map(|()| Next::Clean),
+                Ok(false) => self.finish_off().map(Next::Clean),
                 _ => Err(unconfirmed()),
             },
         }
     }
 
-    /// The service has confirmed Off. In this order: `off` and the cleanup's intent `pending` in ONE write (if
-    /// it cannot be kept the mirror stays as it was and the next start completes this), then `forget()` (the run
-    /// and the pumps' generation end, the commit lock is passed through: a commit that won is seen by the
-    /// removal, one that lost rolled back). The caller removes, after it has let go of the change lock.
-    fn finish_off(&self) -> Result<(), String> {
-        self.store
-            .write_off_pending()
-            .map_err(|_| "The mail sense is off, but the setting that remembers to remove the notes from mail you had not seen could not be saved. Try again.".to_string())?;
+    /// The service has confirmed Off. In this order: `off`, `pending` and the next generation in ONE write (if it
+    /// cannot be kept nothing changes and the next start completes this), then `forget()` (the run and the pumps'
+    /// generation end, the commit lock is passed through: a commit that won is seen by the removal, one that
+    /// lost rolled back). The caller removes, for the generation returned, after it has let go of the lock.
+    fn finish_off(&self) -> Result<u64, String> {
+        let cannot = || "The mail sense is off, but the setting that remembers to remove the notes from mail you had not seen could not be saved. Try again.".to_string();
+        let st = self.state().ok_or_else(|| UNREADABLE.to_string())?;
+        let next = self.save(State { switch: Switch::Off, cleanup: Cleanup::Pending, generation: st.generation + 1 }).map_err(|()| cannot())?;
         self.service.forget();
-        Ok(())
+        Ok(next.generation)
     }
 
     /// At the shell's start. A `pending` cleanup wins over everything: the service already confirmed Off when it
-    /// was written, so there is no clock, no sync, no pump and no call to the service, only the local retry,
-    /// which ends at `off` + `done`. Otherwise: off means nothing (but a machine from before the cleanup existed
-    /// is swept once, locally); on means the clock; `turning_on` is settled on what the service says, with one
-    /// `adapter_describe`; `turning_off` is completed (the service is told off again), never settled to on.
-    /// Settings that cannot be read: nothing is started, nothing is called, nothing is removed.
+    /// was written, so there is no clock, no sync, no pump and no call to the service, only the local retry for
+    /// its generation, which ends at `off` + `done`. Otherwise: off means nothing; on means the clock;
+    /// `turning_on` is settled on what the service says, with one `adapter_describe`; `turning_off` is completed
+    /// (the service is told off again), never settled to on. A state that cannot be read: nothing is started,
+    /// nothing is called, nothing is removed. A machine from before the file existed is migrated once (see
+    /// `state`), and a legacy off owes one sweep: it is `pending` like any other.
     pub fn settle_at_start(&self) {
         let clean = {
             let _one = self.one_change();
-            if !self.store.readable() {
+            let Some(st) = self.state() else { return };
+            if st.cleanup == Cleanup::Pending && st.switch != Switch::Off && self.save(State { switch: Switch::Off, ..st }).is_err() {
                 return;
             }
-            if self.store.cleanup() == Cleanup::Pending && self.store.read() != Switch::Off && self.store.write(Switch::Off).is_err() {
-                return;
-            }
-            match self.store.read() {
-                Switch::Off => {
-                    if self.store.cleanup() == Cleanup::Unswept {
-                        self.owe();
+            match self.state().map(|s| s.switch) {
+                Some(Switch::On) => {
+                    if self.state().is_some_and(|s| s.cleanup == Cleanup::Done) {
+                        self.hand.start();
                     }
                 }
-                Switch::On => self.hand.start(),
-                Switch::TurningOn => {
+                Some(Switch::TurningOn) => {
                     self.settle();
                 }
-                Switch::TurningOff => {
+                Some(Switch::TurningOff) => {
                     if self.service.set_enabled(false) == Ok(false) {
                         let _ = self.finish_off();
                     }
                 }
+                _ => {}
             }
-            self.store.read() == Switch::Off && self.store.cleanup() == Cleanup::Pending
+            self.state().filter(|s| s.switch == Switch::Off && s.cleanup == Cleanup::Pending).map(|s| s.generation)
         };
-        if clean {
-            self.dispatch();
+        if let Some(generation) = clean {
+            self.dispatch(generation);
         }
     }
 
     /// A sync said the index is off while the mirror said on: the clock is stopped (if it is still
-    /// the run `epoch`) and the mirror is written off, with the intent.
+    /// the run `epoch`) and the state is written off, with the intent.
     pub fn behind_our_back(&self, epoch: u64) {
         let clean = {
             let _one = self.one_change();
             if self.hand.stop_if(epoch) {
-                let saved = self.finish_off().is_ok();
+                let saved = self.finish_off().ok();
                 tracing::warn!("the mail index was switched off behind the shell; the mail sense is off");
                 saved
             } else {
-                false
+                None
             }
         };
-        if clean {
-            self.dispatch();
+        if let Some(generation) = clean {
+            self.dispatch(generation);
         }
     }
 }
 
 // ---- the shell's own parts ---------------------------------------------------------------------
 
-struct Settings;
+/// The state file, beside the settings.
+struct Disk;
 
-impl Store for Settings {
-    fn read(&self) -> Switch {
-        Switch::parse(&crate::wire::settings::mail_sense())
+impl Store for Disk {
+    fn load(&self) -> Loaded {
+        state::load(&crate::wire::settings::mail_sense_state_path(), crate::wire::settings::raw_text)
     }
-    fn write(&self, s: Switch) -> Result<(), String> {
-        crate::wire::settings::set_mail_sense(s.word())
-    }
-    fn cleanup(&self) -> Cleanup {
-        Cleanup::parse(crate::wire::settings::mail_sense_cleanup().as_deref())
-    }
-    fn set_cleanup(&self, c: Cleanup) -> Result<(), String> {
-        crate::wire::settings::set_mail_sense_cleanup(c.word())
-    }
-    fn write_off_pending(&self) -> Result<(), String> {
-        crate::wire::settings::set_mail_sense_off_pending()
-    }
-    fn readable(&self) -> bool {
-        settings_readable()
+    fn save(&self, s: &State) -> Result<(), String> {
+        state::write(&crate::wire::settings::mail_sense_state_path(), s).map_err(|_| "not saved".to_string())
     }
 }
 
-/// The settings were read, and the mail sense's two words are ones this code knows.
-fn settings_readable() -> bool {
-    !crate::wire::settings::unreadable()
-        && Switch::try_parse(&crate::wire::settings::mail_sense()).is_some()
-        && Cleanup::try_parse(crate::wire::settings::mail_sense_cleanup().as_deref()).is_some()
-}
-
-/// The companion worker, asked through the door; it answers at its next Think turn.
+/// The companion worker, asked through a command on its queue; an idle worker answers at once.
 struct Worker;
 
-/// How long a stop waits for the worker (a command on its queue, so an idle worker answers at once): longer
-/// than that, it answers `cleanup: "pending"` and the Think arm finishes the removal by itself.
+/// How long a stop waits for the worker, and no longer (the request is withdrawn at the deadline): then it
+/// answers `cleanup: "pending"` and the Think arm finishes the removal by itself.
 const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Cleaner for Worker {
-    fn run(&self) -> Result<usize, ()> {
-        mail_sense::request_cleanup(CLEANUP_WAIT)
+    fn run(&self, generation: u64, _machine: &Machine) -> Result<usize, ()> {
+        mail_sense::request_cleanup(generation, CLEANUP_WAIT)
     }
 }
 
@@ -564,40 +516,34 @@ impl Hand for Tick {
 
 pub fn machine() -> &'static Arc<Machine> {
     static MACHINE: OnceLock<Arc<Machine>> = OnceLock::new();
-    MACHINE.get_or_init(|| Arc::new(Machine::new(Box::new(Settings), Box::new(Door), Box::new(Tick), Box::new(Desktop), Box::new(Worker))))
+    MACHINE.get_or_init(|| Arc::new(Machine::new(Box::new(Disk), Box::new(Door), Box::new(Tick), Box::new(Desktop), Box::new(Worker))))
 }
 
-/// The mirror, read from the settings, as the clock and the pump's gate read it: **only `on` lets anything be
-/// read from mail**. Settings that cannot be read, and a removal owed (`pending`, whatever the switch says: a
-/// crash can leave `on` + `pending`), both read as off.
+/// The switch as the clock and the pump's gate read it: **only `on` with nothing owed lets anything be read from
+/// mail**. A state that cannot be read, and a removal owed (whatever the switch says), read as off.
 pub fn mirror() -> Switch {
-    if !settings_readable() || cleanup() == Cleanup::Pending {
-        return Switch::Off;
-    }
-    Switch::parse(&crate::wire::settings::mail_sense())
+    machine().mirror()
 }
 
-/// Where the cleanup of the last Off stands, from the settings.
-pub fn cleanup() -> Cleanup {
-    Cleanup::parse(crate::wire::settings::mail_sense_cleanup().as_deref())
-}
-
-/// A start has cleanup to do: the setting is readable, the switch is off and a removal is owed or never done;
-/// or a removal is pending beside a switch that is not off (a crash): it wins at start.
+/// A start has cleanup to finish: a removal is owed.
 pub fn cleanup_due() -> bool {
-    settings_readable() && (cleanup() == Cleanup::Pending || (cleanup() == Cleanup::Unswept && Switch::parse(&crate::wire::settings::mail_sense()) == Switch::Off))
+    machine().cleanup_due()
 }
+
+/// How recent a completed count must be for `describe` to show it.
+const COUNT_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What `describe shell` says under `settings.mail_sense`. `cleanup: "pending"` sits beside `switch` while
-/// the removal of what the person never saw has not committed; `setting: "unreadable"` when the settings could
-/// not be read. `unseen` is counted by the worker now, only while the sense is on, and absent when unknown.
+/// the removal of what the person never saw has not committed; `setting: "unreadable"` when the state could not
+/// be read. `unseen` is shown only from a count the worker completed for the live run in the last few seconds,
+/// only while the switch is `on`, and absent otherwise: **`describe` never starts a count and never waits**.
 pub fn status() -> Value {
-    if !settings_readable() {
+    let Some(st) = machine().state() else {
         return with_unreadable(json!({ "switch": "off", "running": false }));
-    }
+    };
     let mut stats = mail_sense::stats();
-    stats.unseen = if mirror() == Switch::On { mail_sense::fresh_unseen(std::time::Duration::from_secs(1)) } else { None };
-    with_cleanup(status_for(mirror(), crate::mail_tick::clock().running(), &stats), cleanup())
+    stats.unseen = if st.switch == Switch::On && st.cleanup == Cleanup::Done { mail_sense::recent_unseen(COUNT_FRESH) } else { None };
+    with_cleanup(status_for(st.switch, crate::mail_tick::clock().running(), &stats), st.cleanup)
 }
 
 /// `setting: "unreadable"` beside `switch`.
@@ -653,6 +599,24 @@ fn stop_spec() -> Action {
     .risk("standard")
 }
 
+fn count_spec() -> Action {
+    Action::new(
+        COUNT,
+        "Counts now how many notes from mail you have not seen or acted on would be removed if the mail sense were turned off. It answers within a second: a number, or not known (the count could not be made, or the mail sense is not on). It changes nothing",
+    )
+    .risk("safe")
+}
+
+/// The count, made now by the worker for the live run, or "not known". Off the UI thread, by whoever needs it;
+/// never `describe`. The number is published only if the switch is still `on` when it arrives.
+fn counted() -> Value {
+    let n = if mirror() == Switch::On { mail_sense::count_unseen_now(COUNT_WAIT) } else { None };
+    match n.filter(|_| mirror() == Switch::On) {
+        Some(n) => json!({ "unseen": n }),
+        None => json!({ "unseen": null, "known": false }),
+    }
+}
+
 /// Only a call that spent a card the person pressed may turn it on, and never in full bypass: a card
 /// allowed in Ask and spent after the mode moved to full bypass is refused too.
 pub fn pressed(card: Option<&str>, full_bypass: bool) -> Result<(), String> {
@@ -694,6 +658,11 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                 pressed(card.as_deref(), full_bypass())?;
                 answer(machine().allow())
             })
+                .map(|()| json!({ "answering": "off the UI thread" }))
+                .map_err(|_| "the shell has no worker free to answer this; ask again".to_string())
+        })
+        .action(count_spec(), |_| {
+            answer_later(|| Ok(counted()))
                 .map(|()| json!({ "answering": "off the UI thread" }))
                 .map_err(|_| "the shell has no worker free to answer this; ask again".to_string())
         })

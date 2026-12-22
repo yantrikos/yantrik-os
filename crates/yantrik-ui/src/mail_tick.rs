@@ -333,13 +333,13 @@ pub fn start_at_boot() {
 
 /// The worker's turn for what the shell asked of it (a command on its queue, so an idle worker answers at
 /// once; and the Think arm calls it too, so a request that was not answered is). A count asked for is made now;
-/// a cleanup asked for is checked against the state under the change lock (off, `pending`) and then done; one
-/// left pending with the switch off is finished here. With nothing asked and nothing pending it makes no call
-/// and reads the settings.
+/// a cleanup asked for is checked against the file under the change lock (off, `pending`, the same generation)
+/// and then done; one left pending with the switch off is finished here. With nothing asked and nothing pending
+/// it makes no call.
 pub fn on_worker_turn(conn: &Connection) {
     mail_sense::serve_count(conn);
     let machine = crate::control_mail_sense::machine();
-    if mail_sense::serve_cleanup(conn, |run| machine.serve_cleanup(run)) {
+    if mail_sense::serve_cleanup(conn, |generation, run| machine.serve_cleanup(generation, run)) {
         return;
     }
     machine.serve_pending(|| mail_sense::remove_unseen(conn));

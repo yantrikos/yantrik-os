@@ -992,19 +992,19 @@ fn the_worker_answers_a_cleanup_on_its_own_connection_and_the_service_is_not_cal
     assert_eq!(pump_once(&c, NOW, ON).taken, 3);
     let before = svc.calls().len();
     // No ask, no cleanup.
-    assert!(!serve_cleanup(&c, |run| run()));
-    let asker = std::thread::spawn(|| request_cleanup(Duration::from_secs(10)));
+    assert!(!serve_cleanup(&c, |_g, run| run()));
+    let asker = std::thread::spawn(|| request_cleanup(7, Duration::from_secs(10)));
     let mut served = false;
     while !served {
-        served = serve_cleanup(&c, |run| run());
+        served = serve_cleanup(&c, |_g, run| run());
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(asker.join().unwrap(), Ok(3));
     assert_eq!(rows(&c), (0, 0, 0));
     assert_eq!(svc.calls().len(), before, "the service was not called by the cleanup");
     // A worker that never comes: the ask is withdrawn, and a late turn finds nothing to do.
-    assert_eq!(request_cleanup(Duration::from_millis(60)), Err(()));
-    assert!(!serve_cleanup(&c, |run| run()), "a late turn finds nothing to do");
+    assert_eq!(request_cleanup(7, Duration::from_millis(60)), Err(()));
+    assert!(!serve_cleanup(&c, |_g, run| run()), "a late turn finds nothing to do");
     seam::remove();
 }
 
@@ -1070,32 +1070,34 @@ fn an_idle_worker_answers_a_cleanup_at_once_and_a_refused_check_removes_nothing(
         let (p, r) = (p2.clone(), r2.clone());
         std::thread::spawn(move || {
             let w = Connection::open(p).unwrap();
-            serve_cleanup(&w, |run| if r.load(Ordering::SeqCst) { Err(()) } else { run() });
+            serve_cleanup(&w, |g, run| if r.load(Ordering::SeqCst) || g != 7 { Err(()) } else { run() });
         });
     }));
     let c = Connection::open(&path).unwrap();
     let t = Instant::now();
-    assert_eq!(request_cleanup(Duration::from_secs(10)), Err(()), "the check refused it");
+    assert_eq!(request_cleanup(7, Duration::from_secs(10)), Err(()), "the check refused it");
     assert_eq!(rows(&c), (3, 3, 3), "a refused request deletes nothing");
     refuse.store(false, Ordering::SeqCst);
-    assert_eq!(request_cleanup(Duration::from_secs(10)), Ok(3));
+    assert_eq!(request_cleanup(7, Duration::from_secs(10)), Ok(3));
     assert!(t.elapsed() < Duration::from_secs(5), "no tick was waited for");
     assert_eq!(rows(&c), (0, 0, 0));
     // A repeat: nothing is asked, nothing to serve.
-    assert!(!serve_cleanup(&c, |run| run()));
+    assert!(!serve_cleanup(&c, |_g, run| run()));
     set_waker(Box::new(|| {}));
     seam::remove();
 }
 
-/// 5. The count is made when asked, by the worker, and is never an earlier number: no worker, no answer; a read
-/// that fails after a good one is absent, not the old number.
+/// 5. The count is made when asked, by the worker, for the live run, and `describe` only reads what was
+/// completed: no worker, no answer at the deadline (and no wait beyond it); a read that fails after a good one is
+/// absent, not the old number; a run that ends during the read drops the result; an old count is not shown.
 #[test]
-fn the_unseen_count_is_made_now_and_never_kept() {
+fn the_unseen_count_is_asked_for_with_a_deadline_and_never_kept_beyond_its_run() {
     let _t = turn();
     let svc = Svc::new((0..4).map(mail).collect());
     svc.install();
     let c = Arc::new(Mutex::new(mem()));
     assert_eq!(pump_once(&c.lock().unwrap(), NOW, ON).taken, 4);
+    forget();
     let c2 = c.clone();
     set_waker(Box::new(move || {
         let c = c2.clone();
@@ -1103,16 +1105,89 @@ fn the_unseen_count_is_made_now_and_never_kept() {
             serve_count(&c.lock().unwrap());
         });
     }));
-    assert_eq!(fresh_unseen(Duration::from_secs(5)), Some(4));
-    // The same pump leaves no count in the stats: it is not kept.
-    assert_eq!(stats().unseen, None);
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None, "nothing counted yet: absent, and no call made");
+    assert_eq!(count_unseen_now(Duration::from_secs(5)), Some(4));
+    assert_eq!(recent_unseen(Duration::from_secs(5)), Some(4));
+    assert_eq!(recent_unseen(Duration::ZERO), None, "an old count is not shown");
+    // The run ends (a switch change): what was counted is not the live run's.
+    forget();
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None);
+    // A switch change during the read: the result is dropped, not published.
+    let c3 = c.clone();
+    set_waker(Box::new(move || {
+        let c = c3.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            serve_count(&c.lock().unwrap());
+        });
+    }));
+    let reader = std::thread::spawn(|| count_unseen_now(Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_millis(30));
+    forget();
+    assert_eq!(reader.join().unwrap(), None);
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None);
     // A good count, then a failed read: absent.
+    set_waker(Box::new({
+        let c = c.clone();
+        move || {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                serve_count(&c.lock().unwrap());
+            });
+        }
+    }));
     c.lock().unwrap().execute_batch("ALTER TABLE agenda RENAME TO agenda_gone").unwrap();
-    assert_eq!(fresh_unseen(Duration::from_secs(5)), None);
+    assert_eq!(count_unseen_now(Duration::from_secs(5)), None);
+    assert_eq!(recent_unseen(Duration::from_secs(5)), None);
     c.lock().unwrap().execute_batch("ALTER TABLE agenda_gone RENAME TO agenda").unwrap();
-    // No worker: no number.
+    // A blocked read (the worker never answers): absent at the deadline, and the call returns at it.
     set_waker(Box::new(|| {}));
-    assert_eq!(fresh_unseen(Duration::from_millis(80)), None);
+    let t = Instant::now();
+    assert_eq!(count_unseen_now(Duration::from_millis(100)), None);
+    assert!(t.elapsed() < Duration::from_millis(600), "{:?}", t.elapsed());
+    // A read that has begun is not waited for beyond the deadline either.
+    let started = Arc::new(AtomicBool::new(false));
+    let s2 = started.clone();
+    let c4 = c.clone();
+    set_waker(Box::new(move || {
+        let (c, s) = (c4.clone(), s2.clone());
+        std::thread::spawn(move || {
+            serve(&COUNT, |_| {
+                s.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(800));
+                let _ = &c;
+                Some(1)
+            });
+        });
+    }));
+    let t = Instant::now();
+    assert_eq!(count_unseen_now(Duration::from_millis(100)), None);
+    assert!(started.load(Ordering::SeqCst) && t.elapsed() < Duration::from_millis(500), "no shared grace: {:?}", t.elapsed());
+    std::thread::sleep(Duration::from_millis(900));
+    set_waker(Box::new(|| {}));
     assert_eq!(remove_unseen(&c.lock().unwrap()), Ok(4));
     seam::remove();
+}
+
+/// 3. A cleanup request carries the generation of its Off: the worker's check sees the number, and the answer
+/// is whatever the check says; a request for another generation can be refused without touching the rows.
+#[test]
+fn a_cleanup_request_carries_the_generation_of_its_off() {
+    let _t = turn();
+    let c = Arc::new(Mutex::new(mem()));
+    let seen = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let (c2, s2) = (c.clone(), seen.clone());
+    set_waker(Box::new(move || {
+        let (c, s) = (c2.clone(), s2.clone());
+        std::thread::spawn(move || {
+            serve_cleanup(&c.lock().unwrap(), |g, run| {
+                s.lock().unwrap().push(g);
+                if g == 2 { run() } else { Err(()) }
+            });
+        });
+    }));
+    assert_eq!(request_cleanup(1, Duration::from_secs(5)), Err(()));
+    assert_eq!(request_cleanup(2, Duration::from_secs(5)), Ok(0));
+    assert_eq!(*seen.lock().unwrap(), [1, 2]);
+    set_waker(Box::new(|| {}));
 }
