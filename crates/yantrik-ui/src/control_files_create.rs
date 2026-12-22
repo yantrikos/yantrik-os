@@ -39,7 +39,7 @@ pub const MAX_TEXT: usize = 256 * 1024;
 /// for text in any folder and any case (#1878 review). The person can still write one themselves,
 /// or allow a command.
 const INSTRUCTION_NAMES: &[&str] = &[
-    "agents.md", "claude.md", "gemini.md", "skill.md", "qwen.md", "soul.md", "copilot-instructions.md",
+    "agents.md", "agents.override.md", "claude.md", "gemini.md", "skill.md", "qwen.md", "soul.md", "copilot-instructions.md",
     "cursorrules", "windsurfrules",
 ];
 

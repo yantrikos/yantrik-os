@@ -154,6 +154,10 @@ pub fn may_rename(label: &str, name: &str, new: &str) -> Result<(), String> {
 pub fn rename_verdict(label: &str, name: &str, new: &str, home: &Path) -> Result<(), String> {
     entry_verdict(label, name, home)?;
     make_verdict(label, new, home)?;
+    // `notes.md` written with `files_new_file`, renamed `AGENTS.md`, would be the same orders (#1877).
+    if crate::control_files_create::is_instruction_file(new) {
+        return Err(format!("`{new}` is a file other minds read as the person's instructions, so a mind does not give a file that name; the person can rename it themselves"));
+    }
     let folder = home_paths::expand(label, home).ok_or_else(|| format!("{label} is not a folder"))?;
     let real = folder.canonicalize().map_err(|e| format!("the folder on screen cannot be read: {e}"))?;
     home_paths::may_land(&folder.join(name), &real.join(new), home)
