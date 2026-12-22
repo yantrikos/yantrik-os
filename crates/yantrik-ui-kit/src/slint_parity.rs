@@ -589,7 +589,8 @@ fn both_agents_pages_deliver_the_personal_press_only_with_an_offer() {
         let presses = Rc::new(std::cell::Cell::new(0));
         let count = presses.clone();
         t.set_global_callback("AgentsState", "retry-turn", move |args| {
-            assert_eq!(args[0], Value::String("43:1".into()));
+            let expected = if count.get() == 0 { "43:1" } else { "shorten:sample" };
+            assert_eq!(args[0], Value::String(expected.into()));
             count.set(count.get() + 1);
             Value::Void
         }).unwrap();
@@ -606,6 +607,15 @@ fn both_agents_pages_deliver_the_personal_press_only_with_an_offer() {
         slint::platform::update_timers_and_animations();
         click(&t, 944.0, hit);
         assert_eq!(presses.get(), 1, "{page} still offers a retry without a key");
+        set("retry-label", Value::String("Shorten and retry".into()));
+        set("retry-key", Value::String("shorten:sample".into()));
+        slint::platform::update_timers_and_animations();
+        click(&t, 944.0, hit);
+        assert_eq!(presses.get(), 2, "{page} must deliver the shortening press");
+        set("retry-key", Value::String("".into()));
+        slint::platform::update_timers_and_animations();
+        click(&t, 944.0, hit);
+        assert_eq!(presses.get(), 2, "{page} kept a withdrawn shortening offer");
         t.hide().unwrap();
     }
 }

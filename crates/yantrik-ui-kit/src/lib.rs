@@ -937,17 +937,27 @@ mod consent_buttons_are_pointer_only {
         let status = component("TurnStatus");
         assert!(status.contains("if AgentsState.retry-key != \"\" : YButton {"));
         assert!(status.contains("AgentsState.retry-turn(AgentsState.retry-key)"));
-        for (path, press) in [
+        // Both words come from the shell. The label can change without
+        // introducing a second or keyboard-accessible press path.
+        for name in ["retry-label", "lens-retry-label"] {
+            assert!(agents.contains(&format!("property <string> {name}: \"Try again\";")));
+        }
+        assert!(read("crates/yantrik-ui-slint/ui/app.slint")
+            .contains("personal-retry-label: AgentsState.lens-retry-label;"));
+        assert!(read("crates/yantrik-ui-slint/ui/desktop.slint")
+            .contains("personal-retry-label: root.personal-retry-label;"));
+        for (path, press, label) in [
             (
                 "crates/yantrik-ui-slint/ui/components/intent_lens.slint",
                 "root.personal-retry(root.personal-retry-key)",
+                "root.personal-retry-label",
             ),
-            ("crates/yantrik-ui-slint/ui/agents.slint", "AgentsState.retry-turn(AgentsState.retry-key)"),
+            ("crates/yantrik-ui-slint/ui/agents.slint", "AgentsState.retry-turn(AgentsState.retry-key)", "AgentsState.retry-label"),
         ] {
             let src = read(path);
             assert_eq!(src.matches(press).count(), 1, "one press path in {path}");
             let button = button_with(&src, press);
-            assert!(button.contains("label: \"Try again\";"), "{path}: {button}");
+            assert!(button.contains(&format!("label: {label};")), "{path}: {button}");
             assert!(button.contains("pointer-only: true;"), "{path}: {button}");
             assert!(button.contains("clicked =>"), "{path}: {button}");
         }
