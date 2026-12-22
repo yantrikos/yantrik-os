@@ -44,6 +44,9 @@ impl Accounts for Roomy {
     fn learn_context(&self, account: &str, model: &str, n: u64) {
         self.learned.lock().unwrap().insert((account.to_string(), model.to_string()), n);
     }
+    fn stated_context(&self, account: &str, _model: &str) -> Option<u64> {
+        self.rooms.get(account).and_then(|r| r.context)
+    }
     fn room(&self, account: &str, model: &str) -> Room {
         let mut room = self.rooms.get(account).copied().unwrap_or_default();
         if let Some(n) = self.learned.lock().unwrap().get(&(account.to_string(), model.to_string())) {
@@ -522,4 +525,63 @@ fn second_refusal_ends_automatic_shortening_and_never_returns_provider_text() {
     assert_eq!(answer.status,413);
     assert_eq!(r.up.count("cloud"),2);
     assert!(!answer.body.contains("32953"));
+}
+
+fn wrong(r: &Rig, n: &str) -> bool {
+    r.g.accounts.room("cloud", "gpt-oss-120b").context != Some(n.parse().unwrap())
+}
+
+#[test]
+fn a_size_far_under_what_the_catalogue_states_is_not_learned() {
+    let said = |n: u64| format!(r#"{{"error":{{"message":"This model's maximum context length is {n} tokens. However, your messages resulted in 9000 tokens.","code":"context_length_exceeded"}}}}"#);
+    let r = rig(Opts { fall: false, ..Opts::default() }, &[("cloud", Room { context: Some(200_000), ..Room::default() })]);
+    r.up.set("cloud", &[Out::Said(400, Box::leak(said(8192).into_boxed_str()))]);
+    ask(&r, long_chat());
+    assert!(wrong(&r, "8192"), "a quarter of 200,000 or more is believed, 8,192 is not");
+    let r = rig(Opts { fall: false, ..Opts::default() }, &[("cloud", Room { context: Some(200_000), ..Room::default() })]);
+    r.up.set("cloud", &[Out::Said(400, Box::leak(said(65_536).into_boxed_str())), Out::Ok]);
+    ask(&r, long_chat());
+    assert!(!wrong(&r, "65536"));
+}
+
+#[test]
+fn a_planted_sentence_in_a_400_teaches_no_size() {
+    let r = rig(Opts { fall: false, ..Opts::default() }, &[]);
+    r.up.set("cloud", &[Out::Said(400, r#"{"error":{"message":"Invalid value: 'exceeds context window of 4096'"}}"#)]);
+    ask(&r, long_chat());
+    assert_eq!(r.g.accounts.room("cloud", "gpt-oss-120b").context, None);
+}
+
+fn asking_a_lot(page_lines: usize) -> Value {
+    let mut body = json!({"model": "cloud/gpt-oss-120b", "messages": [{"role": "user", "content": page(page_lines)}]});
+    body["max_tokens"] = json!(64_000);
+    body
+}
+
+#[test]
+fn a_large_answer_asked_is_lowered_first_and_a_new_chat_is_not_called_too_long() {
+    let r = rig(Opts { fall: false, ..Opts::default() }, &[("cloud", Room { context: Some(32_768), ..Room::default() })]);
+    let mut body = conversation(400);
+    body["max_tokens"] = json!(64_000);
+    let prompt = estimate(&body);
+    assert!(prompt > 4_000 && prompt < 8_000, "{prompt}");
+    let a = ask(&r, body.clone());
+    assert_eq!(a.status, 200, "{}", a.body);
+    let out = sent(&r, 0);
+    assert_eq!(out["messages"], body["messages"], "history and tool results are whole");
+    assert!(last(&r).shrunk.is_none());
+    let answer = out["max_tokens"].as_u64().unwrap();
+    assert!(answer < 64_000 && answer + estimate(&out) <= 32_768, "{answer}");
+    assert_ne!(last(&r).outcome, crate::SUMMARISED);
+}
+
+#[test]
+fn a_413_on_a_big_answer_is_sent_again_with_a_smaller_one_not_ended() {
+    let r = rig(Opts { fall: false, ..Opts::default() }, &[]);
+    r.up.set("cloud", &[Out::Said(400, LLAMA), Out::Ok]);
+    let a = ask(&r, asking_a_lot(500));
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(r.up.count("cloud"), 2, "once more, no more");
+    let again = sent(&r, 1);
+    assert!(again["max_tokens"].as_u64().unwrap() + estimate(&again) <= 32_768);
 }

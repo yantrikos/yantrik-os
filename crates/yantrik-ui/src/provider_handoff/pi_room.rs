@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use yantrik_gateway::Room;
 
 /// What Pi assumes of a model whose room nobody states.
-const UNKNOWN_WINDOW: u64 = 16_384;
+/// Kept high on purpose: a small guess makes Pi compact long before the provider's overflow, which is
+/// what teaches the gateway the real size (the gateway repairs that one overflow unseen).
+const UNKNOWN_WINDOW: u64 = 128_000;
 /// The most an answer is asked to be, in a room that holds it.
 const ANSWER_CEILING: u64 = 32_768;
 /// A room at or above this is large enough for Pi's own compaction defaults (a 16,384 reserve and
@@ -34,7 +36,7 @@ pub(super) struct Told {
     pub compaction: Option<(u64, u64)>,
 }
 
-/// The room is the account's per-request room, else the model's own context, else a conservative 16K; the window
+/// The room is the account's per-request room, else the model's own context, else 128K (high enough that the overflow that teaches the real size can happen); the window
 /// is the real context except where Pi’s margin would starve the first answer.
 ///
 /// Pi compacts when `contextTokens > window - reserveTokens`, and the context includes its prompt
