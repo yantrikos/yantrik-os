@@ -48,6 +48,8 @@ impl Store for File {
         *file = s.switch;
         *cleanup = s.cleanup;
         self.generation.store(s.generation, Ordering::SeqCst);
+        // Written whole: what could not be read is replaced.
+        self.unreadable.store(false, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -106,6 +108,8 @@ struct Svc {
     /// `adapter_describe` fails.
     describe_down: Arc<AtomicBool>,
     order: Log,
+    /// `set_enabled(true)` is answered "off": the service refused.
+    answers_off: Arc<AtomicBool>,
 }
 
 impl Service for Svc {
@@ -121,6 +125,9 @@ impl Service for Svc {
         self.log.lock().unwrap().push(format!("set_enabled:{on}"));
         if self.refuses.swap(false, Ordering::SeqCst) {
             return Err(());
+        }
+        if on && self.answers_off.load(Ordering::SeqCst) {
+            return Ok(false);
         }
         self.enabled.store(on, Ordering::SeqCst);
         if self.takes_then_loses.swap(false, Ordering::SeqCst) {
@@ -183,6 +190,7 @@ struct World {
     wk_away: Arc<AtomicBool>,
     wk_reply_held: Arc<AtomicBool>,
     wk_asked: Arc<Mutex<Vec<u64>>>,
+    answers_off: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     saves: Arc<AtomicUsize>,
 }
@@ -211,6 +219,7 @@ impl World {
             wk_away: Arc::new(AtomicBool::new(false)),
             wk_reply_held: Arc::new(AtomicBool::new(false)),
             wk_asked: Arc::new(Mutex::new(Vec::new())),
+            answers_off: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             saves: Arc::new(AtomicUsize::new(0)),
         }
@@ -242,6 +251,7 @@ impl World {
                 refuses: self.refuses.clone(),
                 describe_down: self.describe_down.clone(),
                 order: self.order.clone(),
+                answers_off: self.answers_off.clone(),
             }),
             Box::new(Clk { running: self.running.clone(), log: self.log.clone() }),
             Box::new(FakeMode(self.bypass.clone())),
@@ -403,8 +413,10 @@ fn a_lost_reply_or_a_lost_save_is_settled_at_the_next_start_from_one_describe() 
     // The save of the result fails: the file still holds the intent, and the next start settles it.
     let w = World::new(Switch::Off, false);
     w.fail.lock().unwrap().push(Switch::On);
-    assert_eq!(w.machine().allow(), Ok(Switch::On));
+    // `on` cannot be recorded: the service is on but nothing is read (the clock is not started) until it settles.
+    assert!(w.machine().allow().is_err());
     assert_eq!(w.file(), Switch::TurningOn);
+    assert!(!w.running.load(Ordering::SeqCst), "what is not on the record is not read");
     w.fail.lock().unwrap().clear();
     w.machine().settle_at_start();
     assert_eq!(w.file(), Switch::On);
@@ -837,12 +849,70 @@ fn a_state_that_cannot_be_read_deletes_nothing_and_says_so() {
         assert_eq!((w.wk_calls.load(Ordering::SeqCst), w.describes.load(Ordering::SeqCst)), (0, 0));
         assert!(w.log().is_empty() && !w.running.load(Ordering::SeqCst) && w.asked().is_empty(), "{:?}", w.log());
         assert_eq!(m.allow(), Err(UNREADABLE.to_string()));
-        assert_eq!(m.stop(), Err(UNREADABLE.to_string()));
         assert_eq!(m.serve_cleanup(3, &|| panic!("nothing is deleted from a state that cannot be read")), Err(()));
         assert_eq!(m.mirror(), Switch::Off);
         assert!(!m.cleanup_due() && w.log().is_empty());
+        assert!(!UNREADABLE.contains("file"), "no message tells a person to delete a file");
     }
     assert_eq!(with_unreadable(json!({ "switch": "off", "running": false }), "unreadable"), json!({ "switch": "off", "running": false, "setting": "unreadable" }));
+}
+
+/// 1 (round 5). Off always stops the reading, whatever the state says: with an unreadable state **while a clock
+/// runs**, the clock stops and the service is told off first; then the state is written over whole as
+/// `off` + `pending` (a new generation), so the removal is still owed and is done. If that record cannot be made
+/// the person is told so, the reading is stopped all the same, and nothing is removed.
+#[test]
+fn off_with_a_state_that_cannot_be_used_stops_the_reading_and_keeps_the_cleanup_owed() {
+    {
+        let w = World::new(Switch::On, true);
+        w.set(Switch::On, Cleanup::Done, 4);
+        w.running.store(true, Ordering::SeqCst); // a clock is running
+        w.unreadable.store(true, Ordering::SeqCst);
+        let m = w.machine();
+        w.log.lock().unwrap().clear();
+        assert_eq!(removed_of(m.stop_counted()), Some(0));
+        let log = w.log();
+        assert!(log.iter().position(|e| e == "clock:stop").unwrap() < log.iter().position(|e| e == "set_enabled:false").unwrap(), "{log:?}");
+        assert!(!w.running.load(Ordering::SeqCst) && !w.enabled.load(Ordering::SeqCst));
+        assert_eq!((w.file(), w.cleanup()), (Switch::Off, Cleanup::Done), "written over `off` + `pending`, then done by the worker");
+        assert_ne!(w.generation(), 4);
+        assert_eq!(w.asked(), [w.generation()]);
+    }
+    // The record cannot be made: stopped all the same, said plainly, nothing asked.
+    let w = World::new(Switch::On, true);
+    w.running.store(true, Ordering::SeqCst);
+    w.unreadable.store(true, Ordering::SeqCst);
+    w.fail.lock().unwrap().push(Switch::Off);
+    let m = w.machine();
+    let said = m.stop().unwrap_err();
+    assert!(said.contains("could not be recorded") && !said.contains("file"), "{said}");
+    assert!(!w.running.load(Ordering::SeqCst) && !w.enabled.load(Ordering::SeqCst) && w.asked().is_empty());
+}
+
+/// 1 (round 5). The clock asks the switch before each sync, and the clock's real state is what `describe` says.
+#[test]
+fn the_clock_asks_the_switch_and_describe_reports_the_clocks_own_state() {
+    let tick = include_str!("../mail_tick.rs").split("#[cfg(all(test").next().unwrap();
+    let gated = tick.split("fn gated(&self) -> bool {").nth(1).unwrap().split("fn sync(").next().unwrap();
+    assert!(gated.contains("control_mail_sense::mirror() != Switch::On"), "an unusable state means no sync");
+    assert_eq!(status_for(Switch::Off, true, &Default::default()), json!({ "switch": "off", "running": true }), "not assumed");
+    let src = include_str!("../control_mail_sense.rs").split("#[cfg(all(test").next().unwrap();
+    let status = src.split("pub fn status() -> Value").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(status.contains("clock().running()") && !status.contains("\"running\": false"));
+}
+
+/// 3 (round 5). On after an unconfirmed Off, with the service answering "off": the Off it confirms still owes its
+/// removal; it is not dropped.
+#[test]
+fn on_after_an_unconfirmed_off_keeps_the_owed_cleanup() {
+    let w = World::new(Switch::TurningOff, false);
+    w.set(Switch::TurningOff, Cleanup::Done, 3);
+    w.answers_off.store(true, Ordering::SeqCst);
+    let m = w.machine();
+    assert!(m.allow().is_err());
+    assert_eq!((w.file(), w.cleanup(), w.generation()), (Switch::Off, Cleanup::Pending, 4));
+    assert_eq!(m.allow(), Err(CLEANING.to_string()));
+    assert_eq!(m.serve_pending(|| Ok(1)), Some(1));
 }
 
 /// 4 (round 2). The removal is a command on the worker's own queue; an Off found behind the shell's back at the

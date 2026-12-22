@@ -131,9 +131,9 @@ pub struct Stopped {
 }
 
 /// Said when On is asked for while the cleanup of the last Off has not finished.
-pub const UNREADABLE: &str = "The mail sense's setting could not be read, so nothing is read from your mail and nothing is removed. Restore or remove the settings file and start again.";
+pub const UNREADABLE: &str = "The mail sense's setting could not be read, so nothing is read from your mail and nothing is removed. Press Off to stop it and start clean.";
 
-pub const UNSURE: &str = "The mail sense's last change was written but could not be flushed to disk, so nothing is read from your mail and nothing is removed until it can be.";
+pub const UNSURE: &str = "The mail sense's last change was written but could not be flushed to disk, so nothing is read from your mail and nothing is removed until it can be. Press Off to stop it and start clean.";
 
 pub const CLEANING: &str = "The last time the mail sense was turned off, removing the notes from mail you had not seen has not finished yet. It finishes by itself; try again in a moment.";
 
@@ -291,7 +291,8 @@ impl Machine {
         match self.service.is_enabled() {
             Ok(true) => {
                 let st = self.state()?;
-                let _ = self.save(State { switch: Switch::On, ..st });
+                // The clock starts only if `on` could be recorded: what is not on the record is not read.
+                self.save(State { switch: Switch::On, ..st }).ok()?;
                 self.hand.start();
                 Some(Switch::On)
             }
@@ -327,14 +328,24 @@ impl Machine {
         self.save(State { switch: Switch::TurningOn, ..st }).map_err(|()| "The setting could not be saved, so the mail sense was not turned on.".to_string())?;
         match self.service.set_enabled(true) {
             Ok(true) => {
-                let _ = self.save(State { switch: Switch::On, ..st });
+                // The clock starts only if `on` could be recorded: what is not on the record is not read. The
+                // intent (`turning_on`) is there, and the next start settles it.
+                if self.save(State { switch: Switch::On, ..st }).is_err() {
+                    return Err("The mail service turned the mail sense on, but that could not be recorded, so nothing is read from your mail yet. It settles at the next start.".into());
+                }
                 self.hand.start();
                 Ok(Switch::On)
             }
-            // The service answered that it is off: it refused, and nothing is running.
+            // The service answered that it is off: it refused, and nothing is running. If an Off had not been
+            // confirmed before this (the state was not `off`), the service now confirms it: that Off still
+            // owes its removal, so it ends as every confirmed Off does.
             Ok(false) => {
-                let _ = self.save(State { switch: Switch::Off, ..st });
-                self.service.forget();
+                if st.switch == Switch::Off {
+                    let _ = self.save(State { switch: Switch::Off, ..st });
+                    self.service.forget();
+                } else {
+                    let _ = self.finish_off();
+                }
                 Err("The mail service did not turn the mail sense on.".into())
             }
             // No answer: the service may or may not have taken it. Ask once; if it cannot be asked
@@ -371,19 +382,24 @@ impl Machine {
     }
 
     fn stop_locked(&self) -> Result<Next, String> {
-        let Some(st) = self.state() else { return Err(self.refusal()) };
-        if st.switch == Switch::Off {
-            // Off: nothing runs and the service is not called. A removal still owed is asked for again.
-            return Ok(match st.cleanup {
-                Cleanup::Done => Next::Done(Stopped { switch: Switch::Off, removed: Some(0) }),
-                Cleanup::Pending => Next::Clean(st.generation),
-            });
+        let st = self.state();
+        if let Some(st) = st {
+            if st.switch == Switch::Off {
+                // Off and the state says so: nothing runs and the service is not called. A removal still owed
+                // is asked for again.
+                return Ok(match st.cleanup {
+                    Cleanup::Done => Next::Done(Stopped { switch: Switch::Off, removed: Some(0) }),
+                    Cleanup::Pending => Next::Clean(st.generation),
+                });
+            }
+            // A lost intent does not keep the person from stopping it. The mirror then still says `on` while the
+            // clock is stopped; if the service is switched off the result is written `off` below, and if it is
+            // not, the next start runs the clock again and its first sync answers `Off` or finds the index on,
+            // and the person is told the stop was not confirmed.
+            let _ = self.save(State { switch: Switch::TurningOff, ..st });
         }
-        // A lost intent does not keep the person from stopping it. The mirror then still says `on` while the
-        // clock is stopped; if the service is switched off the result is written `off` below, and if it is
-        // not, the next start runs the clock again and its first sync answers `Off` or finds the index on,
-        // and the person is told the stop was not confirmed.
-        let _ = self.save(State { switch: Switch::TurningOff, ..st });
+        // **Off always stops the reading, whatever the state file says** (it may be unreadable or not certain):
+        // the clock first, then the service. Only the record of it can fail, and the person is told so.
         self.hand.stop_and_wait();
         let unconfirmed = || {
             "Nothing more is read from here, but the mail service has not confirmed that its index is gone: it is still there until the service answers. Try again."
@@ -405,9 +421,14 @@ impl Machine {
     /// generation end, the commit lock is passed through: a commit that won is seen by the removal, one that
     /// lost rolled back). The caller removes, for the generation returned, after it has let go of the lock.
     fn finish_off(&self) -> Result<u64, String> {
-        let cannot = || "The mail sense is off, but the setting that remembers to remove the notes from mail you had not seen could not be saved. Try again.".to_string();
-        let st = self.state().ok_or_else(|| self.refusal())?;
-        let next = self.save(State { switch: Switch::Off, cleanup: Cleanup::Pending, generation: st.generation + 1 }).map_err(|()| cannot())?;
+        let cannot = || "Nothing is read from your mail any more and the mail service's index is cleared, but that could not be recorded, so the notes from mail you had not seen are not removed yet. Press Off again.".to_string();
+        // A state that cannot be used is written over, whole: `off` + `pending`, so the removal is still owed.
+        // Its old generation is unknown, so the new one is the time (no request in flight can carry it).
+        let generation = match self.state() {
+            Some(st) => st.generation + 1,
+            None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs()).max(1),
+        };
+        let next = self.save(State { switch: Switch::Off, cleanup: Cleanup::Pending, generation }).map_err(|()| cannot())?;
         self.service.forget();
         Ok(next.generation)
     }
@@ -561,7 +582,7 @@ const COUNT_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 /// only while the switch is `on`, and absent otherwise: **`describe` never starts a count and never waits**.
 pub fn status() -> Value {
     let Some(st) = machine().state() else {
-        return with_unreadable(json!({ "switch": "off", "running": false }), machine().unusable_word());
+        return with_unreadable(json!({ "switch": "off", "running": crate::mail_tick::clock().running() }), machine().unusable_word());
     };
     let mut stats = mail_sense::stats();
     stats.unseen = if st.switch == Switch::On && st.cleanup == Cleanup::Done { mail_sense::recent_unseen(COUNT_FRESH) } else { None };
@@ -585,7 +606,8 @@ pub fn with_cleanup(mut said: Value, c: Cleanup) -> Value {
 /// With the switch off: two fields, and nothing read from the service.
 pub fn status_for(switch: Switch, running: bool, stats: &mail_sense::Stats) -> Value {
     if switch == Switch::Off {
-        return json!({ "switch": "off", "running": false });
+        // `running` is the clock's own, never assumed.
+        return json!({ "switch": "off", "running": running });
     }
     let mut said = json!({
         "switch": switch.word(),

@@ -39,6 +39,7 @@ fn over(store: Box<dyn Store>, w: &World, asked: &Arc<Mutex<Vec<u64>>>) -> Machi
             refuses: w.refuses.clone(),
             describe_down: w.describe_down.clone(),
             order: w.order.clone(),
+            answers_off: w.answers_off.clone(),
         }),
         Box::new(Clk { running: w.running.clone(), log: w.log.clone() }),
         Box::new(FakeMode(w.bypass.clone())),

@@ -277,7 +277,9 @@ pub struct Shell;
 
 impl Ports for Shell {
     fn gated(&self) -> bool {
-        crate::private_mode::is_on() || crate::session_lock::is_locked()
+        // The clock asks the switch before each sync: only `on` with nothing owed reads mail, so a state that cannot
+        // be read (or is not certain) means no sync.
+        crate::private_mode::is_on() || crate::session_lock::is_locked() || crate::control_mail_sense::mirror() != Switch::On
     }
     fn sync(&self, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
         mail_sense::sync_once(run, go)

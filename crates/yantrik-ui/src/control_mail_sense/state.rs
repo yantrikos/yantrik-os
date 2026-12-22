@@ -181,7 +181,11 @@ impl Store for File {
 
     fn save(&self, s: &State) -> Result<(), String> {
         match write(&self.path, s, &self.ops) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Written and flushed: whatever was in doubt before is replaced by this.
+                self.unsure.store(false, Ordering::SeqCst);
+                Ok(())
+            }
             Err(WriteError::NotSaved(_)) => Err("not saved".into()),
             Err(WriteError::Uncertain(_)) => {
                 self.unsure.store(true, Ordering::SeqCst);
