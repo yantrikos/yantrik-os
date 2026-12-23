@@ -1846,7 +1846,14 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     // A command is drawn in its own box, always in view; the pinned line carries the rest (#1357).
     let cmd_at = card.open_ended.then(|| crate::approval_bounds::command_row(&card.args)).flatten();
     let others: Vec<String> = card.args.iter().enumerate().filter(|(i, _)| Some(*i) != cmd_at).map(|(_, a)| a.clone()).collect();
-    let changes = approval_wording::consequences_for(crate::approval_whole::is_question(&card.app, &card.action), &card.action, published, &card.said, &card.target, &others);
+    // Only our own one-use retry has no caller claim. Keep the full binding in Details,
+    // while the pinned line describes what that particular grant will do.
+    let retry = card.verified.raised_by_desktop && card.app == "shell" && card.action == "retry_agent";
+    let mut changes = approval_wording::consequences_for(crate::approval_whole::is_question(&card.app, &card.action), &card.action, published, &card.said, &card.target, &others);
+    if retry {
+        changes.what = "Sends the saved message to Pi once.".into();
+        changes.exactly.clear();
+    }
     let warning = approval_wording::warning_beside(&card.warning, &changes.undo);
     // A request that brought words of its own (`approvals::Wording`) has them drawn; the rest of
     // the card, and everything the caller says, is exactly what it was.
@@ -1870,7 +1877,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         identity: who.fact.into(),
         identity_tag: who.tag.into(),
         caller_confirmed,
-        claim: approval_wording::claim(&card.requester).into(),
+        claim: if retry { Default::default() } else { approval_wording::claim(&card.requester).into() },
         confirm_label: confirm.into(),
         decline_label: approval_wording::visible(&card.wording.decline).into(),
         destructive,

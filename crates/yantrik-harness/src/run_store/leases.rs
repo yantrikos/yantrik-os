@@ -74,6 +74,7 @@ pub(super) fn authorize(tx: &Transaction<'_>, run: u64, lease: Option<Holder<'_>
 }
 
 mod lifecycle;
+mod personal;
 
 impl LeaseBinding {
     pub fn new(session: &str, proof: &str) -> Option<Self> {
@@ -397,7 +398,12 @@ impl RunStore {
                 params![at,id.run_id,was.attempt_no],
             )?,id.run_id)?;
             tx.execute("UPDATE requests SET state='expired' WHERE run_id=? AND state='pending'",[id.run_id])?;
-            append_in(tx,id.run_id,"fenced",&json!({"generation":id.generation}),at)?;
+            // Anchor the offer to this fence on the lease's boot. A later
+            // shell cannot grant another five minutes by reopening runs.db.
+            append_in(tx,id.run_id,"fenced",&json!({
+                "generation":id.generation,
+                "elapsed_ms":clock.elapsed_ms
+            }),at)?;
             Ok(())
         })
     }
@@ -411,10 +417,25 @@ impl RunStore {
         wire: &str,
         clock: LeaseClock,
     ) -> Result<Lease, RunError> {
+        self.replace_fenced(id, new, wire, clock, None)
+    }
+
+    fn replace_fenced(
+        &self,
+        id: LeaseId,
+        new: &LeaseBinding,
+        wire: &str,
+        clock: LeaseClock,
+        personal: Option<i64>,
+    ) -> Result<Lease, RunError> {
         let run = id.run_id;
         self.write_lease(|tx| {
+            if let Some(until) = personal {
+                personal::verify_press(tx, id, clock, until)?;
+            }
             let was = latest(tx, run)?
-                .filter(|l| l.id == id && l.fenced && !l.replay_blocked && l.attempt_no == 1)
+                .filter(|l| l.id == id && l.fenced && l.replay_blocked == personal.is_some()
+                    && (personal.is_none() || l.boot == clock.boot) && l.attempt_no == 1)
                 .ok_or(RunError::LeaseRefused(run))?;
             if wire.is_empty() || state_in(tx, run)? != RunState::Running {
                 return Err(RunError::LeaseRefused(run));
@@ -458,6 +479,9 @@ impl RunStore {
                 &json!({"attempt":attempt,"generation":next.generation}),
                 at,
             )?;
+            if personal.is_some() {
+                append_in(tx, run, "reply_restarted", &json!({ "attempt": attempt }), at)?;
+            }
             // No further automatic delivery, even if a later policy changes.
             issue(tx, next, attempt, new, clock, true)
         })

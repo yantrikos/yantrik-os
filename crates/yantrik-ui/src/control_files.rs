@@ -271,23 +271,24 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                  `created` or `existed`, plus `made_parents`",
             )
             .arg(Param::text("name").describe("A name, or a/b, or ~/a/b; in the folder you are in, or in `parent`").optional())
-            .arg(Param::text("path").describe("The folder to make, e.g. /home/user/a/b; missing parents are made too. Touches nobody's screen").optional())
+            .arg(Param::text("path").describe("The folder to make, e.g. /home/user/a/b; missing parents are made too. With `name`, the folder to make it in. Touches nobody's screen").optional())
             .arg(Param::text("parent").describe("The folder to make `name` in. Touches nobody's screen").optional()),
             move |args| make_here(&for_folder, args, true),
         )
         .action(
-            // The shell's own editor_* actions were the way to put text in a file until #253
-            // removed them, and a mind asked to "create a text file" reads this action first:
-            // the live T6/T7 run found the Files action and never the Editor. So it says where
-            // text goes.
+            // A mind asked to "create a text file" reads this action first (the live T6/T7 run), and
+            // `text` is where the words go (#1877): one step, and a card of the grade this action
+            // always had. Only ever a NEW file: see `make_text_checked`.
             Action::new(
                 "files_new_file",
-                "Create an empty file in the current directory. Answers `created` or `existed` \
-                 (already there, left untouched), with the absolute path and its `kind`. To write \
-                 text into a file, use the `editor` app: `new` with `text`, then `save_as` the path",
+                "Create a file in the current directory, empty or holding `text`. Answers `created` or \
+                 `existed` (already there, left untouched and never overwritten), with the absolute \
+                 path and its `kind`. With `text` it is a new text file only: inside the home, not \
+                 hidden, not a link, and never one that starts by itself",
             )
+            .arg(Param::text("text").describe("What to write into the new file (UTF-8, up to 256 KiB); left out, the file is empty").optional())
             .arg(Param::text("name").describe("The new file's name; in the folder you are in, or in `parent`").optional())
-            .arg(Param::text("path").describe("The file to make, e.g. /home/user/a/b.txt. Touches nobody's screen").optional())
+            .arg(Param::text("path").describe("The file to make, e.g. /home/user/a/b.txt. With `name`, the folder to make it in. Touches nobody's screen").optional())
             .arg(Param::text("parent").describe("The folder to make `name` in. Touches nobody's screen").optional()),
             move |args| make_here(&for_file, args, false),
         )

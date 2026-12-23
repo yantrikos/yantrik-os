@@ -18,7 +18,7 @@ use yantrik_gateway::{
 use yantrik_harness::protocol;
 use yantrik_ml::model_caps::{caps_for, Reasoning};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fault {
     Retry,
     Quota,
@@ -31,11 +31,14 @@ pub(super) enum Fault {
     During,
 }
 use Fault::*;
+pub(super) mod recovery;
+pub(super) mod stalled;
 
 const FIRST: &str = "cloud/first";
 const NEXT: &str = "home/second";
 
 struct Provider {
+    held: Option<recovery::Held>,
     fault: Fault,
     choices: Mutex<Choices>,
     calls: Mutex<Vec<Value>>,
@@ -43,7 +46,11 @@ struct Provider {
 
 impl Provider {
     fn pick(&self, id: &str) {
-        self.choices.lock().unwrap().pick_model_for(MIND, id);
+        self.choices.lock().unwrap().pick_model_for(self.mind(), id);
+    }
+
+    fn mind(&self) -> &'static str {
+        self.held.as_ref().map_or(MIND, |h| h.name)
     }
 
     fn gateway(self: &Arc<Self>) -> (Gateway, String) {
@@ -53,8 +60,8 @@ impl Provider {
             .register(
                 &token,
                 Grant {
-                    harness: MIND.into(),
-                    private_context: false,
+                    harness: self.mind().into(),
+                    private_context: self.held.is_some(),
                 },
             )
             .unwrap();
@@ -75,6 +82,57 @@ impl Provider {
 }
 
 impl Accounts for Provider {
+    fn model_call(&self, harness: &str, user: Option<&str>, cancel: Arc<dyn Fn() + Send + Sync>)
+        -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
+    {
+        self.model_call_labelled(harness, user, None, cancel)
+    }
+
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        run: Option<u64>,
+        cancel: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal> {
+        let Some(held) = &self.held else { return Ok(None) };
+        held.host.model_call_labelled(harness, user, run, cancel)
+            .map(|r| r.map(|(agent, done)| (agent.0, done)))
+            .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
+    fn goal_words(&self, cancel: &Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        self.held.as_ref()?.host.goal_words(cancel)
+    }
+
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        self.held.as_ref().is_some_and(|held| held.host.run_in_flight(harness, run))
+    }
+
+    fn provider_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
+        self.held.as_ref()?.host.wait_for_model_retry(
+            offer.cancel, offer.line, offer.shorten, offer.send_window, offer.connected,
+        )
+    }
+
+    fn asks_after_a_cut(&self) -> bool {
+        self.held.is_some()
+    }
+
+    fn turn_of(&self, cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        self.held.as_ref()?.host.run_of(cancel?)
+    }
+
+    fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        self.held.as_ref().is_some_and(|held| held.host.answer_cut(cancel, pressed))
+    }
+
+    fn note_tool_result(&self, cancel: &Arc<dyn Fn() + Send + Sync>) {
+        if let Some(held) = &self.held {
+            held.host.note_tool_result(cancel);
+        }
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         [FIRST, NEXT]
             .into_iter()
@@ -103,7 +161,7 @@ impl Accounts for Provider {
             account: entry.account,
             model: entry.name,
             local: entry.local,
-            sharing: entry.sharing,
+            sharing: if self.held.as_ref().is_some_and(|h| h.blocked()) { Sharing::Off } else { entry.sharing },
             base_url: "https://fixture.invalid/v1".into(),
             key: None,
             reasoning: Reasoning::None,
@@ -114,6 +172,13 @@ impl Accounts for Provider {
     }
     fn private_mode(&self) -> bool {
         false
+    }
+    fn daily(&self, _: &str, _: &str) -> yantrik_gateway::budget::Daily {
+        let mut daily = yantrik_gateway::budget::Daily::default();
+        if self.held.as_ref().is_some_and(|h| h.exhausted()) {
+            daily.requests = Some(0);
+        }
+        daily
     }
     fn picked_model(&self, harness: &str) -> Result<String, Refusal> {
         Ok(self.choices.lock().unwrap().of(harness).model)
@@ -150,6 +215,7 @@ impl Upstream for Provider {
         assert!(calls.len() < 5, "unbounded request retry");
         calls.push(request.clone());
         let status = match self.fault {
+            _ if self.held.as_ref().is_some_and(|h| h.recovers) && calls.len() == 2 => 200,
             Retry if calls.len() == 1 => 429,
             Quota => 429,
             TooLarge => 413,
@@ -167,8 +233,10 @@ impl Upstream for Provider {
         }
         let delta = |s: &str| format!("data: {}\n\n", json!({"choices":[{"delta":{"content":s}}]}));
         let first = Cursor::new(delta("Ready").into_bytes());
+        // A press's one new send may be answered whole (the recovering row) or cut again (the permanent one).
+        let again = self.held.as_ref().is_some_and(|h| h.recovers) && calls.len() == 2;
         let body: Box<dyn Read + Send> = match self.fault {
-            Stall | Reset => Box::new(first.chain(Cut(self.fault))),
+            Stall | Reset if !again => Box::new(first.chain(Cut(self.fault))),
             _ => Box::new(first.chain(Cursor::new(b"data: [DONE]\n\n"))),
         };
         Ok(Reply {
@@ -220,6 +288,7 @@ impl Write for Stream<'_> {
 pub(super) fn via_gateway(fault: Fault) -> Check {
     let mut s = Script::new();
     let p = Arc::new(Provider {
+        held: None,
         fault,
         choices: Mutex::default(),
         calls: Mutex::default(),

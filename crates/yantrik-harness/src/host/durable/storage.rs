@@ -51,7 +51,8 @@ impl Host {
     }
 
     pub(super) fn publish_runs(&self, store: Arc<RunStore>) -> Result<(), RunError> {
-        let frozen = self.freeze_runs(&store)?;
+        let mut retries = Queue::new();
+        let frozen = self.freeze_runs(&store, &mut retries)?;
         let (mut queue, next) = recover(&store)?;
         if let Some(inputs) = &self.inputs {
             for (&id, pending) in &mut queue {
@@ -61,6 +62,9 @@ impl Host {
                 }
             }
         }
+        // Already rejoined by freeze_runs. A second listener would
+        // produce another answer row for the very same submission.
+        queue.append(&mut retries);
         let mut state = self.lock();
         state.next_turn = state.next_turn.max(next);
         state.issued.extend(queue.values().map(|p| p.agent.conversation().to_owned()));
@@ -105,14 +109,40 @@ impl Host {
     /// The first queued turn in each conversation, including before reattach.
     /// Read only in-memory state. Never expose peer or session identifiers.
     pub fn waiting_turns(&self) -> HashMap<AgentId, String> {
+        self.waiting_snapshot().0
+    }
+
+    /// A single coherent view for the Agents sweep, following list().
+    /// Never reap a second time just to draw the button.
+    pub fn waiting_snapshot(&self) -> (HashMap<AgentId, String>, HashMap<AgentId, String>) {
         let paused = self.paused().is_some();
         let state = self.lock();
+        let mut retries = HashMap::new();
         let mut waiting = HashMap::new();
         for f in state.frozen.values() {
-            waiting.insert(f.agent.clone(), format!("Waiting for {} to reconnect.", f.agent.harness()));
+            waiting.insert(
+                f.agent.clone(),
+                format!("Waiting for {} to reconnect.", f.agent.harness()),
+            );
         }
         for p in state.pending.values() {
             if waiting.contains_key(&p.agent) {
+                continue;
+            }
+            if let Some(o) = &p.retry {
+                if !o.withdrawn && !o.pressed {
+                    retries.insert(p.agent.clone(), o.key.clone());
+                }
+                let line = if o.withdrawn {
+                    leased::PAUSED
+                } else if o.pressed {
+                    "Reconnecting…"
+                } else if o.cut {
+                    "The answer was cut off."
+                } else {
+                    "Pi stopped before it started any action."
+                };
+                waiting.insert(p.agent.clone(), line.into());
                 continue;
             }
             let mind = p.agent.harness();
@@ -130,6 +160,7 @@ impl Host {
             };
             waiting.insert(p.agent.clone(), why);
         }
-        waiting
+        state.model_waits(&mut waiting, &mut retries);
+        (waiting, retries)
     }
 }

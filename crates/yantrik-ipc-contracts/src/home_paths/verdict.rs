@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{expand, stat, where_programs_look, HIDDEN_RULE};
+use super::{expand, left_for_others, stat, where_programs_look, HIDDEN_RULE};
 
 /// Whether an agent may have the file at `asked` read: in the home, outside its protected
 /// places, there, and a file. `Err` says which of those it is not.
@@ -66,11 +66,13 @@ pub fn may_create(asked: &str, home: &Path) -> Result<(), String> {
     }
 }
 
-/// Refuse a write into a place programs read their settings or startup from.
+/// Refuse a write into a place programs read their settings or startup from, and one that something
+/// else acts on though its name is not hidden (left_for_others.rs).
 fn not_hidden(asked: &str, home: &Path) -> Result<(), String> {
     match expand(asked.trim(), home) {
         Some(path) if where_programs_look(&path, home) => Err(format!("{HIDDEN_RULE}; {asked} is hidden_place")),
-        _ => Ok(()),
+        Some(path) => left_for_others(&path, home),
+        None => Ok(()),
     }
 }
 

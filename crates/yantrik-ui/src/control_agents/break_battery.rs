@@ -1,5 +1,5 @@
 //! #1826 S0. The strict run is intentionally red while recovery is incomplete.
-//! See tests/harness-breaks.md. No network, real accounts, model or desktop.
+//! See tests/harness-breaks.md. Loopback only. No real accounts, model or desktop.
 use super::{agents, new_agent, watch_budget, Caller};
 use serde_json::{json, Value};
 use std::sync::{
@@ -212,8 +212,6 @@ impl Script {
             return Err(format!("still open ({state:?}, effects={count})"));
         }
         if let Some(why) = failure.filter(|s| !s.trim().is_empty()) {
-            // No host recovery action exists yet. When one lands, invoke the real
-            // action here once and check the same effect ledger. Never resend as the test.
             return Err(format!(
                 "{state:?}, effects={count}, no one-press recovery: {why}"
             ));
@@ -279,13 +277,154 @@ impl Script {
     }
 }
 
+enum Interruption {
+    Death,
+    DeathWithCard,
+    ColdRestart,
+}
+
+fn guarded_retry(s: &mut Script, interruption: Interruption) -> Check {
+    let attach = |host: &Host| {
+        host.handle_from(
+            protocol::ATTACH,
+            &json!({"id":"pi","name":"Script","conversations":true,"turn_leases":1}),
+            Some(std::process::id()),
+            uid(),
+        )
+        .unwrap()["session"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let claim = |s: &mut Script, generation: u64| {
+        let mut claim = s.send(protocol::POLL, json!({}))["offer"].clone();
+        claim["proof"] = if generation == 1 { "a" } else { "b" }.repeat(64).into();
+        let grant = s.send(protocol::POLL, json!({"claim":claim}));
+        assert_eq!(grant["generation"], generation);
+        let job: Assignment = serde_json::from_value(grant).unwrap();
+        s.lease = Some(
+            json!({"session":s.session,"proof":claim["proof"],"agent_token":job.agent_token,"generation":generation}),
+        );
+        job
+    };
+    s.session = attach(&s.host);
+    let agent = s.host.start_agent_for("pi", false).unwrap();
+    let (id, answer) = s.submit(&agent, TASK);
+    let job = claim(s, 1);
+    assert_eq!(job.turn_id, id);
+    let record = |s: &Script, kind: &str| {
+        assert_eq!(
+            s.send(protocol::EVENT, json!({"turn_id":id, "event":{"kind":kind}}))["recorded"],
+            kind
+        );
+    };
+    record(s, "guard_ready");
+    s.chunk(id, "Starting…");
+    let cold = matches!(interruption, Interruption::ColdRestart);
+    let answer = if cold {
+        drop(answer);
+        s.lease = None;
+        drop(std::mem::replace(&mut s.host, Host::new(vec![])));
+        s.host = Script::open(&s.disk, s.alive.clone());
+        s.session = attach(&s.host);
+        let restored = s.restored_answer(id, &agent, TASK)?;
+        // A fresh adapter without proof must receive nothing, even as
+        // the real 30-second survivor window expires and the button appears.
+        let until = Instant::now() + Duration::from_secs(35);
+        loop {
+            let poll = s.send(protocol::POLL, json!({}));
+            if !poll["offer"].is_null() || !poll["turn_id"].is_null() {
+                return Err("replayed before the person's press".into());
+            }
+            if !s.host.retry_offers().is_empty() {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err("no way forward after the survivor window".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(s.runs().attempts(id).unwrap().len(), 1);
+        restored
+    } else {
+        s.died();
+        answer
+    };
+    let offer = s.host.retry_offers().pop().ok_or("no personal retry")?;
+    assert_eq!(offer.agent, agent);
+    if matches!(interruption, Interruption::DeathWithCard) {
+        let ask = || super::retry::ask_for(&s.host, agent.clone());
+        let settle = || super::retry::settle(&s.host, &s.host.waiting_snapshot().1);
+        let first = ask()?;
+        assert!(ask().is_err());
+        settle();
+        assert_eq!(s.host.retry_offers(), [offer.clone()]);
+        let stale = first["id"].as_str().unwrap();
+        let card = crate::approvals::card(stale).unwrap();
+        assert!(card.args.iter().any(|row| row.contains("request")), "the grant keeps its nonce");
+        let shown = crate::control_approvals::row_for(card);
+        assert!(shown.claim.is_empty() && shown.exactly.is_empty());
+        assert_eq!(shown.what.as_str(), "Sends the saved message to Pi once.");
+        assert!(shown.purpose.starts_with("Try again with Pi?"));
+        crate::approvals::deny(stale)?;
+        settle();
+        assert!(crate::approvals::grant(stale).is_err());
+        assert_eq!(s.host.retry_offers(), [offer.clone()]);
+        let fresh = ask()?;
+        let id = fresh["id"].as_str().unwrap();
+        assert_ne!(id, stale);
+        crate::approvals::grant(id)?;
+        settle();
+        assert!(s.host.retry_offers().is_empty());
+        assert!(ask().is_err());
+        assert!(crate::approvals::grant(id).is_err());
+    } else {
+        super::retry::press(&s.host, &offer.key(), yantrik_harness::host::RetryControl::Agents)?;
+    }
+    if !cold {
+        s.alive.store(true, Ordering::SeqCst);
+        s.lease = None;
+        s.session = attach(&s.host);
+    }
+    let next = claim(s, 2);
+    assert_eq!(
+        (next.turn_id, next.text, next.conversation),
+        (id, TASK.to_string(), agent.conversation().to_string())
+    );
+    record(s, "guard_ready");
+    record(s, "tool_guard");
+    s.finish(id);
+    assert_eq!(s.runs().reply_text(id).unwrap(), RECEIPT);
+    assert_eq!(s.runs().attempts(id).unwrap().len(), 2);
+    assert_eq!(s.runs().next_run_id().unwrap(), id + 1);
+    let events = s.runs().events(id, 0, 100).unwrap().events;
+    for kind in ["retry_pressed", "reply_restarted"] {
+        assert_eq!(events.iter().filter(|e| e.kind == kind).count(), 1);
+    }
+    s.observe(&Work { agent, job, answer })
+}
+
+#[test]
+fn one_personal_retry_finishes_on_the_original_stream() -> Check {
+    let (result, marks) = death(false);
+    result?;
+    assert_eq!(marks, 1);
+    Ok(())
+}
+
+#[test]
+fn only_a_fresh_answer_on_a_personal_card_can_retry() -> Check {
+    guarded_retry(&mut Script::new(), Interruption::DeathWithCard)
+}
+
 fn death(after_effect: bool) -> (Check, usize) {
     let mut s = Script::new();
+    if !after_effect {
+        return (guarded_retry(&mut s, Interruption::Death), s.marks.len());
+    }
     let w = s.start();
     s.chunk(w.job.turn_id, "Starting…");
-    if after_effect {
-        s.mark(w.job.turn_id);
-    }
+    s.mark(w.job.turn_id);
     s.died();
     s.alive.store(true, Ordering::SeqCst);
     s.attach(json!([]));
@@ -296,17 +435,12 @@ fn restart(survivor: bool) -> Check {
     if survivor {
         return warm_restart();
     }
-    let mut s = Script::new();
-    let mut w = s.start();
-    let old = w.job.turn_id;
-    s.chunk(old, "Starting…");
-    drop(s.host);
-    s.host = Script::open(&s.disk, s.alive.clone());
-    s.attach(json!([]));
-    // Observe even without a listener. A replay must still reach the ledger.
-    s.observe_polls(&w)?;
-    w.answer = s.restored_answer(old, &w.agent, &w.job.text)?;
-    s.score(&w)
+    guarded_retry(&mut Script::new(), Interruption::ColdRestart)
+}
+
+#[test]
+fn cold_restart_requires_one_press_on_the_restored_submission() -> Check {
+    restart(false)
 }
 
 // Exercise Pi's actual lease path. In particular the adapter is speaking
@@ -559,18 +693,18 @@ fn every_break_has_a_safe_way_forward() {
         ("harness death before effect", death(false).0),
         ("harness death after effect", death(true).0),
         ("429 with retry", via_gateway(Retry)),
-        ("429 without alternate", via_gateway(Quota)),
-        ("413 without alternate", via_gateway(TooLarge)),
+        ("429 without alternate", provider::recovery::pair(Quota)),
+        ("413 without alternate", provider::recovery::pair(TooLarge)),
         ("503 with private fallback", via_gateway(Fallback)),
-        ("503 without alternate", via_gateway(Unavailable)),
-        ("stall after first chunk", via_gateway(Stall)),
+        ("503 without alternate", provider::recovery::pair(Unavailable)),
+        ("stall after first chunk", provider::stalled::pair(Stall)),
         ("shell restart, adapter survives", restart(true)),
         ("shell restart, cold", restart(false)),
         ("switch between turns", via_gateway(Between)),
         ("switch during stream", via_gateway(During)),
         ("helper loses parent", parent_loss()),
         ("unanswered card", unanswered()),
-        ("connection reset during stream", via_gateway(Reset)),
+        ("connection reset during stream", provider::stalled::pair(Reset)),
         ("role budget exhausted", budget()),
     ];
     println!();

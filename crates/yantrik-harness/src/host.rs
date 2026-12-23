@@ -64,7 +64,9 @@ pub mod detail;
 pub mod durable;
 mod erase;
 mod hold;
+pub mod model_calls;
 mod leased;
+pub use durable::retry::{RetryControl, RetryOffer};
 mod notice;
 pub mod stop;
 pub use erase::{Redactor, ShellErased, ShellErasure, ShellPlan, ShellRedactor};
@@ -111,6 +113,7 @@ thread_local! {
 
 /// A turn handed to a harness and not yet closed by it.
 struct Flight {
+    models: model_calls::Models,
     right: Option<leased::Right>,
     conversation: String,
     /// Where its chunks go. `None` once the desktop has stopped waiting for it, though the harness has not closed it.
@@ -175,6 +178,7 @@ impl Flight {
 
     fn new(conversation: String, tx: Sender<Chunk>) -> Flight {
         Flight {
+            models: Default::default(),
             right: None,
             conversation,
             tx: Some(tx),
@@ -286,6 +290,9 @@ impl Flight {
             Some(INTERRUPTED_TO_TELL) => Gone::Interrupted,
             _ => Gone::NoListener,
         };
+        if self.gone != Gone::NoListener {
+            self.models.stop();
+        }
         self.settle(failure);
         if self.abandoned.is_none() {
             self.abandoned = Some(Instant::now());
@@ -677,6 +684,14 @@ struct State {
     /// The next `<n>` for a shared attach under each id, starting at 1. Never reused while this
     /// host lives; it restarts only with a new [`Host`].
     shared_counters: HashMap<String, u32>,
+    /// The words of turns whose answer was cut, for a few minutes: see [`model_calls::CUT_MEMORY`].
+    cut_prompts: Vec<CutPrompt>,
+}
+
+struct CutPrompt {
+    harness: String,
+    prompt: (usize, [u8; 32]),
+    at: std::time::Instant,
 }
 
 /// A turn a harness was still answering when it lost this desktop, taken back on its re-attach
@@ -760,6 +775,7 @@ impl Host {
                 events: EventCounts::default(),
                 resumed: Vec::new(),
                 shared_counters: HashMap::new(),
+                cut_prompts: Vec::new(),
             })),
             boot_clock: Arc::new(leased::clock),
             liveness: Arc::new(pid_alive),
@@ -800,6 +816,7 @@ impl Host {
             self.closing.store(why.is_some(), std::sync::atomic::Ordering::SeqCst);
             *paused = why;
         }
+        self.expire_retries(&mut self.lock(), None);
         self.wake_all();
     }
 
@@ -953,6 +970,10 @@ impl Host {
         }) {
             return self.stop_pending(&mut state, &agent, run_id).unwrap_or(false);
         }
+        if let Some(p) = state.pending.get(&run_id).filter(|p| p.retry.is_some()) {
+            let agent = p.agent.clone();
+            return self.stop_pending(&mut state, &agent, run_id).unwrap_or(false);
+        }
         if state.pending.contains_key(&run_id) {
             return self.cancel_pending(&mut state, &[run_id]).is_ok();
         }
@@ -1000,6 +1021,7 @@ impl Host {
     /// Forget harnesses that stopped polling. Called before anything that reads the list.
     fn reap(&self, state: &mut State) {
         self.expire_rights(state);
+        self.expire_retries(state, None);
         let gone: Vec<String> = state
             .attached
             .iter()
@@ -2075,7 +2097,7 @@ impl Host {
                     }
                 }
                 let generation = right.as_ref().map(|r| r.id.generation);
-                let flight = Flight { right, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
+                let flight = Flight { models: model_calls::Models::new(&assignment.text), right, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
                 harness.in_flight.insert(assignment.turn_id, flight);
                 // Only legacy hosts start a run here. Durable turns have already been claimed.
                 if self.inputs.is_none() {
@@ -2199,6 +2221,9 @@ impl Host {
             tracing::warn!(harness = %who, turn = turn_id, "event with no `kind`; refused");
             return Ok(refused("an event needs a `kind`".to_string()));
         };
+        if matches!(kind, "guard_ready" | "tool_guard") {
+            return self.pi_guard(harness, turn_id, kind);
+        }
         if kind == "reply_restarted" {
             return self.restart_reply(harness, turn_id);
         }
@@ -2325,6 +2350,16 @@ impl Host {
         }
         let harness = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
         self.authorize_turn(harness, turn_id, params, peer)?;
+        let failure = if harness.announced.id == "hermes"
+            && self.runs.current.get().is_some_and(|db| {
+                let running = harness.in_flight.get(&turn_id).map(|f| f.models.running()).unwrap_or_default();
+                db.model_interrupted(turn_id, &running).unwrap_or(true)
+            })
+        {
+            Some(model_calls::INTERRUPTED.into())
+        } else {
+            failure
+        };
         if let Some((id, owner, now)) = harness.in_flight.get(&turn_id).and_then(|f| f.holder(self)) {
             let end = if failure.is_some() { RunState::Failed } else { RunState::Done };
             self.runs.current.get().ok_or(leased::PAUSED)?.settle_lease(id, owner, now, end, failure.as_deref())

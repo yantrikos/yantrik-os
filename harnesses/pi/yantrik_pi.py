@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -53,11 +54,11 @@ if _LIB.is_dir() and str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
 from yantrik_harness import (  # noqa: E402
-    AGENT_TOKEN_ENV, MAIN, Handler, Harness, PerConversation, Turn, end_process,
+    AGENT_TOKEN_ENV, CHAT_RECORD_CHARS, EVERYDAY_LINE, FILES_LINE, MAIN, Handler, Harness, PerConversation, Turn, end_process,
     YANTRIKDB_MCP, memory_env, memory_on, mind_directory, private_memory_dir, program_path,
     summary_line, tool_target,
 )
-from pi_room import RoomReload  # noqa: E402
+from pi_room import Idle, RoomReload, chat_room  # noqa: E402
 from provider_failure import provider_failure  # noqa: E402
 
 VERSION = "1.0"
@@ -74,8 +75,8 @@ CONFIG_PATH = "~/.config/yantrik/pi.json"
 DEFAULT_SILENCE_TIMEOUT = 420.0
 
 # `agent_settled` is the event that means "this turn is over and nothing more is coming". If a
-# version of Pi does not send one, `agent_end` with willRetry false means the same thing a moment
-# later; this is how long to wait for the better event before accepting the weaker one.
+# version of Pi does not send one, ask for its actual state after this
+# grace period. A timer alone never closes a running turn.
 SETTLED_GRACE = 5.0
 
 # After /stop, how long to let Pi wind itself down before closing the turn regardless. An abort
@@ -90,6 +91,8 @@ MAX_CONVERSATIONS = 8
 DESKTOP_PROMPT = """You are answering the Yantrik OS desktop: the chat panel of the computer you are running on, used by its owner. Markdown renders.
 
 The os_* and web_* tools are this machine. Start with os_apps, which says what is open and what can be opened. Use os_describe on an app before acting on it.
+
+""" + FILES_LINE + " " + EVERYDAY_LINE + """
 
 A tool result whose first word is REFUSED is an answer, not an error: the desktop declined that action under the person's current mode or ceiling, or because this conversation has read private state. Do not retry it and do not look for another route to the same thing — say what was refused and stop. When it is because this conversation read private state, tell the person what the refusal says and nothing more hopeful: they can do that part themselves, or start a new conversation with + in the Lens and ask there. Do not tell them a new chat, /new or a restart clears it; only their + does. A denied approval is the person saying no; stop and tell them what you were doing.
 
@@ -156,6 +159,12 @@ class PiConfig:
             argv += ["--append-system-prompt", self.append_system_prompt]
         return argv + self.extra_args
 
+    def covered(self) -> bool:
+        return (bool(self.extension) and self.extension == _default_extension()
+                and not self.extra_args and not self.builtin_tools
+                and len(self.command) == 1 and Path(self.command[0]).name == "pi"
+                and _pi_version(self) == "0.99.1")
+
     def environ(self) -> Dict[str, str]:
         env = dict(os.environ)
         env.update(self.env)
@@ -176,27 +185,24 @@ def _default_extension(name: str = "yantrik-os.ts") -> str:
     return str(beside) if beside.exists() else ""
 
 
-_VERSION_CACHE: Dict[int, str] = {}
-
-
 def _pi_version(config: PiConfig) -> str:
     """`pi --version`, asked once and never allowed to matter.
 
     It is the `detail` line under the name in the picker. A harness that failed to start because
     it could not learn its own version number would be a poor trade.
     """
-    if id(config) in _VERSION_CACHE:
-        return _VERSION_CACHE[id(config)]
+    if hasattr(config, "_version"):
+        return config._version
     version = ""
     try:
         out = subprocess.run(config.command + ["--version"], capture_output=True, text=True,
                              timeout=10, env=config.environ())
         first = (out.stdout or out.stderr or "").strip().splitlines()
-        if first:
+        if first and out.returncode == 0:
             version = first[0].strip()[:32]
     except Exception:
         pass
-    _VERSION_CACHE[id(config)] = version
+    config._version = version
     return version
 
 
@@ -228,6 +234,7 @@ class PiProcess:
         self.proc: Optional[subprocess.Popen] = None
         self._write_lock = threading.Lock()
         self._command_id = 0
+        self.guard: Optional[Callable[[str], bool]] = None
 
     @property
     def alive(self) -> bool:
@@ -245,17 +252,48 @@ class PiProcess:
             cwd = mind_directory("pi", self.conversation)
         except OSError as exc:
             raise RuntimeError("could not make pi's working directory: %s" % exc) from exc
+        # Only Pi receives this socket. No credential, prompt or tool argument
+        # crosses it, and a model's text or an RPC dialog cannot answer it.
+        env = dict(self.env)
+        env.pop("YANTRIK_GUARD_FD", None)
+        parent = child = None
+        if self.guard is not None:
+            parent, child = socket.socketpair()
+            env["YANTRIK_GUARD_FD"] = str(child.fileno())
         try:
             self.proc = subprocess.Popen(
                 self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1, env=self.env, cwd=cwd,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env, cwd=cwd,
+                pass_fds=(child.fileno(),) if child else (),
             )
         except OSError as exc:
+            if parent:
+                parent.close()
             self.proc = None
             raise RuntimeError(
                 "could not start pi (%s): %s. Check `command` and `path` in the harness config."
                 % (self.argv[0], exc)) from exc
+        finally:
+            if child:
+                child.close()
+        if parent:
+            threading.Thread(target=self._guard, args=(parent, self.proc), name="pi-guard", daemon=True).start()
         threading.Thread(target=self._read, args=(self.proc,), name="pi-reader", daemon=True).start()
+
+    def _guard(self, channel: socket.socket, proc: subprocess.Popen) -> None:
+        try:
+            with channel, channel.makefile("rb") as reader:
+                while self.proc is proc:
+                    line = reader.readline(96)
+                    if not line or not line.endswith(b"\n") or self.proc is not proc:
+                        return
+                    serial, kind = line.decode("ascii").strip().split(" ")
+                    if not serial.isdecimal() or kind not in ("guard_ready", "tool_guard"):
+                        return
+                    ok = self.guard is not None and self.guard(kind)
+                    channel.sendall(("%s %d\n" % (serial, int(ok))).encode("ascii"))
+        except (ValueError, OSError):
+            return  # EOF or malformed frame: the extension blocks the tool.
 
     def _read(self, proc: subprocess.Popen) -> None:
         try:
@@ -274,7 +312,7 @@ class PiProcess:
         except Exception as exc:
             self.log("pi reader stopped: %s" % exc)
         finally:
-            self.on_event({"type": "__exited__", "code": proc.poll()})
+            self.on_event({"type": "__exited__", "code": proc.poll(), "proc": proc})
 
     def send(self, command: Dict[str, Any]) -> int:
         with self._write_lock:
@@ -310,13 +348,21 @@ class PiMind(Handler):
                  token: str = "", conversation: str = MAIN) -> None:
         self.config = config
         self.log = log or (lambda m: print("[pi] %s" % m, file=sys.stderr))
-        env = config.environ()
-        # Never inherited from this process: a token is one agent's, not every conversation's.
-        env.pop(AGENT_TOKEN_ENV, None)
-        if token:
-            env[AGENT_TOKEN_ENV] = token
+        self.token = token
+        self.conversation = conversation
+        env = self._environ()
         self.proc = PiProcess(config.argv(), env, self._event, self.log,
                               conversation=conversation)
+        # The one Pi started at the + for the next message (#1882): the full set of arguments it
+        # was started with, or None. It holds no lease and no run, makes no call and writes no
+        # memory until a turn takes it; `_proc_lock` makes the start, the take and the end one
+        # step each, so two + presses or a + and a message at once never leave two.
+        self._standby: Optional[tuple] = None
+        self._proc_lock = threading.RLock()
+        self._retired: set = set()
+        self.idle = Idle()
+        self._busy = False
+        self._waiting = False
         self.room = RoomReload(env, bool(config.room_extension))
         self._lock = threading.Lock()
         self._turn: Optional[Turn] = None
@@ -328,6 +374,85 @@ class PiMind(Handler):
         # Each open tool call's output as sent so far, by Pi's toolCallId (Pi sends it accumulated).
         self._calls: Dict[str, str] = {}
         self._had_tool = self._retrying = self._draft = False
+        # What the current model call has shown (text or a tool call; thinking alone is nothing),
+        # whether Pi's one free retry after an early drop was used, and whether this retry is it.
+        self._shown = self._free_used = self._free_now = False
+
+    # ── a Pi that is already there ──────────────────────────────────────
+
+    def _environ(self) -> Dict[str, str]:
+        env = self.config.environ()
+        # Never inherited from this process: a token is one agent's, not every conversation's.
+        env.pop(AGENT_TOKEN_ENV, None)
+        if self.token:
+            env[AGENT_TOKEN_ENV] = self.token
+        return env
+
+    def _spec(self, leased: bool) -> tuple:
+        """Everything a start is made of, as the turn that uses the process would make it: the
+        arguments, the whole environment (the token among it), whether the guard is wired, and
+        the directory. A waiting Pi is used only when this is equal to what it was started with."""
+        argv = self.config.argv()
+        if leased and self.config.covered():
+            argv.append("--no-extensions")
+        return (tuple(argv), tuple(sorted(self._environ().items())), bool(leased),
+                mind_directory("pi", self.conversation))
+
+    @staticmethod
+    def _not_yet(kind: str) -> bool:
+        """The guard of a waiting Pi: it has no turn, so nothing it asks is recorded."""
+        return False
+
+    def prepare(self, turn: Turn) -> None:
+        """The + was pressed (`turn` is the `/new` that was just answered): start the Pi the next
+        message will find ready. One at most. No lease, no run, no message, no tool."""
+        with self._proc_lock:
+            if self.proc.alive or self._turn is not None:
+                return
+            self._end_standby()
+            try:
+                spec = self._spec(bool(turn.lease))
+                self.proc.argv, self.proc.env = list(spec[0]), dict(spec[1])
+                self.proc.guard = self._not_yet if turn.lease else None
+                self.proc.start()
+            except Exception as exc:  # noqa: BLE001 — the next message starts one as it always did
+                self.log("could not have a pi ready: %s" % exc)
+                self._end_standby()
+                return
+            self._standby = spec
+
+    def _take_standby(self, turn: Turn) -> bool:
+        """Use the waiting Pi for this turn if it is exactly the one this turn would start;
+        otherwise end it. A process is taken once."""
+        with self._proc_lock:
+            spec, self._standby = self._standby, None
+            if spec is None:
+                return False
+            if (self.proc.alive and (not turn.agent_token or turn.agent_token == self.token)
+                    and spec == self._spec(bool(turn.lease))):
+                self.proc.guard = self._record_guard if turn.lease else None
+                return True
+            self._retire(self.proc.proc)
+            self.proc.stop()
+            return False
+
+    def _retire(self, proc: Any) -> None:
+        if proc is not None:
+            self._retired.add(proc)
+
+    def _end_standby(self) -> None:
+        """End the process that only waits, and say its exit is not news to any turn."""
+        with self._proc_lock:
+            if self._standby is not None:
+                self._retire(self.proc.proc)
+            self._standby = None
+            self.proc.stop()
+
+    def stand_down(self) -> None:
+        """The desktop stopped taking turns: a Pi that is only waiting is ended."""
+        with self._proc_lock:
+            if self._standby is not None:
+                self._end_standby()
 
     # ── the turn ────────────────────────────────────────────────────────
 
@@ -340,25 +465,87 @@ class PiMind(Handler):
             self._last_event = time.monotonic()
             self._calls = {}
             self._had_tool = self._retrying = self._draft = False
+            self._shown = self._free_used = self._free_now = False
         try:
-            was_alive = self.proc.alive
-            self.proc.start()
+            self._busy = False
+            with self._proc_lock:
+                # A Pi that was waiting for this message is a new one for it: it has served no
+                # turn, so it is neither idle-checked nor reloaded.
+                ready = self._take_standby(turn)
+                was_alive = self.proc.alive and not ready
+                self._waiting = was_alive
+                if not was_alive and not ready:
+                    self.proc.guard = self._record_guard if turn.lease else None
+                    self.proc.argv = self.config.argv()
+                    # On the pinned build explicit -e paths stay loaded. A hook
+                    # discovered in a project must not run ahead of the guard.
+                    if turn.lease and self.config.covered():
+                        self.proc.argv.append("--no-extensions")
+                self.proc.start()
+            if was_alive and not self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout):
+                return
             self.room.before_turn(was_alive, self.proc.send, self.log)
             # Pi is shown nothing else of the turn's context, so what the desktop has to tell this
             # agent — a command that finished after its call returned — goes in front of the
             # person's message, once.
-            self.proc.send({"type": "prompt", "message": turn.notes_before(turn.text)})
-        except RuntimeError:
-            with self._lock:
-                self._turn = None
-            raise
-        try:
-            self._await(turn)
+            message = turn.notes_before(turn.text)
+            if not was_alive:
+                # A Pi that was started for this message knows nothing of the chat so far (it
+                # runs with --no-session, and the last one is gone): it is handed the record of
+                # it, once, as data, in the room the model has left (#1897). The same process
+                # never gets it again; it already has the chat.
+                message = turn.earlier_before(message, chat_room(
+                    self.room.dir, self.config.provider, self.config.model, len(message),
+                    CHAT_RECORD_CHARS))
+            prompt = {"type": "prompt", "message": message}
+            busy_since = None
+            while not turn.cancelled.is_set():
+                self._waiting = False
+                self._last_event = time.monotonic()
+                self.proc.send(prompt)
+                self._await(turn)
+                if not self._busy or self._error:
+                    break
+                # Pi explicitly rejected preflight. Nothing was accepted,
+                # so only this prompt may be submitted again, after idle.
+                self._waiting = True
+                busy_since = busy_since or time.monotonic()
+                if turn.cancelled.wait(0.2):
+                    break
+                remaining = self.config.silence_timeout - (time.monotonic() - busy_since)
+                if not self.idle.wait(self.proc.send, turn.cancelled, remaining):
+                    break
+                self._busy = False
+                self._done.clear()
+                self._settle_by = None
         finally:
             with self._lock:
                 self._turn = None
+                self._waiting = False
         if self._error or self._provider_error:
             raise RuntimeError(self._error or self._provider_error)
+
+    def _drop(self) -> None:
+        """The model call was dropped. After a tool, the one drop of a call that had shown nothing
+        is Pi's own retry (asking again repeats no action); any other is not retried."""
+        if not self._retrying:
+            self._free_now = self._had_tool and not self._shown and not self._free_used
+            self._free_used = self._free_used or self._free_now
+        self._retrying = True
+
+    def _record_guard(self, kind: str) -> bool:
+        turn = self._turn
+        if turn is None or turn.cancelled.is_set():
+            return False
+        if kind == "guard_ready":
+            # A custom command, extension or command-style prompt may act
+            # outside the tool loop. Never infer coverage from an empty log.
+            if (not self.config.covered() or "--no-extensions" not in self.proc.argv
+                    or turn.text.lstrip().startswith(("/", "!"))):
+                return False
+        else:
+            self._had_tool = True
+        return turn.guard(kind)
 
     def _await(self, turn: Turn) -> None:
         cancelled_at: Optional[float] = None
@@ -373,7 +560,14 @@ class PiMind(Handler):
                 return
             settle_by = self._settle_by
             if settle_by is not None and now >= settle_by:
-                # `agent_end` came and `agent_settled` never did. Same meaning, one event later.
+                # Compaction and automatic continuations may still be
+                # running well beyond the grace period.
+                try:
+                    self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout)
+                except RuntimeError:
+                    # The answer was delivered (agent_end came with no retry). A Pi that is late to
+                    # report idle only delays the next prompt, which waits for idle itself.
+                    self.log("pi did not report idle after its answer; the answer stands")
                 return
             if now - self._last_event > self.config.silence_timeout:
                 # Failing beats hanging: the desktop is holding this turn open and the person is
@@ -388,14 +582,14 @@ class PiMind(Handler):
                 return
 
     def reset(self) -> None:
-        """/new — Pi keeps the conversation, so Pi is the one that has to forget it."""
-        if self.proc.alive:
-            try:
-                self.proc.send({"type": "new_session"})
-                return
-            except RuntimeError as exc:
-                self.log("new_session failed (%s); restarting pi" % exc)
-        self.proc.stop()
+        """/new — Pi keeps the conversation, so Pi ends with it; the next message starts another.
+
+        Not `new_session`: on a real machine the prompt sent behind it was lost, sometimes at the
+        first new chat, and Pi then sat silent for the whole silence limit while the + was refused
+        because it "was still working". It also loads the extension again after the guard's
+        descriptor is gone, so no tool was recorded before it ran and no retry could be offered.
+        """
+        self._end_standby()
 
     def cancel(self, turn: Turn) -> None:
         """/stop — Pi's own abort, so the tool it is in the middle of stops too."""
@@ -405,33 +599,55 @@ class PiMind(Handler):
             self.log("abort failed: %s" % exc)
 
     def close(self) -> None:
-        self.proc.stop()
+        self._end_standby()
 
     # ── what pi says ────────────────────────────────────────────────────
 
     def _event(self, event: Dict[str, Any]) -> None:
         """Every stdout line from Pi, on Pi's reader thread."""
+        if self.idle.saw(event) or self.room.saw(event):
+            return
         self._last_event = time.monotonic()
         kind = str(event.get("type") or "")
         turn = self._turn
 
         if kind == "__exited__":
+            if event.get("proc") in self._retired:
+                self._retired.discard(event.get("proc"))
+                return  # a waiting Pi that was ended on purpose: no turn was ever on it
             if turn is not None and not self._error:
                 self._error = ("pi exited (%s) in the middle of this. It will be started again "
                                "for the next message." % event.get("code"))
             self._finish()
             return
 
+        if self._waiting or self._busy:
+            return
+        if kind in ("agent_start", "auto_retry_start", "compaction_start"):
+            self._settle_by = None
+        if kind == "compaction_end":
+            if turn is not None and event.get("result") and not event.get("aborted"):
+                turn.status("Older messages were summarised")
+            if not event.get("willRetry"):
+                self._settle_by = time.monotonic() + self.config.settled_grace
+
         # A transfer does not itself restart an answer. Pi can also retry on
         # an ordinary provider error, without ever losing the desktop.
         if turn is not None and turn.lease:
             if kind.startswith("tool_execution_"):
                 self._had_tool = True
+            if kind == "tool_execution_end":
+                # The next model call starts from the tool's result: what was said before the tool
+                # is a finished message, not a draft a retry would replace.
+                self._shown = self._draft = False
             if kind == "auto_retry_start" or (kind == "agent_end" and event.get("willRetry")):
-                self._retrying = True
+                self._drop()
                 self._settle_by = None
-            starts = kind == "message_start" and (event.get("message") or {}).get("role") == "assistant"
-            if self._retrying and self._had_tool and not self._error:
+            message = event.get("message") or {}
+            # A failed message is not a new answer: when nobody presses, the half answer stays.
+            starts = (kind == "message_start" and message.get("role") == "assistant"
+                      and message.get("stopReason") != "error")
+            if self._retrying and self._had_tool and not self._free_now and not self._error:
                 # The extension aborts synchronously inside Pi as well. Never
                 # replay the prompt or continue from a possibly executed call.
                 self._error = "Pi stopped. Check what finished before trying again."
@@ -439,7 +655,7 @@ class PiMind(Handler):
             if self._error and kind not in ("agent_end", "agent_settled"):
                 return
             if self._retrying and (starts or kind == "message_update"):
-                self._retrying = False
+                self._retrying = self._free_now = False
                 if self._draft:
                     self._draft = False
                     if not turn.restart_reply():
@@ -453,8 +669,10 @@ class PiMind(Handler):
             if inner.get("type") == "text_delta":
                 delta = str(inner.get("delta") or "")
                 if delta:
-                    self._draft = True
+                    self._draft = self._shown = True
                     turn.emit(delta)
+            elif str(inner.get("type") or "").startswith("toolcall"):
+                self._shown = True
             elif inner.get("type") == "thinking_delta":
                 # The model talking to itself. Not the answer — in the text it reads as the mind
                 # rambling — so it goes beside it, where the pane folds it away.
@@ -466,10 +684,10 @@ class PiMind(Handler):
             if turn is not None and isinstance(message, dict) and message.get("role") == "assistant":
                 self._provider_error = provider_failure(message)
                 if message.get("stopReason") == "toolUse":
-                    self._had_tool = True
+                    self._had_tool = self._shown = True
                 if turn.lease and self._provider_error:
-                    self._retrying = True
-                    if self._had_tool:
+                    self._drop()
+                    if self._had_tool and not self._free_now:
                         self._error = "Check what finished before trying again. " + self._provider_error
                         self.cancel(turn)
                 self._usage(turn, message)
@@ -515,9 +733,11 @@ class PiMind(Handler):
                 turn.emit("\n\n(an extension reported: %s)\n\n" % detail)
             return
 
-        if self.room.saw(event):
-            return
         if kind == "response" and event.get("command") == "prompt" and not event.get("success"):
+            if str(event.get("error", "")).startswith("Agent is already processing") and not (self._draft or self._had_tool):
+                self._busy = True
+                self._finish()
+                return
             self._error = "pi refused the message: %s" % (event.get("error") or "no reason given")
             self._finish()
             return

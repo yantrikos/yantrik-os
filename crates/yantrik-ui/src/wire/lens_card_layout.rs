@@ -4,6 +4,10 @@
 
 const LENS: &str = include_str!("../../../yantrik-ui-slint/ui/components/intent_lens.slint");
 
+// The pinned retry already says why Pi stopped. Only a different question
+// belongs in the strip under it.
+const QUESTION_LINE: &str = r#"if root.composer-asks != "" && root.composer-asks != root.personal-retry-line : Rectangle"#;
+
 /// The text of the `ApprovalCard` instance in the chat panel, from `for item[idx] in
 /// root.approvals` to its `view-action` hookup.
 fn card_instance() -> &'static str {
@@ -32,8 +36,9 @@ fn the_card_sits_directly_under_the_header_above_everything_that_changes() {
     let card = LENS.find("for item[idx] in root.approvals : ApprovalCard").unwrap();
     for later in [
         "ChatTranscript {",
+        r#"if root.personal-retry-line != "" : HorizontalLayout"#,
         "for q in root.questions : VerticalLayout",
-        "if root.composer-asks != \"\" : Rectangle",
+        QUESTION_LINE,
         "composer := ChatComposer",
     ] {
         let at = LENS.find(later).unwrap_or_else(|| panic!("the panel has {later}"));
@@ -44,7 +49,7 @@ fn the_card_sits_directly_under_the_header_above_everything_that_changes() {
 /// The line above the reply box fits in the room the limit reserves for it.
 #[test]
 fn the_question_line_is_no_taller_than_the_room_kept_for_it() {
-    let line = &LENS[LENS.find("if root.composer-asks != \"\" : Rectangle").unwrap()..];
+    let line = &LENS[LENS.find(QUESTION_LINE).unwrap()..];
     assert!(line[..200].contains("height: 32px;"), "{}", &line[..200]);
     let tokens = include_str!("../../../yantrik-design-tokens/slint/theme.slint");
     assert!(tokens.contains("chat-strip-height: 48px;"), "32px fits in the 48px kept");

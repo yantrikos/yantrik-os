@@ -65,7 +65,7 @@ fn open_chat_turns(s: &Store) -> Vec<AgentId> {
 /// The names of the minds at work, each once, in the order they started.
 pub fn working_minds(s: &Store) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for (agent, _) in at_work(s).filter(|(a, _)| a.state.working()) {
+    for (agent, _) in at_work(s).filter(|(a, _)| a.state != agents::State::WaitingForYou) {
         let name = mind_name(&agent.meta.mind);
         if !names.contains(&name) {
             names.push(name);
@@ -79,7 +79,7 @@ pub fn working_minds(s: &Store) -> Vec<String> {
 /// gives a mark only for a key that matches an installed harness. Several minds, no mark.
 pub fn working_mind_id(s: &Store) -> String {
     let mut ids: Vec<&str> = Vec::new();
-    for (agent, _) in at_work(s).filter(|(a, _)| a.state.working()) {
+    for (agent, _) in at_work(s).filter(|(a, _)| a.state != agents::State::WaitingForYou) {
         if !ids.contains(&agent.meta.id.harness()) {
             ids.push(agent.meta.id.harness());
         }
@@ -98,19 +98,41 @@ pub fn words(names: &[String]) -> String {
     }
 }
 
-/// The chip's words right now.
+/// A waiting turn is still live for Stop and for the concurrency cap, but
+/// its chip should ask for the person's attention instead of claiming work.
+fn chip(s: &Store) -> (String, bool) {
+    let mut waiting = Vec::new();
+    for (agent, _) in at_work(s).filter(|(a, _)| a.state == agents::State::WaitingForYou) {
+        let name = mind_name(&agent.meta.mind);
+        if !waiting.contains(&name) {
+            waiting.push(name);
+        }
+    }
+    match waiting.as_slice() {
+        [] => (words(&working_minds(s)), false),
+        [one] => (format!("{one} needs you"), true),
+        many => (format!("{} minds need you", many.len()), true),
+    }
+}
+
 pub fn words_now() -> String {
-    words(&agents::store().read(working_minds))
+    agents::store().read(chip).0
 }
 
 /// Set the chip, only where it changed.
 pub fn publish(ui: &App) {
-    let now = words_now();
+    let ((now, waiting), id) = agents::store().read(|s| {
+        let label = chip(s);
+        let id = if label.1 { String::new() } else { working_mind_id(s) };
+        (label, id)
+    });
     let state = ui.global::<WorkingState>();
+    if state.get_needs_you() != waiting {
+        state.set_needs_you(waiting);
+    }
     if state.get_text() != now.as_str() {
         state.set_text(now.into());
     }
-    let id = agents::store().read(working_mind_id);
     if state.get_mind_id() != id.as_str() {
         state.set_mind_id(id.into());
     }
@@ -146,6 +168,26 @@ mod tests {
         s.upsert_agent(AgentMeta::new(a.clone(), name));
         s.open_chat_turn(&a, prompt);
         a
+    }
+
+    #[test]
+    fn the_bar_prioritizes_a_retry_and_returns_to_work_on_release() {
+        let mut s = Store::new();
+        let pi = chat(&mut s, "pi:main", "Pi", "count to 400");
+        let offers = [(pi.clone(), "43:1".into())].into();
+        let lines = [(pi.clone(), "Pi stopped.".into())].into();
+        s.sync_waits(&[], &offers, &lines);
+        assert_eq!(chip(&s), ("Pi needs you".into(), true));
+        assert!(working_minds(&s).is_empty());
+        assert_eq!(s.counts()[1], 1, "even a chat with no tools has a Needs you row");
+        let work = super::super::lens_work::works_of(s.agent(&pi).unwrap(), 0);
+        assert_eq!(work[0].state, "needs-you");
+        s.sync_waits(&[], &Default::default(), &lines);
+        assert_eq!(chip(&s), ("Pi is working".into(), false));
+        assert_eq!(s.counts()[1], 0);
+        s.sync_waits(&[], &offers, &lines);
+        s.close_turn(&pi, false);
+        assert_eq!(chip(&s), (String::new(), false));
     }
 
     #[test]

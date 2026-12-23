@@ -109,6 +109,10 @@ export component DesktopScreen inherits Rectangle {
     callback question-answer(string, string, string, bool);
     callback open-run(string);
     callback lens-retry();
+    in property <string> personal-retry-key;
+    in property <string> personal-retry-label;
+    in property <string> personal-retry-line;
+    callback personal-retry(string);
     callback approval-allow(string);
     /// The same grant plus a standing rule for that (app, action) — see mind_mode.rs.
     callback approval-allow-session(string);
@@ -669,7 +673,7 @@ export component DesktopScreen inherits Rectangle {
     lens := IntentLens {
         is-open: root.lens-open;
         input-text <=> root.lens-input-text;
-        is-thinking: root.is-thinking;
+        is-thinking: root.is-thinking && root.personal-retry-key == "";
         results: root.lens-results;
         companion-status: root.companion-status;
         companion-online: root.companion-online;
@@ -711,6 +715,10 @@ export component DesktopScreen inherits Rectangle {
         question-answer(agent, request, answer, pressed) => { root.question-answer(agent, request, answer, pressed); }
         open-run(run) => { root.open-run(run); }
         retry => { root.lens-retry(); }
+        personal-retry-key: root.personal-retry-key;
+        personal-retry-label: root.personal-retry-label;
+        personal-retry-line: root.personal-retry-line;
+        personal-retry(key) => { root.personal-retry(key); }
         query-changed(text) => { root.lens-query(text); }
         submit-query(text) => { root.lens-submit(text); }
         result-selected(id) => { root.lens-result-selected(id); }

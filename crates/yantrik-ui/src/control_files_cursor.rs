@@ -305,7 +305,7 @@ fn split_whole(name: &str, folder: bool) -> Result<Make, String> {
 /// Work out where `files_new_*` makes its entry from `path`, `parent` and `name`, or from the
 /// folder `fallback` (the Mind's cursor, or the folder on screen for the person).
 pub(crate) fn make_target(args: &Value, folder: bool, fallback: &str, home: &std::path::Path) -> Result<Make, String> {
-    let (path, parent, name) = (text(args, "path"), text(args, "parent"), text(args, "name"));
+    let (mut path, mut parent, name) = (text(args, "path"), text(args, "parent"), text(args, "name"));
     // A `name` that is itself a path (`~/x.txt`, `/home/p/x.txt`): split here, once, for both
     // actions, and then judged exactly as a `parent` and a `name` are (#1903).
     if name.starts_with("~/") || name.starts_with('/') {
@@ -319,6 +319,15 @@ pub(crate) fn make_target(args: &Value, folder: bool, fallback: &str, home: &std
         }
         if path.is_empty() {
             return split_whole(name, folder);
+        }
+    }
+    // `path` a folder and `name` what to make in it, as Hermes sends it (541, 22 December): the path
+    // alone was made, or refused as a folder outside the home, and `name` was dropped unsaid. A path
+    // that already ends in the name is the thing itself.
+    if !path.is_empty() && !name.is_empty() && parent.is_empty() && !name.starts_with(['/', '~']) {
+        let named = std::path::Path::new(path).ends_with(name.trim_start_matches("./").trim_end_matches('/'));
+        if !named {
+            (parent, path) = (path, "");
         }
     }
     if !path.is_empty() {
@@ -479,6 +488,14 @@ mod tests {
             t(json!({ "name": "n" }), true, "/home/p/cur").unwrap(),
             Make::In { dir: "/home/p/cur".into(), label: "/home/p/cur".into(), name: "n".into() }
         );
+        // `path` the folder and `name` the thing (Hermes on 541), and `path` the whole of it.
+        let inside = Make::In { dir: home.into(), label: "/home/p".into(), name: "n".into() };
+        for path in ["/home/p", "/home/p/"] {
+            assert_eq!(t(json!({ "path": path, "name": "n" }), true, "~").unwrap(), inside, "{path}");
+            assert_eq!(t(json!({ "path": path, "name": "n" }), false, "~").unwrap(), inside, "{path}");
+        }
+        assert_eq!(t(json!({ "path": "/home/p/n", "name": "n" }), false, "~").unwrap(), inside);
+        assert_eq!(t(json!({ "path": "/home/p/a/n", "name": "n" }), true, "~").unwrap(), Make::Levels("~/a/n".into()));
         assert!(t(json!({}), true, "~").is_err());
         // A whole path in `name` (#1903): split into folder and name, for a file and for a folder.
         let file = |dir: &str, name: &str| Make::In { dir: dir.into(), label: dir.into(), name: name.into() };

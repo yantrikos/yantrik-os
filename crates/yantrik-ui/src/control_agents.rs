@@ -156,6 +156,8 @@ const WHO: &str = " You are the agent named by the agent token your call carries
                    (YANTRIK_AGENT_TOKEN in yos's environment) — never an argument; with no token, \
                    the call is the person's.";
 
+pub(crate) mod retry;
+
 /// The six actions as published.
 fn specs() -> [Action; 6] {
     [
@@ -252,7 +254,7 @@ fn specs() -> [Action; 6] {
     ]
 }
 
-/// The six actions, for the shell's surface.
+/// The agent actions and the separate personal retry question.
 pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     let [new, send, stop, read, show, hand] = specs();
     let show_ui = ui.as_weak();
@@ -272,6 +274,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     });
     reaches::reset();
     surface
+        .action(retry::spec(), retry::ask)
         .action(new, |args| new_agent(host()?, &delegating_caller()?, &text(args, "mind"), &text(args, "task")))
         .action(send, |args| send_to_agent(host()?, &delegating_caller()?, &agent_arg(args)?, &text(args, "text")))
         .action(stop, |args| stop_agent(host()?, &caller()?, &agent_arg(args)?))
@@ -498,6 +501,7 @@ pub fn read_agent(caller: &Caller, target: &AgentId, last: Option<&Value>) -> Re
             "agent": target,
             "mind": agent.meta.mind,
             "state": agent.state.key(),
+            "retry_available": agent.retry.is_some(),
             "needs_you": !agent.pending_approvals.is_empty() || agent.state == agents::State::WaitingForYou,
             "turns": agent.turns.len(),
             "text": transcript,

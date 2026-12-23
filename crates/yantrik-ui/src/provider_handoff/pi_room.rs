@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use yantrik_gateway::Room;
 
 /// What Pi assumes of a model whose room nobody states.
+/// Kept high on purpose: a small guess makes Pi compact long before the provider's overflow, which is
+/// what teaches the gateway the real size (the gateway repairs that one overflow unseen).
 const UNKNOWN_WINDOW: u64 = 128_000;
 /// The most an answer is asked to be, in a room that holds it.
 const ANSWER_CEILING: u64 = 32_768;
@@ -19,7 +21,7 @@ const ROOMY: u64 = 64_000;
 
 /// What Pi 0.99.1 keeps free of `contextWindow` when it sizes a call's `max_tokens`
 /// (`clampMaxTokensToContext`: window - its estimate of the prompt - 4,096, at least 1). The window
-/// Pi is told is never less than the room plus this, or Pi's own margin eats the answer: with the
+/// of a very small model gets this much extra so the margin leaves room to answer. With the
 /// window at 8,000 and a first call of 3,600 tokens it asked for ONE token (#1402, round 6).
 const PI_SAFETY: u64 = 4_096;
 
@@ -34,8 +36,8 @@ pub(super) struct Told {
     pub compaction: Option<(u64, u64)>,
 }
 
-/// The room is the account's per-request room, else the model's own context, else 128K; the window
-/// is the model's real context, but at least the room plus [`PI_SAFETY`].
+/// The room is the account's per-request room, else the model's own context, else 128K (high enough that the overflow that teaches the real size can happen); the window
+/// is the real context except where Pi’s margin would starve the first answer.
 ///
 /// Pi compacts when `contextTokens > window - reserveTokens`, and the context includes its prompt
 /// and every tool's schema (about 3,600 tokens in production). In a small room the compaction point
@@ -50,7 +52,7 @@ pub(super) fn told(room: Room, context: u32) -> Told {
     if request >= ROOMY {
         return Told { window: real, answer: ANSWER_CEILING, compaction: None };
     }
-    let window = real.max(request + PI_SAFETY);
+    let window = if real < 12_288 { real.max(request + PI_SAFETY) } else { real };
     Told { window, answer: Room { per_minute: Some(request), ..Room::default() }.answer_room(ANSWER_CEILING), compaction: Some((window - request * 3 / 4, request / 8)) }
 }
 

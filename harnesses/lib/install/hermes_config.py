@@ -92,6 +92,11 @@ BACKUP_SUFFIX = ".before-yantrik-desktop"
 # Hermes's first-conversation offer to build a profile of the person (agent/onboarding.py's
 # profile_build_mode): "off" never offers; Hermes's default, "ask", does.
 PROFILE_BUILD = "off"
+# Hermes's `tools.tool_search.enabled`. On, its default, Hermes hides every MCP tool behind a search
+# tool, the desktop's own included, so each new chat spent one or two model calls finding os_act
+# before it could set the volume (#1882, measured on VM 541). Off, the desktop's 28 tools (about
+# 5,600 tokens) are simply there.
+TOOL_SEARCH = "off"
 # Toolsets a Hermes before 3d7f773 (10 Sep 2026) turns on for every platform whose default composite
 # lists their tools, whatever the platform's own list says: `kanban` was neither configurable nor off
 # by default then, so `_recover_platform_native_toolsets` added it to the desktop platform too (found on
@@ -214,6 +219,10 @@ def apply(path, plugin_toolsets=()):
     agent["cron_drain_timeout"] = CRON_DRAIN_SECONDS
     # No profile-building questions on the reply to the person's first request (the docstring).
     _section(data, "onboarding", path)["profile_build"] = PROFILE_BUILD
+    # Every platform of this Hermes shares the key, so a choice already in the file stands, and so does
+    # Hermes's default for a person who has added other MCP servers, whose lists can be long.
+    if set(servers) == {YANTRIK_OS}:
+        _section(_section(data, "tools", path), "tool_search", path).setdefault("enabled", TOOL_SEARCH)
 
     _write(path, data, text)
 

@@ -96,7 +96,7 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
             Caller::AttachedMind => attached.is_some(),
             _ => crate::turn_source::a_persons_turn_is_running(),
         },
-        shown_this_turn: crate::turn_source::shown_this_turn(),
+        shown_this_turn: crate::turn_source::shown_this_turn(attached.as_ref()),
         locked: locked_screen(ui.get_current_screen()),
         private: crate::private_mode::is_on(),
         installed: catalogue,
@@ -104,13 +104,35 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     let shown = decide(name, &situation)?;
     check_launchable(name, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
-    crate::turn_source::note_shown();
+    crate::turn_source::note_shown(attached.as_ref());
     tracing::info!(app = %shown.app_id, "{}", shown.receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
     crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into()));
-    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+    Ok(serde_json::json!({
+        "shown": shown.app_id,
+        "receipt": shown.receipt,
+        // Settles it: nothing more to look at, launch or present (#1882).
+        "answer": yantrik_shell_core::show_app::in_front_line(&shown.name),
+    }))
+}
+
+/// `open_app` for a mind that may not hold the window: in a turn the person started, the show
+/// `show_to_person` makes (decided by the shell's record of the turn, three a turn, the receipt
+/// kept, the same grade); anywhere else the refusal `why`, as it always was, no new way to put a
+/// window up. The caller is placed by `show_to_person`, not by anything it sends.
+fn in_persons_turn_show_or(
+    ui: &crate::App,
+    name: &str,
+    catalogue: &[crate::apps::DesktopEntry],
+    why: String,
+) -> Result<serde_json::Value, String> {
+    if crate::turn_source::a_persons_turn_is_running_for_caller() {
+        show_to_person(ui, name, catalogue)
+    } else {
+        Err(why)
+    }
 }
 
 /// Open the Apps launcher where a person can see it, and answer with what is observed.
@@ -1317,7 +1339,11 @@ pub fn publish(
                 // A screen of the shell is the person's view, and a Mind is never sent there: it
                 // reads it with `describe shell` and drives it with the shell's actions (#1033).
                 if let Some((screen, _)) = switches_the_shell(&name) {
-                    crate::shell_view::refuse_for_mind(screen)?;
+                    if let Err(why) = crate::shell_view::refuse_for_mind(screen) {
+                        // In the person's own turn "open Files" is what they asked: the same show
+                        // `show_to_person` makes, decided by the shell's own record (part 2, #1882).
+                        return in_persons_turn_show_or(&ui, &name, &catalogue, why);
+                    }
                 }
                 // A Mind that opens the Terminal gets a Terminal window of its own, and never the
                 // person's (#1742): a second instance, named `terminal#N`, that only it acts on.
@@ -1337,13 +1363,16 @@ pub fn publish(
                 }
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
                 // In a turn the person started, the refusal also names the way to show them the app (#1774).
-                crate::control_files_mind::may_launch(&name, &catalogue).map_err(|why| {
-                    if crate::turn_source::a_persons_turn_is_running_for_caller() && why.contains("cannot open in your view") {
-                        format!("{why} {}", yantrik_shell_core::show_app::open_app_hint(&name))
-                    } else {
-                        why
+                // In a turn the person started, a refusal "cannot open in your view" is not the end: the
+                // person asked to see the app, so `open_app` does the one show `show_to_person` does,
+                // for every mind, and says so in words that need no second look (#1882). Outside the
+                // person's turn the refusal stands as it was.
+                if let Err(why) = crate::control_files_mind::may_launch(&name, &catalogue) {
+                    if why.contains("cannot open in your view") {
+                        return in_persons_turn_show_or(&ui, &name, &catalogue, why);
                     }
-                })?;
+                    return Err(why);
+                }
                 // The launcher is drawn by the shell itself and settles on return, so it is
                 // answered with what is observed — open, on which screen, raised or not —
                 // rather than with "launching" and an empty screen. See `open_launcher`.
@@ -1430,11 +1459,14 @@ pub fn publish(
                 "show_to_person",
                 "Show an app to the person: opens it on their own screen, or brings it forward if it is already open, exactly as pressing its dock icon does. Use it first for \"open / show / bring up X\". Works only in a turn the person started (words they typed or said), at most three per turn; you get no window and keep driving the app through its actions.",
             )
-            .arg(Param::text("name").describe("App id, e.g. notes, email, files"))
+            .arg(Param::text("name").describe("App id, e.g. notes, email, files").optional())
+            .arg(Param::text("target").describe("The same argument as `name`").optional())
+            .arg(Param::text("app").describe("The same argument as `name`").optional())
             .risk("safe"),
             move |args| {
                 let ui = show_ui()?;
-                let name = args["name"].as_str().unwrap_or_default().trim().to_string();
+                let said = |k: &str| args[k].as_str();
+                let name = yantrik_shell_core::show_app::name_argument(said("name"), said("target"), said("app"))?;
                 show_to_person(&ui, &name, &show_catalogue.get())
             },
         )
@@ -1659,13 +1691,13 @@ pub fn publish(
                     ui.invoke_navigate(1);
                 }
 
-                // Prefilled before the panel opens, so the results the Lens builds on open are
-                // the results for this text rather than for an empty field.
+                // The words, and nothing more: what typing them does. This also ran the keyword
+                // search (`lens_query`), which typing has not run since the field became one with
+                // the reply box, and with a row in the feed Enter takes the row and not the words:
+                // "Create a text file at ~/a-1.txt …" went to the mind as "Calculate: create a
+                // text file …" (541, 22 December).
                 if !text.is_empty() {
                     ui.set_lens_input_text(text.clone().into());
-                    // What typing it would have done. `lens_query` is the as-you-type search,
-                    // not the submit — the field is left for a person to edit or send.
-                    ui.invoke_lens_query(text.clone().into());
                 }
 
                 // The Lens is never held back by a card (it hosts it), but it displaces the rest.
@@ -3472,6 +3504,57 @@ mod open_app_answer_tests {
 }
 
 #[cfg(test)]
+mod open_is_one_step_tests {
+    //! #1882 part 2: in the person's own turn `open_app` opens and fronts in one call, for every mind.
+    //! Pinned against the source, as the neighbouring tests are (the shell cannot be built here).
+    fn src() -> &'static str {
+        include_str!("control.rs")
+    }
+
+    fn handler(name: &str) -> &'static str {
+        let s = src();
+        let from = s.find(&format!("\"{name}\",\n")).expect(name);
+        let rest = &s[from..];
+        &rest[..rest.find(".action(").unwrap_or(rest.len())]
+    }
+
+    #[test]
+    fn open_app_shows_in_the_persons_turn_instead_of_pointing_at_another_action() {
+        let h = handler("open_app");
+        assert!(h.contains("in_persons_turn_show_or("), "open_app must do the person's show itself");
+        assert!(!h.contains("open_app_hint("), "no refusal that sends the mind to another action");
+        // Both refusals a mind meets (a screen of the shell, an app it may not hold) take the same road.
+        assert_eq!(h.matches("in_persons_turn_show_or(").count(), 2, "{h}");
+        // The shell's own door stays the only mover: open_app never launches for a mind outside it.
+        let helper = &src()[src().find("fn in_persons_turn_show_or(").unwrap()..];
+        let helper = &helper[..helper.find("\n}\n").unwrap()];
+        assert!(helper.contains("a_persons_turn_is_running_for_caller()"), "{helper}");
+        assert!(helper.contains("show_to_person(ui, name, catalogue)"), "{helper}");
+        assert!(helper.contains("Err(why)"), "outside the person's turn the refusal stands: {helper}");
+        assert!(!helper.contains("invoke_launch_app"), "the helper moves no window itself");
+    }
+
+    #[test]
+    fn show_to_person_answers_in_words_that_settle_it_and_takes_target_and_app() {
+        let h = handler("show_to_person");
+        assert!(h.contains("name_argument("), "`target` and `app` are `name`");
+        for arg in ["\"target\"", "\"app\""] {
+            assert!(h.contains(arg), "{arg} is published, so a dispatcher that checks arguments lets it through");
+        }
+        let f = &src()[src().find("fn show_to_person(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        assert!(f.contains("in_front_line("), "the answer settles it");
+        assert!(f.contains("note_shown("), "the three-a-turn count and the receipt stay");
+        assert!(f.contains("tracing::info!(app = %shown.app_id, \"{}\", shown.receipt)"));
+    }
+
+    #[test]
+    fn the_grade_of_show_to_person_is_unchanged() {
+        assert!(handler("show_to_person").contains(".risk(\"safe\")"));
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod locked_state_tests {
     //! The installed machine autologins on tty1, so the login screen is the only thing between
     //! anybody who can reach this process and the desktop — and `yos act shell open_lens` walked
@@ -3995,5 +4078,19 @@ mod mind_preference_tests {
         assert_eq!(chose["default"], "hermes");
         assert_eq!(chose["chosen"], "companion");
         assert_eq!((chose["preferred"].as_str(), chose["by"].as_str()), (Some("companion"), Some("choice")));
+    }
+}
+
+#[cfg(test)]
+mod open_lens_tests {
+    /// `open_lens text=` is typing done by a program: Enter then sends those words. The keyword search
+    /// puts rows in the feed, and with a row in the feed Enter takes the row.
+    #[test]
+    fn words_put_in_the_lens_are_sent_as_they_are() {
+        let src = include_str!("control.rs");
+        let open = &src[src.find("Action::new(\"open_lens\"").unwrap()..];
+        let open = &open[..open.find("\"close_lens\"").unwrap()];
+        assert!(open.contains("set_lens_input_text("));
+        assert!(!open.contains("invoke_lens_query"), "typing does not search, so neither does this");
     }
 }

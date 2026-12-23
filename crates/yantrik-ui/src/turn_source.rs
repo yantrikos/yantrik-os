@@ -27,14 +27,37 @@ static PERSONS_TURNS: AtomicUsize = AtomicUsize::new(0);
 /// Reset when the outermost such turn begins, so it is the shell's own count and not the caller's.
 static SHOWN_THIS_TURN: AtomicUsize = AtomicUsize::new(0);
 
-/// Apps shown so far in this turn.
-pub fn shown_this_turn() -> u32 {
-    SHOWN_THIS_TURN.load(Ordering::SeqCst) as u32
+/// The same count for the attached minds, per agent, from zero at each turn begun for it
+/// ([`attached_turn_begins`]). There was one count for every mind, and only the companion's turns
+/// started it again: after three apps in the life of the shell, no attached mind could open one (541,
+/// 22 December).
+static SHOWN_BY_ATTACHED: std::sync::Mutex<Option<std::collections::HashMap<String, u32>>> = std::sync::Mutex::new(None);
+
+fn by_attached<R>(f: impl FnOnce(&mut std::collections::HashMap<String, u32>) -> R) -> R {
+    f(SHOWN_BY_ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default))
 }
 
-/// One more app shown in this turn.
-pub fn note_shown() {
-    SHOWN_THIS_TURN.fetch_add(1, Ordering::SeqCst);
+/// Apps opened for the person so far in this turn: the attached mind's own, or the companion's.
+pub fn shown_this_turn(attached: Option<&crate::agents::AgentId>) -> u32 {
+    match attached {
+        Some(agent) => by_attached(|m| m.get(&agent.0).copied().unwrap_or(0)),
+        None => SHOWN_THIS_TURN.load(Ordering::SeqCst) as u32,
+    }
+}
+
+/// An app was opened for the person in this turn.
+pub fn note_shown(attached: Option<&crate::agents::AgentId>) {
+    match attached {
+        Some(agent) => by_attached(|m| *m.entry(agent.0.clone()).or_insert(0) += 1),
+        None => {
+            SHOWN_THIS_TURN.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A turn begins for `agent` (`turn_now::begin`): its count starts again.
+pub fn attached_turn_begins(agent: &str) {
+    by_attached(|m| m.remove(agent));
 }
 
 thread_local! {
@@ -191,7 +214,24 @@ pub fn attached_persons_turn(agent: &crate::agents::AgentId) -> bool {
 /// shell believes, when the person's turn dispatched to it is the one in flight.
 pub fn calling_attached_mind_in_persons_turn() -> Option<crate::agents::AgentId> {
     let agent = crate::control_agent_terminal::calling_agent()?.ok()?;
+    let agent = chat_answered_by(agent, crate::conversation_allow::caller_key);
     attached_persons_turn(&agent).then_some(agent)
+}
+
+/// The chat a call belongs to. Hermes has one bridge for every turn, so its calls carry
+/// `hermes:gateway` and never `hermes:main`: "Open my notes" was refused as something nobody had asked
+/// for, every time (541, 22 December). `conversation_allow` already places such a call, from the host's
+/// record of the turn in flight: in the Lens chat's turn it is the chat's (`<harness>:main@<scope>`), in
+/// any other turn and between turns it is not, and stays the gateway's own.
+fn chat_answered_by(agent: crate::agents::AgentId, placed: impl FnOnce() -> Option<String>) -> crate::agents::AgentId {
+    if agent.conversation() != "gateway" {
+        return agent;
+    }
+    let main = format!("{}:main", agent.harness());
+    match placed() {
+        Some(key) if key.split_once('@').is_some_and(|(chat, _)| chat == main) => crate::agents::AgentId(main),
+        _ => agent,
+    }
 }
 
 /// A turn the person started is being answered, by the built-in companion or by the attached mind that is
@@ -223,6 +263,38 @@ fn refuse_the_companion_when(who: &Requester, persons_turn: bool) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apps_opened_are_counted_per_turn_for_each_attached_mind() {
+        use crate::agents::AgentId;
+        let (a, b) = (AgentId("pi:test-shown".into()), AgentId("hermes:test-shown".into()));
+        for turn in 0..3 {
+            attached_turn_begins(&a.0);
+            assert_eq!(shown_this_turn(Some(&a)), 0, "turn {turn} starts from none");
+            (0..3).for_each(|_| note_shown(Some(&a)));
+            assert_eq!(shown_this_turn(Some(&a)), 3);
+        }
+        assert_eq!(shown_this_turn(Some(&b)), 0, "another mind's turn has its own count");
+        // The turn's begin is what starts it again, wherever a turn is begun.
+        let begin = include_str!("turn_now.rs");
+        let begin = &begin[begin.find("fn begin_at(").unwrap()..begin.find("pub fn mark_person_started").unwrap()];
+        assert!(begin.contains("attached_turn_begins(agent)"));
+    }
+
+    #[test]
+    fn a_shared_bridge_answers_for_the_chat_only_in_the_chats_own_turn() {
+        use crate::agents::AgentId;
+        let of = |id: &str, key: Option<&str>| chat_answered_by(AgentId(id.into()), || key.map(String::from)).0;
+        assert_eq!(of("hermes:gateway", Some("hermes:main@s-1")), "hermes:main");
+        // A scheduled or phone turn, between turns, and another harness's chat: not the person's chat.
+        for key in [Some("hermes:gateway@turn-1000-3"), None, Some("pi:main@s-1"), Some("hermes:main")] {
+            assert_eq!(of("hermes:gateway", key), "hermes:gateway", "{key:?}");
+        }
+        // A token of its own is what it says; nothing is looked up for it.
+        for id in ["pi:main", "hermes:c-7f3a91"] {
+            assert_eq!(chat_answered_by(AgentId(id.into()), || unreachable!()).0, id);
+        }
+    }
 
     #[test]
     fn a_turn_is_typed_unless_a_program_on_the_socket_is_driving_the_callback() {

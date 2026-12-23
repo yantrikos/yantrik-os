@@ -11,7 +11,7 @@
 use serde_json::Value;
 
 use crate::control_files_cursor::{self as cursor, Make};
-use crate::control_files_create::{is_nested, make_checked, make_nested_checked};
+use crate::control_files_create::{is_nested, make_checked, make_nested_checked, make_text_checked};
 use crate::control_files_mind as mind;
 use crate::App;
 
@@ -59,11 +59,16 @@ pub(crate) fn make_here(weak: &slint::Weak<App>, args: &Value, folder: bool) -> 
     let weak = ui.as_weak();
     // Who is asking is known here; the worker may not be able to tell, so it is carried in.
     let mind = who.is_mind();
+    // Text for a new file; absent or empty, the file is empty and nothing below changes.
+    let text = args["text"].as_str().filter(|t| !t.is_empty() && !folder).map(str::to_string);
     let work = move || {
         let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
         let answer = match target {
             Make::Levels(rel) => make_nested_checked(&home, &rel, mind, &home)?,
             Make::In { dir, name, .. } if is_nested(&name) => make_nested_checked(&dir, &name, mind, &home)?,
+            Make::In { dir, name, .. } if text.is_some() => {
+                make_text_checked(&dir, &name, text.as_deref().unwrap_or_default(), &home)?
+            }
             Make::In { dir, name, .. } => make_checked(&dir, &name, folder, mind, &home)?,
         };
         if answer.get("created").is_some() {

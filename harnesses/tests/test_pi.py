@@ -98,10 +98,33 @@ class PiHarnessTests(unittest.TestCase):
         # arguments under the call, the way the approval card for the same call does.
         self.assertIn('{"args":{"title":"dentist"}}', text.split("Added it.")[0])
 
+    def test_busy_preflight_waits_then_delivers_one_accepted_prompt(self):
+        self.start("busy")
+        turn = self.desktop.ask("remember me")
+        self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
+        self.assertEqual(self.desktop.text(turn), "Two windows.")
+        commands = self.commands()
+        prompts = [c["message"] for c in commands if c["type"] == "prompt"]
+        self.assertEqual(prompts, ["remember me", "remember me"])
+        self.assertGreater(sum(c["type"] == "get_state" for c in commands), 1)
+
+    def test_grace_does_not_finish_a_busy_compaction(self):
+        self.start("compacting", settled_grace=0.01)
+        turn = self.desktop.ask("wait for me")
+        self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
+        self.assertEqual(self.desktop.text(turn), "After compaction.")
+        self.assertEqual(len(self.desktop.closes_for(turn)), 1)
+
     def test_agent_end_without_agent_settled_still_closes_the_turn(self):
         self.start("noend")
         turn = self.desktop.ask("hello")
         self.assertEqual(self.desktop.wait_closed(turn, timeout=6)[1], "complete")
+        self.assertEqual(self.desktop.text(turn), "Nearly done.")
+
+    def test_a_late_idle_after_a_delivered_answer_does_not_turn_it_into_an_error(self):
+        self.start("lateidle", settled_grace=0.01, silence_timeout=1.0)
+        turn = self.desktop.ask("hello")
+        self.assertEqual(self.desktop.wait_closed(turn, timeout=8)[1], "complete")
         self.assertEqual(self.desktop.text(turn), "Nearly done.")
 
     def test_pi_is_started_with_rpc_mode_and_its_builtin_tools_off(self):
@@ -145,14 +168,14 @@ class PiHarnessTests(unittest.TestCase):
         self.assertTrue(any(c.get("type") == "abort" for c in self.commands()))
         self.assertEqual(len(self.desktop.closes_for(working)), 1)
 
-    def test_new_becomes_pis_own_new_session(self):
+    def test_new_ends_pi_and_the_next_message_starts_another(self):
         self.start("text")
-        first = self.desktop.ask("hello")
-        self.desktop.wait_closed(first)
-        turn = self.desktop.ask("/new")
-        self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
-        self.assertTrue(wait_for(
-            lambda: any(c.get("type") == "new_session" for c in self.commands()), timeout=3))
+        self.desktop.wait_closed(self.desktop.ask("hello"))
+        for _ in range(3):
+            self.assertEqual(self.desktop.wait_closed(self.desktop.ask("/new"))[1], "complete")
+            self.assertFalse(any(c.get("type") == "new_session" for c in self.commands()))
+            again = self.desktop.ask("hello again")
+            self.assertEqual(self.desktop.wait_closed(again, timeout=8)[1], "complete")
 
     def test_pi_exiting_mid_turn_fails_the_turn_with_a_sentence(self):
         self.start("exit")
@@ -359,6 +382,24 @@ class PiRetryTests(unittest.TestCase):
         self.commands = []
         self.mind.proc.send = self.commands.append
 
+    def test_ready_requires_the_pinned_isolated_tool_loop(self):
+        self.mind.config._version = "0.99.1"
+        self.h._guard_call = lambda p: {"recorded": p["event"]["kind"], "generation": 1}
+        self.assertFalse(self.mind._record_guard("guard_ready"))
+        self.mind.proc.argv.append("--no-extensions")
+        self.assertTrue(self.mind._record_guard("guard_ready"))
+        self.turn.text = "! command"
+        self.assertFalse(self.mind._record_guard("guard_ready"))
+        self.turn.text = "hello"
+        self.mind.config._version = "other"
+        self.assertFalse(self.mind._record_guard("guard_ready"))
+        self.assertTrue(self.mind._record_guard("tool_guard"))
+        for setting in ({"command": "other"}, {"extra_args": ["-e", "other"]},
+                        {"extension": "other"}, {"builtin_tools": True}):
+            config = PiConfig(setting)
+            config._version = "0.99.1"
+            self.assertFalse(config.covered())
+
     def delta(self, text):
         self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}})
 
@@ -386,6 +427,14 @@ class PiRetryTests(unittest.TestCase):
         self.assertIsNone(self.mind._provider_error)
         self.assertFalse(self.commands)
 
+    def test_a_failed_message_does_not_erase_the_half_answer(self):
+        # Nobody pressed: Pi's retry came back as an error message, and what was shown stays.
+        self.delta("1 2")
+        self.delta(" 3")
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant", "stopReason": "error"}})
+        self.assertEqual([p.get("delta", p.get("event")) for p in self.calls], ["1 2", " 3"])
+
     def test_provider_retry_without_a_desktop_restart(self):
         self.retry(False)
 
@@ -404,6 +453,37 @@ class PiRetryTests(unittest.TestCase):
         self.assertEqual(len(self.calls), before)
         self.assertEqual(self.commands, [{"type": "abort"}])
         self.assertIn("Check what finished", self.mind._error)
+
+    def after_a_tool(self):
+        self.mind._event({"type": "tool_execution_start", "toolName": "write", "toolCallId": "a"})
+        self.mind._event({"type": "tool_execution_end", "toolCallId": "a"})
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+
+    def test_an_early_drop_after_a_tool_gets_the_one_retry_that_was_decided(self):
+        self.delta("before the tool")
+        self.after_a_tool()
+        self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "hm"}})
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+        self.delta("after the retry")
+        self.assertFalse(self.commands)
+        self.assertIsNone(self.mind._error)
+        self.assertEqual(self.calls[-1]["delta"], "after the retry")
+        self.assertNotIn({"kind": "reply_restarted"}, [p.get("event") for p in self.calls])
+
+    def test_a_second_early_drop_after_a_tool_is_not_retried(self):
+        self.after_a_tool()
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+        self.error()
+        self.assertEqual(self.commands, [{"type": "abort"}])
+        self.assertIn("Check what finished", self.mind._error)
+
+    def test_a_drop_after_a_tool_call_was_shown_is_not_retried(self):
+        self.after_a_tool()
+        self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "toolcall_start"}})
+        self.error()
+        self.assertEqual(self.commands, [{"type": "abort"}])
 
 
 class PiConfigTests(unittest.TestCase):

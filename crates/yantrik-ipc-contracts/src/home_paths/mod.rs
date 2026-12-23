@@ -33,6 +33,7 @@ pub mod view_env;
 mod view_places;
 pub mod spawner;
 pub mod workshops;
+mod left_for_others;
 mod writes;
 
 #[cfg(all(test, unix))]
@@ -50,6 +51,7 @@ mod cores_tests;
 #[cfg(all(test, unix))]
 mod write_tests;
 
+pub use left_for_others::{left_for_others, read_as_orders};
 pub use secrets::{is_a_copy_name, is_secret_name, pattern_asks_for_a_secret, secret_cores, NAME_MAX, SCROLLBACK_NAME, SECRET_NAMES, SECRET_PREFIXES, SECRET_SUFFIXES};
 pub use stat::stat;
 pub use titles::title_names_a_secret;

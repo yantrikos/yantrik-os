@@ -19,7 +19,7 @@
 //! | `event(&id, &Event, Provenance)` | the host's `Chunk::Event` (`Reported`); anything the shell saw itself (`Verified`) |
 //! | `command_started / command_output / command_finished` | the agent terminal: `Jobs::on_output(agent, job, bytes)` and `Jobs::on_finish` (`Verified`, bytes as read off the PTY) |
 //! | `set_state(&id, State)` | the host (`HarnessGone`) and the approval card (`WaitingForYou`) |
-//! | `jobs_waiting(&[AgentId])` | the shell's tick: which agents have a terminal job at a prompt (`WaitingForYou`, #182) |
+//! | `sync_waits(jobs, offers, lines)` | the shell's tick: terminal prompts and personal retry offers (`WaitingForYou`, #182) |
 //! | `approval_asked / approval_answered / approval_settled` | `control_approvals`: a request carrying this agent's token, and how it came out ([`settle_approvals`]) |
 //! | `remove_agent(&id)` | Close |
 //!
@@ -187,8 +187,13 @@ impl Agents {
         self.lock().set_state(id, state)
     }
 
-    pub fn jobs_waiting(&self, waiting: &[AgentId]) {
-        self.lock().jobs_waiting(waiting)
+    pub fn sync_waits(
+        &self,
+        jobs: &[AgentId],
+        offers: &std::collections::HashMap<AgentId, String>,
+        lines: &std::collections::HashMap<AgentId, String>,
+    ) {
+        self.lock().sync_waits(jobs, offers, lines)
     }
 
     pub fn command_started(&self, id: &AgentId, job: &str, command: &str, cwd: &str) {
@@ -326,7 +331,7 @@ pub fn settle_approvals(status_of: impl Fn(&str) -> Option<(ApprovalOutcome, Str
 /// waiting on the person for it, and what they had erased. Another mind reading `describe` is told none of them — only that
 /// the agent exists, which mind it is, how it stands and the counts — the same boundary as
 /// `read_agent`, which lets an agent read itself and the agents it started, and nothing else.
-pub const PERSONS_FIELDS: [&str; 7] = ["title", "status", "commands", "files", "pending_approvals", "running_jobs", "erased"];
+pub const PERSONS_FIELDS: [&str; 8] = ["reply_warning", "title", "status", "commands", "files", "pending_approvals", "running_jobs", "erased"];
 
 /// `for_describe`'s answer as an agent may read it: each entry with [`PERSONS_FIELDS`] taken out
 /// and marked `private`.
@@ -352,23 +357,36 @@ pub fn for_describe() -> serde_json::Value {
     // Read before the store's lock is taken: the terminal has its own.
     let running = crate::control_agent_terminal::running_jobs();
     let now = model::now();
-    store().read(|s| {
-        let counts = s.counts();
-        let agents: Vec<serde_json::Value> = s
+    store().read(|s| s.describe(&running, now))
+}
+
+impl Store {
+    fn describe(&self, running: &[(AgentId, serde_json::Value)], now: u64) -> serde_json::Value {
+        let counts = self.counts();
+        let agents: Vec<serde_json::Value> = self
             .list(Tab::All, None)
             .iter()
-            .filter_map(|id| s.agent(id).map(|a| (a, s.details(id).unwrap_or_default())))
+            .filter_map(|id| self.agent(id).map(|a| (a, self.details(id).unwrap_or_default())))
             .map(|(a, d)| {
                 let jobs: Vec<&serde_json::Value> =
                     running.iter().filter(|(agent, _)| agent == &a.meta.id).map(|(_, job)| job).collect();
                 let waiting_for_input = jobs.iter().any(|j| j["waiting_for_input"] == true);
+                // A closed turn clears live status. Keep the warning visible
+                // for this reply, including notes saved with the old prefix.
+                let reply_warning = a.turns.last().and_then(|turn| turn.items.iter().find_map(|item| match item {
+                    model::Item::Note(s) if s.contains(yantrik_harness::host::model_calls::INTERRUPTED) =>
+                        Some(yantrik_harness::host::model_calls::INTERRUPTED),
+                    _ => None,
+                }));
                 serde_json::json!({
                     "id": a.meta.id,
                     "mind": a.meta.mind,
                     "title": a.meta.title,
                     "state": a.state.key(),
                     "since": a.since,
-                    "status": a.status,
+                    "status": a.retry.as_deref().or(reply_warning).unwrap_or(&a.status),
+                    "retry_available": a.retry.is_some(),
+                    "reply_warning": reply_warning,
                     // Waiting on the person: an approval card up for it, or one of its commands
                     // sitting at a prompt only the person can answer.
                     "needs_you": a.state == State::WaitingForYou || !a.pending_approvals.is_empty() || waiting_for_input,
@@ -389,7 +407,7 @@ pub fn for_describe() -> serde_json::Value {
                     "recipe": a.meta.recipe.as_ref().map(|r| serde_json::json!({ "id": r.id, "name": r.name })),
                     // Who it works for, as its row and its approval cards say it.
                     "on_behalf": a.meta.on_behalf(),
-                    "children": s.children_of(&a.meta.id),
+                    "children": self.children_of(&a.meta.id),
                     "turns": d.turns,
                     "calls": d.calls,
                     "failed_calls": d.failed_calls,
@@ -415,7 +433,7 @@ pub fn for_describe() -> serde_json::Value {
             "all": counts[3],
             "agents": agents,
         })
-    })
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -466,6 +484,48 @@ mod tests {
         // The person's own describe is unchanged.
         let theirs = for_describe();
         assert!(theirs.to_string().contains("Lunch with Sam, 12:30"));
+    }
+
+    #[test]
+    fn a_legacy_interruption_warns_only_for_the_affected_reply() {
+        let mut s = Store::new();
+        let id = AgentId("hermes:c-cut".into());
+        let why = yantrik_harness::host::model_calls::INTERRUPTED;
+        s.open_turn(&id, "count");
+        s.note(&id, &format!("The turn failed: {why}"));
+        s.close_turn(&id, false);
+        assert!(s.transcript(&id, 1).unwrap().contains(why));
+        let view = s.describe(&[], model::now());
+        assert_eq!(view["agents"][0]["reply_warning"], why);
+        assert_eq!(view["agents"][0]["status"], why);
+        assert!(PERSONS_FIELDS.contains(&"reply_warning"));
+        assert!(PERSONS_FIELDS.contains(&"status"));
+        s.open_turn(&id, "something else");
+        let next = s.describe(&[], model::now());
+        assert!(next["agents"][0]["reply_warning"].is_null());
+        assert_ne!(next["agents"][0]["status"], why);
+    }
+
+    #[test]
+    fn describe_shows_a_retry_without_its_press_key() {
+        let mut s = Store::new();
+        let id = AgentId("pi:c-retry".into());
+        s.open_turn(&id, "count");
+        let line = "Pi stopped before it started any action.";
+        let lines = [(id.clone(), line.into())].into();
+        s.sync_waits(&[], &[(id.clone(), "secret-key".into())].into(), &lines);
+        let view = s.describe(&[], model::now());
+        let row = &view["agents"][0];
+        assert_eq!(row["state"], "waiting_for_you");
+        assert_eq!(row["status"], line);
+        assert_eq!(row["needs_you"], true);
+        assert_eq!(row["retry_available"], true);
+        assert_eq!(view["needs_you"], 1);
+        assert!(!view.to_string().contains("secret-key"));
+        s.sync_waits(&[], &Default::default(), &lines);
+        let after = s.describe(&[], model::now());
+        assert_eq!(after["agents"][0]["retry_available"], false);
+        assert_eq!(after["needs_you"], 0);
     }
 
     /// `describe shell` → `agents`: each agent's id, mind, title and state, whether it needs the

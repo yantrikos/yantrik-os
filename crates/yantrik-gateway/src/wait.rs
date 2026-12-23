@@ -49,6 +49,7 @@ impl Gateway {
             call.waited_ms = (named + PAD * times).as_millis() as u64;
             tracing::info!(account = %target.account, seconds = d.as_secs(), wait = times, "the provider named a wait on a 429; waiting it out");
             self.upstream.wait(d + PAD);
+            if crate::interrupt::cancelled() { return Err(Refusal::new(409, "cancelled", "The call was stopped.")); }
             let fresh = self.resolve_again(grant, asked, target)?;
             let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
             reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
@@ -76,7 +77,7 @@ impl Gateway {
         call.waited_ms += (d + PAD).as_millis() as u64;
         tracing::info!(seconds = d.as_secs(), "the call would pass this minute's token allowance; waiting for the window");
         self.upstream.wait(d + PAD);
-        true
+        !crate::interrupt::cancelled()
     }
 }
 

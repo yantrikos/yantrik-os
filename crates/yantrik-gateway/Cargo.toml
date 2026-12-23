@@ -10,9 +10,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
-ureq = { workspace = true }
+ureq = "3"
 # The models' capabilities and each provider's thinking knob (yantrik_ml::model_caps); none of
-# its backends.
-yantrik-ml = { path = "../yantrik-ml", default-features = false }
+# its local inference backends. The HTTP connector owns a shutdown handle for each socket.
+yantrik-ml = { path = "../yantrik-ml", default-features = false, features = ["api-llm"] }
 # "Could not reach …" names the account's host only as it may be drawn.
 yantrik-shown-address = { workspace = true }

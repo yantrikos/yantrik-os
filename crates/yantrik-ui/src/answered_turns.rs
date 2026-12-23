@@ -102,6 +102,14 @@ pub fn stamp(agent: &AgentId, n: u64, started: u64) {
     }
 }
 
+/// Only decorate the bubble whose own final call was shortened.
+pub fn summarised(run: &str) -> bool {
+    let Some((agent, n)) = run.rsplit_once('#') else { return false };
+    let Ok(n) = n.parse() else { return false };
+    let Some(rid) = ledger().call_of(agent, n) else { return false };
+    crate::gateway::log().recent().iter().any(|c| c.rid == rid && c.ok() && c.outcome == yantrik_gateway::SUMMARISED)
+}
+
 /// The model named for the call `rid`: the call with exactly that key, by this mind, that the
 /// gateway answered, on an account the person has (a line another process appended to the log
 /// names none of them). The model is cleaned as any text a harness could have influenced is. Empty
@@ -114,6 +122,11 @@ pub fn model_of_call(calls: &[Call], mind: &str, rid: Option<u64>, has_account: 
         .and_then(|c| {
             let model = yantrik_harness::host::detail::shown_detail(&c.model)?;
             // A call the gateway moved names the model that answered, and where it was moved from.
+            let model = if c.outcome == yantrik_gateway::SUMMARISED {
+                format!("{model} · Older messages were summarised")
+            } else {
+                model
+            };
             Some(match crate::answering::Moved::of(c) {
                 Some(m) => format!("{model} {}", m.words()),
                 None => model,
@@ -128,6 +141,15 @@ mod tests {
 
     fn call(rid: u64, at: i64, harness: &str, model: &str, status: u16) -> Call {
         Call { at, rid, harness: harness.into(), account: "ollama-cloud".into(), model: model.into(), effort: None, status, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None }
+    }
+
+    #[test]
+    fn only_the_shortened_answer_gets_a_history_notice() {
+        let mut one = call(1, 10, "pi", "model", 200);
+        one.outcome = yantrik_gateway::SUMMARISED.into();
+        let calls = [one, call(2, 11, "pi", "model", 200)];
+        assert_eq!(model_of_call(&calls, "pi", Some(1), |_| true), "model · Older messages were summarised");
+        assert_eq!(model_of_call(&calls, "pi", Some(2), |_| true), "model");
     }
 
     /// Plays one turn as the shell does: the turn ends, and is tied to the call it ended on.

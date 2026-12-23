@@ -264,6 +264,19 @@ fn decisions_of(s: &Store, cards: &[approvals::Card], jobs: &[(AgentId, String)]
                 }
             }
         }
+        if let Some(line) = &a.retry {
+            out.push(Decision {
+                key: key.clone(),
+                request: String::new(),
+                mind_id: a.meta.id.harness().to_string(),
+                mind: a.meta.mind.clone(),
+                task: task(),
+                text: line.clone(),
+                age_secs: now.saturating_sub(a.since),
+                action: "Open the run".to_string(),
+                advisory: false,
+            });
+        }
         if jobs.iter().any(|(agent, _)| agent == &a.meta.id) {
             out.push(Decision {
                 key: key.clone(),
@@ -432,12 +445,12 @@ pub fn compose(
         let available = attached.iter().any(|h| h == &id);
         let working_here = desks.iter().filter(|d| d.mind_id == id && d.state == "working").count();
         let needs = decisions.iter().filter(|d| !d.advisory && d.mind_id == id).count();
-        let sub = if !available {
+        let sub = if needs > 0 {
+            "Waiting on you".to_string()
+        } else if !available {
             "Unavailable".to_string()
         } else if working_here > 0 {
             format!("{working_here} working")
-        } else if needs > 0 {
-            "Waiting on you".to_string()
         } else {
             "Idle".to_string()
         };
@@ -463,7 +476,7 @@ pub fn compose(
                 }
                 .to_string(),
                 needs: usize::from(a.state == State::WaitingForYou),
-                working: a.state.working(),
+                working: a.state.working() && a.state != State::WaitingForYou,
                 available,
             });
         }

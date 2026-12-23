@@ -304,7 +304,7 @@ impl RunStore {
             if kind == "reply_restarted" {
                 // The adapter also stops retries at source after a possible effect.
                 if lease.is_none() || tx.prepare_cached(
-                    "SELECT 1 FROM events WHERE run_id=? AND (kind='request' OR
+                    "SELECT 1 FROM events WHERE run_id=? AND (kind IN ('request','tool_guard','desktop_action') OR
                      (kind='event' AND json_extract(payload,'$.kind') IN ('tool_start','tool_output','tool_end')))"
                 )?.exists([run_id])? {
                     return Err(RunError::LeaseRefused(run_id));
@@ -316,6 +316,38 @@ impl RunStore {
             let seq = append_in(&tx, run_id, kind, payload, now_ms())?;
             tx.commit()?;
             Ok(seq)
+        })
+    }
+
+    /// The start is committed before the gateway writes to a provider. An
+    /// unmatched start survives SIGKILL, lease transfer and a later successful
+    /// continuation. Only the delivery for that exact leg can balance it.
+    ///
+    /// `running` are the starts whose calls are still open in this shell. Hermes opens a call of its
+    /// own as it hands over a finished answer, so an open call is no cut, as long as nothing that
+    /// started after it has been delivered: a call left hanging while a later one completed the
+    /// answer is how a seam is made.
+    pub fn model_interrupted(&self, run: u64, running: &[i64]) -> Result<bool, RunError> {
+        self.with(|db| {
+            let mut legs = db.prepare_cached(
+                "SELECT start.seq, EXISTS (SELECT 1 FROM events AS finish
+                    WHERE finish.run_id=start.run_id AND finish.kind='model_delivered'
+                    AND json_extract(finish.payload,'$.start')=start.seq)
+                 FROM events AS start WHERE start.run_id=? AND start.kind='model_started'
+                 AND start.seq > COALESCE((SELECT max(r.seq) FROM events AS r
+                     WHERE r.run_id=start.run_id AND r.kind='reply_restarted'),0)
+                 ORDER BY start.seq DESC"
+            )?;
+            let mut rows = legs.query([run])?;
+            let mut later_delivered = false;
+            while let Some(row) = rows.next()? {
+                let (start, delivered): (i64, bool) = (row.get(0)?, row.get(1)?);
+                if !delivered && (later_delivered || !running.contains(&start)) {
+                    return Ok(true);
+                }
+                later_delivered |= delivered;
+            }
+            Ok(false)
         })
     }
 

@@ -284,6 +284,7 @@ mod tests {
             approvals_answered: 0,
             pending_approvals: Vec::new(),
             job_waits: false,
+            retry: None,
             seq: 0,
             touched: 100,
             next_turn: 4,
