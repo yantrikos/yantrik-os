@@ -893,7 +893,8 @@ import press_card  # noqa: E402
 
 class PressCard(unittest.TestCase):
     W, H = 1280, 800
-    LIGHT, RED, DIM, GREY, BG = (235, 235, 240), (215, 60, 55), (70, 95, 140), (110, 110, 110), (24, 24, 30)
+    LIGHT, RED, DIM, SHOW, BG = (235, 235, 240), (215, 60, 55), (100, 40, 43), (38, 48, 61), (16, 20, 23)   # as on 541
+    DIM_PLAIN = (110, 112, 115)
 
     def picture(self, *blocks):
         px = bytearray(bytes(self.BG) * (self.W * self.H))
@@ -918,11 +919,14 @@ class PressCard(unittest.TestCase):
     def test_no_button_is_none(self):
         self.assertIsNone(self.find())
 
-    def test_the_grey_show_button_below_the_card_is_not_one(self):
-        self.assertIsNone(self.find((560, 590, self.GREY)))
+    def test_the_dim_button_of_an_ordinary_card_is_plain_grey(self):
+        self.assertEqual(self.find((300, 330, self.DIM_PLAIN)), (314, False))
+
+    def test_the_show_button_below_the_card_is_not_one(self):
+        self.assertIsNone(self.find((560, 590, self.SHOW)))
 
     def test_the_card_button_wins_over_the_show_button_below_it(self):
-        self.assertEqual(self.find((300, 330, self.LIGHT), (560, 590, self.GREY)), (314, True))
+        self.assertEqual(self.find((300, 330, self.LIGHT), (560, 590, self.SHOW)), (314, True))
 
     def test_a_block_of_the_wrong_height_is_not_a_button(self):
         self.assertIsNone(self.find((300, 305, self.LIGHT)))

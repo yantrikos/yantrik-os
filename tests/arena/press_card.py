@@ -12,8 +12,9 @@ Layout assumptions (the picture is looked at by pixel, so they are named here an
   * a button is a flat colour block, BUTTON_H (20..44) pixels tall, in all four columns:
       light  - nearly white (an Allow that can be pressed),
       red    - an Allow that cannot be undone,
-      dim    - the same button before a long card was read to its end: tinted, darker, not pressable yet;
-  * the grey "Show" button below a card is neutral grey (no tint) and is not a card button;
+      dim    - the same button before a long card was read to its end: darker, red or plain grey, not
+               pressable yet;
+  * the "Show" button below a card is darker than any of them (MIN_LEVEL) and is not a card button;
   * a long card's Allow stays dim until the card was scrolled to its end, so it is scrolled first.
 Stdlib only.
 """
@@ -30,9 +31,8 @@ ROWS = (110, 640)
 BUTTON_H = (20, 44)
 ALLOW_X, DENY_X = 1143, 940
 SCROLL_X = 1040
-MIN_LEVEL = 75          # darker than this is the card's own background
+MIN_LEVEL = 75          # darker than this is the card's own background, or "Show" (38, 48, 61 on 541)
 SAME = 14               # the four columns must agree to within this per channel
-TINT = 12               # a dim button is tinted by at least this much; grey "Show" is not
 
 # -- the machine -------------------------------------------------------------------------------
 DESKTOP_USER = os.environ.get("ARENA_DESKTOP_USER", "fresh")
@@ -57,8 +57,6 @@ def kind_of(c):
         return "light"
     if r > 190 and g < 120 and b < 120:
         return "red"
-    if max(c) - min(c) < TINT:
-        return None             # neutral grey: the "Show" button, not a card button
     return "dim"
 
 
