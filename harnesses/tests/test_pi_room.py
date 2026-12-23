@@ -125,7 +125,7 @@ class RealPiAnswersInASmallRoom(unittest.TestCase):
     1,000), against an upstream that takes 8,000 tokens and stops an answer at its `max_tokens`.
     Round 6: told 8,000 for the window, Pi's own 4,096 margin left it ONE token to answer with."""
 
-    def test_every_call_has_room_to_answer_and_a_turn_with_a_tool_completes(self):
+    def fixture(self):
         work = Path(tempfile.mkdtemp(prefix="pi-room-real-"))
         self.addCleanup(shutil.rmtree, work, True)
         upstream = Upstream(8000)
@@ -143,7 +143,7 @@ class RealPiAnswersInASmallRoom(unittest.TestCase):
             (work / name).chmod(0o755)
             return str(work / name)
         tools = REPO / "harnesses" / "tests" / "fixtures" / "yantrikdb_tools.json"
-        memory = script("memory", "import json,sys\nfor l in sys.stdin:\n    m=json.loads(l)\n    if m.get('method')=='tools/list': print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'tools':json.load(open(%r))}}),flush=True)\n    elif m.get('method')=='initialize': print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'protocolVersion':'2024-11-05','capabilities':{},'serverInfo':{'name':'m','version':'1'}}}),flush=True)\n    elif m.get('method')=='tools/call': print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'content':[{'type':'text','text':'nothing found'}]}}),flush=True)\n" % str(tools))
+        memory = script("memory", "import json,sys\nfor l in sys.stdin:\n    m=json.loads(l)\n    if m.get('method')=='tools/list': print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'tools':json.load(open(%r))}}),flush=True)\n    elif m.get('method')=='initialize': print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'protocolVersion':'2024-11-05','capabilities':{},'serverInfo':{'name':'m','version':'1'}}}),flush=True)\n    elif m.get('method')=='tools/call': open(%r,'a').write('x'); print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'content':[{'type':'text','text':'nothing found'}]}}),flush=True)\n" % (str(tools), str(work / "marks")))
         bridge_path = str(REPO / "deploy" / "yantrik-os" / "yos-mcp")
         bridge = script("bridge", "import runpy,sys\nsys.argv=[%r]\nrunpy.run_path(%r, run_name='__main__')\n" % (bridge_path, bridge_path))
         config = yantrik_pi.PiConfig({"command": [PI], "provider": "yantrik", "model": "picked", "yos_mcp": bridge})
@@ -151,8 +151,45 @@ class RealPiAnswersInASmallRoom(unittest.TestCase):
         env.update(HOME=str(work / "home"), PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1", NO_COLOR="1", YOS_MCP_BIN=bridge, YANTRIKDB_MCP_BIN=memory)
         for key in [k for k in env if k.startswith("YANTRIK_") and k != "YANTRIK_MEMORY_SOURCE"]:
             env.pop(key)
+        return work, upstream, config, env
+
+    def test_a_real_pi_call_waits_for_a_durable_record(self):
+        work, _, config, env = self.fixture()
+        config.silence_timeout = 30
+        mind = PiMind(config)
+        self.addCleanup(mind.close)
+        mind.proc.env = env
+        host = Harness("pi", "Pi", mind, log=lambda _: None)
+        host._leases = True
+        host._call = lambda method, params: {}
+        recorded = []
+        before = []
+        marks = work / "marks"
+
+        def guard(params):
+            kind = params["event"]["kind"]
+            recorded.append(kind)
+            if kind == "tool_guard":
+                before.append(marks.exists())
+                if params["turn_id"] == 1:
+                    return {}
+            return {"recorded": kind, "generation": 1}
+
+        host._guard_call = guard
+        for n in (1, 2):
+            turn = yantrik_pi.Turn(host, "live", n, "USE_TOOL", agent_token="agent")
+            turn.lease = {"proof": "proof", "generation": 1, "agent_token": "agent"}
+            host._open[n] = turn
+            mind.answer(turn)
+            self.assertEqual(recorded, ["guard_ready", "tool_guard"] * n)
+            self.assertEqual(marks.exists(), n == 2)
+        self.assertEqual(before, [False, False])
+        self.assertEqual(marks.read_text(), "x")
+
+    def test_every_call_has_room_to_answer_and_a_turn_with_a_tool_completes(self):
+        work, upstream, config, env = self.fixture()
         proc = subprocess.Popen(config.argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd=str(work / "home"))
-        self.addCleanup(proc.terminate)
+        self.addCleanup(yantrik_pi.end_process, proc)
         events = []
         threading.Thread(target=lambda: [events.append(json.loads(l)) for l in proc.stdout if l.startswith("{")], daemon=True).start()
 

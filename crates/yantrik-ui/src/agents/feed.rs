@@ -186,6 +186,8 @@ impl Reader {
                 self.stopped = why == yantrik_harness::host::STOPPED;
                 if self.stopped {
                     store.note(&self.agent, &format!("The turn {why}."));
+                } else if why == yantrik_harness::host::model_calls::INTERRUPTED {
+                    store.note(&self.agent, why);
                 } else {
                     store.note(&self.agent, &format!("The turn failed: {why}"));
                 }
@@ -488,6 +490,29 @@ mod tests {
                 .collect();
             (a.turns.len(), t.prompt.clone(), t.open(), t.ok, notes)
         })
+    }
+
+    #[test]
+    fn a_cut_reply_gets_one_warning_in_the_transcript_and_status() {
+        let _serial = crate::turn_now::serial();
+        let agent = main_agent("feed-interrupted");
+        let why = yantrik_harness::host::model_calls::INTERRUPTED;
+        let store = super::super::store();
+        store.open_turn(&agent, "count");
+        let mut reader = Reader::new(agent.clone(), false);
+        reader.chunk(&Chunk::Text("318\n31".into()));
+        reader.chunk(&Chunk::Failed(why.into()));
+        reader.finish(None);
+        assert_eq!(last_turn(&agent).4, [why]);
+        store.read(|s| {
+            let transcript = s.transcript(&agent, 1).unwrap();
+            assert_eq!(transcript.matches(why).count(), 1);
+            assert!(!transcript.contains("The turn failed:"));
+            let view = s.describe(&[], super::super::model::now());
+            let row = view["agents"].as_array().unwrap().iter().find(|a| a["id"] == agent.0).unwrap();
+            assert_eq!(row["status"], why);
+            assert_eq!(row["reply_warning"], why);
+        });
     }
 
     #[test]

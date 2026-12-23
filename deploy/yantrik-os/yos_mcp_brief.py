@@ -28,7 +28,7 @@ BRIEF = {
                                 "whole name, for what it does and its arguments.",
                      "detail": "For `shell`: a key of its state (`apps`, `catalog`) to read in full."}),
     "os_act": ("Do an action that os_describe lists, with exactly its app, action and argument names; others "
-               "are refused. Open an app: app 'shell', action 'open_app', args {\"name\": \"notes\"}. To show one to the person who asked: 'show_to_person'. Returns "
+               "are refused. Open an app: app 'shell', action 'open_app', args {\"name\": \"notes\"}. In the person's own turn it also puts the app in front of them ('show_to_person' is the same act). Returns "
                "whether it settled and the app's state, so check the effect. Above routine grades the "
                "person's mode decides: `ask` shows them a card and waits (up to ~2 minutes); if they said no, "
                "do not ask again unless they raise it. `auto` and `bypass_all` (Bypass) run it and record it: "

@@ -15,6 +15,8 @@ import json
 import os
 import shutil
 import stat
+import socket
+import threading
 import subprocess
 import sys
 import tempfile
@@ -120,14 +122,21 @@ class PiExtensionTests(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
         return str(path)
 
-    def run_pi(self, scenario="commands", calls=(), builtin_tools_off=True):
+    def run_pi(self, scenario="commands", calls=(), builtin_tools_off=True, guard=None):
         argv = [NODE, "--experimental-strip-types", "--no-warnings", str(self.work / "driver.mjs"),
                 str(self.work / "yantrik-os.ts"), json.dumps(list(calls))]
         if builtin_tools_off:
             argv.append("--no-builtin-tools")
         env = dict(os.environ, YOS_MCP_BIN=self.bridge(scenario), FAKE_MCP_CALLS=str(self.calls))
+        fds = ()
+        if guard is not None:
+            local, child = socket.socketpair()
+            self.addCleanup(child.close)
+            env["YANTRIK_GUARD_FD"] = str(child.fileno())
+            fds = (child.fileno(),)
+            threading.Thread(target=guard, args=(local,), daemon=True).start()
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env,
-                              cwd=str(self.work))
+                              cwd=str(self.work), pass_fds=fds)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -140,6 +149,31 @@ class PiExtensionTests(unittest.TestCase):
         return "".join(part["text"] for part in outcome["result"]["content"])
 
     # ── which tools exist ───────────────────────────────────────────────
+
+    def test_only_a_matching_positive_record_releases_the_call(self):
+        seen = []
+
+        def guard(channel):
+            with channel, channel.makefile("rb") as stream:
+                for ack in [1, 1, None, 1, 0]:
+                    serial, kind = stream.readline().split()
+                    seen.append(kind)
+                    if ack is None:
+                        channel.sendall(b"2 1\n")  # stale ack, wait for the bound
+                    else:
+                        channel.sendall(serial + b" " + str(ack).encode() + b"\n")
+
+        out = self.run_pi(guard=guard)
+        self.assertEqual(seen, [b"guard_ready", b"tool_guard", b"tool_guard", b"guard_ready", b"tool_guard"])
+        self.assertIsNone(out["first"])
+        for key in ("next", "fresh"):
+            self.assertTrue(out[key]["block"])
+            self.assertIn("It didn’t run.", out[key]["reason"])
+
+    def test_disconnected_guard_blocks_execution(self):
+        out = self.run_pi(guard=lambda channel: channel.close())
+        self.assertTrue(out["first"]["block"])
+        self.assertTrue(out["fresh"]["block"])
 
     def test_pi_stops_inside_the_process_if_the_gateway_fails_after_a_tool(self):
         out = self.run_pi()

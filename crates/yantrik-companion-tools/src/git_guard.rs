@@ -12,8 +12,10 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Settings that start a program by themselves, turned off for every git the tools run.
-const NO_PROGRAMS: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+/// Settings that start a program by themselves, turned off for every git the tools run. And a folder
+/// that only has a git directory's shape is not taken for a repository: anyone can make one of
+/// ordinary names, with a `config` of their own (#1877).
+const NO_PROGRAMS: [&str; 6] = ["-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
 /// `git` in `dir` for a tool, with the settings that run programs off and discovery kept from
 /// climbing into the workshops root.

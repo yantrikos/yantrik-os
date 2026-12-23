@@ -277,7 +277,9 @@ pub struct Shell;
 
 impl Ports for Shell {
     fn gated(&self) -> bool {
-        crate::private_mode::is_on() || crate::session_lock::is_locked()
+        // The clock asks the switch before each sync: only `on` with nothing owed reads mail, so a state that cannot
+        // be read (or is not certain) means no sync.
+        crate::private_mode::is_on() || crate::session_lock::is_locked() || crate::control_mail_sense::mirror() != Switch::On
     }
     fn sync(&self, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
         mail_sense::sync_once(run, go)
@@ -322,13 +324,27 @@ pub fn on_think(conn: &Connection) {
 /// The bridge's one call at start: nothing while the switch is off; otherwise the clock, and a
 /// switch left half-changed is settled on what the service says (off the calling thread).
 pub fn start_at_boot() {
-    if crate::control_mail_sense::mirror() == Switch::Off {
+    if crate::control_mail_sense::mirror() == Switch::Off && !crate::control_mail_sense::cleanup_due() {
         return;
     }
     let spawned = std::thread::Builder::new().name("yos-mail-boot".into()).spawn(|| crate::control_mail_sense::machine().settle_at_start());
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "could not settle the mail sense switch");
     }
+}
+
+/// The worker's turn for what the shell asked of it (a command on its queue, so an idle worker answers at
+/// once; and the Think arm calls it too, so a request that was not answered is). A count asked for is made now;
+/// a cleanup asked for is checked against the file under the change lock (off, `pending`, the same generation)
+/// and then done; one left pending with the switch off is finished here. With nothing asked and nothing pending
+/// it makes no call.
+pub fn on_worker_turn(conn: &Connection) {
+    mail_sense::serve_count(conn);
+    let machine = crate::control_mail_sense::machine();
+    if mail_sense::serve_cleanup(conn, |generation, run| machine.serve_cleanup(generation, run)) {
+        return;
+    }
+    machine.serve_pending(|| mail_sense::remove_unseen(conn));
 }
 
 #[cfg(all(test, target_os = "linux"))]

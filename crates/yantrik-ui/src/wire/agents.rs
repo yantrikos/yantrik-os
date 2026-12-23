@@ -183,6 +183,15 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     }));
     g.on_chat_with(on(|ui, _state, id| notice(&ui.global::<AgentsState>(), chat_with(ui, &id))));
     g.on_pop_out(on(|ui, state, id| pop_out(ui, state, agent_of_row(&id))));
+    g.on_retry_turn(on(|ui, state, key| {
+        notice(&ui.global::<AgentsState>(), press_retry(&key, RetryControl::Agents));
+        refresh(ui, state, true);
+    }));
+    g.on_retry_lens_turn(on(|ui, state, key| {
+        notice(&ui.global::<AgentsState>(), press_retry(&key, RetryControl::Lens));
+        publish_retry(&ui.global::<AgentsState>(), &Seen::now());
+        refresh(ui, state, true);
+    }));
     g.on_stop(on(|ui, state, id| {
         notice(&ui.global::<AgentsState>(), launch::stop(&agent_of_row(&id)));
         refresh(ui, state, true);
@@ -308,9 +317,10 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             // card does (#182): its row goes to WaitingForYou, and the Active list sorts it top.
             let waiting_jobs = waiting_input_jobs();
             let waiting: Vec<AgentId> = waiting_jobs.iter().map(|(agent, _)| agent.clone()).collect();
-            agents::store().jobs_waiting(&waiting);
+            agents::store().sync_waits(&waiting, &seen.retries, &seen.waiting);
             let Some(ui) = weak.upgrade() else { return };
             pick_up_resumed(&ui, &resumed_streams);
+            publish_retry(&ui.global::<AgentsState>(), &seen);
             // The Lens offers "open in Agents" while its conversation is an attached mind's.
             let lens_agent = crate::wire::harness::host()
                 .map(|h| h.active_id())
@@ -343,8 +353,10 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             refresh_windows(&ui, &state);
             tell_the_person(&ui, &state, &mut watch.borrow_mut(), &waiting_jobs);
             // Quarter-second only while something is on screen or at work; once a second at rest (#1615).
-            let at_work = agents::store().read(|s| s.working() > 0);
-            let next = tick_every(plan.workroom, ui.get_lens_open(), ui.get_is_generating(), at_work);
+            // The cap still counts an offered turn, but an off-screen offer needs only the idle tick.
+            let at_work = agents::store().read(|s| s.agents().iter().any(|a| a.retry.is_none() && a.busy()));
+            let answering = ui.get_is_generating() && ui.global::<AgentsState>().get_lens_retry_key().is_empty();
+            let next = tick_every(plan.workroom, ui.get_lens_open(), answering, at_work);
             if next != EVERY.with(Cell::get) {
                 EVERY.with(|e| e.set(next));
                 if let Some(t) = this_timer.upgrade() {
@@ -564,6 +576,36 @@ fn pick_role(g: &AgentsState, role: &str) {
 }
 
 /// Say how a press went, when it did not go as asked.
+use yantrik_harness::host::RetryControl;
+
+fn press_retry(key: &str, control: RetryControl) -> Result<(), String> {
+    let host = super::harness::host().ok_or("The desktop is restarting.")?;
+    crate::control_agents::retry::press(host, key, control)
+}
+
+fn retry_label(key: &str) -> &'static str {
+    if key.starts_with("shorten:") { "Shorten and retry" } else { "Try again" }
+}
+
+fn publish_retry(g: &AgentsState, seen: &Seen) {
+    let Some(host) = super::harness::host() else { return };
+    crate::control_agents::retry::settle(host, &seen.retries);
+    if seen.waiting.is_empty() && g.get_lens_retry_line().is_empty() {
+        return;
+    }
+    let agent = super::lens_queue::answering(host);
+    let key = seen.retries.get(&agent).map(String::as_str).unwrap_or_default();
+    let line = seen.waiting.get(&agent).filter(|s| !key.is_empty() || s.as_str() == "Reconnecting…" || s.starts_with("No reply for"))
+        .map(String::as_str).unwrap_or_default();
+    if g.get_lens_retry_key() != key {
+        g.set_lens_retry_label(retry_label(key).into());
+        g.set_lens_retry_key(key.into());
+    }
+    if g.get_lens_retry_line() != line {
+        g.set_lens_retry_line(line.into());
+    }
+}
+
 fn notice(g: &AgentsState, outcome: Result<(), String>) {
     match outcome {
         Ok(()) => g.set_notice("".into()),
@@ -573,6 +615,7 @@ fn notice(g: &AgentsState, outcome: Result<(), String>) {
 
 /// What the harness host says right now: the minds attached, and the agents live on them.
 struct Seen {
+    retries: std::collections::HashMap<AgentId, String>,
     waiting: std::collections::HashMap<AgentId, String>,
     /// Attached minds that can hold agents — every one but the built-in, which answers in the
     /// Lens: (id, name, what it says it runs on).
@@ -588,17 +631,19 @@ impl Seen {
     fn now() -> Seen {
         let approvals = crate::approvals::pending();
         let Some(host) = crate::wire::harness::host() else {
-            return Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals };
+            return Seen { retries: Default::default(), waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals };
         };
+        let minds = host.list();
+        let (waiting, retries) = host.waiting_snapshot();
         Seen {
-            minds: host
-                .list()
+            minds: minds
                 .into_iter()
                 .filter(|e| !e.builtin)
                 .map(|e| (e.id, e.name, e.detail.unwrap_or_default()))
                 .collect(),
             agents: host.agents(),
-            waiting: host.waiting_turns(),
+            retries,
+            waiting,
             approvals,
         }
     }
@@ -818,7 +863,7 @@ pub fn latest_status() -> String {
         .map(|h| h.active_id())
         .unwrap_or_else(|| crate::wire::harness::BUILTIN_ID.to_string());
     crate::agents::store()
-        .read(|s| s.agent(&feed::main_agent(&active)).filter(|a| a.open_turn().is_some()).map(|a| a.status.trim().to_string()))
+        .read(|s| s.agent(&feed::main_agent(&active)).filter(|a| a.open_turn().is_some()).map(|a| a.retry.as_ref().unwrap_or(&a.status).trim().to_string()))
         .unwrap_or_default()
 }
 
@@ -1060,6 +1105,12 @@ fn draw(g: &AgentsState, surface: &mut Surface, s: &Store, agent: Option<&AgentI
     if !g.get_has_agent() {
         g.set_has_agent(true);
     }
+    let latest = surface.run.is_none_or(|n| a.turns.last().is_some_and(|t| t.n == n));
+    let key = seen.retries.get(&a.meta.id).filter(|_| latest).map(String::as_str).unwrap_or_default();
+    if g.get_retry_key() != key {
+        g.set_retry_label(retry_label(key).into());
+        g.set_retry_key(key.into());
+    }
     let mut header = header_of(a, seen);
     if let Some(t) = surface.run.and_then(|n| a.turns.iter().find(|t| t.n == n)) {
         // One run of a chat: named by what it was asked.
@@ -1219,7 +1270,7 @@ fn header_of(a: &Agent, seen: &Seen) -> AgentHeaderData {
         title: title.into(),
         raw: raw.into(),
         state: a.state.key().into(),
-        label: if waiting.is_some() { "Waiting".into() } else { a.state.label().into() },
+        label: if a.retry.is_some() { "Needs you".into() } else if waiting.is_some() { "Waiting".into() } else { a.state.label().into() },
         since: since(a).into(),
         status: waiting.unwrap_or(&a.status).as_str().into(),
         note: note.into(),
@@ -1882,6 +1933,14 @@ fn wire_window(window: &AgentWindow, state: &Shared, agent: &AgentId, shell: &sl
             agents::store().read(|s| draw(&popped.window.global::<AgentsState>(), &mut popped.surface, s, Some(&agent), &seen, false));
         }
     });
+    g.on_retry_turn({
+        let weak = weak.clone();
+        move |key| {
+            if let Some(window) = weak.upgrade() {
+                notice(&window.global::<AgentsState>(), press_retry(&key, RetryControl::Agents));
+            }
+        }
+    });
     g.on_stop({
         let weak = weak.clone();
         move |agent| {
@@ -1980,6 +2039,7 @@ enum Notice {
     Finished { agent: AgentId, mind: String, title: String, ok: bool, calls: usize },
     /// A card of its waits on the person: an approval, or a command at a prompt.
     NeedsYou { agent: AgentId, mind: String, what: String },
+    Retry { agent: AgentId, line: String },
     /// Its turn is going round, or has gone quiet (#234): the shell's own reading, once a turn.
     Stuck { agent: AgentId, mind: String, title: String, why: crate::agents::progress::Stuck },
 }
@@ -1987,7 +2047,7 @@ enum Notice {
 impl Notice {
     fn agent(&self) -> &AgentId {
         match self {
-            Notice::Finished { agent, .. } | Notice::NeedsYou { agent, .. } | Notice::Stuck { agent, .. } => agent,
+            Notice::Retry { agent, .. } | Notice::Finished { agent, .. } | Notice::NeedsYou { agent, .. } | Notice::Stuck { agent, .. } => agent,
         }
     }
 
@@ -2008,6 +2068,10 @@ impl Notice {
                 turn_title(mind, false, *calls),
                 format!("{} Its turn ended without finishing. Open it to see where it stopped.", you_asked(title)),
             ),
+            Notice::Retry { agent, line } => {
+                let name = if agent.harness() == "hermes" { "Hermes" } else { "Pi" };
+                (format!("{name} needs you"), format!("{line} Open the task to try again or stop."))
+            }
             Notice::NeedsYou { mind, what, .. } => (format!("{} needs you", mind_name(mind)), what.clone()),
             Notice::Stuck { mind, title, why, .. } => (
                 format!("{} looks stuck", mind_name(mind)),
@@ -2050,6 +2114,8 @@ struct Watch {
     waiting: HashMap<AgentId, BTreeSet<String>>,
     /// The turn each agent was last said to be stuck in: once a turn, not once a tick.
     stuck: HashMap<AgentId, u64>,
+    // There can be only one personal retry for a turn. It is never loaded from disk.
+    offered: HashMap<AgentId, u64>,
 }
 
 impl Watch {
@@ -2059,6 +2125,12 @@ impl Watch {
         for a in s.agents() {
             let id = &a.meta.id;
             if let Some(turn) = a.turns.last() {
+                if let Some(line) = &a.retry {
+                    if self.offered.get(id) != Some(&turn.n) {
+                        self.offered.insert(id.clone(), turn.n);
+                        out.push(Notice::Retry { agent: id.clone(), line: line.clone() });
+                    }
+                }
                 if let Some(at) = turn.ended {
                     let before = self.ended.insert(id.clone(), (turn.n, at));
                     // A turn with no prompt is the shell's own account of something outside any
@@ -2166,7 +2238,7 @@ fn tell_the_person(ui: &App, state: &Shared, watch: &mut Watch, waiting_jobs: &[
         let on_screen = ui.get_current_screen() == SCREEN && st.selected.as_ref() == Some(agent);
         let in_window = st.windows.get(agent).is_some_and(|p| !p.closed.get());
         let in_lens = lens_open && (lens_agent.as_ref() == Some(agent) || matches!(notice, Notice::NeedsYou { .. }));
-        if on_screen || in_window || in_lens {
+        if !matches!(notice, Notice::Retry { .. }) && (on_screen || in_window || in_lens) {
             continue;
         }
         yantrik_app_runtime::notify::send(notice.notification());
@@ -2602,6 +2674,71 @@ mod tests {
     }
 
     #[test]
+    fn a_personal_retry_is_one_decision_one_notice_and_no_work() {
+        check_retry("pi:c-offer", "Pi", "43:1", "Pi stopped before it started any action.");
+    }
+
+    #[test]
+    fn a_held_provider_request_is_one_decision_on_the_original_task() {
+        check_retry("hermes:c-offer", "Hermes", "provider:sample", "The provider is unavailable.");
+        check_retry("pi:c-size", "Pi", "shorten:sample", "The request is too long.");
+        assert_eq!(retry_label("shorten:sample"), "Shorten and retry");
+        assert_eq!(retry_label("provider:sample"), "Try again");
+    }
+
+    fn check_retry(agent: &str, mind: &str, key: &str, line: &str) {
+        let mut s = Store::new();
+        let id = AgentId(agent.into());
+        s.upsert_agent(agents::AgentMeta::new(id.clone(), mind));
+        s.open_turn(&id, "count to 400");
+        let mut watch = Watch::default();
+        assert!(watch.changes(&s, &[], 0).is_empty());
+        let seen = Seen {
+            retries: HashMap::from([(id.clone(), key.into())]),
+            waiting: HashMap::from([(id.clone(), line.into())]),
+            minds: Vec::new(),
+            agents: Vec::new(),
+            approvals: Vec::new(),
+        };
+        s.sync_waits(&[], &seen.retries, &seen.waiting);
+        let rev = s.revision();
+        let a = s.agent(&id).unwrap();
+        let header = header_of(a, &seen);
+        assert_eq!(header.state.as_str(), "waiting_for_you");
+        assert_eq!(header.status.as_str(), line);
+        assert!(header.can_stop && !header.can_send);
+        let room = workroom::compose(&s, &[], &[], &[], &[], now());
+        assert_eq!((room.working, room.requests, room.summary()), (0, 1, "1 needs you".into()));
+        assert_eq!(room.desks[0].state, "needs_you");
+        assert_eq!(room.decisions[0].text, line);
+        assert!(!room.decisions[0].key.is_empty());
+        assert!(room.nav.iter().all(|r| !r.working));
+        let attention = super::super::attention::read_agents(&s, &BTreeSet::new(), &[]);
+        assert_eq!(attention.questions.len(), 1);
+        assert_eq!(attention.questions[0].kind.as_str(), "retry");
+        let progress = agents::progress::of(a, now() + 300).unwrap();
+        assert!(progress.waiting_on_you && progress.stuck.is_none());
+        assert!(progress.told("Pi").starts_with(line));
+        let turn = a.open_turn().unwrap();
+        let live = super::super::lens_steps::Live::of(a, turn, now(), true);
+        let entries = super::super::lens_timeline::of(&Default::default(), a, turn, Some(&live));
+        assert!(entries.iter().all(|e| e.kind() != "status"), "only the pinned offer remains");
+        let news = watch.changes(&s, &[], now());
+        assert!(matches!(&news[..], [Notice::Retry { agent, .. }] if agent == &id));
+        assert!(format!("{:?}", news[0].notification()).contains("try again"));
+        assert!(format!("{:?}", news[0].notification()).contains(&format!("{mind} needs you")));
+        s.sync_waits(&[], &seen.retries, &seen.waiting);
+        assert_eq!(s.revision(), rev, "no additional dirty row at rest");
+        assert!(watch.changes(&s, &[], now() + 300).is_empty());
+        s.sync_waits(&[], &HashMap::new(), &seen.waiting);
+        assert_eq!(s.agent(&id).unwrap().state, State::Thinking);
+        assert_eq!(workroom::compose(&s, &[], &[], &[], &[], now()).requests, 0);
+        s.close_turn(&id, false);
+        s.sync_waits(&[], &seen.retries, &seen.waiting);
+        assert!(s.agent(&id).unwrap().retry.is_none(), "a stale sweep cannot reopen a closed turn");
+    }
+
+    #[test]
     fn a_turn_ending_or_a_card_waiting_is_said_once_and_history_is_not_news() {
         let mut s = Store::new();
         let pi = AgentId("pi:c-7f3a91".into());
@@ -2778,7 +2915,7 @@ mod tests {
         let id = AgentId("deepseek:c-brief1".into());
         s.open_turn(&id, "You are the Researcher on this desktop.\n\nFind out what is true\nand say how you know.");
         let a = s.agent(&id).unwrap();
-        let seen = Seen { waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
+        let seen = Seen { retries: Default::default(), waiting: Default::default(), minds: Vec::new(), agents: Vec::new(), approvals: Vec::new() };
         let header = header_of(a, &seen);
         // The heading is the brief's first sentence; the brief itself, on one line, goes under it.
         assert_eq!(header.title.as_str(), "You are the Researcher on this desktop.");

@@ -11,6 +11,7 @@
 pub(crate) mod accounts;
 pub(crate) mod auto;
 pub(crate) mod card;
+mod windows;
 
 pub(crate) use accounts::{room_of, sharing};
 
@@ -58,6 +59,18 @@ pub fn refused_path() -> PathBuf {
 /// publishes no daily limit.
 pub fn today_words(account: &str, provider: &str) -> Vec<String> {
     GATEWAY.get().map(|g| g.day_lines(account).iter().map(|l| l.words(provider)).collect()).unwrap_or_default()
+}
+
+pub(crate) fn cancel_agent(agent: &str) {
+    if let Some(gateway) = GATEWAY.get() {
+        gateway.cancel_agent(agent);
+    }
+}
+
+pub(crate) fn cancel_all() {
+    if let Some(gateway) = GATEWAY.get() {
+        gateway.cancel_all();
+    }
 }
 
 /// Whether the gateway is running at all. One that never started has no cards to wait on.

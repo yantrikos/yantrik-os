@@ -270,6 +270,7 @@ mod make_words;
 mod left_today;
 // Where the harness host posts a mind's notice and reads the person's feedback on it.
 mod notice_desk;
+mod now_line;
 mod question_desk;
 // The short "Sent by … · verified" line on a notification card.
 mod notification_sender;

@@ -26,28 +26,14 @@ pub trait Upstream: Send + Sync {
 
     /// Sit out a wait the provider named. A fake overrides it to record the wait instead.
     fn wait(&self, d: Duration) {
-        std::thread::sleep(d)
+        crate::interrupt::wait(d)
     }
 }
 
 /// The real one: ureq, honouring the proxy the shell runs behind.
+#[derive(Default)]
 pub struct Http {
-    agent: ureq::Agent,
-}
-
-impl Default for Http {
-    fn default() -> Self {
-        // A thinking model can be silent for minutes before its first token; the connect is quick.
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(3))
-            .timeout_read(Duration::from_secs(600))
-            .try_proxy_from_env(true)
-            // A redirect is passed back, never followed: the account's address is the only place
-            // a call goes, so a local account cannot send it on off this network in Private mode.
-            .redirects(0)
-            .build();
-        Http { agent }
-    }
+    _private: (),
 }
 
 /// The account's host as a mind may read it in an error: never a part of the sign-in details,
@@ -63,24 +49,44 @@ fn host(url: &str) -> String {
 impl Upstream for Http {
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-        let mut req = self.agent.post(&url).set("Content-Type", "application/json").set("Accept", "application/json, text/event-stream");
+        let cut = crate::interrupt::sockets();
+        let stopped = || Unreachable { code: "cancelled", message: "The call was stopped.".into() };
+        if cut.is_cut() {
+            return Err(stopped());
+        }
+        // A fresh connector per send. A pooled socket must never move to
+        // another turn while the first turn still has a shutdown handle.
+        let config = ureq::config::Config::builder()
+            .timeout_resolve(Some(Duration::from_secs(3)))
+            .timeout_connect(Some(Duration::from_secs(3)))
+            .timeout_recv_response(Some(Duration::from_secs(600)))
+            .timeout_recv_body(Some(Duration::from_secs(600)))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_idle_connections(0)
+            .build();
+        // This send's own sockets: Stop and Private cut them with the call, and a quiet or cut answer
+        // can be ended on the provider side without closing the harness's connection.
+        let upstream_cut = crate::interrupt::upstream_flag();
+        let agent = yantrik_ml::interruptible_http(config, &upstream_cut);
+        let mut req = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream");
         if let Some(k) = key.filter(|k| !k.is_empty()) {
-            req = req.set("Authorization", &format!("Bearer {k}"));
+            req = req.header("Authorization", format!("Bearer {k}"));
         }
-        let reply = |r: ureq::Response| Reply {
-            status: r.status(),
-            content_type: r.header("content-type").unwrap_or("application/json").to_string(),
-            retry_after: matches!(r.status(), 429 | 503 | 529).then(|| crate::wait::named_wait(r.header("retry-after"), r.header("ratelimit-reset"))).flatten(),
-            body: Box::new(r.into_reader()),
-        };
-        match req.send_bytes(body) {
-            Ok(r) => Ok(reply(r)),
-            Err(ureq::Error::Status(_, r)) => Ok(reply(r)),
-            Err(ureq::Error::Transport(t)) => Err(Unreachable {
-                code: "unreachable",
-                message: format!("Could not reach {} ({}).", host(base_url), t.kind()),
-            }),
-        }
+        let r = req.send(body).map_err(|_| {
+            if cut.is_cut() { stopped() } else {
+                Unreachable { code: "unreachable", message: format!("Could not reach {}.", host(base_url)) }
+            }
+        })?;
+        let status = r.status().as_u16();
+        let header = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok());
+        Ok(Reply {
+            status,
+            content_type: header("content-type").unwrap_or("application/json").to_string(),
+            retry_after: matches!(status, 429 | 503 | 529)
+                .then(|| crate::wait::named_wait(header("retry-after"), header("ratelimit-reset"))).flatten(),
+            body: Box::new(r.into_body().into_reader()),
+        })
     }
 }
 

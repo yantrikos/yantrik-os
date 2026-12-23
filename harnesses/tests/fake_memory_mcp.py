@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """A stand-in for yantrikdb-mcp: the four memory tools (and one it must not offer a mind), kept in
 the JSON file $FAKE_MEMORY_FILE so a server started per call still remembers. Every remember's
-arguments are kept whole, so a test can see the provenance the harness stamped on them."""
+arguments are kept whole, so a test can see the provenance the harness stamped on them.
+
+Like the real one (0.24), it leaves without answering when its stdin ends while a call is running:
+the call is done, and nobody is told."""
 
 import json
 import os
+import select
 import sys
 import uuid
 
@@ -46,8 +50,29 @@ def call(name, args):
     return json.dumps({"ok": True})
 
 
-for line in sys.stdin:
-    line = line.strip()
+WORK_SECONDS = 0.2
+buffer = b""
+
+
+def more():
+    """What has come on stdin, added to the buffer; False when stdin has ended."""
+    global buffer
+    piece = os.read(0, 65536)
+    buffer += piece
+    return bool(piece)
+
+
+def lines():
+    global buffer
+    while True:
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            yield line.decode("utf-8").strip()
+        if not more():
+            return
+
+
+for line in lines():
     if not line:
         continue
     msg = json.loads(line)
@@ -62,6 +87,8 @@ for line in sys.stdin:
     elif method == "tools/call":
         p = msg.get("params") or {}
         result = {"content": [{"type": "text", "text": call(p.get("name"), p.get("arguments") or {})}]}
+        if select.select([0], [], [], WORK_SECONDS)[0] and not more():
+            sys.exit(0)
     else:
         result = {}
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")

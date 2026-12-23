@@ -135,7 +135,7 @@ export component ChatComposer inherits Rectangle {
             placeholder: root.placeholder != "" ? root.placeholder
                 : root.run-active ? "Send a follow-up to " + root.mind-name + "\u{2026}"
                 : "Message " + root.mind-name + "\u{2026}";
-            send(words) => { root.send(words); }
+            send(words) => { if (root.mode != "retry") { root.send(words); } }
             escape => { root.escape(); }
         }
 
@@ -220,7 +220,7 @@ export component ChatComposer inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     // Voice: the same button the panel always had, in the new language.
-                    if input.text == "" : Rectangle {
+                    if root.mode != "retry" && input.text == "" : Rectangle {
                         width: 28px;
                         height: 28px;
                         border-radius: 14px;
@@ -245,7 +245,7 @@ export component ChatComposer inherits Rectangle {
                     }
                     // "Send" while the built-in works too: it takes words beside its work, and the
                     // placeholder says so ("Send a follow-up…").
-                    if input.text != "" : ChatPill {
+                    if root.mode != "retry" && input.text != "" : ChatPill {
                         label: root.mode == "answer" ? "Answer" : root.mode == "queue" ? "Queue" : "Send";
                         primary: true;
                         clicked => { root.send(input.text); }

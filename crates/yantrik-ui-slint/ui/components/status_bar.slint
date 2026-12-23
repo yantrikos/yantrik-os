@@ -144,7 +144,7 @@ export component StatusBar inherits Rectangle {
         if WorkingState.text != "" : BarSlot {
             YBarChip {
                 text: WorkingState.text;
-                dot: Theme.mind-teal;
+                dot: WorkingState.needs-you ? Theme.amber : Theme.mind-teal;
                 brand-id: WorkingState.mind-id;
                 opens: "its window";
                 clicked => { WorkingState.pressed(); }

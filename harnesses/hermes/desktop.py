@@ -121,6 +121,8 @@ class Turn:
     # The gateway session working on it, and how many heartbeats in a row found it not running.
     session_key: str = ""
     idle_beats: int = 0
+    # The lease attempt this turn is (None for a desktop without leases).
+    generation: Optional[int] = None
 
 
 class Ledger:

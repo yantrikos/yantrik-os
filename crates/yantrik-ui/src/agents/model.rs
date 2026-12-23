@@ -1110,6 +1110,8 @@ pub struct Agent {
     /// While one does, the row stays `WaitingForYou` even when a settled card would
     /// otherwise send it back to work.
     pub job_waits: bool,
+    /// The desktop's live retry offer. Never saved or set from adapter status text.
+    pub retry: Option<String>,
     /// The refusal lines as shown, once an erasure masked any of them; the same length as
     /// `refusals`, which keep their words.
     pub refusals_shown: Option<Vec<String>>,
@@ -1171,6 +1173,11 @@ impl Agent {
     /// request only if it did work. A turn saved before turns said where they came from counts as
     /// chat on a plain main conversation, and as agent work anywhere else.
     pub fn is_run(&self, t: &Turn) -> bool {
+        // A text-only Lens turn needs a row while the person can act on it.
+        // Once the offer ends this adds nothing to their task history.
+        if self.retry.is_some() && t.open() {
+            return true;
+        }
         match t.origin {
             TurnOrigin::Agent => true,
             TurnOrigin::Chat => t.did_work(),

@@ -48,6 +48,7 @@ fn agent(mind: &str, conversation: &str, state: State, touched: u64, cards: Vec<
         approvals_answered: 0,
         pending_approvals: Vec::new(),
         job_waits: false,
+        retry: None,
         seq: touched,
         touched,
         next_turn: 2,

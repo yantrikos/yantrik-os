@@ -86,7 +86,7 @@ fn no_button_of_the_row_ends_past_the_box() {
     for scale in [1.0, 1.25, 1.5] {
         probe.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
         for turn in ["running", "stopping", ""] {
-            for mode in ["queue", "answer", ""] {
+            for mode in ["queue", "answer", "retry", ""] {
                 for width in [360u32, 380, 400, 480] {
                     probe.set_property("turn", Value::String(turn.into())).unwrap();
                     probe.set_property("mode", Value::String(mode.into())).unwrap();

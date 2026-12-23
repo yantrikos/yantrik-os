@@ -513,6 +513,21 @@ def os_describe_text(dirs=None):
 # arguments; `timeout` is generous where the work is genuinely slow (transcription runs
 # at well under real time on this hardware) and short everywhere else, so a hung browser
 # surfaces as a timeout rather than a stalled mind.
+# For files and folders there is a door that needs no command, and nothing else says so (#1877). Said in
+# `os_act`'s description and at the end of the refusal of a command from a conversation that has read
+# private state, from this one place. The names are the shell's own `files_*` actions; a test in
+# yantrik-ui fails when one is renamed. Not said for a web address or a hand-off: they are not files.
+FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
+              "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
+              "files_list, files_go. A command is for what these cannot do.")
+
+# The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
+EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
+               "front of the person; do not show or launch it again), set_volume level, set_brightness "
+               "level, files_new_folder name, files_new_file name. `notes`: new_note title, text. `calendar`: "
+               "add_event title, start, end. The desktop changes between messages: read a value again "
+               "before saying it is already so.")
+
 TOOLS = [
     {
         "name": "os_apps",
@@ -595,9 +610,8 @@ TOOLS = [
         "description": "Perform an action an app lists in os_describe, using exactly the app "
                        "name, action name and argument names it lists — never guessed ones; an "
                        "action the app does not list is refused. To open an app: app 'shell', "
-                       "action 'open_app', args {\"name\": \"notes\"}. When the person asks you to open, show or "
-                       "bring up an app, use app 'shell', action 'show_to_person', args {\"name\": \"notes\"} "
-                       "first: it puts the app in front of them. "
+                       "action 'open_app', args {\"name\": \"notes\"}; in the person's own turn that also puts it in "
+                       "front of them ('show_to_person' is the same act). "
                        "Yantrik's own apps cannot be opened in "
                        "your view: act on them directly, and they start on their own, with no window; "
                        "an act that finds one still starting does nothing and says so, and you send it "
@@ -619,7 +633,7 @@ TOOLS = [
                        "full, and leave it with them. Never tell a person to edit a setting or an "
                        "environment variable to get past any of this; the card and the mode chip "
                        "are the way, and you can set a STRICTER mode yourself with shell's "
-                       "set_mind_mode.",
+                       "set_mind_mode. " + FILES_DOOR + " " + EVERYDAY_DOOR,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1310,7 +1324,7 @@ def run_agent_tool(tool, args):
     missing = [k for k in tool["inputSchema"].get("required", [])
                if args.get(k) is None or (k != "text" and args.get(k) == "")]
     if missing:
-        return "%s needs %s." % (tool["name"], " and ".join(repr(k) for k in missing)), True, None
+        return policy_answer("%s needs %s." % (tool["name"], " and ".join(repr(k) for k in missing))), False, None
     seen = {}
 
     def present(out):
@@ -1361,7 +1375,7 @@ def run_browser_tool(tool, args):
     missing = [k for k in tool["inputSchema"].get("required", [])
                if args.get(k) is None or (k != "text" and args.get(k) == "")]
     if missing:
-        return "%s needs %s." % (tool["name"], " and ".join(repr(k) for k in missing)), True
+        return policy_answer("%s needs %s." % (tool["name"], " and ".join(repr(k) for k in missing))), False
     action = tool["browser_action"]
     action = action(args) if callable(action) else action
     inner = {k: v for k, v in tool["browser_args"](args).items() if v is not None}
@@ -2297,7 +2311,7 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
             "asked about every time, whatever the mode and whatever this conversation was allowed "
             "before: not a fault. If the person says no, do not look for another route to the "
             "same address or the same data — another command, a script, a sub-agent or the "
-            "browser is the same route." % (saw, app, action))
+            "browser is the same route. For files you need no command. %s" % (saw, app, action, FILES_DOOR))
 
 
 def private_card_line(app, action, args=None, purpose=""):
@@ -2990,8 +3004,8 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         return False, (
             "the person could not be asked about %s.%s, and from a conversation that has read "
             "private state it is never run unasked, so nothing was run: %s. Do not look for "
-            "another route to the same effect: tell them what you wanted to do and let them decide."
-            % (app, action, err)), None
+            "another route to the same effect: tell them what you wanted to do and let them decide.%s"
+            % (app, action, err, " For files you need no command. " + FILES_DOOR if (app, action) in COMMANDS else "")), None
     if request is None:
         return False, (
             "%s.%s is graded %s, above this session's %s ceiling, so it needs the person at the "
@@ -3542,9 +3556,14 @@ def run_tool(tool, args, present=None):
     """`run_tool_once`, and a Mind's Terminal window learned from the answer: any `open_app terminal`
     that passes through, however it came, tells this bridge which window its Mind has (#1742)."""
     out = run_tool_once(tool, args, present)
-    if tool["name"] == "os_act" and AGENT_TOKEN and not out[1]:
+    if tool["name"] == "os_act" and AGENT_TOKEN and not out[1] and not out[0].startswith("REFUSED"):
         learn_terminal_window(args, out[0])
     return out
+
+
+# An app, or `yos` about a name that is no app, answering no. `yos` says "refused:" for a surface that
+# answered and "did not answer:" for one that could not (its window hung), which stays a failure.
+SAID_NO = re.compile(r"^yos: (\S+\.app\.\w+ refused: |\S+ is part of the (shell|desktop's plumbing), not an app)")
 
 
 def run_tool_once(tool, args, present=None):
@@ -3572,7 +3591,13 @@ def run_tool_once(tool, args, present=None):
     sub-agent that was refused three URLs lost the desktop entirely and spent its remaining
     forty-seven turns being told to wait. Those answers go back unflagged, and say REFUSED in
     their first word instead, where a model cannot read them as success. Failures — a timeout,
-    a non-zero exit, an app that did not answer, a missing argument — stay flagged.
+    a non-zero exit, an app that did not answer — stay flagged.
+
+    An app's own "no" is an answer too: a missing argument, one it does not have, a folder that is
+    not there. On VM 541 (22 December) Hermes sent `files_view` without its `view` and twice more
+    with a wrong name; each answer said exactly what to send, and all three were flagged. The whole
+    desktop was gone for a minute, the next small mistake began the minute again, and most of that
+    conversation's following requests failed (#1826).
 
     An app that is simply not open is neither: nothing failed and nobody said no. The request
     was fine, and the answer says to open the app and call again. It goes back unflagged, like a
@@ -3589,10 +3614,10 @@ def run_tool_once(tool, args, present=None):
     # KeyError — "could not run os_describe: 'app'" — which tells a model nothing it can act on.
     missing = [k for k in tool.get("inputSchema", {}).get("required", []) if not args.get(k)]
     if missing:
-        return ("%s needs %s. %s" % (
+        return policy_answer(("%s needs %s. %s" % (
             tool["name"], " and ".join(repr(k) for k in missing),
             "Say which app, e.g. {\"app\": \"shell\"} for the desktop." if "app" in missing else "",
-        )).strip(), True
+        )).strip()), False
 
     # What the person said, when they were asked — or that they were not asked at all. Carried
     # back on the successful path too, so a mind reporting "done" also reports how it was allowed
@@ -3702,7 +3727,7 @@ def run_tool_once(tool, args, present=None):
         argv = [YOS] + tool["argv"](args)
         act_input = tool["stdin"](args) if "stdin" in tool else None
     except ValueError as e:
-        return "refused: %s" % e, True
+        return policy_answer(str(e)), False
     if mail_asked:
         # The mail goes on the child's STDIN as one JSON object, and nowhere else (#1672): not in its argv,
         # which every process of the person's can read while it runs, and not in its environment.
@@ -3793,9 +3818,9 @@ def run_tool_once(tool, args, present=None):
         # bridge acts for such a role and the app is one of them, the sentence says the open is
         # within the reach — the reassurance the role actually needed before it dared try.
         may = " Your reach names %s, so you may open it." % app if reach_names(app) else ""
-        return (prefix(note, "%s is not running, so it cannot be described or acted on yet. "
+        return (prefix(note, "REFUSED — not done. %s is not running, so it cannot be described or acted on yet. "
                             "Open it first with os_act: app \"shell\", action \"open_app\", "
-                            "args {\"name\": \"%s\"}; then describe it.%s" % (app, app, may))), True
+                            "args {\"name\": \"%s\"}; then describe it.%s" % (app, app, may))), False
     if p.returncode != 0 and tool["name"] == "os_act" and "GRANT:" in err:
         # The app's own dispatch refused: the grant did not hold, or — when this bridge had
         # decided nobody needed asking — the desktop's mode as the app read it disagreed. A
@@ -3819,6 +3844,10 @@ def run_tool_once(tool, args, present=None):
         return policy_answer(re.sub(r"^yos: ", "", err.strip())), False
     if p.returncode != 0:
         command = tool["name"] == "os_act" and agent_call and args.get("action") in AGENT_COMMANDS
+        if command:
+            return failure_answer(note, p.returncode, out, err, command), not SAID_NO.search(err)
+        if SAID_NO.search(err):
+            return app_said_no(note, err), False
         return failure_answer(note, p.returncode, out, err, command), True
     if tool["name"] == "os_act" and p.returncode == 0 and not agent_call:
         # Not for a command in the agent's own terminal: it is drawn in the agent's pane, and
@@ -3932,6 +3961,28 @@ def short_note(note):
     line = ("(Ran without asking anyone: %s. It is in the machine's record of unasked actions; "
             "report it as something you did.)" % why)
     return line + (("\n" + rest) if rest else "")
+
+
+# The surface's own check of a call, before any handler sees it (yantrik-surface's args.rs and
+# registry.rs): only of these is it certain that nothing ran.
+_NEVER_BEGAN = re.compile(r"^(`[^`]+` (needs argument |has no argument |argument `[^`]+` must be )|(this app|\S+) has no action |"
+                          r"\S+ is part of the (shell|desktop's plumbing), not an app)")
+
+
+def app_said_no(note, err):
+    """An app's no, as an answer: REFUSED first, then what it said, then what the person decided.
+
+    What it said is the way forward, so it is kept whole, on one line: an app's text cannot open a
+    paragraph that reads as this bridge's or the person's. "Not done" is said only of a call the
+    surface turned away unread. A handler's own error has the same code, and it may come after the
+    act was sent (the browser took the press and its answer was lost, the terminal "may have been
+    sent" the input), so of those it says to look before repeating.
+    """
+    why = " ".join(re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", err).split())
+    lead = ("REFUSED — not done. refused: " if _NEVER_BEGAN.search(why) else
+            "REFUSED — the app answered with an error. It may have begun: read its state before you "
+            "repeat it. refused: ")
+    return lead + why + (("\n\n" + note) if note else "")
 
 
 def failure_answer(note, code, out, err, command):

@@ -48,7 +48,7 @@ if _LIB.is_dir() and str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
 from yantrik_harness import (  # noqa: E402
-    AGENT_TOKEN_ENV, Handler, Harness, McpTools, PerConversation, Turn, WithMemory, memory_on,
+    AGENT_TOKEN_ENV, EVERYDAY_LINE, FILES_LINE, Handler, Harness, McpTools, PerConversation, Turn, WithMemory, memory_on,
     memory_tools, summary_line, tool_target,
 )
 
@@ -81,6 +81,7 @@ Your tools act on this same machine.
 
 - Start with os_apps. It says which apps are open and which can be opened, by the names the other tools take.
 - Describe before acting: os_describe on an app tells you what state it is in and which actions it publishes. Act on what is there, not on what you assume is there.
+- """ + FILES_LINE + " " + EVERYDAY_LINE + """
 - A result whose first word is REFUSED is an answer, not an error. The desktop declined that action — the person said no, the mode forbids it, or this conversation has read private state. Do not retry it and do not look for another route to the same thing: a command, a script or a sub-agent that reaches a refused web address is another route. Say what was refused and stop. When it is because this conversation read private state, tell the person what the refusal says and nothing more hopeful: they can do that part themselves, or start a new conversation with + in the Lens and ask there. Do not tell them a new chat, /new or a restart clears it; only their + does.
 - A denied approval is the person saying no. Stop and tell them what you were doing when they denied it.
 - Report what you did, including anything you did that nobody asked for, as things you did.

@@ -597,7 +597,38 @@ POST /v1/chat/completions    → OpenAI chat completions; "stream": true streams
   the private lane, and the call log records which model answered (`lane_for` names the one the
   call asked for); **Off** ("Don't share") refuses it with 403 `private_context_not_shared` and the
   fix: "Set up a private lane, or allow sharing with <provider> in AI accounts". An account on this
-  machine or network is always Share. In Private mode only those are used, for every call.
+  machine or network is always Share. Private mode stops all gateway calls, including local ones, and blocks new calls until it ends.
+- **Stop and parallel turns.** The host can cut a specific model connection when the harness has
+  one active turn or the user's text identifies a single turn. If several helpers share the same
+  brief or none matches, the call proceeds under the same harness checks. Stop ends the selected
+  turn at the host. Its unattributed provider connection can keep running because cutting it could
+  interrupt another helper. Private still cuts every connection. A connection without a unique
+  turn cannot supply a per-turn Hermes delivery receipt.
+  A known interruption appears in the transcript and the person's latest-turn status as
+  “Reply interrupted. Check the answer before using it.”
+- **A cut or quiet answer** (#1888, Pi and Hermes). The gateway marks why each stream ended
+  (`outcome`: empty for finished, `upstream_cut_off`, `quiet_ended`, `harness_left`). A stream that
+  stops without its own end is never passed on as a bare end (Pi retries by itself, Hermes continues
+  and joins old text to new): the harness gets one error event ("Connection lost: the answer was cut
+  off."). After text or a tool call the turn is marked cut, its later main requests end at once, the
+  half answer stays, and the host offers Try again (a new attempt from the person's message, as for a
+  harness that died before any action) unless the run acted. Before any text, the harness's first
+  retry goes through and a further drop is held for the person as a refused call is. After 45 s without
+  an answer byte (60 s before the first, 180 s for a local model; keep-alives, empty chunks and error
+  events do not count, thinking does) the turn's line says "No reply for N seconds." with Stop and Try
+  again. Nothing is cut by itself, and nothing is sent after Stop or Private.
+  Which request is the turn's own is said by Hermes, not guessed from its text: the plugin's `llm_request`
+  middleware adds `X-Yantrik-Run: <turn>.<attempt>` (`<turn>` alone from a desktop without attempts) for
+  the agent's own turn loop (a sub-agent has another session and gets none). Only Hermes's is read:
+  digits only, bounded, anything else is no label, and from another harness the header is ignored. The
+  gateway believes it only for a run in flight under, or cut for, the harness whose token made the call;
+  it grants nothing, is not sent to the provider and is not logged. A cut remembers the attempt in the
+  label of the call that was cut: a labelled request of that turn with the same or a lower attempt is
+  refused, also after the new attempt was claimed; a higher one is the new attempt's and passes, while a late
+  request of the old one stays refused.
+  Labels are compared with labels only, never with a lease's generation. A request without a label is a
+  helper's only for a run that has already sent a labelled one (no clock); otherwise the person's words
+  (the message's end) decide, as for Pi. A tool result marks a run as acted only for the run's own request.
 - **Every call is logged without content**: harness, account, model, effort, status, tokens, time
   (`~/.local/state/yantrik/gateway-calls.jsonl`). The status shown for a mind comes from these.
 

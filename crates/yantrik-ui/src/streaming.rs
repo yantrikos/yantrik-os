@@ -217,6 +217,13 @@ impl Reply {
         }
         let Some(mut bubble) = model.row_data(row) else { return };
         bubble.is_streaming = false;
+        if crate::answered_turns::summarised(&bubble.run) {
+            bubble.model = if bubble.model.is_empty() {
+                "Older messages were summarised".into()
+            } else {
+                format!("{} · Older messages were summarised", bubble.model).into()
+            };
+        }
         if !self.whole.is_empty() {
             bubble.content = SharedString::from(self.whole.as_str());
         }

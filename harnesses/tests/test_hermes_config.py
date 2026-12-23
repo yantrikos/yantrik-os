@@ -139,6 +139,17 @@ class HermesConfigTests(unittest.TestCase):
         self.assertEqual(self.read()["mcp_servers"]["yantrik_os"], {"command": "/opt/yantrik/bin/yos-mcp", "timeout": 300})
         self.assertEqual(self.read()["mcp_servers"]["github"], {"command": "gh-mcp"})
 
+    def test_the_desktops_tools_are_in_front_of_hermes_unless_someone_chose_otherwise(self):
+        self.write("{}\n")
+        hermes_config.apply(self.path)
+        self.assertEqual(self.read()["tools"]["tool_search"]["enabled"], "off")
+        self.write("tools:\n  tool_search: {enabled: auto}\n")
+        hermes_config.apply(self.path)
+        self.assertEqual(self.read()["tools"]["tool_search"]["enabled"], "auto", "their choice stands")
+        self.write("mcp_servers:\n  github: {command: gh-mcp}\n")
+        hermes_config.apply(self.path)
+        self.assertNotIn("tools", self.read(), "a long list of theirs stays searched")
+
     def test_every_plugin_toolset_hermes_knows_is_marked_seen_so_none_is_on_by_default(self):
         self.write("known_plugin_toolsets:\n  yantrik: [older]\n  cli: [x]\n")
         hermes_config.apply(self.path, ["spotify_like", "kanban"])

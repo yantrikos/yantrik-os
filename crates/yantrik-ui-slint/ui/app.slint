@@ -1917,6 +1917,10 @@ export component App inherits Window {
             lens-view-desk(run) => { root.switch-window("Mind View"); }
             lens-open-in-agents => { root.lens-open-in-agents(); }
             lens-retry => { root.lens-retry(); }
+            personal-retry-key: AgentsState.lens-retry-key;
+            personal-retry-label: AgentsState.lens-retry-label;
+            personal-retry-line: AgentsState.lens-retry-line;
+            personal-retry(key) => { AgentsState.retry-lens-turn(key); }
             lens-open-history => { root.lens-open-history(); }
             lens-new-chat => { root.lens-new-chat(); }
             // Urges

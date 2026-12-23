@@ -30,6 +30,90 @@ pub(crate) fn sharing(account: &Account, consent: &consent::Consent) -> Sharing 
 }
 
 impl yantrik_gateway::Accounts for ShellAccounts {
+    fn provider_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
+        crate::wire::harness::host()?.wait_for_model_retry(
+            offer.cancel, offer.line, offer.shorten, offer.send_window, offer.connected,
+        )
+    }
+
+    fn asks_after_a_cut(&self) -> bool {
+        true
+    }
+
+    /// A call with no answer byte for its threshold: the turn's own line counts it, with Stop and,
+    /// when the gateway says the harness will ask again, Try again.
+    fn quiet_line(&self, quiet: yantrik_gateway::quiet::QuietCall) -> Option<Box<dyn Send>> {
+        let press = quiet.can_retry.then(|| {
+            let pressed = quiet.press.clone();
+            std::sync::Arc::new(move || {
+                pressed.press();
+            }) as std::sync::Arc<dyn Fn() + Send + Sync>
+        });
+        let guard = crate::wire::harness::host()?.quiet_line(&quiet.cancel, quiet.since, press)?;
+        Some(Box::new(guard))
+    }
+
+    fn turn_of(&self, cancel: Option<&std::sync::Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        crate::wire::harness::host()?.run_of(cancel?)
+    }
+
+    fn answer_cut(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.answer_cut(cancel, pressed))
+    }
+
+    fn note_tool_result(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) {
+        if let Some(host) = crate::wire::harness::host() {
+            host.note_tool_result(cancel);
+        }
+    }
+
+    fn model_call(&self, harness: &str, user: Option<&str>, cancel: std::sync::Arc<dyn Fn() + Send + Sync>)
+        -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
+    {
+        self.model_call_labelled(harness, user, None, cancel)
+    }
+
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        run: Option<u64>,
+        cancel: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal> {
+        let Some(host) = crate::wire::harness::host() else { return Ok(None) };
+        host.model_call_labelled(harness, user, run, cancel)
+            .map(|tracked| tracked.map(|(agent, done)| (agent.0, done)))
+            .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
+    fn goal_words(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        crate::wire::harness::host()?.goal_words(cancel)
+    }
+
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.run_in_flight(harness, run))
+    }
+
+    fn learn_context(&self, account: &str, model: &str, limit: u64) {
+        if let Some(a) = ai_accounts::accounts().iter().find(|a| a.id == account) {
+            super::windows::learn(account, &a.base_url, model, limit);
+        }
+    }
+
+    fn stated_context(&self, account: &str, model: &str) -> Option<u64> {
+        let accounts = ai_accounts::accounts();
+        let a = accounts.iter().find(|a| a.id == account)?;
+        let tier = (a.source == ai_accounts::account::Source::Free)
+            .then(|| yantrik_ml::provider::pool::tiers::tier(&a.provider_type))
+            .flatten();
+        yantrik_gateway::Room::of_tier(tier, model).context.or_else(|| {
+            ai_accounts::catalogue()
+                .find(&ai_accounts::models::gateway_id(account, model))
+                .map(|m| u64::from(m.caps.context))
+                .filter(|c| *c > 0)
+        })
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         let accounts = ai_accounts::accounts();
         let allowed = consent::load(&consent::path());
@@ -41,7 +125,13 @@ impl yantrik_gateway::Accounts for ShellAccounts {
                     id: m.id.clone(),
                     account: m.account.clone(),
                     name: m.name.clone(),
-                    caps: m.caps.clone(),
+                    caps: {
+                        let mut caps = m.caps.clone();
+                        if let Some(window) = super::windows::get(&a.id, &a.base_url, &m.model) {
+                            caps.context = window as u32;
+                        }
+                        caps
+                    },
                     local: a.local,
                     sharing: sharing(a, &allowed),
                 })
@@ -210,6 +300,8 @@ mod tests {
 /// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
+    // What was learned of an account that was removed, or pointed at another address, is forgotten.
+    super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
     accounts.iter().find(|a| a.id == account).map(|a| room_for(a, model)).unwrap_or_default()
 }
 
@@ -218,5 +310,9 @@ pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> 
     let tier = (account.source == ai_accounts::account::Source::Free)
         .then(|| yantrik_ml::provider::pool::tiers::tier(&account.provider_type))
         .flatten();
-    yantrik_gateway::Room::of_tier(tier, model)
+    let mut room = yantrik_gateway::Room::of_tier(tier, model);
+    if let Some(window) = super::windows::get(&account.id, &account.base_url, model) {
+        room.context = Some(window);
+    }
+    room
 }

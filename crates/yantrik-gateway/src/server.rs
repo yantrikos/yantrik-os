@@ -16,6 +16,7 @@ use crate::log::{Call, CallLog};
 use crate::policy::{self, Decision, Refusal, Sharing, Target};
 use crate::route;
 use crate::tokens::{Grant, Tokens};
+use crate::quiet::SendWatch;
 use crate::upstream::Upstream;
 
 pub use crate::usage::usage;
@@ -34,10 +35,88 @@ pub struct ModelInfo {
     pub sharing: Sharing,
 }
 
+/// Scoped to one gateway request. Drop on interruption. Call only on delivery.
+pub type ModelCall = (String, Box<dyn FnOnce()>);
+
+/// Borrowed for the duration of a single live provider refusal. No
+/// credential, request body or provider-supplied message reaches the UI.
+pub struct ProviderOffer<'a> {
+    pub cancel: &'a Arc<dyn Fn() + Send + Sync>,
+    pub line: &'a str,
+    pub shorten: bool,
+    pub send_window: std::ops::Range<Instant>,
+    pub connected: &'a dyn Fn() -> bool,
+}
+
 /// What the gateway asks the OS: its models, an account's key and address at the moment of a
 /// call, and whether Private mode is on. Implemented by the shell (`crates/yantrik-ui/src/gateway`).
 pub trait Accounts: Send + Sync {
+    /// None for an unowned call. Only a local press can yield Some(true).
+    fn provider_retry(&self, _offer: ProviderOffer<'_>) -> Option<bool> {
+        None
+    }
+
+    /// Whether a person is there to press Try again for a cut answer. A gateway without one lets a
+    /// harness's own second ask through, as it always has.
+    fn asks_after_a_cut(&self) -> bool {
+        false
+    }
+    /// A call has been quiet for its threshold: the turn's own line says so and counts, with Stop
+    /// and, when `can_retry`, Try again. The line goes away when the returned guard is dropped (bytes
+    /// came again, or the call ended). `None` when there is no such turn.
+    fn quiet_line(&self, _quiet: crate::quiet::QuietCall) -> Option<Box<dyn Send>> {
+        None
+    }
+    /// The run and attempt of the turn the call behind `cancel` belongs to: a cut belongs to one.
+    fn turn_of(&self, _cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        None
+    }
+    /// The answer of the call behind `cancel` was cut after text or a tool call (or the person pressed
+    /// Try again on it while it was quiet: `pressed`). The host ends the turn there and, when it took
+    /// no action, offers a new attempt from the person's message; the gateway holds and replays nothing.
+    /// `true` only when this call was the turn's own and the turn ended: a helper's cut ends nothing.
+    fn answer_cut(&self, _cancel: &Arc<dyn Fn() + Send + Sync>, _pressed: bool) -> bool {
+        false
+    }
+    /// The call behind `cancel` carries a tool's result after the person's message: the run acted,
+    /// whatever the tool was, and is never offered Try again.
+    fn note_tool_result(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) {}
+    fn model_call(&self, _harness: &str, _user: Option<&str>, _cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
+        Ok(None)
+    }
+    /// [`Accounts::model_call`] for a harness that says which run a request belongs to (Hermes, by
+    /// `X-Yantrik-Run`). `run` is the turn of a label that held: that run is in flight, or was cut,
+    /// under this harness. With a `run` the call is that run's own, whatever its text. Without one, a
+    /// call that can be tied to a run that has already sent a labelled request is a helper's, never
+    /// the turn's own by its words; any other is judged by the person's words, as for Pi.
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        _run: Option<u64>,
+        cancel: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<ModelCall>, Refusal> {
+        self.model_call(harness, user, cancel)
+    }
+    /// The turn's own words, for the call behind `cancel`, to tell where a labelled request's goal is:
+    /// true for a user message that ends with them. `None` when the host does not know the call.
+    fn goal_words(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        None
+    }
+    /// Whether the harness has this run in flight now: a label of a run that is not is not believed.
+    fn run_in_flight(&self, _harness: &str, _run: u64) -> bool {
+        false
+    }
+
     fn models(&self) -> Vec<ModelInfo>;
+
+    /// A model explicitly reported its context limit. No request text leaves the gateway.
+    fn learn_context(&self, _account: &str, _model: &str, _tokens: u64) {}
+    /// The window the catalogue or the account itself states for this model: never a learned
+    /// size. A size learned from a reply far under it is refused ([`crate::context`]).
+    fn stated_context(&self, _account: &str, _model: &str) -> Option<u64> {
+        None
+    }
     /// The account and its key for this model. `Err` is a refusal the harness is shown (unknown
     /// account, key missing, vault locked).
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal>;
@@ -188,6 +267,7 @@ impl Gateway {
         if !stream.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
             return;
         }
+        let Some(_scope) = self.register_call(&stream) else { return };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30).min(deadline)));
         let read = http::read_request(http::Deadline { inner: &mut stream, until: Instant::now() + deadline });
         let req = match read {
@@ -246,7 +326,9 @@ impl Gateway {
 
     /// The models this harness may use, in OpenAI's shape, with what each can do beside it.
     pub fn models_for(&self, grant: &Grant) -> Value {
-        let private_mode = self.accounts.private_mode();
+        if self.accounts.private_mode() {
+            return json!({"object":"list", "data":[]});
+        }
         let mut data: Vec<Value> = vec![json!({
             "id": crate::PICKED,
             "object": "model",
@@ -257,7 +339,6 @@ impl Gateway {
             .accounts
             .models()
             .into_iter()
-            .filter(|m| !(private_mode && !m.local))
             // An account set to Off would refuse this harness's every call; Private lane answers
             // them on this computer, so it stays listed.
             .filter(|m| !grant.private_context || m.local || m.sharing != Sharing::Off)
@@ -303,7 +384,7 @@ impl Gateway {
             limit: None,
             moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None,
         };
-        let result = self.forward(grant, req, out, &mut call);
+        let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
             call.status = refusal.status;
             call.outcome = refusal.code.to_string();
@@ -331,9 +412,78 @@ impl Gateway {
         Ok(fresh)
     }
 
-    fn forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
-        let mut body: Value = serde_json::from_slice(&req.body)
+    fn tracked_forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
+        if self.accounts.private_mode() || crate::interrupt::cancelled() {
+            return Err(policy::paused());
+        }
+        let body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
+        let user = body.get("messages").and_then(Value::as_array)
+            .and_then(|m| m.iter().rev().find(|v| v["role"] == "user"))
+            .and_then(|v| v["content"].as_str().or_else(|| {
+                v["content"].as_array()?.iter().rev().find_map(|part| part["text"].as_str())
+            }));
+        // Which run the harness says this request belongs to, believed only when that run is the
+        // harness's own: in flight, or one it cut. A label grants nothing and is not sent on.
+        let label = self.run_label(grant, req);
+        // Hermes's own continuation of a cut answer is the cut turn's, not a sibling's: it is refused
+        // before any turn is asked, so nothing is booked to another chat open at the same time.
+        // (A labelled continuation is dealt with by its label.)
+        if label.is_none() && self.holds.cuts.is_continuation(&grant.harness, &body) {
+            return Err(crate::recovery::stopped("The answer was cut off. Nothing was sent again."));
+        }
+        if let Some(label) = label {
+            crate::interrupt::note_run(label);
+        }
+        let tracked = crate::interrupt::cancel_handle()
+            .map(|cancel| self.accounts.model_call_labelled(&grant.harness, user, label.map(|l| l.turn), cancel)).transpose()?.flatten();
+        // A main request that carries a tool's result after the person's message: the run acted.
+        // Only the run's own request counts: a labelled one, or one matched by the person's words.
+        // (The host marks nothing for a helper's call, such as a review that carries tool results.)
+        if let (Some(_), Some(cancel)) = (&tracked, crate::interrupt::cancel_handle()) {
+            // A labelled request looks after the person's goal by the run's own words.
+            let words = label.and_then(|_| self.accounts.goal_words(&cancel));
+            if carries_tool_result(&body, words.as_ref().map(|w| w as &dyn Fn(&str) -> bool)) {
+                self.accounts.note_tool_result(&cancel);
+            }
+        }
+        // A turn whose answer was cut after text ends at once, whether or not the host still has its
+        // flight (it ended it): a later main request of it is refused, plainly.
+        let refused = self.refuse_after_cut(grant, label, &body);
+        let Some((agent, delivered)) = tracked else {
+            refused?;
+            return self.forward(grant, req, out, call, body);
+        };
+        crate::interrupt::identify(agent.clone());
+        // A drop before any text is the harness's own retry, once; a further one is held for the person.
+        if let Err(refusal) = refused {
+            delivered();
+            return Err(refusal);
+        }
+        // An offer that ended unpressed left the person without an answer: this call is not settled, so
+        // the turn ends as interrupted and the harness's error text never passes for an answer.
+        self.after_cut(grant, req, &agent, &body)?;
+        let mut observed = crate::interrupt::Delivery {
+            out, done: false, stream: false, body: false, marker: false, failed: false, line: Vec::new(),
+        };
+        let mut result = self.forward(grant, req, &mut observed, call, body);
+        // One press, one send: when it could not be made, the harness is told plainly and not in a
+        // status it retries on its own, which would be a send nobody pressed for.
+        if crate::interrupt::pinned().is_some() && result.as_ref().is_err_and(|r| r.status == 429 || r.status >= 500) {
+            result = Err(crate::recovery::stopped("The request could not be sent again. Nothing more was sent."));
+        }
+        // A call cut before anything was shown leaves no seam in the reply: it is settled as a refused
+        // one is, so the whole answer of the ask that follows is not called interrupted.
+        if !crate::interrupt::cancelled() && !observed.failed &&
+            (result.is_err() || crate::interrupt::unshown() || !call.ok() || (observed.body && (!observed.stream || observed.done)
+                && !call.outcome.ends_with("upstream_cut_off") && !call.outcome.ends_with("harness_left")))
+        {
+            delivered();
+        }
+        result
+    }
+
+    fn forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call, mut body: Value) -> Result<(), Refusal> {
         let named = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let mut named = named;
         let routed = route_call(self.accounts.as_ref(), grant, &named, |r| {
@@ -341,6 +491,9 @@ impl Gateway {
             call.model = r.model.clone();
         })?;
         let to_lane = routed.lane_for.is_some();
+        // What the call named, before any move: what a cut keeps and a press must meet again.
+        crate::interrupt::note_requested(format!("{}/{}", call.account, call.model));
+        self.check_requested_named(&call.account, &call.model)?;
         let (mut asked, mut target) = (routed.asked, routed.target);
         if let Some(meant) = routed.lane_for {
             // The log keeps which model answered, and which account it was meant for.
@@ -379,7 +532,9 @@ impl Gateway {
             target.efforts = Vec::new();
         }
         // What a fall would send to the private lane, kept before this account's own rewriting.
-        let pristine = (!to_lane && self.can_move(&target)).then(|| body.clone());
+        self.check_answered(&target)?;
+        let pinned = crate::interrupt::pinned().is_some();
+        let pristine = (!to_lane && !pinned && self.can_move(&target)).then(|| body.clone());
         let effort = body::rewrite(&mut body, &target)?;
         call.effort = effort.map(|e| e.as_str().to_string());
         // What this model is known to refuse goes before the first send: from the model's caps, or
@@ -396,20 +551,35 @@ impl Gateway {
         }
         // The one place the call is fitted to the account before it is sent (and once more on a 413).
         let bytes = self.fit_before_send(grant, &named, &target, &mut body, call)?;
+        let quiet = self.watch_send(&grant.harness, &target);
         let sent = match pristine.as_ref().map(|p| self.skip_dead(grant, &named, &target, p, call)).transpose()?.flatten() {
             Some(fall) => Err(fall),
             None => Ok(self.upstream.chat(&target.base_url, target.key.as_deref(), &bytes)),
         };
         let mut reply = match sent {
-            Err(fall) => return self.finish_fall(fall, &target, out, call),
+            Err(fall) => return self.finish_fall(fall, &target, out, call, &body),
             Ok(Ok(reply)) => reply,
+            // The person pressed Try again while this was quiet: the call ended, and the harness asks again.
+            Ok(Err(_)) if quiet.as_ref().is_some_and(SendWatch::pressed) => {
+                call.outcome = "quiet_ended".into();
+                self.keep_cut(&target, &body, true);
+                return Err(Refusal::new(502, "answer_cut", "Connection lost: the answer was cut off."));
+            }
+            Ok(Err(u)) if pinned => return Err(crate::recovery::stopped(&format!("{} Nothing was sent again.", u.message))),
             Ok(Err(u)) => match pristine.as_ref().map(|p| self.fall(grant, &named, &target, p, call, crate::fall::Cause::unreachable())).transpose()?.flatten() {
-                Some(fall) => return self.finish_fall(fall, &target, out, call),
+                Some(fall) => return self.finish_fall(fall, &target, out, call, &body),
                 None => return Err(Refusal::new(502, u.code, u.message)),
             },
         };
+        // A refusal that names the context window still teaches it, even when this is a pressed send.
+        self.check_context(&target, &mut reply);
+        if pinned && !(200..300).contains(&reply.status) {
+            // One press, one send: a refusal of it is the harness's plain answer, not another wait.
+            return Err(crate::recovery::stopped("The provider still refused the request. Nothing was sent again."));
+        }
         if reply.status == 400 {
             reply = self.resend_without_refused(grant, &named, &target, &mut body, reply, call)?;
+            self.check_context(&target, &mut reply);
         }
         if reply.status == 400 && target.reasoning == switch && effort.is_some() {
             // The switch was the gateway's, not the caller's: the call goes again without it, once.
@@ -420,6 +590,7 @@ impl Gateway {
                 .upstream
                 .chat(&fresh.base_url, fresh.key.as_deref(), &bytes)
                 .map_err(|u| Refusal::new(502, u.code, u.message))?;
+            self.check_context(&target, &mut reply);
             // Remembered only when the switch was the difference: a 400 for another reason (a context
             // too long, a bad tool schema) fails again without it, and leaves the switch on.
             if (200..300).contains(&reply.status) {
@@ -434,7 +605,7 @@ impl Gateway {
         if reply.status == 413 {
             reply = match self.refit_after_413(grant, &named, &target, pristine.as_ref(), &mut body, call, reply)? {
                 crate::fit::Refit::Sent(r) => r,
-                crate::fit::Refit::Fell(fall) => return self.finish_fall(fall, &target, out, call),
+                crate::fit::Refit::Fell(fall) => return self.finish_fall(fall, &target, out, call, &body),
             };
         }
         // An answer that is not an outage means the account is back, whatever happens to the wait
@@ -446,12 +617,15 @@ impl Gateway {
         if let Some(p) = &pristine {
             if crate::fall::outage(reply.status) || reply.status == 429 {
                 if let Some(fall) = self.fall(grant, &named, &target, p, call, crate::fall::Cause::answered(&reply))? {
-                    return self.finish_fall(fall, &target, out, call);
+                    return self.finish_fall(fall, &target, out, call, &body);
                 }
             } else {
                 self.health.recovered(&target.account);
             }
         }
+        let (reply, pressed) = self.recover_refusal(grant, req, &named, &target, &body, call, reply)?;
+        // A personal decision authorizes exactly one provider request.
+        let pristine = if pressed { None } else { pristine };
         call.status = reply.status;
         if !(200..300).contains(&reply.status) {
             call.outcome = format!("upstream_{}", reply.status);
@@ -462,11 +636,23 @@ impl Gateway {
         let mut extra: Vec<(&str, &str)> = vec![(crate::fall::ANSWERED_BY, &answered)]; // always: the model that answered, not the pick (#1407)
         extra.extend(call.moved_from.as_deref().map(|from| (crate::fall::FELL_FROM, from)));
         extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
+        if quiet.is_some_and(SendWatch::finish) {
+            // Quiet before any answer, and the person pressed Try again: the call is ended and the
+            // harness asks again, to be sent once.
+            call.outcome = "quiet_ended".into();
+            self.keep_cut(&target, &body, true);
+            return Err(Refusal::new(502, "answer_cut", "Connection lost: the answer was cut off."));
+        }
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
         let content_type = reply.content_type.clone();
+        let (reply, watched) = self.watch(&grant.harness, &target, &body, reply);
         self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
+        let watched_it = watched.is_some();
+        if let Some(note) = watched {
+            self.after_stream(&note, &body, call);
+        }
         self.learn_spent(&target, call);
-        if pristine.is_some() {
+        if pristine.is_some() && !watched_it {
             crate::fall::say_cut(out, &content_type, call);
         }
         Ok(())
@@ -570,4 +756,29 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// A message a harness adds in its own voice after the person's: not the person's goal.
+fn is_system_note(m: &Value) -> bool {
+    crate::quiet::text_of(m).is_some_and(|t| t.trim_start().starts_with("[System:"))
+}
+
+/// Whether a tool's result follows the person's goal: whatever the tool did, it did. The goal is the
+/// last user message that is not a harness's own note (Hermes's continuation nudge comes after tool
+/// results), so a note is never taken for the goal and hides what the run did.
+fn carries_tool_result(body: &Value, own_words: Option<&dyn Fn(&str) -> bool>) -> bool {
+    let Some(messages) = body.get("messages").and_then(Value::as_array) else { return false };
+    // The run's own words win: any user message a harness adds after a tool result must not hide it.
+    // Only when they are not found does the last user message that is no system note stand for the goal.
+    let by_words = own_words.and_then(|is_goal| {
+        messages.iter().rposition(|m| m["role"] == "user" && crate::quiet::text_of(m).is_some_and(|t| is_goal(&t)))
+    });
+    let goal = by_words
+        .or_else(|| messages.iter().rposition(|m| m["role"] == "user" && !is_system_note(m)))
+        .or_else(|| messages.iter().rposition(|m| m["role"] == "user"));
+    let after = goal.map_or(0, |i| i + 1);
+    messages[after..].iter().any(|m| {
+        m["role"] == "tool" || m["role"] == "function"
+            || m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| p["type"] == "tool_result"))
+    })
 }

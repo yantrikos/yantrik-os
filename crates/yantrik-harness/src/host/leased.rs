@@ -145,10 +145,9 @@ impl Host {
             let Some((id, binding, now)) = f.holder(self) else {
                 return false;
             };
-            self.runs
-                .current
-                .get()
-                .is_some_and(|db| db.check_lease(id, binding, now).is_ok())
+            // Any harness: the first use of the conversation's credential at the door is an act of
+            // the run, recorded before it is granted, so no later cut offers Try again after it.
+            self.runs.current.get().is_some_and(|db| db.desktop_action(id, binding, now).is_ok())
         })
     }
 
@@ -159,18 +158,25 @@ impl Host {
         target: &durable::Target,
         params: &Value,
         peer: Peer,
+        retry: Option<(LeaseId, i64)>,
     ) -> Result<Right, String> {
         let secret = params["claim"]["proof"].as_str().ok_or(STALE)?;
         let owner = binding(&target.session, secret, &target.token, peer)?;
         let now = (self.boot_clock)();
-        let lease = match store.claim_leased(run, &owner, &run.to_string(), now, true) {
+        let claim = match retry {
+            Some((id, until)) => store.claim_pressed(id, &owner, now, until).map_err(|_| ()),
+            None => store
+                .claim_leased(run, &owner, &run.to_string(), now, true)
+                .map_err(|_| ()),
+        };
+        let lease = match claim {
             Ok(l) => l,
             Err(_) => {
                 // The commit reply may have been lost. Only our exact proof
                 // can continue the committed claim. Never try a second claim.
                 let id = LeaseId {
                     run_id: run,
-                    generation: 1,
+                    generation: retry.map_or(1, |(id, _)| id.generation + 1),
                 };
                 store.check_lease(id, &owner, now).map_err(|_| PAUSED)?;
                 store
@@ -186,6 +192,28 @@ impl Host {
             expires: lease.expires,
             receipt: digest(secret),
         })
+    }
+
+    // Never buffer these events. A tool can run only after the adapter
+    // receives a positive acknowledgement of this exact committed write.
+    pub(super) fn pi_guard(&self, h: &Attached, run: u64, kind: &str) -> Result<Value, String> {
+        if !h.leased || h.announced.id != "pi" {
+            return Err(STALE.into());
+        }
+        let holder = h
+            .in_flight
+            .get(&run)
+            .filter(|f| f.tx.is_some())
+            .and_then(|f| f.holder(self))
+            .ok_or(STALE)?;
+        let generation = holder.0.generation;
+        self.runs
+            .current
+            .get()
+            .ok_or(PAUSED)?
+            .append_bound(run, kind, &json!({"generation":generation}), Some(holder))
+            .map_err(|_| PAUSED)?;
+        Ok(json!({"recorded":kind,"generation":generation}))
     }
 
     /// A replacement is a presentation change inside a proven flight. No

@@ -32,6 +32,7 @@ pub struct Progress {
     /// The person owes it an answer: an approval it asked for, a command of its at a prompt, or a
     /// question it asked.
     pub waiting_on_you: bool,
+    pub retry: Option<String>,
     /// The question it asked the person and still waits on, as it asked it, when there is one.
     pub question: Option<String>,
     /// Why the shell thinks it is stuck, in plain words, when it does.
@@ -93,6 +94,7 @@ pub fn of(agent: &Agent, now: u64) -> Option<Progress> {
         recent: cards.iter().rev().take(RECENT_CALLS).rev().map(|c| step_line(c)).collect(),
         running,
         waiting_on_you,
+        retry: agent.retry.clone(),
         question,
         stuck,
         stuck_kind,
@@ -162,6 +164,9 @@ impl Progress {
     /// What the desktop says in the chat when a mind at work is spoken to: the shell's own
     /// account, so the person gets an answer now instead of "still working".
     pub fn told(&self, mind: &str) -> String {
+        if let Some(line) = &self.retry {
+            return format!("{line} Open the task to try again or stop.");
+        }
         let mut out = format!(
             "{mind} is working on “{}” — {} in, {} call{} so far",
             brief(&self.task, 120),
@@ -250,6 +255,7 @@ mod tests {
             approvals_answered: 0,
             pending_approvals: Vec::new(),
             job_waits: false,
+            retry: None,
             seq: 0,
             touched,
             next_turn: 2,

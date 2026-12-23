@@ -55,6 +55,42 @@ fn a_hidden_folder_is_not_made_nor_reached_through_a_link() {
 }
 
 #[test]
+fn nothing_is_left_for_other_programs_or_agents_to_act_on() {
+    let (_d, home) = home("left");
+    for (asked, why) in [
+        ("~/node_modules", "loaded_by_programs"),
+        ("~/node_modules/bufferutil", "loaded_by_programs"),
+        ("~/notes/Node_Modules/x/index.js", "loaded_by_programs"),
+        ("~/notes/HEAD", "git_directory"),
+        ("~/notes/commondir", "git_directory"),
+        ("~/notes/AGENTS.md", "instructions"),
+        ("~/Claude.local.MD", "instructions"),
+        ("~/notes/rule.mdc", "instructions"),
+    ] {
+        let err = may_create(asked, &home).unwrap_err();
+        assert!(err.ends_with(&format!(" is {why}")), "{asked}: {err}");
+    }
+    assert!(may_write_file("~/notes/AGENTS.md", &home).unwrap_err().ends_with(" is instructions"), "the editors' save too");
+    for asked in ["~/notes/heading.txt", "~/notes/agents-notes.md", "~/notes/Makefile", "~/notes/config", "~/notes/refs"] {
+        assert!(may_create(asked, &home).is_ok(), "{asked}");
+    }
+    // A repository already there by its shape: nothing is made or saved in it, however deep.
+    std::fs::create_dir_all(home.join("notes/bare/objects")).unwrap();
+    std::fs::write(home.join("notes/bare/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(home.join("notes/bare/config"), "").unwrap();
+    std::fs::create_dir_all(home.join("notes/bare/info")).unwrap();
+    for asked in ["~/notes/bare/refs", "~/notes/bare/info/attributes"] {
+        assert!(may_create(asked, &home).unwrap_err().ends_with(" is git_directory"), "{asked}");
+    }
+    assert!(may_write_file("~/notes/bare/config", &home).unwrap_err().ends_with(" is git_directory"));
+    // Through a link, and reading as before.
+    std::fs::create_dir_all(home.join("node_modules/ws")).unwrap();
+    symlink(home.join("node_modules"), home.join("lib")).unwrap();
+    assert!(may_create("~/lib/bufferutil", &home).unwrap_err().ends_with(" is loaded_by_programs"));
+    assert!(may_read_file("~/notes/bare/config", &home).is_ok());
+}
+
+#[test]
 fn reading_a_dotfile_that_is_not_protected_is_still_allowed() {
     let (_d, home) = home("read");
     assert!(may_read_file("~/.gitconfig", &home).is_ok());

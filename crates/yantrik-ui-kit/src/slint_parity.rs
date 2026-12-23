@@ -566,3 +566,56 @@ fn a_drawer_does_not_reopen_by_itself_after_a_resize() {
     assert!(!flag(&t, "sidebar-drawer"), "narrow again: it stays closed");
     assert!(!flag(&t, "sidebar-open"), "the open flag was cleared when the sidebar became persistent");
 }
+
+/// Exercise the components the shell actually draws. The status row can move as
+/// fonts and spacing change, so look up the right edge instead of pinning its y.
+#[test]
+fn both_agents_pages_deliver_the_personal_press_only_with_an_offer() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    for page in ["AgentsScreen", "AgentSession"] {
+        let src = format!(r#"
+            import {{ AgentsState, {page} }} from "../../yantrik-ui-slint/ui/agents.slint";
+            export {{ AgentsState }}
+            export component Probe inherits Window {{
+                {page} {{ width: parent.width; height: parent.height; }}
+            }}"#);
+        let t = instance(&src, "Probe");
+        let set = |key: &str, value: Value| t.set_global_property("AgentsState", key, value).unwrap();
+        let Value::Struct(mut header) = t.get_global_property("AgentsState", "header").unwrap() else { panic!() };
+        header.set_field("status".into(), Value::String("Pi stopped before it started any action.".into()));
+        set("header", Value::Struct(header));
+        set("detail-open", Value::Bool(true));
+        set("has-agent", Value::Bool(true));
+        let presses = Rc::new(std::cell::Cell::new(0));
+        let count = presses.clone();
+        t.set_global_callback("AgentsState", "retry-turn", move |args| {
+            let expected = if count.get() == 0 { "43:1" } else { "shorten:sample" };
+            assert_eq!(args[0], Value::String(expected.into()));
+            count.set(count.get() + 1);
+            Value::Void
+        }).unwrap();
+        t.show().unwrap();
+        t.window().set_size(slint::PhysicalSize::new(1000, 680));
+        set("retry-key", Value::String("43:1".into()));
+        slint::platform::update_timers_and_animations();
+        let hit = (1..=20).rev().map(|n| n as f32 * 14.0).find(|y| {
+            click(&t, 944.0, *y);
+            presses.get() != 0
+        }).unwrap_or_else(|| panic!("no Try again press on {page}"));
+        assert_eq!(presses.get(), 1);
+        set("retry-key", Value::String("".into()));
+        slint::platform::update_timers_and_animations();
+        click(&t, 944.0, hit);
+        assert_eq!(presses.get(), 1, "{page} still offers a retry without a key");
+        set("retry-label", Value::String("Shorten and retry".into()));
+        set("retry-key", Value::String("shorten:sample".into()));
+        slint::platform::update_timers_and_animations();
+        click(&t, 944.0, hit);
+        assert_eq!(presses.get(), 2, "{page} must deliver the shortening press");
+        set("retry-key", Value::String("".into()));
+        slint::platform::update_timers_and_animations();
+        click(&t, 944.0, hit);
+        assert_eq!(presses.get(), 2, "{page} kept a withdrawn shortening offer");
+        t.hide().unwrap();
+    }
+}

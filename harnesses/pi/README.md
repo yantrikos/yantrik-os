@@ -112,6 +112,29 @@ was trained on, and each command runs in the agent's own terminal in its pane on
 asked about in `ask` mode, watched, answerable and stoppable there — rather than as an unseen
 child of Pi. With Pi's own tools on, the extension leaves Pi's `bash` alone.
 
+## Trying a stopped turn again
+
+On the shipped Pi 0.99.1 configuration the leased adapter loads the two explicit
+desktop extensions with discovery disabled. A project extension could otherwise
+act before the guard. Custom commands or extensions, extra arguments, built-in
+tools, other versions and command-style prompts are outside this retry path.
+
+Pi can send `event/tool_start` first to show progress. Only the host's
+acknowledgement of a committed `tool_guard` lets the bundled extension run the
+tool. Either record rules out a retry if Pi stops.
+
+The adapter allows 150 ms for the turn lock and 1.5 seconds for the host call. The
+extension stops waiting at two seconds and refuses a missing or late answer with
+“The desktop couldn’t record this action. It didn’t run.” A disconnected guard
+refuses immediately. The guard never buffers permission to execute later.
+
+If Pi stops after the guard is ready and before any possible action, you can
+press **Try again** in the Lens or Agents for up to five minutes. An earlier
+task deadline still applies. The shell control action `retry_agent` takes an
+`agent` such as `pi:main` and asks on a fresh card even in Bypass. It accepts no
+grant from its caller. Stop, Erase, Private mode or restarting the shell ends
+the offer. One retry replaces the draft on the same answer stream.
+
 ## The extension
 
 `extension/yantrik-os.ts` asks `yos-mcp` for its tool list at load and registers each one with
@@ -130,10 +153,37 @@ and the `tools/list` at load is done synchronously, so registration is complete 
 extension's factory returns whether or not Pi awaits an async one. If the bridge cannot be
 reached at all, a small fallback table keeps the tools existing so Pi still starts.
 
+## A Pi that is already there (#1882)
+
+Pi takes 4 to 8 s to start, and `/new` ends it, so the + starts the next one at once and the first
+message finds it ready. At most one waits in all, for the chat opened last. It is started exactly as a turn would
+start it (same arguments, environment, token, directory, guard wired but answering "no" to every
+question) and used only if that is still equal at the message: a changed model, setting, token or
+lease rule ends it and the turn starts one as before. It holds no lease and no run, gets no prompt,
+no tool call and no model call, writes no memory, and has no timer of its own. It ends with the
+conversation, the adapter, a desktop that stops holding polls, and, because it reads its commands
+from stdin, with a killed adapter. In Private mode the
+desktop freezes this adapter and its Pi whole, so a waiting one cannot run at all; it is ended right
+after Private. A turn takes it once. If it died,
+the turn starts one and the person sees nothing.
+
+At rest it is one idle `pi` process: 96 MB, 66 wake-ups and 0.24 s of processor time a minute
+(VM 541, Pi 0.99.1). Not done:
+one at attach, because a Pi's token is fixed when it starts and none is issued before the first
+message.
+
+## A Pi that was started over (#1897)
+
+Pi keeps the chat only in its process. One that is started in a chat that already has turns (after a
+crash, or under a new agent token) is given the newest 12,000 characters of it once, in front of the
+person's message: what was said, the acts and how each ended, and which turn did not finish. It is
+marked as data, held in memory only, and cleared by `/new` and by the end of the conversation.
+
 ## In the conversation
 
 - `/stop` sends Pi's own `abort`, so the tool it is in the middle of stops too.
-- `/new` sends `new_session`: Pi keeps the conversation, so Pi is the one that has to forget it.
+- `/new` ends the Pi process; the next message starts another. Pi keeps the conversation, so it goes
+  with it (`new_session` could lose the next prompt, and lost the tool guard).
 - Each conversation the desktop starts with Pi (each agent in the Agents view, and the Lens's
   own `main`) is its own `pi --mode rpc` process, started when its first message arrives and
   stopped when the agent is stopped. Its environment carries that agent's
