@@ -25,13 +25,13 @@ impl Accounts for Local {
     }
 }
 
-fn pair() -> (TcpStream, TcpStream) {
+pub(crate) fn pair() -> (TcpStream, TcpStream) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
     (client, l.accept().unwrap().0)
 }
 
-fn start(g: Arc<Gateway>, token: &str, agent: &str) -> (TcpStream, mpsc::Receiver<()>) {
+pub(crate) fn start(g: Arc<Gateway>, token: &str, agent: &str) -> (TcpStream, mpsc::Receiver<()>) {
     let (mut client, server) = pair();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -53,7 +53,7 @@ fn setup() -> (Arc<Gateway>, String, TcpListener) {
     (g, token, provider)
 }
 
-fn upstream(provider: &TcpListener) -> TcpStream {
+pub(crate) fn upstream(provider: &TcpListener) -> TcpStream {
     let start = std::time::Instant::now();
     let mut s = loop {
         if let Ok((s, _)) = provider.accept() { break s; }
@@ -67,7 +67,7 @@ fn upstream(provider: &TcpListener) -> TcpStream {
     s
 }
 
-fn closed(s: &mut TcpStream) {
+pub(crate) fn closed(s: &mut TcpStream) {
     match s.read(&mut [0]) {
         Ok(0) => (),
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),

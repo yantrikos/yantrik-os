@@ -8,12 +8,12 @@ fn evidence(tx: &Transaction<'_>, id: LeaseId, pressed: bool) -> Result<bool, Ru
     // question, a child, a lost input or an unarmed adapter disqualifies it.
     Ok(tx.prepare_cached(
         "SELECT 1 FROM runs r JOIN turns t USING(run_id)
-         WHERE r.run_id=?1 AND r.harness='pi' AND r.state='running'
+         WHERE r.run_id=?1 AND r.harness IN ('pi','hermes') AND r.state='running'
            AND t.input_ref<>'' AND t.retries_left=1
-           AND EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND kind='guard_ready')
+           AND (r.harness<>'pi' OR EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND kind='guard_ready'))
            AND (SELECT COUNT(*) FROM events WHERE run_id=?1 AND kind='retry_pressed')=?2
            AND NOT EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND NOT (
-             kind IN ('accepted','state','text','guard_ready','lease_transferred','reply_restarted','fenced','retry_pressed')
+             kind IN ('accepted','state','text','guard_ready','lease_transferred','reply_restarted','fenced','retry_pressed','model_started','model_delivered')
              OR (kind='event' AND COALESCE(json_extract(payload,'$.kind'),'') IN ('status','thinking','usage'))))
            AND NOT EXISTS(SELECT 1 FROM edges WHERE parent_run_id=?1)"
     )?.exists(params![run,pressed])?)
@@ -138,6 +138,7 @@ impl RunStore {
                 )?
                 .exists([run])?)
         })
-        .unwrap_or(false)
+        // A store that cannot say counts as acted: no button on a guess.
+        .unwrap_or(true)
     }
 }

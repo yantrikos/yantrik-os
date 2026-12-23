@@ -580,6 +580,7 @@ fn a_stop_after_the_offer_but_before_claim_still_wins() {
 }
 
 mod provider;
+mod quiet;
 
 #[test]
 fn a_cut_hermes_leg_survives_restart_and_a_later_whole_chunk() {

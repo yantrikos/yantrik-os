@@ -697,14 +697,14 @@ fn every_break_has_a_safe_way_forward() {
         ("413 without alternate", provider::recovery::pair(TooLarge)),
         ("503 with private fallback", via_gateway(Fallback)),
         ("503 without alternate", provider::recovery::pair(Unavailable)),
-        ("stall after first chunk", via_gateway(Stall)),
+        ("stall after first chunk", provider::stalled::pair(Stall)),
         ("shell restart, adapter survives", restart(true)),
         ("shell restart, cold", restart(false)),
         ("switch between turns", via_gateway(Between)),
         ("switch during stream", via_gateway(During)),
         ("helper loses parent", parent_loss()),
         ("unanswered card", unanswered()),
-        ("connection reset during stream", via_gateway(Reset)),
+        ("connection reset during stream", provider::stalled::pair(Reset)),
         ("role budget exhausted", budget()),
     ];
     println!();

@@ -32,6 +32,7 @@ pub(super) enum Fault {
 }
 use Fault::*;
 pub(super) mod recovery;
+pub(super) mod stalled;
 
 const FIRST: &str = "cloud/first";
 const NEXT: &str = "home/second";
@@ -84,16 +85,52 @@ impl Accounts for Provider {
     fn model_call(&self, harness: &str, user: Option<&str>, cancel: Arc<dyn Fn() + Send + Sync>)
         -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
     {
+        self.model_call_labelled(harness, user, None, cancel)
+    }
+
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        run: Option<u64>,
+        cancel: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal> {
         let Some(held) = &self.held else { return Ok(None) };
-        held.host.model_call(harness, user, cancel)
+        held.host.model_call_labelled(harness, user, run, cancel)
             .map(|r| r.map(|(agent, done)| (agent.0, done)))
             .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
+    fn goal_words(&self, cancel: &Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        self.held.as_ref()?.host.goal_words(cancel)
+    }
+
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        self.held.as_ref().is_some_and(|held| held.host.run_in_flight(harness, run))
     }
 
     fn provider_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
         self.held.as_ref()?.host.wait_for_model_retry(
             offer.cancel, offer.line, offer.shorten, offer.send_window, offer.connected,
         )
+    }
+
+    fn asks_after_a_cut(&self) -> bool {
+        self.held.is_some()
+    }
+
+    fn turn_of(&self, cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        self.held.as_ref()?.host.run_of(cancel?)
+    }
+
+    fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        self.held.as_ref().is_some_and(|held| held.host.answer_cut(cancel, pressed))
+    }
+
+    fn note_tool_result(&self, cancel: &Arc<dyn Fn() + Send + Sync>) {
+        if let Some(held) = &self.held {
+            held.host.note_tool_result(cancel);
+        }
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -196,8 +233,10 @@ impl Upstream for Provider {
         }
         let delta = |s: &str| format!("data: {}\n\n", json!({"choices":[{"delta":{"content":s}}]}));
         let first = Cursor::new(delta("Ready").into_bytes());
+        // A press's one new send may be answered whole (the recovering row) or cut again (the permanent one).
+        let again = self.held.as_ref().is_some_and(|h| h.recovers) && calls.len() == 2;
         let body: Box<dyn Read + Send> = match self.fault {
-            Stall | Reset => Box::new(first.chain(Cut(self.fault))),
+            Stall | Reset if !again => Box::new(first.chain(Cut(self.fault))),
             _ => Box::new(first.chain(Cursor::new(b"data: [DONE]\n\n"))),
         };
         Ok(Reply {

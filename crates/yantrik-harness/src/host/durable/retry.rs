@@ -29,6 +29,8 @@ pub(in crate::host) struct WaitingPress {
     pub(super) until: i64,
     pub(super) pressed: bool,
     pub(super) withdrawn: bool,
+    /// The turn's answer was cut off after text, rather than the harness stopping.
+    pub(super) cut: bool,
     pub(super) key: String,
     wall_end: i64,
 }
@@ -53,10 +55,18 @@ impl Pending {
                 until,
                 pressed: false,
                 withdrawn: false,
+                cut: false,
                 key: format!("{}:{}", id.run_id, id.generation),
                 wall_end: run_store::now_ms().saturating_add(until.saturating_sub(now)),
             }),
         }
+    }
+    /// The turn's answer was cut off after text: the offer says so, and is otherwise the same.
+    pub(in crate::host) fn cut(mut self) -> Self {
+        if let Some(o) = self.retry.as_mut() {
+            o.cut = true;
+        }
+        self
     }
     /// The saved display was rejoined by the input owner. There is no
     /// session from the old host in this process. Every claim still needs
@@ -109,6 +119,13 @@ impl Host {
             }
             return Ok(());
         }
+        // A quiet answer's Try again (#1888): the same pointer-only rule, one press.
+        if key.starts_with("quiet:") {
+            if self.paused().is_some() || matches!(control, RetryControl::Card) || !state.press_quiet(self, key) {
+                return Err(stale.into());
+            }
+            return Ok(());
+        }
         if self.paused().is_some() {
             return Err(stale.into());
         }
@@ -131,7 +148,8 @@ impl Host {
             .press_retry(o.id, (self.boot_clock)(), o.until, source)
             .map_err(|_| stale)?;
         o.pressed = true;
-        if let Some(h) = state.attached.get("pi") {
+        let mind = p.agent.harness().to_string();
+        if let Some(h) = state.attached.get(&mind) {
             h.wake.notify()
         }
         Ok(())
