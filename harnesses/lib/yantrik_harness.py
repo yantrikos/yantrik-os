@@ -1086,7 +1086,7 @@ class Harness:
                         # A poll answered at once with nothing is a desktop that is not taking
                         # turns or does not hold polls: a process that only waits for the next
                         # message is ended, and started again at the +. (In Private mode the
-                        # desktop still holds them, so this is seen when Private ends.)
+                        # desktop freezes the adapter whole, so this is seen when Private ends.)
                         self._stand_down()
                         self._stopping.wait(self.poll_interval)
                     continue
