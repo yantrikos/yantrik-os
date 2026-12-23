@@ -45,6 +45,10 @@ import mind_memory  # noqa: E402
 VERSION = "1.0"
 MIND_ACCOUNT = "yantrik-mind"
 GATEWAY_PROVIDER = "yantrik-gateway"
+# What the picker is told this runs on, in the engine's own form: the desktop reads it to say who
+# answers ("Answered online by ..."; `provider_handoff::still_on_gateway`). True of this loop always:
+# it asks this desktop's gateway and nothing else.
+DETAIL = GATEWAY_PROVIDER + ":picked"
 KEY_SHAPE = re.compile(r"ygw-[0-9a-f]{64}\Z")
 MAX_STEPS = 40
 REQUEST_TIMEOUT = 180.0
@@ -287,7 +291,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = FrontConfig()
     mind = handler(config, log=journal(lambda: config.secrets))
     harness = Harness(id="mind", name="Yantrik Mind", handler=mind,
-                      detail="the plain loop, with this machine's memory", tools=True, memory=True)
+                      detail=DETAIL, tools=True, memory=True)
     print("Yantrik Mind front: attaching as mind", file=sys.stderr)
     try:
         harness.run()

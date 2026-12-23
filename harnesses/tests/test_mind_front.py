@@ -558,6 +558,13 @@ class Wiring(unittest.TestCase):
             src = f.read()
         self.assertIn('memory_credential=str(reply.get("memory_credential") or "")', src)
 
+    def test_the_desktop_is_told_it_runs_on_the_gateway_in_the_words_it_reads(self):
+        # `still_on_gateway("mind", ...)` in crates/yantrik-ui: without this the composer says
+        # "Not known where Yantrik sends your words" (541, 23 December).
+        self.assertEqual(yantrik_mind.DETAIL, "yantrik-gateway:picked")
+        with open(yantrik_mind.__file__, encoding="utf-8") as f:
+            self.assertIn("detail=DETAIL", f.read())
+
     def test_the_manifest_ships_with_the_front(self):
         here = os.path.dirname(support.__file__)
         mind = os.path.join(here, "..", "mind")
