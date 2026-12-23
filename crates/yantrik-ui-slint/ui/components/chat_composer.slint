@@ -67,6 +67,18 @@ export component ChatComposer inherits Rectangle {
     out property <length> bar-height-max: 272px + root.destination-h + 32px;
     out property <length> compact-height-max: root.compact-body + root.destination-h + 32px;
 
+    // The row under the words (#1902). The room the pickers get is the row's less the buttons at
+    // its end (Stop while a turn runs, and Send, Queue, Answer or the mic) and the two gaps round
+    // the spring between them. Below `labels-need` the pickers show their marks only.
+    property <length> labels-need: 230px;
+    property <length> pick-room: max(0px, box.width - 2 * Theme.sp-2 - ends.preferred-width - 2 * Theme.sp-2);
+    // Where the row's parts end, in this box's own coordinates, for the layout test: the buttons
+    // must end inside the box, and the pickers before the buttons begin.
+    out property <length> box-right: box.x + box.width;
+    out property <length> buttons-left: box.x + row.x + ends.x;
+    out property <length> buttons-right: box.x + row.x + ends.x + ends.width;
+    out property <length> pickers-right: box.x + row.x + pick.x + pick.width;
+
     callback send(string);
     callback mic();
     callback mode-clicked();
@@ -91,7 +103,7 @@ export component ChatComposer inherits Rectangle {
     }
 
     // The gold keyline shows where typing will go.
-    Rectangle {
+    box := Rectangle {
         x: Theme.sp-3;
         y: Theme.sp-3;
         width: parent.width - 2 * Theme.sp-3;
@@ -165,71 +177,79 @@ export component ChatComposer inherits Rectangle {
         // has its chip in the status bar, the same chip and the same choice; a second one here,
         // with the picker's status words and a separate mic, made a row twice the Lens's width,
         // and the box clipped Send out of sight (VM 541, 14 Oct).
-        HorizontalLayout {
+        row := HorizontalLayout {
             x: Theme.sp-2;
             y: parent.height - 44px;
             width: parent.width - 2 * Theme.sp-2;
             height: 36px;
             spacing: Theme.sp-2;
 
-            VerticalLayout {
-                alignment: center;
-                // Its room is the row's less the end's: a fixed 84px, which Answer (the widest of
-                // Send, Queue and Answer) fits, so the room never waits on the row's own layout.
-                BoundPicker {
-                    lean: true;
-                    mind-label: PickerState.mind-label == "Pi" ? root.mind-name : PickerState.mind-label;
-                    room: root.width - 2 * Theme.sp-3 - 2 * Theme.sp-2 - Theme.sp-2 - 84px
-                        - (root.turn != "" ? 112px + Theme.sp-2 : 0px);
+            // The pickers give way first (#1902): they get what the buttons at the end leave, and
+            // below `labels-need` they are marks only. The room is a hard width, clipped, so a long
+            // model name or the largest text can never push Stop or Queue out of the box.
+            pick := Rectangle {
+                width: root.pick-room;
+                clip: true;
+                VerticalLayout {
+                    alignment: center;
+                    BoundPicker {
+                        lean: true;
+                        icons-only: root.pick-room < root.labels-need;
+                        mind-label: PickerState.mind-label == "Pi" ? root.mind-name : PickerState.mind-label;
+                        room: root.pick-room;
+                    }
                 }
             }
 
             Rectangle { horizontal-stretch: 1; }
 
-            // Stop, while a turn runs; "Stopping..." (not pressable) until the mind closes it. A
-            // flat outline, no animation: the words change when the state does.
-            if root.turn != "" : VerticalLayout {
-                alignment: center;
-                ChatPill {
-                    width: 112px;
-                    label: root.turn == "stopping" ? "Stopping\u{2026}" : "Stop";
-                    enabled: root.turn == "running";
-                    clicked => { root.stop(); }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                // Voice: the same button the panel always had, in the new language.
-                if input.text == "" : Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    border-radius: 14px;
-                    background: mic-ta.has-hover ? Theme.hover-fill : transparent;
-                    border-width: 1px;
-                    border-color: Theme.chat-border;
-                    accessible-role: button;
-                    accessible-label: "Speak";
-                    accessible-action-default => { root.mic(); }
-
-                    mic-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.mic(); }
-                    }
-                    Icon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        commands: Icons.mic;
-                        size: 14px;
-                        tint: Theme.chat-text-2;
+            ends := HorizontalLayout {
+                spacing: Theme.sp-2;
+                // Stop, while a turn runs; "Stopping..." (not pressable) until the mind closes it.
+                // A flat outline, no animation: the words change when the state does. Its width is
+                // its words' (ChatPill's own minimum), so the row needs no more than it uses.
+                if root.turn != "" : VerticalLayout {
+                    alignment: center;
+                    ChatPill {
+                        label: root.turn == "stopping" ? "Stopping\u{2026}" : "Stop";
+                        enabled: root.turn == "running";
+                        clicked => { root.stop(); }
                     }
                 }
-                // "Send" while the built-in works too: it takes words beside its work, and the
-                // placeholder says so ("Send a follow-up…").
-                if input.text != "" : ChatPill {
-                    label: root.mode == "answer" ? "Answer" : root.mode == "queue" ? "Queue" : "Send";
-                    primary: true;
-                    clicked => { root.send(input.text); }
+
+                VerticalLayout {
+                    alignment: center;
+                    // Voice: the same button the panel always had, in the new language.
+                    if input.text == "" : Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: mic-ta.has-hover ? Theme.hover-fill : transparent;
+                        border-width: 1px;
+                        border-color: Theme.chat-border;
+                        accessible-role: button;
+                        accessible-label: "Speak";
+                        accessible-action-default => { root.mic(); }
+
+                        mic-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.mic(); }
+                        }
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            commands: Icons.mic;
+                            size: 14px;
+                            tint: Theme.chat-text-2;
+                        }
+                    }
+                    // "Send" while the built-in works too: it takes words beside its work, and the
+                    // placeholder says so ("Send a follow-up…").
+                    if input.text != "" : ChatPill {
+                        label: root.mode == "answer" ? "Answer" : root.mode == "queue" ? "Queue" : "Send";
+                        primary: true;
+                        clicked => { root.send(input.text); }
+                    }
                 }
             }
         }
