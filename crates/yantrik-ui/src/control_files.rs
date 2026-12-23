@@ -223,7 +223,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     let app = crate::mime_dispatch::app_name(&action);
                     crate::running::clear_launch_failure(&app);
                     crate::wire::open_with::launch(&action, &whole.name, &whole.full, if for_mind { None } else { Some(&ui) });
-                    let answer = files_open::answered(&whole, &app, for_mind, || crate::control::screen_name(ui.get_current_screen()));
+                    let answer = files_open::answered(&whole, &app, for_mind, || crate::control::screen_name(ui.get_current_screen()).to_string());
                     (answer, app)
                 } else {
                     let name = args["name"].as_str().unwrap_or_default().to_string();
