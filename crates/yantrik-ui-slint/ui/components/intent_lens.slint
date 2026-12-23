@@ -196,6 +196,12 @@ export component ApprovalCard inherits Rectangle {
     // The resolved line's "View action": the run of the agent that asked.
     callback view-action();
 
+    // How many more requests are queued behind this one (#1906). Said as the card's own last line,
+    // on its own ground, so the note cannot be drawn bare over whatever is behind the card (the
+    // Lens's chat text, when a card from another mind is in the corner over an open Lens). 0: no
+    // line, and the card is exactly what it was.
+    in property <int> more-waiting: 0;
+
     property <bool> waiting: root.data.decision == "";
 
     // How hard to look, said by the card's edge before a word is read: a `dangerous` request is
@@ -343,8 +349,11 @@ export component ApprovalCard inherits Rectangle {
         // grant binds is on screen). Even the pinned lines do not fit: all of it scrolls as one and
         // Allow stays disabled until that scroll has reached its end (`allow-ready`). Decline is
         // always live.
+        // The "N more waiting" line: one line of the micro size, with the gap above it.
+        property <length> note-line: Theme.fs-micro * 1.6;
+        property <length> note-room: root.more-waiting > 0 ? self.note-line + Theme.sp-2 : 0px;
         property <length> body-room: max(0px, root.height-limit - decide.preferred-height
-            - heading.preferred-height - 4 * Theme.sp-2);
+            - heading.preferred-height - 4 * Theme.sp-2 - self.note-room);
         property <length> above-room: max(0px, self.body-room
             - (root.data.open-ended ? root.cmd-height + Theme.sp-2 : 0px));
         // Leave at least a usable strip of the middle for Details, or scroll as one.
@@ -884,6 +893,19 @@ export component ApprovalCard inherits Rectangle {
             }
 
             }   // decide
+
+            // The card's last line: how many more are waiting behind it. Inside the card, so it has
+            // the card's ground and edge, and the card's height counts it.
+            if root.more-waiting > 0 : note := Text {
+                height: card.note-line;
+                text: root.more-waiting + " more waiting — this one first";
+                color: Theme.chat-text-2;
+                font-size: Theme.fs-micro;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
         }
     }
 
