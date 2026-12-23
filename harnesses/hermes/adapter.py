@@ -45,7 +45,7 @@ from gateway.platforms.base import (
 )
 from gateway.session import build_session_key
 
-from . import bridge_token, desktop, gateway_model
+from . import bridge_token, desktop, gateway_model, labels
 from .steering import PLATFORM_HINT
 from .reset_recall import Thread, desktop_mark, yantrikdb_recall
 from .question import Card as _Card  # noqa: F401  (named in a type comment)
@@ -172,6 +172,7 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
         # the top of the next reply instead of being thrown away.
         self._late: Dict[str, List[Tuple[datetime, str]]] = {}  # kept per chat: one chat's is never shown in another
         self._init_stop()
+        labels.bind(self)
         # The recent conversation, made up for after a session reset (reset_recall.py).
         # One per chat: the Lens's turns are never quoted into an agent's chat, nor the reverse.
         self._threads = Threads(
@@ -409,8 +410,10 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             return
         self._detail_task = asyncio.get_running_loop().create_task(self._refresh_detail())
 
-    def _desktop_source(self, chat_id: str = CHAT_ID):
+    def _desktop_source(self, chat_id: str = CHAT_ID, mark: Optional[str] = None):
+        """Where a message comes from. `mark` is the turn and attempt it is (labels.py)."""
         return self.build_source(
+            message_id=mark,
             chat_id=chat_id,
             chat_name="Yantrik desktop" if chat_id == CHAT_ID else f"Yantrik agent {chat_id}",
             chat_type="dm",
@@ -432,7 +435,9 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             thread.heard("person", text)
             # The recall spawns yantrikdb-mcp and waits on it: off the event loop (heartbeats, cards).
             text = await asyncio.to_thread(thread.preface, text)
-        source = self._desktop_source(chat_id)
+        generation = assignment.get("generation")
+        generation = generation if leases_generation(generation) else None
+        source = self._desktop_source(chat_id, labels.mark(turn_id, generation))
         event = MessageEvent(
             text=text,
             message_type=MessageType.TEXT,
@@ -441,6 +446,7 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             timestamp=datetime.now(timezone.utc),
         )
         turn = self._ledger.open(turn_id, chat_id, text)
+        turn.generation = generation
         if turn_id in self._stopped:
             # Stopped before it was taken: the desktop has let go of it, so Hermes never sees it.
             await self._finish(turn_id, error="Stopped before Hermes answered.", why="stopped before it was taken")
@@ -462,12 +468,26 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             # to its question, and is passed on as the person's words alone.
             if not _command_of(text):
                 event.text = notes_before(assignment.get("context"), text)
+            # The attempt this event is for, so a late end of an older attempt cannot close this one.
+            try:
+                event._yantrik_generation = turn.generation
+            except Exception:
+                pass
             await self.handle_message(event)
         except Exception as exc:
             logger.exception("[yantrik] turn %s failed to dispatch", turn_id)
             await self._finish(turn_id, error=f"Hermes could not take this message: {exc}")
             return
         asyncio.create_task(self._watch_pickup(turn_id))
+
+    def label_now(self, said: str) -> Optional[str]:
+        """The label for the message marked `said`: its own turn, or the turn that carries its run on
+        since a question of it was answered there."""
+        carrier = self._carried.get(said.split(".")[0])
+        if carrier is None:
+            return said
+        turn = self._ledger.get(carrier)
+        return labels.mark(carrier, turn.generation) if turn is not None else None
 
     async def _while_busy(self, event: MessageEvent, turn: desktop.Turn, session_key: str) -> None:
         """A message that arrived while Hermes is working on an earlier one."""
@@ -537,6 +557,14 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         if not event.message_id:
             return
+        # The end of an older attempt of this turn, arriving after a newer one was claimed, is not
+        # the newer one's end: the newer attempt keeps its turn, its run and its question.
+        turn = self._ledger.get(event.message_id)
+        shown = getattr(event, "_yantrik_generation", None)
+        if turn is not None and shown is not None and turn.generation is not None and shown != turn.generation:
+            logger.info("[yantrik] attempt %s of turn %s ended late; attempt %s is still running",
+                        shown, event.message_id, turn.generation)
+            return
         # A run that asked a question ends in the turn that answered it.
         turn_id = self._carried.pop(event.message_id, None) or event.message_id
         self._stop_done(event.message_id, turn_id)
@@ -591,6 +619,10 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
         return {"name": "Yantrik desktop", "type": "dm", "chat_id": chat_id}
 
 
+def leases_generation(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
 def _command_of(text: str) -> str:
     """The slash command a message is, lower-cased and without its slash; empty for prose."""
     word = (text or "").strip().split(maxsplit=1)
@@ -629,3 +661,9 @@ def register(ctx) -> None:
         pii_safe=True,
         platform_hint=PLATFORM_HINT,
     )
+    # Hermes says which desktop turn a request belongs to (labels.py). A Hermes without middleware
+    # sends no label, and the gateway keeps judging by the person's words.
+    try:
+        ctx.register_middleware("llm_request", labels.llm_request)
+    except Exception as exc:
+        logger.info("[yantrik] this Hermes cannot label its requests (%s); the gateway judges by text", exc)

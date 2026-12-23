@@ -16,6 +16,19 @@ pub(crate) struct Call {
     cancel: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     sockets: Arc<CutFlag>,
     agent: OnceLock<String>,
+    /// What the one send after a personal press must go to, and nothing else.
+    pinned: OnceLock<Pin>,
+    /// What this call named before any move (`<account>/<model>`).
+    requested: OnceLock<String>,
+    /// The run the harness labelled this call with, when the label held.
+    run: OnceLock<crate::quiet::Label>,
+    /// How many drops in a row before anything was shown this call is the harness's ordinary retry of.
+    chain: OnceLock<u8>,
+    /// The answer was cut before anything of it was shown: nothing of this call is in the reply.
+    unshown: OnceLock<()>,
+    /// The sockets of this call's upstream send alone, so a quiet or cut answer can be ended
+    /// without closing the harness's own connection.
+    upstream: Mutex<Option<Arc<CutFlag>>>,
     holds: Weak<Holds>,
     waiting: Mutex<()>,
     changed: Condvar,
@@ -46,6 +59,7 @@ impl Call {
 
     fn cancel(&self) {
         self.sockets.cut();
+        self.cut_upstream();
         let _guard = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
         self.changed.notify_all();
         if let Some(holds) = self.holds.upgrade() {
@@ -73,6 +87,12 @@ impl Gateway {
             client: client.try_clone().ok(),
             cancel: OnceLock::new(),
             agent: OnceLock::new(),
+            pinned: OnceLock::new(),
+            requested: OnceLock::new(),
+            run: OnceLock::new(),
+            chain: OnceLock::new(),
+            unshown: OnceLock::new(),
+            upstream: Mutex::new(None),
             sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
             waiting: Mutex::default(), changed: Condvar::new(),
         });
@@ -86,6 +106,7 @@ impl Gateway {
     }
 
     pub fn cancel_agent(&self, agent: &str) {
+        self.holds.cuts.forget(agent);
         let active = self.holds.active.0.lock().unwrap_or_else(|e| e.into_inner());
         for call in active.iter().filter_map(Weak::upgrade) {
             if call.agent.get().is_some_and(|a| a == agent) {
@@ -97,10 +118,103 @@ impl Gateway {
     /// Publish Private first. Registrations which miss this snapshot must
     /// then pass the live Private gate before they can send.
     pub fn cancel_all(&self) {
+        self.holds.cuts.clear();
         let calls = std::mem::take(&mut *self.holds.active.0.lock().unwrap_or_else(|e| e.into_inner()));
         for call in calls.into_iter().filter_map(|c| c.upgrade()) {
             call.cancel();
         }
+    }
+}
+
+impl Call {
+    /// Close this call's provider connection and nothing else: the harness's socket stays.
+    pub(crate) fn cut_upstream(&self) {
+        if let Some(flag) = self.upstream.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            flag.cut();
+        }
+    }
+}
+
+/// The flag the next provider connection of this call registers its sockets with. It is cut when
+/// the call is stopped (Stop, Private, a lost client) or when only the provider side is ended.
+pub(crate) fn upstream_flag() -> Arc<CutFlag> {
+    let flag = Arc::new(CutFlag::default());
+    if let Some(call) = current() {
+        *call.upstream.lock().unwrap_or_else(|e| e.into_inner()) = Some(flag.clone());
+        // A cut that came between the caller's check and now still reaches this send.
+        if call.sockets.is_cut() {
+            flag.cut();
+        }
+    }
+    flag
+}
+
+
+/// What a personal press may send to: the model the call named, the one that answered, and where.
+#[derive(Clone, Debug)]
+pub(crate) struct Pin {
+    pub requested: String,
+    pub answered: String,
+    pub base_url: String,
+}
+
+pub(crate) fn pin(pin: Pin) {
+    if let Some(call) = current() {
+        let _ = call.pinned.set(pin);
+    }
+}
+
+pub(crate) fn pinned() -> Option<Pin> {
+    current().and_then(|c| c.pinned.get().cloned())
+}
+
+pub(crate) fn agent() -> Option<String> {
+    current().and_then(|c| c.agent.get().cloned())
+}
+
+pub(crate) fn note_requested(id: String) {
+    if let Some(call) = current() {
+        let _ = call.requested.set(id);
+    }
+}
+
+pub(crate) fn note_run(run: crate::quiet::Label) {
+    if let Some(call) = current() {
+        let _ = call.run.set(run);
+    }
+}
+
+pub(crate) fn run() -> Option<crate::quiet::Label> {
+    current().and_then(|c| c.run.get().copied())
+}
+
+pub(crate) fn requested() -> Option<String> {
+    current().and_then(|c| c.requested.get().cloned())
+}
+
+pub(crate) fn note_chain(drops: u8) {
+    if let Some(call) = current() {
+        let _ = call.chain.set(drops);
+    }
+}
+
+pub(crate) fn note_unshown() {
+    if let Some(call) = current() {
+        let _ = call.unshown.set(());
+    }
+}
+
+pub(crate) fn unshown() -> bool {
+    current().is_some_and(|c| c.unshown.get().is_some())
+}
+
+pub(crate) fn chain() -> u8 {
+    current().and_then(|c| c.chain.get().copied()).unwrap_or(0)
+}
+
+pub(crate) fn end_upstream_of_current() {
+    if let Some(call) = current() {
+        call.cut_upstream();
     }
 }
 

@@ -36,13 +36,62 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         )
     }
 
+    fn asks_after_a_cut(&self) -> bool {
+        true
+    }
+
+    /// A call with no answer byte for its threshold: the turn's own line counts it, with Stop and,
+    /// when the gateway says the harness will ask again, Try again.
+    fn quiet_line(&self, quiet: yantrik_gateway::quiet::QuietCall) -> Option<Box<dyn Send>> {
+        let press = quiet.can_retry.then(|| {
+            let pressed = quiet.press.clone();
+            std::sync::Arc::new(move || {
+                pressed.press();
+            }) as std::sync::Arc<dyn Fn() + Send + Sync>
+        });
+        let guard = crate::wire::harness::host()?.quiet_line(&quiet.cancel, quiet.since, press)?;
+        Some(Box::new(guard))
+    }
+
+    fn turn_of(&self, cancel: Option<&std::sync::Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        crate::wire::harness::host()?.run_of(cancel?)
+    }
+
+    fn answer_cut(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.answer_cut(cancel, pressed))
+    }
+
+    fn note_tool_result(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) {
+        if let Some(host) = crate::wire::harness::host() {
+            host.note_tool_result(cancel);
+        }
+    }
+
     fn model_call(&self, harness: &str, user: Option<&str>, cancel: std::sync::Arc<dyn Fn() + Send + Sync>)
         -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
     {
+        self.model_call_labelled(harness, user, None, cancel)
+    }
+
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        run: Option<u64>,
+        cancel: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal> {
         let Some(host) = crate::wire::harness::host() else { return Ok(None) };
-        host.model_call(harness, user, cancel)
+        host.model_call_labelled(harness, user, run, cancel)
             .map(|tracked| tracked.map(|(agent, done)| (agent.0, done)))
             .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
+    fn goal_words(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        crate::wire::harness::host()?.goal_words(cancel)
+    }
+
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.run_in_flight(harness, run))
     }
 
     fn learn_context(&self, account: &str, model: &str, limit: u64) {

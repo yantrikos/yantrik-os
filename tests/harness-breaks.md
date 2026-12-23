@@ -51,3 +51,19 @@ The two additional passing rows are harness death before an effect and cold shel
 ## Live comparison
 
 Y owns the VM walk. Repeat these rows with Hermes, Pi and Yantrik Mind using disposable data. Record the adapter, case, trial, first visible outcome, elapsed time, actual answering model, recovery control and count of effects. Mark unsupported combinations separately. Keep account data, credentials, message bodies and model traces out of the report. Local protocol results cannot establish the visibility or behavior of an on-screen action, a process supervisor, or a real provider.
+
+## After cut and quiet answers (#1888)
+
+Two cases, two owners. The stall row and the reset row earn their points through a real gateway socket and the host's new attempt, for Pi and Hermes separately. Run the pair alone with `cargo test --locked -p yantrik-ui --bin yantrik-ui control_agents::break_battery::provider::stalled`.
+
+**1. The call had shown text or a tool call when it was cut.** The gateway holds, replays and replaces nothing. The stream ends with one error event ("Connection lost: the answer was cut off.") and never a bare end, which Pi retries by itself and Hermes continues and joins. The turn is marked cut: every later main request of it (one that carries the turn's goal) is refused at once with a plain 400, so the harness ends its turn; a helper call without the goal passes. The half answer stays on screen. If the run took no action, the host offers Try again with the line "The answer was cut off.": the same offer a harness that died before an action gets (#1870), a new attempt from the person's own message, one attempt, `reply_restarted` before its first text. If it acted, there is no button.
+
+**2. The call had shown nothing** (thinking alone, or an error event, is nothing shown). The first drop in a call is the harness's own retry and goes through once. A further drop, and any drop of a call a press started, is held and asked as a refused call is (#1873), also after an earlier tool in the turn.
+
+**The quiet line** ("No reply for N seconds.") follows the same split: nothing shown, a press asks this call again; text shown, a press ends the call and starts the new attempt of case 1; the run acted, Stop only. It starts counting at the send, before response headers. Keep-alives, empty chunks and an error event do not reset the count; thinking does.
+
+What the battery checks for each of Pi and Hermes: the cut ends with one honest error and no `[DONE]`; the harness's own second ask is refused and the provider has one call; the line and the button appear (pointer only, never the approval card); one press is one new attempt (a second press fails); the recovering attempt ends with one `reply_restarted`, one receipt, one mark and no interrupted-reply warning; a persistent cut ends honestly with no third attempt; Stop leaves the count at one. The unowned fixture still fails as before.
+
+Known limit: Pi's adapter fails a turn after `silence_timeout` (420 s) with no Pi event, so "nothing is cut by itself" holds to 7 minutes for Pi only. A cut of a background call in the turn (Pi's compaction) carries no goal and is left alone.
+
+**Which request is the turn's.** Hermes labels its requests with `X-Yantrik-Run` (the plugin's `llm_request` middleware); recalled memory after the person's words, the reset preface and a length continuation are the labelled run's own, the label is `<turn>.<attempt>` and an attempt is compared with the cut call's label, never the lease's generation; a request without the label from a run that has labelled is a helper's (per run, no clock); a label of another harness (any label from Pi), a finished run or garbage is as if absent. Not run by me: the real Hermes calling the real middleware (its signature was read from `hermes_cli/middleware.py` and `plugins_dispatch.py` and stood in for in `harnesses/hermes/tests`).

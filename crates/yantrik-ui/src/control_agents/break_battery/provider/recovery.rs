@@ -31,6 +31,9 @@ pub(super) struct Held {
 }
 
 impl Held {
+    pub(super) fn new(host: yantrik_harness::Host, name: &'static str, recovers: bool) -> Held {
+        Held { host, name, recovers, off: false.into(), spent: false.into() }
+    }
     pub(super) fn blocked(&self) -> bool {
         self.off.load(Ordering::SeqCst)
     }
@@ -39,7 +42,7 @@ impl Held {
     }
 }
 
-fn start(s: &mut Script, name: &'static str) -> Work {
+pub(super) fn start(s: &mut Script, name: &'static str) -> Work {
     let reply = s
         .host
         .handle_from(

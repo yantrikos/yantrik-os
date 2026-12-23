@@ -83,12 +83,15 @@ def _install_fake_hermes():
             self.platform = platform
             self._active_sessions = set()
             self.handled: List[Any] = []
+            self._running = False
 
+        # As the real one does (gateway/platforms/base.py): `_running` is Hermes's own name for a
+        # bool. An adapter that keeps something else there loses it when it connects.
         def _mark_disconnected(self):
-            pass
+            self._running = False
 
         def _mark_connected(self):
-            pass
+            self._running = True
 
         def build_source(self, **kw):
             return types.SimpleNamespace(**kw)
@@ -251,6 +254,53 @@ class LeaseTests(AdapterCase):
         self.assertIsNone(a._ledger.get("7"))
         self.assertFalse(self.fake.said())
 
+    async def claim_second_attempt(self, generation=2):
+        a = self.adapter
+        a._lease_mode = True
+        with mock.patch.object(a, "_call", return_value={
+            "turn_id": 7, "agent_token": "agent", "conversation": "main", "generation": generation
+        }):
+            return await a._claim({"turn_id": 7, "offer": "opaque"})
+
+    async def test_the_new_attempt_of_a_cut_turn_is_claimed_and_run_through_the_real_adapter(self):
+        # The cut ended attempt 1 (the desktop's cancel put the id in the stopped set); the person's
+        # Try again offers attempt 2 of the same turn id.
+        a = self.adapter
+        await self.claim_second_attempt(1)
+        await a._stop_runs(["7"])
+        self.assertIn("7", a._stopped)
+        job = await self.claim_second_attempt(2)
+        self.assertEqual(job["generation"], 2)
+        self.assertEqual(a._leases["7"]["generation"], 2, "the granted generation is the one stored")
+        self.assertNotIn("7", a._stopped, "a newer generation clears the stopped mark")
+        taken = []
+        async def handle(event):
+            taken.append(event.text)
+        with mock.patch.object(a, "handle_message", handle), mock.patch.object(a, "_watch_pickup", mock.AsyncMock()):
+            await a._on_turn({"turn_id": 7, "text": "count to 400", "conversation": "main"})
+        self.assertEqual(len(taken), 1, "Hermes was handed the turn")
+        self.assertEqual(self.fake.of(desktop_mod.FAIL), [], "the one retry was not spent")
+        self.assertEqual(a._lease_resume()[0]["lease"]["generation"], 2)
+
+    async def test_a_stop_is_kept_unless_a_newer_generation_is_claimed(self):
+        a = self.adapter
+        await self.claim_second_attempt(1)
+        await a._stop_runs(["7"])
+        # A claim of generation 1 again (nothing newer) never clears a person's Stop.
+        await self.claim_second_attempt(1)
+        self.assertIn("7", a._stopped)
+        with mock.patch.object(a, "handle_message", mock.AsyncMock()) as handled:
+            await a._on_turn({"turn_id": 7, "text": "count to 400", "conversation": "main"})
+        handled.assert_not_called()
+        self.assertEqual(self.fake.of(desktop_mod.FAIL)[0]["turn_id"], 7)
+
+    async def test_a_claim_that_is_no_generation_at_all_is_refused(self):
+        a = self.adapter
+        for bad in (0, -1, True, None, "2"):
+            with self.assertRaises(desktop_mod.HarnessError):
+                await self.claim_second_attempt(bad)
+        self.assertFalse(a._leases)
+
     async def test_lost_claim_is_settled_by_receipt_without_opening_a_run(self):
         a = self.adapter
         with mock.patch.object(a, "_call", side_effect=[
@@ -260,6 +310,152 @@ class LeaseTests(AdapterCase):
         self.assertEqual(first.args[1]["claim"], second.args[1]["claim_status"])
         self.assertFalse(a._leases)
         self.assertEqual(self.fake.of(desktop_mod.FAIL)[0]["turn_id"], 7)
+
+
+def hermes_middleware(callback, request, **context):
+    """How Hermes calls an `llm_request` middleware (`hermes_cli/plugins_dispatch.py`): the callback gets
+    the slice of the payload its signature names, and a dict under "request" replaces the request."""
+    import inspect
+
+    payload = dict(context, request=dict(request), original_request=dict(request), turn_id="t1",
+                   api_request_id="a1", model="m", provider="p", api_mode="chat_completions")
+    params = inspect.signature(callback).parameters
+    if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        payload = {k: v for k, v in payload.items() if k in params}
+    result = callback(**payload)
+    return result["request"] if isinstance(result, dict) and isinstance(result.get("request"), dict) else request
+
+
+class LabelTests(AdapterCase):
+    """The plugin says which desktop turn a request belongs to (labels.py), and only its own."""
+
+    HEADER = "X-Yantrik-Run"
+    GATEWAY = "http://127.0.0.1:7460/v1"
+
+    def labels(self):
+        return sys.modules["yantrik_fake_gateway_plugin.labels"]
+
+    def bound(self, message_id):
+        """Hermes's session variables for one message, as `_set_session_env` (gateway/run.py) binds them:
+        the message's id is there every time, the session id is not (an agent from the cache)."""
+        env = {"HERMES_SESSION_KEY": "session-1", "HERMES_SESSION_ID": "", "HERMES_SESSION_MESSAGE_ID": message_id or ""}
+        module = types.ModuleType("gateway.session_context")
+        module.get_session_env = lambda name, default="": env.get(name, default)
+        return mock.patch.dict(sys.modules, {"gateway.session_context": module})
+
+    async def said(self, turn_id=7, generation=1, conversation="main"):
+        """The event Hermes is handed for a turn the desktop granted."""
+        self.adapter._mark_connected()
+        assignment = {"turn_id": turn_id, "text": "hello", "conversation": conversation}
+        if generation is not None:
+            assignment["generation"] = generation
+        await self.adapter._on_turn(assignment)
+        return self.adapter.handled[-1]
+
+    def ask(self, platform="yantrik", request=None, base_url=GATEWAY):
+        request = {"model": "m", "extra_headers": {"X-Other": "1"}} if request is None else request
+        return hermes_middleware(self.labels().llm_request, request, platform=platform, session_id="s", base_url=base_url)
+
+    async def test_every_message_of_a_chat_is_labelled_with_its_own_turn_and_attempt(self):
+        for turn, generation, label in ((7, 1, "7.1"), (8, 1, "8.1"), (9, 2, "9.2"), (10, None, "10")):
+            event = await self.said(turn, generation)
+            with self.bound(event.source.message_id):
+                self.assertEqual(self.ask()["extra_headers"], {"X-Other": "1", self.HEADER: label})
+
+    async def test_two_chats_at_once_keep_their_own(self):
+        one, two = await self.said(7), await self.said(8, conversation="c-abc123")
+        for event, label in ((two, "8.1"), (one, "7.1")):
+            with self.bound(event.source.message_id):
+                self.assertEqual(self.ask()["extra_headers"][self.HEADER], label)
+
+    async def test_nothing_else_of_the_request_changes(self):
+        event = await self.said()
+        request = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+        with self.bound(event.source.message_id):
+            labelled = self.ask(request=request)
+        self.assertEqual(labelled, dict(request, extra_headers={self.HEADER: "7.1"}))
+        self.assertNotIn("extra_headers", request, "the request it was given is not edited")
+
+    async def test_a_run_that_a_question_moved_is_labelled_with_the_turn_that_carries_it(self):
+        event = await self.said(7)
+        self.adapter._carried["7"] = "9"
+        self.open_turn("9").generation = 3
+        with self.bound(event.source.message_id):
+            self.assertEqual(self.ask()["extra_headers"][self.HEADER], "9.3")
+
+    async def test_a_sub_agent_another_platform_and_another_provider_get_none(self):
+        event = await self.said()
+        with self.bound(event.source.message_id):
+            for changed in ({"platform": "subagent"}, {"platform": "telegram"}, {"base_url": "https://api.example.com/v1"},
+                            {"base_url": ""}):
+                self.assertNotIn(self.HEADER, self.ask(**changed)["extra_headers"], changed)
+
+    async def test_what_is_no_turn_is_never_sent(self):
+        await self.said()
+        for said in ("", "7; drop", "7.x", "7.1.2", "-7", "7" * 30):
+            with self.bound(said):
+                self.assertNotIn(self.HEADER, self.ask()["extra_headers"], said)
+        self.assertIsNone(self.labels().mark("t-7", 1))
+
+    async def test_a_failure_in_the_middleware_leaves_the_request_as_it_was(self):
+        await self.said()
+        request = {"model": "m"}
+        module = types.ModuleType("gateway.session_context")
+        def boom(*_):
+            raise RuntimeError("no session")
+        module.get_session_env = boom
+        with mock.patch.dict(sys.modules, {"gateway.session_context": module}):
+            self.assertEqual(self.ask(request=request), request)
+        with mock.patch.dict(sys.modules, {"gateway.session_context": None}):  # an older Hermes
+            self.assertEqual(self.ask(request=request), request)
+        self.assertEqual(self.labels().llm_request(request=None, platform="yantrik", base_url=self.GATEWAY), None)
+
+    async def test_the_attempt_is_on_the_event_hermes_is_handed(self):
+        event = await self.said(7, 2)
+        self.assertEqual(event._yantrik_generation, 2, "a late end of an older attempt is told by it")
+
+    async def test_the_plugin_registers_the_middleware_and_an_older_hermes_without_it_still_loads(self):
+        seen = []
+        ctx = types.SimpleNamespace(register_platform=lambda **kw: None,
+                                    register_middleware=lambda kind, cb: seen.append((kind, cb)))
+        adapter_mod.register(ctx)
+        self.assertEqual(seen, [("llm_request", self.labels().llm_request)])
+        adapter_mod.register(types.SimpleNamespace(register_platform=lambda **kw: None))  # no middleware API
+
+    async def test_a_late_end_of_the_old_attempt_does_not_close_the_new_one(self):
+        a = self.adapter
+        turn = self.open_turn("7")
+        turn.generation = 2
+        base = sys.modules["gateway.platforms.base"]
+        old = base.MessageEvent(text="x", source=a._desktop_source(), message_id="7")
+        old._yantrik_generation = 1
+        await a.on_processing_complete(old, base.ProcessingOutcome.CANCELLED)
+        self.assertIsNotNone(a._ledger.get("7"), "attempt 2 is still open")
+        self.assertEqual(self.fake.of(desktop_mod.COMPLETE) + self.fake.of(desktop_mod.FAIL), [])
+        new = base.MessageEvent(text="x", source=a._desktop_source(), message_id="7")
+        new._yantrik_generation = 2
+        await a.on_processing_complete(new, base.ProcessingOutcome.SUCCESS)
+        self.assertIsNone(a._ledger.get("7"), "its own end closes it")
+
+    async def test_the_new_attempt_takes_the_run_off_the_chats_stopping_list(self):
+        a = self.adapter
+        await self.claim_attempt(1)
+        await a._stop_runs(["7"])
+        a._stopping["main"] = "7"
+        a._stopping["other"] = "8"
+        await self.claim_attempt(1)
+        self.assertEqual(a._stopping.get("main"), "7", "a person's Stop is kept")
+        await self.claim_attempt(2)
+        self.assertNotIn("main", a._stopping, "a newer attempt's side remarks are not swallowed")
+        self.assertEqual(a._stopping.get("other"), "8")
+
+    async def claim_attempt(self, generation):
+        a = self.adapter
+        a._lease_mode = True
+        with mock.patch.object(a, "_call", return_value={
+            "turn_id": 7, "agent_token": "agent", "conversation": "main", "generation": generation
+        }):
+            return await a._claim({"turn_id": 7, "offer": "opaque"})
 
 
 class ClarifyTests(AdapterCase):

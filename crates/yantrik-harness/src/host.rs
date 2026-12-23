@@ -684,6 +684,14 @@ struct State {
     /// The next `<n>` for a shared attach under each id, starting at 1. Never reused while this
     /// host lives; it restarts only with a new [`Host`].
     shared_counters: HashMap<String, u32>,
+    /// The words of turns whose answer was cut, for a few minutes: see [`model_calls::CUT_MEMORY`].
+    cut_prompts: Vec<CutPrompt>,
+}
+
+struct CutPrompt {
+    harness: String,
+    prompt: (usize, [u8; 32]),
+    at: std::time::Instant,
 }
 
 /// A turn a harness was still answering when it lost this desktop, taken back on its re-attach
@@ -767,6 +775,7 @@ impl Host {
                 events: EventCounts::default(),
                 resumed: Vec::new(),
                 shared_counters: HashMap::new(),
+                cut_prompts: Vec::new(),
             })),
             boot_clock: Arc::new(leased::clock),
             liveness: Arc::new(pid_alive),

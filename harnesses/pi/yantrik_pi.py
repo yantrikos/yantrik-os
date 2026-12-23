@@ -374,6 +374,9 @@ class PiMind(Handler):
         # Each open tool call's output as sent so far, by Pi's toolCallId (Pi sends it accumulated).
         self._calls: Dict[str, str] = {}
         self._had_tool = self._retrying = self._draft = False
+        # What the current model call has shown (text or a tool call; thinking alone is nothing),
+        # whether Pi's one free retry after an early drop was used, and whether this retry is it.
+        self._shown = self._free_used = self._free_now = False
 
     # ── a Pi that is already there ──────────────────────────────────────
 
@@ -462,6 +465,7 @@ class PiMind(Handler):
             self._last_event = time.monotonic()
             self._calls = {}
             self._had_tool = self._retrying = self._draft = False
+            self._shown = self._free_used = self._free_now = False
         try:
             self._busy = False
             with self._proc_lock:
@@ -520,6 +524,14 @@ class PiMind(Handler):
                 self._waiting = False
         if self._error or self._provider_error:
             raise RuntimeError(self._error or self._provider_error)
+
+    def _drop(self) -> None:
+        """The model call was dropped. After a tool, the one drop of a call that had shown nothing
+        is Pi's own retry (asking again repeats no action); any other is not retried."""
+        if not self._retrying:
+            self._free_now = self._had_tool and not self._shown and not self._free_used
+            self._free_used = self._free_used or self._free_now
+        self._retrying = True
 
     def _record_guard(self, kind: str) -> bool:
         turn = self._turn
@@ -624,11 +636,18 @@ class PiMind(Handler):
         if turn is not None and turn.lease:
             if kind.startswith("tool_execution_"):
                 self._had_tool = True
+            if kind == "tool_execution_end":
+                # The next model call starts from the tool's result: what was said before the tool
+                # is a finished message, not a draft a retry would replace.
+                self._shown = self._draft = False
             if kind == "auto_retry_start" or (kind == "agent_end" and event.get("willRetry")):
-                self._retrying = True
+                self._drop()
                 self._settle_by = None
-            starts = kind == "message_start" and (event.get("message") or {}).get("role") == "assistant"
-            if self._retrying and self._had_tool and not self._error:
+            message = event.get("message") or {}
+            # A failed message is not a new answer: when nobody presses, the half answer stays.
+            starts = (kind == "message_start" and message.get("role") == "assistant"
+                      and message.get("stopReason") != "error")
+            if self._retrying and self._had_tool and not self._free_now and not self._error:
                 # The extension aborts synchronously inside Pi as well. Never
                 # replay the prompt or continue from a possibly executed call.
                 self._error = "Pi stopped. Check what finished before trying again."
@@ -636,7 +655,7 @@ class PiMind(Handler):
             if self._error and kind not in ("agent_end", "agent_settled"):
                 return
             if self._retrying and (starts or kind == "message_update"):
-                self._retrying = False
+                self._retrying = self._free_now = False
                 if self._draft:
                     self._draft = False
                     if not turn.restart_reply():
@@ -650,8 +669,10 @@ class PiMind(Handler):
             if inner.get("type") == "text_delta":
                 delta = str(inner.get("delta") or "")
                 if delta:
-                    self._draft = True
+                    self._draft = self._shown = True
                     turn.emit(delta)
+            elif str(inner.get("type") or "").startswith("toolcall"):
+                self._shown = True
             elif inner.get("type") == "thinking_delta":
                 # The model talking to itself. Not the answer — in the text it reads as the mind
                 # rambling — so it goes beside it, where the pane folds it away.
@@ -663,10 +684,10 @@ class PiMind(Handler):
             if turn is not None and isinstance(message, dict) and message.get("role") == "assistant":
                 self._provider_error = provider_failure(message)
                 if message.get("stopReason") == "toolUse":
-                    self._had_tool = True
+                    self._had_tool = self._shown = True
                 if turn.lease and self._provider_error:
-                    self._retrying = True
-                    if self._had_tool:
+                    self._drop()
+                    if self._had_tool and not self._free_now:
                         self._error = "Check what finished before trying again. " + self._provider_error
                         self.cancel(turn)
                 self._usage(turn, message)
