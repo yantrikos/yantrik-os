@@ -117,6 +117,16 @@ impl Host {
         }
     }
 
+    /// What an attached mind itself announced as its detail (at attach, or by `harness.detail`),
+    /// read from the registry alone: never the line the shell shows in its place in
+    /// [`Host::list`]. For a rule that must read what the mind sent (#1915); a face shows
+    /// `list()`'s. `None` for a built-in, an unknown id, or a mind that sent nothing.
+    pub fn announced_detail(&self, id: &str) -> Option<String> {
+        let mut state = self.lock();
+        self.reap(&mut state);
+        state.attached.get(id).and_then(|a| a.announced.detail.clone())
+    }
+
     /// `harness.detail`.
     pub(super) fn set_detail(&self, params: &serde_json::Value, peer: Peer) -> Result<serde_json::Value, String> {
         let detail = params["detail"].as_str().ok_or("`detail` is missing; it is the text to show under the name")?;
@@ -156,6 +166,25 @@ mod tests {
         let said = |id: &str| host.list().into_iter().find(|e| e.id == id).unwrap().detail;
         assert_eq!(said("shelled-1162").as_deref(), Some("Hermes 0.14.0 \u{b7} qwen3.8:27b"));
         assert_eq!(said("pi").as_deref(), Some("Pi 1"));
+        *super::MODEL_LINE.write().unwrap() = None;
+    }
+
+    /// #1915: the Mind announces "yantrik-gateway:picked"; the listing says "Yantrik Mind · qwen3.8:27b"
+    /// in its place. A rule that must read what the Mind sent (is it still on the gateway?) reads
+    /// it by `announced_detail`, which the shell's line never touches.
+    #[test]
+    fn what_a_mind_announced_is_read_apart_from_the_line_the_listing_shows() {
+        let _turn = HOOK.lock().unwrap_or_else(|e| e.into_inner());
+        let host = Host::new(Vec::new());
+        let attached = host.handle(protocol::ATTACH, &serde_json::json!({ "id": "mind-1915", "name": "Yantrik Mind", "detail": "yantrik-gateway:picked" })).unwrap();
+        super::set_model_line(|id, name, _| (id == "mind-1915").then(|| format!("{name} \u{b7} qwen3.8:27b")));
+        let listed = host.list().into_iter().find(|e| e.id == "mind-1915").unwrap().detail;
+        assert_eq!(listed.as_deref(), Some("Yantrik Mind \u{b7} qwen3.8:27b"), "the listing shows the shell's line");
+        assert_eq!(host.announced_detail("mind-1915").as_deref(), Some("yantrik-gateway:picked"), "the words it sent");
+        let session = attached["session"].as_str().unwrap().to_string();
+        host.handle(protocol::DETAIL, &serde_json::json!({ "session": session, "detail": "ollama-cloud:deepseek-v4.1-flash" })).unwrap();
+        assert_eq!(host.announced_detail("mind-1915").as_deref(), Some("ollama-cloud:deepseek-v4.1-flash"), "a correction is what it sent now");
+        assert_eq!(host.announced_detail("nobody-1915"), None);
         *super::MODEL_LINE.write().unwrap() = None;
     }
 
