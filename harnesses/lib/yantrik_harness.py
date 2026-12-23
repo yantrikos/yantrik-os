@@ -781,6 +781,27 @@ class PerConversation(Handler):
         if mind is not None:
             mind.reset()
 
+    def ready_after_new(self, turn: Turn) -> None:
+        """The + was pressed in `turn.conversation`: a mind that can have its next process ready
+        is told, with the `/new` turn that was just answered."""
+        mind = self._for(turn)
+        prepare = getattr(mind, "prepare", None)
+        if prepare is not None:
+            # One waits in the whole harness, for the chat opened last: each is a process at rest
+            # (96 MB for Pi on VM 541), and a person can open many chats.
+            self.stand_down(besides=mind)
+            prepare(turn)
+
+    def stand_down(self, besides: Optional[Handler] = None) -> None:
+        """The desktop is not taking turns (it stopped holding polls): end what only waits. With
+        `besides`, everywhere but there."""
+        with self._lock:
+            minds = [entry[0] for entry in self._held.values() if entry[0] is not besides]
+        for mind in minds:
+            stand = getattr(mind, "stand_down", None)
+            if stand is not None:
+                stand()
+
     def end(self, conversation: str) -> None:
         with self._lock:
             entry = self._held.pop(conversation, None)
@@ -918,6 +939,11 @@ class Harness:
                     # nothing in it came from a host that does not hold polls (or a held poll it
                     # ended early): pace it as before, so it is never a spin.
                     if waited < FAST_ANSWER_SECONDS and not self._said_something(reply):
+                        # A poll answered at once with nothing is a desktop that is not taking
+                        # turns or does not hold polls: a process that only waits for the next
+                        # message is ended, and started again at the +. (In Private mode the
+                        # desktop still holds them, so this is seen when Private ends.)
+                        self._stand_down()
                         self._stopping.wait(self.poll_interval)
                     continue
                 conversation = str(reply.get("conversation") or MAIN)
@@ -1193,6 +1219,24 @@ class Harness:
             self._workers.append(worker)
         worker.start()
 
+    def _ready(self, turn: Turn) -> None:
+        ready = getattr(self.handler, "ready_after_new", None)
+        if ready is None:
+            return
+        try:
+            ready(turn)
+        except Exception as exc:  # noqa: BLE001 — the next message starts its own, as before
+            self.log("could not have the next process ready: %s" % _readable(exc))
+
+    def _stand_down(self) -> None:
+        stand = getattr(self.handler, "stand_down", None)
+        if stand is None:
+            return
+        try:
+            stand()
+        except Exception as exc:  # noqa: BLE001
+            self.log("standing down raised: %s" % exc)
+
     def _command(self, turn: Turn, command: str) -> None:
         """/stop and /new are answered here, never handed to the mind — in their conversation."""
         with self._lock:
@@ -1218,6 +1262,7 @@ class Harness:
                 return
             turn.emit("new conversation — what came before is forgotten." if not running
                       else "stopped, and started a new conversation.")
+            self._ready(turn)
         self._close(turn)
 
     def _work(self, turn: Turn) -> None:

@@ -136,6 +136,9 @@ class FakeDesktop:
         self.keeps_runs = True
         # Every `redact` that arrived, as (turn id, event), accepted or not.
         self.redactions: List[Tuple[int, Dict[str, Any]]] = []
+        # A desktop that holds a poll until something is for it, as the real one does (a poll
+        # answered at once with nothing is how a paused desktop, Private mode, is told).
+        self.holds = False
         self._next_turn = 1
         self._next_session = 1
         # Whether an attach's `resume` is honoured, as a desktop from #246 on does.
@@ -312,6 +315,8 @@ class FakeDesktop:
                     if self.notices[key]:
                         reply[key] = self.notices[key]
                         self.notices[key] = []
+                if self.holds and not reply and not self.queue:
+                    wait_for(lambda: bool(self.queue) or self._stop.is_set(), 0.5, 0.01)
                 if self.queue:
                     turn = self.queue.pop(0)
                     self.open_turns.add(turn["turn_id"])
