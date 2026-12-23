@@ -25,7 +25,9 @@ and `run_command` / `command_status` / `command_input` / `command_kill` are offe
 acts for" below.
 """
 
+import copy
 import hashlib
+import io
 import json
 import os
 import re
@@ -279,17 +281,20 @@ def run_yos(argv, timeout, **kw):
     through a pipe's descriptor named by YANTRIK_AGENT_TOKEN_FD, which `yos` reads once and closes.
     Not through the environment: /proc/<pid>/environ of the child would keep it."""
     env = yos_env()
-    if not AGENT_TOKEN:
+    token = AGENT_TOKEN      # read once: the copy that is checked is the copy that is sent (#1685)
+    if not token:
         if is_act(argv) and not _TOKENLESS_ACT_FOR_TESTS:
             # #1685: a bridge with no agent token must not act as the person.
             return subprocess.CompletedProcess(argv, 1, "", NOT_ATTACHED)
+        _COUNT["processes"] += 1
         return subprocess.run(argv, timeout=timeout, env=env, **kw)
     read_end, write_end = os.pipe()
     try:
-        os.write(write_end, AGENT_TOKEN.encode("utf-8"))
+        os.write(write_end, token.encode("utf-8"))
         os.close(write_end)
         write_end = -1
         env[AGENT_TOKEN_FD_ENV] = str(read_end)
+        _COUNT["processes"] += 1
         return subprocess.run(argv, timeout=timeout, env=env, pass_fds=(read_end,), **kw)
     finally:
         os.close(read_end)
@@ -1545,13 +1550,50 @@ def parsed_args(a):
     return given
 
 
+# The questions a bridge asks the desktop before an act, which `yos` answers by one socket request each:
+# run in this process, through `yos`'s own client code, rather than as a program started for each.
+# Which of them, exactly: only what an act's guard asks. Nothing a person is waited for, nothing that
+# writes, and nothing a mind asks for itself (`os_describe`) is among them: those run as a program, as on
+# main, so no call of this bridge can make another's question slower or less certain than it was.
+IN_PROCESS_COMMANDS = ("describe", "act")
+GUARD_ACTS = ("taint_scope", "reach_of")     # `yos act shell <action>`, read-only and answered at once
+
+
+def a_guard_question(args):
+    """Whether `yos <args>` is one of the questions an act's guard asks (`shared_reading` is open on this
+    thread): a description, or the shell's `taint_scope` / `reach_of`. Never a card (`request_approval`),
+    a poll (`approval_status`), a record (`record_unasked_action`) or a mark (`taint_mark`)."""
+    if getattr(_SHARED, "memo", None) is None or not args:
+        return False
+    if args[0] == "describe":
+        return True
+    return (args[0] == "act" and len(args) >= 3 and args[1] == "shell" and args[2] in GUARD_ACTS
+            and "--grant" not in args)
+
+
 def yos(args, timeout, stdin_text=None):
     """Run `yos` and hand back the completed process, or None if it could not run at all.
 
     One place, because five callers now need the same environment (`yos_env`): yos reaches the
     compositor's session bus and the audio server, and without those it sees an empty desktop and
     reports that as fact — and an act for one of the person's agents carries its token.
+
+    The questions of an act's guard (`a_guard_question`) run in this process when `yos` can be loaded
+    here and nothing else is using it: the same code, the same refusals (Private, no token), `timeout`
+    held as a killed child's would be, one deadline for the whole of it. If anything is in the way (the
+    lock is taken, `yos` cannot be loaded) the question runs as a program, as on main. Everything else
+    runs as a program.
     """
+    token = AGENT_TOKEN      # once: this copy is checked and this copy is what is sent
+    if args and args[0] in IN_PROCESS_COMMANDS:
+        if is_act([YOS] + list(args)) and not token and not _TOKENLESS_ACT_FOR_TESTS:
+            return subprocess.CompletedProcess([YOS] + list(args), 1, "", NOT_ATTACHED)
+        if a_guard_question(args):
+            ran = in_process(list(args), stdin_text, bound=timeout, token=token)
+            if ran is TIMED_OUT:
+                return None
+            if ran is not None:
+                return ran
     try:
         # stdin is closed to the child on purpose. This process's own stdin is the client's
         # JSON-RPC stream, and a `yos` that inherited it could read a request meant for the
@@ -1915,11 +1957,46 @@ def adopt_scope(result, marked=None):
                     _UNMARKED.remove(r)
 
 
+# Said in the refusal and on the card when the desktop could not say what this conversation has read.
+UNREAD_SCOPE = ("the desktop did not say what this conversation has read, so it is judged as if it had "
+                "read something private")
+
+
+def read_something():
+    """Whether this act is judged as one from a conversation that has read private state: it has, or the
+    desktop could not be asked just now (`sync_scope`), which is never taken for a clean one."""
+    return bool(_SAW_PRIVATE) or bool(getattr(_CALL, "unread", False))
+
+
+def seen_list():
+    """What the conversation read, for the words of a refusal or a card: what was marked, and, when the scope
+    could not be read for this act, that."""
+    seen = list(dict.fromkeys(_SAW_PRIVATE))
+    if getattr(_CALL, "unread", False):
+        seen.append(UNREAD_SCOPE)
+    return seen
+
+
+NO_SCOPE_FOR_CALLER = re.compile(r"has no action .?taint_scope|unknown action .?taint_scope"
+                                 r"|the taint scope cannot be read for this caller:")
+
+
 def sync_scope():
-    """Read which conversation this bridge is in, before a decision the taint makes."""
+    """Read which conversation this bridge is in, before a decision the taint makes.
+
+    A read that fails (no answer in time, a refusal, nothing that can be read) is not "clean": this one act
+    is judged as if the conversation had read private state (`read_something`), so it asks, or is refused
+    where nobody can be asked. Nothing is remembered from it: the next act reads again, and `_SAW_PRIVATE`
+    is untouched."""
+    _CALL.unread = False
     if TAINT_OFF:
         return
-    result, _ = shell_call("taint_scope", {}, timeout=SCOPE_CALL_TIMEOUT)
+    result, err = shell_call("taint_scope", {}, timeout=SCOPE_CALL_TIMEOUT)
+    # The desktop saying it keeps no scope for this caller is an answer, and this bridge's own memory is then
+    # the whole scope, as it always was: a desktop that has no such action, or one that does not believe the
+    # token (`control_taint_scope.rs`, `callers_conversation`). Any other failure (no answer in time, a
+    # refusal in other words, something unreadable) is not an answer, and is never taken for a clean scope.
+    _CALL.unread = (result is None or err is not None) and not NO_SCOPE_FOR_CALLER.search(err or "")
     adopt_scope(result)
     # The shell's word (#1521) that this conversation was answered "the rest of it", per call and per thread.
     _CALL.allowed = isinstance(result, dict) and result.get("conversation_allowed") is True
@@ -2040,7 +2117,7 @@ def inferred_fetch(app, action, purpose):
     if TAINT_OFF or fetch_param(purpose) or is_go(app, action):
         return purpose
     sync_scope()
-    names = [n for n in action_parameters(app, action) if n in ADDRESS_PARAMS] if _SAW_PRIVATE else []
+    names = [n for n in action_parameters(app, action) if n in ADDRESS_PARAMS] if read_something() else []
     return join(purpose, "It fetches the address in `%s`." % names[0]) if names else purpose
 
 
@@ -2236,7 +2313,7 @@ def address_for_card(args, param=None):
         return args, None
     sync_scope()
     url = str(browser_args(args).get(param) or "") if param else go_url(args)
-    if not _SAW_PRIVATE or (not url and not param):
+    if not read_something() or (not url and not param):
         return args, None
     try:
         given = parsed_args(args).get(param) if param else url
@@ -2276,9 +2353,9 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
                          or verb or sends):
         return ""
     sync_scope()
-    if not _SAW_PRIVATE:
+    if not read_something():
         return ""
-    saw = ", ".join(dict.fromkeys(_SAW_PRIVATE))
+    saw = ", ".join(seen_list())
     if verb:
         # An access decision, not a dead end (#1062): where it has been it goes back unasked; anywhere
         # new, the person is shown the address, whole, and decides. Nothing here can tell an innocent
@@ -2318,7 +2395,7 @@ def private_card_line(app, action, args=None, purpose=""):
     """What the person's card says first, when the taint is why they are asked: what this session
     read, why that matters, and that what leaves cannot be undone. That sentence is also what makes
     a shell that predates `tainted` ask in `ask` and `auto`, and offer no session rule."""
-    saw = ", ".join(dict.fromkeys(_SAW_PRIVATE))
+    saw = ", ".join(seen_list())
     verb, url = sink_address(app, action, args, purpose)
     if verb:
         # The whole address, exactly: an address can carry what was read, and the person is
@@ -2372,12 +2449,12 @@ def taint_refusal(name, args):
     if name == "web_go":
         raw = args.get("url", "")
         approved, _LOCAL.go_approved = getattr(_LOCAL, "go_approved", None), None
-        if _SAW_PRIVATE and isinstance(raw, str) and approved and approved == raw:
+        if read_something() and isinstance(raw, str) and approved and approved == raw:
             # The person was shown this exact address, in full, and allowed it: `guard_act` set
             # this for this call alone and it is spent here, so it is no leave for the next one.
             return None
         where = visited_form(raw)
-        if not _SAW_PRIVATE:
+        if not read_something():
             _VISITED.add(where)
             return None
         # A tainted session goes back to where it has been, and nowhere new. A bare path or a host
@@ -2386,9 +2463,9 @@ def taint_refusal(name, args):
         # was read, or since, from what the session already had" is (security review, 29 Sep 2026).
         if where in _VISITED and not payload_in_url(args.get("url", "")):
             return None
-    elif not _SAW_PRIVATE:
+    elif not read_something():
         return None
-    saw = ", ".join(dict.fromkeys(_SAW_PRIVATE))
+    saw = ", ".join(seen_list())
     what = "type into a page" if name == "web_type" else "open an address it has not been to (any new address can carry data out, in its host or its path) without the person's allow"
     return ("this conversation has already read private state (%s), so it will not %s. "
             "Whatever is on this machine could be carried out that way, and nothing here "
@@ -3139,6 +3216,12 @@ REFUSED_FOR_AGENTS = {
 
 
 def guard_act(args, wire=None):
+    """`_guard_act`, with the shell read once for the whole of it (`shared_reading`)."""
+    with shared_reading():
+        return _guard_act(args, wire)
+
+
+def _guard_act(args, wire=None):
     """Decide whether this action runs, asking the person when the desktop's mode says to.
 
     Returns `(refusal, note, audit, grant)`: a refusal to hand back instead of running; or no
@@ -3237,6 +3320,7 @@ def guard_act(args, wire=None):
     runs_anything = open_ended(purpose)
     cap = CEILING if CEILING_SET else None
     _CALL.allowed = False
+    _CALL.unread = False
     private = carries_private(app, action, runs_anything, args, purpose)
     surface = getattr(_LOCAL, "surface", "") or surface_name(app)  # the id the app publishes, so an alias is its app (#1576)
     unbacked = unbacked_make(state, surface, action, getattr(_LOCAL, "take_backs", ())); runs_anything = runs_anything or unbacked
@@ -3399,15 +3483,17 @@ def report_unasked(audit, outcome):
 # ── Reading the desktop without starting a process each time (#41) ─────────────────────────
 #
 # Every tool call used to start `yos` as a process (132 ms of start-up for a 1 ms answer). `yos` is
-# Python like this bridge, so the reading tools run its command in this process: the same code,
-# output and exit status. `os_act` still runs `yos` as a process, since it can wait minutes on a
-# person's approval and a process is what its timeout can end.
+# Python like this bridge, so the questions an act's guard asks run its command in this process: the same
+# code, output and exit status. Nothing else does (#1882, round 2): not a mind's own `os_describe` or
+# `os_apps` (they were in this process under one lock with no limit, #41, and a slow one stood in front of
+# the guard), not the act, not a card, a poll or a record. Those run as programs, as on main, and a program
+# is also what a timeout can end.
 #
 # `yos` is loaded only when it is a module that can be imported safely: its source must guard
 # its entry point with `if __name__ == "__main__":` and dispatch through `COMMANDS`. Anything
 # else (a test's fake, an older `yos`), or a load that fails, keeps the process.
 
-IN_PROCESS = {"os_apps", "os_describe"}
+IN_PROCESS = set()   # no tool: a mind's own reads run as programs, as on main (#1882 round 2, B1)
 _YOS_MODULE = []            # [module] once loaded; [None] once it cannot be
 _YOS_LOCK = threading.Lock()
 _CAPTURE = threading.local()
@@ -3430,55 +3516,160 @@ def _captured_print(*values, sep=" ", end="\n", file=None, flush=False):
         target.append(sep.join(str(v) for v in values) + end)
 
 
-def _yos_module():
-    if _YOS_MODULE:
-        return _YOS_MODULE[0]
+class _Stdio:
+    """`sys` as the loaded `yos` sees it: its own stdin for the call (this process's stdin is the
+    client's JSON-RPC stream and is never read by it), everything else the real one."""
+
+    stdin = None
+
+    def __getattr__(self, name):
+        return getattr(sys, name)
+
+
+_STDIO = _Stdio()
+_SHARED = threading.local()     # the reading shared by one act's questions: see `shared_reading`
+SHARED_MAX_AGE = 2.0            # seconds: a reading older than this is never reused (a card was waited for)
+TIMED_OUT = object()
+
+
+def shell_is_first(module, name):
+    """Whether a request for `name` would go to the shell's own socket first, so that the shell's reading
+    answers it as it would have been answered. Not when another socket would be asked before it."""
+    try:
+        first = module.socket_candidates(str(name))
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(first) and os.path.basename(os.path.realpath(first[0])) == module.SHELL_SOCKET
+
+
+def _prepare_yos(module):
+    """The loaded `yos`, set up to run in this process: its prints captured, its stdin its own, and
+    its read of the shell's description answered once per act (`shared_reading`) and never kept."""
+    module.print = _captured_print
+    module.sys = _STDIO
+    real_request = module.request
+
+    def request(name, method, params=None, timeout=40, waited=False):
+        memo = getattr(_CAPTURE, "memo", None)
+        shared = (memo is not None and method == "app.describe" and not params
+                  and module.resolves_to_shell(name))
+        if shared:
+            held = memo.get("shell")
+            if held is not None and time.monotonic() - held[0] <= SHARED_MAX_AGE and shell_is_first(module, name):
+                _COUNT["shared"] += 1
+                return copy.deepcopy(held[1])
+        result = real_request(name, method, params, timeout, waited)
+        # Kept only when it came over the socket that passed the shell check, as the connection says (not
+        # as the name does: `yantrik` is the shell's name, and `app-yantrik.sock` is tried first).
+        if shared and getattr(module._BOUND, "answered_by_shell", False):
+            memo["shell"] = (time.monotonic(), copy.deepcopy(result))
+        return result
+
+    module.request = request
+    return module
+
+
+def _load_yos(path=None):
+    """`yos` loaded as a module of this process, or None when it cannot be."""
     module = None
     try:
-        with open(YOS, encoding="utf-8") as f:
+        with open(path or YOS, encoding="utf-8") as f:
             source = f.read()
         if 'if __name__ == "__main__":' in source and "COMMANDS" in source:
             from importlib.machinery import SourceFileLoader
             import importlib.util
-            loader = SourceFileLoader("yos_in_process", YOS)
+            loader = SourceFileLoader("yos_in_process", path or YOS)
             spec = importlib.util.spec_from_loader("yos_in_process", loader)
             module = importlib.util.module_from_spec(spec)
             for key, value in yos_env().items():
-                os.environ.setdefault(key, value)
+                if key != "YOS_START_DEADLINE":
+                    os.environ.setdefault(key, value)
             loader.exec_module(module)
-            if not isinstance(getattr(module, "COMMANDS", None), dict):
+            if not isinstance(getattr(module, "COMMANDS", None), dict) or not callable(getattr(module, "run", None)):
                 module = None
             else:
-                module.print = _captured_print
+                _prepare_yos(module)
     except (OSError, SyntaxError, ImportError, SystemExit, Exception):  # noqa: BLE001
         module = None
-    _YOS_MODULE.append(module)
     return module
 
 
-def in_process(argv):
-    """`yos <argv>` run in this process, or None when it cannot be (then it runs as a process)."""
+def _yos_module():
+    if _YOS_MODULE:
+        return _YOS_MODULE[0]
+    _YOS_MODULE.append(_load_yos())
+    return _YOS_MODULE[0]
+
+
+# What a question cost, for the test that holds it down: programs started, and shell readings.
+_COUNT = {"processes": 0, "in_process": 0, "shared": 0}
+
+
+class shared_reading:
+    """Within this block (one act's guard), the shell's description is read from the desktop once and
+    that one reading answers each question of the act that needs it: the grade, the mode, the types
+    of a call to the shell. It is never kept for the next act (the block's end drops it), and never
+    reused after SHARED_MAX_AGE, so what a person's card waited for is read again. What is read
+    just before the act on purpose (the mode before the act, a Stop, Private) is read outside it."""
+
+    def __enter__(self):
+        self.before = getattr(_SHARED, "memo", None)
+        _SHARED.memo = {}
+        return self
+
+    def __exit__(self, *exc):
+        _SHARED.memo = self.before
+
+
+def in_process(argv, stdin_text=None, bound=None, token=None):
+    """`yos <argv>` run in this process, or None when it cannot be (then it runs as a process).
+
+    `bound` is the seconds this question may take, as a process's timeout would be: one deadline, from
+    now, for the connection, the wait for an app to start, every read and every sleep; TIMED_OUT is what
+    a process killed at it would have been. `token` is the copy the caller checked.
+
+    Never waits for the lock: another question is using `yos`'s state, so this one is a program, as on
+    main, with the whole time it was given.
+    """
+    share = getattr(_SHARED, "memo", None) is not None   # inside one act's guard (`shared_reading`)
     module = _yos_module()
     command = module.COMMANDS.get(argv[0]) if module is not None and argv else None
     if command is None:
         return None
-    with _YOS_LOCK:
+    if not _YOS_LOCK.acquire(blocking=False):
+        return None
+    until = None if bound is None else time.monotonic() + bound
+    try:
         _CAPTURE.out, _CAPTURE.err = [], []
+        _CAPTURE.memo = getattr(_SHARED, "memo", None) if share else None
+        _STDIO.stdin = io.StringIO(stdin_text or "")
+        # The token goes into this process's memory and nowhere else (the process is non-dumpable):
+        # yos's own variable for it, never an environment and never an argument.
+        module._FD_TOKEN[:] = [token or ""]
+        module._LEGACY.clear()      # a process starts with nothing remembered
+        module.SOCKET_DIRS[:] = module.socket_dirs()   # nor the directories it looked in last time
+        # The one deadline, and the start deadline this call was handed, are this thread's for the question:
+        # not in the environment, where another thread's program would read them.
+        module.bound_calls(until, getattr(_LOCAL, "start_deadline", None))
+        _COUNT["in_process"] += 1
         code = 0
-        # This process's own memory is the only place the token goes for a call made in it (the
-        # process is non-dumpable); dropped when the call ends.
-        if AGENT_TOKEN:
-            os.environ[AGENT_TOKEN_ENV] = AGENT_TOKEN
         try:
-            command(list(argv[1:]))
+            module.run(list(argv))
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         except Exception as e:  # noqa: BLE001 — a crash in yos is its failure, not this bridge's
             code = 1
             _CAPTURE.err.append("yos: %s: %s\n" % (type(e).__name__, e))
         finally:
-            os.environ.pop(AGENT_TOKEN_ENV, None)
+            module.bound_calls(None)
+            module._FD_TOKEN[:] = []
+            _CAPTURE.memo = None
+            _STDIO.stdin = None
+        if until is not None and code != 0 and time.monotonic() >= until:
+            return TIMED_OUT
         return _Ran(code, "".join(_CAPTURE.out), "".join(_CAPTURE.err))
+    finally:
+        _YOS_LOCK.release()
 
 
 # `yos` is a command line, and some of what it prints is advice for someone at one: "re-run with

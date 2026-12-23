@@ -66,13 +66,17 @@ pub fn reach_path() -> PathBuf {
 /// Within every reach: asking the person for an act, following that request up, spending the
 /// grant it came to, writing down an act that ran unasked, and reading one's own session. None of
 /// them does anything the person has not seen; without them a role could not ask to be allowed
-/// what its reach does let it do.
-pub const ALWAYS: [&str; 5] = [
+/// what its reach does let it do. And the two questions of the guard on private reads: what this
+/// conversation has read, and that it has read something more. The second only ever adds; a role
+/// refused either would be judged without them, or asked about every act (#1882).
+pub const ALWAYS: [&str; 7] = [
     "shell.request_approval",
     "shell.approval_status",
     "shell.consume_approval",
     "shell.record_unasked_action",
     "shell.read_agent",
+    "shell.taint_scope",
+    "shell.taint_mark",
 ];
 
 /// One agent's reach, as the shell publishes it.
