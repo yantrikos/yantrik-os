@@ -446,7 +446,7 @@ class PiMind(Handler):
             self.proc.stop()
 
     def stand_down(self) -> None:
-        """Private mode or a stopped desktop: a Pi that is only waiting is ended."""
+        """The desktop stopped taking turns: a Pi that is only waiting is ended."""
         with self._proc_lock:
             if self._standby is not None:
                 self._end_standby()

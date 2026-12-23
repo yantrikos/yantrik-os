@@ -2,7 +2,7 @@
 
 Against the fake `pi --mode rpc`, through the real `Harness` and `PerConversation`. What is held
 to: one waiting process at most, no prompt and no tool before a message, the same start as a turn
-would make or else it is ended, taken once, and gone with the adapter, Private mode or a kill.
+would make or else it is ended, taken once, and gone with the adapter or a kill.
 """
 
 import json
@@ -188,13 +188,13 @@ class WaitingPiTests(unittest.TestCase):
         self.assertEqual([p["token"] for p in started], [TOKEN_A, "c" * 32])
         self.assertEqual(self.dump("prompts")[0]["pid"], started[1]["pid"])
 
-    def test_private_mode_ends_the_waiting_pi_and_the_plus_after_it_makes_another(self):
+    def test_a_desktop_that_stops_holding_polls_ends_it_and_the_plus_after_makes_another(self):
         self.start()
         self.plus()
         self.assertTrue(wait_for(lambda: len(self.running()) == 1))
         waiting = self.running()[0]
-        self.desktop.holds = False  # polls are answered at once with nothing: the desktop is paused
-        self.assertTrue(wait_for(lambda: not alive(waiting), timeout=5), "a waiting pi outlived Private")
+        self.desktop.holds = False  # polls are answered at once with nothing: it stopped holding them
+        self.assertTrue(wait_for(lambda: not alive(waiting), timeout=5), "a waiting pi outlived that")
         self.desktop.holds = True
         self.plus()
         self.assertTrue(wait_for(lambda: len(self.running()) == 1, timeout=5))

@@ -161,8 +161,10 @@ start it (same arguments, environment, token, directory, guard wired but answeri
 question) and used only if that is still equal at the message: a changed model, setting, token or
 lease rule ends it and the turn starts one as before. It holds no lease and no run, gets no prompt,
 no tool call and no model call, writes no memory, and has no timer of its own. It ends with the
-conversation, the adapter, Private mode (once the poll being held then is over, 25 s at most), and,
-because it reads its commands from stdin, with a killed adapter. A turn takes it once. If it died,
+conversation, the adapter, a desktop that stops holding polls, and, because it reads its commands
+from stdin, with a killed adapter. Private mode by itself does not end it (VM 541: still there after
+30 s, gone when Private ended): the desktop goes on holding polls then. It knows nothing of any chat
+and sends nothing, and no turn can take it while Private is on. A turn takes it once. If it died,
 the turn starts one and the person sees nothing.
 
 At rest it is one idle `pi` process: 96 MB, 66 wake-ups and 0.24 s of processor time a minute

@@ -793,7 +793,7 @@ class PerConversation(Handler):
             prepare(turn)
 
     def stand_down(self, besides: Optional[Handler] = None) -> None:
-        """The desktop is not taking turns (Private mode, a stop): end what only waits. With
+        """The desktop is not taking turns (it stopped holding polls): end what only waits. With
         `besides`, everywhere but there."""
         with self._lock:
             minds = [entry[0] for entry in self._held.values() if entry[0] is not besides]
@@ -940,8 +940,9 @@ class Harness:
                     # ended early): pace it as before, so it is never a spin.
                     if waited < FAST_ANSWER_SECONDS and not self._said_something(reply):
                         # A poll answered at once with nothing is a desktop that is not taking
-                        # turns (Private mode) or one that does not hold polls: a process that
-                        # only waits for the next message is ended, and started again at the +.
+                        # turns or does not hold polls: a process that only waits for the next
+                        # message is ended, and started again at the +. (In Private mode the
+                        # desktop still holds them, so this is seen when Private ends.)
                         self._stand_down()
                         self._stopping.wait(self.poll_interval)
                     continue
