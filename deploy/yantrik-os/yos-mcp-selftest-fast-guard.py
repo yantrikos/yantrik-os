@@ -146,6 +146,8 @@ class Fake:
                         payload = {"request_id": "r1", "status": "pending"}
                     elif action == "approval_status":
                         payload = {"status": "denied" if self.denied else "pending"}
+                    elif action == "window_describe":
+                        payload = {"reply": view("auto")}
                     else:
                         payload = {"ok": True}
                     result = {"summary": "done " + str(action), "accepted": True, "settled": True, "result": payload}
@@ -482,6 +484,30 @@ real.run(sys.argv[1:])
     check("S1 nor does one that points its socket at the shell's while it answers", swapped and
           shell.count("set_volume") == 0 and fake_yantrik.count("set_volume") == 0 and "plan mode" in text,
           (swapped, failed, text[:300], [a for _, a, _ in shell.asked]))
+    # a connection whose own check asks the shell something is still not the shell's
+    everything_reset()
+    real_window_check = loaded.window_peer_problem
+    inner = []
+
+    def asks_the_shell(sock, path):
+        if path.endswith("app-slowapp.sock"):
+            loaded.request("shell", "app.describe")
+            inner.append(loaded._BOUND.answered_by_shell)
+        return None
+
+    loaded.window_peer_problem = asks_the_shell
+    try:
+        loaded.request("slowapp", "app.describe")
+        outer = loaded._BOUND.answered_by_shell
+    finally:
+        loaded.window_peer_problem = real_window_check
+    check("S1 an answer is not the shell's because a check inside its connection asked the shell",
+          inner == [True] and outer is False, (inner, outer))
+    loaded.request("terminal#2", "app.describe", {"agent_token": TOKEN})
+    check("S1 nor is a Mind's window the shell carried the call to", shell.count("window_describe") == 1
+          and loaded._BOUND.answered_by_shell is False, loaded._BOUND.answered_by_shell)
+    loaded.request("shell", "app.describe")
+    check("S1 and the shell's own answer is", loaded._BOUND.answered_by_shell is True)
     everything_reset()
     with mcp.shared_reading():
         mcp.yos(["describe", "shell", "--fold"], 5)

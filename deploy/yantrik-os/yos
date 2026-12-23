@@ -433,7 +433,12 @@ def open_socket(path, timeout):
     except BaseException:
         s.close()
         raise
-    problem = shell_peer_problem(s, path) or window_peer_problem(s, path)
+    problem = shell_peer_problem(s, path)
+    by_shell = _BOUND.peer_is_shell
+    # The window check asks the shell itself, over a connection of its own that sets the same mark: this
+    # connection's own answer is put back last.
+    problem = problem or window_peer_problem(s, path)
+    _BOUND.peer_is_shell = by_shell and not problem
     if problem:
         s.close()
         raise Unreachable(problem)
@@ -788,6 +793,7 @@ def through_the_shell(name, method, params, token, timeout):
     answered = (reply.get("result") or {}).get("reply") if isinstance(reply, dict) else None
     if not isinstance(answered, dict):
         raise Unreachable("%s is not open for you: the shell did not carry the call" % name)
+    _BOUND.answered_by_shell = False    # carried by the shell, said by the window
     return answered
 
 
