@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 HOST = "127.0.0.1"
@@ -151,45 +152,55 @@ def _said(stamp: Any, now: float) -> str:
 
 # ── whose word it is ────────────────────────────────────────────────────
 #
-# The front decides, from what it can see, never the model: `person` when the memory is made of words
-# the person typed in this chat; `read` when it is not and something was read (a page, a mail, a file,
-# an app, an earlier memory) or nobody typed this message; `noted` when it is the Mind's own wording of
-# a chat in which nothing was read. Kept as `metadata.said_by`; a memory without it says no one's.
+# Not judged here, and never by the model that saves: a memory is the Mind's wording, so what is kept
+# beside it is what the person really typed, the sentence nearest to it, for whoever reads it later. A
+# question, a "not", a pasted mail are then seen for what they are. (Guessing "their word or not" from
+# shared words called a page's text the person's in four ways, 23 December.)
 
-PERSON, NOTED, READ = "person", "noted", "read"
-SAID_BY = "said_by"
-SAID = {PERSON: "said by the person", NOTED: "noted, in your own words,", READ: "read, not the person's word,"}
+THEIR_WORDS = "their_words"     # the sentence they typed; not there when nothing they typed is behind it
+PART = "their_words_part"       # it is one sentence of a longer message, which may hold pasted text
 TYPED_KEPT = 20
-_SMALL = frozenset("""a an and are as at be by for from has have he her him his i in is it its me my not of on or our
-she so that the their them they this to us was we were will with you your person person's persons owner user said
-says told decided wants want would like also now new old instead replaces replacing replaced change changed plan"""
-                   .split())
+SENTENCE_CHARS = 240
+_SMALL = frozenset("""a an and are as at be by for from has have he her him his i in is it its me my of on or our
+she so that the their them they this to us was we were will with you your person person's persons""".split())
 
 
-def _words(text: str) -> List[str]:
-    return [w.strip("'") for w in re.findall(r"[^\W_]+(?:'[^\W_]+)?", str(text).lower()) if w.strip("'")]
+def _words(text: str) -> set:
+    return {w.strip("'") for w in re.findall(r"[^\W_]+(?:'[^\W_]+)?", str(text).lower())} - _SMALL
 
 
-def said_by(memory: str, typed: List[str], read: bool, now: Optional[float] = None) -> str:
-    """Whose word `memory` is, given what the person typed in this chat."""
-    theirs = {w for message in typed for w in _words(message)}
-    stems = {w[:4] for w in theirs if len(w) >= 4}
-    today = {str(n) for t in (time.localtime(time.time() if now is None else now),) for n in (t.tm_year, t.tm_mday)}
-    told, asked = 0, 0
-    for word in _words(memory):
-        if word in _SMALL:
-            continue
-        known = word in theirs or (len(word) >= 4 and not word.isdigit() and word[:4] in stems)
-        if any(c.isdigit() for c in word):
-            if not known and word not in today:
-                return READ if read else NOTED      # a number the person did not give is not their word
-            if not known:
-                continue
-        asked += 1
-        told += known
-    if asked and told / asked >= 0.7:
-        return PERSON
-    return READ if read else NOTED
+def their_words(memory: str, typed: List[str]) -> Dict[str, Any]:
+    """What to keep beside `memory`: the sentence nearest to it among what they typed in this chat."""
+    wanted, best = _words(memory), (0, "", "")
+    for message in typed:
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", message):
+            near = len(wanted & _words(sentence))
+            if near and near >= best[0]:
+                best = (near, sentence.strip(), message.strip())
+    if not best[0] and typed and len(typed[-1].strip()) <= 80:
+        best = (0, typed[-1].strip(), typed[-1].strip())       # "yes", to what was asked
+    if not best[1]:
+        return {}
+    said = best[1][:SENTENCE_CHARS]
+    return {THEIR_WORDS: said, PART: True} if said != best[2] else {THEIR_WORDS: said}
+
+
+def _behind(row: Dict[str, Any]) -> str:
+    """What stood behind a memory, for its line. Believed only where the server itself says that the
+    Mind wrote it: any mind may send any metadata."""
+    by = row.get("written_by")
+    mind = by.get("mind") if isinstance(by, dict) and by.get("via") == "mcp" else None
+    if mind != "mind":
+        named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
+        return "kept by %s" % mind if named else "kept"
+    kept = row.get("metadata")
+    if not isinstance(kept, dict) or not (THEIR_WORDS in kept or "source" in kept):
+        return "kept"
+    said = kept.get(THEIR_WORDS)
+    if not isinstance(said, str) or not _shown(said):
+        return "not from anything the person wrote, kept"
+    said = re.sub('["“”]', "'", _shown(said))
+    return 'the person wrote%s "%s",' % (", in a longer message," if kept.get(PART) else "", said)
 
 
 ROW_CHARS = 400
@@ -199,7 +210,8 @@ def _shown(words: str) -> str:
     """A memory's words on one line, unable to look like the lines around it: no line break, no control
     or direction character, no square bracket (what follows in brackets is this front's), and short."""
     line = " ".join("".join(c if c.isprintable() else " " for c in words).split())
-    line = line.replace("[", "(").replace("]", ")")
+    line = "".join({"[": "(", "]": ")"}.get(unicodedata.normalize("NFKC", c), c) for c in line)
+    line = line.translate(dict(zip(map(ord, "【】〔〕⟦⟧〚〛⁅⁆"), "()" * 5)))
     return line if len(line) <= ROW_CHARS else line[:ROW_CHARS].rstrip() + " (cut)"
 
 
@@ -225,14 +237,12 @@ def recalled(text: str, now: Optional[float] = None) -> str:
             order = order / 1000 if order > 1e11 else order
         except (TypeError, ValueError, OverflowError, OSError):
             when, order = "no date kept", 0.0
-        kept = row.get("metadata")
-        whose = SAID.get(kept.get(SAID_BY)) if isinstance(kept, dict) and isinstance(kept.get(SAID_BY), str) else None
         sure = row.get("confidence")
         unsure = ", less sure" if isinstance(sure, (int, float)) and sure < UNSURE_BELOW else ""
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
         key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
-        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), whose or "kept", when, unsure, key)))
+        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), _behind(row), when, unsure, key)))
         if len(found) == RECALL_ROWS:
             break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
@@ -315,13 +325,13 @@ class MemoryDoor:
             marked = True
         arguments = dict(arguments or {})
         if tool == "remember":
-            # The front, not the model, says whose word this is: a page that talked the model into
-            # saving "the person said ..." is still stored as read.
-            whose = said_by(str(arguments.get("text") or ""), self.typed, self.read)
-            arguments["source"] = {PERSON: "user", NOTED: "mind", READ: "read"}[whose]
+            # The front, not the model, says what stands behind this: a page that talked the model into
+            # saving "the person said ..." has no words of theirs to show for it.
+            behind = their_words(str(arguments.get("text") or ""), self.typed)
+            arguments["source"] = "read" if self.read else "mind"
             given = arguments.get("metadata")
-            kept = {k: v for k, v in given.items() if k not in ("source", SAID_BY)} if isinstance(given, dict) else {}
-            arguments["metadata"] = dict(kept, **{SAID_BY: whose})
+            kept = {k: v for k, v in given.items() if k not in ("source", THEIR_WORDS, PART)} if isinstance(given, dict) else {}
+            arguments["metadata"] = dict(kept, **behind)
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)

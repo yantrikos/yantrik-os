@@ -997,6 +997,7 @@ class Harness:
 
     def __init__(self, id: str, name: str, handler: Handler, detail: Optional[str] = None,
                  tools: bool = False, memory: bool = False, address: Optional[str] = None,
+                 handover_context: bool = False,
                  log: Optional[Callable[[str], None]] = None,
                  heartbeat_seconds: float = HEARTBEAT_SECONDS,
                  poll_interval: float = POLL_INTERVAL,
@@ -1008,6 +1009,8 @@ class Harness:
         self.detail = detail
         self.tools = tools
         self.memory = memory
+        # The hand-over from another mind comes in the context, not in front of the person's words.
+        self.handover_context = handover_context
         # None means "find it each time we attach", so a harness started before the desktop
         # picks it up when it appears.
         self.address = address
@@ -1199,6 +1202,8 @@ class Harness:
                                   "conversations": bool(getattr(self.handler, "conversations", False))}
         if self.detail:
             params["detail"] = self.detail
+        if self.handover_context:
+            params["handover_context"] = True
         if self.id == "pi":
             params["turn_leases"] = 1
         self._asked_resume = self._resume_list()

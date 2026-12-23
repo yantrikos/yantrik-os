@@ -199,7 +199,7 @@ def _die_with_the_launcher():
         pass
 
 
-def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=time.monotonic, info=None):
+def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=time.monotonic, info=None, stop=None):
     """Run every command, as one: either ending ends the other, and a stop ends both.
 
     `commands` is a list of (name, argv, env). Returns the exit status the launcher should leave
@@ -207,11 +207,12 @@ def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=tim
     0, because a process that was meant to run forever ended). The unit restarts it either way.
     Both get SIGTERM at once and `grace` seconds, together, before SIGKILL; none is left behind.
     `info`, if given, says how it ended: `asked` for a stop, `ended` naming the process that ended
-    or could not start.
+    or could not start. `stop`, if given, is the caller's own `{"asked": bool}`, so that a stop that
+    came just before this one's handlers were in place is seen here too.
     """
     info = {} if info is None else info
     procs = []
-    stop = {"asked": False}
+    stop = {"asked": False} if stop is None else stop
 
     def asked(_signo, _frame):
         stop["asked"] = True
@@ -322,27 +323,27 @@ def run_plain(env, args, clock=time.monotonic, pause=1.0, execve=os.execve):
         return engine_alone("YANTRIK_MIND_FRONT=plain, and there is no front at %s" % FRONT)
     failures = []
     # A stop that comes between two runs, when `supervise` has no handler in place, is a stop too.
-    stop = []
+    stop = {"asked": False}
     for signo in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(signo, lambda _s, _f: stop.append(True))
+        signal.signal(signo, lambda _s, _f: stop.update(asked=True))
     while True:
-        if stop:
+        if stop["asked"]:
             return 0
         info = {}
         code = supervise([
             ("the engine", [MIND] + args, engine_env(env)),
             ("the front", [PYTHON, "-I", FRONT], front_env(env)),
-        ], info=info)
+        ], info=info, stop=stop)
         if info.get("asked") or info.get("ended") != "the front":
             return code
         now = clock()
         failures = [t for t in failures if now - t < FRONT_WINDOW_LONG] + [now]
         for limit, window in ((FRONT_FAILURES, FRONT_WINDOW), (FRONT_FAILURES_LONG, FRONT_WINDOW_LONG)):
             lately = sum(1 for t in failures if now - t < window)
-            if lately >= limit:
+            if lately >= limit and not stop["asked"]:
                 return engine_alone("the front ended %d times within %d seconds" % (lately, window))
         until = time.monotonic() + pause
-        while not stop and time.monotonic() < until:
+        while not stop["asked"] and time.monotonic() < until:
             time.sleep(0.05)
 
 
