@@ -89,6 +89,20 @@ pub(crate) const OPENS_BY_PATH: &[(&str, &str, &str, &str)] = &[
     ("yantrik-presentation", "presentation", "open", "path"),
 ];
 
+/// The local file types the browser's `go` opens (`WEB_TYPES` in its `local_files.py`; a test holds
+/// the two together). A type not here, a PDF among them, is refused by `go`, so a Mind is not sent there.
+pub(crate) const BROWSER_GO_TYPES: &[&str] = &[
+    ".html", ".htm", ".xhtml", ".svg", ".txt", ".md", ".css", ".js", ".mjs", ".json", ".map", ".xml", ".csv", ".png",
+    ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".wasm", ".mp3",
+    ".ogg", ".wav", ".mp4", ".webm",
+];
+
+/// Whether the browser's `go` opens a local file named `path`, by its type.
+fn browser_go_opens(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    BROWSER_GO_TYPES.iter().any(|t| lower.ends_with(t))
+}
+
 /// The act a Mind may use in place of a window: surface, act, argument.
 type Way = (&'static str, &'static str, &'static str);
 
@@ -129,7 +143,10 @@ pub fn may_open_file(handler: Handler, installed: &[DesktopEntry]) -> Result<(),
 /// What a Mind's `files_open` by whole path is told, in one sentence: the act of its own that opens
 /// this file, from the same rule that refuses it, or that the person can open it from Files.
 pub fn refusal_for_path(handler: Handler, installed: &[DesktopEntry], path: &str) -> String {
-    match decide(handler, installed).1 {
+    let way = decide(handler, installed).1;
+    // The browser's `go` opens a local file only of the types it lists: for a PDF it is no way.
+    let way = way.filter(|(surface, ..)| *surface != "browser" || browser_go_opens(path));
+    match way {
         Some((surface, act, arg)) => format!(
             "files_open opens a window for the person, not for you; to open `{path}` use os_act {surface} `{act}` {arg}={path}"
         ),

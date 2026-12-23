@@ -11529,6 +11529,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-file-find"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "yantrik-ipc-contracts",
+]
+
+[[package]]
 name = "yantrik-file-follow"
 version = "0.1.0"
 dependencies = [
@@ -12193,6 +12204,7 @@ dependencies = [
  "yantrik-chat",
  "yantrik-companion",
  "yantrik-door",
+ "yantrik-file-find",
  "yantrik-foundation",
  "yantrik-gateway",
  "yantrik-harness",

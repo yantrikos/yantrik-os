@@ -10,7 +10,7 @@
 //!
 //! A Mind is never let through the app rule (`agent_verdict`: no window of any kind, #942, #953,
 //! #978); a whole path changes nothing there. What it gets is one sentence naming the act of its own
-//! that opens this file (the editor's `open path`, the image viewer's, the browser's `go`), taken from
+//! that opens this file (the editor's `open path`, the image viewer's, the browser's `go` for the types it opens: a web page or SVG, not a PDF), taken from
 //! the rule that refuses (`yantrik_shell_core::agent_open::refusal_for_path`), or that the person can
 //! open it from Files. The folder is judged first, so that sentence says nothing of a folder it may
 //! not see.
@@ -227,7 +227,7 @@ mod tests {
             ("f.mp4", &["the person can open it from Files"]),
             ("f.html", &["os_act browser `go` url="]),
             ("f.svg", &["os_act browser `go` url="]),
-            ("f.pdf", &["os_act browser `go` url="]),
+            ("f.pdf", &["the person can open it from Files"]),
             ("f.odt", &["the person can open it from Files"]),
             ("f.docx", &["the person can open it from Files"]),
             ("f.csv", &["os_act editor `open` path="]),

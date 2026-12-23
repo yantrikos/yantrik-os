@@ -199,8 +199,17 @@ fn a_refused_file_is_pointed_at_the_act_that_may_open_it_or_at_the_person() {
     let s = say(Handler::ImageViewer);
     assert!(s.contains("image-viewer") && s.contains("`open`") && s.contains("path=~/x/f"), "{s}");
     // A web page, svg or pdf: the browser's `go`.
-    let s = say(Handler::Browser);
-    assert!(s.contains("browser") && s.contains("`go`") && s.contains("url=~/x/f"), "{s}");
+    let s = refusal_for_path(Handler::Browser, &all, "~/x/f.html");
+    assert!(s.contains("browser") && s.contains("`go`") && s.contains("url=~/x/f.html"), "{s}");
+    // A PDF is not a type the browser's `go` opens for a local file: it is the person's, from Files.
+    for name in ["~/x/f.pdf", "~/x/F.PDF", "~/x/f.pdf.bak", "~/x/f", "~/x/f.docx"] {
+        let s = refusal_for_path(Handler::Browser, &all, name);
+        assert!(s.contains("the person can open it from Files") && !s.contains("os_act") && !s.contains("`go`"), "{name}: {s}");
+    }
+    for name in ["~/x/f.html", "~/x/F.HTM", "~/x/f.svg", "~/x/f.xhtml", "~/x/f.png"] {
+        let s = refusal_for_path(Handler::Browser, &all, name);
+        assert!(s.contains("browser") && s.contains("`go`") && s.contains(&format!("url={name}")), "{name}: {s}");
+    }
     // Framework apps that take a path.
     for (id, surface) in [("yantrik-document-editor", "documents"), ("yantrik-spreadsheet", "spreadsheet"),
                           ("yantrik-presentation", "presentation"), ("yantrik-text-editor", "editor")] {
@@ -246,4 +255,18 @@ fn every_act_a_refusal_points_at_is_on_that_apps_own_surface() {
         let app = framework::by_program(program).expect(program);
         assert_eq!(app.id, *surface, "{program}");
     }
+}
+
+// What the browser's `go` opens for a local file is what its own source says, not a second guess.
+#[test]
+fn the_types_the_browsers_go_opens_are_the_types_its_own_source_lists() {
+    let src = include_str!("../../../apps/browser/yantrik_browser/local_files.py");
+    let set = &src[src.find("WEB_TYPES = {").unwrap() + "WEB_TYPES = {".len()..];
+    let set = &set[..set.find('}').unwrap()];
+    let mut theirs: Vec<&str> = set.split('"').skip(1).step_by(2).collect();
+    let mut ours: Vec<&str> = BROWSER_GO_TYPES.to_vec();
+    theirs.sort_unstable();
+    ours.sort_unstable();
+    assert_eq!(ours, theirs);
+    assert!(!ours.contains(&".pdf"), "go refuses a local pdf");
 }

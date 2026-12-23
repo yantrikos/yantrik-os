@@ -648,11 +648,15 @@ mod text_tests {
         }
         let notes = include_str!("../../../apps/notes/src/tests/parity.rs");
         assert!(notes.contains("name: \"new_note\"") && notes.contains("(\"title\", true"), "new_note takes a title");
-        let calendar = include_str!("../../../services/calendar-service/src/main.rs");
-        for arg in ["title", "start", "end"] {
-            assert!(calendar.contains(&format!("Param::text(\"{arg}\")")), "add_event {arg}");
+        // `os_act calendar add_event` is the Calendar app's own action: title, date and time, not the
+        // calendar service's start and end (which it refuses).
+        let calendar = include_str!("../../../apps/calendar/src/intents/writing.rs");
+        let declared = &calendar[calendar.find("Action::new(\"add_event\"").expect("calendar add_event")..];
+        let declared = &declared[..declared.find("|a| Ok(Command::Add").unwrap()];
+        for arg in ["title", "date", "time", "reminder_minutes"] {
+            assert!(declared.contains(&format!("(\"{arg}\")")), "add_event {arg}");
         }
-        assert!(calendar.contains("add_event"), "calendar add_event");
+        assert!(line.contains("add_event title, date, time") && !line.contains("start, end"), "{line}");
     }
 }
 

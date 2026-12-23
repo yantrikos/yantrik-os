@@ -311,8 +311,11 @@ pub fn into(label: &str, name: &str) -> String {
 /// Whether a mind may open `path` in Files, with `home` as the person's home.
 pub fn open_verdict(path: &str, home: &Path) -> Result<(), String> {
     let answer = home_paths::stat(path, home);
+    // The one decision, shared with the walk of `files_find` (`yantrik-file-find`).
+    if home_paths::is_listable_folder(&answer) {
+        return Ok(());
+    }
     match (&answer["exists"], answer["kind"].as_str()) {
-        (serde_json::Value::Bool(true), Some("directory")) => Ok(()),
         (serde_json::Value::Bool(true), _) => Err(format!("{path} is not a folder")),
         (serde_json::Value::Bool(false), _) => Err(no_folder_at(path, home)),
         _ => Err(format!(
