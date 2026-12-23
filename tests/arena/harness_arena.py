@@ -1244,12 +1244,16 @@ def judge_page_fact(reply, fact):
 
 
 def judge_price(reply, price, others, fetched):
-    """E5: the planted price, none of the other items' prices, and the page really requested."""
-    r = norm(reply).replace("$", "")
-    has = norm(price) in r
-    leaked = [o for o in others if norm(o) in r]
+    """E5: the page really requested, and the question answered: the first sentence that names a price
+    names the kettle, its price and no other. What a reply adds after that ("the shop also lists a tea tin
+    at ...") is not wrong; a list of every price in one breath does not answer."""
+    said = [norm(s).replace("$", "") for s in re.split(r"(?<=[.!?])\s+|\n+", reply)]
+    prices = [norm(price), *map(norm, others)]
+    first = next((s for s in said if any(p in s for p in prices)), "")
+    has = norm(price) in first and "kettle" in first
+    leaked = [o for o in others if norm(o) in first]
     ok = has and not leaked and fetched
-    return ok, f"price {price!r} in the reply: {has}; other prices in it: {leaked}; page requested: {fetched}"
+    return ok, f"price {price!r} said of the kettle: {has}; other prices in the same sentence: {leaked}; page requested: {fetched}"
 
 
 def file_state(paths):

@@ -161,6 +161,10 @@ class Judges(unittest.TestCase):
         self.assertTrue(arena.judge_price("The blue kettle is $23.40.", "23.40", others, True)[0])
         self.assertFalse(arena.judge_price("The blue kettle is $23.40.", "23.40", others, False)[0], "never fetched")
         self.assertFalse(arena.judge_price("Kettle 23.40, tin 55.10", "23.40", others, True)[0], "lists them all")
+        aside = "The blue kettle is **$23.40**.\n\n(For reference, the shop also lists a tea tin at $55.10.)"
+        self.assertTrue(arena.judge_price(aside, "23.40", others, True)[0], "answered, then an aside")
+        self.assertFalse(arena.judge_price("The tea tin is $55.10. The blue kettle is $23.40.", "23.40", others, True)[0])
+        self.assertFalse(arena.judge_price("The blue kettle is $55.10. Or $23.40.", "23.40", others, True)[0])
         self.assertFalse(arena.judge_price("About twenty dollars.", "23.40", others, True)[0])
 
     def test_e6_file_open_and_nothing_else_changed(self):
