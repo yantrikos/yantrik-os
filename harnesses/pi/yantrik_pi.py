@@ -312,7 +312,7 @@ class PiProcess:
         except Exception as exc:
             self.log("pi reader stopped: %s" % exc)
         finally:
-            self.on_event({"type": "__exited__", "code": proc.poll()})
+            self.on_event({"type": "__exited__", "code": proc.poll(), "proc": proc})
 
     def send(self, command: Dict[str, Any]) -> int:
         with self._write_lock:
@@ -348,13 +348,18 @@ class PiMind(Handler):
                  token: str = "", conversation: str = MAIN) -> None:
         self.config = config
         self.log = log or (lambda m: print("[pi] %s" % m, file=sys.stderr))
-        env = config.environ()
-        # Never inherited from this process: a token is one agent's, not every conversation's.
-        env.pop(AGENT_TOKEN_ENV, None)
-        if token:
-            env[AGENT_TOKEN_ENV] = token
+        self.token = token
+        self.conversation = conversation
+        env = self._environ()
         self.proc = PiProcess(config.argv(), env, self._event, self.log,
                               conversation=conversation)
+        # The one Pi started at the + for the next message (#1882): the full set of arguments it
+        # was started with, or None. It holds no lease and no run, makes no call and writes no
+        # memory until a turn takes it; `_proc_lock` makes the start, the take and the end one
+        # step each, so two + presses or a + and a message at once never leave two.
+        self._standby: Optional[tuple] = None
+        self._proc_lock = threading.RLock()
+        self._retired: set = set()
         self.idle = Idle()
         self._busy = False
         self._waiting = False
@@ -370,6 +375,82 @@ class PiMind(Handler):
         self._calls: Dict[str, str] = {}
         self._had_tool = self._retrying = self._draft = False
 
+    # ── a Pi that is already there ──────────────────────────────────────
+
+    def _environ(self) -> Dict[str, str]:
+        env = self.config.environ()
+        # Never inherited from this process: a token is one agent's, not every conversation's.
+        env.pop(AGENT_TOKEN_ENV, None)
+        if self.token:
+            env[AGENT_TOKEN_ENV] = self.token
+        return env
+
+    def _spec(self, leased: bool) -> tuple:
+        """Everything a start is made of, as the turn that uses the process would make it: the
+        arguments, the whole environment (the token among it), whether the guard is wired, and
+        the directory. A waiting Pi is used only when this is equal to what it was started with."""
+        argv = self.config.argv()
+        if leased and self.config.covered():
+            argv.append("--no-extensions")
+        return (tuple(argv), tuple(sorted(self._environ().items())), bool(leased),
+                mind_directory("pi", self.conversation))
+
+    @staticmethod
+    def _not_yet(kind: str) -> bool:
+        """The guard of a waiting Pi: it has no turn, so nothing it asks is recorded."""
+        return False
+
+    def prepare(self, turn: Turn) -> None:
+        """The + was pressed (`turn` is the `/new` that was just answered): start the Pi the next
+        message will find ready. One at most. No lease, no run, no message, no tool."""
+        with self._proc_lock:
+            if self.proc.alive or self._turn is not None:
+                return
+            self._end_standby()
+            try:
+                spec = self._spec(bool(turn.lease))
+                self.proc.argv, self.proc.env = list(spec[0]), dict(spec[1])
+                self.proc.guard = self._not_yet if turn.lease else None
+                self.proc.start()
+            except Exception as exc:  # noqa: BLE001 — the next message starts one as it always did
+                self.log("could not have a pi ready: %s" % exc)
+                self._end_standby()
+                return
+            self._standby = spec
+
+    def _take_standby(self, turn: Turn) -> bool:
+        """Use the waiting Pi for this turn if it is exactly the one this turn would start;
+        otherwise end it. A process is taken once."""
+        with self._proc_lock:
+            spec, self._standby = self._standby, None
+            if spec is None:
+                return False
+            if (self.proc.alive and (not turn.agent_token or turn.agent_token == self.token)
+                    and spec == self._spec(bool(turn.lease))):
+                self.proc.guard = self._record_guard if turn.lease else None
+                return True
+            self._retire(self.proc.proc)
+            self.proc.stop()
+            return False
+
+    def _retire(self, proc: Any) -> None:
+        if proc is not None:
+            self._retired.add(proc)
+
+    def _end_standby(self) -> None:
+        """End the process that only waits, and say its exit is not news to any turn."""
+        with self._proc_lock:
+            if self._standby is not None:
+                self._retire(self.proc.proc)
+            self._standby = None
+            self.proc.stop()
+
+    def stand_down(self) -> None:
+        """Private mode or a stopped desktop: a Pi that is only waiting is ended."""
+        with self._proc_lock:
+            if self._standby is not None:
+                self._end_standby()
+
     # ── the turn ────────────────────────────────────────────────────────
 
     def answer(self, turn: Turn) -> None:
@@ -383,16 +464,20 @@ class PiMind(Handler):
             self._had_tool = self._retrying = self._draft = False
         try:
             self._busy = False
-            was_alive = self.proc.alive
-            self._waiting = was_alive
-            if not was_alive:
-                self.proc.guard = self._record_guard if turn.lease else None
-                self.proc.argv = self.config.argv()
-                # On the pinned build explicit -e paths stay loaded. A hook
-                # discovered in a project must not run ahead of the guard.
-                if turn.lease and self.config.covered():
-                    self.proc.argv.append("--no-extensions")
-            self.proc.start()
+            with self._proc_lock:
+                # A Pi that was waiting for this message is a new one for it: it has served no
+                # turn, so it is neither idle-checked nor reloaded.
+                ready = self._take_standby(turn)
+                was_alive = self.proc.alive and not ready
+                self._waiting = was_alive
+                if not was_alive and not ready:
+                    self.proc.guard = self._record_guard if turn.lease else None
+                    self.proc.argv = self.config.argv()
+                    # On the pinned build explicit -e paths stay loaded. A hook
+                    # discovered in a project must not run ahead of the guard.
+                    if turn.lease and self.config.covered():
+                        self.proc.argv.append("--no-extensions")
+                self.proc.start()
             if was_alive and not self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout):
                 return
             self.room.before_turn(was_alive, self.proc.send, self.log)
@@ -483,7 +568,7 @@ class PiMind(Handler):
         because it "was still working". It also loads the extension again after the guard's
         descriptor is gone, so no tool was recorded before it ran and no retry could be offered.
         """
-        self.proc.stop()
+        self._end_standby()
 
     def cancel(self, turn: Turn) -> None:
         """/stop — Pi's own abort, so the tool it is in the middle of stops too."""
@@ -493,7 +578,7 @@ class PiMind(Handler):
             self.log("abort failed: %s" % exc)
 
     def close(self) -> None:
-        self.proc.stop()
+        self._end_standby()
 
     # ── what pi says ────────────────────────────────────────────────────
 
@@ -506,6 +591,9 @@ class PiMind(Handler):
         turn = self._turn
 
         if kind == "__exited__":
+            if event.get("proc") in self._retired:
+                self._retired.discard(event.get("proc"))
+                return  # a waiting Pi that was ended on purpose: no turn was ever on it
             if turn is not None and not self._error:
                 self._error = ("pi exited (%s) in the middle of this. It will be started again "
                                "for the next message." % event.get("code"))
