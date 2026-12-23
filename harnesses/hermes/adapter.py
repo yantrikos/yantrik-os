@@ -54,6 +54,7 @@ from .questions import QuestionsMixin, _approval_pending, _question_pending
 from .stop import StopMixin
 from .leases import LeaseMixin
 from .chats import LENS_CHAT, Threads, chat_id_for
+from .notes import notes_before
 
 logger = logging.getLogger(__name__)
 
@@ -457,6 +458,10 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             if session_key in self._active_sessions:
                 await self._while_busy(event, turn, session_key)
                 return
+            # Not with a command, nor with a message to a busy Hermes: that one may be the answer
+            # to its question, and is passed on as the person's words alone.
+            if not _command_of(text):
+                event.text = notes_before(assignment.get("context"), text)
             await self.handle_message(event)
         except Exception as exc:
             logger.exception("[yantrik] turn %s failed to dispatch", turn_id)
