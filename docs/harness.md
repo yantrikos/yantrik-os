@@ -624,7 +624,8 @@ POST /v1/chat/completions    → OpenAI chat completions; "stream": true streams
   gateway believes it only for a run in flight under, or cut for, the harness whose token made the call;
   it grants nothing, is not sent to the provider and is not logged. A cut remembers the attempt in the
   label of the call that was cut: a labelled request of that turn with the same or a lower attempt is
-  refused, also after the new attempt was claimed; a higher one is the new attempt's and clears the mark.
+  refused, also after the new attempt was claimed; a higher one is the new attempt's and passes, while a late
+  request of the old one stays refused.
   Labels are compared with labels only, never with a lease's generation. A request without a label is a
   helper's only for a run that has already sent a labelled one (no clock); otherwise the person's words
   (the message's end) decide, as for Pi. A tool result marks a run as acted only for the run's own request.

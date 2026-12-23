@@ -449,10 +449,10 @@ fn the_runs_own_words_are_found_in_any_shape() {
     let cancel = handle();
     let (_, _done) = h.model_call_labelled("hermes", Some("held"), Some(1), cancel.clone()).unwrap().unwrap();
     let is_goal = h.goal_words(&cancel).expect("the call is known");
-    for text in ["held", HERMES_SHAPES[0], HERMES_SHAPES[1]] {
+    for text in ["held", "held  ", "held\r\nnote", HERMES_SHAPES[0], HERMES_SHAPES[1]] {
         assert!(is_goal(text), "{text:?}");
     }
-    for text in ["", "hel", "Write a title", "the held ones", HERMES_SHAPES[2]] {
+    for text in ["", "hel", "Write a title", "the held ones", "Status: held, clock changed", "held up", HERMES_SHAPES[2]] {
         assert!(!is_goal(text), "{text:?}");
     }
     assert!(h.goal_words(&handle()).is_none(), "a call the host does not know");

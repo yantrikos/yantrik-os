@@ -100,13 +100,19 @@ fn suffix_is((len, digest): (usize, [u8; 32]), user: &str) -> bool {
 
 /// Whether a user message holds the turn's words: at its start, after a line break or after a colon
 /// and a space (Hermes puts recalled memory after the words, and a reset's preface before them).
+/// The words end their line: "ok" is not in "Status: ok, clock changed".
 fn holds_goal((len, digest): (usize, [u8; 32]), text: &str) -> bool {
     let bytes = text.as_bytes();
     if len == 0 || bytes.len() < len {
         return false;
     }
+    let ends = |end: usize| {
+        let rest = &bytes[end..];
+        matches!(rest.first(), None | Some(b'\n')) || rest.starts_with(b"\r\n") || rest.trim_ascii().is_empty()
+    };
     (0..=bytes.len() - len).any(|start| {
-        (start == 0 || bytes[start - 1] == b'\n' || (start >= 2 && &bytes[start - 2..start] == b": "))
+        ends(start + len)
+            && (start == 0 || bytes[start - 1] == b'\n' || (start >= 2 && &bytes[start - 2..start] == b": "))
             && <[u8; 32]>::from(Sha256::digest(&bytes[start..start + len])) == digest
     })
 }

@@ -23,6 +23,45 @@ fn keep_alives_and_empty_chunks_are_not_an_answer() {
 }
 
 #[test]
+fn a_usage_event_is_the_end_only_after_an_answer_and_with_nothing_after_it() {
+    let usage = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n";
+    let mut scan = Scan::default();
+    assert!(scan.feed(usage) && !scan.finished, "nothing was answered yet");
+    scan.feed(delta("1").as_bytes());
+    assert!(!scan.finished, "text after a usage event, then a cut");
+    scan.feed(usage);
+    assert!(scan.finished, "text, then usage: complete");
+    scan.feed(delta("2").as_bytes());
+    assert!(!scan.finished, "more text takes it back");
+    scan.feed(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+    scan.feed(usage);
+    scan.feed(delta("3").as_bytes());
+    assert!(scan.finished, "a finish reason is never taken back");
+}
+
+#[test]
+fn only_a_finish_reason_that_says_something_is_a_finish() {
+    for reason in ["false", "true", "0", "\"\"", "null", "{}"] {
+        let mut scan = Scan::default();
+        scan.feed(delta("1").as_bytes());
+        scan.feed(format!("data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":{reason}}}]}}\n\n").as_bytes());
+        assert!(!scan.finished, "{reason}");
+    }
+}
+
+#[test]
+fn text_in_parts_and_in_a_long_event_was_shown() {
+    let mut scan = Scan::default();
+    assert!(scan.feed(b"data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[]}]}}]}\n\n"));
+    assert!(!scan.shown, "a thinking part is nothing shown");
+    scan.feed(b"data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"1\"}]}}]}\n\n");
+    assert!(scan.shown);
+    let mut scan = Scan::default();
+    scan.feed(delta(&"a".repeat(200 * 1024)).as_bytes());
+    assert!(scan.shown, "an event over 64 KB");
+}
+
+#[test]
 fn a_tool_call_is_remembered() {
     let mut scan = Scan::default();
     assert!(scan.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n"));
@@ -455,9 +494,9 @@ fn a_labelled_request_is_its_runs_whatever_its_text_says() {
         // A request without a label is not this run's by its words: the mark is a labelled one.
         assert!(!cuts.is_marked("hermes", None, None, &goal), "{shape}: a helper of a labelled run passes");
         assert!(!cuts.is_marked("hermes", Some((8, 1)), None, &goal), "{shape}");
-        // The run's later attempt (a higher one in the label) clears it.
+        // The run's later attempt (a higher one in the label) passes; a late older one still does not.
         assert!(!cuts.is_marked("hermes", None, Some(label(7, 2)), &goal), "{shape}");
-        assert!(!cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "{shape}: cleared");
+        assert!(cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "{shape}: 7.1 after 7.2 was sent");
     }
 }
 
@@ -486,9 +525,11 @@ fn a_late_older_attempt_is_refused_also_after_the_new_attempt_was_claimed_and_th
     assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal), "and again");
     // The same attempt is the same call asked again.
     assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal));
-    // 7.2 still passes afterwards, and clears the mark.
-    assert!(!cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 2)), &goal), "7.2 passes");
-    assert!(!cuts.has_run("hermes", 7), "and clears the mark");
+    // 7.2 still passes afterwards, every time; 7.1 is refused also between its requests.
+    for _ in 0..3 {
+        assert!(!cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 2)), &goal), "7.2 passes");
+        assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal), "7.1 after 7.2's request");
+    }
     // A lower attempt than the one cut is refused too.
     cuts.mark("hermes", &goal, Some((7, 3)), Some(label(7, 3)));
     assert!(cuts.is_marked("hermes", None, Some(label(7, 2)), &goal));

@@ -103,11 +103,13 @@ struct Line {
     /// `finish_reason` or `[DONE]`: the provider said the answer is complete. Recorded on its own,
     /// whatever else the same chunk carries.
     finish: bool,
+    /// A usage event alone: the end, if something was answered before it and nothing comes after.
+    usage: bool,
 }
 
 fn classify(line: &[u8]) -> Line {
     let line = line.trim_ascii();
-    let some = |answer, tool, finish| Line { answer, shown: false, tool, finish };
+    let some = |answer, tool, finish| Line { answer, shown: false, tool, finish, usage: false };
     if line.is_empty() || line[0] == b':' {
         return Line::default();
     }
@@ -124,16 +126,19 @@ fn classify(line: &[u8]) -> Line {
         return some(true, false, false);
     }
     let Some(choice) = v["choices"].as_array().and_then(|c| c.first()) else {
-        // A usage-only chunk ends the stream; an object with nothing in it is an empty chunk.
-        return if v["usage"].is_null() { Line::default() } else { some(true, false, true) };
+        // An object with nothing in it is an empty chunk.
+        return if v["usage"].is_null() { Line::default() } else { Line { usage: true, ..some(true, false, false) } };
     };
     let delta = &choice["delta"];
     let tool = !delta["tool_calls"].is_null() || !delta["function_call"].is_null();
     let said = |k: &str| delta[k].as_str().is_some_and(|s| !s.is_empty());
-    let shown = said("content") || said("refusal");
-    let thinking = said("reasoning_content") || said("reasoning");
-    // An empty string is no finish.
-    let finish = choice["finish_reason"].as_str().map_or(!choice["finish_reason"].is_null(), |r| !r.is_empty());
+    // Some providers send the text as a list of parts.
+    let parts = delta["content"].as_array();
+    let text_part = |p: &Value| p["text"].as_str().is_some_and(|s| !s.is_empty());
+    let shown = said("content") || said("refusal") || parts.is_some_and(|p| p.iter().any(text_part));
+    let thinking = said("reasoning_content") || said("reasoning") || parts.is_some_and(|p| !p.is_empty());
+    // Only a reason that says something is a finish.
+    let finish = choice["finish_reason"].as_str().is_some_and(|r| !r.is_empty());
     Line { shown: shown || tool, ..some(tool || shown || thinking || finish, tool, finish) }
 }
 
@@ -144,6 +149,8 @@ pub(crate) struct Scan {
     pub tools: bool,
     pub shown: bool,
     pub finished: bool,
+    /// `finished` rests on a usage event only: more of the answer takes it back.
+    by_usage: bool,
 }
 
 impl Scan {
@@ -151,7 +158,7 @@ impl Scan {
     pub fn feed(&mut self, bytes: &[u8]) -> bool {
         let mut answered = false;
         for part in bytes.split_inclusive(|b| *b == b'\n') {
-            self.carry.extend_from_slice(&part[..part.len().min(64 * 1024 - self.carry.len().min(64 * 1024))]);
+            self.carry.extend_from_slice(&part[..part.len().min(MAX_EVENT - self.carry.len().min(MAX_EVENT))]);
             if !part.ends_with(b"\n") {
                 continue;
             }
@@ -159,7 +166,16 @@ impl Scan {
             answered |= line.answer;
             self.shown |= line.shown;
             self.tools |= line.tool;
-            self.finished |= line.finish;
+            if line.finish {
+                self.finished = true;
+                self.by_usage = false;
+            } else if line.usage {
+                self.by_usage |= !self.finished && self.shown;
+                self.finished |= self.shown;
+            } else if line.answer && self.by_usage {
+                self.finished = false;
+                self.by_usage = false;
+            }
             self.carry.clear();
         }
         answered
@@ -738,8 +754,8 @@ impl Cuts {
     /// Whether this request is a main request of a cut turn.
     /// - With a label: that run's own, whatever its text. Refused when the run was cut and the label's
     ///   attempt is the same as, or older than, the attempt that was cut (label against label, also
-    ///   after a newer attempt was claimed). A higher attempt is the new attempt's: it passes and
-    ///   clears the mark. A label of another run is never refused for this run's words and never
+    ///   after a newer attempt was claimed). A higher attempt is the new attempt's: it passes, and
+    ///   the mark stays for a late request of the old one (it ends with its window). A label of another run is never refused for this run's words and never
     ///   touches its mark.
     /// - Without a label: a mark that a label names is not read by words (an unlabelled request of a
     ///   run that labels is a helper's). A mark without a label is matched as before: the turn's goal
@@ -751,12 +767,7 @@ impl Cuts {
         if let Some(label) = label {
             let found = marks.iter().position(|m| m.harness == harness && m.run.is_some_and(|r| r.turn == label.turn));
             let Some(i) = found else { return false };
-            let cut = marks[i].run.expect("found by its label");
-            if label.not_newer_than(cut) {
-                return true;
-            }
-            marks.remove(i);
-            return false;
+            return label.not_newer_than(marks[i].run.expect("found by its label"));
         }
         let found = marks.iter().position(|m| m.harness == harness && m.run.is_none() && last.is_some() && m.digest == last);
         let Some(i) = found else { return false };
