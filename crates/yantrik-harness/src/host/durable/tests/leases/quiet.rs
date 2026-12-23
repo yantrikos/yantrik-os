@@ -105,10 +105,13 @@ fn an_answer_cut_after_text_ends_there_and_the_person_may_ask_for_a_new_attempt_
         }
         msg["delta"] = "1 2 3 4".into();
         rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
-        let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let seen = stopped.clone();
+        let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); });
         let (_, _done) = h.model_call(name, Some("held"), cancel.clone()).unwrap().unwrap();
         assert_eq!(h.run_of(&cancel), Some((1, 1)));
         h.answer_cut(&cancel, pressed);
+        assert_eq!(stopped.load(Ordering::SeqCst), 0, "{name}: the call being answered is not stopped by the cut");
         // The half answer stays on its stream, which stays open, with one line on the turn.
         assert!(matches!(rx.try_recv(), Ok(Chunk::Text(t)) if t == "1 2 3 4"));
         assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));

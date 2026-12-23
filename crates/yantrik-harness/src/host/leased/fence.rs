@@ -213,6 +213,9 @@ impl Host {
             if let Ok(Some(until)) = store.retry_window(id, now) {
                 let agent = AgentId::new(&name, &flight.conversation);
                 let tx = flight.tx.take().unwrap();
+                // The call that was cut is still being answered to the harness (its error is still to be
+                // written): ending the flight must not stop it.
+                flight.models.forget_calls();
                 state.pending.insert(
                     run,
                     durable::Pending::wait_for_press(agent, tx, id, session, until, now.elapsed_ms).cut(),
@@ -228,6 +231,9 @@ impl Host {
         }
         if store.close_fenced(id).is_ok() {
             self.runs.retired();
+            if let Some(f) = state.attached.get_mut(&name).and_then(|h| h.in_flight.get_mut(&run)) {
+                f.models.forget_calls();
+            }
             let why = if acted {
                 "The answer was cut off, after an action. Check what finished before trying again."
             } else {

@@ -29,6 +29,12 @@ impl Models {
         self.open.iter().any(|c| c.ptr_eq(handle))
     }
 
+    /// Let go of the open calls without stopping them: the turn is over, the answer being written is not.
+    pub(super) fn forget_calls(&mut self) {
+        self.open.clear();
+        self.quiet = None;
+    }
+
     pub(super) fn is_stopped(&self) -> bool {
         self.stopped
     }
