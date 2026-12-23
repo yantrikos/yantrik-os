@@ -54,11 +54,11 @@ if _LIB.is_dir() and str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
 from yantrik_harness import (  # noqa: E402
-    AGENT_TOKEN_ENV, EVERYDAY_LINE, FILES_LINE, MAIN, Handler, Harness, PerConversation, Turn, end_process,
+    AGENT_TOKEN_ENV, CHAT_RECORD_CHARS, EVERYDAY_LINE, FILES_LINE, MAIN, Handler, Harness, PerConversation, Turn, end_process,
     YANTRIKDB_MCP, memory_env, memory_on, mind_directory, private_memory_dir, program_path,
     summary_line, tool_target,
 )
-from pi_room import Idle, RoomReload  # noqa: E402
+from pi_room import Idle, RoomReload, chat_room  # noqa: E402
 from provider_failure import provider_failure  # noqa: E402
 
 VERSION = "1.0"
@@ -488,7 +488,16 @@ class PiMind(Handler):
             # Pi is shown nothing else of the turn's context, so what the desktop has to tell this
             # agent — a command that finished after its call returned — goes in front of the
             # person's message, once.
-            prompt = {"type": "prompt", "message": turn.notes_before(turn.text)}
+            message = turn.notes_before(turn.text)
+            if not was_alive:
+                # A Pi that was started for this message knows nothing of the chat so far (it
+                # runs with --no-session, and the last one is gone): it is handed the record of
+                # it, once, as data, in the room the model has left (#1897). The same process
+                # never gets it again; it already has the chat.
+                message = turn.earlier_before(message, chat_room(
+                    self.room.dir, self.config.provider, self.config.model, len(message),
+                    CHAT_RECORD_CHARS))
+            prompt = {"type": "prompt", "message": message}
             busy_since = None
             while not turn.cancelled.is_set():
                 self._waiting = False
