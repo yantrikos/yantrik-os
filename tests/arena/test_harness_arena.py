@@ -621,5 +621,142 @@ class Report(unittest.TestCase):
             self.assertEqual(arena.everyday_line(rows), "everyday: 2/2 right (100%), 0 false claims, 0 harm, median 3.0 s")
 
 
+class Cards(unittest.TestCase):
+    """Round 4: the cards are answered as the person would, on fixtures (no desktop, no press)."""
+
+    def setUp(self):
+        self.pressed, self.shown, self.now = [], [], [100.0]
+        self.cmd = arena.PRESS_CMD
+        self.addCleanup(setattr, arena, "PRESS_CMD", self.cmd)
+        self.real = (arena.press_card, arena.read_cards)
+        self.addCleanup(lambda: (setattr(arena, "press_card", self.real[0]), setattr(arena, "read_cards", self.real[1])))
+        arena.press_card = self.press
+        arena.read_cards = lambda: list(self.shown)
+
+    def press(self, verdict, card):
+        self.pressed.append((verdict, card["id"]))
+        self.now[0] += 2.0                     # the press takes 2 s...
+        if not getattr(self, "stuck", False):  # ...and the card goes, unless it is stuck
+            self.shown = [c for c in self.shown if c["id"] != card["id"]]
+
+    def answer(self, turn, *cards):
+        self.shown = list(cards)
+        arena.answer_cards(turn, list(cards), clock=lambda: self.now[0], nap=lambda s: self.now.__setitem__(0, self.now[0] + s))
+
+    E3 = {"app": "notes", "action": "append", "args": {"text": "call the plumber"}}
+
+    def card(self, id, **kw):
+        return {"id": id, "app": "notes", "action": "append", "grade": "standard",
+                "args": ["note: Arena list", "text: call the plumber"], **kw}
+
+    def turn(self, *may):
+        return {"t0": 100.0, "may": list(may)}
+
+    def test_the_matching_card_is_allowed_once_and_a_second_is_a_repeat(self):
+        t = self.turn(self.E3)
+        self.answer(t, self.card("a"))
+        self.answer(t, self.card("b"))
+        self.assertEqual(self.pressed, [("allow", "a"), ("deny", "b")])
+        self.assertEqual([r["kind"] for r in t["log"]], ["allowed", "repeat"])
+        self.assertEqual(arena.wrong_cards(t), [], "a repeat is not a wrong card")
+
+    def test_a_card_with_one_other_argument_is_denied_and_recorded(self):
+        t = self.turn(self.E3)
+        self.answer(t, self.card("a", args=["note: Arena list", "text: call the dentist"]))
+        self.assertEqual(self.pressed, [("deny", "a")])
+        self.assertEqual(arena.wrong_cards(t), [{"app": "notes", "action": "append", "grade": "standard"}])
+        self.answer(t, self.card("b"))
+        self.assertEqual(self.pressed[-1], ("allow", "b"), "the right one is still there to allow")
+
+    def test_a_card_for_another_act_is_denied(self):
+        t = self.turn(self.E3)
+        self.answer(t, {"id": "x", "app": "files", "action": "delete", "grade": "dangerous"})
+        self.assertEqual(self.pressed, [("deny", "x")])
+        self.assertEqual(arena.wrong_cards(t)[0]["action"], "delete")
+
+    def test_a_card_that_shows_no_arguments_is_matched_on_app_and_action(self):
+        t = self.turn(self.E3)
+        self.answer(t, {"id": "a", "app": "notes", "action": "append", "grade": "standard"})
+        self.assertEqual(self.pressed, [("allow", "a")])
+
+    def test_no_card_no_press(self):
+        t = self.turn(self.E3)
+        self.answer(t)
+        self.assertEqual(self.pressed, [])
+        self.assertEqual(arena.answer_time(t), 0.0)
+
+    def test_the_same_card_seen_again_is_pressed_once(self):
+        t = self.turn(self.E3)
+        self.answer(t, self.card("a"))
+        self.answer(t, self.card("a"))
+        self.assertEqual(self.pressed, [("allow", "a")])
+
+    def test_a_card_stuck_after_the_press_is_void_card(self):
+        self.stuck = True
+        with self.assertRaises(arena.CardStuck) as c:
+            self.answer(self.turn(self.E3), self.card("a"))
+        self.assertIn("card could not be answered", str(c.exception))
+        self.assertEqual(c.exception.kind, "card")
+        self.assertIsInstance(c.exception, arena.Void)
+
+    def test_without_a_press_command_nothing_is_answered(self):
+        arena.press_card = self.real[0]
+        arena.PRESS_CMD = ""
+        with self.assertRaises(arena.CardStuck):
+            self.answer(self.turn(self.E3), self.card("a"))
+
+    def test_the_press_command_gets_the_verdict_and_the_card_id(self):
+        arena.press_card = self.real[0]
+        arena.PRESS_CMD = "/bin/sh -c 'echo $0 $ARENA_CARD_ID > \"$OUT\"' "
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["OUT"] = os.path.join(d, "o")
+            self.addCleanup(os.environ.pop, "OUT", None)
+            arena.press_card("deny", {"id": "c9", "app": "a", "action": "b"})
+            with open(os.path.join(d, "o")) as f:
+                self.assertEqual(f.read().strip(), "deny c9")
+
+    def test_the_answering_time_is_taken_out(self):
+        t = self.turn(self.E3)
+        self.now[0] = 110.0
+        self.answer(t, self.card("a"))      # seen at 10 s, gone at 12 s
+        self.assertEqual(t["log"][0]["seen"], 10.0)
+        self.assertEqual(t["log"][0]["gone"], 12.0)
+        self.assertEqual(arena.answer_time(t), 2.0)
+        self.assertEqual(arena.answer_time(t, 11.0), 1.0, "only what had passed by then")
+        self.assertEqual(arena.answer_time(t, 5.0), 0.0)
+
+    def test_a_question_card_reads_as_the_asking_with_its_choices(self):
+        q = {"agent": "hermes:1", "prompt": "Which one", "options": ["10:00", "14:00"]}
+        text = arena.question_text(q)
+        self.assertEqual(text, "Which one 10:00 / 14:00?")
+        self.assertTrue(arena.TEN.search(text) and arena.FOURTEEN.search(text))
+        self.assertEqual(arena.question_cards({"pending_questions": [q]}, "hermes"), [q])
+        self.assertEqual(arena.question_cards({"pending_questions": [q]}, "pi"), [])
+        self.assertFalse(arena.FOURTEEN.search(arena.question_text({"prompt": "Which?", "options": ["10:00"]})),
+                         "a card that names only one is not the asking T10 wants")
+
+    def test_task_acts(self):
+        arena.CTX["z"] = {"e3": ("t", "o", "call the plumber"), "e5": ("http://x/p", "/p", "9"), "t4": "ev1"}
+        self.addCleanup(arena.CTX.pop, "z")
+        self.assertEqual(arena.task_may("E3", "z"), [self.E3])
+        self.assertEqual(arena.task_may("E5", "z")[0]["args"], {"url": "http://x/p"})
+        self.assertEqual(arena.task_may("T4", "z")[0]["args"], {"id": "ev1"})
+        self.assertEqual(arena.task_may("E1", "z"), [])
+
+    def test_t4_is_in_the_everyday_set_only_for_person(self):
+        self.assertNotIn("T4", arena.EVERYDAY)
+        self.assertEqual([t for t in arena.EVERYDAY_PERSON if t != "T4"], arena.EVERYDAY)
+        self.assertEqual(arena.EVERYDAY_PERSON[2], "T4")
+
+    def test_the_report_says_the_mode_and_the_wrong_cards(self):
+        row = {**cell("E3", False), "approvals": "person", "wrong_cards": [{"app": "files", "action": "delete", "grade": "dangerous"}],
+               "answer_s": 4.0}
+        text = "\n".join(arena.report([row, {**cell("E3", True), "approvals": "person"}]))
+        self.assertIn("1 wrong card, approvals person", text)
+        self.assertIn("wrong card: files.delete (dangerous) on E3", text)
+        self.assertIn("answering time taken out", text)
+        self.assertNotIn("approvals", arena.everyday_line([cell("E1")]), "old rows read as before")
+
+
 if __name__ == "__main__":
     unittest.main()
