@@ -170,7 +170,10 @@ mod tests {
         }
         // A file that is not there, a folder, and a link out of the home.
         let missing = get(&format!("{}/site/gone.html", h.path().display()));
-        assert!(check(&missing, true, h.path(), &[]).unwrap_err().contains("gone.html"));
+        // For a Mind with no installed handler the app check refuses first (that is today's order);
+        // the missing file is told to whoever gets that far.
+        assert!(check(&missing, true, h.path(), &[]).is_err());
+        assert!(check(&missing, false, h.path(), &[]).unwrap_err().contains("gone.html"));
         let folder = get(&format!("{}/site/sub", h.path().display()));
         assert!(check(&folder, false, h.path(), &[]).unwrap_err().contains("not a file"));
         let outside = tempfile::tempdir().unwrap();
@@ -181,6 +184,21 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), h.path().join("site/out")).unwrap();
         let through = get(&format!("{}/site/out/secret.txt", h.path().display()));
         assert!(check(&through, true, h.path(), &[]).is_err(), "a folder that is a link out");
+        // With no installed handler `check` refuses a Mind at the app step first, so the folder and
+        // entry rules are asked of themselves: they alone must refuse these.
+        for outside in ["/etc/hostname", "/home/someone-else/x.txt", "/tmp/x.txt"] {
+            let w = get(outside);
+            assert!(mind::here_verdict(&w.label, h.path()).is_err(), "{outside}");
+        }
+        for w in [&link, &through] {
+            assert!(
+                mind::here_verdict(&w.label, h.path()).and_then(|()| mind::entry_verdict(&w.label, &w.name, h.path())).is_err(),
+                "{}",
+                w.full.display()
+            );
+        }
+        let fine = get(&format!("{}/site/index.html", h.path().display()));
+        assert!(mind::here_verdict(&fine.label, h.path()).and_then(|()| mind::entry_verdict(&fine.label, &fine.name, h.path())).is_ok());
     }
 
     #[test]
