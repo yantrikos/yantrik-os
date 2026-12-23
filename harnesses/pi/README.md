@@ -162,15 +162,22 @@ question) and used only if that is still equal at the message: a changed model, 
 lease rule ends it and the turn starts one as before. It holds no lease and no run, gets no prompt,
 no tool call and no model call, writes no memory, and has no timer of its own. It ends with the
 conversation, the adapter, a desktop that stops holding polls, and, because it reads its commands
-from stdin, with a killed adapter. Private mode by itself does not end it (VM 541: still there after
-30 s, gone when Private ended): the desktop goes on holding polls then. It knows nothing of any chat
-and sends nothing, and no turn can take it while Private is on. A turn takes it once. If it died,
+from stdin, with a killed adapter. In Private mode the
+desktop freezes this adapter and its Pi whole, so a waiting one cannot run at all; it is ended right
+after Private. A turn takes it once. If it died,
 the turn starts one and the person sees nothing.
 
 At rest it is one idle `pi` process: 96 MB, 66 wake-ups and 0.24 s of processor time a minute
 (VM 541, Pi 0.99.1). Not done:
 one at attach, because a Pi's token is fixed when it starts and none is issued before the first
 message.
+
+## A Pi that was started over (#1897)
+
+Pi keeps the chat only in its process. One that is started in a chat that already has turns (after a
+crash, or under a new agent token) is given the newest 12,000 characters of it once, in front of the
+person's message: what was said, the acts and how each ended, and which turn did not finish. It is
+marked as data, held in memory only, and cleared by `/new` and by the end of the conversation.
 
 ## In the conversation
 
