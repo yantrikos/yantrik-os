@@ -24,7 +24,8 @@ pub(crate) fn make_here(weak: &slint::Weak<App>, args: &Value, folder: bool) -> 
     let name = args["name"].as_str().unwrap_or_default().to_string();
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
     // The folder a bare `name` is made in: the Mind's own, or the one on the person's screen.
-    let tilde = !explicit && name.starts_with("~/");
+    // A name that is a whole path (`~/x`, `/home/u/x`) needs no folder either; `make_target` splits it.
+    let tilde = !explicit && (name.starts_with("~/") || name.starts_with('/'));
     let fallback = match &who {
         cursor::Caller::Person => ui.get_file_browser_path().to_string(),
         // A Mind with no cursor names the folder; a `~/…` name does.
@@ -34,7 +35,7 @@ pub(crate) fn make_here(weak: &slint::Weak<App>, args: &Value, folder: bool) -> 
     // A `~/…` name does not depend on the folder; anything else is made inside one, which a mind
     // must be allowed to see. A nested path's levels are each judged on the worker, where they
     // exist one after another (`make_nested_checked`).
-    let target = if tilde { Make::Levels(name.clone()) } else { cursor::make_target(args, folder, &fallback, &home)? };
+    let target = cursor::make_target(args, folder, &fallback, &home)?;
     if let Make::In { label, name, .. } = &target {
         if is_nested(name) && !folder {
             return Err(format!(

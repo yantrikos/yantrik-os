@@ -281,10 +281,46 @@ pub(crate) enum Make {
     In { dir: PathBuf, label: String, name: String },
 }
 
+/// A whole path given as `name`: the folder it is in and the last part. Every level must be a plain
+/// name (no `.` or `..`); what is then judged of the folder is what a `parent` gets, by the callers.
+fn split_whole(name: &str, folder: bool) -> Result<Make, String> {
+    let full = name.trim_end_matches('/');
+    if let Some(bad) = full.split('/').find(|p| *p == ".." || *p == ".") {
+        return Err(format!("`{name}` has `{bad}` in it; name the folders plainly"));
+    }
+    if folder && full.starts_with("~/") {
+        return Ok(Make::Levels(full.to_string()));
+    }
+    if !folder && full.len() != name.len() {
+        return Err(format!("`{name}` ends in `/`, which names a folder; name the file"));
+    }
+    let (parent, leaf) = full.rsplit_once('/').ok_or_else(|| format!("`{name}` names no entry"))?;
+    if leaf.is_empty() || leaf == "~" {
+        return Err(format!("`{name}` names no entry"));
+    }
+    let parent = if parent.is_empty() { "/" } else { parent };
+    Ok(Make::In { dir: crate::filebrowser::expand_home(parent), label: parent.to_string(), name: leaf.to_string() })
+}
+
 /// Work out where `files_new_*` makes its entry from `path`, `parent` and `name`, or from the
 /// folder `fallback` (the Mind's cursor, or the folder on screen for the person).
 pub(crate) fn make_target(args: &Value, folder: bool, fallback: &str, home: &std::path::Path) -> Result<Make, String> {
     let (mut path, mut parent, name) = (text(args, "path"), text(args, "parent"), text(args, "name"));
+    // A `name` that is itself a path (`~/x.txt`, `/home/p/x.txt`): split here, once, for both
+    // actions, and then judged exactly as a `parent` and a `name` are (#1903).
+    if name.starts_with("~/") || name.starts_with('/') {
+        if !parent.is_empty() || (!path.is_empty() && path.trim_end_matches('/') != name.trim_end_matches('/')) {
+            return Err(format!(
+                "`name` is a whole path (`{name}`) and `{}` is also given; send the whole path as `name` alone, \
+                 or only the {} as `name` with its folder as `parent`",
+                if parent.is_empty() { "path" } else { "parent" },
+                if folder { "folder's name" } else { "file's name" },
+            ));
+        }
+        if path.is_empty() {
+            return split_whole(name, folder);
+        }
+    }
     // `path` a folder and `name` what to make in it, as Hermes sends it (541, 22 December): the path
     // alone was made, or refused as a folder outside the home, and `name` was dropped unsaid. A path
     // that already ends in the name is the thing itself.
@@ -425,6 +461,15 @@ mod tests {
         }
     }
 
+    impl Make {
+        fn relabel(self, label: &str) -> Make {
+            match self {
+                Make::In { dir, name, .. } => Make::In { dir, label: label.into(), name },
+                other => other,
+            }
+        }
+    }
+
     #[test]
     fn new_folder_and_file_targets() {
         let home = std::path::Path::new("/home/p");
@@ -452,6 +497,21 @@ mod tests {
         assert_eq!(t(json!({ "path": "/home/p/n", "name": "n" }), false, "~").unwrap(), inside);
         assert_eq!(t(json!({ "path": "/home/p/a/n", "name": "n" }), true, "~").unwrap(), Make::Levels("~/a/n".into()));
         assert!(t(json!({}), true, "~").is_err());
+        // A whole path in `name` (#1903): split into folder and name, for a file and for a folder.
+        let file = |dir: &str, name: &str| Make::In { dir: dir.into(), label: dir.into(), name: name.into() };
+        assert_eq!(t(json!({ "name": "/home/p/x.txt" }), false, "~").unwrap(), file("/home/p", "x.txt"));
+        assert_eq!(t(json!({ "name": "/home/p/sub/x.txt" }), false, "~").unwrap(), file("/home/p/sub", "x.txt"));
+        assert_eq!(t(json!({ "name": "~/x.txt" }), false, "/elsewhere").unwrap(), file("/home/p", "x.txt").relabel("~"));
+        assert_eq!(t(json!({ "name": "~/sub/x.txt" }), false, "~").unwrap(), file("/home/p/sub", "x.txt").relabel("~/sub"));
+        assert_eq!(t(json!({ "name": "~/a/b" }), true, "~").unwrap(), Make::Levels("~/a/b".into()));
+        assert_eq!(t(json!({ "name": "/home/p/x.txt", "path": "/home/p/x.txt" }), false, "~").unwrap(), file("/home/p", "x.txt"));
+        // Refused before any disk: `..`, a trailing slash on a file, and a path and a `parent` that disagree.
+        assert!(t(json!({ "name": "~/../other/x" }), false, "~").unwrap_err().contains(".."));
+        assert!(t(json!({ "name": "~/a/./x" }), false, "~").is_err());
+        assert!(t(json!({ "name": "~/x/" }), false, "~").is_err());
+        let said = t(json!({ "name": "~/x.txt", "parent": "~/Documents" }), false, "~").unwrap_err();
+        assert!(said.contains("parent") && said.contains("as `name` alone"), "{said}");
+        assert!(t(json!({ "name": "~/x.txt", "path": "~/Documents" }), false, "~").is_err());
         assert!(t(json!({ "path": "docs/x" }), true, "~").is_err());
     }
 
