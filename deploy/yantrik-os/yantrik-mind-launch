@@ -20,6 +20,14 @@ socket, and YANTRIK_PERSON_UID, the one peer it answers there (#447). yantrik-up
 a drop-in for the desktop's owner. The settings file is the mind's own to write, so a value in it is
 dropped even when the unit sets neither: a mind must not choose who may hand it a provider.
 
+**The front (#1910).** `YANTRIK_MIND_FRONT=engine` (the default, and anything that is not `plain`)
+is what is described above: this program becomes the Mind. `YANTRIK_MIND_FRONT=plain` starts two
+processes in this one unit instead, as `yantrik-mind`: the engine, with `YM_HARNESS=off` so that
+it no longer answers the desktop and with its own unprompted loops off unless the person's lines
+say otherwise, and the front (`harnesses/mind`), which alone attaches as `mind`. Either one ending
+ends the other and the unit restarts; a stop ends both, none left behind. The front is handed
+only what it needs of this environment (`FRONT_ENV`), none of the engine's provider keys.
+
 Two settings have a default when the file leaves them out, because without them the Mind speaks as
 its engine's stock persona ("JARVIS, an extension of the user"): YM_MIND_NAME, the name the
 desktop's mind picker shows, and YM_OPERATOR, its person's full name as the desktop greets them.
@@ -29,11 +37,21 @@ rather than a guess. A value in the settings file always wins over either defaul
 """
 import os
 import re
+import signal
+import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 MIND = "/opt/yantrik-mind/bin/yantrik-mind"
+# The front (#1910): the plain tool loop that attaches to the desktop as `mind` when
+# YANTRIK_MIND_FRONT=plain, the image's own copy beside the other harnesses.
+FRONT = "/opt/yantrik/share/harnesses/mind/yantrik_mind.py"
+PYTHON = "/usr/bin/python3"
+# How long both processes get to end on a stop, together, before the rest are killed. Under the
+# unit's TimeoutStopSec (30 s), with room for the kill and the wait after it.
+GRACE = 10.0
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # The name the desktop's mind picker gives this Mind.
 MIND_NAME = "Yantrik Mind"
@@ -101,6 +119,126 @@ def fill_defaults(env, passwd="/etc/passwd"):
             env["YM_OPERATOR"] = name
 
 
+# Who answers the desktop. `engine` (the default) is the Mind as it has always run: the launcher
+# becomes it. `plain` runs the front (harnesses/mind) in front of the engine, in this one unit.
+FRONT_CHOICES = ("plain", "engine")
+
+# What the front is given of this process's environment, and nothing else: it holds no provider
+# key of the engine's, no proxy, no database path. It finds its own model in the settings file at
+# YM_ENV_PATH (the gateway hand-over, read by the front itself), and the desktop by the door.
+FRONT_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "YANTRIK_MIND_RUN", "YM_ENV_PATH", "YOS_BIN", "YOS_MCP_BIN")
+
+# What the engine's own background loops would start by themselves (the ones that call a model
+# or speak unprompted; the list and its evidence are in the PR for #1910). In `plain` the front
+# answers, so these are off unless the person's own line, in the unit or the settings file,
+# says otherwise: `setdefault`, never an overwrite.
+BACKGROUND_OFF = {
+    "YM_PROACTIVE": "off",   # digests, asks and the knock: the engine's unprompted voice
+    "YM_KNOCK": "off",       # prepared-work interruptions
+    "YM_PATTERNS": "off",    # finding patterns in the person's history, a model call every two days
+    "YM_DMN": "off",         # the default-mode loop: model calls once the person has been idle
+    "YM_HOME_WATCH": "off",  # grounded home-anomaly alerts
+    "YM_HA_EVENTS": "off",   # the Home Assistant event subscription
+}
+
+
+def front_choice(env):
+    """`plain` or `engine`. Anything else is `engine`, said once: a typo must not change who answers."""
+    raw = env.get("YANTRIK_MIND_FRONT", "").strip().lower()
+    if raw in FRONT_CHOICES:
+        return raw
+    if raw:
+        print("Yantrik Mind: YANTRIK_MIND_FRONT=%r is not plain or engine; the engine answers" % raw[:32],
+              file=sys.stderr)
+    return "engine"
+
+
+def engine_env(env):
+    """The engine's environment behind a front: its own, with the desktop channel off."""
+    out = dict(env)
+    out["YM_HARNESS"] = "off"
+    for key, value in BACKGROUND_OFF.items():
+        out.setdefault(key, value)
+    return out
+
+
+def front_env(env):
+    return {k: env[k] for k in FRONT_ENV if env.get(k)}
+
+
+def _die_with_the_launcher():
+    """In the child, before it starts: if the launcher is killed, so is the child."""
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)   # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
+def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=time.monotonic):
+    """Run every command, as one: either ending ends the other, and a stop ends both.
+
+    `commands` is a list of (name, argv, env). Returns the exit status the launcher should leave
+    with: 0 for a stop it was asked for, otherwise the first process's own status (1 when that was
+    0, because a process that was meant to run forever ended). The unit restarts it either way.
+    Both get SIGTERM at once and `grace` seconds, together, before SIGKILL; none is left behind.
+    """
+    procs = []
+    stop = {"asked": False}
+
+    def asked(_signo, _frame):
+        stop["asked"] = True
+
+    old = [(s, signal.signal(s, asked)) for s in (signal.SIGTERM, signal.SIGINT)]
+    try:
+        for name, argv, env in commands:
+            try:
+                procs.append((name, popen(argv, env=env, stdin=subprocess.DEVNULL,
+                                          preexec_fn=_die_with_the_launcher)))
+            except OSError as exc:
+                print("Yantrik Mind: could not start %s: %s" % (name, exc.strerror or exc), file=sys.stderr)
+                stop["failed"] = True
+                break
+        ended = None
+        while ended is None and not stop["asked"] and not stop.get("failed"):
+            for name, proc in procs:
+                code = proc.poll()
+                if code is not None:
+                    ended = (name, code)
+                    print("Yantrik Mind: %s ended (%s); ending the other" % (name, code), file=sys.stderr)
+                    break
+            else:
+                time.sleep(poll)
+        for _name, proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+        deadline = clock() + grace
+        while clock() < deadline and any(p.poll() is None for _n, p in procs):
+            time.sleep(min(poll, 0.05))
+        for name, proc in procs:
+            if proc.poll() is None:
+                print("Yantrik Mind: %s did not end in %.1fs; killed" % (name, grace), file=sys.stderr)
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+    finally:
+        for s, handler in old:
+            signal.signal(s, handler)
+    if stop["asked"]:
+        return 0
+    if ended is None:
+        return 1
+    return ended[1] or 1
+
+
 def close_abstract_sockets():
     """The Mind may not connect to the person's Xwayland by its abstract socket (#411, M1).
 
@@ -130,7 +268,20 @@ def main():
                 apply_settings(os.environ, parse(f.read(1 << 20)))
     fill_defaults(os.environ)
     close_abstract_sockets()
+    if front_choice(os.environ) == "plain":
+        sys.exit(run_plain(dict(os.environ), sys.argv[1:]))
     os.execv(MIND, [MIND] + sys.argv[1:])
+
+
+def run_plain(env, args):
+    """The engine behind the front, in this one unit (#1910). Refuses, saying why, when there is no front."""
+    if not os.path.isfile(FRONT):
+        print("Yantrik Mind: YANTRIK_MIND_FRONT=plain, and there is no front at %s" % FRONT, file=sys.stderr)
+        return 2
+    return supervise([
+        ("the engine", [MIND] + args, engine_env(env)),
+        ("the front", [PYTHON, "-I", FRONT], front_env(env)),
+    ])
 
 
 if __name__ == "__main__":

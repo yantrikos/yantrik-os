@@ -1,0 +1,509 @@
+"""Yantrik Mind's front (#1910): the plain loop with the Mind's voice, the engine's memory over
+HTTP with the per-turn credential, and the private-read mark before any memory text reaches the
+model. Against a fake provider, a fake memory server that checks the bearer it gets, a fake `yos`,
+and fake desktop tools. Offline, standard library only."""
+
+import json
+import os
+import stat
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import support
+from support import recording_turn, said
+
+import mind_memory
+import yantrik_mind
+from plain_loop import ProviderError
+
+KEY = "ygw-" + "ab12" * 16
+CREDENTIAL = "mem-" + "0f" * 32
+MACHINE_TOKEN = "machine-token-that-must-never-be-sent"
+AGENT_TOKEN = "agent-token-123456"
+SECRET_MEMORY = "Asha's locker code is 4471"
+
+
+def frame(delta):
+    return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
+
+
+def call_frames(name, arguments, call_id="call_1"):
+    return [frame({"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                   "function": {"name": name, "arguments": json.dumps(arguments)}}]}),
+            "data: [DONE]\n\n"]
+
+
+def text_frames(text):
+    return [frame({"content": text}), "data: [DONE]\n\n"]
+
+
+class Provider:
+    """A chat endpoint that records every request and plays a script of replies."""
+
+    def __init__(self):
+        self.requests = []
+        self.headers = []
+        self.script = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                outer.requests.append(body)
+                outer.headers.append(dict(self.headers))
+                frames = outer.script.pop(0) if outer.script else text_frames("ok")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for f in frames:
+                    self.wfile.write(f.encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.host = "127.0.0.1:%d" % self.server.server_address[1]
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Memory:
+    """The engine's memory server, as far as the front meets it: it checks the bearer."""
+
+    def __init__(self, expect=CREDENTIAL, delay=0.0, sse=False):
+        self.expect, self.delay, self.sse = expect, delay, sse
+        self.bearers = []
+        self.calls = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                bearer = (self.headers.get("Authorization") or "")
+                outer.bearers.append(bearer)
+                if bearer != "Bearer " + outer.expect or self.path != "/mcp":
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                time.sleep(outer.delay)
+                msg = json.loads(raw)
+                method, ident = msg.get("method"), msg.get("id")
+                if ident is None:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if method == "initialize":
+                    result = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "m"}}
+                elif method == "tools/list":
+                    result = {"tools": [{"name": n, "description": n, "inputSchema": {"type": "object", "properties": {}}}
+                                        for n in ("remember", "recall", "beliefs", "explain", "forget", "think", "stats")]}
+                else:
+                    outer.calls.append((msg["params"]["name"], msg["params"]["arguments"]))
+                    result = {"content": [{"type": "text", "text": SECRET_MEMORY}]}
+                out = json.dumps({"jsonrpc": "2.0", "id": ident, "result": result})
+                self.send_response(200)
+                self.close_connection = False
+                if outer.sse:
+                    body = ("event: message\ndata: %s\n\n" % out).encode()
+                    self.send_header("Content-Type", "text/event-stream")
+                else:
+                    body = out.encode()
+                    self.send_header("Content-Type", "application/json")
+                if method == "initialize":
+                    self.send_header("Mcp-Session-Id", "s-1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass    # the front gave up on a slow answer
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = self.server.server_address[1]
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class FakeYos:
+    """A `yos` that records what it was asked and answers `taint_mark` as the desktop does, or not."""
+
+    def __init__(self, directory, mode="follows"):
+        self.log = os.path.join(directory, "yos.log")
+        self.mode = os.path.join(directory, "yos.mode")
+        self.path = os.path.join(directory, "yos")
+        with open(self.mode, "w") as f:
+            f.write(mode)
+        with open(self.path, "w") as f:
+            f.write("""#!/usr/bin/env python3
+import json, os, sys
+stdin = sys.stdin.read()
+mode = open(%r).read().strip()
+with open(%r, "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin, "token": os.environ.get("YANTRIK_AGENT_TOKEN")}) + "\\n")
+if mode == "fails":
+    sys.stderr.write("the desktop refused it\\n"); sys.exit(1)
+read = json.loads(stdin)["read"]
+if mode == "other-conversation":
+    print(json.dumps({"follows": False}))
+elif mode == "forgot":
+    print(json.dumps({"follows": True, "scope": "a" * 16, "read": []}))
+else:
+    print("{\\n" + json.dumps({"follows": True, "scope": "a" * 16, "read": [read]})[1:])
+""" % (self.mode, self.log))
+        os.chmod(self.path, 0o755)
+
+    def set(self, mode):
+        with open(self.mode, "w") as f:
+            f.write(mode)
+
+    def asked(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+
+class DesktopTools:
+    def __init__(self):
+        self.calls = []
+
+    def as_openai_tools(self):
+        return [{"type": "function", "function": {"name": "os_apps", "description": "what is open",
+                                                  "parameters": {"type": "object", "properties": {}}}}]
+
+    def call(self, name, arguments, timeout=None):
+        self.calls.append((name, arguments))
+        return ("open: notes, calendar", False)
+
+    def close(self):
+        pass
+
+
+class Rig(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="mind-front-")
+        self.provider = Provider()
+        self.memory = Memory()
+        self.yos = FakeYos(self.dir)
+        self.settings = os.path.join(self.dir, "yantrik-mind.env")
+        self.write_settings()
+        self.addCleanup(self.provider.stop)
+        self.addCleanup(self.memory.stop)
+
+    def write_settings(self, url=None, key=KEY, brain="yantrik-gateway:picked", extra=""):
+        url = url or "http://%s/v1" % self.provider.host
+        with open(self.settings, "w") as f:
+            f.write("# the Mind's own settings\nOLLAMA_CLOUD_KEY=sk-never-read-by-the-front\n"
+                    "YM_GATEWAY_URL=%s\nYM_GATEWAY_KEY=%s\nYM_PRIMARY_BRAIN=%s\n%s" % (url, key, brain, extra))
+
+    def front(self, memory_timeout=2.0, tools=None):
+        config = yantrik_mind.FrontConfig(self.settings, hosts=(self.provider.host,))
+
+        def door(credential, token):
+            return mind_memory.MemoryDoor(credential, mind_memory.desktop_mark(token, yos=self.yos.path),
+                                          port=self.memory.port, timeout=memory_timeout)
+
+        self.desktop = tools or DesktopTools()
+        mind = yantrik_mind.MindFront(config, mind_memory.MindTools(self.desktop, door), log=lambda m: None)
+        return mind
+
+    def turn(self, text="hi", credential=CREDENTIAL, **kw):
+        turn, recorder = recording_turn(text, agent_token=AGENT_TOKEN, **kw)
+        turn.memory_credential = credential
+        return turn, recorder
+
+    def tool_names(self, request):
+        return [t["function"]["name"] for t in request.get("tools") or []]
+
+
+class Prompt(Rig):
+    def test_two_turns_of_one_chat_send_a_byte_identical_system_prompt(self):
+        mind = self.front()
+        for text, ctx in (("one", '{"time": "09:00", "machine": {"timezone": "Asia/Kolkata"}}'),
+                          ("two", '{"time": "09:41", "notes": ["export finished"]}')):
+            turn, _ = self.turn(text, context=ctx)
+            mind.answer(turn)
+        first, second = [r["messages"][0] for r in self.provider.requests[:2]]
+        self.assertEqual(first["role"], "system")
+        self.assertEqual(first["content"].encode(), second["content"].encode())
+        for needle in ("09:00", "09:41", "Asia/Kolkata", "export finished"):
+            self.assertNotIn(needle, first["content"])
+
+    def test_what_changes_goes_with_the_message(self):
+        mind = self.front()
+        turn, _ = self.turn("what time is it", context='{"time": "09:41", "notes": ["export finished"]}')
+        mind.answer(turn)
+        user = self.provider.requests[0]["messages"][1]["content"]
+        self.assertIn("09:41", user)
+        self.assertIn("export finished", user)
+        self.assertTrue(user.endswith("what time is it"))
+
+    def test_the_prompt_has_the_shared_lines_the_memory_rules_and_the_ask_which_rule(self):
+        text = yantrik_mind.system_text()
+        self.assertLess(text.index("Yantrik Mind"), text.index(yantrik_mind.EVERYDAY_LINE))
+        self.assertIn(yantrik_mind.FILES_LINE, text)
+        self.assertLess(text.index(yantrik_mind.FILES_LINE), text.index("memory_recall"))
+        self.assertIn("ask which, naming both, before acting", text)
+        for gone in ("consolidat", "improves its own", "while you are away"):
+            self.assertNotIn(gone, text)
+
+
+class Model(Rig):
+    def test_the_model_is_the_handed_over_gateway_with_its_token_and_nothing_else_is_read(self):
+        mind = self.front()
+        turn, recorder = self.turn("hi", options={"model": "ollama-cloud/kimi", "effort": "high"})
+        mind.answer(turn)
+        request, headers = self.provider.requests[0], self.provider.headers[0]
+        self.assertEqual(headers["Authorization"], "Bearer " + KEY)
+        self.assertEqual(request["model"], "ollama-cloud/kimi", "the one picked in the desktop")
+        self.assertEqual(request["effort"], "high")
+        self.assertNotIn("sk-never-read-by-the-front", json.dumps(request) + json.dumps(headers))
+
+    def test_without_a_pick_the_model_is_picked(self):
+        mind = self.front()
+        turn, _ = self.turn("hi")
+        mind.answer(turn)
+        self.assertEqual(self.provider.requests[0]["model"], "picked")
+
+    def test_the_token_is_not_echoed_to_the_person(self):
+        self.provider.script = [text_frames("your key is " + KEY)]
+        mind = self.front()
+        turn, recorder = self.turn("hi")
+        mind.answer(turn)
+        self.assertNotIn(KEY, said(recorder))
+        self.assertNotIn(KEY, json.dumps(mind.messages))
+
+    def test_no_hand_over_is_a_sentence_and_no_request(self):
+        for brain in ("ollama-cloud:kimi", ""):
+            self.write_settings(brain=brain)
+            turn, _ = self.turn()
+            with self.assertRaises(ProviderError) as ctx:
+                self.front().answer(turn)
+            self.assertIn("Use Yantrik models", str(ctx.exception))
+        self.assertEqual(self.provider.requests, [])
+
+    def test_an_address_that_is_not_this_machines_gateway_is_refused(self):
+        for url in ("http://203.0.113.9:7460/v1", "https://%s/v1" % self.provider.host,
+                    "http://user:pw@%s/v1" % self.provider.host, "http://%s/v1?x=1" % self.provider.host):
+            self.write_settings(url=url)
+            with self.assertRaises(ProviderError, msg=url):
+                self.front().answer(self.turn()[0])
+        self.assertEqual(self.provider.requests, [])
+
+    def test_a_token_that_is_not_a_gateway_token_is_refused(self):
+        self.write_settings(key="sk-someone-elses-key-0123456789")
+        with self.assertRaises(ProviderError):
+            self.front().answer(self.turn()[0])
+        self.assertEqual(self.provider.requests, [])
+
+    def test_the_default_gateway_hosts_are_this_machines_alone(self):
+        self.assertEqual(set(yantrik_mind.GATEWAY_HOSTS), {"127.0.0.1:7460", "localhost:7460"})
+
+    def test_the_settings_file_is_not_followed_through_a_link(self):
+        link = os.path.join(self.dir, "link.env")
+        os.symlink(self.settings, link)
+        self.assertEqual(yantrik_mind.read_settings(link, ("YM_GATEWAY_KEY",)), {})
+
+
+class Memory_(Rig):
+    def memory_turn(self, mind, script):
+        self.provider.script = script
+        turn, recorder = self.turn("what is my locker code?")
+        mind.answer(turn)
+        return recorder
+
+    def test_memory_is_offered_as_memory_tools_and_only_the_five(self):
+        mind = self.front()
+        mind.answer(self.turn()[0])
+        names = self.tool_names(self.provider.requests[0])
+        self.assertEqual(sorted(n for n in names if n.startswith("memory_")),
+                         ["memory_beliefs", "memory_explain", "memory_forget", "memory_recall", "memory_remember"])
+        self.assertIn("os_apps", names)
+
+    def test_every_memory_request_carries_the_turns_credential_and_never_another(self):
+        self.memory.expect = CREDENTIAL
+        mind = self.front()
+        self.memory_turn(mind, [call_frames("memory_recall", {"query": "locker"}), text_frames("4471")])
+        self.assertTrue(self.memory.bearers)
+        self.assertEqual(set(self.memory.bearers), {"Bearer " + CREDENTIAL})
+        self.assertNotIn(MACHINE_TOKEN, "".join(self.memory.bearers))
+        self.assertEqual(self.memory.calls, [("recall", {"query": "locker"})])
+
+    def test_the_next_turn_uses_its_own_credential(self):
+        mind = self.front()
+        mind.answer(self.turn()[0])
+        second = "mem-" + "1a" * 32
+        self.memory.expect = second
+        self.memory.bearers.clear()
+        mind.answer(self.turn(credential=second)[0])
+        self.assertEqual(set(self.memory.bearers), {"Bearer " + second})
+        self.assertIn("memory_recall", self.tool_names(self.provider.requests[1]))
+
+    def test_a_credential_the_server_refuses_means_no_memory_tools_and_a_turn_that_goes_on(self):
+        self.memory.expect = "mem-" + "ee" * 32
+        mind = self.front()
+        turn, recorder = self.turn()
+        mind.answer(turn)
+        self.assertFalse([n for n in self.tool_names(self.provider.requests[0]) if n.startswith("memory_")])
+        self.assertEqual(said(recorder), "ok")
+
+    def test_without_a_credential_no_memory_tools_and_no_request_to_memory(self):
+        mind = self.front()
+        turn, recorder = self.turn(credential="")
+        mind.answer(turn)
+        self.assertEqual(self.memory.bearers, [])
+        self.assertFalse([n for n in self.tool_names(self.provider.requests[0]) if n.startswith("memory_")])
+        self.assertIn("os_apps", self.tool_names(self.provider.requests[0]))
+        self.assertEqual(said(recorder), "ok")
+
+    def test_memory_that_is_slow_is_left_out_and_nothing_is_said_about_it(self):
+        self.memory.delay = 1.0
+        mind = self.front(memory_timeout=0.3)
+        turn, recorder = self.turn()
+        started = time.monotonic()
+        mind.answer(turn)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertFalse([n for n in self.tool_names(self.provider.requests[0]) if n.startswith("memory_")])
+        self.assertEqual(said(recorder), "ok")
+        self.assertNotIn("memory", said(recorder).lower())
+
+    def test_the_wait_is_two_seconds(self):
+        self.assertEqual(mind_memory.TIMEOUT, 2.0)
+
+    def test_an_event_stream_answer_is_read_too(self):
+        self.memory.sse = True
+        mind = self.front()
+        mind.answer(self.turn()[0])
+        self.assertIn("memory_recall", self.tool_names(self.provider.requests[0]))
+
+    def test_memory_going_quiet_mid_turn_is_an_error_result_then_gone_for_the_turn(self):
+        door = mind_memory.MemoryDoor(CREDENTIAL, lambda read: True, port=self.memory.port, timeout=0.3)
+        self.assertTrue(door.start())
+        self.memory.delay = 1.0
+        text, error = door.call("memory_recall", {"query": "x"})
+        self.assertEqual((text, error), (mind_memory.UNAVAILABLE, True))
+        self.memory.delay = 0.0
+        started = time.monotonic()
+        self.assertEqual(door.call("memory_recall", {"query": "x"}), (mind_memory.UNAVAILABLE, True))
+        self.assertLess(time.monotonic() - started, 0.2, "not asked again this turn")
+        self.assertNotIn(SECRET_MEMORY, text)
+
+
+class PrivateRead(Rig):
+    def run_recall(self, mode="follows"):
+        self.yos.set(mode)
+        mind = self.front()
+        self.provider.script = [call_frames("memory_recall", {"query": "locker"}), text_frames("done")]
+        turn, recorder = self.turn("what is my locker code?")
+        mind.answer(turn)
+        return mind, recorder
+
+    def second_request_text(self):
+        return json.dumps(self.provider.requests[1]["messages"])
+
+    def test_a_read_is_marked_by_taint_mark_as_the_agent_before_the_model_sees_it(self):
+        mind, _ = self.run_recall()
+        asked = self.yos.asked()
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0]["argv"], ["act", "shell", "taint_mark", "--args-stdin"])
+        self.assertEqual(json.loads(asked[0]["stdin"]), {"read": "memory_recall"})
+        self.assertEqual(asked[0]["token"], AGENT_TOKEN)
+        self.assertIn(SECRET_MEMORY, self.second_request_text(), "marked, so it is given")
+
+    def test_the_mark_comes_before_the_result_is_returned(self):
+        order = []
+        door_mark = mind_memory.desktop_mark(AGENT_TOKEN, yos=self.yos.path)
+
+        def mark(read):
+            order.append("mark")
+            return door_mark(read)
+
+        door = mind_memory.MemoryDoor(CREDENTIAL, mark, port=self.memory.port)
+        door.start()
+        text, error = door.call("memory_recall", {"query": "x"})
+        order.append("returned")
+        self.assertEqual(order, ["mark", "returned"])
+        self.assertEqual(text, SECRET_MEMORY)
+
+    def test_a_mark_that_cannot_be_made_withholds_the_result(self):
+        for mode in ("fails", "forgot", "other-conversation"):
+            self.provider.requests.clear()
+            mind, _ = self.run_recall(mode)
+            self.assertNotIn(SECRET_MEMORY, self.second_request_text(), mode)
+            self.assertIn("REFUSED", self.second_request_text(), mode)
+
+    def test_no_agent_token_means_no_mark_and_no_result(self):
+        mind = self.front()
+        self.provider.script = [call_frames("memory_beliefs", {"query": "x"}), text_frames("done")]
+        turn, _ = recording_turn("hi")
+        turn.memory_credential = CREDENTIAL
+        mind.answer(turn)
+        self.assertEqual(self.yos.asked(), [])
+        self.assertNotIn(SECRET_MEMORY, json.dumps(self.provider.requests[1]["messages"]))
+
+    def test_every_read_marks_and_remember_does_not(self):
+        door = mind_memory.MemoryDoor(CREDENTIAL, mind_memory.desktop_mark(AGENT_TOKEN, yos=self.yos.path),
+                                      port=self.memory.port)
+        door.start()
+        for name in ("recall", "beliefs", "explain", "forget"):
+            text, _ = door.call("memory_" + name, {"query": "x"})
+            self.assertEqual(text, SECRET_MEMORY)
+        self.assertEqual([json.loads(a["stdin"])["read"] for a in self.yos.asked()],
+                         ["memory_recall", "memory_beliefs", "memory_explain", "memory_forget"])
+        door.call("memory_remember", {"text": "x"})
+        self.assertEqual(len(self.yos.asked()), 4)
+
+
+class Account(unittest.TestCase):
+    def test_only_the_minds_own_account_may_attach_as_mind(self):
+        class Entry:
+            def __init__(self, name):
+                self.pw_name = name
+
+        with mock.patch.object(yantrik_mind.pwd, "getpwuid", side_effect=lambda u: Entry({0: "root", 1000: "asha", 999: "yantrik-mind"}[u])):
+            self.assertIn("not root", yantrik_mind.refuse_unless_the_mind(0))
+            self.assertIn("not asha", yantrik_mind.refuse_unless_the_mind(1000))
+            self.assertIsNone(yantrik_mind.refuse_unless_the_mind(999))
+        with mock.patch.object(yantrik_mind.pwd, "getpwuid", side_effect=KeyError):
+            self.assertIn("no account", yantrik_mind.refuse_unless_the_mind(4242))
+
+    def test_main_refuses_from_another_account_without_attaching(self):
+        with mock.patch.object(yantrik_mind, "refuse_unless_the_mind", return_value="no"), \
+                mock.patch.object(yantrik_mind, "Harness") as harness:
+            self.assertEqual(yantrik_mind.main([]), 2)
+        harness.assert_not_called()
+
+
+class Wiring(unittest.TestCase):
+    def test_the_turn_carries_the_credential_from_the_assignment(self):
+        import yantrik_harness
+        with open(yantrik_harness.__file__) as f:
+            src = f.read()
+        self.assertIn('memory_credential=str(reply.get("memory_credential") or "")', src)
+
+    def test_the_manifest_ships_with_the_front(self):
+        here = os.path.dirname(support.__file__)
+        mind = os.path.join(here, "..", "mind")
+        for name in ("yantrik_mind.py", "mind_memory.py", "voice.txt", "harness.yaml"):
+            self.assertTrue(os.path.exists(os.path.join(mind, name)), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

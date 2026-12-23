@@ -34,7 +34,7 @@ def _quoted_in(prompt: str, needle: Dict[str, Any]) -> bool:
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESSES = ROOT / "harnesses"
-for _path in (HARNESSES / "lib", HARNESSES / "deepseek", HARNESSES / "pi"):
+for _path in (HARNESSES / "lib", HARNESSES / "deepseek", HARNESSES / "pi", HARNESSES / "mind"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
