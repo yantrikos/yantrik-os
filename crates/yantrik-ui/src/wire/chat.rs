@@ -283,7 +283,7 @@ fn dispatch(
     // speaks, on a thread, because `Answer` is a blocking std channel and this is the UI thread.
     // A harness that reads the hand-over from the context gets the person's words alone; any other
     // gets it in front of them, as before.
-    let context = desktop_context(&super::settings::place());
+    let context = crate::now_line::on_turn(desktop_context(&super::settings::place()), ui_weak, typed); // + how things are now (#1893)
     let (sent, context) = match &handover {
         Some(h) if host.reads_handover(&active) => (text.to_string(), context_with_handover(&context, h)),
         Some(h) => (crate::agents::handover::with_handover(h, text), context),
