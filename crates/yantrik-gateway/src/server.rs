@@ -61,27 +61,20 @@ pub trait Accounts: Send + Sync {
     fn asks_after_a_cut(&self) -> bool {
         false
     }
-    /// The same single question as [`Self::provider_retry`], for a harness asking again after its
-    /// answer was cut off ([`crate::quiet`]). `None` is "nobody to ask".
-    fn cut_retry(&self, _offer: ProviderOffer<'_>) -> Option<bool> {
-        None
-    }
     /// A call has been quiet for its threshold: the turn's own line says so and counts, with Stop
     /// and, when `can_retry`, Try again. The line goes away when the returned guard is dropped (bytes
     /// came again, or the call ended). `None` when there is no such turn.
     fn quiet_line(&self, _quiet: crate::quiet::QuietCall) -> Option<Box<dyn Send>> {
         None
     }
-    /// The press sent a new request and its first answer byte is about to reach the harness: the
-    /// half answer on the turn is replaced by it (`reply_restarted`), never joined to it.
-    /// False when it could not be done: the new answer is then not written either (never joined).
-    /// The run of the turn the call behind `cancel` belongs to: a cut belongs to one turn.
-    fn turn_of(&self, _cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
+    /// The run and attempt of the turn the call behind `cancel` belongs to: a cut belongs to one.
+    fn turn_of(&self, _cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
         None
     }
-    fn answer_restarted(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) -> bool {
-        true
-    }
+    /// The answer of the call behind `cancel` was cut after text or a tool call (or the person pressed
+    /// Try again on it while it was quiet: `pressed`). The host ends the turn there and, when it took
+    /// no action, offers a new attempt from the person's message; the gateway holds and replays nothing.
+    fn answer_cut(&self, _cancel: &Arc<dyn Fn() + Send + Sync>, _pressed: bool) {}
     fn model_call(&self, _harness: &str, _user: Option<&str>, _cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
         Ok(None)
     }
@@ -394,7 +387,7 @@ impl Gateway {
         if self.accounts.private_mode() || crate::interrupt::cancelled() {
             return Err(policy::paused());
         }
-        let mut body: Value = serde_json::from_slice(&req.body)
+        let body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
         let user = body.get("messages").and_then(Value::as_array)
             .and_then(|m| m.iter().rev().find(|v| v["role"] == "user"))
@@ -403,13 +396,19 @@ impl Gateway {
             }));
         let tracked = crate::interrupt::cancel_handle()
             .map(|cancel| self.accounts.model_call(&grant.harness, user, cancel)).transpose()?.flatten();
+        // A turn whose answer was cut after text ends at once, whether or not the host still has its
+        // flight (it ended it): a later main request of it is refused, plainly.
+        let refused = self.refuse_after_cut(grant, &body);
         let Some((agent, delivered)) = tracked else {
+            refused?;
             return self.forward(grant, req, out, call, body);
         };
         crate::interrupt::identify(agent.clone());
-        // A harness asking again for an answer that was cut off is held for the person's press.
-        self.after_cut(grant, req, &agent, &mut body)?;
-        crate::interrupt::note_original(body.clone());
+        // A drop before any text is the harness's own retry, once; a further one is held for the person.
+        if let Err(refusal) = refused.and_then(|_| self.after_cut(grant, req, &agent, &body)) {
+            delivered();
+            return Err(refusal);
+        }
         let mut observed = crate::interrupt::Delivery {
             out, done: false, stream: false, body: false, marker: false, failed: false, line: Vec::new(),
         };
@@ -501,16 +500,15 @@ impl Gateway {
             Some(fall) => Err(fall),
             None => Ok(self.upstream.chat(&target.base_url, target.key.as_deref(), &bytes)),
         };
-        if quiet.is_some_and(SendWatch::finish) {
-            // Quiet before any answer, and the person pressed Try again: the call is ended and the
-            // harness asks again, to be sent once.
-            call.outcome = "quiet_ended".into();
-            self.keep_cut(&target, &body, false, true);
-            return Err(Refusal::new(502, "answer_cut", "Connection lost: the answer was cut off."));
-        }
         let mut reply = match sent {
             Err(fall) => return self.finish_fall(fall, &target, out, call, &body),
             Ok(Ok(reply)) => reply,
+            // The person pressed Try again while this was quiet: the call ended, and the harness asks again.
+            Ok(Err(_)) if quiet.as_ref().is_some_and(SendWatch::pressed) => {
+                call.outcome = "quiet_ended".into();
+                self.keep_cut(&target, &body, true);
+                return Err(Refusal::new(502, "answer_cut", "Connection lost: the answer was cut off."));
+            }
             Ok(Err(u)) if pinned => return Err(crate::recovery::stopped(&format!("{} Nothing was sent again.", u.message))),
             Ok(Err(u)) => match pristine.as_ref().map(|p| self.fall(grant, &named, &target, p, call, crate::fall::Cause::unreachable())).transpose()?.flatten() {
                 Some(fall) => return self.finish_fall(fall, &target, out, call, &body),
@@ -582,13 +580,20 @@ impl Gateway {
         let mut extra: Vec<(&str, &str)> = vec![(crate::fall::ANSWERED_BY, &answered)]; // always: the model that answered, not the pick (#1407)
         extra.extend(call.moved_from.as_deref().map(|from| (crate::fall::FELL_FROM, from)));
         extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
+        if quiet.is_some_and(SendWatch::finish) {
+            // Quiet before any answer, and the person pressed Try again: the call is ended and the
+            // harness asks again, to be sent once.
+            call.outcome = "quiet_ended".into();
+            self.keep_cut(&target, &body, true);
+            return Err(Refusal::new(502, "answer_cut", "Connection lost: the answer was cut off."));
+        }
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
         let content_type = reply.content_type.clone();
-        let (reply, watched) = self.watch(&grant.harness, &target, reply);
+        let (reply, watched) = self.watch(&grant.harness, &target, &body, reply);
         self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
         let watched_it = watched.is_some();
         if let Some(note) = watched {
-            self.after_stream(&note, &target, &body, call);
+            self.after_stream(&note, &body, call);
         }
         self.learn_spent(&target, call);
         if pristine.is_some() && !watched_it {

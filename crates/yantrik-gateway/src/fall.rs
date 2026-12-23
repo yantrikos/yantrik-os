@@ -280,10 +280,10 @@ impl Gateway {
         let asked = format!("{}/{}", target.account, target.model);
         let _ = http::write_head_with(out, fall.reply.status, &fall.reply.content_type, &[(ANSWERED_BY, &answered), (FELL_FROM, &asked)]);
         // The answer of the other account or the private lane is watched like any other.
-        let (reply, watched) = self.watch(&call.harness.clone(), &fall.lane, fall.reply);
+        let (reply, watched) = self.watch(&call.harness.clone(), &fall.lane, body, fall.reply);
         crate::server::pump(reply.body, out, call);
         if let Some(note) = watched {
-            self.after_stream(&note, &fall.lane, body, call);
+            self.after_stream(&note, body, call);
         }
         if call.outcome != fell && !fell.is_empty() {
             call.outcome = format!("{fell}+{}", call.outcome);

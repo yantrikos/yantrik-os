@@ -179,6 +179,64 @@ impl Host {
         }
     }
 
+    /// The answer of the call behind `cancel` was cut after text or a tool call (#1888), or the person
+    /// pressed Try again on it while it was quiet (`pressed`). The turn ends here: the half answer stays
+    /// as it is, with one line, and nothing is replayed or joined. When the run took no action the
+    /// person is offered a new attempt of the turn from their own message, the offer a harness that
+    /// died before any action gets, durable across a restart; a press asks for it at once. When it
+    /// acted, there is no button and the line says so.
+    pub fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) {
+        let mut state = self.lock();
+        let handle = Arc::downgrade(cancel);
+        let Some((name, run)) = state.attached.iter().find_map(|(name, h)| {
+            h.in_flight
+                .iter()
+                .find(|(_, f)| f.models.open_has(&handle))
+                .map(|(&run, _)| (name.clone(), run))
+        }) else {
+            return;
+        };
+        let (Some(store), now) = (self.runs.current.get(), (self.boot_clock)()) else { return };
+        let Some(h) = state.attached.get_mut(&name) else { return };
+        let session = h.session.clone();
+        let Some(flight) = h.in_flight.get_mut(&run) else { return };
+        let Some(id) = flight.right.as_ref().map(|r| r.id) else { return };
+        if !h.leased || now.elapsed_ms < 0 || flight.models.is_stopped() || self.paused().is_some() {
+            return;
+        }
+        if store.fence_lease(id, now, true).is_err() {
+            return;
+        }
+        let local = flight.tx.is_some() && !flight.origin.as_ref().is_some_and(|o| o.remote);
+        let acted = store.saw_action(run);
+        if local && !acted {
+            if let Ok(Some(until)) = store.retry_window(id, now) {
+                let agent = AgentId::new(&name, &flight.conversation);
+                let tx = flight.tx.take().unwrap();
+                state.pending.insert(
+                    run,
+                    durable::Pending::wait_for_press(agent, tx, id, session, until, now.elapsed_ms).cut(),
+                );
+                self.retire_turn(&mut state, run, "The answer was cut off.");
+                drop(state);
+                if pressed {
+                    let key = format!("{}:{}", id.run_id, id.generation);
+                    let _ = self.press_retry(&key, durable::retry::RetryControl::Agents);
+                }
+                return;
+            }
+        }
+        if store.close_fenced(id).is_ok() {
+            self.runs.retired();
+            let why = if acted {
+                "The answer was cut off, after an action. Check what finished before trying again."
+            } else {
+                "The answer was cut off. Check what finished before trying again."
+            };
+            self.retire_turn(&mut state, run, why);
+        }
+    }
+
     /// Called under the host lock, only after the store decision committed.
     pub(in crate::host) fn retire_turn(&self, state: &mut State, run: u64, reason: &str) {
         let reason = if self.runs.current.get().is_some_and(|db| db.model_interrupted(run, &[]).unwrap_or(false)) {

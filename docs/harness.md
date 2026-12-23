@@ -608,14 +608,15 @@ POST /v1/chat/completions    → OpenAI chat completions; "stream": true streams
   “Reply interrupted. Check the answer before using it.”
 - **A cut or quiet answer** (#1888, Pi and Hermes). The gateway marks why each stream ended
   (`outcome`: empty for finished, `upstream_cut_off`, `quiet_ended`, `harness_left`). A stream that
-  stops without its own end is never passed on as a bare end: the harness gets one error event
-  ("Connection lost: the answer was cut off.") so Pi's own three retries and Hermes's "length"
-  continuation (which joins old text to new) do not decide for the person. The ask that follows is
-  held until the person presses Try again, then sent once to the same model; its first byte replaces
-  the half answer (`reply_restarted`). After 45 s without an answer byte (60 s before the first, 180 s
-  for a local model; keep-alives and empty chunks do not count) the turn's line says "No reply for N
-  seconds." with Stop and, where the harness will ask again, Try again. Nothing is cut by itself. No
-  button after a tool call began or the journal shows an action, and none after Stop or Private.
+  stops without its own end is never passed on as a bare end (Pi retries by itself, Hermes continues
+  and joins old text to new): the harness gets one error event ("Connection lost: the answer was cut
+  off."). After text or a tool call the turn is marked cut, its later main requests end at once, the
+  half answer stays, and the host offers Try again (a new attempt from the person's message, as for a
+  harness that died before any action) unless the run acted. Before any text, the harness's first
+  retry goes through and a further drop is held for the person as a refused call is. After 45 s without
+  an answer byte (60 s before the first, 180 s for a local model; keep-alives, empty chunks and error
+  events do not count, thinking does) the turn's line says "No reply for N seconds." with Stop and Try
+  again. Nothing is cut by itself, and nothing is sent after Stop or Private.
 - **Every call is logged without content**: harness, account, model, effort, status, tokens, time
   (`~/.local/state/yantrik/gateway-calls.jsonl`). The status shown for a mind comes from these.
 

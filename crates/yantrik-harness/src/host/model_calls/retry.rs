@@ -63,20 +63,7 @@ impl Host {
         send_window: std::ops::Range<Instant>,
         connected: &dyn Fn() -> bool,
     ) -> Option<bool> {
-        self.wait_for_press(cancel, line, shorten, false, send_window, connected)
-    }
-
-    /// The same one question for a harness that is asking again after its answer was cut off. A turn
-    /// whose journal shows an action (a tool call, a request, a desktop action) is never offered it:
-    /// asking again must not do anything twice.
-    pub fn wait_for_cut_retry(
-        &self,
-        cancel: &Arc<Cancel>,
-        line: &str,
-        send_window: std::ops::Range<Instant>,
-        connected: &dyn Fn() -> bool,
-    ) -> Option<bool> {
-        self.wait_for_press(cancel, line, false, true, send_window, connected)
+        self.wait_for_press(cancel, line, shorten, send_window, connected)
     }
 
     fn wait_for_press(
@@ -84,7 +71,6 @@ impl Host {
         cancel: &Arc<Cancel>,
         line: &str,
         shorten: bool,
-        after_cut: bool,
         send_window: std::ops::Range<Instant>,
         connected: &dyn Fn() -> bool,
     ) -> Option<bool> {
@@ -116,7 +102,6 @@ impl Host {
                 || !f.may_retry(self)
                 || !connected()
                 || Instant::now() >= until
-                || (after_cut && self.runs.current.get().is_none_or(|db| db.saw_action(run)))
             {
                 return Some(false);
             }
@@ -163,42 +148,17 @@ impl Host {
 }
 
 impl Host {
-    /// The run of the turn the call behind `cancel` belongs to.
-    pub fn run_of(&self, cancel: &Arc<Cancel>) -> Option<u64> {
-        let state = self.lock();
-        let handle = Arc::downgrade(cancel);
-        state
-            .attached
-            .values()
-            .find_map(|h| h.in_flight.iter().find(|(_, f)| f.models.open.iter().any(|c| c.ptr_eq(&handle))).map(|(&r, _)| r))
-    }
-
-    /// The one send a press paid for is about to answer: replace the half answer on the turn by the
-    /// mark that exists for it, for Pi and Hermes alike. The journal refuses it after any action.
-    pub fn restart_for_press(&self, cancel: &Arc<Cancel>) -> bool {
-        let state = self.lock();
-        let handle = Arc::downgrade(cancel);
-        let Some((run, f)) = state
-            .attached
-            .iter()
-            .filter(|(name, _)| matches!(name.as_str(), "pi" | "hermes"))
-            .find_map(|(_, h)| {
-                h.in_flight.iter().find(|(_, f)| f.models.open.iter().any(|c| c.ptr_eq(&handle))).map(|(&r, f)| (r, f))
-            })
-        else {
-            return false;
+    /// The run and attempt of the turn the call behind `cancel` belongs to: a cut belongs to one.
+    pub fn run_of(&self, cancel: &Arc<Cancel>) -> Option<(u64, u32)> {
+        let run = {
+            let state = self.lock();
+            let handle = Arc::downgrade(cancel);
+            state.attached.values().find_map(|h| {
+                h.in_flight.iter().find(|(_, f)| f.models.open.iter().any(|c| c.ptr_eq(&handle))).map(|(&r, _)| r)
+            })?
         };
-        let (Some(tx), Some(holder), Some(db)) = (f.tx.as_ref(), f.holder(self), self.runs.current.get()) else {
-            return false;
-        };
-        // The half answer's call is replaced, not left as a seam: legs before this one no longer count
-        // as an interruption. This leg, and any later cut of it, still do.
-        let before = f.models.legs.iter().find(|(c, _)| c.ptr_eq(&handle)).map(|(_, start)| *start);
-        let payload = before.map_or_else(|| serde_json::json!({}), |b| serde_json::json!({"before": b}));
-        if f.models.stopped || self.paused().is_some() || db.append_bound(run, "reply_restarted", &payload, Some(holder)).is_err() {
-            return false;
-        }
-        tx.send(Chunk::ReplyRestarted).is_ok()
+        let attempt = self.runs.current.get()?.lease(run).ok().flatten().map_or(1, |l| l.attempt_no);
+        Some((run, attempt as u32))
     }
 
     /// The call behind `cancel` has been quiet since `since`: the turn's own line counts from it, and

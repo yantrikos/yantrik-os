@@ -137,6 +137,8 @@ impl Host {
                     leased::PAUSED
                 } else if o.pressed {
                     "Reconnecting…"
+                } else if o.cut {
+                    "The answer was cut off."
                 } else {
                     "Pi stopped before it started any action."
                 };

@@ -18,12 +18,12 @@ struct Desk {
     lines: Mutex<Vec<(bool, Arc<Pressed>)>>,
     cleared: Arc<AtomicUsize>,
     private: AtomicBool,
-    run: std::sync::atomic::AtomicU64,
+    attempt: AtomicUsize,
+    cuts: Mutex<Vec<bool>>,
+    retired: AtomicBool,
     pick: Mutex<String>,
     window: Mutex<Option<u64>>,
     learned: AtomicUsize,
-    restarts: AtomicUsize,
-    restart_ok: AtomicBool,
 }
 
 struct Guard(Arc<AtomicUsize>);
@@ -43,6 +43,10 @@ impl Accounts for Desk {
     fn private_mode(&self) -> bool { self.private.load(Ordering::SeqCst) }
     fn asks_after_a_cut(&self) -> bool { true }
     fn model_call(&self, _: &str, _: Option<&str>, cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
+        // After a cut the host has ended the flight: the harness's later requests are unattributed.
+        if self.retired.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
         // The agent has a name of its own, never the person's text.
         Ok(Some(("pi:main".into(), Box::new(move || drop(cancel)))))
     }
@@ -53,17 +57,17 @@ impl Accounts for Desk {
     fn room(&self, _: &str, _: &str) -> crate::fit::Room {
         crate::fit::Room { context: *self.window.lock().unwrap(), ..Default::default() }
     }
-    fn turn_of(&self, _: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
-        Some(self.run.load(Ordering::SeqCst))
+    fn turn_of(&self, _: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        Some((1, self.attempt.load(Ordering::SeqCst) as u32))
     }
-    fn cut_retry(&self, offer: ProviderOffer<'_>) -> Option<bool> {
+    fn provider_retry(&self, offer: ProviderOffer<'_>) -> Option<bool> {
         assert_eq!(offer.line, "The answer was cut off.");
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.answer.lock().unwrap().recv_timeout(Duration::from_secs(3)).ok().flatten()
     }
-    fn answer_restarted(&self, _: &Arc<dyn Fn() + Send + Sync>) -> bool {
-        self.restarts.fetch_add(1, Ordering::SeqCst);
-        self.restart_ok.load(Ordering::SeqCst)
+    fn answer_cut(&self, _: &Arc<dyn Fn() + Send + Sync>, pressed: bool) {
+        self.cuts.lock().unwrap().push(pressed);
+        self.retired.store(true, Ordering::SeqCst);
     }
     fn quiet_line(&self, q: QuietCall) -> Option<Box<dyn Send>> {
         self.lines.lock().unwrap().push((q.can_retry, q.press));
@@ -90,12 +94,12 @@ fn rig() -> Rig {
         lines: Mutex::new(Vec::new()),
         cleared: Arc::new(AtomicUsize::new(0)),
         private: AtomicBool::new(false),
-        run: std::sync::atomic::AtomicU64::new(1),
+        attempt: AtomicUsize::new(1),
+        cuts: Mutex::new(Vec::new()),
+        retired: AtomicBool::new(false),
         pick: Mutex::new("home/qwen3:8b".into()),
         window: Mutex::new(None),
         learned: AtomicUsize::new(0),
-        restarts: AtomicUsize::new(0),
-        restart_ok: AtomicBool::new(true),
     });
     let (mut g, _, token, _) = gateway(false);
     let gw = Arc::get_mut(&mut g).unwrap();
@@ -157,176 +161,6 @@ fn finish_answer(s: &mut TcpStream, text: &str) {
     s.write_all(format!("{}data: [DONE]\n\n", delta(text)).as_bytes()).unwrap();
 }
 
-#[test]
-fn a_cut_answer_ends_with_one_error_and_the_second_ask_waits_for_a_press_then_sends_once() {
-    let r = rig();
-    let (mut first, done) = ask(&r, "count to 400", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1 2 3").as_bytes()).unwrap();
-    drop(up); // closed without its end
-    let text = all(&mut first);
-    assert!(text.contains("1 2 3") && text.ends_with(CUT_EVENT), "{text}");
-    done.recv_timeout(Duration::from_secs(2)).unwrap();
-    let call = r.g.log.recent().pop().unwrap();
-    assert_eq!(call.outcome, "upstream_cut_off");
-    assert!(call.prompt_tokens > 0, "what the cut call used is counted");
-
-    // Pi asks again by itself. Nothing is sent until the person presses.
-    let (mut second, done) = ask(&r, "count to 400", "home/qwen3:8b");
-    nothing_arrives(&r);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1);
-    r.say.send(Some(true)).unwrap();
-    let mut up = upstream(&r.provider);
-    finish_answer(&mut up, "1 2 3 4");
-    drop(up);
-    assert!(all(&mut second).contains("1 2 3 4"));
-    assert_eq!(r.desk.restarts.load(Ordering::SeqCst), 1, "the new answer replaces the half one, once");
-    done.recv_timeout(Duration::from_secs(2)).unwrap();
-    // Exactly one new send, and no third.
-    assert!(r.provider.accept().is_err());
-    // The cut is used up: a third ask is an ordinary call.
-    let (_third, _) = ask(&r, "count to 400", "home/qwen3:8b");
-    let _ = upstream(&r.provider);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn nobody_pressing_sends_nothing_and_ends_plainly() {
-    let r = rig();
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1").as_bytes()).unwrap();
-    drop(up);
-    all(&mut first);
-    let (mut second, done) = ask(&r, "q", "home/qwen3:8b");
-    r.say.send(Some(false)).unwrap();
-    let text = all(&mut second);
-    assert!(text.starts_with("HTTP/1.1 400"), "{text}");
-    assert!(text.contains("request_ended"), "a plain, non-retryable end: {text}");
-    done.recv_timeout(Duration::from_secs(2)).unwrap();
-    nothing_arrives(&r);
-}
-
-#[test]
-fn a_quiet_call_is_told_to_the_desk_and_try_again_ends_it_and_pays_for_one_send() {
-    let r = rig();
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1 2").as_bytes()).unwrap();
-    // The provider says nothing more. The desk is told after the threshold.
-    let (can_retry, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    assert!(can_retry);
-    assert!(press.press());
-    let text = all(&mut first);
-    assert!(text.contains("1 2") && text.ends_with(CUT_EVENT), "{text}");
-    closed(&mut up);
-    assert_eq!(r.desk.cleared.load(Ordering::SeqCst), 1);
-    let call = r.g.log.recent().pop().unwrap();
-    assert_eq!(call.outcome, "quiet_ended");
-
-    // The press was the person's answer: the harness's ask goes straight through, once, without a second question.
-    let (mut second, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    finish_answer(&mut up, "1 2 3");
-    drop(up);
-    assert!(all(&mut second).contains("1 2 3"));
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
-    assert!(r.provider.accept().is_err());
-}
-
-#[test]
-fn stop_in_the_quiet_ends_it_and_the_next_ask_is_an_ordinary_one() {
-    let r = rig();
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1").as_bytes()).unwrap();
-    wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    r.g.cancel_agent("pi:main");
-    let text = all(&mut first);
-    assert!(!text.contains("cut off"), "{text}");
-    closed(&mut up);
-    // Nothing was kept: a later ask for the same words is not held and not pre-pressed.
-    let (_second, _) = ask(&r, "q", "home/qwen3:8b");
-    let _ = upstream(&r.provider);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn private_after_a_press_sends_nothing() {
-    let r = rig();
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1").as_bytes()).unwrap();
-    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    press.press();
-    all(&mut first);
-    r.desk.private.store(true, Ordering::SeqCst);
-    r.g.cancel_all();
-    let (mut second, _) = ask(&r, "q", "home/qwen3:8b");
-    let text = all(&mut second);
-    assert!(!text.starts_with("HTTP/1.1 200"), "Private ended it: {text}");
-    nothing_arrives(&r);
-}
-
-#[test]
-fn a_press_never_sends_to_another_model() {
-    let r = rig();
-    let (mut first, _) = ask(&r, "q", "picked");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1").as_bytes()).unwrap();
-    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    press.press();
-    all(&mut first);
-    // The pick changed meanwhile.
-    *r.desk.pick.lock().unwrap() = "home/other".into();
-    let (mut second, _) = ask(&r, "q", "picked");
-    let text = all(&mut second);
-    assert!(text.contains("request_ended"), "{text}");
-    nothing_arrives(&r);
-}
-
-#[test]
-fn a_cut_after_a_tool_call_began_is_asked_about_like_any_other() {
-    let r = rig();
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"x\"}}]}}]}\n\n").unwrap();
-    drop(up);
-    assert!(all(&mut first).ends_with(CUT_EVENT));
-    let (mut second, _) = ask(&r, "q", "home/qwen3:8b");
-    r.say.send(Some(false)).unwrap();
-    assert!(all(&mut second).contains("request_ended"));
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "held, not sent");
-    nothing_arrives(&r);
-}
-
-#[test]
-fn an_answer_that_cannot_replace_the_half_one_is_never_written_after_it() {
-    let r = rig();
-    r.desk.restart_ok.store(false, Ordering::SeqCst);
-    let (mut first, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1 2 3").as_bytes()).unwrap();
-    drop(up);
-    all(&mut first);
-    let (mut second, _) = ask(&r, "q", "home/qwen3:8b");
-    nothing_arrives(&r);
-    r.say.send(Some(true)).unwrap();
-    let mut up = upstream(&r.provider);
-    finish_answer(&mut up, "31");
-    drop(up);
-    let text = all(&mut second);
-    assert!(!text.contains("\"31\"") && text.ends_with(CUT_EVENT), "joined text must never reach the harness: {text}");
-}
-
 fn ask_body(r: &Rig, body: serde_json::Value) -> (TcpStream, mpsc::Receiver<()>) {
     let (mut client, server) = pair();
     let (tx, done) = mpsc::channel();
@@ -356,84 +190,185 @@ fn sent(provider: &TcpListener) -> (TcpStream, serde_json::Value) {
     (s, body)
 }
 
-#[test]
-fn hermes_continuing_a_cut_answer_by_itself_is_held_and_the_original_is_what_a_press_sends() {
-    let r = rig();
-    let goal = serde_json::json!({"role":"user","content":"count to 400"});
-    let first = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[goal]});
-    let (mut c1, _) = ask_body(&r, first);
+fn goal() -> serde_json::Value {
+    serde_json::json!({"role":"user","content":"count to 400"})
+}
+
+fn turn() -> serde_json::Value {
+    serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[goal()]})
+}
+
+/// Hermes's own continuation of a cut answer: the partial text and a nudge, a different last message.
+fn continuation() -> serde_json::Value {
+    serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        goal(),
+        {"role":"assistant","content":"1 2 3 4 5 6 7 8 9 10"},
+        {"role":"user","content":"[System: The previous response was cut off by a network error. Continue.]"}]})
+}
+
+/// A call whose answer showed text and was cut. The harness got the error event, and the host was told.
+fn cut_after_text(r: &Rig) {
+    let (mut c1, _) = ask_body(r, turn());
     let (mut up, _) = sent(&r.provider);
     up.write_all(HEAD).unwrap();
-    up.write_all(delta("1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30").as_bytes()).unwrap();
+    up.write_all(delta("1 2 3 4 5 6 7 8 9 10").as_bytes()).unwrap();
     drop(up);
     assert!(all(&mut c1).ends_with(CUT_EVENT));
-    // Hermes's own continuation: the partial answer and a nudge, a different last message.
-    let second = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
-        goal,
-        {"role":"assistant","content":"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"},
-        {"role":"user","content":"[System: The previous response was cut off by a network error. Continue.]"}]});
-    let (mut c2, _) = ask_body(&r, second);
-    nothing_arrives(&r);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "held for the person, not sent by itself");
-    r.say.send(Some(true)).unwrap();
-    let (mut up, body) = sent(&r.provider);
-    assert_eq!(body["messages"].as_array().unwrap().len(), 1, "the original, with no partial answer and no nudge: {body}");
-    assert_eq!(body["messages"][0]["content"], "count to 400");
-    finish_answer(&mut up, "1 2 3 4");
-    drop(up);
-    assert!(all(&mut c2).contains("1 2 3 4"));
 }
 
 #[test]
-fn a_drop_before_anything_was_shown_is_the_harnesses_own_retry_once_and_the_second_is_asked_about() {
+fn a_cut_after_text_ends_the_turn_and_every_later_main_request_of_it_ends_at_once() {
     let r = rig();
-    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    drop(up); // closed before a byte of answer
-    assert!(all(&mut c1).ends_with(CUT_EVENT));
-    // The harness's own retry goes through, without a question.
-    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
+    cut_after_text(&r);
+    assert_eq!(*r.desk.cuts.lock().unwrap(), [false], "the host is told once, before anything else");
+    let log = r.g.log.recent().pop().unwrap();
+    assert_eq!(log.outcome, "upstream_cut_off");
+    assert!(log.prompt_tokens > 0, "what the cut call used is counted");
+    // Hermes's own continuation, and Pi's own retry of the same body: neither is sent, neither asks.
+    for body in [continuation(), turn()] {
+        let (mut c, _) = ask_body(&r, body);
+        let text = all(&mut c);
+        assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
+    }
+    nothing_arrives(&r);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0, "no question here: the host offers the new attempt");
+    // A helper of the same turn (a title, a compaction) has no goal in it and goes through untouched.
+    let helper = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[{"role":"user","content":"Title this chat"}]});
+    let (mut c, _) = ask_body(&r, helper);
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "A title");
+    drop(up);
+    assert!(all(&mut c).contains("A title"));
+    // And the cut is still there for the harness: a main request is still ended.
+    let (mut c, _) = ask_body(&r, continuation());
+    assert!(all(&mut c).contains("request_ended"));
+}
+
+#[test]
+fn a_new_attempt_of_the_turn_is_not_the_cut_one() {
+    let r = rig();
+    cut_after_text(&r);
+    r.desk.attempt.store(2, Ordering::SeqCst);
+    r.desk.retired.store(false, Ordering::SeqCst);
+    let (mut c, _) = ask_body(&r, turn());
+    let (mut up, body) = sent(&r.provider);
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    finish_answer(&mut up, "1 2 3 4");
+    drop(up);
+    assert!(all(&mut c).contains("1 2 3 4"));
+    // The mark went with the attempt: a later main request of it passes too.
+    let (mut c, _) = ask_body(&r, turn());
+    let _ = sent(&r.provider);
+    drop(&mut c);
+}
+
+#[test]
+fn thinking_alone_or_an_error_event_is_nothing_shown() {
+    for first in [
+        format!("data: {}\n\n", serde_json::json!({"choices":[{"delta":{"reasoning_content":"hmm"}}]})),
+        "data: {\"error\":{\"message\":\"overloaded\"}}\n\n".to_string(),
+    ] {
+        let r = rig();
+        let (mut c1, _) = ask_body(&r, turn());
+        let (mut up, _) = sent(&r.provider);
+        up.write_all(HEAD).unwrap();
+        up.write_all(first.as_bytes()).unwrap();
+        drop(up);
+        assert!(all(&mut c1).ends_with(CUT_EVENT));
+        assert!(r.desk.cuts.lock().unwrap().is_empty(), "the host is not told: nothing was shown");
+        // The harness's own retry goes through once.
+        let (mut c2, _) = ask_body(&r, turn());
+        let (mut up, _) = sent(&r.provider);
+        finish_answer(&mut up, "ok");
+        drop(up);
+        assert!(all(&mut c2).contains("ok"));
+        assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn a_drop_before_anything_was_shown_goes_once_and_a_further_drop_is_asked_about_as_a_refused_call_is() {
+    let r = rig();
+    let drop_after_head = |r: &Rig| {
+        let (mut c, _) = ask_body(r, turn());
+        let (mut up, _) = sent(&r.provider);
+        up.write_all(HEAD).unwrap();
+        drop(up);
+        all(&mut c)
+    };
+    assert!(drop_after_head(&r).ends_with(CUT_EVENT));
+    assert!(drop_after_head(&r).ends_with(CUT_EVENT), "the harness's own retry, with no question");
     assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
-    up.write_all(HEAD).unwrap();
-    drop(up); // and drops again, still before anything was shown
-    all(&mut c2);
-    let (mut c3, _) = ask(&r, "q", "home/qwen3:8b");
+    let (mut c3, _) = ask_body(&r, turn());
     nothing_arrives(&r);
     assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "the second drop is asked about");
     r.say.send(Some(false)).unwrap();
     assert!(all(&mut c3).contains("request_ended"));
+    nothing_arrives(&r);
 }
 
 #[test]
-fn another_turn_with_the_same_words_is_not_the_cut_ask() {
+fn a_call_a_press_started_that_drops_before_its_first_byte_is_asked_about_again() {
     let r = rig();
-    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
+    let (mut c1, _) = ask_body(&r, turn());
+    let (mut up, _) = sent(&r.provider);
     up.write_all(HEAD).unwrap();
-    up.write_all(delta("1").as_bytes()).unwrap();
     drop(up);
     all(&mut c1);
-    r.desk.run.store(2, Ordering::SeqCst);
-    let (_c2, _) = ask(&r, "q", "home/qwen3:8b");
-    let _ = upstream(&r.provider);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
+    let (mut c2, _) = ask_body(&r, turn()); // the harness's own retry
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    drop(up);
+    all(&mut c2);
+    let (mut c3, _) = ask_body(&r, turn());
+    nothing_arrives(&r);
+    r.say.send(Some(true)).unwrap(); // pressed: this call is sent once
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    drop(up); // and drops before any byte
+    all(&mut c3);
+    let (mut c4, _) = ask_body(&r, turn());
+    nothing_arrives(&r);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 2, "never an unpressed send after a pressed one dropped");
+    r.say.send(Some(false)).unwrap();
+    assert!(all(&mut c4).contains("request_ended"));
 }
 
 #[test]
-fn a_press_before_the_provider_has_answered_ends_the_wait_and_the_ask_that_follows_goes_once() {
+fn quiet_after_text_and_try_again_ends_the_call_and_hands_the_turn_to_the_host() {
     let r = rig();
-    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
-    let up = upstream(&r.provider); // accepted, never answered
+    let (mut c1, _) = ask_body(&r, turn());
+    let mut up = sent(&r.provider).0;
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1 2").as_bytes()).unwrap();
     let (can_retry, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
     assert!(can_retry);
+    assert!(press.press());
+    let text = all(&mut c1);
+    assert!(text.contains("1 2") && text.ends_with(CUT_EVENT), "{text}");
+    closed(&mut up);
+    assert_eq!(*r.desk.cuts.lock().unwrap(), [true], "the host starts the new attempt at the person's press");
+    assert_eq!(r.desk.cleared.load(Ordering::SeqCst), 1);
+    assert_eq!(wait_for(|| r.g.log.recent().pop()).outcome, "quiet_ended");
+    let (mut c2, _) = ask_body(&r, continuation());
+    assert!(all(&mut c2).contains("request_ended"));
+    nothing_arrives(&r);
+}
+
+#[test]
+fn quiet_before_any_text_and_try_again_asks_this_call_again_once() {
+    let r = rig();
+    let (mut c1, _) = ask_body(&r, turn());
+    let mut up = sent(&r.provider).0;
+    up.write_all(HEAD).unwrap();
+    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
     press.press();
     let text = all(&mut c1);
     assert!(text.starts_with("HTTP/1.1 502") && text.contains("cut off"), "{text}");
-    drop(up);
-    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
+    closed(&mut up);
+    assert!(r.desk.cuts.lock().unwrap().is_empty());
+    let (mut c2, _) = ask_body(&r, turn());
+    let (mut up, _) = sent(&r.provider);
     finish_answer(&mut up, "ok");
     drop(up);
     assert!(all(&mut c2).contains("ok"));
@@ -441,25 +376,132 @@ fn a_press_before_the_provider_has_answered_ends_the_wait_and_the_ask_that_follo
 }
 
 #[test]
-fn a_press_that_cannot_reach_the_provider_is_a_plain_end_not_a_status_the_harness_retries_on() {
+fn a_press_before_the_provider_has_answered_ends_the_wait_and_the_ask_that_follows_goes_once() {
     let r = rig();
-    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
+    let (mut c1, _) = ask_body(&r, turn());
+    let up = sent(&r.provider).0; // accepted, never answered
+    let (can_retry, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    assert!(can_retry);
+    press.press();
+    let text = all(&mut c1);
+    assert!(text.starts_with("HTTP/1.1 502") && text.contains("cut off"), "{text}");
+    drop(up);
+    let (mut c2, _) = ask_body(&r, turn());
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "ok");
+    drop(up);
+    assert!(all(&mut c2).contains("ok"));
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn stop_in_the_quiet_ends_it_and_hands_nothing_to_the_host() {
+    let r = rig();
+    let (mut c1, _) = ask_body(&r, turn());
+    let mut up = sent(&r.provider).0;
     up.write_all(HEAD).unwrap();
     up.write_all(delta("1").as_bytes()).unwrap();
-    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    press.press();
-    all(&mut c1);
-    // The provider is gone: nothing listens.
+    wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    r.g.cancel_agent("pi:main");
+    let text = all(&mut c1);
+    assert!(!text.contains("cut off"), "{text}");
+    closed(&mut up);
+    assert!(r.desk.cuts.lock().unwrap().is_empty());
+    assert_eq!(wait_for(|| r.g.log.recent().pop()).outcome, "quiet_ended");
+    let (_c2, _) = ask_body(&r, turn());
+    let _ = sent(&r.provider);
+}
+
+#[test]
+fn private_after_a_cut_sends_nothing_and_forgets_it() {
+    let r = rig();
+    cut_after_text(&r);
+    r.desk.private.store(true, Ordering::SeqCst);
+    r.g.cancel_all();
+    let (mut c, _) = ask_body(&r, turn());
+    assert!(!all(&mut c).starts_with("HTTP/1.1 200"));
+    nothing_arrives(&r);
+}
+
+#[test]
+fn only_whole_events_reach_the_harness_when_a_cut_comes_mid_event() {
+    let r = rig();
+    let (mut c1, _) = ask_body(&r, turn());
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1 2").as_bytes()).unwrap();
+    up.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"3 4").unwrap();
+    drop(up);
+    let text = all(&mut c1);
+    let body = text.split_once("\r\n\r\n").unwrap().1;
+    for e in body.split("\n\n").filter(|e| !e.is_empty()) {
+        let json = e.strip_prefix("data: ").unwrap_or_else(|| panic!("not an event: {e:?}"));
+        serde_json::from_str::<serde_json::Value>(json).unwrap_or_else(|_| panic!("half an event: {e:?}"));
+    }
+    assert!(body.ends_with(CUT_EVENT) && !body.contains("3 4"));
+}
+
+#[test]
+fn a_press_that_cannot_reach_the_provider_is_a_plain_end_not_a_status_the_harness_retries_on() {
+    let r = rig();
+    // A drop before anything was shown, twice: the second ask is held, and pressed.
+    for _ in 0..2 {
+        let (mut c, _) = ask_body(&r, turn());
+        let (mut up, _) = sent(&r.provider);
+        up.write_all(HEAD).unwrap();
+        drop(up);
+        all(&mut c);
+    }
     let mut r = r;
-    r.provider = TcpListener::bind("127.0.0.1:0").unwrap(); // the old address is closed now
-    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
-    let text = all(&mut c2);
+    let (mut c3, _) = ask_body(&r, turn());
+    nothing_arrives(&r);
+    r.say.send(Some(true)).unwrap();
+    // The provider is gone: nothing listens now.
+    r.provider = TcpListener::bind("127.0.0.1:0").unwrap();
+    let text = all(&mut c3);
     assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
 }
 
 #[test]
-fn a_summarised_call_cut_in_the_middle_is_held_pressed_and_sent_once_shortened_again() {
+fn a_press_never_sends_to_another_model() {
+    let r = rig();
+    let (mut c1, _) = ask_body(&r, serde_json::json!({"model":"picked","stream":true,"messages":[goal()]}));
+    let mut up = sent(&r.provider).0;
+    up.write_all(HEAD).unwrap();
+    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    press.press();
+    all(&mut c1);
+    drop(up);
+    *r.desk.pick.lock().unwrap() = "home/other".into();
+    let (mut c2, _) = ask_body(&r, serde_json::json!({"model":"picked","stream":true,"messages":[goal()]}));
+    let text = all(&mut c2);
+    assert!(text.contains("request_ended"), "{text}");
+    nothing_arrives(&r);
+}
+
+#[test]
+fn a_pressed_send_refused_for_its_context_still_teaches_the_window_and_is_not_sent_again() {
+    let r = rig();
+    let (mut c1, _) = ask_body(&r, turn());
+    let mut up = sent(&r.provider).0;
+    up.write_all(HEAD).unwrap();
+    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    press.press();
+    all(&mut c1);
+    drop(up);
+    let (mut c2, _) = ask_body(&r, turn());
+    let mut up = sent(&r.provider).0;
+    let said = r#"{"error":{"message":"request (32953 tokens) exceeds the available context size (32768 tokens), try increasing it.","type":"exceed_context_size_error","code":400}}"#;
+    write!(up, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}", said.len()).unwrap();
+    drop(up);
+    let text = all(&mut c2);
+    assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
+    assert_eq!(r.desk.learned.load(Ordering::SeqCst), 1, "the window is learned");
+    nothing_arrives(&r);
+}
+
+#[test]
+fn a_summarised_call_cut_in_the_middle_is_logged_as_a_cut_and_marks_the_turn() {
     let r = rig();
     *r.desk.window.lock().unwrap() = Some(4_000);
     let mut messages = vec![
@@ -480,38 +522,9 @@ fn a_summarised_call_cut_in_the_middle_is_held_pressed_and_sent_once_shortened_a
     up.write_all(delta("kiwi, it").as_bytes()).unwrap();
     drop(up);
     assert!(all(&mut c1).ends_with(CUT_EVENT));
-    let logged = r.g.log.recent().pop().unwrap();
-    assert_eq!(logged.outcome, "upstream_cut_off", "the cut wins over history_summarised in the log");
+    assert_eq!(r.g.log.recent().pop().unwrap().outcome, "upstream_cut_off", "the cut wins over history_summarised");
+    assert_eq!(*r.desk.cuts.lock().unwrap(), [false]);
     let (mut c2, _) = ask_body(&r, body);
-    nothing_arrives(&r);
-    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1);
-    r.say.send(Some(true)).unwrap();
-    let (mut up, second) = sent(&r.provider);
-    // The turn's first request, then shortened by the same rules for the model it goes to.
-    assert_eq!(second["messages"], first["messages"]);
-    finish_answer(&mut up, "kiwi");
-    drop(up);
-    assert!(all(&mut c2).contains("kiwi"));
-    assert!(r.provider.accept().is_err(), "sent once");
-}
-
-#[test]
-fn a_pressed_send_refused_for_its_context_still_teaches_the_window_and_is_not_sent_again() {
-    let r = rig();
-    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    up.write_all(HEAD).unwrap();
-    up.write_all(delta("1").as_bytes()).unwrap();
-    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
-    press.press();
-    all(&mut c1);
-    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
-    let mut up = upstream(&r.provider);
-    let said = r#"{"error":{"message":"request (32953 tokens) exceeds the available context size (32768 tokens), try increasing it.","type":"exceed_context_size_error","code":400}}"#;
-    write!(up, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}", said.len()).unwrap();
-    drop(up);
-    let text = all(&mut c2);
-    assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
-    assert_eq!(r.desk.learned.load(Ordering::SeqCst), 1, "the window is learned");
+    assert!(all(&mut c2).contains("request_ended"));
     nothing_arrives(&r);
 }

@@ -334,7 +334,7 @@ impl RunStore {
                     WHERE finish.run_id=start.run_id AND finish.kind='model_delivered'
                     AND json_extract(finish.payload,'$.start')=start.seq)
                  FROM events AS start WHERE start.run_id=? AND start.kind='model_started'
-                 AND start.seq >= COALESCE((SELECT max(json_extract(r.payload,'$.before')) FROM events AS r
+                 AND start.seq > COALESCE((SELECT max(r.seq) FROM events AS r
                      WHERE r.run_id=start.run_id AND r.kind='reply_restarted'),0)
                  ORDER BY start.seq DESC"
             )?;

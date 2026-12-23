@@ -22,8 +22,6 @@ pub(crate) struct Call {
     requested: OnceLock<String>,
     /// How many drops in a row before anything was shown this call is the harness's ordinary retry of.
     chain: OnceLock<u8>,
-    /// The request as the harness sent it, before the gateway rewrote it for an account.
-    original: OnceLock<serde_json::Value>,
     /// The sockets of this call's upstream send alone, so a quiet or cut answer can be ended
     /// without closing the harness's own connection.
     upstream: Mutex<Option<Arc<CutFlag>>>,
@@ -88,7 +86,6 @@ impl Gateway {
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
             chain: OnceLock::new(),
-            original: OnceLock::new(),
             upstream: Mutex::new(None),
             sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
             waiting: Mutex::default(), changed: Condvar::new(),
@@ -177,16 +174,6 @@ pub(crate) fn note_requested(id: String) {
 
 pub(crate) fn requested() -> Option<String> {
     current().and_then(|c| c.requested.get().cloned())
-}
-
-pub(crate) fn note_original(body: serde_json::Value) {
-    if let Some(call) = current() {
-        let _ = call.original.set(body);
-    }
-}
-
-pub(crate) fn original() -> Option<serde_json::Value> {
-    current().and_then(|c| c.original.get().cloned())
 }
 
 pub(crate) fn note_chain(drops: u8) {

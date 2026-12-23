@@ -25,6 +25,14 @@ pub(super) struct Models {
 }
 
 impl Models {
+    pub(super) fn open_has(&self, handle: &Weak<Cancel>) -> bool {
+        self.open.iter().any(|c| c.ptr_eq(handle))
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
     pub(super) fn new(text: &str) -> Self {
         let text = text.trim();
         Self {

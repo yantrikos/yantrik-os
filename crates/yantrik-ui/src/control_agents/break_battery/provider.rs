@@ -101,16 +101,14 @@ impl Accounts for Provider {
         self.held.is_some()
     }
 
-    fn cut_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
-        self.held.as_ref()?.host.wait_for_cut_retry(offer.cancel, offer.line, offer.send_window, offer.connected)
-    }
-
-    fn turn_of(&self, cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
+    fn turn_of(&self, cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
         self.held.as_ref()?.host.run_of(cancel?)
     }
 
-    fn answer_restarted(&self, cancel: &Arc<dyn Fn() + Send + Sync>) -> bool {
-        self.held.as_ref().is_some_and(|h| h.host.restart_for_press(cancel))
+    fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) {
+        if let Some(held) = &self.held {
+            held.host.answer_cut(cancel, pressed);
+        }
     }
 
     fn models(&self) -> Vec<ModelInfo> {

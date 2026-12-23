@@ -44,8 +44,12 @@ pub const BETWEEN: Duration = Duration::from_secs(45);
 pub const KEEP_ALIVE: Duration = Duration::from_secs(60);
 /// A cut answer's retry, or a pressed one, is looked for this long. Pi retries after 2 s, 4 s, 8 s.
 pub const WINDOW: Duration = Duration::from_secs(60);
+/// A cut turn's later requests end at once for as long as its Try again lasts.
+const MARK_WINDOW: Duration = Duration::from_secs(300);
 /// Undelivered chunks the reader may run ahead of a slow client.
 const AHEAD: usize = 8;
+/// The longest event that may wait for its blank line.
+const MAX_EVENT: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patience {
@@ -90,8 +94,11 @@ pub const CUT_EVENT: &str = "data: {\"error\":{\"message\":\"Connection lost: th
 /// What a line of an event stream carries.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Line {
-    /// Part of an answer. A keep-alive comment, an empty chunk or a blank line is not.
+    /// Part of an answer, for the count of quiet: thinking and an error event are, a keep-alive
+    /// comment, an empty chunk or a blank line is not.
     answer: bool,
+    /// Text or a tool call reached the harness. Thinking alone is nothing shown.
+    shown: bool,
     tool: bool,
     /// `finish_reason` or `[DONE]`: the provider said the answer is complete. Recorded on its own,
     /// whatever else the same chunk carries.
@@ -100,7 +107,7 @@ struct Line {
 
 fn classify(line: &[u8]) -> Line {
     let line = line.trim_ascii();
-    let some = |answer, tool, finish| Line { answer, tool, finish };
+    let some = |answer, tool, finish| Line { answer, shown: false, tool, finish };
     if line.is_empty() || line[0] == b':' {
         return Line::default();
     }
@@ -123,9 +130,11 @@ fn classify(line: &[u8]) -> Line {
     let delta = &choice["delta"];
     let tool = !delta["tool_calls"].is_null() || !delta["function_call"].is_null();
     let said = |k: &str| delta[k].as_str().is_some_and(|s| !s.is_empty());
-    let text = said("content") || said("reasoning_content") || said("reasoning") || said("refusal");
-    let finish = !choice["finish_reason"].is_null();
-    some(tool || text || finish, tool, finish)
+    let shown = said("content") || said("refusal");
+    let thinking = said("reasoning_content") || said("reasoning");
+    // An empty string is no finish.
+    let finish = choice["finish_reason"].as_str().map_or(!choice["finish_reason"].is_null(), |r| !r.is_empty());
+    Line { shown: shown || tool, ..some(tool || shown || thinking || finish, tool, finish) }
 }
 
 /// Reads an event stream line by line, as it arrives, keeping only what it needs to know.
@@ -133,6 +142,7 @@ fn classify(line: &[u8]) -> Line {
 pub(crate) struct Scan {
     carry: Vec<u8>,
     pub tools: bool,
+    pub shown: bool,
     pub finished: bool,
 }
 
@@ -147,6 +157,7 @@ impl Scan {
             }
             let line = classify(&self.carry);
             answered |= line.answer;
+            self.shown |= line.shown;
             self.tools |= line.tool;
             self.finished |= line.finish;
             self.carry.clear();
@@ -229,6 +240,8 @@ pub(crate) struct Note {
     end: Mutex<Option<End>>,
     pub tools: AtomicBool,
     pub answered: AtomicBool,
+    /// Text or a tool call reached the harness.
+    pub shown: AtomicBool,
     /// The person pressed Try again on the quiet line.
     pub pressed: AtomicBool,
     pub bytes: AtomicU64,
@@ -248,10 +261,9 @@ pub(crate) struct Quiet {
     pub patience: Patience,
     pub accounts: Arc<dyn crate::Accounts>,
     pub cancel: Arc<dyn Fn() + Send + Sync>,
-    /// Pi asks again by itself after any cut. Hermes does too, before and after text.
-    pub retries_after_text: bool,
-    /// This stream is the one send a press paid for: its first answer byte replaces the half answer.
-    pub replaces: bool,
+    /// Run before the error event is written, so the next ask of the harness already finds the cut:
+    /// `(shown, pressed)`.
+    pub on_cut: Arc<dyn Fn(bool, bool) + Send + Sync>,
     pub connected: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Ends the provider side of this call only, never the harness's connection.
     pub end_upstream: Arc<dyn Fn() + Send + Sync>,
@@ -326,9 +338,12 @@ impl Watched {
         self.done = true;
         (self.cfg.end_upstream)();
         self.held.clear();
+        // What was whole and not yet written still goes first.
+        self.pending.drain(..self.at.min(self.pending.len()));
+        self.at = 0;
         if matches!(end, End::ProviderCut | End::QuietEnded) {
-            self.pending = CUT_EVENT.as_bytes().to_vec();
-            self.at = 0;
+            (self.cfg.on_cut)(self.note.shown.load(Ordering::SeqCst), self.note.pressed.load(Ordering::SeqCst));
+            self.pending.extend_from_slice(CUT_EVENT.as_bytes());
         }
     }
 
@@ -344,7 +359,8 @@ impl Watched {
     fn quiet(&mut self) {
         let press = Arc::new(Pressed::default());
         *press.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.shared.clone());
-        let can_retry = !self.answered || self.cfg.retries_after_text;
+        // The host decides: not after an action, and a shown answer is retried as a new attempt.
+        let can_retry = true;
         let guard = self.cfg.accounts.quiet_line(QuietCall {
             cancel: self.cfg.cancel.clone(),
             since: self.since,
@@ -390,11 +406,6 @@ impl Read for Watched {
                 self.shared.changed.notify_all();
                 drop(s);
                 if self.scan.feed(&chunk) {
-                    if !self.answered && self.cfg.replaces && !self.cfg.accounts.answer_restarted(&self.cfg.cancel) {
-                        // The half answer could not be replaced: nothing of this one is written.
-                        self.finish(End::ProviderCut);
-                        continue;
-                    }
                     self.answered = true;
                     self.since = Instant::now();
                     self.line = None;
@@ -402,11 +413,16 @@ impl Read for Watched {
                     self.note.answered.store(true, Ordering::SeqCst);
                 }
                 self.note.tools.fetch_or(self.scan.tools, Ordering::SeqCst);
+                self.note.shown.fetch_or(self.scan.shown, Ordering::SeqCst);
                 self.note.bytes.fetch_add(chunk.len() as u64, Ordering::SeqCst);
                 // Only whole events go on; the rest waits for its end (or is dropped on a cut).
                 self.held.extend_from_slice(&chunk);
                 let n = whole(&self.held);
                 self.pending = self.held.drain(..n).collect();
+                if self.held.len() > MAX_EVENT {
+                    // An event with no end in sight is a broken stream, not a long answer.
+                    self.finish(End::ProviderCut);
+                }
                 continue;
             }
             if s.eof || s.broke {
@@ -515,13 +531,29 @@ impl SendWatch {
         SendWatch { shared, press }
     }
 
-    /// The send has answered (or failed). True when the person pressed Try again while it was quiet.
-    pub fn finish(self) -> bool {
-        let pressed = self.press.pressed();
+    /// The person pressed Try again while the send was quiet.
+    pub fn pressed(&self) -> bool {
+        self.press.pressed()
+    }
+
+    fn close(&self) {
         let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         s.closed = true;
         self.shared.changed.notify_all();
+    }
+
+    /// The send has answered (or failed). True when the person pressed Try again while it was quiet.
+    pub fn finish(self) -> bool {
+        let pressed = self.press.pressed();
+        self.close();
         pressed
+    }
+}
+
+impl Drop for SendWatch {
+    /// Any way out of the send, an early refusal included, takes the line away.
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -548,42 +580,46 @@ fn digests(body: &Value) -> Vec<[u8; 32]> {
         .unwrap_or_default()
 }
 
-/// One cut answer waiting for its harness to ask again.
+/// One cut before anything was shown, waiting for its harness's own second ask. Nothing of the
+/// request is kept: only a hash of the goal, and where it was going.
 pub(crate) struct Cut {
     pub agent: String,
-    /// The turn's run: another turn is never the same ask.
-    pub run: Option<u64>,
+    /// The turn's run and attempt: another turn is never the same ask.
+    pub turn: Option<(u64, u32)>,
     pub digest: [u8; 32],
-    /// What the turn first asked, kept for the one send a press pays for: a harness's own second ask
-    /// carries the half answer and a nudge, and is never what is sent.
-    pub body: Value,
     /// What the call named before any move, and what finally answered, with that account's address.
     pub requested: String,
     pub answered: String,
     pub base_url: String,
+    /// The person pressed Try again on the quiet line before it was cut.
     pub pressed: bool,
-    /// Whether any text or tool call had reached the harness.
-    pub shown: bool,
     /// Drops in a row before anything was shown.
     pub drops: u8,
     pub at: Instant,
 }
 
-/// The cut answers, in memory. At most a few at once, each gone with its turn, its Stop or its window.
+/// A turn whose answer was cut after text or a tool call: its later main requests end at once.
+struct Mark {
+    harness: String,
+    digest: [u8; 32],
+    turn: Option<(u64, u32)>,
+    at: Instant,
+}
+
+/// The cut answers, in memory, each gone with its window, its turn or Private.
 #[derive(Default)]
 pub struct Cuts {
     open: Mutex<Vec<Cut>>,
+    marks: Mutex<Vec<Mark>>,
     patience: Mutex<Option<Patience>>,
-    window: Mutex<Option<Duration>>,
 }
 
 const MAX_CUTS: usize = 16;
 
 impl Cuts {
     pub(crate) fn record(&self, cut: Cut) {
-        let window = self.window();
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        open.retain(|c| c.at.elapsed() < window && c.agent != cut.agent);
+        open.retain(|c| c.at.elapsed() < WINDOW && c.agent != cut.agent);
         if open.len() >= MAX_CUTS {
             open.remove(0);
         }
@@ -591,15 +627,40 @@ impl Cuts {
     }
 
     /// The cut this request asks again for, if it is still open. Taken: it is used up whether or not
-    /// the person presses. Another turn's request (a different run, or one that does not carry the
-    /// goal) is not it, and the cut is dropped.
-    pub(crate) fn take(&self, agent: &str, run: Option<u64>, body: &Value) -> Option<Cut> {
-        let window = self.window();
+    /// the person presses. Another turn's request is not it, and the cut is dropped.
+    pub(crate) fn take(&self, agent: &str, turn: Option<(u64, u32)>, body: &Value) -> Option<Cut> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        open.retain(|c| c.at.elapsed() < window);
+        open.retain(|c| c.at.elapsed() < WINDOW);
         let i = open.iter().position(|c| c.agent == agent)?;
         let cut = open.remove(i);
-        (cut.run == run && digests(body).contains(&cut.digest)).then_some(cut)
+        (cut.turn == turn && digests(body).contains(&cut.digest)).then_some(cut)
+    }
+
+    /// The turn's answer was cut after text or a tool call.
+    pub(crate) fn mark(&self, harness: &str, body: &Value, turn: Option<(u64, u32)>) {
+        let Some(digest) = digest(body) else { return };
+        let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        marks.retain(|m| m.at.elapsed() < MARK_WINDOW && !(m.harness == harness && m.digest == digest));
+        marks.push(Mark { harness: harness.into(), digest, turn, at: Instant::now() });
+        if marks.len() > MAX_CUTS {
+            marks.remove(0);
+        }
+    }
+
+    /// Whether this request is a main request of a cut turn (it carries the turn's goal). A request
+    /// of a later attempt clears the mark. A helper without the goal never touches it.
+    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, body: &Value) -> bool {
+        let users = digests(body);
+        let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
+        let Some(i) = marks.iter().position(|m| m.harness == harness && users.contains(&m.digest)) else {
+            return false;
+        };
+        if turn.is_some() && marks[i].turn != turn {
+            marks.remove(i);
+            return false;
+        }
+        true
     }
 
     /// Stop on one agent.
@@ -610,14 +671,11 @@ impl Cuts {
     /// Private mode.
     pub(crate) fn clear(&self) {
         self.open.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.marks.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     pub(crate) fn patience(&self, local: bool) -> Patience {
         self.patience.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| Patience::for_target(local))
-    }
-
-    fn window(&self) -> Duration {
-        self.window.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(WINDOW)
     }
 
     #[cfg(test)]

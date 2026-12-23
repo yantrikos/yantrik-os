@@ -1,28 +1,30 @@
 //! An answer cut after its first chunk, by a reset or a timed-out read (#1888). The half answer has
-//! reached the harness; the harness asks again; nothing is sent until the person presses; one press is
-//! one send, to the same model; the new answer replaces the half one and never joins it. Both halves
-//! must pass: a recovery that ends right, and a cut that still ends honestly.
+//! reached the harness and stays. The turn ends there: every later main request of it is refused at
+//! once (Pi's own retry, Hermes's continuation with the partial text and a nudge), and the host offers
+//! a new attempt from the person's message. One press is one new attempt; its answer replaces the half
+//! one by `reply_restarted` and is never joined to it. Both halves must pass: a recovery that ends
+//! right, and a cut that still ends honestly.
 use super::recovery::{start, Held};
 use super::super::{RECEIPT, TASK};
 use super::*;
 use crate::control_agents::retry;
 use std::net::{TcpListener, TcpStream};
-use std::thread::JoinHandle;
 use std::time::Instant;
-use yantrik_harness::host::RetryControl;
+use yantrik_gateway::quiet::CUT_EVENT;
+use yantrik_harness::{host::RetryControl, protocol::Assignment};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum End {
-    /// The press is answered whole.
+    /// The new attempt is answered whole.
     Recover,
-    /// The press is cut again: it ends honestly, with no third send.
+    /// The new attempt is cut again: it ends honestly, with no third attempt.
     Permanent,
-    /// Stop while the question is open: nothing is sent.
+    /// Stop while the offer is open: nothing more is sent.
     Stop,
 }
 
 /// One request over a real socket, answered on a thread of its own.
-fn exchange(g: &Arc<Gateway>, token: &str, body: String) -> JoinHandle<String> {
+fn exchange(g: &Arc<Gateway>, token: &str, body: String) -> std::thread::JoinHandle<String> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
@@ -59,17 +61,24 @@ fn cut(fault: Fault, name: &'static str, end: End) -> Check {
         messages[1]["content"] = json!([{"type":"text","text":TASK}]);
     }
     let body = json!({"model":PICKED,"stream":true,"messages":messages}).to_string();
-
-    // The first send: one chunk, then the cut.
+    if name == "pi" {
+        assert_eq!(s.send(protocol::EVENT, json!({"turn_id":id,"event":{"kind":"guard_ready"}}))["recorded"], "guard_ready");
+    }
+    // The first chunk reaches the harness and is shown; then the provider cuts.
+    s.chunk(id, "Ready");
     let first = exchange(&g, &token, body.clone()).join().unwrap();
     if !first.contains("Ready") || !first.contains("answer_cut") || first.contains("[DONE]") {
         return Err(format!("the cut did not end with one honest error: {first}"));
     }
-    s.chunk(id, "Ready");
+    assert!(first.ends_with(CUT_EVENT));
     assert_eq!(p.calls.lock().unwrap().len(), 1);
 
-    // The harness asks again. Nothing goes to the provider until the person presses.
-    let second = exchange(&g, &token, body);
+    // The harness's own second ask (Pi's retry, Hermes's continuation) is refused at once, plainly.
+    let again = exchange(&g, &token, body.clone()).join().unwrap();
+    assert!(again.starts_with("HTTP/1.1 400") && again.contains("request_ended"), "{again}");
+    assert_eq!(p.calls.lock().unwrap().len(), 1, "nothing was sent again by itself");
+
+    // The host offers a new attempt from the person's message.
     let limit = Instant::now() + Duration::from_secs(5);
     let key = loop {
         let (lines, keys) = s.host.waiting_snapshot();
@@ -77,43 +86,51 @@ fn cut(fault: Fault, name: &'static str, end: End) -> Check {
             assert_eq!(lines[&w.agent], "The answer was cut off.");
             break key.clone();
         }
-        if second.is_finished() || Instant::now() >= limit {
-            return Err(format!("no question for {name} after a cut"));
+        if Instant::now() >= limit {
+            return Err(format!("no way forward for {name} after a cut"));
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(p.calls.lock().unwrap().len(), 1, "sent before anyone pressed");
     assert!(s.host.press_retry(&key, RetryControl::Card).is_err(), "a pointer only");
     if end == End::Stop {
         assert!(s.host.stop_turn(&w.agent, id));
-        let raw = second.join().unwrap();
-        assert!(!raw.starts_with("HTTP/1.1 200"), "{raw}");
+        assert!(retry::press(&s.host, &key, RetryControl::Agents).is_err());
         assert_eq!(p.calls.lock().unwrap().len(), 1, "nothing after Stop");
         return Ok(());
     }
     retry::press(&s.host, &key, RetryControl::Agents)?;
     assert!(retry::press(&s.host, &key, RetryControl::Lens).is_err(), "one press");
-    let raw = second.join().unwrap();
-    let calls = p.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2, "one press is one new send");
-    assert_eq!(calls[0], calls[1], "the same request to the same model");
-    drop(calls);
-    assert_eq!(s.runs().attempts(id).unwrap().len(), 1);
+
+    // The harness takes the new attempt.
+    let mut offer = s.send(protocol::POLL, json!({}))["offer"].clone();
+    offer["proof"] = "b".repeat(64).into();
+    let grant = s.send(protocol::POLL, json!({"claim":offer}));
+    assert_eq!(grant["generation"], 2);
+    let job: Assignment = serde_json::from_value(grant).unwrap();
+    assert_eq!((job.turn_id, job.text.as_str()), (id, TASK));
+    s.lease = Some(json!({"session":s.session,"proof":offer["proof"],"agent_token":job.agent_token,"generation":2}));
+    if name == "pi" {
+        assert_eq!(s.send(protocol::EVENT, json!({"turn_id":id,"event":{"kind":"guard_ready"}}))["recorded"], "guard_ready");
+    }
+    let second = exchange(&g, &token, body).join().unwrap();
+    assert_eq!(p.calls.lock().unwrap().len(), 2, "one new attempt, one send");
+    assert_eq!(p.calls.lock().unwrap()[0], p.calls.lock().unwrap()[1], "the same request to the same model");
+    assert_eq!(s.runs().attempts(id).unwrap().len(), 2);
     if end == End::Permanent {
-        assert!(raw.contains("answer_cut") && !raw.contains("[DONE]"), "{raw}");
+        assert!(second.contains("answer_cut") && !second.contains("[DONE]"), "{second}");
         assert!(s.marks.is_empty());
-        s.send(protocol::FAIL, json!({"turn_id":id,"error":"The answer was cut off."}));
-        s.observe_polls(&w)?;
+        assert!(s.host.retry_offers().is_empty(), "one new attempt, no third");
+        s.observe_polls(&w).ok();
         assert!(s.state(id).is_final() && s.marks.is_empty());
         return Ok(());
     }
-    assert!(raw.starts_with("HTTP/1.1 200") && raw.contains("data: [DONE]"), "{raw}");
-    // The host replaced the half answer when the new one began; the new one is the whole answer.
+    assert!(second.starts_with("HTTP/1.1 200") && second.contains("data: [DONE]"), "{second}");
     s.chunk(id, "Ready");
     s.finish(id);
     assert_eq!(s.runs().reply_text(id).unwrap(), format!("Ready{RECEIPT}"));
-    let restarts = s.runs().events(id, 0, 500).unwrap().events.iter().filter(|e| e.kind == "reply_restarted").count();
-    assert_eq!(restarts, 1, "one mark, never a join");
+    let events = s.runs().events(id, 0, 500).unwrap().events;
+    assert_eq!(events.iter().filter(|e| e.kind == "reply_restarted").count(), 1, "one mark, never a join");
+    assert!(!s.runs().model_interrupted(id, &[]).unwrap(), "a replaced half answer is no seam");
     s.observe(&w)
 }
 
@@ -130,7 +147,7 @@ pub(in crate::control_agents::break_battery) fn pair(fault: Fault) -> Check {
 }
 
 #[test]
-fn a_cut_answer_asks_before_it_sends_and_ends_right() -> Check {
+fn a_cut_answer_ends_there_and_one_press_asks_again_and_ends_right() -> Check {
     for fault in [Stall, Reset] {
         pair(fault)?;
     }

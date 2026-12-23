@@ -1,5 +1,6 @@
 //! A call with no answer byte for its threshold, and a harness asking again for a cut answer (#1888).
 use super::*;
+use crate::Chunk;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
@@ -87,93 +88,95 @@ fn a_press_in_private_mode_does_nothing() {
     assert_eq!(pressed.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn a_cut_answer_is_not_offered_again_when_the_run_already_acted() {
-    for acted in [false, true] {
-        let desk = Desk::new();
-        let h = desk.open();
-        let (agent, _rx, mut msg, _) = begin(&h, "pi");
-        if acted {
-            msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
-            rpc(&h, protocol::EVENT, msg).unwrap();
-        }
-        let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let (_, _done) = h.model_call("pi", Some("held"), cancel.clone()).unwrap().unwrap();
-        let worker = h.clone();
-        let until = Instant::now() + Duration::from_secs(2);
-        let wait = std::thread::spawn(move || {
-            worker.wait_for_cut_retry(&cancel, "The answer was cut off.", Instant::now()..until, &|| true)
-        });
-        if !acted {
-            let end = Instant::now() + Duration::from_secs(3);
-            let key = loop {
-                if let Some(k) = lines(&h, &agent).1 {
-                    assert_eq!(lines(&h, &agent).0.unwrap(), "The answer was cut off.");
-                    break k;
-                }
-                assert!(Instant::now() < end);
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            h.press_retry(&key, RetryControl::Lens).unwrap();
-            assert_eq!(wait.join().unwrap(), Some(true));
-        } else {
-            assert_eq!(wait.join().unwrap(), Some(false), "the old button is not offered after a tool ran");
-            assert_eq!(lines(&h, &agent).1, None);
-        }
-    }
+
+
+fn text_of(rx: Answer) -> String {
+    crate::collect(rx).unwrap()
 }
 
 #[test]
-fn a_pressed_send_replaces_the_half_answer_for_pi_and_hermes_and_never_after_an_action() {
-    for (name, acted) in [("pi", false), ("hermes", false), ("pi", true)] {
+fn an_answer_cut_after_text_ends_there_and_the_person_may_ask_for_a_new_attempt_for_pi_and_hermes() {
+    for (name, pressed) in [("pi", false), ("pi", true), ("hermes", false), ("hermes", true)] {
         let desk = Desk::new();
         let h = desk.open();
-        let (_agent, rx, mut msg, _) = begin(&h, name);
-        if acted {
-            msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
-            rpc(&h, protocol::EVENT, msg).unwrap();
+        let (agent, rx, mut msg, _) = begin(&h, name);
+        if name == "pi" {
+            guard(&h, &msg, "guard_ready");
         }
+        msg["delta"] = "1 2 3 4".into();
+        rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
         let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let (_, _done) = h.model_call(name, Some("held"), cancel.clone()).unwrap().unwrap();
-        assert_eq!(h.restart_for_press(&cancel), !acted, "{name}");
-        let kinds: Vec<_> = h.run_store().unwrap().events(1, 0, 100).unwrap().events.into_iter().map(|e| e.kind).collect();
-        assert_eq!(kinds.iter().filter(|k| *k == "reply_restarted").count(), usize::from(!acted));
-        drop(rx);
+        assert_eq!(h.run_of(&cancel), Some((1, 1)));
+        h.answer_cut(&cancel, pressed);
+        // The half answer stays on its stream, which stays open, with one line on the turn.
+        assert!(matches!(rx.try_recv(), Ok(Chunk::Text(t)) if t == "1 2 3 4"));
+        assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        assert_eq!(lines(&h, &agent).0.as_deref().map(|l| l.starts_with("The answer was cut off") || l == "Reconnecting…"), Some(true), "{name}");
+        let offer = h.retry_offers().pop();
+        if pressed {
+            assert!(offer.is_none(), "the press was the person's, and is already spent");
+        } else {
+            let offer = offer.expect("offered");
+            assert_eq!(lines(&h, &agent), (Some("The answer was cut off.".into()), Some(offer.key())));
+            h.press_retry(&offer.key(), RetryControl::Lens).unwrap();
+            assert!(h.press_retry(&offer.key(), RetryControl::Agents).is_err(), "one press");
+        }
+        // The harness is given the turn again from the person's message, once, as attempt 2.
+        let session = join(&h, name, json!([]))["session"].clone();
+        let o = ask(&h, &session)["offer"].clone();
+        let job = claim(&h, &session, &o);
+        assert_eq!((job["generation"].clone(), job["text"].clone()), (json!(2), json!("held")), "{name}");
+        let db = h.run_store().unwrap();
+        assert_eq!(db.attempts(1).unwrap().len(), 2);
+        let mut next = json!({"turn_id":1,"session":session,"lease":{"generation":2,"proof":"a".repeat(64)},"delta":"1 2 3 4 5"});
+        rpc(&h, protocol::CHUNK, next.clone()).unwrap();
+        next["delta"] = Value::Null;
+        rpc(&h, protocol::COMPLETE, next).unwrap();
+        // The new answer replaces the half one by the mark that exists for it.
+        assert_eq!(db.reply_text(1).unwrap(), "1 2 3 4 5", "{name}");
+        assert!(!db.model_interrupted(1, &[]).unwrap(), "a replaced half answer is no seam");
+        assert_eq!(text_of(rx), "1 2 3 4 5");
     }
 }
 
 #[test]
-fn a_replaced_half_answer_is_no_interruption_but_a_cut_of_the_replacement_still_is() {
-    let desk = Desk::new();
-    let h = desk.open();
-    let (_agent, _rx, _, _) = begin(&h, "hermes");
-    let db = h.run_store().unwrap();
-    // The first call was cut: started, never delivered, and no longer running.
-    let first: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-    let (_, _gone) = h.model_call("hermes", Some("held"), first.clone()).unwrap().unwrap();
-    drop(first);
-    assert!(db.model_interrupted(1, &[]).unwrap());
-    let second: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-    let (_, delivered) = h.model_call("hermes", Some("held"), second.clone()).unwrap().unwrap();
-    assert!(h.restart_for_press(&second));
-    delivered();
-    assert!(!db.model_interrupted(1, &[]).unwrap(), "replaced, so no seam");
+fn an_answer_cut_after_an_action_has_no_button_and_says_so() {
+    for name in ["pi", "hermes"] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (agent, rx, mut msg, _) = begin(&h, name);
+        msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
+        rpc(&h, protocol::EVENT, msg).unwrap();
+        let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let (_, _done) = h.model_call(name, Some("held"), cancel.clone()).unwrap().unwrap();
+        h.answer_cut(&cancel, true);
+        assert!(h.retry_offers().is_empty(), "{name}");
+        assert_eq!(lines(&h, &agent), (None, None));
+        let why = crate::collect(rx).unwrap_err();
+        // Hermes's own interrupted-reply warning is the one a cut Hermes call already carries.
+        let said = if name == "pi" { "cut off" } else { "interrupted" };
+        assert!(why.contains(said) && why.contains("Check"), "{name}: {why}");
+    }
 }
 
 #[test]
-fn a_quiet_call_of_a_run_that_already_acted_gets_no_try_again_and_a_press_does_nothing() {
+fn stop_and_private_make_a_cut_hand_nothing_to_the_person() {
     let desk = Desk::new();
     let h = desk.open();
-    let (agent, _rx, mut msg, _) = begin(&h, "pi");
-    msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
-    rpc(&h, protocol::EVENT, msg).unwrap();
+    let (agent, _rx, _, _) = begin(&h, "pi");
     let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let (_, _done) = h.model_call("pi", Some("held"), cancel.clone()).unwrap().unwrap();
-    assert_eq!(h.run_of(&cancel), Some(1));
-    let (pressed, press) = press_counter();
-    let _guard = h.quiet_line(&cancel, Instant::now(), Some(press)).unwrap();
-    let (line, key) = lines(&h, &agent);
-    assert!(line.unwrap().starts_with("No reply for"), "the line still says so");
-    assert_eq!(key, None, "no Try again after an action");
-    assert_eq!(pressed.load(Ordering::SeqCst), 0);
+    assert!(h.stop_turn(&agent, 1));
+    h.answer_cut(&cancel, false);
+    assert!(h.retry_offers().is_empty());
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_agent, _rx, msg, _) = begin(&h, "pi");
+    guard(&h, &msg, "guard_ready");
+    let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (_, _done) = h.model_call("pi", Some("held"), cancel.clone()).unwrap().unwrap();
+    h.pause(Some("Private mode is on.".into()));
+    h.answer_cut(&cancel, true);
+    assert!(h.retry_offers().is_empty());
 }
