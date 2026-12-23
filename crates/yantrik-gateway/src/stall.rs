@@ -47,10 +47,14 @@ impl Gateway {
             let handle = interrupt::cancel_handle();
             let turn = accounts.turn_of(handle.as_ref());
             if shown {
-                // After text or a tool call: the turn ends here and the host offers a new attempt.
-                holds.cuts.mark(&harness, &goal, turn);
+                // After text or a tool call: the turn ends here and the host offers a new attempt, but
+                // only for the call that carries the turn's own message. A helper's cut (a title, a
+                // compaction) ends nothing and marks nothing. Both are done before the harness reads the
+                // error that ends the answer, so its very next ask already finds the mark.
                 if let Some(cancel) = &handle {
-                    accounts.answer_cut(cancel, pressed);
+                    if accounts.answer_cut(cancel, pressed) {
+                        holds.cuts.mark(&harness, &goal, turn);
+                    }
                 }
             } else if let (Some(agent), Some(digest), Some(requested)) =
                 (interrupt::agent(), quiet::digest(&goal), interrupt::requested())

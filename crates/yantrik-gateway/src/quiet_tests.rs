@@ -347,3 +347,70 @@ fn a_desk_that_declines_the_line_is_asked_once_and_the_call_still_waits_without_
     drop(tx);
     assert!(reader.join().unwrap().contains("late"));
 }
+
+fn said(texts: &[&str]) -> serde_json::Value {
+    let messages: Vec<_> = texts.iter().map(|t| serde_json::json!({"role":"user","content":t})).collect();
+    serde_json::json!({"messages":messages})
+}
+
+fn kept(agent: &str, goal: &serde_json::Value, turn: Option<(u64, u32)>, drops: u8) -> Cut {
+    Cut {
+        agent: agent.into(), turn, digest: digest(goal).unwrap(), requested: "home/m".into(),
+        answered: "home/m".into(), base_url: "http://x".into(), pressed: false, drops, at: Instant::now(),
+    }
+}
+
+/// Drop, drop, a helper, then the harness asks again: the helper must not use up the turn's cut.
+#[test]
+fn a_helpers_request_leaves_the_turns_cut_in_place() {
+    let cuts = Cuts::default();
+    let goal = said(&["count to 400"]);
+    let helper = said(&["Title this chat"]);
+    cuts.record(kept("pi:main", &goal, Some((1, 1)), 2));
+    // The helper's own drop is kept beside it, not over it.
+    cuts.record(kept("pi:main", &helper, Some((1, 1)), 1));
+    assert!(cuts.take("pi:main", Some((1, 1)), &said(&["something else"])).is_none());
+    assert!(cuts.take("pi:main", Some((2, 1)), &goal).is_none(), "another turn's request is not the ask");
+    let helper_ask = cuts.take("pi:main", Some((1, 1)), &helper).unwrap();
+    assert_eq!(helper_ask.drops, 1);
+    let ask = cuts.take("pi:main", Some((1, 1)), &goal).expect("still there: it is held, not sent a third time unasked");
+    assert_eq!(ask.drops, 2);
+    assert!(cuts.take("pi:main", Some((1, 1)), &goal).is_none(), "used up once taken");
+}
+
+#[test]
+fn a_mark_is_only_the_cut_turns_and_a_mismatch_never_deletes_it() {
+    let cuts = Cuts::default();
+    let goal = said(&["count to 400"]);
+    cuts.mark("pi", &goal, Some((1, 1)));
+    // The same turn's main request, and an unattributed one with the goal as its last word.
+    assert!(cuts.is_marked("pi", Some((1, 1)), &goal));
+    assert!(cuts.is_marked("pi", None, &goal));
+    // A helper that carries the chat's history is not the cut turn, attributed or not (it passes).
+    let history = said(&["count to 400", "Title this chat"]);
+    assert!(!cuts.is_marked("pi", None, &history));
+    assert!(!cuts.is_marked("pi", Some((1, 1)), &history));
+    // Another chat with the same words: it passes, and the mark stays.
+    assert!(!cuts.is_marked("pi", Some((2, 1)), &goal));
+    assert!(cuts.is_marked("pi", Some((1, 1)), &goal), "a mismatch deleted the mark");
+    // Another harness's request is not it.
+    assert!(!cuts.is_marked("hermes", None, &goal));
+    // The same run's later attempt clears it.
+    assert!(!cuts.is_marked("pi", Some((1, 2)), &goal));
+    assert!(!cuts.is_marked("pi", Some((1, 1)), &goal));
+}
+
+#[test]
+fn hermes_continuation_is_the_cut_turns_whoever_it_is_attributed_to() {
+    let cuts = Cuts::default();
+    let goal = said(&["count to 400"]);
+    cuts.mark("hermes", &goal, Some((1, 1)));
+    let nudge = serde_json::json!({"messages":[
+        {"role":"user","content":"count to 400"},
+        {"role":"assistant","content":"1 2 3"},
+        {"role":"user","content":"[System: The previous response was cut off by a network error. Continue.]"}]});
+    assert!(cuts.is_continuation("hermes", &nudge));
+    assert!(!cuts.is_continuation("pi", &nudge));
+    assert!(!cuts.is_continuation("hermes", &said(&["count to 400", "Title this chat"])));
+    assert!(!cuts.is_continuation("hermes", &said(&["other goal", "[System: The previous response was cut off by a network error. Continue.]"])));
+}

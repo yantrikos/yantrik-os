@@ -57,9 +57,13 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         crate::wire::harness::host()?.run_of(cancel?)
     }
 
-    fn answer_cut(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>, pressed: bool) {
+    fn answer_cut(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.answer_cut(cancel, pressed))
+    }
+
+    fn note_tool_result(&self, cancel: &std::sync::Arc<dyn Fn() + Send + Sync>) {
         if let Some(host) = crate::wire::harness::host() {
-            host.answer_cut(cancel, pressed);
+            host.note_tool_result(cancel);
         }
     }
 

@@ -6,6 +6,10 @@ import secrets
 from . import desktop
 
 
+def _generation(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
 class LeaseMixin:
     def _lease_resume(self):
         return [
@@ -39,22 +43,28 @@ class LeaseMixin:
             job = await self._call(desktop.POLL, {"session": self._session, "claim": claim}) or {}
         except desktop.HarnessError:
             receipt = await self._call(desktop.POLL, {"session": self._session, "claim_status": claim}) or {}
-            if receipt.get("claimed") != offer["turn_id"] or receipt.get("generation") != 1:
+            if receipt.get("claimed") != offer["turn_id"] or not _generation(receipt.get("generation")):
                 raise
             # The gateway never saw the prompt. Settle this claim by proof,
             # without creating a ledger entry or requesting the input again.
             await asyncio.to_thread(desktop.call, self._address, desktop.FAIL, {
                 "session": self._session, "turn_id": offer["turn_id"],
-                "lease": {"generation": 1, "proof": claim["proof"]},
+                "lease": {"generation": receipt["generation"], "proof": claim["proof"]},
                 "error": "The assignment was lost before Hermes received it.",
             })
             return {}
         if job.get("turn_id") is None:
             return job
-        if job["turn_id"] != offer["turn_id"] or job.get("generation") != 1:
+        if job["turn_id"] != offer["turn_id"] or not _generation(job.get("generation")):
             raise desktop.HarnessError("unexpected claim receipt")
-        self._leases[str(job["turn_id"])] = {
-            "session": self._session, "proof": claim["proof"], "generation": 1,
+        run = str(job["turn_id"])
+        if job["generation"] > 1:
+            # A newer attempt of a run the cut put in the stopped set: it is claimed anew, so the
+            # mark goes. Never cleared otherwise (a person's Stop of generation 1 keeps it).
+            self._stopped.pop(run, None)
+            self._stopped.pop(f"{run}.stop", None)
+        self._leases[run] = {
+            "session": self._session, "proof": claim["proof"], "generation": job["generation"],
             "agent_token": job["agent_token"], "conversation": job["conversation"],
         }
         return job

@@ -24,6 +24,11 @@ struct Desk {
     pick: Mutex<String>,
     window: Mutex<Option<u64>>,
     learned: AtomicUsize,
+    /// The host attributes calls to a second chat's turn (2, 1) instead.
+    other: AtomicBool,
+    /// Whether a cut call is the turn's own (a helper's is not).
+    own: AtomicBool,
+    results: AtomicUsize,
 }
 
 struct Guard(Arc<AtomicUsize>);
@@ -58,6 +63,9 @@ impl Accounts for Desk {
         crate::fit::Room { context: *self.window.lock().unwrap(), ..Default::default() }
     }
     fn turn_of(&self, _: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        if self.other.load(Ordering::SeqCst) {
+            return Some((2, 1));
+        }
         Some((1, self.attempt.load(Ordering::SeqCst) as u32))
     }
     fn provider_retry(&self, offer: ProviderOffer<'_>) -> Option<bool> {
@@ -65,9 +73,16 @@ impl Accounts for Desk {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.answer.lock().unwrap().recv_timeout(Duration::from_secs(3)).ok().flatten()
     }
-    fn answer_cut(&self, _: &Arc<dyn Fn() + Send + Sync>, pressed: bool) {
+    fn answer_cut(&self, _: &Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        if !self.own.load(Ordering::SeqCst) {
+            return false;
+        }
         self.cuts.lock().unwrap().push(pressed);
         self.retired.store(true, Ordering::SeqCst);
+        true
+    }
+    fn note_tool_result(&self, _: &Arc<dyn Fn() + Send + Sync>) {
+        self.results.fetch_add(1, Ordering::SeqCst);
     }
     fn quiet_line(&self, q: QuietCall) -> Option<Box<dyn Send>> {
         self.lines.lock().unwrap().push((q.can_retry, q.press));
@@ -100,6 +115,9 @@ fn rig() -> Rig {
         pick: Mutex::new("home/qwen3:8b".into()),
         window: Mutex::new(None),
         learned: AtomicUsize::new(0),
+        other: AtomicBool::new(false),
+        own: AtomicBool::new(true),
+        results: AtomicUsize::new(0),
     });
     let (mut g, _, token, _) = gateway(false);
     let gw = Arc::get_mut(&mut g).unwrap();
@@ -527,4 +545,74 @@ fn a_summarised_call_cut_in_the_middle_is_logged_as_a_cut_and_marks_the_turn() {
     let (mut c2, _) = ask_body(&r, body);
     assert!(all(&mut c2).contains("request_ended"));
     nothing_arrives(&r);
+}
+
+/// Another chat is open while the first is cut. Its continuation is the cut turn's, never the other
+/// chat's, and nothing the other chat says takes the mark away.
+#[test]
+fn with_a_second_chat_open_the_cut_turns_continuation_is_still_not_sent_and_the_mark_stays() {
+    let r = rig();
+    cut_after_text(&r);
+    // The host attributes calls to the other chat now: Hermes's continuation is still ended at once,
+    // before any turn is asked.
+    r.desk.other.store(true, Ordering::SeqCst);
+    r.desk.retired.store(false, Ordering::SeqCst);
+    let (mut c, _) = ask_body(&r, continuation());
+    let text = all(&mut c);
+    assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
+    nothing_arrives(&r);
+    // The other chat asking with the same words as its own message is a request of its own: it goes,
+    // and it does not take the cut turn's mark with it.
+    let (mut c, _) = ask_body(&r, turn());
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "Other chat");
+    drop(up);
+    assert!(all(&mut c).contains("Other chat"));
+    r.desk.other.store(false, Ordering::SeqCst);
+    r.desk.retired.store(true, Ordering::SeqCst);
+    let (mut c, _) = ask_body(&r, turn());
+    assert!(all(&mut c).contains("request_ended"), "the other chat's request deleted the mark");
+    nothing_arrives(&r);
+}
+
+/// A helper (a title, a compaction) is cut after text: the host says it is not the turn's own call,
+/// so nothing is marked, and the turn's own request is not ended.
+#[test]
+fn a_helper_cut_after_text_ends_nothing_and_marks_nothing() {
+    let r = rig();
+    r.desk.own.store(false, Ordering::SeqCst);
+    let (mut c1, _) = ask_body(&r, serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[goal(),
+        {"role":"assistant","content":"1 2"},{"role":"user","content":"Title this chat"}]}));
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("A tit").as_bytes()).unwrap();
+    drop(up);
+    assert!(all(&mut c1).ends_with(CUT_EVENT));
+    assert!(r.desk.cuts.lock().unwrap().is_empty(), "the turn was ended by a helper's cut");
+    // The turn's own request, and a Hermes continuation of it, are not ended.
+    let (mut c, _) = ask_body(&r, turn());
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "1 2 3");
+    drop(up);
+    assert!(all(&mut c).contains("1 2 3"));
+}
+
+/// A main request that carries a tool's result after the person's message tells the host the run
+/// acted; one that does not, does not.
+#[test]
+fn a_request_carrying_a_tool_result_tells_the_host_the_run_acted() {
+    let r = rig();
+    let with_result = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[goal(),
+        {"role":"assistant","content":null,"tool_calls":[{"id":"1","type":"function","function":{"name":"x","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"1","content":"done"}]});
+    let before_the_message = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        {"role":"tool","tool_call_id":"0","content":"old"}, goal()]});
+    for (body, expected) in [(turn(), 0), (before_the_message, 0), (with_result, 1)] {
+        let (mut c, _) = ask_body(&r, body);
+        let (mut up, _) = sent(&r.provider);
+        finish_answer(&mut up, "ok");
+        drop(up);
+        assert!(all(&mut c).contains("ok"));
+        assert_eq!(r.desk.results.swap(0, Ordering::SeqCst), expected);
+    }
 }

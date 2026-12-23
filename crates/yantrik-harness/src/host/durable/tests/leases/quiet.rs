@@ -149,8 +149,14 @@ fn an_answer_cut_after_an_action_has_no_button_and_says_so() {
         let desk = Desk::new();
         let h = desk.open();
         let (agent, rx, mut msg, _) = begin(&h, name);
-        msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
-        rpc(&h, protocol::EVENT, msg).unwrap();
+        if name == "pi" {
+            msg["event"] = json!({"kind":"tool_start","name":"sample.mark","call":"1"});
+            rpc(&h, protocol::EVENT, msg).unwrap();
+        } else {
+            // The real Hermes adapter sends no tool_start: its act is the call at the desktop's door.
+            let token = msg["lease"]["agent_token"].as_str().unwrap();
+            assert!(h.agent_for_token(token).is_some());
+        }
         let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let (_, _done) = h.model_call(name, Some("held"), cancel.clone()).unwrap().unwrap();
         h.answer_cut(&cancel, true);
@@ -182,4 +188,92 @@ fn stop_and_private_make_a_cut_hand_nothing_to_the_person() {
     h.pause(Some("Private mode is on.".into()));
     h.answer_cut(&cancel, true);
     assert!(h.retry_offers().is_empty());
+}
+
+/// How a run's act becomes known, whatever the harness reports: at the desktop's door, and as a tool's
+/// result carried by a main request. Either way there is no button.
+#[test]
+fn a_run_that_used_the_door_or_carried_a_tool_result_acted_and_gets_no_button() {
+    for name in ["pi", "hermes"] {
+        for how in ["door", "result", "none"] {
+            let desk = Desk::new();
+            let h = desk.open();
+            let (agent, _rx, msg, _) = begin(&h, name);
+            if name == "pi" {
+                guard(&h, &msg, "guard_ready");
+            }
+            let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+            let (_, _done) = h.model_call(name, Some("held"), cancel.clone()).unwrap().unwrap();
+            let db = h.run_store().unwrap();
+            assert!(!db.saw_action(1), "{name}: nothing yet");
+            match how {
+                "door" => assert!(h.agent_for_token(msg["lease"]["agent_token"].as_str().unwrap()).is_some()),
+                "result" => h.note_tool_result(&cancel),
+                _ => {}
+            }
+            assert_eq!(db.saw_action(1), how != "none", "{name} {how}");
+            let quiet = h.quiet_line(&cancel, Instant::now(), Some(press_counter().1)).unwrap();
+            assert_eq!(lines(&h, &agent).1.is_some(), how == "none", "{name} {how}: the quiet line's button");
+            drop(quiet);
+            assert!(h.answer_cut(&cancel, false), "{name} {how}");
+            assert_eq!(h.retry_offers().is_empty(), how != "none", "{name} {how}: the cut's button");
+        }
+    }
+}
+
+/// A title or a compaction of the turn is cut: the turn goes on, and nothing is offered.
+#[test]
+fn a_helpers_cut_does_not_end_the_turn_and_its_calls_end_with_it() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (agent, rx, mut msg, _) = begin(&h, "pi");
+    guard(&h, &msg, "guard_ready");
+    msg["delta"] = "1 2".into();
+    rpc(&h, protocol::CHUNK, msg.clone()).unwrap();
+    let stopped = Arc::new(AtomicUsize::new(0));
+    let seen = stopped.clone();
+    let helper: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); });
+    let main: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (_, _main_done) = h.model_call("pi", Some("held"), main.clone()).unwrap().unwrap();
+    let (_, _helper_done) = h.model_call("pi", Some("Write a title for this chat"), helper.clone()).unwrap().unwrap();
+    assert!(!h.answer_cut(&helper, false), "a call without the turn's own message is not its answer");
+    assert!(h.retry_offers().is_empty());
+    assert_eq!(lines(&h, &agent), (None, None));
+    assert!(matches!(rx.try_recv(), Ok(Chunk::Text(_))));
+    assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "the turn is still open");
+    // The turn's own call is cut: the turn ends, and the helper still open is ended with it (or by Stop).
+    assert!(h.answer_cut(&main, false));
+    h.stop_turn(&agent, 1);
+    assert_eq!(stopped.load(Ordering::SeqCst), 1, "the helper of a cut turn is ended, once");
+}
+
+/// A second chat is open when the first is cut: the cut turn's late request is nobody else's.
+#[test]
+fn a_cut_turns_late_request_is_not_taken_for_the_chat_still_open() {
+    for name in ["pi", "hermes"] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_one, _rx, msg, _) = begin(&h, name);
+        let two = h.start_agent(name).unwrap();
+        let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+        let session = &msg["session"];
+        assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
+        let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let (agent, _done) = h.model_call(name, Some("held"), cancel.clone()).unwrap().unwrap();
+        assert_ne!(agent, two);
+        assert!(h.answer_cut(&cancel, false), "{name}");
+        // Pi asks with the goal again; Hermes's continuation has a last message of its own, and the
+        // gateway keeps it from here. Neither is the other chat's, and neither is booked to it.
+        for text in [Some("held"), Some("notes\nheld")] {
+            assert!(h.model_call(name, text, Arc::new(|| {})).unwrap().is_none(), "{name} {text:?}");
+        }
+        let db = h.run_store().unwrap();
+        let before = db.events(2, 0, 100).unwrap().events.len();
+        // The chat's own words and its helpers are still its own.
+        let (b, _) = h.model_call(name, Some("second"), Arc::new(|| {})).unwrap().unwrap();
+        assert_eq!(b, two);
+        let (b, _) = h.model_call(name, Some("Write a title"), Arc::new(|| {})).unwrap().unwrap();
+        assert_eq!(b, two, "a helper of the one turn left is still its helper");
+        assert!(db.events(2, 0, 100).unwrap().events.len() >= before);
+    }
 }

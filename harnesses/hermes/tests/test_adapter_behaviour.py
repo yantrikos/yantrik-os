@@ -251,6 +251,53 @@ class LeaseTests(AdapterCase):
         self.assertIsNone(a._ledger.get("7"))
         self.assertFalse(self.fake.said())
 
+    async def claim_second_attempt(self, generation=2):
+        a = self.adapter
+        a._lease_mode = True
+        with mock.patch.object(a, "_call", return_value={
+            "turn_id": 7, "agent_token": "agent", "conversation": "main", "generation": generation
+        }):
+            return await a._claim({"turn_id": 7, "offer": "opaque"})
+
+    async def test_the_new_attempt_of_a_cut_turn_is_claimed_and_run_through_the_real_adapter(self):
+        # The cut ended attempt 1 (the desktop's cancel put the id in the stopped set); the person's
+        # Try again offers attempt 2 of the same turn id.
+        a = self.adapter
+        await self.claim_second_attempt(1)
+        await a._stop_runs(["7"])
+        self.assertIn("7", a._stopped)
+        job = await self.claim_second_attempt(2)
+        self.assertEqual(job["generation"], 2)
+        self.assertEqual(a._leases["7"]["generation"], 2, "the granted generation is the one stored")
+        self.assertNotIn("7", a._stopped, "a newer generation clears the stopped mark")
+        taken = []
+        async def handle(event):
+            taken.append(event.text)
+        with mock.patch.object(a, "handle_message", handle), mock.patch.object(a, "_watch_pickup", mock.AsyncMock()):
+            await a._on_turn({"turn_id": 7, "text": "count to 400", "conversation": "main"})
+        self.assertEqual(len(taken), 1, "Hermes was handed the turn")
+        self.assertEqual(self.fake.of(desktop_mod.FAIL), [], "the one retry was not spent")
+        self.assertEqual(a._lease_resume()[0]["lease"]["generation"], 2)
+
+    async def test_a_stop_is_kept_unless_a_newer_generation_is_claimed(self):
+        a = self.adapter
+        await self.claim_second_attempt(1)
+        await a._stop_runs(["7"])
+        # A claim of generation 1 again (nothing newer) never clears a person's Stop.
+        await self.claim_second_attempt(1)
+        self.assertIn("7", a._stopped)
+        with mock.patch.object(a, "handle_message", mock.AsyncMock()) as handled:
+            await a._on_turn({"turn_id": 7, "text": "count to 400", "conversation": "main"})
+        handled.assert_not_called()
+        self.assertEqual(self.fake.of(desktop_mod.FAIL)[0]["turn_id"], 7)
+
+    async def test_a_claim_that_is_no_generation_at_all_is_refused(self):
+        a = self.adapter
+        for bad in (0, -1, True, None, "2"):
+            with self.assertRaises(desktop_mod.HarnessError):
+                await self.claim_second_attempt(bad)
+        self.assertFalse(a._leases)
+
     async def test_lost_claim_is_settled_by_receipt_without_opening_a_run(self):
         a = self.adapter
         with mock.patch.object(a, "_call", side_effect=[

@@ -571,6 +571,16 @@ pub(crate) fn digest(body: &Value) -> Option<[u8; 32]> {
     hash(body.get("messages")?.as_array()?.iter().rev().find(|m| m["role"] == "user")?)
 }
 
+/// Hermes's own continuation of a cut answer: its last message is its nudge, after the goal and the
+/// half answer (`turn_truncation`).
+fn cut_nudge(body: &Value) -> bool {
+    body.get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.iter().rev().find(|m| m["role"] == "user"))
+        .and_then(|m| m["content"].as_str())
+        .is_some_and(|t| t.starts_with("[System:") && t.contains("previous response was cut off"))
+}
+
 /// Every user message's fingerprint: a harness asking again for the same turn carries the original
 /// goal somewhere in its history, whatever it appended (Hermes adds the partial answer and a nudge).
 fn digests(body: &Value) -> Vec<[u8; 32]> {
@@ -619,7 +629,9 @@ const MAX_CUTS: usize = 16;
 impl Cuts {
     pub(crate) fn record(&self, cut: Cut) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        open.retain(|c| c.at.elapsed() < WINDOW && c.agent != cut.agent);
+        // One kept cut per agent and goal: a helper's drop (a title, a compaction) has its own goal and
+        // never replaces the turn's.
+        open.retain(|c| c.at.elapsed() < WINDOW && !(c.agent == cut.agent && c.digest == cut.digest));
         if open.len() >= MAX_CUTS {
             open.remove(0);
         }
@@ -627,13 +639,14 @@ impl Cuts {
     }
 
     /// The cut this request asks again for, if it is still open. Taken: it is used up whether or not
-    /// the person presses. Another turn's request is not it, and the cut is dropped.
+    /// the person presses. A request that is not its ask (a helper, another turn) leaves every cut
+    /// where it is.
     pub(crate) fn take(&self, agent: &str, turn: Option<(u64, u32)>, body: &Value) -> Option<Cut> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|c| c.at.elapsed() < WINDOW);
-        let i = open.iter().position(|c| c.agent == agent)?;
-        let cut = open.remove(i);
-        (cut.turn == turn && digests(body).contains(&cut.digest)).then_some(cut)
+        let users = digests(body);
+        let i = open.iter().position(|c| c.agent == agent && c.turn == turn && users.contains(&c.digest))?;
+        Some(open.remove(i))
     }
 
     /// The turn's answer was cut after text or a tool call.
@@ -647,20 +660,43 @@ impl Cuts {
         }
     }
 
-    /// Whether this request is a main request of a cut turn (it carries the turn's goal). A request
-    /// of a later attempt clears the mark. A helper without the goal never touches it.
-    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, body: &Value) -> bool {
+    /// Hermes's own continuation of a cut answer (its nudge after the goal and the half answer): it is
+    /// the cut turn's whoever it is attributed to, and is never attributed at all.
+    pub(crate) fn is_continuation(&self, harness: &str, body: &Value) -> bool {
+        if !cut_nudge(body) {
+            return false;
+        }
         let users = digests(body);
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
-        let Some(i) = marks.iter().position(|m| m.harness == harness && users.contains(&m.digest)) else {
+        marks.iter().any(|m| m.harness == harness && users.contains(&m.digest))
+    }
+
+    /// Whether this request is a main request of a cut turn: it carries the turn's goal as the person's
+    /// last word (Pi asking again). A helper that merely carries the chat's history is not, and passes.
+    /// A request of the same run's later attempt clears the mark; a request that belongs to another
+    /// turn never touches it.
+    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, body: &Value) -> bool {
+        let last = digest(body);
+        let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
+        let Some(i) = marks.iter().position(|m| {
+            m.harness == harness && last == Some(m.digest)
+        }) else {
             return false;
         };
-        if turn.is_some() && marks[i].turn != turn {
-            marks.remove(i);
-            return false;
+        match (turn, marks[i].turn) {
+            (Some((run, attempt)), Some((marked, was))) if run == marked => {
+                if attempt > was {
+                    marks.remove(i);
+                    return false;
+                }
+                true
+            }
+            // Another turn's request, with the same words: not this cut's, and it keeps the mark.
+            (Some(_), Some(_)) => false,
+            _ => true,
         }
-        true
     }
 
     /// Stop on one agent.

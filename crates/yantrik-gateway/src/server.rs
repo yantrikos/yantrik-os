@@ -74,7 +74,13 @@ pub trait Accounts: Send + Sync {
     /// The answer of the call behind `cancel` was cut after text or a tool call (or the person pressed
     /// Try again on it while it was quiet: `pressed`). The host ends the turn there and, when it took
     /// no action, offers a new attempt from the person's message; the gateway holds and replays nothing.
-    fn answer_cut(&self, _cancel: &Arc<dyn Fn() + Send + Sync>, _pressed: bool) {}
+    /// `true` only when this call was the turn's own and the turn ended: a helper's cut ends nothing.
+    fn answer_cut(&self, _cancel: &Arc<dyn Fn() + Send + Sync>, _pressed: bool) -> bool {
+        false
+    }
+    /// The call behind `cancel` carries a tool's result after the person's message: the run acted,
+    /// whatever the tool was, and is never offered Try again.
+    fn note_tool_result(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) {}
     fn model_call(&self, _harness: &str, _user: Option<&str>, _cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
         Ok(None)
     }
@@ -394,8 +400,17 @@ impl Gateway {
             .and_then(|v| v["content"].as_str().or_else(|| {
                 v["content"].as_array()?.iter().rev().find_map(|part| part["text"].as_str())
             }));
+        // Hermes's own continuation of a cut answer is the cut turn's, not a sibling's: it is refused
+        // before any turn is asked, so nothing is booked to another chat open at the same time.
+        if self.holds.cuts.is_continuation(&grant.harness, &body) {
+            return Err(crate::recovery::stopped("The answer was cut off. Nothing was sent again."));
+        }
         let tracked = crate::interrupt::cancel_handle()
             .map(|cancel| self.accounts.model_call(&grant.harness, user, cancel)).transpose()?.flatten();
+        // A main request that carries a tool's result after the person's message: the run acted.
+        if let (Some(_), true, Some(cancel)) = (&tracked, carries_tool_result(&body), crate::interrupt::cancel_handle()) {
+            self.accounts.note_tool_result(&cancel);
+        }
         // A turn whose answer was cut after text ends at once, whether or not the host still has its
         // flight (it ended it): a later main request of it is refused, plainly.
         let refused = self.refuse_after_cut(grant, &body);
@@ -700,4 +715,14 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Whether a tool's result follows the person's last message: whatever the tool did, it did.
+fn carries_tool_result(body: &Value) -> bool {
+    let Some(messages) = body.get("messages").and_then(Value::as_array) else { return false };
+    let after = messages.iter().rposition(|m| m["role"] == "user").map_or(0, |i| i + 1);
+    messages[after..].iter().any(|m| {
+        m["role"] == "tool" || m["role"] == "function"
+            || m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| p["type"] == "tool_result"))
+    })
 }

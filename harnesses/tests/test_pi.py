@@ -454,6 +454,37 @@ class PiRetryTests(unittest.TestCase):
         self.assertEqual(self.commands, [{"type": "abort"}])
         self.assertIn("Check what finished", self.mind._error)
 
+    def after_a_tool(self):
+        self.mind._event({"type": "tool_execution_start", "toolName": "write", "toolCallId": "a"})
+        self.mind._event({"type": "tool_execution_end", "toolCallId": "a"})
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+
+    def test_an_early_drop_after_a_tool_gets_the_one_retry_that_was_decided(self):
+        self.delta("before the tool")
+        self.after_a_tool()
+        self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "hm"}})
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+        self.delta("after the retry")
+        self.assertFalse(self.commands)
+        self.assertIsNone(self.mind._error)
+        self.assertEqual(self.calls[-1]["delta"], "after the retry")
+        self.assertNotIn({"kind": "reply_restarted"}, [p.get("event") for p in self.calls])
+
+    def test_a_second_early_drop_after_a_tool_is_not_retried(self):
+        self.after_a_tool()
+        self.error()
+        self.mind._event({"type": "message_start", "message": {"role": "assistant"}})
+        self.error()
+        self.assertEqual(self.commands, [{"type": "abort"}])
+        self.assertIn("Check what finished", self.mind._error)
+
+    def test_a_drop_after_a_tool_call_was_shown_is_not_retried(self):
+        self.after_a_tool()
+        self.mind._event({"type": "message_update", "assistantMessageEvent": {"type": "toolcall_start"}})
+        self.error()
+        self.assertEqual(self.commands, [{"type": "abort"}])
+
 
 class PiConfigTests(unittest.TestCase):
     def test_the_silence_budget_exceeds_the_longest_an_approval_card_can_wait(self):

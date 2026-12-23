@@ -15,6 +15,9 @@ pub type ModelCall = (AgentId, Box<dyn FnOnce()>);
 pub(super) struct Models {
     prompt: Option<(usize, [u8; 32])>,
     open: Vec<Weak<Cancel>>,
+    /// The open calls that carry the turn's own message as the person's last word: only these are
+    /// the turn's answer. Any other (a title, a compaction) is a helper, and its cut ends nothing.
+    own: Vec<Weak<Cancel>>,
     offer: Option<retry::Offer>,
     /// A call that has gone quiet: the turn's line counts, and Try again may be offered (#1888).
     quiet: Option<retry::Quiet>,
@@ -29,10 +32,21 @@ impl Models {
         self.open.iter().any(|c| c.ptr_eq(handle))
     }
 
-    /// Let go of the open calls without stopping them: the turn is over, the answer being written is not.
-    pub(super) fn forget_calls(&mut self) {
-        self.open.clear();
+    pub(super) fn is_own(&self, handle: &Weak<Cancel>) -> bool {
+        self.own.iter().any(|c| c.ptr_eq(handle))
+    }
+
+    /// Let go of the one call that was cut, without stopping it: the turn is over, the answer being
+    /// written is not. Its other calls (helpers) stay, so Stop reaches them or they end with the turn.
+    pub(super) fn forget_call(&mut self, handle: &Weak<Cancel>) {
+        self.open.retain(|c| !c.ptr_eq(handle));
+        self.own.retain(|c| !c.ptr_eq(handle));
         self.quiet = None;
+    }
+
+    /// The turn's own message, as a fingerprint, for the cut turns that are remembered.
+    pub(super) fn prompt(&self) -> Option<(usize, [u8; 32])> {
+        self.prompt
     }
 
     pub(super) fn is_stopped(&self) -> bool {
@@ -44,6 +58,7 @@ impl Models {
         Self {
             prompt: (!text.is_empty()).then(|| (text.len(), Sha256::digest(text).into())),
             open: Vec::new(),
+            own: Vec::new(),
             offer: None,
             quiet: None,
             legs: Vec::new(),
@@ -54,10 +69,7 @@ impl Models {
     // Pi can prepend desktop notes. Compare the end of the user message,
     // without copying prompts into the connection registry or the journal.
     fn matches(&self, user: &str) -> bool {
-        let Some((len, digest)) = self.prompt else { return false };
-        let bytes = user.trim_end().as_bytes();
-        let Some(start) = bytes.len().checked_sub(len) else { return false };
-        (start == 0 || bytes[start - 1] == b'\n') && <[u8; 32]>::from(Sha256::digest(&bytes[start..])) == digest
+        self.prompt.is_some_and(|p| suffix_is(p, user))
     }
 
     /// The starts whose calls are still running.
@@ -75,6 +87,16 @@ impl Models {
     }
 }
 
+fn suffix_is((len, digest): (usize, [u8; 32]), user: &str) -> bool {
+    let bytes = user.trim_end().as_bytes();
+    let Some(start) = bytes.len().checked_sub(len) else { return false };
+    (start == 0 || bytes[start - 1] == b'\n') && <[u8; 32]>::from(Sha256::digest(&bytes[start..])) == digest
+}
+
+/// How long the words of a turn that was cut stay known: a late request of it is never taken for a
+/// sibling's or a helper's.
+pub(super) const CUT_MEMORY: std::time::Duration = std::time::Duration::from_secs(300);
+
 impl Drop for Models {
     fn drop(&mut self) {
         self.stop();
@@ -82,6 +104,21 @@ impl Drop for Models {
 }
 
 impl Host {
+    /// A main request of the turn that carries a tool's result after the person's message: whatever
+    /// that tool did, it did. The run counts as acted, as one that used the desktop's door does.
+    pub fn note_tool_result(&self, cancel: &Arc<Cancel>) {
+        let state = self.lock();
+        let handle = Arc::downgrade(cancel);
+        let Some((id, binding, now)) = state.attached.values().find_map(|h| {
+            h.in_flight.values().find(|f| f.models.open_has(&handle)).and_then(|f| f.holder(self))
+        }) else {
+            return;
+        };
+        if let Some(db) = self.runs.current.get() {
+            let _ = db.desktop_action(id, binding, now);
+        }
+    }
+
     /// An unrelated background request has no agent. Never pick an arbitrary
     /// sibling when two conversations are running under one harness.
     pub fn model_call(
@@ -91,12 +128,18 @@ impl Host {
         cancel: Arc<Cancel>,
     ) -> Result<Option<ModelCall>, &'static str> {
         let mut state = self.lock();
+        state.cut_prompts.retain(|c| c.at.elapsed() < CUT_MEMORY);
+        // The words of a turn that was cut are its own: with one turn left in flight they are still
+        // not that turn's, whatever "the only one left" would say.
+        let of_a_cut_turn = user.is_some_and(|text| {
+            state.cut_prompts.iter().any(|c| c.harness == harness && suffix_is(c.prompt, text))
+        });
         let Some(h) = state.attached.get_mut(harness) else { return Ok(None) };
         if h.in_flight.is_empty() {
             return Ok(None);
         }
         let mut matching = h.in_flight.iter().filter(|(_, f)| {
-            h.in_flight.len() == 1 || user.is_some_and(|text| f.models.matches(text))
+            (h.in_flight.len() == 1 && !of_a_cut_turn) || user.is_some_and(|text| f.models.matches(text))
         });
         // Attribution is optional. A shared brief or an unrecognised message
         // still has its harness grant and the gateway's global Private cut.
@@ -122,6 +165,10 @@ impl Host {
         };
         f.models.open.retain(|c| c.strong_count() != 0);
         f.models.open.push(Arc::downgrade(&cancel));
+        f.models.own.retain(|c| c.strong_count() != 0);
+        if user.is_some_and(|text| f.models.matches(text)) {
+            f.models.own.push(Arc::downgrade(&cancel));
+        }
         f.models.legs.retain(|(c, _)| c.strong_count() != 0);
         if let Some((_, start)) = &record {
             f.models.legs.push((Arc::downgrade(&cancel), *start as i64));

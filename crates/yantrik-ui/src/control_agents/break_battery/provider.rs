@@ -105,9 +105,13 @@ impl Accounts for Provider {
         self.held.as_ref()?.host.run_of(cancel?)
     }
 
-    fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) {
+    fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        self.held.as_ref().is_some_and(|held| held.host.answer_cut(cancel, pressed))
+    }
+
+    fn note_tool_result(&self, cancel: &Arc<dyn Fn() + Send + Sync>) {
         if let Some(held) = &self.held {
-            held.host.answer_cut(cancel, pressed);
+            held.host.note_tool_result(cancel);
         }
     }
 

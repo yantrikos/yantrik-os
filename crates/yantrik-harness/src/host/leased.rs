@@ -145,13 +145,9 @@ impl Host {
             let Some((id, binding, now)) = f.holder(self) else {
                 return false;
             };
-            self.runs.current.get().is_some_and(|db| {
-                if h.announced.id == "pi" {
-                    db.desktop_action(id, binding, now).is_ok()
-                } else {
-                    db.check_lease(id, binding, now).is_ok()
-                }
-            })
+            // Any harness: the first use of the conversation's credential at the door is an act of
+            // the run, recorded before it is granted, so no later cut offers Try again after it.
+            self.runs.current.get().is_some_and(|db| db.desktop_action(id, binding, now).is_ok())
         })
     }
 
