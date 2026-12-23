@@ -128,7 +128,9 @@ mod tests {
             ("control_files.rs", include_str!("control_files.rs")),
             ("control_files_create.rs", include_str!("control_files_create.rs")),
             ("control_files_cursor.rs", include_str!("control_files_cursor.rs")),
+            ("control_files_find.rs", include_str!("control_files_find.rs")),
             ("control_files_make.rs", include_str!("control_files_make.rs")),
+            ("control_files_open.rs", include_str!("control_files_open.rs")),
             ("control_files_mind.rs", include_str!("control_files_mind.rs")),
             ("control_files_mind_tests.rs", include_str!("control_files_mind_tests.rs")),
             ("control_files_paste.rs", include_str!("control_files_paste.rs")),
@@ -247,7 +249,7 @@ mod tests {
         let src = include_str!("control_files.rs");
         let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
         // Read-only or screen-free for everyone: they never touch the person's screen.
-        const SCREEN_FREE: &[&str] = &["files_stat", "files_list", "files_new_folder", "files_new_file"];
+        const SCREEN_FREE: &[&str] = &["files_stat", "files_list", "files_find", "files_new_folder", "files_new_file"];
         let mut seen = Vec::new();
         for (at, _) in src.match_indices("\"files_") {
             let rest = &src[at + 1..];

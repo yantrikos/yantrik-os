@@ -325,7 +325,7 @@ class Driver(LocalFilesMixin, ConsoleMixin, ShotMixin, InputsMixin):
             self._vet_local_file(url)
         elif scheme not in ("http", "https", "about"):
             raise Refused("go opens web pages (http, https) and local files under the home "
-                          "(file:///home/you/... or the path itself); `%s:` is not one" % scheme)
+                          "(~/site/index.html, or its whole path); `%s:` is not one" % scheme)
         with self.held():
             if new_tab:
                 holds.release_all(self.browser, self._tab(None, leaving=True))

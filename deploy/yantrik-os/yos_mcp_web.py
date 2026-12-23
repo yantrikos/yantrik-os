@@ -141,8 +141,8 @@ WEB_TOOLS = [
         "name": "web_go",
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
         "description": "Open a URL in the browser and wait for it to load; answers with what is "
-                       "on the new page. A local file under the home opens too (file:///home/you/"
-                       "site/index.html, or the path itself): the way to run a build just written. "
+                       "on the new page. A local file under the home opens too (~/site/index.html, "
+                       "or its whole path): the way to run a build just written. "
                        "new_tab opens it beside the current one.",
         "inputSchema": {"type": "object", "properties": {
             "url": {"type": "string"},

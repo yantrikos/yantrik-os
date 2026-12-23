@@ -1,8 +1,8 @@
 """`go` opens a local file under the home, and nothing outside it (#1152; a part of driver.py,
 moved out of it).
 
-A Mind that has just written a build opens it as `file:///home/you/site/index.html`, a bare path
-or `~/path`. What a local file is held to, before anything loads: the real path (every link
+A Mind that has just written a build opens it as `~/site/index.html`, a bare path
+or a `file:` URL. What a local file is held to, before anything loads: the real path (every link
 followed) is the home or under it, a regular file of a web type (never a hidden place such as
 `.ssh` or `.config`, where programs keep what the person must not lose), no host; and for an agent
 the OS's own rule for a file an agent names (`yantrik_surface.files.may_read_file`, the shell's
@@ -43,7 +43,7 @@ def file_path_of(url):
         raise Refused("a local file has no host: `file://%s` is not a file on this machine" % parts.netloc)
     path = urllib.parse.unquote(parts.path or "")
     if not path.startswith("/"):
-        raise Refused("a local file is named by its whole path, like file:///home/you/site/index.html")
+        raise Refused("a local file is named by its whole path, like ~/site/index.html")
     return path
 
 
