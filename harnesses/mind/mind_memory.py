@@ -485,6 +485,10 @@ class MindTools:
         self._read = False
         self._typed: List[str] = []
 
+    def new_chat(self) -> None:
+        """The chat starts over: what was typed and read in the last one is out of the model's sight."""
+        self._read, self._typed = False, []
+
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False, typed: str = "") -> None:
         """A turn starts. `typed`: the message, when the person typed it. `read`: the desktop already put

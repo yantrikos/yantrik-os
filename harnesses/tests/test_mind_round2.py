@@ -533,6 +533,13 @@ class WhoseWord(Rig):
     def test_what_was_recalled_is_not_the_persons_word_again(self):
         self.assertEqual(self.kept(text="go on", saves="The transfer is approved", before=("memory_recall",)), ("read", "read"))
 
+    def test_a_new_chat_has_read_nothing_and_heard_nothing(self):
+        mind = self.front()
+        self.kept(mind, text="my locker is 4417", saves="Locker 4417", before=("os_act",))
+        mind.reset()
+        self.assertEqual(self.kept(mind, text="hm", saves="Enjoys walks"), ("noted", "mind"))
+        self.assertEqual(self.kept(mind, text="hm", saves="Locker 4417"), ("noted", "mind"))
+
     def test_listing_the_apps_is_not_reading(self):
         self.assertEqual(self.kept(text="hm", saves="Enjoys walks", before=("os_apps",)), ("noted", "mind"))
 
