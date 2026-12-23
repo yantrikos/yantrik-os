@@ -300,20 +300,22 @@ fn a_labelled_request_is_the_turns_own_whatever_its_text_ends_with() {
         let (_agent, _rx, _msg, _) = begin(&h, "hermes");
         assert!(h.run_in_flight("hermes", 1));
         let cancel = handle();
-        let (_, _done) = h.model_call_labelled("hermes", Some(text), true, Some(1), cancel.clone()).unwrap().unwrap();
+        let (_, _done) = h.model_call_labelled("hermes", Some(text), Some(1), cancel.clone()).unwrap().unwrap();
         assert!(h.answer_cut(&cancel, false), "{text:?}: the cut of the turn's own labelled request ends the turn");
     }
 }
 
 #[test]
-fn a_request_without_a_label_from_a_hermes_that_labels_is_a_helpers_whatever_it_says() {
+fn a_request_without_a_label_from_a_run_that_has_labelled_is_a_helpers_whatever_it_says() {
     for text in ["held", HERMES_SHAPES[0], "Write a title"] {
         let desk = Desk::new();
         let h = desk.open();
         let (agent, _rx, _msg, _) = begin(&h, "hermes");
+        // The run has sent a labelled request (its first main call).
+        let (_, _first) = h.model_call_labelled("hermes", Some("held"), Some(1), handle()).unwrap().unwrap();
         let cancel = handle();
         // Tracked for Stop (one turn is in flight) but never the turn's own: its cut ends nothing.
-        let (who, _done) = h.model_call_labelled("hermes", Some(text), true, None, cancel.clone()).unwrap().unwrap();
+        let (who, _done) = h.model_call_labelled("hermes", Some(text), None, cancel.clone()).unwrap().unwrap();
         assert_eq!(who, agent);
         assert!(!h.answer_cut(&cancel, false), "{text:?}: a helper's cut ended the person's turn");
         assert!(h.retry_offers().is_empty());
@@ -333,21 +335,21 @@ fn a_label_of_a_run_that_is_not_in_flight_tracks_nothing_and_books_to_no_other_c
     assert!(!h.run_in_flight("hermes", 99));
     // Cut the first chat's turn with its labelled request.
     let cancel = handle();
-    let (agent, _done) = h.model_call_labelled("hermes", Some(HERMES_SHAPES[0]), true, Some(1), cancel.clone()).unwrap().unwrap();
+    let (agent, _done) = h.model_call_labelled("hermes", Some(HERMES_SHAPES[0]), Some(1), cancel.clone()).unwrap().unwrap();
     assert_ne!(agent, two);
     assert!(h.answer_cut(&cancel, false));
     assert!(!h.run_in_flight("hermes", 1));
     // Its continuation is labelled with its run, which is gone: nothing is tracked, and the chat that is
     // still open is not given it.
-    assert!(h.model_call_labelled("hermes", Some(HERMES_SHAPES[2]), true, Some(1), handle()).unwrap().is_none());
+    assert!(h.model_call_labelled("hermes", Some(HERMES_SHAPES[2]), Some(1), handle()).unwrap().is_none());
     // The other chat's own labelled request, with the same words, is its own and is booked to it.
     let other = handle();
-    let (b, _) = h.model_call_labelled("hermes", Some(HERMES_SHAPES[0]), true, Some(2), other.clone()).unwrap().unwrap();
+    let (b, _) = h.model_call_labelled("hermes", Some(HERMES_SHAPES[0]), Some(2), other.clone()).unwrap().unwrap();
     assert_eq!(b, two);
     // A helper of the cut turn, with no label, has only the one chat left to be a helper of, and is not
     // that chat's own request: its cut does not end the other chat.
     let helper = handle();
-    let _ = h.model_call_labelled("hermes", Some("Title"), true, None, helper.clone()).unwrap();
+    let _ = h.model_call_labelled("hermes", Some("Title"), None, helper.clone()).unwrap();
     assert!(!h.answer_cut(&helper, false));
 }
 
@@ -361,11 +363,11 @@ fn two_chats_in_flight_are_told_apart_by_their_labels_not_by_their_words() {
     let session = &msg["session"];
     assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
     for (run, expected) in [(1, &one), (2, &two)] {
-        let (who, _) = h.model_call_labelled("hermes", Some("the very same words"), true, Some(run), handle()).unwrap().unwrap();
+        let (who, _) = h.model_call_labelled("hermes", Some("the very same words"), Some(run), handle()).unwrap().unwrap();
         assert_eq!(&who, expected, "run {run}");
     }
     // Without a label, two are in flight: a helper is nobody's to guess.
-    assert!(h.model_call_labelled("hermes", Some("held"), true, None, handle()).unwrap().is_none());
+    assert!(h.model_call_labelled("hermes", Some("held"), None, handle()).unwrap().is_none());
 }
 
 /// Pi is given an earlier record of the chat in front of the person's message (#1897): the message
@@ -382,4 +384,76 @@ fn pi_with_an_earlier_record_in_front_of_the_message_is_still_the_turns_own() {
     let helper = handle();
     let _ = h.model_call("pi", Some("[An earlier record of this chat follows]\nBEGIN-ab12\n| held\nEND-ab12\n\n[The person's message now:]\nWrite a title"), helper.clone());
     assert!(!h.answer_cut(&helper, false));
+}
+
+/// A run that has never sent a labelled request is judged by its words, as before, next to one that
+/// has: the hour a harness was believed to label is gone.
+#[test]
+fn a_run_that_never_labelled_is_judged_by_its_words_next_to_one_that_did() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (one, _rx, msg, _) = begin(&h, "hermes");
+    let two = h.start_agent("hermes").unwrap();
+    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let session = &msg["session"];
+    assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
+    // Run 1 sends a labelled request; run 2 never does.
+    let (who, _first) = h.model_call_labelled("hermes", Some("held"), Some(1), handle()).unwrap().unwrap();
+    assert_eq!(who, one);
+    // An unlabelled request with run 1's words is nobody's own: run 1 has labelled, so its words say
+    // nothing, and there are two in flight.
+    let by_words = handle();
+    assert!(h.model_call_labelled("hermes", Some("held"), None, by_words.clone()).unwrap().is_none());
+    assert!(!h.answer_cut(&by_words, false));
+    // Run 2's words, unlabelled, are run 2's own, as for a harness that never labels.
+    let second = handle();
+    let (who, _second) = h.model_call_labelled("hermes", Some("second"), None, second.clone()).unwrap().unwrap();
+    assert_eq!(who, two);
+    assert!(h.answer_cut(&second, false), "run 2 never labelled: its words are its own");
+}
+
+/// Only the run's own request marks it as acted. A review or any other helper that carries tool
+/// results marks nothing, labelled run or not.
+#[test]
+fn a_helper_that_carries_tool_results_marks_nothing_and_the_runs_own_request_does() {
+    for (name, labelled) in [("pi", false), ("hermes", false), ("hermes", true)] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_agent, _rx, msg, _) = begin(&h, name);
+        if name == "pi" {
+            guard(&h, &msg, "guard_ready");
+        }
+        let db = h.run_store().unwrap();
+        let own = handle();
+        let run = labelled.then_some(1);
+        let (_, _own_done) = h.model_call_labelled(name, Some("held"), run, own.clone()).unwrap().unwrap();
+        // A review: no label, other words, one turn in flight so it is tied to it, tool results in it.
+        let review = handle();
+        let (_, _review_done) = h.model_call_labelled(name, Some("Review the work above"), None, review.clone()).unwrap().unwrap();
+        h.note_tool_result(&review);
+        assert!(!db.saw_action(1), "{name} labelled={labelled}: a helper's tool results marked the run as acted");
+        let quiet = h.quiet_line(&review, Instant::now(), Some(press_counter().1));
+        drop(quiet);
+        h.note_tool_result(&own);
+        assert!(db.saw_action(1), "{name} labelled={labelled}: the run's own request carried a result");
+    }
+}
+
+/// The goal of a labelled request is found by the run's own words, with memory after them or a
+/// preface before them, and not by the last user message.
+#[test]
+fn the_runs_own_words_are_found_in_any_shape() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_agent, _rx, _msg, _) = begin(&h, "hermes");
+    let cancel = handle();
+    let (_, _done) = h.model_call_labelled("hermes", Some("held"), Some(1), cancel.clone()).unwrap().unwrap();
+    let is_goal = h.goal_words(&cancel).expect("the call is known");
+    for text in ["held", HERMES_SHAPES[0], HERMES_SHAPES[1]] {
+        assert!(is_goal(text), "{text:?}");
+    }
+    for text in ["", "hel", "Write a title", "the held ones", HERMES_SHAPES[2]] {
+        assert!(!is_goal(text), "{text:?}");
+    }
+    assert!(h.goal_words(&handle()).is_none(), "a call the host does not know");
 }

@@ -432,54 +432,128 @@ fn hermes_goal(shape: &str) -> serde_json::Value {
     serde_json::json!({"messages":[{"role":"system","content":"s"},{"role":"user","content":text}]})
 }
 
+fn label(turn: u64, attempt: u32) -> Label {
+    Label { turn, attempt: Some(attempt) }
+}
+
 #[test]
 fn a_labelled_request_is_its_runs_whatever_its_text_says() {
     for shape in ["memory", "reset", "parts", "plain"] {
         let cuts = Cuts::default();
         let goal = hermes_goal(shape);
-        cuts.mark("hermes", &goal, Some((7, 1)), Some(7));
+        cuts.mark("hermes", &goal, Some((7, 1)), Some(label(7, 1)));
         assert!(cuts.has_run("hermes", 7), "{shape}");
         // The cut run's own request, with the words in any shape, and its continuation.
-        assert!(cuts.is_marked("hermes", None, Some(7), &goal), "{shape}");
+        assert!(cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "{shape}");
         let nudge = serde_json::json!({"messages":[
             {"role":"user","content":"count to 400\n\n[Recalled from memory: x]"},
             {"role":"assistant","content":"1 2 3"}, {"role":"user","content":NUDGE}]});
-        assert!(cuts.is_marked("hermes", None, Some(7), &nudge), "{shape}: the continuation is labelled and refused by its label");
+        assert!(cuts.is_marked("hermes", None, Some(label(7, 1)), &nudge), "{shape}: the continuation is labelled and refused by its label");
         // Another run's request with the very same words passes, and the mark stays.
-        assert!(!cuts.is_marked("hermes", Some((8, 1)), Some(8), &goal), "{shape}");
-        assert!(cuts.is_marked("hermes", None, Some(7), &goal), "{shape}: a mismatch deleted the mark");
-        // A request of a harness that labels, with none, is a helper's, whatever it says.
-        cuts.note_labelling("hermes");
-        assert!(!cuts.is_marked("hermes", None, None, &goal), "{shape}: a helper of a labelling Hermes passes");
+        assert!(!cuts.is_marked("hermes", Some((8, 1)), Some(label(8, 1)), &goal), "{shape}");
+        assert!(cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "{shape}: a mismatch deleted the mark");
+        // A request without a label is not this run's by its words: the mark is a labelled one.
+        assert!(!cuts.is_marked("hermes", None, None, &goal), "{shape}: a helper of a labelled run passes");
         assert!(!cuts.is_marked("hermes", Some((8, 1)), None, &goal), "{shape}");
-        // The run's later attempt (same run, newer attempt) clears it.
-        assert!(!cuts.is_marked("hermes", Some((7, 2)), Some(7), &goal), "{shape}");
-        assert!(!cuts.is_marked("hermes", None, Some(7), &goal), "{shape}: cleared");
+        // The run's later attempt (a higher one in the label) clears it.
+        assert!(!cuts.is_marked("hermes", None, Some(label(7, 2)), &goal), "{shape}");
+        assert!(!cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "{shape}: cleared");
     }
+}
+
+#[test]
+fn the_labels_forms_and_garbage() {
+    let ok = |s: &str| Label::parse(s);
+    assert_eq!(ok("7"), Some(Label { turn: 7, attempt: None }));
+    assert_eq!(ok("7.2"), Some(label(7, 2)));
+    assert_eq!(ok("18446744073709551615"), Some(Label { turn: u64::MAX, attempt: None }));
+    assert_eq!(ok("7.123456789"), Some(label(7, 123_456_789)));
+    for bad in [
+        "", " ", ".", "7.", ".2", "7.2.3", "7..2", "+7", "-7", "7 .2", "7. 2", "7,2", "0x7", "７", "7.２", "7e1", "a", "7.a",
+        "18446744073709551616", "123456789012345678901", "7.1234567890", "7.99999999999999999999",
+    ] {
+        assert_eq!(ok(bad), None, "{bad:?} is no label");
+    }
+}
+
+#[test]
+fn a_late_older_attempt_is_refused_also_after_the_new_attempt_was_claimed_and_the_new_one_passes() {
+    let cuts = Cuts::default();
+    let goal = hermes_goal("memory");
+    cuts.mark("hermes", &goal, Some((7, 1)), Some(label(7, 1)));
+    // 7.2 is claimed (the run is in flight again); nothing of 7.2 has been sent. 7.1 is late.
+    assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal), "7.1 after 7.2 was claimed");
+    assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal), "and again");
+    // The same attempt is the same call asked again.
+    assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal));
+    // 7.2 still passes afterwards, and clears the mark.
+    assert!(!cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 2)), &goal), "7.2 passes");
+    assert!(!cuts.has_run("hermes", 7), "and clears the mark");
+    // A lower attempt than the one cut is refused too.
+    cuts.mark("hermes", &goal, Some((7, 3)), Some(label(7, 3)));
+    assert!(cuts.is_marked("hermes", None, Some(label(7, 2)), &goal));
+    assert!(cuts.is_marked("hermes", None, Some(label(7, 3)), &goal));
+    assert!(!cuts.is_marked("hermes", None, Some(label(7, 4)), &goal));
+}
+
+#[test]
+fn an_attempt_is_compared_with_the_cut_calls_label_never_with_the_leases_generation() {
+    let cuts = Cuts::default();
+    let goal = hermes_goal("plain");
+    // 7.1 was cut after its lease moved to generation 2 (a reconnected adapter, no new attempt): the
+    // host's own turn says (7, 2), the label still says 7.1.
+    cuts.mark("hermes", &goal, Some((7, 2)), Some(label(7, 1)));
+    assert!(cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 1)), &goal), "7.1 is still refused");
+    assert!(cuts.is_marked("hermes", Some((7, 3)), Some(label(7, 1)), &goal), "whatever the lease says");
+    assert!(!cuts.is_marked("hermes", Some((7, 2)), Some(label(7, 2)), &goal), "7.2 is the new attempt's");
+}
+
+#[test]
+fn a_label_without_an_attempt_is_not_newer_than_any_cut() {
+    let cuts = Cuts::default();
+    let goal = hermes_goal("plain");
+    cuts.mark("hermes", &goal, None, Some(Label { turn: 7, attempt: None }));
+    assert!(cuts.is_marked("hermes", None, Some(Label { turn: 7, attempt: None }), &goal));
+    assert!(cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "cannot be told: refused");
+    let cuts = Cuts::default();
+    cuts.mark("hermes", &goal, None, Some(label(7, 2)));
+    assert!(cuts.is_marked("hermes", None, Some(Label { turn: 7, attempt: None }), &goal), "cannot be told: refused");
+}
+
+#[test]
+fn a_later_cut_of_an_older_attempt_never_lowers_what_is_refused() {
+    let cuts = Cuts::default();
+    let goal = hermes_goal("plain");
+    cuts.mark("hermes", &goal, None, Some(label(7, 2)));
+    cuts.mark("hermes", &goal, None, Some(label(7, 1)));
+    assert!(cuts.is_marked("hermes", None, Some(label(7, 2)), &goal), "7.2 stays refused");
+    assert!(!cuts.is_marked("hermes", None, Some(label(7, 3)), &goal));
 }
 
 #[test]
 fn a_label_of_another_harness_or_a_run_never_cut_marks_nothing() {
     let cuts = Cuts::default();
     let goal = hermes_goal("memory");
-    cuts.mark("hermes", &goal, Some((7, 1)), Some(7));
+    cuts.mark("hermes", &goal, Some((7, 1)), Some(label(7, 1)));
     assert!(!cuts.has_run("pi", 7), "another harness's run");
     assert!(!cuts.has_run("hermes", 8), "a run that was never cut");
-    assert!(!cuts.is_marked("pi", None, Some(7), &goal));
-    assert!(!cuts.is_marked("hermes", None, Some(9), &goal));
+    assert!(!cuts.is_marked("pi", None, Some(label(7, 1)), &goal));
+    assert!(!cuts.is_marked("hermes", None, Some(label(9, 1)), &goal));
 }
 
 #[test]
-fn a_harness_that_labels_has_no_continuation_read_by_its_words() {
+fn a_cut_without_a_label_is_read_by_its_words_and_one_with_a_label_is_not() {
     let cuts = Cuts::default();
     let goal = said(&["count to 400"]);
     cuts.mark("hermes", &goal, Some((1, 1)), None);
     let nudge = serde_json::json!({"messages":[
         {"role":"user","content":"count to 400"}, {"role":"assistant","content":"1 2 3"}, {"role":"user","content":NUDGE}]});
-    assert!(cuts.is_continuation("hermes", &nudge), "no label seen: the words decide, as before");
-    cuts.note_labelling("hermes");
-    assert!(!cuts.is_continuation("hermes", &nudge), "labelling: only a label says whose a request is");
-    assert!(!cuts.labelling("pi"));
+    assert!(cuts.is_continuation("hermes", &nudge), "no label on the cut: the words decide, as before");
+    // The same cut under a label: only a label says whose a request is.
+    let cuts = Cuts::default();
+    cuts.mark("hermes", &goal, Some((1, 1)), Some(label(1, 1)));
+    assert!(!cuts.is_continuation("hermes", &nudge), "a labelled run's continuation carries its label");
+    assert!(!cuts.is_marked("hermes", None, None, &goal));
 }
 
 #[test]
@@ -495,22 +569,21 @@ fn a_continuation_with_its_content_as_parts_is_read_like_one_with_a_string() {
 }
 
 #[test]
-fn two_other_chats_of_a_labelling_hermes_are_never_refused_for_a_cut_runs_words() {
+fn two_other_chats_of_hermes_are_never_refused_for_a_cut_runs_words() {
     let cuts = Cuts::default();
     let goal = hermes_goal("memory");
-    cuts.mark("hermes", &goal, Some((7, 1)), Some(7));
-    cuts.note_labelling("hermes");
+    cuts.mark("hermes", &goal, Some((7, 1)), Some(label(7, 1)));
     for (run, attempt) in [(8, 1), (9, 1)] {
-        assert!(!cuts.is_marked("hermes", Some((run, attempt)), Some(run), &goal), "chat {run}");
+        assert!(!cuts.is_marked("hermes", Some((run, attempt)), Some(label(run as u64, 1)), &goal), "chat {run}");
     }
     assert!(!cuts.is_marked("hermes", None, None, &goal), "a helper");
-    assert!(cuts.is_marked("hermes", None, Some(7), &goal), "and the cut run's mark is where it was");
+    assert!(cuts.is_marked("hermes", None, Some(label(7, 1)), &goal), "and the cut run's mark is where it was");
 }
 
 #[test]
 fn a_mark_without_a_user_message_is_kept_when_a_label_names_the_run() {
     let cuts = Cuts::default();
-    cuts.mark("hermes", &serde_json::json!({"messages":[]}), Some((7, 1)), Some(7));
+    cuts.mark("hermes", &serde_json::json!({"messages":[]}), Some((7, 1)), Some(label(7, 1)));
     assert!(cuts.has_run("hermes", 7));
     let cuts = Cuts::default();
     cuts.mark("hermes", &serde_json::json!({"messages":[]}), Some((7, 1)), None);

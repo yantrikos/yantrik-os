@@ -612,29 +612,58 @@ pub(crate) struct Cut {
     pub at: Instant,
 }
 
+/// What a harness's `X-Yantrik-Run` header says: the desktop turn a request belongs to, and the
+/// attempt the desktop granted that message with (`<turn>` or `<turn>.<attempt>`). A label is compared
+/// with another label only, never with a lease's generation or with the host's `turn_of`: a lease
+/// moved to a reconnected adapter raises the generation without any new attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Label {
+    pub turn: u64,
+    pub attempt: Option<u32>,
+}
+
+impl Label {
+    /// `<turn>` or `<turn>.<attempt>`, digits only, bounded. Anything else is no label.
+    pub(crate) fn parse(raw: &str) -> Option<Label> {
+        let (turn, attempt) = match raw.split_once('.') {
+            Some((turn, attempt)) => (turn, Some(attempt)),
+            None => (raw, None),
+        };
+        let digits = |s: &str, most: usize| !s.is_empty() && s.len() <= most && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(turn, 20) || attempt.is_some_and(|a| !digits(a, 9)) {
+            return None;
+        }
+        Some(Label { turn: turn.parse().ok()?, attempt: attempt.map(|a| a.parse()).transpose().ok()? })
+    }
+
+    /// Whether a request labelled `self` is of the same or an older attempt than the call that was
+    /// cut under `cut`. When it cannot be told (one label has an attempt and the other has not) it is
+    /// not newer: refusing is the plain, safe answer.
+    fn not_newer_than(self, cut: Label) -> bool {
+        match (self.attempt, cut.attempt) {
+            (Some(now), Some(was)) => now <= was,
+            _ => true,
+        }
+    }
+}
+
 /// A turn whose answer was cut after text or a tool call: its later main requests end at once.
 struct Mark {
     harness: String,
     /// The last user message's fingerprint, for a harness that does not say which turn a request is.
     digest: Option<[u8; 32]>,
-    /// The run the harness's own label named when the call was cut (Hermes): the mark is that run's,
-    /// whatever its requests say.
-    run: Option<u64>,
+    /// The label of the call that was cut (Hermes): the mark is that run's, whatever its requests
+    /// say, and it remembers the attempt that was cut.
+    run: Option<Label>,
     turn: Option<(u64, u32)>,
     at: Instant,
 }
-
-/// How long a harness that labels its requests is believed to still do so after its last label. A
-/// label is on every main request, so a running turn keeps this fresh.
-const LABELLING_FOR: Duration = Duration::from_secs(3600);
 
 /// The cut answers, in memory, each gone with its window, its turn or Private.
 #[derive(Default)]
 pub struct Cuts {
     open: Mutex<Vec<Cut>>,
     marks: Mutex<Vec<Mark>>,
-    /// The harnesses that label their requests with the run they belong to, and when one last did.
-    labelling: Mutex<Vec<(String, Instant)>>,
     patience: Mutex<Option<Patience>>,
 }
 
@@ -664,71 +693,72 @@ impl Cuts {
     }
 
     /// The turn's answer was cut after text or a tool call. `run` is the label the cut call carried.
-    pub(crate) fn mark(&self, harness: &str, body: &Value, turn: Option<(u64, u32)>, run: Option<u64>) {
+    pub(crate) fn mark(&self, harness: &str, body: &Value, turn: Option<(u64, u32)>, run: Option<Label>) {
         let digest = digest(body);
         if digest.is_none() && run.is_none() {
             return;
         }
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
-        marks.retain(|m| {
-            m.at.elapsed() < MARK_WINDOW
-                && !(m.harness == harness && if run.is_some() { m.run == run } else { m.run.is_none() && m.digest == digest })
+        marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
+        // A run is cut once at a time: a later cut of an older attempt never lowers what is refused.
+        let run = run.map(|l| {
+            let at = marks.iter().position(|m| m.harness == harness && m.run.is_some_and(|r| r.turn == l.turn));
+            match at.and_then(|i| marks.remove(i).run) {
+                Some(old) if old.attempt > l.attempt => old,
+                _ => l,
+            }
         });
+        marks.retain(|m| !(m.harness == harness && run.is_none() && m.run.is_none() && m.digest == digest));
         marks.push(Mark { harness: harness.into(), digest, run, turn, at: Instant::now() });
         if marks.len() > MAX_CUTS {
             marks.remove(0);
         }
     }
 
-    /// A harness sent a label that held: from now on a request of it without one is a helper's.
-    pub(crate) fn note_labelling(&self, harness: &str) {
-        let mut seen = self.labelling.lock().unwrap_or_else(|e| e.into_inner());
-        seen.retain(|(h, at)| h != harness && at.elapsed() < LABELLING_FOR);
-        seen.push((harness.into(), Instant::now()));
-    }
-
-    /// Whether this harness labels its requests: then no request's text is read for whose it is.
-    pub(crate) fn labelling(&self, harness: &str) -> bool {
-        self.labelling.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(h, at)| h == harness && at.elapsed() < LABELLING_FOR)
-    }
-
     /// Whether this harness cut that run's answer (a label of it is believed).
     pub(crate) fn has_run(&self, harness: &str, run: u64) -> bool {
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
-        marks.iter().any(|m| m.harness == harness && m.run == Some(run))
+        marks.iter().any(|m| m.harness == harness && m.run.is_some_and(|r| r.turn == run))
     }
 
     /// Hermes's own continuation of a cut answer (its nudge after the goal and the half answer): it is
-    /// the cut turn's whoever it is attributed to, and is never attributed at all. Only for a harness
-    /// that does not label: a label already says whose it is.
+    /// the cut turn's whoever it is attributed to, and is never attributed at all. Only for a cut that
+    /// no label names: a labelled run's requests carry its label, and the label says whose they are.
     pub(crate) fn is_continuation(&self, harness: &str, body: &Value) -> bool {
-        if self.labelling(harness) || !cut_nudge(body) {
+        if !cut_nudge(body) {
             return false;
         }
         let users = digests(body);
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
-        marks.iter().any(|m| m.harness == harness && m.digest.is_some_and(|d| users.contains(&d)))
+        marks.iter().any(|m| m.harness == harness && m.run.is_none() && m.digest.is_some_and(|d| users.contains(&d)))
     }
 
-    /// Whether this request is a main request of a cut turn. A request with a valid label is the
-    /// labelled run's own, whatever its text: refused when that run was cut, and never refused for
-    /// another run's words, nor does it touch another run's mark. A request without one, from a harness
-    /// that labels, is a helper's and passes. Without any label (Pi) the person's words decide: the
-    /// turn's goal as the last word. A request of the same run's later attempt clears the mark.
-    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, label: Option<u64>, body: &Value) -> bool {
-        let labelling = label.is_some() || self.labelling(harness);
+    /// Whether this request is a main request of a cut turn.
+    /// - With a label: that run's own, whatever its text. Refused when the run was cut and the label's
+    ///   attempt is the same as, or older than, the attempt that was cut (label against label, also
+    ///   after a newer attempt was claimed). A higher attempt is the new attempt's: it passes and
+    ///   clears the mark. A label of another run is never refused for this run's words and never
+    ///   touches its mark.
+    /// - Without a label: a mark that a label names is not read by words (an unlabelled request of a
+    ///   run that labels is a helper's). A mark without a label is matched as before: the turn's goal
+    ///   as the last word, and a request of the same run's later attempt clears it.
+    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, label: Option<Label>, body: &Value) -> bool {
         let last = digest(body);
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
-        let found = marks.iter().position(|m| {
-            m.harness == harness
-                && match label {
-                    Some(run) => m.run == Some(run),
-                    None => !labelling && last.is_some() && m.digest == last,
-                }
-        });
+        if let Some(label) = label {
+            let found = marks.iter().position(|m| m.harness == harness && m.run.is_some_and(|r| r.turn == label.turn));
+            let Some(i) = found else { return false };
+            let cut = marks[i].run.expect("found by its label");
+            if label.not_newer_than(cut) {
+                return true;
+            }
+            marks.remove(i);
+            return false;
+        }
+        let found = marks.iter().position(|m| m.harness == harness && m.run.is_none() && last.is_some() && m.digest == last);
         let Some(i) = found else { return false };
         match (turn, marks[i].turn) {
             (Some((run, attempt)), Some((marked, was))) if run == marked => {

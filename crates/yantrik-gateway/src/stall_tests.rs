@@ -31,9 +31,9 @@ struct Desk {
     results: AtomicUsize,
     /// The harness's runs in flight, as `(harness, run)`: what a label is believed against.
     flying: Mutex<Vec<(String, u64)>>,
-    /// Whether the host reads labels. What each call was asked as: `(labelling, run)`.
+    /// Whether the host reads labels. What run each call was asked as.
     labels: AtomicBool,
-    seen: Mutex<Vec<(bool, Option<u64>)>>,
+    seen: Mutex<Vec<Option<u64>>>,
     own_calls: Mutex<Vec<std::sync::Weak<dyn Fn() + Send + Sync>>>,
 }
 
@@ -79,11 +79,11 @@ impl Accounts for Desk {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.answer.lock().unwrap().recv_timeout(Duration::from_secs(3)).ok().flatten()
     }
-    fn model_call_labelled(&self, h: &str, user: Option<&str>, labelling: bool, run: Option<u64>, cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
+    fn model_call_labelled(&self, h: &str, user: Option<&str>, run: Option<u64>, cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
         if !self.labels.load(Ordering::SeqCst) {
             return self.model_call(h, user, cancel);
         }
-        self.seen.lock().unwrap().push((labelling, run));
+        self.seen.lock().unwrap().push(run);
         if self.retired.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -91,6 +91,9 @@ impl Accounts for Desk {
             self.own_calls.lock().unwrap().push(Arc::downgrade(&cancel));
         }
         Ok(Some(("hermes:main".into(), Box::new(move || drop(cancel)))))
+    }
+    fn goal_words(&self, _: &Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        self.labels.load(Ordering::SeqCst).then(|| Box::new(|t: &str| t.contains("count to 400")) as Box<dyn Fn(&str) -> bool + Send>)
     }
     fn run_in_flight(&self, harness: &str, run: u64) -> bool {
         self.flying.lock().unwrap().iter().any(|(h, r)| h == harness && *r == run)
@@ -120,6 +123,8 @@ impl Accounts for Desk {
 struct Rig {
     g: Arc<Gateway>,
     token: String,
+    /// A token of Hermes, the harness that labels its requests.
+    hermes: String,
     provider: TcpListener,
     desk: Arc<Desk>,
     say: mpsc::Sender<Option<bool>>,
@@ -156,7 +161,9 @@ fn rig() -> Rig {
     gw.upstream = Arc::new(crate::upstream::Http::default());
     // Seconds are for people; the test lives in a few hundred milliseconds.
     g.holds.cuts.hurry(Patience { first: Duration::from_millis(200), between: Duration::from_millis(200) });
-    Rig { g, token, provider, desk, say }
+    let hermes = crate::tokens::mint().unwrap();
+    g.tokens.register(&hermes, crate::Grant { harness: "hermes".into(), private_context: false }).unwrap();
+    Rig { g, token, hermes, provider, desk, say }
 }
 
 fn ask(r: &Rig, text: &str, model: &str) -> (TcpStream, mpsc::Receiver<()>) {
@@ -652,12 +659,16 @@ fn a_request_carrying_a_tool_result_tells_the_host_the_run_acted() {
 
 /// A request with a label header (any text), over the socket.
 fn ask_labelled(r: &Rig, body: serde_json::Value, label: Option<&str>) -> TcpStream {
+    ask_labelled_by(r, &r.hermes, body, label)
+}
+
+fn ask_labelled_by(r: &Rig, token: &str, body: serde_json::Value, label: Option<&str>) -> TcpStream {
     let (mut client, server) = pair();
     let g = r.g.clone();
     std::thread::spawn(move || g.handle(server));
     let body = body.to_string();
     let label = label.map(|l| format!("X-Yantrik-Run: {l}\r\n")).unwrap_or_default();
-    write!(client, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n{label}Content-Length: {}\r\n\r\n{body}", r.token, body.len()).unwrap();
+    write!(client, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n{label}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     client.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
     client
 }
@@ -679,7 +690,7 @@ fn hermes_continuation() -> serde_json::Value {
 fn labelled_rig(runs: &[u64]) -> Rig {
     let r = rig();
     r.desk.labels.store(true, Ordering::SeqCst);
-    r.desk.flying.lock().unwrap().extend(runs.iter().map(|&run| ("pi".to_string(), run)));
+    r.desk.flying.lock().unwrap().extend(runs.iter().map(|&run| ("hermes".to_string(), run)));
     r
 }
 
@@ -697,7 +708,7 @@ fn a_labelled_cut_with_memory_after_the_words_ends_the_turn_and_its_continuation
     let r = labelled_rig(&[7, 8]);
     cut_labelled(&r, with_memory(), "7");
     assert_eq!(*r.desk.cuts.lock().unwrap(), [false], "the turn was ended by the cut of its own labelled request");
-    assert_eq!(r.desk.seen.lock().unwrap()[0], (true, Some(7)));
+    assert_eq!(r.desk.seen.lock().unwrap()[0], Some(7));
     // The continuation, whoever the host would say it is, is the cut run's: refused by its label.
     r.desk.flying.lock().unwrap().retain(|(_, run)| *run != 7);
     let mut c = ask_labelled(&r, hermes_continuation(), Some("7"));
@@ -721,13 +732,13 @@ fn a_labelled_cut_with_memory_after_the_words_ends_the_turn_and_its_continuation
     finish_answer(&mut up, "helper");
     drop(up);
     assert!(all(&mut c).contains("helper"));
-    assert_eq!(r.desk.seen.lock().unwrap().last().copied(), Some((true, None)));
+    assert_eq!(r.desk.seen.lock().unwrap().last().copied(), Some(None));
 }
 
 #[test]
 fn a_helper_without_a_label_cut_after_text_ends_nothing_for_a_hermes_that_labels() {
     let r = labelled_rig(&[7]);
-    // The first labelled request tells the gateway this harness labels.
+    // The run has sent a labelled request.
     let mut c = ask_labelled(&r, with_memory(), Some("7"));
     let (mut up, _) = sent(&r.provider);
     finish_answer(&mut up, "1 2 3");
@@ -759,8 +770,8 @@ fn hermes_continuation_like_helper() -> serde_json::Value {
 #[test]
 fn a_label_that_is_not_the_harnesss_own_is_as_if_it_were_not_there() {
     let r = labelled_rig(&[7]);
-    r.desk.flying.lock().unwrap().push(("hermes".into(), 9)); // another harness's run
-    let labels = ["9", "12", "abc", "-1", "+7", "7x", "99999999999999999999999999", "", "7 7"];
+    r.desk.flying.lock().unwrap().push(("pi".into(), 9)); // another harness's run
+    let labels = ["9", "12", "abc", "-1", "+7", "7x", "99999999999999999999999999", "", "7 7", "7.", ".1", "7.1.1", "7.1234567890", "7.-1", "7,1"];
     for label in labels {
         let mut c = ask_labelled(&r, turn(), Some(label));
         let (mut up, _) = sent(&r.provider);
@@ -768,7 +779,7 @@ fn a_label_that_is_not_the_harnesss_own_is_as_if_it_were_not_there() {
         drop(up);
         assert!(all(&mut c).contains("ok"), "{label:?}");
     }
-    assert!(r.desk.seen.lock().unwrap().iter().all(|(labelling, run)| !labelling && run.is_none()),
+    assert!(r.desk.seen.lock().unwrap().iter().all(|run| run.is_none()),
         "none of them was believed: {:?}", r.desk.seen.lock().unwrap());
     // And it is never sent on to the provider.
     let mut c = ask_labelled(&r, turn(), Some("7"));
@@ -800,4 +811,102 @@ fn a_tool_result_is_found_after_the_goal_even_when_a_note_of_the_harness_comes_l
     drop(up);
     assert!(all(&mut c).contains("ok"));
     assert_eq!(r.desk.results.load(Ordering::SeqCst), 1, "the run acted before the nudge");
+}
+
+/// A request of Hermes whose label is given, and what came of it: `Some` when it reached the provider.
+fn labelled_outcome(r: &Rig, label: &str) -> Option<String> {
+    let mut c = ask_labelled(r, with_memory(), Some(label));
+    let sent = wait_sent(&r.provider);
+    match sent {
+        Some(mut up) => {
+            finish_answer(&mut up, "went through");
+            drop(up);
+            let text = all(&mut c);
+            assert!(text.contains("went through"), "{text}");
+            Some(text)
+        }
+        None => {
+            let text = all(&mut c);
+            assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{label}: {text}");
+            None
+        }
+    }
+}
+
+/// The provider's connection if one comes, `None` when nothing does.
+fn wait_sent(provider: &TcpListener) -> Option<TcpStream> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(600) {
+        if let Ok((s, _)) = provider.accept() {
+            s.set_nonblocking(false).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut s = s;
+            let _ = crate::http::read_request(&mut s);
+            return Some(s);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+#[test]
+fn a_late_7_1_is_refused_after_7_2_was_claimed_and_7_2_still_passes() {
+    let r = labelled_rig(&[7]);
+    cut_labelled(&r, with_memory(), "7.1");
+    assert_eq!(*r.desk.cuts.lock().unwrap(), [false]);
+    // The new attempt is claimed: the run is in flight again, the host's turn says (1, 2).
+    r.desk.retired.store(false, Ordering::SeqCst);
+    r.desk.attempt.store(2, Ordering::SeqCst);
+    assert!(labelled_outcome(&r, "7.1").is_none(), "the old attempt's late request went through");
+    assert!(labelled_outcome(&r, "7.1").is_none(), "and again");
+    assert!(labelled_outcome(&r, "7").is_none(), "a label without an attempt is not newer");
+    assert!(labelled_outcome(&r, "7.2").is_some(), "7.2 is the new attempt's");
+}
+
+#[test]
+fn a_7_1_cut_after_its_lease_moved_to_generation_2_is_still_refused() {
+    let r = labelled_rig(&[7]);
+    // The lease went to a reconnected adapter: the host says generation 2 while the call is still 7.1.
+    r.desk.attempt.store(2, Ordering::SeqCst);
+    cut_labelled(&r, with_memory(), "7.1");
+    r.desk.retired.store(false, Ordering::SeqCst);
+    assert!(labelled_outcome(&r, "7.1").is_none(), "compared with the lease's generation, 7.1 looked new");
+    assert!(labelled_outcome(&r, "7.2").is_some());
+}
+
+#[test]
+fn a_label_from_pi_is_ignored() {
+    let r = labelled_rig(&[7]);
+    r.desk.flying.lock().unwrap().push(("pi".into(), 7));
+    for label in ["7", "7.1"] {
+        let mut c = ask_labelled_by(&r, &r.token, turn(), Some(label));
+        let (mut up, _) = sent(&r.provider);
+        finish_answer(&mut up, "ok");
+        drop(up);
+        assert!(all(&mut c).contains("ok"));
+    }
+    assert!(r.desk.seen.lock().unwrap().iter().all(|run| run.is_none()), "{:?}", r.desk.seen.lock().unwrap());
+}
+
+#[test]
+fn a_user_message_after_a_tool_result_does_not_hide_it_for_a_labelled_request() {
+    let r = labelled_rig(&[7]);
+    let body = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        {"role":"user","content":"count to 400\n\n[Recalled from memory: x]"},
+        {"role":"assistant","content":null,"tool_calls":[{"id":"1","type":"function","function":{"name":"x","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"1","content":"done"},
+        {"role":"user","content":"[Note from the desk: the clock changed.]"}]});
+    let mut c = ask_labelled(&r, body.clone(), Some("7"));
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "ok");
+    drop(up);
+    assert!(all(&mut c).contains("ok"));
+    assert_eq!(r.desk.results.swap(0, Ordering::SeqCst), 1, "the note hid the tool result");
+    // Without a label the last user message is the goal, as before.
+    let mut c = ask_labelled(&r, body, None);
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "ok");
+    drop(up);
+    assert!(all(&mut c).contains("ok"));
+    assert_eq!(r.desk.results.load(Ordering::SeqCst), 0);
 }

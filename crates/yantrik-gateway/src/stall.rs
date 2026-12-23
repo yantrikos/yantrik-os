@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::http::Request;
 use crate::log::Call;
-use crate::quiet::{self, Cut, End, Note, Quiet, SendWatch, Watched};
+use crate::quiet::{self, Cut, End, Label, Note, Quiet, SendWatch, Watched};
 use crate::recovery::{deadline, stopped, Held};
 use crate::server::ProviderOffer;
 use crate::upstream::Reply;
@@ -122,18 +122,15 @@ impl Gateway {
 
     /// The run the request says it belongs to, when the harness is the one that has it: in flight, or
     /// cut by this gateway. Anything else (another harness's run, a finished one, garbage) is as if it
-    /// were not there. A label that held also tells the gateway this harness labels.
-    pub(crate) fn run_label(&self, grant: &Grant, req: &Request) -> Option<u64> {
-        let raw = req.header(RUN_HEADER)?.trim();
-        if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+    /// were not there.
+    pub(crate) fn run_label(&self, grant: &Grant, req: &Request) -> Option<Label> {
+        // Only Hermes labels. From another harness the header is ignored.
+        if grant.harness != "hermes" {
             return None;
         }
-        let run: u64 = raw.parse().ok()?;
-        if !(self.accounts.run_in_flight(&grant.harness, run) || self.holds.cuts.has_run(&grant.harness, run)) {
-            return None;
-        }
-        self.holds.cuts.note_labelling(&grant.harness);
-        Some(run)
+        let label = Label::parse(req.header(RUN_HEADER)?.trim())?;
+        (self.accounts.run_in_flight(&grant.harness, label.turn) || self.holds.cuts.has_run(&grant.harness, label.turn))
+            .then_some(label)
     }
 
     fn turn(&self) -> Option<(u64, u32)> {
@@ -162,7 +159,7 @@ impl Gateway {
 
     /// A request of a turn whose answer was cut after text ends at once, plainly: the harness ends its
     /// turn and the host offers the person a new attempt. A helper call without the goal passes.
-    pub(crate) fn refuse_after_cut(&self, grant: &Grant, label: Option<u64>, body: &Value) -> Result<(), Refusal> {
+    pub(crate) fn refuse_after_cut(&self, grant: &Grant, label: Option<Label>, body: &Value) -> Result<(), Refusal> {
         if self.holds.cuts.is_marked(&grant.harness, self.turn(), label, body) {
             return Err(stopped("The answer was cut off. Nothing was sent again."));
         }

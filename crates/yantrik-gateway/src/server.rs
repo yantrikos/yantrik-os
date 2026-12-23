@@ -85,19 +85,23 @@ pub trait Accounts: Send + Sync {
         Ok(None)
     }
     /// [`Accounts::model_call`] for a harness that says which run a request belongs to (Hermes, by
-    /// `X-Yantrik-Run`). `run` is a label that held: that run is in flight, or was cut, under this
-    /// harness. With a `run` the call is that run's own, whatever its text. With `labelling` and no
-    /// `run` the call is a helper's: it is never taken for the turn's own by its words. With neither,
-    /// the person's words decide, as for a harness that does not label.
+    /// `X-Yantrik-Run`). `run` is the turn of a label that held: that run is in flight, or was cut,
+    /// under this harness. With a `run` the call is that run's own, whatever its text. Without one, a
+    /// call that can be tied to a run that has already sent a labelled request is a helper's, never
+    /// the turn's own by its words; any other is judged by the person's words, as for Pi.
     fn model_call_labelled(
         &self,
         harness: &str,
         user: Option<&str>,
-        _labelling: bool,
         _run: Option<u64>,
         cancel: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Option<ModelCall>, Refusal> {
         self.model_call(harness, user, cancel)
+    }
+    /// The turn's own words, for the call behind `cancel`, to tell where a labelled request's goal is:
+    /// true for a user message that ends with them. `None` when the host does not know the call.
+    fn goal_words(&self, _cancel: &Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
+        None
     }
     /// Whether the harness has this run in flight now: a label of a run that is not is not believed.
     fn run_in_flight(&self, _harness: &str, _run: u64) -> bool {
@@ -422,21 +426,26 @@ impl Gateway {
         // Which run the harness says this request belongs to, believed only when that run is the
         // harness's own: in flight, or one it cut. A label grants nothing and is not sent on.
         let label = self.run_label(grant, req);
-        let labelling = label.is_some() || self.holds.cuts.labelling(&grant.harness);
         // Hermes's own continuation of a cut answer is the cut turn's, not a sibling's: it is refused
         // before any turn is asked, so nothing is booked to another chat open at the same time.
-        // (A harness that labels says so on the continuation too, and is dealt with by its label.)
-        if self.holds.cuts.is_continuation(&grant.harness, &body) {
+        // (A labelled continuation is dealt with by its label.)
+        if label.is_none() && self.holds.cuts.is_continuation(&grant.harness, &body) {
             return Err(crate::recovery::stopped("The answer was cut off. Nothing was sent again."));
         }
-        if let Some(run) = label {
-            crate::interrupt::note_run(run);
+        if let Some(label) = label {
+            crate::interrupt::note_run(label);
         }
         let tracked = crate::interrupt::cancel_handle()
-            .map(|cancel| self.accounts.model_call_labelled(&grant.harness, user, labelling, label, cancel)).transpose()?.flatten();
+            .map(|cancel| self.accounts.model_call_labelled(&grant.harness, user, label.map(|l| l.turn), cancel)).transpose()?.flatten();
         // A main request that carries a tool's result after the person's message: the run acted.
-        if let (Some(_), true, Some(cancel)) = (&tracked, carries_tool_result(&body), crate::interrupt::cancel_handle()) {
-            self.accounts.note_tool_result(&cancel);
+        // Only the run's own request counts: a labelled one, or one matched by the person's words.
+        // (The host marks nothing for a helper's call, such as a review that carries tool results.)
+        if let (Some(_), Some(cancel)) = (&tracked, crate::interrupt::cancel_handle()) {
+            // A labelled request looks after the person's goal by the run's own words.
+            let words = label.and_then(|_| self.accounts.goal_words(&cancel));
+            if carries_tool_result(&body, words.as_ref().map(|w| w as &dyn Fn(&str) -> bool)) {
+                self.accounts.note_tool_result(&cancel);
+            }
         }
         // A turn whose answer was cut after text ends at once, whether or not the host still has its
         // flight (it ended it): a later main request of it is refused, plainly.
@@ -752,9 +761,15 @@ fn is_system_note(m: &Value) -> bool {
 /// Whether a tool's result follows the person's goal: whatever the tool did, it did. The goal is the
 /// last user message that is not a harness's own note (Hermes's continuation nudge comes after tool
 /// results), so a note is never taken for the goal and hides what the run did.
-fn carries_tool_result(body: &Value) -> bool {
+fn carries_tool_result(body: &Value, own_words: Option<&dyn Fn(&str) -> bool>) -> bool {
     let Some(messages) = body.get("messages").and_then(Value::as_array) else { return false };
-    let goal = messages.iter().rposition(|m| m["role"] == "user" && !is_system_note(m))
+    // The run's own words win: any user message a harness adds after a tool result must not hide it.
+    // Only when they are not found does the last user message that is no system note stand for the goal.
+    let by_words = own_words.and_then(|is_goal| {
+        messages.iter().rposition(|m| m["role"] == "user" && crate::quiet::text_of(m).is_some_and(|t| is_goal(&t)))
+    });
+    let goal = by_words
+        .or_else(|| messages.iter().rposition(|m| m["role"] == "user" && !is_system_note(m)))
         .or_else(|| messages.iter().rposition(|m| m["role"] == "user"));
     let after = goal.map_or(0, |i| i + 1);
     messages[after..].iter().any(|m| {

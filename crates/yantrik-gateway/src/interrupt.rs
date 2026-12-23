@@ -21,7 +21,7 @@ pub(crate) struct Call {
     /// What this call named before any move (`<account>/<model>`).
     requested: OnceLock<String>,
     /// The run the harness labelled this call with, when the label held.
-    run: OnceLock<u64>,
+    run: OnceLock<crate::quiet::Label>,
     /// How many drops in a row before anything was shown this call is the harness's ordinary retry of.
     chain: OnceLock<u8>,
     /// The sockets of this call's upstream send alone, so a quiet or cut answer can be ended
@@ -175,13 +175,13 @@ pub(crate) fn note_requested(id: String) {
     }
 }
 
-pub(crate) fn note_run(run: u64) {
+pub(crate) fn note_run(run: crate::quiet::Label) {
     if let Some(call) = current() {
         let _ = call.run.set(run);
     }
 }
 
-pub(crate) fn run() -> Option<u64> {
+pub(crate) fn run() -> Option<crate::quiet::Label> {
     current().and_then(|c| c.run.get().copied())
 }
 
