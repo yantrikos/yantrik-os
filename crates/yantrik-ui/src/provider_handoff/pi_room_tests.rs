@@ -55,12 +55,12 @@ fn a_free_groq_model_is_told_the_eight_thousand_it_takes_and_a_large_paid_one_it
 }
 
 #[test]
-fn an_unknown_model_starts_small_and_a_learned_window_reaches_the_pick() {
+fn an_unknown_model_starts_high_enough_to_learn_from_and_a_learned_window_reaches_the_pick() {
     let home = Home::new("pi-room-unknown");
     let plan = adapter_for("pi").unwrap().plan_gateway(&home.0, &offer("picked", HashMap::new())).unwrap();
     apply(&home.0, &plan).unwrap();
     let models = models_of(&home);
-    assert_eq!((models[0]["contextWindow"].as_u64(), models[0]["maxTokens"].as_u64()), (Some(16_384), Some(4_096)));
+    assert_eq!((models[0]["contextWindow"].as_u64(), models[0]["maxTokens"].as_u64()), (Some(128_000), Some(32_768)));
     let learned = [(BIG.to_string(), Room { context: Some(32_768), ..Room::default() })].into();
     let refresh = pi_refresh(&home.0, true, |_| Ok(offer(BIG, learned))).unwrap();
     assert!(matches!(refresh, PiRefresh::Written(_)));

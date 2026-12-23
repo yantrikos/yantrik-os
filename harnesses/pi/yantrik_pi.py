@@ -456,7 +456,12 @@ class PiMind(Handler):
             if settle_by is not None and now >= settle_by:
                 # Compaction and automatic continuations may still be
                 # running well beyond the grace period.
-                self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout)
+                try:
+                    self.idle.wait(self.proc.send, turn.cancelled, self.config.silence_timeout)
+                except RuntimeError:
+                    # The answer was delivered (agent_end came with no retry). A Pi that is late to
+                    # report idle only delays the next prompt, which waits for idle itself.
+                    self.log("pi did not report idle after its answer; the answer stands")
                 return
             if now - self._last_event > self.config.silence_timeout:
                 # Failing beats hanging: the desktop is holding this turn open and the person is

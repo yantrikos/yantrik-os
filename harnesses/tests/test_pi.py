@@ -121,6 +121,12 @@ class PiHarnessTests(unittest.TestCase):
         self.assertEqual(self.desktop.wait_closed(turn, timeout=6)[1], "complete")
         self.assertEqual(self.desktop.text(turn), "Nearly done.")
 
+    def test_a_late_idle_after_a_delivered_answer_does_not_turn_it_into_an_error(self):
+        self.start("lateidle", settled_grace=0.01, silence_timeout=1.0)
+        turn = self.desktop.ask("hello")
+        self.assertEqual(self.desktop.wait_closed(turn, timeout=8)[1], "complete")
+        self.assertEqual(self.desktop.text(turn), "Nearly done.")
+
     def test_pi_is_started_with_rpc_mode_and_its_builtin_tools_off(self):
         self.start("text")
         turn = self.desktop.ask("hi")

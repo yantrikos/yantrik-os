@@ -12,6 +12,7 @@ argv building is exercised unchanged) or from $FAKE_PI_SCENARIO:
     abort     never finishes on its own; answers `abort` with agent_end + agent_settled
     exit      dies in the middle of the turn
     silent    acknowledges the prompt and then says nothing at all, ever
+    lateidle  like noend, but get_state never says idle (a Pi late to settle)
     noend     text and agent_end, but never agent_settled — the grace path
     refuse    answers the prompt command with success:false
     toolbig   a tool call, then a 413 from Groq (TPM) that Pi retries three times, as recorded (#1392)
@@ -194,7 +195,7 @@ def handle_prompt(command):
               "assistantMessageEvent": {"type": "text_delta", "delta": "working"}})
         return  # only `abort` ends this
 
-    if SCENARIO == "noend":
+    if SCENARIO in ("noend", "lateidle"):
         emit({"type": "message_update",
               "assistantMessageEvent": {"type": "text_delta", "delta": "Nearly done."}})
         emit({"type": "turn_end"})
@@ -243,7 +244,7 @@ def main():
             settle()
         elif kind == "get_state":
             emit({"type": "response", "command": "get_state", "id": command.get("id"),
-                  "data": {"isStreaming": False, "isCompacting": time.monotonic() < blocked_until},
+                  "data": {"isStreaming": SCENARIO == "lateidle", "isCompacting": time.monotonic() < blocked_until},
                   "success": True})
 
 

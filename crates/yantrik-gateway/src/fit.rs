@@ -76,6 +76,13 @@ pub fn clamp_answer(body: &mut Value, ceiling: u64, floor: u64) -> Option<(u64, 
     changed
 }
 
+/// Lower the answer length asked for to what the window leaves after the prompt, never below the
+/// least answer worth sending. True when it changed.
+pub(crate) fn clamp_to_window(body: &mut Value, window: u64) -> bool {
+    let floor = crate::day::min_answer(body);
+    clamp_answer(body, window.saturating_sub(estimate(body)), floor).is_some()
+}
+
 /// What a shrink says in the response header.
 pub fn shrunk_words(s: Shrunk) -> String {
     format!("{} results, {} bytes", s.results, s.bytes)
@@ -217,10 +224,13 @@ impl Gateway {
     pub(crate) fn fit_before_send(&self, grant: &crate::tokens::Grant, asked: &str, target: &Target, body: &mut Value, call: &mut Call) -> Result<Vec<u8>, Refusal> {
         let room = self.accounts.room(&target.account, &target.model);
         if let Some(window) = room.context {
+            // History goes only when the prompt itself does not fit; a large answer asked for does
+            // not make a chat long. The answer length is lowered first.
             let goal = crate::context::goal(body, window, None);
             if crate::context::shorten(body, goal) {
                 call.outcome = crate::SUMMARISED.into();
             }
+            clamp_to_window(body, window);
         }
         let mut tokens = estimate(body);
         if let Some(limit) = room.prompt_limit(answer_asked(body)) {
@@ -278,9 +288,11 @@ impl Gateway {
         if summarised {
             call.outcome = crate::SUMMARISED.into();
         }
+        // A prompt that fits with a shorter answer is not a long chat: send it again with that.
+        let lowered = window.is_some_and(|w| tokens < w && clamp_to_window(body, w));
         if let Some(done) = shrink(body, goal).filter(|s| s.results > 0) {
             note_shrunk(call, done);
-        } else if !summarised {
+        } else if !summarised && !lowered {
             return self.moved_or_said(grant, asked, target, pristine, call, tokens);
         }
         let fresh = self.resolve_again(grant, asked, target)?;

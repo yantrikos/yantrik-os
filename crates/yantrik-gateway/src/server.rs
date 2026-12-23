@@ -63,6 +63,11 @@ pub trait Accounts: Send + Sync {
 
     /// A model explicitly reported its context limit. No request text leaves the gateway.
     fn learn_context(&self, _account: &str, _model: &str, _tokens: u64) {}
+    /// The window the catalogue or the account itself states for this model: never a learned
+    /// size. A size learned from a reply far under it is refused ([`crate::context`]).
+    fn stated_context(&self, _account: &str, _model: &str) -> Option<u64> {
+        None
+    }
     /// The account and its key for this model. `Err` is a refusal the harness is shown (unknown
     /// account, key missing, vault locked).
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal>;

@@ -30,7 +30,7 @@ pub const DAY_SPENT: &str = "day_spent";
 pub const MIN_ANSWER: u64 = 1_024;
 
 /// The answer this call is counted as needing at least: [`MIN_ANSWER`], or less if it asked for less.
-fn min_answer(body: &Value) -> u64 {
+pub(crate) fn min_answer(body: &Value) -> u64 {
     match answer_asked(body) {
         0 => MIN_ANSWER,
         asked => asked.min(MIN_ANSWER),
