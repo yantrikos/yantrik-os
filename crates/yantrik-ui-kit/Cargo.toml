@@ -19,3 +19,5 @@ sha2 = { workspace = true }
 # same front end slint-viewer uses, with no window or renderer.
 slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
 slint-interpreter = { version = "=1.17.1", default-features = false, features = ["compat-1-2"] }
+# Where an element is drawn, for a test that one is inside another (tests/approval_note.rs).
+i-slint-backend-testing = "=1.17.1"
