@@ -118,9 +118,10 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     Ok(Shown { app_id: entry.app_id.clone(), receipt: receipt_line(&shown), name: shown })
 }
 
-/// The answer that settles an open: said in words that need no second look (#1882).
+/// The answer that settles an open, in words that need no second look (#1882). Said as the launch is
+/// made, so it says "coming up", never that it is already there.
 pub fn in_front_line(name: &str) -> String {
-    format!("{name} is open and in front.")
+    format!("{name} is coming up in front of the person now; nothing more to do for that.")
 }
 
 /// The app a `show_to_person` call names, from the three arguments minds send: `name` is the
@@ -201,7 +202,9 @@ mod tests {
 
     #[test]
     fn the_answer_settles_it() {
-        assert_eq!(in_front_line("Notes"), "Notes is open and in front.");
+        let said = in_front_line("Notes");
+        assert!(said.starts_with("Notes is coming up") && said.contains("nothing more to do"), "{said}");
+        assert!(!said.contains("is open"), "the window is not there yet: {said}");
     }
 
     #[test]

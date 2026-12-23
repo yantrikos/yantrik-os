@@ -3543,8 +3543,8 @@ mod open_is_one_step_tests {
         }
         let f = &src()[src().find("fn show_to_person(").unwrap()..];
         let f = &f[..f.find("\n}\n").unwrap()];
-        assert!(f.contains("in_front_line("), "the answer says it is open and in front");
-        assert!(f.contains("note_shown()"), "the three-a-turn count and the receipt stay");
+        assert!(f.contains("in_front_line("), "the answer settles it");
+        assert!(f.contains("note_shown("), "the three-a-turn count and the receipt stay");
         assert!(f.contains("tracing::info!(app = %shown.app_id, \"{}\", shown.receipt)"));
     }
 
