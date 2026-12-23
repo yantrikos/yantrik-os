@@ -235,6 +235,10 @@ export component ModelPicker inherits Rectangle {
     // The lean row's whole width, when its place gives one: the model chip takes what the others
     // leave, so the row never runs past it.
     in property <length> room: 0px;
+    // The lean row with no words in its chips: the mind and the model are their marks only, so the
+    // row gives way before the buttons that end the box do (#1902). Their names stay on the chips'
+    // accessible labels.
+    in property <bool> icons-only: false;
     in property <length> menu-width: 320px;
 
     callback choose-mind(string);
@@ -288,7 +292,8 @@ export component ModelPicker inherits Rectangle {
             clicked => { root.opened("attach"); root.browse(root.browse-path); attach-menu.show(); }
         }
         mind-chip := Chip {
-            label: root.mind-label;
+            label: root.lean && root.icons-only ? "" : root.mind-label;
+            chevron: !(root.lean && root.icons-only);
             brand-kind: "mind";
             brand-id: root.mind-id;
             max-label: root.tight ? 64px : root.lean ? 84px : root.compact ? 72px : 150px;
@@ -298,7 +303,10 @@ export component ModelPicker inherits Rectangle {
             clicked => { root.opened("mind"); mind-menu.show(); }
         }
         model-chip := Chip {
-            label: root.model-label;
+            label: root.lean && root.icons-only ? "" : root.model-label;
+            chevron: !(root.lean && root.icons-only);
+            // A model with no brand mark still has a chip to press when its name is not shown.
+            icon: root.lean && root.icons-only && root.model-brand == "" ? Icons.chip : "";
             brand-kind: "brand";
             brand-id: root.model-brand;
             enabled: root.model-enabled;
