@@ -787,12 +787,16 @@ class PerConversation(Handler):
         mind = self._for(turn)
         prepare = getattr(mind, "prepare", None)
         if prepare is not None:
+            # One waits in the whole harness, for the chat opened last: each is a process at rest
+            # (96 MB for Pi on VM 541), and a person can open many chats.
+            self.stand_down(besides=mind)
             prepare(turn)
 
-    def stand_down(self) -> None:
-        """The desktop is not taking turns (Private mode, a stop): end what only waits."""
+    def stand_down(self, besides: Optional[Handler] = None) -> None:
+        """The desktop is not taking turns (Private mode, a stop): end what only waits. With
+        `besides`, everywhere but there."""
         with self._lock:
-            minds = [entry[0] for entry in self._held.values()]
+            minds = [entry[0] for entry in self._held.values() if entry[0] is not besides]
         for mind in minds:
             stand = getattr(mind, "stand_down", None)
             if stand is not None:

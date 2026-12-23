@@ -125,6 +125,17 @@ class WaitingPiTests(unittest.TestCase):
         self.say()
         self.assertEqual(len(self.running()), 1)
 
+    def test_one_waits_in_all_for_the_chat_opened_last(self):
+        self.start()
+        self.plus()
+        self.assertTrue(wait_for(lambda: len(self.running()) == 1))
+        first = self.running()[0]
+        self.desktop.wait_closed(self.desktop.ask("/new", conversation=B, agent_token=TOKEN_B))
+        self.assertTrue(wait_for(lambda: len(self.running()) == 1 and self.running()[0] != first, timeout=5))
+        self.assertFalse(alive(first), "two chats kept a waiting pi each")
+        self.say()  # the first chat still answers: its message starts one, as before
+        self.assertEqual(len(self.dump("prompts")), 1)
+
     def test_a_plus_and_a_message_at_once(self):
         self.start()
         plus = self.desktop.ask("/new", conversation=A, agent_token=TOKEN_A)

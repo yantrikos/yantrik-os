@@ -156,17 +156,17 @@ reached at all, a small fallback table keeps the tools existing so Pi still star
 ## A Pi that is already there (#1882)
 
 Pi takes 4 to 8 s to start, and `/new` ends it, so the + starts the next one at once and the first
-message finds it ready. At most one waits per conversation. It is started exactly as a turn would
+message finds it ready. At most one waits in all, for the chat opened last. It is started exactly as a turn would
 start it (same arguments, environment, token, directory, guard wired but answering "no" to every
 question) and used only if that is still equal at the message: a changed model, setting, token or
 lease rule ends it and the turn starts one as before. It holds no lease and no run, gets no prompt,
 no tool call and no model call, writes no memory, and has no timer of its own. It ends with the
-conversation, the adapter, a desktop that answers polls at once with nothing (Private mode), and,
+conversation, the adapter, Private mode (once the poll being held then is over, 25 s at most), and,
 because it reads its commands from stdin, with a killed adapter. A turn takes it once. If it died,
 the turn starts one and the person sees nothing.
 
-At rest it is one idle `pi` process: its resident memory (a node process with the extension
-loaded) and no wake-ups from this harness; Pi's own idle behaviour is not measured here. Not done:
+At rest it is one idle `pi` process: 96 MB, 66 wake-ups and 0.24 s of processor time a minute
+(VM 541, Pi 0.99.1). Not done:
 one at attach, because a Pi's token is fixed when it starts and none is issued before the first
 message.
 
