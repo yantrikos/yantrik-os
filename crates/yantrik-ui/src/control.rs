@@ -96,7 +96,7 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
             Caller::AttachedMind => attached.is_some(),
             _ => crate::turn_source::a_persons_turn_is_running(),
         },
-        shown_this_turn: crate::turn_source::shown_this_turn(),
+        shown_this_turn: crate::turn_source::shown_this_turn(attached.as_ref()),
         locked: locked_screen(ui.get_current_screen()),
         private: crate::private_mode::is_on(),
         installed: catalogue,
@@ -104,7 +104,7 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     let shown = decide(name, &situation)?;
     check_launchable(name, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
-    crate::turn_source::note_shown();
+    crate::turn_source::note_shown(attached.as_ref());
     tracing::info!(app = %shown.app_id, "{}", shown.receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
@@ -1659,13 +1659,13 @@ pub fn publish(
                     ui.invoke_navigate(1);
                 }
 
-                // Prefilled before the panel opens, so the results the Lens builds on open are
-                // the results for this text rather than for an empty field.
+                // The words, and nothing more: what typing them does. This also ran the keyword
+                // search (`lens_query`), which typing has not run since the field became one with
+                // the reply box, and with a row in the feed Enter takes the row and not the words:
+                // "Create a text file at ~/a-1.txt …" went to the mind as "Calculate: create a
+                // text file …" (541, 22 December).
                 if !text.is_empty() {
                     ui.set_lens_input_text(text.clone().into());
-                    // What typing it would have done. `lens_query` is the as-you-type search,
-                    // not the submit — the field is left for a person to edit or send.
-                    ui.invoke_lens_query(text.clone().into());
                 }
 
                 // The Lens is never held back by a card (it hosts it), but it displaces the rest.
@@ -3995,5 +3995,19 @@ mod mind_preference_tests {
         assert_eq!(chose["default"], "hermes");
         assert_eq!(chose["chosen"], "companion");
         assert_eq!((chose["preferred"].as_str(), chose["by"].as_str()), (Some("companion"), Some("choice")));
+    }
+}
+
+#[cfg(test)]
+mod open_lens_tests {
+    /// `open_lens text=` is typing done by a program: Enter then sends those words. The keyword search
+    /// puts rows in the feed, and with a row in the feed Enter takes the row.
+    #[test]
+    fn words_put_in_the_lens_are_sent_as_they_are() {
+        let src = include_str!("control.rs");
+        let open = &src[src.find("Action::new(\"open_lens\"").unwrap()..];
+        let open = &open[..open.find("\"close_lens\"").unwrap()];
+        assert!(open.contains("set_lens_input_text("));
+        assert!(!open.contains("invoke_lens_query"), "typing does not search, so neither does this");
     }
 }
