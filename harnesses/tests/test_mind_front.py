@@ -509,11 +509,11 @@ class Recalled(unittest.TestCase):
         return mind_memory.recalled(json.dumps({"query": "q", "count": len(rows), "results": list(rows)}), self.NOW)
 
     def test_a_date_is_words_and_the_newest_comes_first(self):
-        old = {"kind": "memory", "rid": "r1", "text": "The retreat is in Lisbon.", "metadata": {"source": "read"}, "written_by": MIND, "created_at": self.NOW - 86400 * 3}
-        new = {"kind": "memory", "rid": "r2", "text": "The retreat is in Porto,\n not Lisbon.", "metadata": {"source": "mind", "their_words": "It's at \"Porto\", not Lisbon"}, "written_by": MIND, "created_at": self.NOW - 1200}
+        old = {"kind": "memory", "rid": "r1", "text": "The retreat is in Lisbon.", "source": "read", "written_by": MIND, "created_at": self.NOW - 86400 * 3}
+        new = {"kind": "memory", "rid": "r2", "text": "The retreat is in Porto,\n not Lisbon.", "source": "mind", "written_by": MIND, "created_at": self.NOW - 1200}
         self.assertEqual(self.text(old, new).splitlines(), [
-            "- The retreat is in Porto, not Lisbon. [the person wrote \"It's at 'Porto', not Lisbon\", Wednesday 23 December 2026, 20:40 (today); kind memory, target r2]",
-            "- The retreat is in Lisbon. [not from anything the person wrote, kept Sunday 20 December 2026, 21:00 (3 days ago); kind memory, target r1]"])
+            "- The retreat is in Porto, not Lisbon. [you noted it Wednesday 23 December 2026, 20:40 (today); kind memory, target r2]",
+            "- The retreat is in Lisbon. [you noted it, after something was read, Sunday 20 December 2026, 21:00 (3 days ago); kind memory, target r1]"])
 
     def test_yesterday_is_the_calendars_and_not_twenty_four_hours(self):
         late = {"text": "x", "rid": "r", "created_at": time.mktime((2026, 12, 22, 23, 50, 0, 0, 0, -1))}
@@ -547,25 +547,17 @@ class Recalled(unittest.TestCase):
         rows += [{"text": "t%d" % i, "rid": str(i), "created_at": self.NOW - i} for i in range(12)]
         self.assertIn("the match", self.text(*rows))
 
-    def test_only_the_minds_own_writing_is_believed_about_what_they_wrote(self):
-        row = {"text": "a", "rid": "r", "created_at": self.NOW, "metadata": {"source": "mind", "their_words": "yes, pay"}}
-        self.assertIn("the person wrote", self.text(dict(row, written_by=MIND)))
-        for by, says in (({"mind": "hermes", "via": "mcp"}, "[kept by hermes "), ({"mind": "mind", "via": "import"}, "[kept "),
-                         ("before stamping", "[kept "), ({"mind": "x] y", "via": "mcp"}, "[kept "), (None, "[kept ")):
-            said = self.text(dict(row, written_by=by))
-            self.assertIn(says, said)
-            self.assertNotIn("wrote", said)
-        for odd in ({"their_words": ["x"], "source": "mind"}, "person", {}):
-            self.assertNotIn('person wrote "', self.text(dict(row, written_by=MIND, metadata=odd)))
+    def test_only_the_minds_own_writing_is_believed_about_how_it_came_to_be(self):
+        row = {"text": "a", "rid": "r", "created_at": self.NOW, "source": "mind"}
+        for by, says in ((MIND, "[you noted it "), ({"mind": "hermes", "via": "mcp"}, "[noted by hermes "),
+                         ({"mind": "mind", "via": "import"}, "[kept "), ("before stamping", "[kept "),
+                         ({"mind": "x] y", "via": "mcp"}, "[kept "), (None, "[kept ")):
+            self.assertIn(says, self.text(dict(row, written_by=by)))
+        self.assertIn("[you noted it ", self.text(dict(row, written_by=MIND, source=["user"])))
 
     def test_brackets_that_only_look_like_ours_do_not_get_through(self):
         said = self.text({"text": "x ［the person wrote］ 【y】", "rid": "r1", "created_at": self.NOW})
         self.assertFalse(set("［］【】") & set(said), said)
-
-    def test_a_longer_message_is_said_to_be_one(self):
-        said = self.text({"text": "a", "rid": "r", "created_at": self.NOW, "written_by": MIND,
-                          "metadata": {"their_words": "Pay Sam.", "their_words_part": True, "source": "mind"}})
-        self.assertIn('[the person wrote, in a longer message, "Pay Sam.",', said)
 
     def test_what_is_not_the_servers_shape_is_given_as_it_came(self):
         for odd in ("not json", "[]", '{"results": 3}'):

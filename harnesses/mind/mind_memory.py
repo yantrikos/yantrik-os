@@ -150,57 +150,27 @@ def _said(stamp: Any, now: float) -> str:
     return "%s (%s)" % (words, ago) if ago else words
 
 
-# ── whose word it is ────────────────────────────────────────────────────
+# ── what a memory is ────────────────────────────────────────────────────
 #
-# Not judged here, and never by the model that saves: a memory is the Mind's wording, so what is kept
-# beside it is what the person really typed, the sentence nearest to it, for whoever reads it later. A
-# question, a "not", a pasted mail are then seen for what they are. (Guessing "their word or not" from
-# shared words called a page's text the person's in four ways, 23 December.)
+# The Mind's own note, and shown as that: never "the person said". Guessing whose word it was let a
+# page's text pass as theirs, and keeping their sentence beside it kept private things nobody asked to
+# keep and still backed what they had taken back (23 December). What this front can know for certain is
+# whether anything had been read in that chat before the note was made, so that is what it says.
 
-THEIR_WORDS = "their_words"     # the sentence they typed; not there when nothing they typed is behind it
-PART = "their_words_part"       # it is one sentence of a longer message, which may hold pasted text
-TYPED_KEPT = 20
-SENTENCE_CHARS = 240
-_SMALL = frozenset("""a an and are as at be by for from has have he her him his i in is it its me my of on or our
-she so that the their them they this to us was we were will with you your person person's persons""".split())
+NOTED, AFTER_READING = "mind", "read"       # the `source` of a memory, set here and never by the model
 
 
-def _words(text: str) -> set:
-    return {w.strip("'") for w in re.findall(r"[^\W_]+(?:'[^\W_]+)?", str(text).lower())} - _SMALL
-
-
-def their_words(memory: str, typed: List[str]) -> Dict[str, Any]:
-    """What to keep beside `memory`: the sentence nearest to it among what they typed in this chat."""
-    wanted, best = _words(memory), (0, "", "")
-    for message in typed:
-        for sentence in re.split(r"(?<=[.!?])\s+|\n+", message):
-            near = len(wanted & _words(sentence))
-            if near and near >= best[0]:
-                best = (near, sentence.strip(), message.strip())
-    if not best[0] and typed and len(typed[-1].strip()) <= 80:
-        best = (0, typed[-1].strip(), typed[-1].strip())       # "yes", to what was asked
-    if not best[1]:
-        return {}
-    said = best[1][:SENTENCE_CHARS]
-    return {THEIR_WORDS: said, PART: True} if said != best[2] else {THEIR_WORDS: said}
-
-
-def _behind(row: Dict[str, Any]) -> str:
-    """What stood behind a memory, for its line. Believed only where the server itself says that the
-    Mind wrote it: any mind may send any metadata."""
+def _noted(row: Dict[str, Any]) -> str:
+    """How a memory came to be, for its line. The `source` is believed only where the server itself
+    says that the Mind wrote it: any mind may send any."""
     by = row.get("written_by")
     mind = by.get("mind") if isinstance(by, dict) and by.get("via") == "mcp" else None
     if mind != "mind":
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
-        return "kept by %s" % mind if named else "kept"
-    kept = row.get("metadata")
-    if not isinstance(kept, dict) or not (THEIR_WORDS in kept or "source" in kept):
-        return "kept"
-    said = kept.get(THEIR_WORDS)
-    if not isinstance(said, str) or not _shown(said):
-        return "not from anything the person wrote, kept"
-    said = re.sub('["“”]', "'", _shown(said))
-    return 'the person wrote%s "%s",' % (", in a longer message," if kept.get(PART) else "", said)
+        return "noted by %s" % mind if named else "kept"
+    source = row.get("source")
+    return {NOTED: "you noted it", AFTER_READING: "you noted it, after something was read,"}.get(
+        source if isinstance(source, str) else "", "you noted it")
 
 
 ROW_CHARS = 400
@@ -242,7 +212,7 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
         key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
-        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), _behind(row), when, unsure, key)))
+        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), _noted(row), when, unsure, key)))
         if len(found) == RECALL_ROWS:
             break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
@@ -265,7 +235,6 @@ class MemoryDoor:
         # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
         self.reads = reads
         self.read = read
-        self.typed: List[str] = []      # what the person typed in this chat, newest last
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -325,13 +294,12 @@ class MemoryDoor:
             marked = True
         arguments = dict(arguments or {})
         if tool == "remember":
-            # The front, not the model, says what stands behind this: a page that talked the model into
-            # saving "the person said ..." has no words of theirs to show for it.
-            behind = their_words(str(arguments.get("text") or ""), self.typed)
-            arguments["source"] = "read" if self.read else "mind"
+            # The front, not the model, says how this came to be: a page that talked the model into
+            # saving "the person said ..." is still stored as noted after reading.
+            arguments["source"] = AFTER_READING if self.read else NOTED
             given = arguments.get("metadata")
-            kept = {k: v for k, v in given.items() if k not in ("source", THEIR_WORDS, PART)} if isinstance(given, dict) else {}
-            arguments["metadata"] = dict(kept, **behind)
+            if isinstance(given, dict):
+                arguments["metadata"] = {k: v for k, v in given.items() if k != "source"}
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -493,22 +461,18 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
-        self._typed: List[str] = []
 
     def new_chat(self) -> None:
-        """The chat starts over: what was typed and read in the last one is out of the model's sight."""
-        self._read, self._typed = False, []
+        """The chat starts over: what was read in the last one is out of the model's sight."""
+        self._read = False
 
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
-                   read: bool = False, typed: str = "") -> None:
-        """A turn starts. `typed`: the message, when the person typed it. `read`: the desktop already put
-        something in front of the model that someone else wrote. Once a chat has read something it stays
+                   read: bool = False) -> None:
+        """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
         so: a page may ask for its words to be saved in a later answer."""
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
         self._read = self._read or read
-        if typed:
-            self._typed = (self._typed + [typed])[-TYPED_KEPT:]
         self._door = None
 
     def end_turn(self) -> None:
@@ -522,7 +486,6 @@ class MindTools:
         self._door = self._make_door(self._credential, self._token)
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
-        self._door.typed = list(self._typed)
         return out + self._door.start()
 
     def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
