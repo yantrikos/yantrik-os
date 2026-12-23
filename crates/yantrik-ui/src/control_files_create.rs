@@ -632,11 +632,11 @@ mod text_tests {
             include_str!("control_files.rs"),
         ]
         .concat();
-        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file"] {
+        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file", "files_find", "files_open"] {
             assert!(line.contains(name), "{name} is not in the line");
             assert!(shell.contains(&format!("\"{name}\"")), "{name} is not a shell action any more");
         }
-        for arg in ["level", "name", "text"] {
+        for arg in ["level", "name", "text", "words", "path"] {
             assert!(shell.contains(&format!("Param::text(\"{arg}\")")) || shell.contains(&format!("Param::integer(\"{arg}\")")), "{arg}");
         }
         let notes = include_str!("../../../apps/notes/src/tests/parity.rs");
