@@ -5,7 +5,7 @@
 //! one by `reply_restarted` and is never joined to it. Both halves must pass: a recovery that ends
 //! right, and a cut that still ends honestly.
 use super::recovery::{start, Held};
-use super::super::{RECEIPT, TASK};
+use super::super::{uid, RECEIPT, TASK};
 use super::*;
 use crate::control_agents::retry;
 use std::net::{TcpListener, TcpStream};
@@ -101,7 +101,20 @@ fn cut(fault: Fault, name: &'static str, end: End) -> Check {
     retry::press(&s.host, &key, RetryControl::Agents)?;
     assert!(retry::press(&s.host, &key, RetryControl::Lens).is_err(), "one press");
 
-    // The harness takes the new attempt.
+    // The harness takes the new attempt. A live adapter outlasted its lease: it reconnects first, as
+    // the host's empty poll tells it to.
+    assert!(s.host.handle_from(protocol::POLL, &json!({"session":s.session}), Some(std::process::id()), uid()).is_err());
+    s.lease = None;
+    let attached = s
+        .host
+        .handle_from(
+            protocol::ATTACH,
+            &json!({"id":name,"name":"Script","conversations":true,"turn_leases":1}),
+            Some(std::process::id()),
+            uid(),
+        )
+        .unwrap();
+    s.session = attached["session"].as_str().unwrap().into();
     let mut offer = s.send(protocol::POLL, json!({}))["offer"].clone();
     offer["proof"] = "b".repeat(64).into();
     let grant = s.send(protocol::POLL, json!({"claim":offer}));
