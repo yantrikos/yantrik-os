@@ -62,6 +62,8 @@ const MEMORY_PREFIX = "memory_";
 /** Who every memory written here says wrote it. Set by the harness, never by the model. */
 const MEMORY_SOURCE = process.env.YANTRIK_MEMORY_SOURCE || "pi";
 const MEMORY_TIMEOUT_MS = 60_000;
+// How long a memory server that has answered may take to leave by itself.
+const MEMORY_LEAVE_MS = 5_000;
 
 /**
  * How long one tool call may take.
@@ -581,7 +583,10 @@ export function stamped(params: any, source: string = MEMORY_SOURCE): any {
 	return args;
 }
 
-/** One `tools/call` to a fresh server: initialize, call, close stdin, read the call's answer. */
+/** One `tools/call` to a fresh server: initialize, call, read the call's answer, then close stdin.
+ * Not before: the server takes the end of its stdin for the end of the session and leaves without
+ * answering a call it is still working on (yantrikdb-mcp 0.24, VM 541, 23 Dec: 0 of 4 answered,
+ * though the memory was stored). */
 function callOnce(command: string, name: string, params: unknown, signal?: AbortSignal): Promise<JsonRpc> {
 	return new Promise<JsonRpc>((resolve, reject) => {
 		const child = spawn(command, [], { stdio: ["pipe", "pipe", "ignore"] });
@@ -593,6 +598,9 @@ function callOnce(command: string, name: string, params: unknown, signal?: Abort
 			clearTimeout(timer);
 			signal?.removeEventListener("abort", onAbort);
 			fn();
+			// It ends by itself once its stdin does; one that does not is ended.
+			child.stdin.end();
+			setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill(), MEMORY_LEAVE_MS).unref();
 		};
 		const timer = setTimeout(() => {
 			child.kill();
@@ -625,7 +633,8 @@ function callOnce(command: string, name: string, params: unknown, signal?: Abort
 			{ jsonrpc: "2.0", method: "notifications/initialized", params: {} },
 			{ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: params ?? {} } },
 		];
-		child.stdin.end(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+		child.stdin.on("error", () => {}); // it went away: "exit" says so
+		child.stdin.write(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 	});
 }
 
