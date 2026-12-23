@@ -172,7 +172,9 @@ pub fn audio_answer(state: AudioState) -> Value {
 /// pressing "louder" and hearing nothing is not an answer. A step down, or a level, leaves the
 /// mute as it was.
 pub fn set_volume(args: &Value, mixer: &impl Mixer) -> Result<AudioState, String> {
-    match parse_change(args)? {
+    let change = parse_change(args)?;
+    let before = mixer.read();
+    match change {
         Change::Level(level) => mixer.set_volume(level)?,
         // One relative call, not a read and a write: see `Mixer::step_volume`. Unmuting on the
         // way up is idempotent, so it needs no read of the mute first either.
@@ -183,7 +185,19 @@ pub fn set_volume(args: &Value, mixer: &impl Mixer) -> Result<AudioState, String
             }
         }
     }
-    mixer.read().ok_or_else(|| "the volume was set, but the audio server did not answer when asked for it back".into())
+    let now = mixer.read().ok_or("the volume was set, but the audio server did not answer when asked for it back")?;
+    // An output can cap a level, and then the answer is the level it took. One that did not move at all
+    // did not do what was asked (a machine whose only output is PipeWire's dummy takes the call and stays
+    // where it was: VM 541, 23 December), and "settled" would make every mind say it is done.
+    if let (Change::Level(level), Some(before)) = (change, before) {
+        if now.volume_pct == before.volume_pct && now.volume_pct.abs_diff(level) > 2 {
+            return Err(format!(
+                "the volume did not change: {level}% was asked for and the output stayed at {}%. This machine may have no working sound output",
+                now.volume_pct
+            ));
+        }
+    }
+    Ok(now)
 }
 
 /// `set_mute`: mute, unmute or toggle, then answer with what the machine now reads.
@@ -323,6 +337,32 @@ mod tests {
             self.level.set(Some(now.clamp(1, 100) as u8));
             Ok(true)
         }
+    }
+
+    #[test]
+    fn an_output_that_does_not_move_is_an_error_and_a_capped_one_is_not() {
+        let stuck = FakeMixer { cap: Some(100), ..FakeMixer::at(100, false) };
+        assert_eq!(set_volume(&json!({ "level": 100 }), &stuck).unwrap().volume_pct, 100, "already there");
+        struct Dummy;
+        impl Mixer for Dummy {
+            fn read(&self) -> Option<AudioState> {
+                Some(AudioState { volume_pct: 100, muted: false })
+            }
+            fn set_volume(&self, _: u8) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_mute(&self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn step_volume(&self, _: i8) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let said = set_volume(&json!({ "level": 30 }), &Dummy).unwrap_err();
+        assert!(said.contains("did not change") && said.contains("30%") && said.contains("100%"), "{said}");
+        assert!(set_volume(&json!({ "level": 99 }), &Dummy).is_ok(), "within rounding");
+        let capped = FakeMixer { cap: Some(80), ..FakeMixer::at(50, false) };
+        assert_eq!(set_volume(&json!({ "level": 95 }), &capped).unwrap().volume_pct, 80);
     }
 
     #[test]
