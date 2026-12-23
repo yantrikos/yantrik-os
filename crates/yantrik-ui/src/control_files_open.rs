@@ -301,6 +301,13 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), h.path().join("site/out")).unwrap();
         assert!(mind::entry_verdict("~/site/out", "secret.txt", h.path()).is_err(), "a folder that is a link out");
         assert!(mind::here_verdict("~/site/out", h.path()).is_err());
+        // The folder rule alone refuses these (the app rule precedes it in `check`, so `check` does
+        // not show it): another account's home, and places outside the home.
+        for outside in ["/etc", "/home/someone-else", "/tmp"] {
+            assert!(mind::here_verdict(outside, h.path()).is_err(), "{outside}");
+        }
+        let site = format!("{}/site", h.path().display());
+        assert!(mind::here_verdict(&site, h.path()).and_then(|()| mind::entry_verdict(&site, "index.html", h.path())).is_ok());
     }
 
     #[test]
