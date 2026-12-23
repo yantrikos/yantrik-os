@@ -557,13 +557,17 @@ impl Drop for SendWatch {
     }
 }
 
-/// A fingerprint of one user message, never the text.
-fn hash(m: &Value) -> Option<[u8; 32]> {
-    let text = m["content"].as_str().map(str::to_owned).or_else(|| {
+/// The text of one message, whether its content is a string or a list of parts.
+pub(crate) fn text_of(m: &Value) -> Option<String> {
+    m["content"].as_str().map(str::to_owned).or_else(|| {
         let parts = m["content"].as_array()?;
         Some(parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"))
-    })?;
-    Some(Sha256::digest(text.as_bytes()).into())
+    })
+}
+
+/// A fingerprint of one user message, never the text.
+fn hash(m: &Value) -> Option<[u8; 32]> {
+    Some(Sha256::digest(text_of(m)?.as_bytes()).into())
 }
 
 /// The last user message's fingerprint.
@@ -577,7 +581,7 @@ fn cut_nudge(body: &Value) -> bool {
     body.get("messages")
         .and_then(Value::as_array)
         .and_then(|m| m.iter().rev().find(|m| m["role"] == "user"))
-        .and_then(|m| m["content"].as_str())
+        .and_then(text_of)
         .is_some_and(|t| t.starts_with("[System:") && t.contains("previous response was cut off"))
 }
 
@@ -611,16 +615,26 @@ pub(crate) struct Cut {
 /// A turn whose answer was cut after text or a tool call: its later main requests end at once.
 struct Mark {
     harness: String,
-    digest: [u8; 32],
+    /// The last user message's fingerprint, for a harness that does not say which turn a request is.
+    digest: Option<[u8; 32]>,
+    /// The run the harness's own label named when the call was cut (Hermes): the mark is that run's,
+    /// whatever its requests say.
+    run: Option<u64>,
     turn: Option<(u64, u32)>,
     at: Instant,
 }
+
+/// How long a harness that labels its requests is believed to still do so after its last label. A
+/// label is on every main request, so a running turn keeps this fresh.
+const LABELLING_FOR: Duration = Duration::from_secs(3600);
 
 /// The cut answers, in memory, each gone with its window, its turn or Private.
 #[derive(Default)]
 pub struct Cuts {
     open: Mutex<Vec<Cut>>,
     marks: Mutex<Vec<Mark>>,
+    /// The harnesses that label their requests with the run they belong to, and when one last did.
+    labelling: Mutex<Vec<(String, Instant)>>,
     patience: Mutex<Option<Patience>>,
 }
 
@@ -649,42 +663,73 @@ impl Cuts {
         Some(open.remove(i))
     }
 
-    /// The turn's answer was cut after text or a tool call.
-    pub(crate) fn mark(&self, harness: &str, body: &Value, turn: Option<(u64, u32)>) {
-        let Some(digest) = digest(body) else { return };
+    /// The turn's answer was cut after text or a tool call. `run` is the label the cut call carried.
+    pub(crate) fn mark(&self, harness: &str, body: &Value, turn: Option<(u64, u32)>, run: Option<u64>) {
+        let digest = digest(body);
+        if digest.is_none() && run.is_none() {
+            return;
+        }
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
-        marks.retain(|m| m.at.elapsed() < MARK_WINDOW && !(m.harness == harness && m.digest == digest));
-        marks.push(Mark { harness: harness.into(), digest, turn, at: Instant::now() });
+        marks.retain(|m| {
+            m.at.elapsed() < MARK_WINDOW
+                && !(m.harness == harness && if run.is_some() { m.run == run } else { m.run.is_none() && m.digest == digest })
+        });
+        marks.push(Mark { harness: harness.into(), digest, run, turn, at: Instant::now() });
         if marks.len() > MAX_CUTS {
             marks.remove(0);
         }
     }
 
+    /// A harness sent a label that held: from now on a request of it without one is a helper's.
+    pub(crate) fn note_labelling(&self, harness: &str) {
+        let mut seen = self.labelling.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|(h, at)| h != harness && at.elapsed() < LABELLING_FOR);
+        seen.push((harness.into(), Instant::now()));
+    }
+
+    /// Whether this harness labels its requests: then no request's text is read for whose it is.
+    pub(crate) fn labelling(&self, harness: &str) -> bool {
+        self.labelling.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(h, at)| h == harness && at.elapsed() < LABELLING_FOR)
+    }
+
+    /// Whether this harness cut that run's answer (a label of it is believed).
+    pub(crate) fn has_run(&self, harness: &str, run: u64) -> bool {
+        let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
+        marks.iter().any(|m| m.harness == harness && m.run == Some(run))
+    }
+
     /// Hermes's own continuation of a cut answer (its nudge after the goal and the half answer): it is
-    /// the cut turn's whoever it is attributed to, and is never attributed at all.
+    /// the cut turn's whoever it is attributed to, and is never attributed at all. Only for a harness
+    /// that does not label: a label already says whose it is.
     pub(crate) fn is_continuation(&self, harness: &str, body: &Value) -> bool {
-        if !cut_nudge(body) {
+        if self.labelling(harness) || !cut_nudge(body) {
             return false;
         }
         let users = digests(body);
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
-        marks.iter().any(|m| m.harness == harness && users.contains(&m.digest))
+        marks.iter().any(|m| m.harness == harness && m.digest.is_some_and(|d| users.contains(&d)))
     }
 
-    /// Whether this request is a main request of a cut turn: it carries the turn's goal as the person's
-    /// last word (Pi asking again). A helper that merely carries the chat's history is not, and passes.
-    /// A request of the same run's later attempt clears the mark; a request that belongs to another
-    /// turn never touches it.
-    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, body: &Value) -> bool {
+    /// Whether this request is a main request of a cut turn. A request with a valid label is the
+    /// labelled run's own, whatever its text: refused when that run was cut, and never refused for
+    /// another run's words, nor does it touch another run's mark. A request without one, from a harness
+    /// that labels, is a helper's and passes. Without any label (Pi) the person's words decide: the
+    /// turn's goal as the last word. A request of the same run's later attempt clears the mark.
+    pub(crate) fn is_marked(&self, harness: &str, turn: Option<(u64, u32)>, label: Option<u64>, body: &Value) -> bool {
+        let labelling = label.is_some() || self.labelling(harness);
         let last = digest(body);
         let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         marks.retain(|m| m.at.elapsed() < MARK_WINDOW);
-        let Some(i) = marks.iter().position(|m| {
-            m.harness == harness && last == Some(m.digest)
-        }) else {
-            return false;
-        };
+        let found = marks.iter().position(|m| {
+            m.harness == harness
+                && match label {
+                    Some(run) => m.run == Some(run),
+                    None => !labelling && last.is_some() && m.digest == last,
+                }
+        });
+        let Some(i) = found else { return false };
         match (turn, marks[i].turn) {
             (Some((run, attempt)), Some((marked, was))) if run == marked => {
                 if attempt > was {

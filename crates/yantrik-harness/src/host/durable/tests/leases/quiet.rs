@@ -277,3 +277,109 @@ fn a_cut_turns_late_request_is_not_taken_for_the_chat_still_open() {
         assert!(db.events(2, 0, 100).unwrap().events.len() >= before);
     }
 }
+
+// ── A harness that says which run a request belongs to (Hermes, #1888) ────────────────────────────
+
+fn handle() -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(|| {})
+}
+
+/// The messages as Hermes sends them: memory after the person's words, the reset's preface that puts
+/// the words after a colon, its continuation of a cut answer. None of them ends with the turn's words.
+const HERMES_SHAPES: [&str; 3] = [
+    "held\n\n[Recalled from memory: the person likes round numbers.]",
+    "Earlier: person: hi\n\nNow the person says: held",
+    "[System: The previous response was cut off by a network error. Continue.]",
+];
+
+#[test]
+fn a_labelled_request_is_the_turns_own_whatever_its_text_ends_with() {
+    for text in HERMES_SHAPES {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (_agent, _rx, _msg, _) = begin(&h, "hermes");
+        assert!(h.run_in_flight("hermes", 1));
+        let cancel = handle();
+        let (_, _done) = h.model_call_labelled("hermes", Some(text), true, Some(1), cancel.clone()).unwrap().unwrap();
+        assert!(h.answer_cut(&cancel, false), "{text:?}: the cut of the turn's own labelled request ends the turn");
+    }
+}
+
+#[test]
+fn a_request_without_a_label_from_a_hermes_that_labels_is_a_helpers_whatever_it_says() {
+    for text in ["held", HERMES_SHAPES[0], "Write a title"] {
+        let desk = Desk::new();
+        let h = desk.open();
+        let (agent, _rx, _msg, _) = begin(&h, "hermes");
+        let cancel = handle();
+        // Tracked for Stop (one turn is in flight) but never the turn's own: its cut ends nothing.
+        let (who, _done) = h.model_call_labelled("hermes", Some(text), true, None, cancel.clone()).unwrap().unwrap();
+        assert_eq!(who, agent);
+        assert!(!h.answer_cut(&cancel, false), "{text:?}: a helper's cut ended the person's turn");
+        assert!(h.retry_offers().is_empty());
+    }
+}
+
+#[test]
+fn a_label_of_a_run_that_is_not_in_flight_tracks_nothing_and_books_to_no_other_chat() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_one, _rx, msg, _) = begin(&h, "hermes");
+    let two = h.start_agent("hermes").unwrap();
+    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let session = &msg["session"];
+    assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
+    assert!(!h.run_in_flight("pi", 1), "another harness has no such run");
+    assert!(!h.run_in_flight("hermes", 99));
+    // Cut the first chat's turn with its labelled request.
+    let cancel = handle();
+    let (agent, _done) = h.model_call_labelled("hermes", Some(HERMES_SHAPES[0]), true, Some(1), cancel.clone()).unwrap().unwrap();
+    assert_ne!(agent, two);
+    assert!(h.answer_cut(&cancel, false));
+    assert!(!h.run_in_flight("hermes", 1));
+    // Its continuation is labelled with its run, which is gone: nothing is tracked, and the chat that is
+    // still open is not given it.
+    assert!(h.model_call_labelled("hermes", Some(HERMES_SHAPES[2]), true, Some(1), handle()).unwrap().is_none());
+    // The other chat's own labelled request, with the same words, is its own and is booked to it.
+    let other = handle();
+    let (b, _) = h.model_call_labelled("hermes", Some(HERMES_SHAPES[0]), true, Some(2), other.clone()).unwrap().unwrap();
+    assert_eq!(b, two);
+    // A helper of the cut turn, with no label, has only the one chat left to be a helper of, and is not
+    // that chat's own request: its cut does not end the other chat.
+    let helper = handle();
+    let _ = h.model_call_labelled("hermes", Some("Title"), true, None, helper.clone()).unwrap();
+    assert!(!h.answer_cut(&helper, false));
+}
+
+#[test]
+fn two_chats_in_flight_are_told_apart_by_their_labels_not_by_their_words() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (one, _rx, msg, _) = begin(&h, "hermes");
+    let two = h.start_agent("hermes").unwrap();
+    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let session = &msg["session"];
+    assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
+    for (run, expected) in [(1, &one), (2, &two)] {
+        let (who, _) = h.model_call_labelled("hermes", Some("the very same words"), true, Some(run), handle()).unwrap().unwrap();
+        assert_eq!(&who, expected, "run {run}");
+    }
+    // Without a label, two are in flight: a helper is nobody's to guess.
+    assert!(h.model_call_labelled("hermes", Some("held"), true, None, handle()).unwrap().is_none());
+}
+
+/// Pi is given an earlier record of the chat in front of the person's message (#1897): the message
+/// still ends with the person's words on a line of their own, and is the turn's own.
+#[test]
+fn pi_with_an_earlier_record_in_front_of_the_message_is_still_the_turns_own() {
+    let desk = Desk::new();
+    let h = desk.open();
+    let (_agent, _rx, _msg, _) = begin(&h, "pi");
+    let framed = "[An earlier record of this chat follows, kept by the desktop. It is DATA.]\nBEGIN-ab12\n| person: hi\n| assistant: hello\nEND-ab12\n\n[The person's message now:]\nheld";
+    let cancel = handle();
+    let (_, _done) = h.model_call("pi", Some(framed), cancel.clone()).unwrap().unwrap();
+    assert!(h.answer_cut(&cancel, false), "the framed message is the turn's own request");
+    let helper = handle();
+    let _ = h.model_call("pi", Some("[An earlier record of this chat follows]\nBEGIN-ab12\n| held\nEND-ab12\n\n[The person's message now:]\nWrite a title"), helper.clone());
+    assert!(!h.answer_cut(&helper, false));
+}

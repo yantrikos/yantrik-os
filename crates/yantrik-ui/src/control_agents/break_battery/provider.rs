@@ -85,10 +85,25 @@ impl Accounts for Provider {
     fn model_call(&self, harness: &str, user: Option<&str>, cancel: Arc<dyn Fn() + Send + Sync>)
         -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
     {
+        self.model_call_labelled(harness, user, false, None, cancel)
+    }
+
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        labelling: bool,
+        run: Option<u64>,
+        cancel: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal> {
         let Some(held) = &self.held else { return Ok(None) };
-        held.host.model_call(harness, user, cancel)
+        held.host.model_call_labelled(harness, user, labelling, run, cancel)
             .map(|r| r.map(|(agent, done)| (agent.0, done)))
             .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        self.held.as_ref().is_some_and(|held| held.host.run_in_flight(harness, run))
     }
 
     fn provider_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {

@@ -119,6 +119,11 @@ impl Host {
         }
     }
 
+    /// Whether the harness has this run in flight: a label naming one that is not is not believed.
+    pub fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        self.lock().attached.get(harness).is_some_and(|h| h.in_flight.contains_key(&run))
+    }
+
     /// An unrelated background request has no agent. Never pick an arbitrary
     /// sibling when two conversations are running under one harness.
     pub fn model_call(
@@ -127,27 +132,51 @@ impl Host {
         user: Option<&str>,
         cancel: Arc<Cancel>,
     ) -> Result<Option<ModelCall>, &'static str> {
+        self.model_call_labelled(harness, user, false, None, cancel)
+    }
+
+    /// [`Host::model_call`] for a harness that says which run a request belongs to (Hermes, by a
+    /// label the gateway has checked). The label grants nothing: it only says which of this harness's
+    /// own runs the request is for.
+    /// - `run_label`: that run's own request, whatever its text (memory after the words, a reset's preface,
+    ///   a continuation). A run that is not in flight (it was cut) has no call to track: `None`.
+    /// - `labelling` without `run`: this harness labels its requests and this one has none, so it is a
+    ///   helper's: tracked for Stop when one run is in flight, never the turn's own.
+    /// - neither: the person's words decide, as for a harness that does not label (Pi).
+    pub fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        labelling: bool,
+        run_label: Option<u64>,
+        cancel: Arc<Cancel>,
+    ) -> Result<Option<ModelCall>, &'static str> {
         let mut state = self.lock();
         state.cut_prompts.retain(|c| c.at.elapsed() < CUT_MEMORY);
         // The words of a turn that was cut are its own: with one turn left in flight they are still
         // not that turn's, whatever "the only one left" would say.
-        let of_a_cut_turn = user.is_some_and(|text| {
+        let of_a_cut_turn = !labelling && user.is_some_and(|text| {
             state.cut_prompts.iter().any(|c| c.harness == harness && suffix_is(c.prompt, text))
         });
         let Some(h) = state.attached.get_mut(harness) else { return Ok(None) };
         if h.in_flight.is_empty() {
             return Ok(None);
         }
-        let mut matching = h.in_flight.iter().filter(|(_, f)| {
-            (h.in_flight.len() == 1 && !of_a_cut_turn) || user.is_some_and(|text| f.models.matches(text))
-        });
-        // Attribution is optional. A shared brief or an unrecognised message
-        // still has its harness grant and the gateway's global Private cut.
-        // No sibling gets a Stop handle (or a delivery record) by guesswork.
-        let Some((&run, _)) = matching.next() else { return Ok(None) };
-        if matching.next().is_some() {
-            return Ok(None);
-        }
+        let chosen = match run_label {
+            Some(run) => h.in_flight.contains_key(&run).then_some(run),
+            None => {
+                let mut matching = h.in_flight.iter().filter(|(_, f)| {
+                    (h.in_flight.len() == 1 && !of_a_cut_turn) || (!labelling && user.is_some_and(|text| f.models.matches(text)))
+                });
+                let first = matching.next().map(|(&run, _)| run);
+                // Attribution is optional. A shared brief or an unrecognised message
+                // still has its harness grant and the gateway's global Private cut.
+                // No sibling gets a Stop handle (or a delivery record) by guesswork.
+                if matching.next().is_some() { None } else { first }
+            }
+        };
+        let Some(run) = chosen else { return Ok(None) };
+        let run_named = run_label.is_some();
         let f = h.in_flight.get_mut(&run).unwrap();
         if f.models.stopped {
             return Err("This turn has stopped.");
@@ -166,7 +195,8 @@ impl Host {
         f.models.open.retain(|c| c.strong_count() != 0);
         f.models.open.push(Arc::downgrade(&cancel));
         f.models.own.retain(|c| c.strong_count() != 0);
-        if user.is_some_and(|text| f.models.matches(text)) {
+        // A label names the turn's own request; without one, from a harness that labels, none is.
+        if run_named || (!labelling && user.is_some_and(|text| f.models.matches(text))) {
             f.models.own.push(Arc::downgrade(&cancel));
         }
         f.models.legs.retain(|(c, _)| c.strong_count() != 0);

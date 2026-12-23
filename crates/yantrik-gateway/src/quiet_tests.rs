@@ -382,29 +382,29 @@ fn a_helpers_request_leaves_the_turns_cut_in_place() {
 fn a_mark_is_only_the_cut_turns_and_a_mismatch_never_deletes_it() {
     let cuts = Cuts::default();
     let goal = said(&["count to 400"]);
-    cuts.mark("pi", &goal, Some((1, 1)));
+    cuts.mark("pi", &goal, Some((1, 1)), None);
     // The same turn's main request, and an unattributed one with the goal as its last word.
-    assert!(cuts.is_marked("pi", Some((1, 1)), &goal));
-    assert!(cuts.is_marked("pi", None, &goal));
+    assert!(cuts.is_marked("pi", Some((1, 1)), None, &goal));
+    assert!(cuts.is_marked("pi", None, None, &goal));
     // A helper that carries the chat's history is not the cut turn, attributed or not (it passes).
     let history = said(&["count to 400", "Title this chat"]);
-    assert!(!cuts.is_marked("pi", None, &history));
-    assert!(!cuts.is_marked("pi", Some((1, 1)), &history));
+    assert!(!cuts.is_marked("pi", None, None, &history));
+    assert!(!cuts.is_marked("pi", Some((1, 1)), None, &history));
     // Another chat with the same words: it passes, and the mark stays.
-    assert!(!cuts.is_marked("pi", Some((2, 1)), &goal));
-    assert!(cuts.is_marked("pi", Some((1, 1)), &goal), "a mismatch deleted the mark");
+    assert!(!cuts.is_marked("pi", Some((2, 1)), None, &goal));
+    assert!(cuts.is_marked("pi", Some((1, 1)), None, &goal), "a mismatch deleted the mark");
     // Another harness's request is not it.
-    assert!(!cuts.is_marked("hermes", None, &goal));
+    assert!(!cuts.is_marked("hermes", None, None, &goal));
     // The same run's later attempt clears it.
-    assert!(!cuts.is_marked("pi", Some((1, 2)), &goal));
-    assert!(!cuts.is_marked("pi", Some((1, 1)), &goal));
+    assert!(!cuts.is_marked("pi", Some((1, 2)), None, &goal));
+    assert!(!cuts.is_marked("pi", Some((1, 1)), None, &goal));
 }
 
 #[test]
 fn hermes_continuation_is_the_cut_turns_whoever_it_is_attributed_to() {
     let cuts = Cuts::default();
     let goal = said(&["count to 400"]);
-    cuts.mark("hermes", &goal, Some((1, 1)));
+    cuts.mark("hermes", &goal, Some((1, 1)), None);
     let nudge = serde_json::json!({"messages":[
         {"role":"user","content":"count to 400"},
         {"role":"assistant","content":"1 2 3"},
@@ -413,4 +413,106 @@ fn hermes_continuation_is_the_cut_turns_whoever_it_is_attributed_to() {
     assert!(!cuts.is_continuation("pi", &nudge));
     assert!(!cuts.is_continuation("hermes", &said(&["count to 400", "Title this chat"])));
     assert!(!cuts.is_continuation("hermes", &said(&["other goal", "[System: The previous response was cut off by a network error. Continue.]"])));
+}
+
+const NUDGE: &str = "[System: The previous response was cut off by a network error. Continue.]";
+
+/// Messages as Hermes really sends them: recalled memory after the person's words, the reset preface
+/// that puts them after a colon, and content as parts.
+fn hermes_goal(shape: &str) -> serde_json::Value {
+    let words = "count to 400";
+    let text = match shape {
+        "memory" => format!("{words}\n\n[Recalled from memory: the person likes round numbers.]"),
+        "reset" => format!("Earlier: person: hi\n\nNow the person says: {words}"),
+        _ => words.to_string(),
+    };
+    if shape == "parts" {
+        return serde_json::json!({"messages":[{"role":"user","content":[{"type":"text","text":words},{"type":"text","text":"more"}]}]});
+    }
+    serde_json::json!({"messages":[{"role":"system","content":"s"},{"role":"user","content":text}]})
+}
+
+#[test]
+fn a_labelled_request_is_its_runs_whatever_its_text_says() {
+    for shape in ["memory", "reset", "parts", "plain"] {
+        let cuts = Cuts::default();
+        let goal = hermes_goal(shape);
+        cuts.mark("hermes", &goal, Some((7, 1)), Some(7));
+        assert!(cuts.has_run("hermes", 7), "{shape}");
+        // The cut run's own request, with the words in any shape, and its continuation.
+        assert!(cuts.is_marked("hermes", None, Some(7), &goal), "{shape}");
+        let nudge = serde_json::json!({"messages":[
+            {"role":"user","content":"count to 400\n\n[Recalled from memory: x]"},
+            {"role":"assistant","content":"1 2 3"}, {"role":"user","content":NUDGE}]});
+        assert!(cuts.is_marked("hermes", None, Some(7), &nudge), "{shape}: the continuation is labelled and refused by its label");
+        // Another run's request with the very same words passes, and the mark stays.
+        assert!(!cuts.is_marked("hermes", Some((8, 1)), Some(8), &goal), "{shape}");
+        assert!(cuts.is_marked("hermes", None, Some(7), &goal), "{shape}: a mismatch deleted the mark");
+        // A request of a harness that labels, with none, is a helper's, whatever it says.
+        cuts.note_labelling("hermes");
+        assert!(!cuts.is_marked("hermes", None, None, &goal), "{shape}: a helper of a labelling Hermes passes");
+        assert!(!cuts.is_marked("hermes", Some((8, 1)), None, &goal), "{shape}");
+        // The run's later attempt (same run, newer attempt) clears it.
+        assert!(!cuts.is_marked("hermes", Some((7, 2)), Some(7), &goal), "{shape}");
+        assert!(!cuts.is_marked("hermes", None, Some(7), &goal), "{shape}: cleared");
+    }
+}
+
+#[test]
+fn a_label_of_another_harness_or_a_run_never_cut_marks_nothing() {
+    let cuts = Cuts::default();
+    let goal = hermes_goal("memory");
+    cuts.mark("hermes", &goal, Some((7, 1)), Some(7));
+    assert!(!cuts.has_run("pi", 7), "another harness's run");
+    assert!(!cuts.has_run("hermes", 8), "a run that was never cut");
+    assert!(!cuts.is_marked("pi", None, Some(7), &goal));
+    assert!(!cuts.is_marked("hermes", None, Some(9), &goal));
+}
+
+#[test]
+fn a_harness_that_labels_has_no_continuation_read_by_its_words() {
+    let cuts = Cuts::default();
+    let goal = said(&["count to 400"]);
+    cuts.mark("hermes", &goal, Some((1, 1)), None);
+    let nudge = serde_json::json!({"messages":[
+        {"role":"user","content":"count to 400"}, {"role":"assistant","content":"1 2 3"}, {"role":"user","content":NUDGE}]});
+    assert!(cuts.is_continuation("hermes", &nudge), "no label seen: the words decide, as before");
+    cuts.note_labelling("hermes");
+    assert!(!cuts.is_continuation("hermes", &nudge), "labelling: only a label says whose a request is");
+    assert!(!cuts.labelling("pi"));
+}
+
+#[test]
+fn a_continuation_with_its_content_as_parts_is_read_like_one_with_a_string() {
+    let cuts = Cuts::default();
+    let goal = said(&["count to 400"]);
+    cuts.mark("hermes", &goal, Some((1, 1)), None);
+    let parts = serde_json::json!({"messages":[
+        {"role":"user","content":[{"type":"text","text":"count to 400"}]},
+        {"role":"assistant","content":"1 2 3"},
+        {"role":"user","content":[{"type":"text","text":NUDGE}]}]});
+    assert!(cuts.is_continuation("hermes", &parts));
+}
+
+#[test]
+fn two_other_chats_of_a_labelling_hermes_are_never_refused_for_a_cut_runs_words() {
+    let cuts = Cuts::default();
+    let goal = hermes_goal("memory");
+    cuts.mark("hermes", &goal, Some((7, 1)), Some(7));
+    cuts.note_labelling("hermes");
+    for (run, attempt) in [(8, 1), (9, 1)] {
+        assert!(!cuts.is_marked("hermes", Some((run, attempt)), Some(run), &goal), "chat {run}");
+    }
+    assert!(!cuts.is_marked("hermes", None, None, &goal), "a helper");
+    assert!(cuts.is_marked("hermes", None, Some(7), &goal), "and the cut run's mark is where it was");
+}
+
+#[test]
+fn a_mark_without_a_user_message_is_kept_when_a_label_names_the_run() {
+    let cuts = Cuts::default();
+    cuts.mark("hermes", &serde_json::json!({"messages":[]}), Some((7, 1)), Some(7));
+    assert!(cuts.has_run("hermes", 7));
+    let cuts = Cuts::default();
+    cuts.mark("hermes", &serde_json::json!({"messages":[]}), Some((7, 1)), None);
+    assert!(!cuts.has_run("hermes", 7), "nothing to know it by");
 }

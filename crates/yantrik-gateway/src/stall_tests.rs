@@ -29,6 +29,12 @@ struct Desk {
     /// Whether a cut call is the turn's own (a helper's is not).
     own: AtomicBool,
     results: AtomicUsize,
+    /// The harness's runs in flight, as `(harness, run)`: what a label is believed against.
+    flying: Mutex<Vec<(String, u64)>>,
+    /// Whether the host reads labels. What each call was asked as: `(labelling, run)`.
+    labels: AtomicBool,
+    seen: Mutex<Vec<(bool, Option<u64>)>>,
+    own_calls: Mutex<Vec<std::sync::Weak<dyn Fn() + Send + Sync>>>,
 }
 
 struct Guard(Arc<AtomicUsize>);
@@ -73,8 +79,29 @@ impl Accounts for Desk {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.answer.lock().unwrap().recv_timeout(Duration::from_secs(3)).ok().flatten()
     }
-    fn answer_cut(&self, _: &Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
-        if !self.own.load(Ordering::SeqCst) {
+    fn model_call_labelled(&self, h: &str, user: Option<&str>, labelling: bool, run: Option<u64>, cancel: Arc<dyn Fn() + Send + Sync>) -> Result<Option<ModelCall>, Refusal> {
+        if !self.labels.load(Ordering::SeqCst) {
+            return self.model_call(h, user, cancel);
+        }
+        self.seen.lock().unwrap().push((labelling, run));
+        if self.retired.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if run.is_some() {
+            self.own_calls.lock().unwrap().push(Arc::downgrade(&cancel));
+        }
+        Ok(Some(("hermes:main".into(), Box::new(move || drop(cancel)))))
+    }
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        self.flying.lock().unwrap().iter().any(|(h, r)| h == harness && *r == run)
+    }
+    fn answer_cut(&self, cancel: &Arc<dyn Fn() + Send + Sync>, pressed: bool) -> bool {
+        let own = if self.labels.load(Ordering::SeqCst) {
+            self.own_calls.lock().unwrap().iter().any(|c| c.upgrade().is_some_and(|c| Arc::ptr_eq(&c, cancel)))
+        } else {
+            self.own.load(Ordering::SeqCst)
+        };
+        if !own {
             return false;
         }
         self.cuts.lock().unwrap().push(pressed);
@@ -118,6 +145,10 @@ fn rig() -> Rig {
         other: AtomicBool::new(false),
         own: AtomicBool::new(true),
         results: AtomicUsize::new(0),
+        flying: Mutex::new(Vec::new()),
+        labels: AtomicBool::new(false),
+        seen: Mutex::new(Vec::new()),
+        own_calls: Mutex::new(Vec::new()),
     });
     let (mut g, _, token, _) = gateway(false);
     let gw = Arc::get_mut(&mut g).unwrap();
@@ -615,4 +646,158 @@ fn a_request_carrying_a_tool_result_tells_the_host_the_run_acted() {
         assert!(all(&mut c).contains("ok"));
         assert_eq!(r.desk.results.swap(0, Ordering::SeqCst), expected);
     }
+}
+
+// ── Hermes says which run a request belongs to (X-Yantrik-Run) ─────────────────────────────────────
+
+/// A request with a label header (any text), over the socket.
+fn ask_labelled(r: &Rig, body: serde_json::Value, label: Option<&str>) -> TcpStream {
+    let (mut client, server) = pair();
+    let g = r.g.clone();
+    std::thread::spawn(move || g.handle(server));
+    let body = body.to_string();
+    let label = label.map(|l| format!("X-Yantrik-Run: {l}\r\n")).unwrap_or_default();
+    write!(client, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n{label}Content-Length: {}\r\n\r\n{body}", r.token, body.len()).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    client
+}
+
+/// What Hermes sends: the person's words with recalled memory after them.
+fn with_memory() -> serde_json::Value {
+    serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        {"role":"system","content":"s"},
+        {"role":"user","content":"count to 400\n\n[Recalled from memory: the person likes round numbers.]"}]})
+}
+
+fn hermes_continuation() -> serde_json::Value {
+    serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        {"role":"user","content":"count to 400\n\n[Recalled from memory: the person likes round numbers.]"},
+        {"role":"assistant","content":"1 2 3 4 5"},
+        {"role":"user","content":"[System: The previous response was cut off by a network error. Continue.]"}]})
+}
+
+fn labelled_rig(runs: &[u64]) -> Rig {
+    let r = rig();
+    r.desk.labels.store(true, Ordering::SeqCst);
+    r.desk.flying.lock().unwrap().extend(runs.iter().map(|&run| ("pi".to_string(), run)));
+    r
+}
+
+fn cut_labelled(r: &Rig, body: serde_json::Value, label: &str) {
+    let mut c = ask_labelled(r, body, Some(label));
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1 2 3 4 5").as_bytes()).unwrap();
+    drop(up);
+    assert!(all(&mut c).ends_with(CUT_EVENT));
+}
+
+#[test]
+fn a_labelled_cut_with_memory_after_the_words_ends_the_turn_and_its_continuation_is_refused() {
+    let r = labelled_rig(&[7, 8]);
+    cut_labelled(&r, with_memory(), "7");
+    assert_eq!(*r.desk.cuts.lock().unwrap(), [false], "the turn was ended by the cut of its own labelled request");
+    assert_eq!(r.desk.seen.lock().unwrap()[0], (true, Some(7)));
+    // The continuation, whoever the host would say it is, is the cut run's: refused by its label.
+    r.desk.flying.lock().unwrap().retain(|(_, run)| *run != 7);
+    let mut c = ask_labelled(&r, hermes_continuation(), Some("7"));
+    let text = all(&mut c);
+    assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
+    nothing_arrives(&r);
+    // Another chat's run with the very same words is its own and goes through; the mark stays.
+    r.desk.retired.store(false, Ordering::SeqCst);
+    let mut c = ask_labelled(&r, with_memory(), Some("8"));
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "Other chat");
+    drop(up);
+    assert!(all(&mut c).contains("Other chat"));
+    r.desk.retired.store(true, Ordering::SeqCst);
+    let mut c = ask_labelled(&r, with_memory(), Some("7"));
+    assert!(all(&mut c).contains("request_ended"), "another run's request deleted the mark");
+    // A request with no label, from a Hermes that labels, is a helper's, whatever it says.
+    r.desk.retired.store(false, Ordering::SeqCst);
+    let mut c = ask_labelled(&r, with_memory(), None);
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "helper");
+    drop(up);
+    assert!(all(&mut c).contains("helper"));
+    assert_eq!(r.desk.seen.lock().unwrap().last().copied(), Some((true, None)));
+}
+
+#[test]
+fn a_helper_without_a_label_cut_after_text_ends_nothing_for_a_hermes_that_labels() {
+    let r = labelled_rig(&[7]);
+    // The first labelled request tells the gateway this harness labels.
+    let mut c = ask_labelled(&r, with_memory(), Some("7"));
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "1 2 3");
+    drop(up);
+    assert!(all(&mut c).contains("1 2 3"));
+    // A sub-agent or a title: no label, the chat's words in it.
+    let mut c = ask_labelled(&r, hermes_continuation_like_helper(), None);
+    let (mut up, _) = sent(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("A tit").as_bytes()).unwrap();
+    drop(up);
+    assert!(all(&mut c).ends_with(CUT_EVENT));
+    assert!(r.desk.cuts.lock().unwrap().is_empty(), "a helper's cut ended the person's turn");
+    // The turn's own request is not refused for it.
+    let mut c = ask_labelled(&r, with_memory(), Some("7"));
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "still going");
+    drop(up);
+    assert!(all(&mut c).contains("still going"));
+}
+
+fn hermes_continuation_like_helper() -> serde_json::Value {
+    serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        {"role":"user","content":"count to 400\n\n[Recalled from memory: x]"},
+        {"role":"assistant","content":"1 2 3"},
+        {"role":"user","content":"Title this chat"}]})
+}
+
+#[test]
+fn a_label_that_is_not_the_harnesss_own_is_as_if_it_were_not_there() {
+    let r = labelled_rig(&[7]);
+    r.desk.flying.lock().unwrap().push(("hermes".into(), 9)); // another harness's run
+    let labels = ["9", "12", "abc", "-1", "+7", "7x", "99999999999999999999999999", "", "7 7"];
+    for label in labels {
+        let mut c = ask_labelled(&r, turn(), Some(label));
+        let (mut up, _) = sent(&r.provider);
+        finish_answer(&mut up, "ok");
+        drop(up);
+        assert!(all(&mut c).contains("ok"), "{label:?}");
+    }
+    assert!(r.desk.seen.lock().unwrap().iter().all(|(labelling, run)| !labelling && run.is_none()),
+        "none of them was believed: {:?}", r.desk.seen.lock().unwrap());
+    // And it is never sent on to the provider.
+    let mut c = ask_labelled(&r, turn(), Some("7"));
+    let mut up = loop {
+        if let Ok((s, _)) = r.provider.accept() { break s; }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    up.set_nonblocking(false).unwrap();
+    up.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let request = crate::http::read_request(&mut up).unwrap();
+    assert!(request.header("x-yantrik-run").is_none(), "the label went to the provider");
+    finish_answer(&mut up, "ok");
+    drop(up);
+    let _ = all(&mut c);
+    assert!(r.g.log.recent().iter().all(|l| !format!("{l:?}").contains("x-yantrik-run")));
+}
+
+#[test]
+fn a_tool_result_is_found_after_the_goal_even_when_a_note_of_the_harness_comes_last() {
+    let r = labelled_rig(&[7]);
+    let nudged = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":[
+        {"role":"user","content":"count to 400\n\n[Recalled from memory: x]"},
+        {"role":"assistant","content":null,"tool_calls":[{"id":"1","type":"function","function":{"name":"x","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"1","content":"done"},
+        {"role":"user","content":"[System: The previous response was cut off by a network error. Continue.]"}]});
+    let mut c = ask_labelled(&r, nudged, Some("7"));
+    let (mut up, _) = sent(&r.provider);
+    finish_answer(&mut up, "ok");
+    drop(up);
+    assert!(all(&mut c).contains("ok"));
+    assert_eq!(r.desk.results.load(Ordering::SeqCst), 1, "the run acted before the nudge");
 }

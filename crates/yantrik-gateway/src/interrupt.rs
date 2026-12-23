@@ -20,6 +20,8 @@ pub(crate) struct Call {
     pinned: OnceLock<Pin>,
     /// What this call named before any move (`<account>/<model>`).
     requested: OnceLock<String>,
+    /// The run the harness labelled this call with, when the label held.
+    run: OnceLock<u64>,
     /// How many drops in a row before anything was shown this call is the harness's ordinary retry of.
     chain: OnceLock<u8>,
     /// The sockets of this call's upstream send alone, so a quiet or cut answer can be ended
@@ -85,6 +87,7 @@ impl Gateway {
             agent: OnceLock::new(),
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
+            run: OnceLock::new(),
             chain: OnceLock::new(),
             upstream: Mutex::new(None),
             sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
@@ -170,6 +173,16 @@ pub(crate) fn note_requested(id: String) {
     if let Some(call) = current() {
         let _ = call.requested.set(id);
     }
+}
+
+pub(crate) fn note_run(run: u64) {
+    if let Some(call) = current() {
+        let _ = call.run.set(run);
+    }
+}
+
+pub(crate) fn run() -> Option<u64> {
+    current().and_then(|c| c.run.get().copied())
 }
 
 pub(crate) fn requested() -> Option<String> {

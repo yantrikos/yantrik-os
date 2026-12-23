@@ -18,6 +18,9 @@ fn watched_harness(harness: &str) -> bool {
     matches!(harness, "pi" | "hermes")
 }
 
+/// The request header a harness names the run of its request with. A label, never an authority.
+pub const RUN_HEADER: &str = "x-yantrik-run";
+
 fn id(target: &Target) -> String {
     format!("{}/{}", target.account, target.model)
 }
@@ -40,6 +43,7 @@ impl Gateway {
         // its very next ask already finds it.
         let (holds, accounts, harness, goal) = (self.holds.clone(), self.accounts.clone(), harness.to_string(), body.clone());
         let (answered, base_url) = (id(target), target.base_url.clone());
+        let label = interrupt::run();
         let on_cut = move |shown: bool, pressed: bool| {
             if interrupt::cancelled() {
                 return;
@@ -53,7 +57,7 @@ impl Gateway {
                 // error that ends the answer, so its very next ask already finds the mark.
                 if let Some(cancel) = &handle {
                     if accounts.answer_cut(cancel, pressed) {
-                        holds.cuts.mark(&harness, &goal, turn);
+                        holds.cuts.mark(&harness, &goal, turn, label);
                     }
                 }
             } else if let (Some(agent), Some(digest), Some(requested)) =
@@ -116,6 +120,22 @@ impl Gateway {
         });
     }
 
+    /// The run the request says it belongs to, when the harness is the one that has it: in flight, or
+    /// cut by this gateway. Anything else (another harness's run, a finished one, garbage) is as if it
+    /// were not there. A label that held also tells the gateway this harness labels.
+    pub(crate) fn run_label(&self, grant: &Grant, req: &Request) -> Option<u64> {
+        let raw = req.header(RUN_HEADER)?.trim();
+        if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let run: u64 = raw.parse().ok()?;
+        if !(self.accounts.run_in_flight(&grant.harness, run) || self.holds.cuts.has_run(&grant.harness, run)) {
+            return None;
+        }
+        self.holds.cuts.note_labelling(&grant.harness);
+        Some(run)
+    }
+
     fn turn(&self) -> Option<(u64, u32)> {
         self.accounts.turn_of(interrupt::cancel_handle().as_ref())
     }
@@ -142,8 +162,8 @@ impl Gateway {
 
     /// A request of a turn whose answer was cut after text ends at once, plainly: the harness ends its
     /// turn and the host offers the person a new attempt. A helper call without the goal passes.
-    pub(crate) fn refuse_after_cut(&self, grant: &Grant, body: &Value) -> Result<(), Refusal> {
-        if self.holds.cuts.is_marked(&grant.harness, self.turn(), body) {
+    pub(crate) fn refuse_after_cut(&self, grant: &Grant, label: Option<u64>, body: &Value) -> Result<(), Refusal> {
+        if self.holds.cuts.is_marked(&grant.harness, self.turn(), label, body) {
             return Err(stopped("The answer was cut off. Nothing was sent again."));
         }
         Ok(())

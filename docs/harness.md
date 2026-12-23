@@ -617,6 +617,12 @@ POST /v1/chat/completions    → OpenAI chat completions; "stream": true streams
   an answer byte (60 s before the first, 180 s for a local model; keep-alives, empty chunks and error
   events do not count, thinking does) the turn's line says "No reply for N seconds." with Stop and Try
   again. Nothing is cut by itself, and nothing is sent after Stop or Private.
+  Which request is the turn's own is said by Hermes, not guessed from its text: the plugin's `llm_request`
+  middleware adds `X-Yantrik-Run: <turn id>` for the agent's own turn loop (a sub-agent has another
+  session and gets none). The gateway believes it only for a run in flight under, or cut for, the harness
+  whose token made the call; it grants nothing, is not sent to the provider and is not logged. A request
+  without it, from a Hermes that labels, is a helper's. Pi (and an older plugin) send none, and the
+  person's words (the message's end) decide as before.
 - **Every call is logged without content**: harness, account, model, effort, status, tokens, time
   (`~/.local/state/yantrik/gateway-calls.jsonl`). The status shown for a mind comes from these.
 

@@ -70,10 +70,25 @@ impl yantrik_gateway::Accounts for ShellAccounts {
     fn model_call(&self, harness: &str, user: Option<&str>, cancel: std::sync::Arc<dyn Fn() + Send + Sync>)
         -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal>
     {
+        self.model_call_labelled(harness, user, false, None, cancel)
+    }
+
+    fn model_call_labelled(
+        &self,
+        harness: &str,
+        user: Option<&str>,
+        labelling: bool,
+        run: Option<u64>,
+        cancel: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<yantrik_gateway::server::ModelCall>, Refusal> {
         let Some(host) = crate::wire::harness::host() else { return Ok(None) };
-        host.model_call(harness, user, cancel)
+        host.model_call_labelled(harness, user, labelling, run, cancel)
             .map(|tracked| tracked.map(|(agent, done)| (agent.0, done)))
             .map_err(|why| Refusal::new(409, "turn_unavailable", why))
+    }
+
+    fn run_in_flight(&self, harness: &str, run: u64) -> bool {
+        crate::wire::harness::host().is_some_and(|host| host.run_in_flight(harness, run))
     }
 
     fn learn_context(&self, account: &str, model: &str, limit: u64) {

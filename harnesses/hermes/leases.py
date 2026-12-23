@@ -63,6 +63,10 @@ class LeaseMixin:
             # mark goes. Never cleared otherwise (a person's Stop of generation 1 keeps it).
             self._stopped.pop(run, None)
             self._stopped.pop(f"{run}.stop", None)
+            # Its side remarks are the new attempt's, not the stopped one's.
+            for chat_id, stopping in list(self._stopping.items()):
+                if stopping == run:
+                    del self._stopping[chat_id]
         self._leases[run] = {
             "session": self._session, "proof": claim["proof"], "generation": job["generation"],
             "agent_token": job["agent_token"], "conversation": job["conversation"],
