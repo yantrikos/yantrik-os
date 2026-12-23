@@ -521,6 +521,13 @@ FILES_DOOR = ("To make, rename or list files and folders, or to write a new text
               "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
               "files_list, files_go. A command is for what these cannot do.")
 
+# The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
+EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
+               "front of the person; do not show or launch it again), set_volume level, set_brightness "
+               "level, files_new_folder name, files_new_file name. `notes`: new_note title, text. `calendar`: "
+               "add_event title, start, end. The desktop changes between messages: read a value again "
+               "before saying it is already so.")
+
 TOOLS = [
     {
         "name": "os_apps",
@@ -603,9 +610,8 @@ TOOLS = [
         "description": "Perform an action an app lists in os_describe, using exactly the app "
                        "name, action name and argument names it lists — never guessed ones; an "
                        "action the app does not list is refused. To open an app: app 'shell', "
-                       "action 'open_app', args {\"name\": \"notes\"}. When the person asks you to open, show or "
-                       "bring up an app, use app 'shell', action 'show_to_person', args {\"name\": \"notes\"} "
-                       "first: it puts the app in front of them. "
+                       "action 'open_app', args {\"name\": \"notes\"}; in the person's own turn that also puts it in "
+                       "front of them ('show_to_person' is the same act). "
                        "Yantrik's own apps cannot be opened in "
                        "your view: act on them directly, and they start on their own, with no window; "
                        "an act that finds one still starting does nothing and says so, and you send it "
@@ -627,7 +633,7 @@ TOOLS = [
                        "full, and leave it with them. Never tell a person to edit a setting or an "
                        "environment variable to get past any of this; the card and the mode chip "
                        "are the way, and you can set a STRICTER mode yourself with shell's "
-                       "set_mind_mode. " + FILES_DOOR,
+                       "set_mind_mode. " + FILES_DOOR + " " + EVERYDAY_DOOR,
         "inputSchema": {
             "type": "object",
             "properties": {

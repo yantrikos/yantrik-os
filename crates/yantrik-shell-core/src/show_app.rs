@@ -118,6 +118,24 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     Ok(Shown { app_id: entry.app_id.clone(), receipt: receipt_line(&shown), name: shown })
 }
 
+/// The answer that settles an open, in words that need no second look (#1882). Said as the launch is
+/// made, so it says "coming up", never that it is already there.
+pub fn in_front_line(name: &str) -> String {
+    format!("{name} is coming up in front of the person now; nothing more to do for that.")
+}
+
+/// The app a `show_to_person` call names, from the three arguments minds send: `name` is the
+/// argument; `target` and `app` are what they reach for, and are the same argument. Two that
+/// disagree are refused, in one sentence that says what to send.
+pub fn name_argument(name: Option<&str>, target: Option<&str>, app: Option<&str>) -> Result<String, String> {
+    let said: Vec<&str> = [name, target, app].into_iter().flatten().map(str::trim).filter(|v| !v.is_empty()).collect();
+    match said.as_slice() {
+        [] => Err("show_to_person needs `name`, the app to show, e.g. {\"name\": \"notes\"}; nothing was opened.".into()),
+        [first, rest @ ..] if rest.iter().all(|v| canon(v) == canon(first)) => Ok((*first).to_string()),
+        _ => Err("show_to_person takes one app, as `name`, e.g. {\"name\": \"notes\"}; nothing was opened.".into()),
+    }
+}
+
 /// What `open_app` adds to its refusal for a Mind when the turn is the person's: the next step
 /// that does give them the app.
 pub fn open_app_hint(name: &str) -> String {
@@ -167,6 +185,26 @@ mod tests {
         assert!(decide("notes", &outside).unwrap_err().contains("Nobody asked"));
         assert!(decide("notes", &Situation { locked: true, ..inside }).is_err());
         assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..inside }).is_err());
+    }
+
+    #[test]
+    fn name_target_and_app_are_one_argument() {
+        assert_eq!(name_argument(Some("notes"), None, None).unwrap(), "notes");
+        assert_eq!(name_argument(None, Some(" notes "), None).unwrap(), "notes");
+        assert_eq!(name_argument(None, None, Some("Notes")).unwrap(), "Notes");
+        assert_eq!(name_argument(Some("notes"), Some("Notes"), Some("notes")).unwrap(), "notes");
+        assert_eq!(name_argument(Some(""), Some("notes"), None).unwrap(), "notes");
+        let none = name_argument(None, Some("  "), None).unwrap_err();
+        assert!(none.contains("`name`") && none.contains("nothing was opened"));
+        let two = name_argument(Some("notes"), Some("email"), None).unwrap_err();
+        assert!(two.contains("one app"));
+    }
+
+    #[test]
+    fn the_answer_settles_it() {
+        let said = in_front_line("Notes");
+        assert!(said.starts_with("Notes is coming up") && said.contains("nothing more to do"), "{said}");
+        assert!(!said.contains("is open"), "the window is not there yet: {said}");
     }
 
     #[test]

@@ -61,3 +61,4 @@ crates/yantrik-ui/src/control_files.rs files_stat path crates/yantrik-ui/src/con
 crates/yantrik-ui/src/control_workshop.rs agent_run_sealed cwd crates/yantrik-ui/src/workshop.rs
 crates/yantrik-ui/src/control_workshop.rs workshop_export path crates/yantrik-ui/src/workshop_export.rs
 crates/yantrik-ui/src/control_workshop.rs workshop_present path crates/yantrik-ui/src/workshop_play.rs
+crates/yantrik-ui/src/control.rs show_to_person target - an app id (the same argument as `name`), resolved against the installed catalogue; not a path

@@ -609,4 +609,42 @@ mod text_tests {
         let line = |f: &str, m: &str| f[f.find(m).unwrap()..].split(")\n").next().unwrap().split('"').skip(1).step_by(2).collect::<String>();
         assert_eq!(line(a, "FILES_LINE = ("), line(b, "FILES_DOOR = ("), "one sentence, said the same everywhere");
     }
+
+    /// #1882 part 3: every action and argument the everyday line tells a mind is on the shell's real
+    /// surface: renaming one fails here, not on a person's desktop. (`new_note` and `add_event` are
+    /// the Notes and Calendar surfaces, read from their own sources.)
+    #[test]
+    fn the_everyday_names_are_the_shells_actions() {
+        let line = {
+            let f = include_str!("../../../harnesses/lib/yantrik_harness.py");
+            let from = f.find("EVERYDAY_LINE = (").expect("EVERYDAY_LINE");
+            f[from..].split(")\n").next().unwrap().split('"').skip(1).step_by(2).collect::<String>()
+        };
+        let door = {
+            let f = include_str!("../../../deploy/yantrik-os/yos-mcp");
+            let from = f.find("EVERYDAY_DOOR = (").expect("EVERYDAY_DOOR");
+            f[from..].split(")\n").next().unwrap().split('"').skip(1).step_by(2).collect::<String>()
+        };
+        assert_eq!(line, door, "one text, said the same everywhere");
+        let shell = [
+            include_str!("control.rs"),
+            include_str!("control_levels_actions.rs"),
+            include_str!("control_files.rs"),
+        ]
+        .concat();
+        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file"] {
+            assert!(line.contains(name), "{name} is not in the line");
+            assert!(shell.contains(&format!("\"{name}\"")), "{name} is not a shell action any more");
+        }
+        for arg in ["level", "name", "text"] {
+            assert!(shell.contains(&format!("Param::text(\"{arg}\")")) || shell.contains(&format!("Param::integer(\"{arg}\")")), "{arg}");
+        }
+        let notes = include_str!("../../../apps/notes/src/tests/parity.rs");
+        assert!(notes.contains("name: \"new_note\"") && notes.contains("(\"title\", true"), "new_note takes a title");
+        let calendar = include_str!("../../../services/calendar-service/src/main.rs");
+        for arg in ["title", "start", "end"] {
+            assert!(calendar.contains(&format!("Param::text(\"{arg}\")")), "add_event {arg}");
+        }
+        assert!(calendar.contains("add_event"), "calendar add_event");
+    }
 }

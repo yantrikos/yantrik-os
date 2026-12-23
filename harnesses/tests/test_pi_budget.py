@@ -39,7 +39,9 @@ PI_OWN_PROMPT_BYTES = 1900
 BUDGET_BYTES = 16000
 # One of the person's agents (a token for the bridge) is offered 14 more tools and a `bash`. Held at
 # what it measured when this was written, so it cannot grow; it is not yet under BUDGET_BYTES.
-AGENT_BUDGET_BYTES = 21500
+# Raised by 300 bytes for the everyday acts (#1882): the one sentence that saves 3 to 7 model calls of
+# 'open X' is read once, and each of those calls sends this prefix again. The 16,000 above is untouched.
+AGENT_BUDGET_BYTES = 21800
 
 DUMP = """
 import { pathToFileURL } from "node:url";
