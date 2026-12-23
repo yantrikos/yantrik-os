@@ -3603,18 +3603,12 @@ export component App inherits Window {
                         // same failure the Lens had in #218 — the details scroll instead.
                         height-limit: root.height - Theme.status-bar-height - Theme.taskbar-height
                             - 2 * Theme.sp-4;
+                        // The note is the card's own last line (#1906): drawn here in the stack it
+                        // had no ground and lay bare over the Lens's chat text.
+                        more-waiting: root.approvals-waiting;
                         allow => { root.approval-allow(item.id); }
                         allow-session => { root.approval-allow-session(item.id); }
                         deny => { root.approval-deny(item.id); }
-                    }
-
-                    if root.approvals-waiting > 0 : Text {
-                        text: root.approvals-waiting + " more waiting — this one first";
-                        color: Theme.text-dim;
-                        font-size: Theme.fs-micro;
-                        horizontal-alignment: center;
-                        wrap: no-wrap;
-                        overflow: elide;
                     }
                 }
             }

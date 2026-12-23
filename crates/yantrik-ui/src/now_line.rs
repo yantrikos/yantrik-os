@@ -41,7 +41,7 @@ fn is_plain_id(id: &str) -> bool {
 }
 
 fn line(now: &Now, at: DateTime<Local>) -> String {
-    let mut said = vec![at.format("%a %-d %b, %H:%M").to_string()];
+    let mut said = vec![at.format("%a %-d %b %Y, %H:%M").to_string()];
     if let Some((volume, muted)) = now.volume {
         said.push(format!("volume {volume}%, {}", if muted { "muted" } else { "not muted" }));
     }
@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(
             line(&now, at()),
             "Now, read as this message was sent (anything earlier in the chat may have changed): \
-             Wed 23 Dec, 00:28; volume 55%, not muted; brightness 80%; open: calendar, notes."
+             Wed 23 Dec 2026, 00:28; volume 55%, not muted; brightness 80%; open: calendar, notes."
         );
     }
 
