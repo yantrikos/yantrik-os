@@ -353,6 +353,7 @@ class PlainLoop(Handler):
         # Why this reply did not arrive whole, if it did not: nothing it asked for is run.
         cut = ""
         finished = False
+        by_length = False
         received = 0
         try:
             for raw in _lines(response):
@@ -393,6 +394,7 @@ class PlainLoop(Handler):
                         continue
                     if choice.get("finish_reason"):
                         finished = True
+                        by_length = choice.get("finish_reason") == "length"
                     delta = choice.get("delta") or {}
                     # Reasoning is the model talking to itself. It is not the answer, and in the
                     # text it reads as the mind rambling — so it goes beside the answer as a
@@ -454,6 +456,8 @@ class PlainLoop(Handler):
         # none, and `{}` is not what the model meant. Nothing of it runs.
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
+        if calls and not cut and by_length:
+            cut = "longer than the model may answer"      # its last call's arguments are a part of them
         if cut:
             if calls:
                 self.log("a reply %s while it asked for %d tool call(s); none was run" % (cut, len(calls)))

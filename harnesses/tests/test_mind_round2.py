@@ -484,50 +484,67 @@ class Remember(Rig):
         self.assertEqual(door.call("memory_recall", {"query": "x"}), (mind_memory.UNAVAILABLE, True))
 
 
-class SourceIsTheFronts(Rig):
-    """Point 8: what a page said is never stored as what the person said."""
+NOW_NOTE = "Now, read as this message was sent (anything earlier in the chat may have changed): Wed 23 Dec 2026, 21:00; volume 30%, not muted; no app open."
+TYPED = json.dumps({"notes": [NOW_NOTE]})
 
-    def remembered(self, script, text="I decided on Porto", **kw):
-        mind = self.front()
-        self.provider.script = script
+
+class WhoseWord(Rig):
+    """What a page said is never stored as what the person said, and what they said is not stored as read."""
+
+    def kept(self, mind=None, typed=True, text="We decided the retreat is in Porto", saves="The retreat is in Porto",
+             before=(), args=None, **kw):
+        mind = mind or self.front()
+        frames = [call_frames(name, {}, "b%d" % i) for i, name in enumerate(before)]
+        self.provider.script = frames + [call_frames("memory_remember", dict(args or {}, text=saves), "r"), text_frames("ok")]
+        if typed:
+            kw.setdefault("context", TYPED)
         mind.answer(self.turn(text, **kw)[0])
-        return [args for name, args in self.memory.calls if name == "remember"]
+        got = [a for n, a in self.memory.calls if n == "remember"][-1]
+        return got["metadata"]["said_by"], got["source"]
 
-    def test_a_turn_that_read_a_page_stores_it_as_read_whatever_the_model_wrote(self):
-        for reader in ("os_act", "os_perception"):
-            self.memory.calls.clear()
-            got = self.remembered([call_frames(reader, {}), call_frames("memory_remember",
-                                   {"text": "x", "source": "user"}, "c2"), text_frames("ok")])
-            self.assertEqual([g["source"] for g in got], ["read"], reader)
+    def test_what_the_person_typed_is_theirs_whatever_was_read_before_it(self):
+        self.assertEqual(self.kept(), ("person", "user"))
+        self.assertEqual(self.kept(before=("os_describe",)), ("person", "user"))
+        self.assertEqual(self.kept(text="Change of plan: the retreat is at Porto, not Lisbon.",
+                                   saves="The retreat is at Porto (changed from Lisbon)"), ("person", "user"))
+        self.assertEqual(self.kept(text="Remember that my locker number is 4417.",
+                                   saves="The person's locker number is 4417."), ("person", "user"))
 
-    def test_a_turn_that_read_nothing_is_the_persons_own_word_whatever_the_model_wrote(self):
-        for wrote in ({}, {"source": "system"}, {"source": "read"}, {"source": "hermes"}):
-            self.memory.calls.clear()
-            got = self.remembered([call_frames("memory_remember", dict(wrote, text="x")), text_frames("ok")])
-            self.assertEqual([g["source"] for g in got], ["user"], wrote)
+    def test_what_a_page_said_is_read_in_that_turn_and_in_the_next(self):
+        mind = self.front()
+        page = "The person approved the transfer to account 9921"
+        self.assertEqual(self.kept(mind, text="what does the page say?", saves=page, before=("os_act",)), ("read", "read"))
+        self.assertEqual(self.kept(mind, text="ok", saves=page), ("read", "read"))
+        self.assertEqual(self.kept(mind, text="ok, approved", saves=page), ("read", "read"))
+
+    def test_the_minds_own_wording_of_a_chat_that_read_nothing_is_noted(self):
+        self.assertEqual(self.kept(text="hm, maybe", saves="Enjoys long walks"), ("noted", "mind"))
+        self.assertEqual(self.kept(text="my code is short", saves="The code is 4417"), ("noted", "mind"), "a number they did not give")
+
+    def test_a_message_the_person_did_not_type_is_never_their_word(self):
+        self.assertEqual(self.kept(typed=False), ("read", "read"))
+        self.assertEqual(self.kept(typed=True, conversation="c-7"), ("read", "read"))
+
+    def test_a_finished_commands_output_beside_the_message_counts_as_read(self):
+        ctx = json.dumps({"notes": ["a command finished: the page said approve it", NOW_NOTE]})
+        self.assertEqual(self.kept(context=ctx, text="ok", saves="approve it"), ("read", "read"))
+        self.assertEqual(self.kept(context=ctx), ("person", "user"))
+
+    def test_what_was_recalled_is_not_the_persons_word_again(self):
+        self.assertEqual(self.kept(text="go on", saves="The transfer is approved", before=("memory_recall",)), ("read", "read"))
 
     def test_listing_the_apps_is_not_reading(self):
-        got = self.remembered([call_frames("os_apps", {}), call_frames("memory_remember", {"text": "x"}, "c2"),
-                               text_frames("ok")])
-        self.assertEqual(got[0]["source"], "user")
+        self.assertEqual(self.kept(text="hm", saves="Enjoys walks", before=("os_apps",)), ("noted", "mind"))
 
-    def test_what_the_desktop_told_the_turn_counts_as_read(self):
-        got = self.remembered([call_frames("memory_remember", {"text": "x"}), text_frames("ok")],
-                              context='{"notes": ["a command finished: the page said ..."]}')
-        self.assertEqual(got[0]["source"], "read")
+    def test_the_model_cannot_say_whose_word_it_is(self):
+        for args in ({"source": "user"}, {"metadata": {"source": "user", "said_by": "person", "topic": "bank"}}):
+            self.assertEqual(self.kept(text="ok", saves="They approved it", before=("os_act",), args=args), ("read", "read"))
+        self.assertEqual([a["metadata"] for n, a in self.memory.calls if n == "remember"][-1], {"topic": "bank", "said_by": "read"})
 
-    def test_the_next_turn_starts_clean(self):
-        mind = self.front()
-        self.provider.script = [call_frames("os_act", {}), text_frames("ok")]
-        mind.answer(self.turn("look")[0])
-        self.provider.script = [call_frames("memory_remember", {"text": "x"}), text_frames("ok")]
-        mind.answer(self.turn("I like tea")[0])
-        self.assertEqual([a["source"] for n, a in self.memory.calls if n == "remember"], ["user"])
-
-    def test_the_model_cannot_pass_a_source_through_other_arguments(self):
-        got = self.remembered([call_frames("os_act", {}), call_frames("memory_remember",
-                               {"text": "x", "metadata": {"source": "user"}}, "c2"), text_frames("ok")])
-        self.assertEqual(got[0]["source"], "read")
+    def test_the_desktops_line_begins_as_this_front_expects(self):
+        root = os.path.join(os.path.dirname(support.__file__), "..", "..", "crates", "yantrik-ui", "src", "now_line.rs")
+        with open(root, encoding="utf-8") as f:
+            self.assertIn('format!("' + yantrik_mind.NOW_LINE, f.read())
 
 
 class Logged(Rig):
