@@ -172,8 +172,6 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
         # the top of the next reply instead of being thrown away.
         self._late: Dict[str, List[Tuple[datetime, str]]] = {}  # kept per chat: one chat's is never shown in another
         self._init_stop()
-        # The run each gateway session is working on: its desktop turn's id, for `labels.py`.
-        self._running: Dict[str, str] = {}
         labels.bind(self)
         # The recent conversation, made up for after a session reset (reset_recall.py).
         # One per chat: the Lens's turns are never quoted into an agent's chat, nor the reverse.
@@ -412,8 +410,10 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             return
         self._detail_task = asyncio.get_running_loop().create_task(self._refresh_detail())
 
-    def _desktop_source(self, chat_id: str = CHAT_ID):
+    def _desktop_source(self, chat_id: str = CHAT_ID, mark: Optional[str] = None):
+        """Where a message comes from. `mark` is the turn and attempt it is (labels.py)."""
         return self.build_source(
+            message_id=mark,
             chat_id=chat_id,
             chat_name="Yantrik desktop" if chat_id == CHAT_ID else f"Yantrik agent {chat_id}",
             chat_type="dm",
@@ -435,7 +435,9 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             thread.heard("person", text)
             # The recall spawns yantrikdb-mcp and waits on it: off the event loop (heartbeats, cards).
             text = await asyncio.to_thread(thread.preface, text)
-        source = self._desktop_source(chat_id)
+        generation = assignment.get("generation")
+        generation = generation if leases_generation(generation) else None
+        source = self._desktop_source(chat_id, labels.mark(turn_id, generation))
         event = MessageEvent(
             text=text,
             message_type=MessageType.TEXT,
@@ -444,8 +446,7 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             timestamp=datetime.now(timezone.utc),
         )
         turn = self._ledger.open(turn_id, chat_id, text)
-        generation = assignment.get("generation")
-        turn.generation = generation if leases_generation(generation) else None
+        turn.generation = generation
         if turn_id in self._stopped:
             # Stopped before it was taken: the desktop has let go of it, so Hermes never sees it.
             await self._finish(turn_id, error="Stopped before Hermes answered.", why="stopped before it was taken")
@@ -479,23 +480,14 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             return
         asyncio.create_task(self._watch_pickup(turn_id))
 
-    def _session_key_of(self, event: MessageEvent) -> str:
-        try:
-            return build_session_key(
-                event.source,
-                group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
-                thread_sessions_per_user=self.config.extra.get("thread_sessions_per_user", False),
-            )
-        except Exception:
-            return ""
-
-    def run_for_session(self, session_key: str) -> Optional[str]:
-        """The desktop turn the gateway session is working on, as the desktop knows it (the turn that
-        carries the run when a question was answered), or None when it is working on none."""
-        run = self._running.get(session_key)
-        if run is None or self._ledger.get(run) is None and run not in self._carried:
-            return None
-        return self._carried.get(run, run)
+    def label_now(self, said: str) -> Optional[str]:
+        """The label for the message marked `said`: its own turn, or the turn that carries its run on
+        since a question of it was answered there."""
+        carrier = self._carried.get(said.split(".")[0])
+        if carrier is None:
+            return said
+        turn = self._ledger.get(carrier)
+        return labels.mark(carrier, turn.generation) if turn is not None else None
 
     async def _while_busy(self, event: MessageEvent, turn: desktop.Turn, session_key: str) -> None:
         """A message that arrived while Hermes is working on an earlier one."""
@@ -561,9 +553,6 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
         if event.message_id:
             self._ledger.mark_started(event.message_id)
             self._run_started(event)
-            key = self._session_key_of(event)
-            if key and self._ledger.get(event.message_id) is not None:
-                self._running[key] = event.message_id
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         if not event.message_id:
@@ -576,9 +565,6 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
             logger.info("[yantrik] attempt %s of turn %s ended late; attempt %s is still running",
                         shown, event.message_id, turn.generation)
             return
-        key = self._session_key_of(event)
-        if key and self._running.get(key) == event.message_id:
-            del self._running[key]
         # A run that asked a question ends in the turn that answered it.
         turn_id = self._carried.pop(event.message_id, None) or event.message_id
         self._stop_done(event.message_id, turn_id)

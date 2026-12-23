@@ -83,12 +83,15 @@ def _install_fake_hermes():
             self.platform = platform
             self._active_sessions = set()
             self.handled: List[Any] = []
+            self._running = False
 
+        # As the real one does (gateway/platforms/base.py): `_running` is Hermes's own name for a
+        # bool. An adapter that keeps something else there loses it when it connects.
         def _mark_disconnected(self):
-            pass
+            self._running = False
 
         def _mark_connected(self):
-            pass
+            self._running = True
 
         def build_source(self, **kw):
             return types.SimpleNamespace(**kw)
@@ -315,7 +318,7 @@ def hermes_middleware(callback, request, **context):
     import inspect
 
     payload = dict(context, request=dict(request), original_request=dict(request), turn_id="t1",
-                   api_request_id="a1", model="m", provider="p", base_url="u", api_mode="chat_completions")
+                   api_request_id="a1", model="m", provider="p", api_mode="chat_completions")
     params = inspect.signature(callback).parameters
     if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
         payload = {k: v for k, v in payload.items() if k in params}
@@ -327,75 +330,75 @@ class LabelTests(AdapterCase):
     """The plugin says which desktop turn a request belongs to (labels.py), and only its own."""
 
     HEADER = "X-Yantrik-Run"
+    GATEWAY = "http://127.0.0.1:7460/v1"
 
     def labels(self):
         return sys.modules["yantrik_fake_gateway_plugin.labels"]
 
-    def inside(self, key="session-1", session="hermes-1"):
-        """Hermes's session variables, as the agent's own task sees them."""
-        env = {"HERMES_SESSION_KEY": key, "HERMES_SESSION_ID": session}
+    def bound(self, message_id):
+        """Hermes's session variables for one message, as `_set_session_env` (gateway/run.py) binds them:
+        the message's id is there every time, the session id is not (an agent from the cache)."""
+        env = {"HERMES_SESSION_KEY": "session-1", "HERMES_SESSION_ID": "", "HERMES_SESSION_MESSAGE_ID": message_id or ""}
         module = types.ModuleType("gateway.session_context")
         module.get_session_env = lambda name, default="": env.get(name, default)
         return mock.patch.dict(sys.modules, {"gateway.session_context": module})
 
-    async def running(self, turn_id="7"):
-        self.open_turn(turn_id)
-        event = sys.modules["gateway.platforms.base"].MessageEvent(
-            text="x", source=self.adapter._desktop_source(), message_id=turn_id)
-        await self.adapter.on_processing_start(event)
-        return event
+    async def said(self, turn_id=7, generation=1, conversation="main"):
+        """The event Hermes is handed for a turn the desktop granted."""
+        self.adapter._mark_connected()
+        assignment = {"turn_id": turn_id, "text": "hello", "conversation": conversation}
+        if generation is not None:
+            assignment["generation"] = generation
+        await self.adapter._on_turn(assignment)
+        return self.adapter.handled[-1]
 
-    def ask(self, platform="yantrik", session="hermes-1", request=None):
+    def ask(self, platform="yantrik", request=None, base_url=GATEWAY):
         request = {"model": "m", "extra_headers": {"X-Other": "1"}} if request is None else request
-        return hermes_middleware(self.labels().llm_request, request, platform=platform, session_id=session)
+        return hermes_middleware(self.labels().llm_request, request, platform=platform, session_id="s", base_url=base_url)
 
-    async def test_the_request_of_the_running_turn_carries_its_turn_id_and_nothing_else_changes(self):
-        await self.running("7")
-        request = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "extra_headers": {"X-Other": "1"}}
-        with self.inside():
+    async def test_every_message_of_a_chat_is_labelled_with_its_own_turn_and_attempt(self):
+        for turn, generation, label in ((7, 1, "7.1"), (8, 1, "8.1"), (9, 2, "9.2"), (10, None, "10")):
+            event = await self.said(turn, generation)
+            with self.bound(event.source.message_id):
+                self.assertEqual(self.ask()["extra_headers"], {"X-Other": "1", self.HEADER: label})
+
+    async def test_two_chats_at_once_keep_their_own(self):
+        one, two = await self.said(7), await self.said(8, conversation="c-abc123")
+        for event, label in ((two, "8.1"), (one, "7.1")):
+            with self.bound(event.source.message_id):
+                self.assertEqual(self.ask()["extra_headers"][self.HEADER], label)
+
+    async def test_nothing_else_of_the_request_changes(self):
+        event = await self.said()
+        request = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+        with self.bound(event.source.message_id):
             labelled = self.ask(request=request)
-        self.assertEqual(labelled["extra_headers"], {"X-Other": "1", self.HEADER: "7"})
-        self.assertEqual({k: v for k, v in labelled.items() if k != "extra_headers"},
-                         {k: v for k, v in request.items() if k != "extra_headers"})
-        self.assertNotIn(self.HEADER, request["extra_headers"], "the request it was given is not edited")
-
-    async def test_a_request_with_no_headers_gets_only_the_label(self):
-        await self.running("7")
-        with self.inside():
-            self.assertEqual(self.ask(request={"model": "m"})["extra_headers"], {self.HEADER: "7"})
+        self.assertEqual(labelled, dict(request, extra_headers={self.HEADER: "7.1"}))
+        self.assertNotIn("extra_headers", request, "the request it was given is not edited")
 
     async def test_a_run_that_a_question_moved_is_labelled_with_the_turn_that_carries_it(self):
-        await self.running("7")
+        event = await self.said(7)
         self.adapter._carried["7"] = "9"
-        with self.inside():
-            self.assertEqual(self.ask()["extra_headers"][self.HEADER], "9")
+        self.open_turn("9").generation = 3
+        with self.bound(event.source.message_id):
+            self.assertEqual(self.ask()["extra_headers"][self.HEADER], "9.3")
 
-    async def test_a_sub_agent_has_a_session_of_its_own_and_gets_no_label(self):
-        await self.running("7")
-        with self.inside(session="hermes-1"):
-            self.assertNotIn(self.HEADER, self.ask(session="child-of-hermes-1")["extra_headers"])
+    async def test_a_sub_agent_another_platform_and_another_provider_get_none(self):
+        event = await self.said()
+        with self.bound(event.source.message_id):
+            for changed in ({"platform": "subagent"}, {"platform": "telegram"}, {"base_url": "https://api.example.com/v1"},
+                            {"base_url": ""}):
+                self.assertNotIn(self.HEADER, self.ask(**changed)["extra_headers"], changed)
 
-    async def test_another_platform_and_a_session_with_no_running_turn_get_none(self):
-        await self.running("7")
-        with self.inside():
-            self.assertNotIn(self.HEADER, self.ask(platform="telegram")["extra_headers"])
-            self.assertNotIn(self.HEADER, self.ask(session="")["extra_headers"])
-        with self.inside(key="session-2"):
-            self.assertNotIn(self.HEADER, self.ask()["extra_headers"])
-
-    async def test_a_turn_that_ended_is_no_longer_labelled(self):
-        event = await self.running("7")
-        await self.adapter.on_processing_complete(event, sys.modules["gateway.platforms.base"].ProcessingOutcome.SUCCESS)
-        with self.inside():
-            self.assertNotIn(self.HEADER, self.ask()["extra_headers"])
-
-    async def test_a_turn_id_that_is_not_a_number_is_never_sent(self):
-        await self.running("7; drop")
-        with self.inside():
-            self.assertNotIn(self.HEADER, self.ask()["extra_headers"])
+    async def test_what_is_no_turn_is_never_sent(self):
+        await self.said()
+        for said in ("", "7; drop", "7.x", "7.1.2", "-7", "7" * 30):
+            with self.bound(said):
+                self.assertNotIn(self.HEADER, self.ask()["extra_headers"], said)
+        self.assertIsNone(self.labels().mark("t-7", 1))
 
     async def test_a_failure_in_the_middleware_leaves_the_request_as_it_was(self):
-        await self.running("7")
+        await self.said()
         request = {"model": "m"}
         module = types.ModuleType("gateway.session_context")
         def boom(*_):
@@ -405,7 +408,11 @@ class LabelTests(AdapterCase):
             self.assertEqual(self.ask(request=request), request)
         with mock.patch.dict(sys.modules, {"gateway.session_context": None}):  # an older Hermes
             self.assertEqual(self.ask(request=request), request)
-        self.assertEqual(self.labels().llm_request(request=None, platform="yantrik", session_id="x"), None)
+        self.assertEqual(self.labels().llm_request(request=None, platform="yantrik", base_url=self.GATEWAY), None)
+
+    async def test_the_attempt_is_on_the_event_hermes_is_handed(self):
+        event = await self.said(7, 2)
+        self.assertEqual(event._yantrik_generation, 2, "a late end of an older attempt is told by it")
 
     async def test_the_plugin_registers_the_middleware_and_an_older_hermes_without_it_still_loads(self):
         seen = []

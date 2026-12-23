@@ -3,64 +3,72 @@
 The gateway used to tell a turn's own request from a helper's by how its text ends. Hermes puts
 recalled memory after the person's words, and the reset preface puts them after a colon, so that guess
 fails for Hermes. Instead the plugin registers Hermes's own `llm_request` middleware (called in
-`agent/turn_api_request.py`, in the agent's own turn loop only, with `platform`, `session_id` and
-`turn_id`) and adds one header to the request: `X-Yantrik-Run: <desktop turn id>`.
+`agent/turn_api_request.py`, in the agent's own turn loop only) and adds one header to the request:
+`X-Yantrik-Run: <desktop turn id>.<attempt>`.
+
+The adapter puts that mark in the message's own source (`source.message_id`), and Hermes binds it for
+every message it works on, as HERMES_SESSION_MESSAGE_ID, in a context variable of that message's task.
+So it is right from the second message of a chat on, when Hermes takes the agent from its cache, and
+for two chats at once. (Hermes's session id is not: it is empty for a cached agent.)
 
 The header is a label and nothing more. The gateway counts it only when that run is the harness's own,
-grants nothing by it, does not send it on to the provider and does not log it. A sub-agent has a
-session of its own and gets no label. Anything that goes wrong here leaves the request as it was.
+grants nothing by it, does not send it on to the provider and does not log it. A sub-agent runs as
+another platform and gets none. Anything that goes wrong here leaves the request as it was.
 """
 
 import logging
+import re
 import weakref
 from typing import Any, Callable, Dict, Optional
+
+from .gateway_model import _is_loopback_http
 
 logger = logging.getLogger(__name__)
 
 HEADER = "X-Yantrik-Run"
 PLATFORM = "yantrik"
+_MARK = re.compile(r"[0-9]{1,20}(\.[0-9]{1,9})?")
 
 _adapter: Optional["weakref.ref"] = None
 
 
 def bind(adapter: Any) -> None:
-    """The adapter whose running turns are labelled. One per Hermes process."""
+    """The adapter whose turns are labelled. One per Hermes process."""
     global _adapter
     _adapter = weakref.ref(adapter)
 
 
-def _bound() -> Any:
-    return _adapter() if _adapter is not None else None
+def mark(turn_id: Any, generation: Optional[int]) -> Optional[str]:
+    """`<turn>.<attempt>`, `<turn>` for a desktop without attempts, None for an id that is no number."""
+    said = str(turn_id) if generation is None else "%s.%d" % (turn_id, generation)
+    return said if _MARK.fullmatch(said) else None
 
 
-def _session_of_this_turn() -> "tuple[str, str]":
-    """The gateway's session key and session id of the turn this request is made in."""
+def _message_of_this_task() -> str:
     from gateway.session_context import get_session_env
 
-    return (str(get_session_env("HERMES_SESSION_KEY") or ""), str(get_session_env("HERMES_SESSION_ID") or ""))
+    return str(get_session_env("HERMES_SESSION_MESSAGE_ID") or "")
 
 
-def run_label(session_id: str, platform: str, adapter: Any = None, session_of: Callable = _session_of_this_turn) -> Optional[str]:
-    """The label for a request of `session_id`, or None when it is not the desktop turn's own."""
-    if platform != PLATFORM or not session_id:
+def run_label(platform: str, base_url: str, message_of: Callable[[], str] = _message_of_this_task) -> Optional[str]:
+    """The label for a request, or None when it is not a desktop turn's own, or does not go to this
+    machine's gateway (Hermes may call another account itself, and that is told nothing)."""
+    if platform != PLATFORM or not _is_loopback_http(base_url):
         return None
-    adapter = adapter if adapter is not None else _bound()
-    if adapter is None:
+    said = message_of()
+    if not _MARK.fullmatch(said):
         return None
-    key, gateway_session = session_of()
-    # A sub-agent runs in the parent's task, so it sees the parent's session; its own id differs.
-    if not key or gateway_session != session_id:
-        return None
-    run = adapter.run_for_session(key)
-    return run if run and run.isdigit() else None
+    adapter = _adapter() if _adapter is not None else None
+    # A run that asked a question goes on in the turn that answered it.
+    return adapter.label_now(said) if adapter is not None else said
 
 
-def llm_request(request: Any = None, platform: str = "", session_id: str = "", **_: Any) -> Optional[Dict[str, Any]]:
+def llm_request(request: Any = None, platform: str = "", base_url: str = "", **_: Any) -> Optional[Dict[str, Any]]:
     """Hermes's `llm_request` middleware: the request, with the run's label in its extra headers."""
     try:
         if not isinstance(request, dict):
             return None
-        run = run_label(str(session_id or ""), str(platform or ""))
+        run = run_label(str(platform or ""), str(base_url or ""))
         if run is None:
             return None
         headers = dict(request.get("extra_headers") or {})
