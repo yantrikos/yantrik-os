@@ -20,6 +20,8 @@ struct Desk {
     private: AtomicBool,
     run: std::sync::atomic::AtomicU64,
     pick: Mutex<String>,
+    window: Mutex<Option<u64>>,
+    learned: AtomicUsize,
     restarts: AtomicUsize,
     restart_ok: AtomicBool,
 }
@@ -45,6 +47,12 @@ impl Accounts for Desk {
         Ok(Some(("pi:main".into(), Box::new(move || drop(cancel)))))
     }
     fn picked_model(&self, _: &str) -> Result<String, Refusal> { Ok(self.pick.lock().unwrap().clone()) }
+    fn learn_context(&self, _: &str, _: &str, _: u64) {
+        self.learned.fetch_add(1, Ordering::SeqCst);
+    }
+    fn room(&self, _: &str, _: &str) -> crate::fit::Room {
+        crate::fit::Room { context: *self.window.lock().unwrap(), ..Default::default() }
+    }
     fn turn_of(&self, _: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<u64> {
         Some(self.run.load(Ordering::SeqCst))
     }
@@ -84,6 +92,8 @@ fn rig() -> Rig {
         private: AtomicBool::new(false),
         run: std::sync::atomic::AtomicU64::new(1),
         pick: Mutex::new("home/qwen3:8b".into()),
+        window: Mutex::new(None),
+        learned: AtomicUsize::new(0),
         restarts: AtomicUsize::new(0),
         restart_ok: AtomicBool::new(true),
     });
@@ -446,4 +456,62 @@ fn a_press_that_cannot_reach_the_provider_is_a_plain_end_not_a_status_the_harnes
     let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
     let text = all(&mut c2);
     assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
+}
+
+#[test]
+fn a_summarised_call_cut_in_the_middle_is_held_pressed_and_sent_once_shortened_again() {
+    let r = rig();
+    *r.desk.window.lock().unwrap() = Some(4_000);
+    let mut messages = vec![
+        serde_json::json!({"role":"system","content":"Instructions"}),
+        serde_json::json!({"role":"user","content":"My fruit is kiwi."}),
+        serde_json::json!({"role":"assistant","content":"Understood."}),
+    ];
+    for _ in 0..16 {
+        messages.push(serde_json::json!({"role":"user","content":"Continue"}));
+        messages.push(serde_json::json!({"role":"assistant","content":"a long result ".repeat(600)}));
+    }
+    messages.push(serde_json::json!({"role":"user","content":"What fruit?"}));
+    let body = serde_json::json!({"model":"home/qwen3:8b","stream":true,"messages":messages});
+    let (mut c1, _) = ask_body(&r, body.clone());
+    let (mut up, first) = sent(&r.provider);
+    assert!(first["messages"].as_array().unwrap().len() < messages.len(), "summarised before the first send");
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("kiwi, it").as_bytes()).unwrap();
+    drop(up);
+    assert!(all(&mut c1).ends_with(CUT_EVENT));
+    let logged = r.g.log.recent().pop().unwrap();
+    assert_eq!(logged.outcome, "upstream_cut_off", "the cut wins over history_summarised in the log");
+    let (mut c2, _) = ask_body(&r, body);
+    nothing_arrives(&r);
+    assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1);
+    r.say.send(Some(true)).unwrap();
+    let (mut up, second) = sent(&r.provider);
+    // The turn's first request, then shortened by the same rules for the model it goes to.
+    assert_eq!(second["messages"], first["messages"]);
+    finish_answer(&mut up, "kiwi");
+    drop(up);
+    assert!(all(&mut c2).contains("kiwi"));
+    assert!(r.provider.accept().is_err(), "sent once");
+}
+
+#[test]
+fn a_pressed_send_refused_for_its_context_still_teaches_the_window_and_is_not_sent_again() {
+    let r = rig();
+    let (mut c1, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    up.write_all(HEAD).unwrap();
+    up.write_all(delta("1").as_bytes()).unwrap();
+    let (_, press) = wait_for(|| r.desk.lines.lock().unwrap().first().cloned());
+    press.press();
+    all(&mut c1);
+    let (mut c2, _) = ask(&r, "q", "home/qwen3:8b");
+    let mut up = upstream(&r.provider);
+    let said = r#"{"error":{"message":"request (32953 tokens) exceeds the available context size (32768 tokens), try increasing it.","type":"exceed_context_size_error","code":400}}"#;
+    write!(up, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}", said.len()).unwrap();
+    drop(up);
+    let text = all(&mut c2);
+    assert!(text.starts_with("HTTP/1.1 400") && text.contains("request_ended"), "{text}");
+    assert_eq!(r.desk.learned.load(Ordering::SeqCst), 1, "the window is learned");
+    nothing_arrives(&r);
 }
