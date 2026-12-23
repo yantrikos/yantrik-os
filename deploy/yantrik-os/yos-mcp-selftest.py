@@ -4303,8 +4303,12 @@ with tempfile.TemporaryDirectory() as d:
     check("os_describe on it anyway says what it is and where to look, not only that it failed",
           not describe_failed and described.startswith("REFUSED") and "plumbing, not an app or a service" in described
           and "yos ls" in described, described)
-    check("the reading tools run the real yos in this process, not as a process each (#41)",
-          ran_in_process, "yos could not be loaded in-process")
+    # #1882 round 2, B1.1: a mind's own reads are programs, as the guard's polls and records are. They had run
+    # in this process under one lock with no limit (#41), where a slow one stood in front of every question of
+    # an act's guard; only the guard's own questions run in this process now (`yos-mcp-selftest-fast-guard.py`).
+    check("the reading tools run yos as a program each, and never in this process",
+          not ran_in_process and module._COUNT["in_process"] == 0 and module._COUNT["processes"] >= 2,
+          (ran_in_process, module._COUNT))
     check("and answer exactly what the process answers",
           as_process == ((listing, listing_failed), (described, describe_failed)),
           (as_process, listing, described))

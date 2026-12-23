@@ -168,6 +168,11 @@ real.run(sys.argv[1:])
     loaded.SHELL_BINARIES = (here_exe,)
     mcp._TOKEN_SOCK = ""
 
+    def asked_in_the_guard(args, timeout, stdin=None):
+        """A question as the guard of an act asks it (the only place one runs in this process)."""
+        with mcp.shared_reading():
+            return mcp.yos(args, timeout, stdin)
+
     def routine():
         return mcp.run_tool(mcp.BY_NAME["os_act"], {"app": "shell", "action": "set_volume", "args": {"level": 40}})
 
@@ -177,9 +182,11 @@ real.run(sys.argv[1:])
     ran = [m for m in shell.asked if m[1] == "set_volume"]
     check("a routine act runs", not failed and ran, (text, failed, shell.asked))
     programs = len(started())
-    check("one program is started for it: the act itself, no question has one",
-          programs == 1 and started()[0]["argv"][:3] == ["act", "shell", "set_volume"], started())
-    check("the bridge itself started exactly that one program", mcp._COUNT["processes"] - before["processes"] == 1,
+    check("two programs are started for it: the act itself, and the record of an act nobody was asked about "
+          "(as on main: a record is not a question of the guard); no question has one",
+          programs == 2 and started()[0]["argv"][:3] == ["act", "shell", "set_volume"]
+          and started()[1]["argv"][:3] == ["act", "shell", "record_unasked_action"], started())
+    check("the bridge itself started exactly those two programs", mcp._COUNT["processes"] - before["processes"] == 2,
           mcp._COUNT)
     order = [m for m in shell.asked]
     guard_reads = sum(1 for m in order[:order.index(("app.act", "set_volume"))][:2] if m[0] == "app.describe")
@@ -187,6 +194,8 @@ real.run(sys.argv[1:])
           order[0] == ("app.describe", None) and order[1][0] == "app.act" and guard_reads == 1, order)
     check("a routine act is three readings in all: the guard's one, the act's own program (the types of its "
           "argument), and the record written after it (the types of its)", shell.describes() == 3, order)
+    check("and every question of the guard was asked in this process: five, none a program",
+          mcp._COUNT["in_process"] - before["in_process"] >= 4, mcp._COUNT)
     check("the shared reading answered the others, in this process",
           mcp._COUNT["shared"] - before["shared"] >= 1, mcp._COUNT)
     check("no reading is kept: nothing is held after the act", getattr(mcp._SHARED, "memo", None) is None)
@@ -205,7 +214,7 @@ real.run(sys.argv[1:])
     routine()
     mcp.IN_PROCESS_COMMANDS = saved_commands
     check("with the questions as programs, the same act started more (this is what the test holds down)",
-          len(started()) >= 3 and shell.describes() >= 3, (len(started()), shell.asked))
+          len(started()) >= 5 and shell.describes() >= 3, (len(started()), shell.asked))
 
     # ── the token ────────────────────────────────────────────────────────────────────────
     shell.reset()
@@ -233,19 +242,19 @@ real.run(sys.argv[1:])
     with open(os.path.join(private_dir, "privacy.json"), "w") as f:
         json.dump({"private": True}, f)
     shell.reset()
-    p = mcp.yos(["act", "shell", "taint_scope", "--args-stdin"], 5, "{}")
+    p = asked_in_the_guard(["act", "shell", "taint_scope", "--args-stdin"], 5, "{}")
     check("Private: the same refusal yos makes, in its words, with its code, and nothing was asked",
           p is not None and p.returncode == 3 and "PRIVATE" in p.stdout and not shell.asked, (p and (p.returncode, p.stdout), shell.asked))
     os.unlink(os.path.join(private_dir, "privacy.json"))
     os.rmdir(private_dir)
-    p = mcp.yos(["act", "shell", "taint_scope", "--args-stdin"], 5, "{}")
+    p = asked_in_the_guard(["act", "shell", "taint_scope", "--args-stdin"], 5, "{}")
     check("and the moment it is off, the next question is answered (it is read each time)",
           p is not None and p.returncode == 0, (p and (p.returncode, p.stderr)))
 
     # ── the peer check is yos's own ──────────────────────────────────────────────────────
     shell.reset()
     loaded.SHELL_BINARIES = ("yantrik-ui",)
-    p = mcp.yos(["describe", "shell", "--fold"], 5)
+    p = asked_in_the_guard(["describe", "shell", "--fold"], 5)
     check("a socket that is not the desktop's own shell is not sent to, nor believed",
           p is not None and p.returncode != 0 and not shell.asked and "not the desktop's own" in (p.stderr or ""),
           (p and (p.returncode, p.stderr)), )
@@ -258,7 +267,7 @@ real.run(sys.argv[1:])
     shell.reset()
     shell.hang = 3.0
     began = time.monotonic()
-    p = mcp.yos(["describe", "shell", "--fold"], 0.6)
+    p = asked_in_the_guard(["describe", "shell", "--fold"], 0.6)
     took = time.monotonic() - began
     check("a shell that does not answer in time is answered with nothing, as a killed program was",
           p is None and took < 2.0, (p, took))
@@ -270,7 +279,8 @@ real.run(sys.argv[1:])
     open(starts, "w").close()
     for _ in range(5):
         routine()
-    check("five routine acts: five programs and fifteen readings, no more", len(started()) == 5 and shell.describes() == 15,
+    check("five routine acts: ten programs (each the act and its record) and fifteen readings, no more",
+          len(started()) == 10 and shell.describes() == 15,
           (len(started()), shell.describes()))
 
     for key, value in saved.items():
