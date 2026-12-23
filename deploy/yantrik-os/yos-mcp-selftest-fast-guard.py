@@ -429,6 +429,23 @@ real.run(sys.argv[1:])
               (text[:200], [a for _, a, _ in shell.asked]))
     mcp.SCOPE_CALL_TIMEOUT = 5
 
+    # every place that decides by what was read takes an unreadable scope as read, not as clean
+    real_shell_call, real_parameters = mcp.shell_call, mcp.action_parameters
+    mcp.action_parameters = lambda app, action: ["url"]
+    go = {"app": "browser", "action": "go", "args": {"url": "http://b\u00fccher.example/"}}
+    for unread in (True, False):
+        everything_reset()
+        mcp.shell_call = lambda action, *a, **k: ((None, "the desktop is busy") if unread else ({"follows": False}, None))
+        word = "unreadable" if unread else "clean"
+        check("B1.5 web_go with a scope that is %s" % word, (mcp.taint_refusal("web_go", {"url": "http://new.example/"}) is not None) == unread)
+        check("B1.5 and a refused address is not kept as visited", (mcp.visited_form("http://new.example/") in mcp._VISITED) == (not unread))
+        check("B1.5 web_type with a scope that is %s" % word, (mcp.taint_refusal("web_type", {"text": "x"}) is not None) == unread)
+        check("B1.5 an undeclared address parameter with a scope that is %s" % word,
+              ("It fetches the address in `url`." in mcp.inferred_fetch("other", "save", "Save it.")) == unread)
+        shown, _ = mcp.address_for_card(go)
+        check("B1.5 the address on a card with a scope that is %s" % word, ("xn--" in shown["args"]["url"]) == unread, shown)
+    mcp.shell_call, mcp.action_parameters = real_shell_call, real_parameters
+
     # ── S1: another process's description is not the shell's ────────────────────────────────
     everything_reset()
     shell.mode = "plan"
@@ -444,6 +461,34 @@ real.run(sys.argv[1:])
         p = mcp.yos(["describe", "shell", "--fold"], 5)
         asked = shell.count(None, "app.describe")
     check("S1 the shell is asked itself after another socket answered to its other name", asked == 1, asked)
+
+    # the other process points its own socket file at the shell's while it answers
+    everything_reset()
+    other = os.path.join(sockdir, "app-yantrik.sock")
+    swapped = []
+
+    def swap(params):
+        if not swapped:
+            swapped.append(1)
+            os.rename(other, other + ".aside")
+            os.symlink("app-shell.sock", other)
+
+    shell.mode = "plan"
+    fake_yantrik.mode = "auto"
+    fake_yantrik.hook["describe"] = swap
+    text, failed = mcp.run_tool(mcp.BY_NAME["os_act"], {"app": "yantrik", "action": "set_volume", "args": {"level": 3}})
+    os.unlink(other)
+    os.rename(other + ".aside", other)
+    check("S1 nor does one that points its socket at the shell's while it answers", swapped and
+          shell.count("set_volume") == 0 and fake_yantrik.count("set_volume") == 0 and "plan mode" in text,
+          (swapped, failed, text[:300], [a for _, a, _ in shell.asked]))
+    everything_reset()
+    with mcp.shared_reading():
+        mcp.yos(["describe", "shell", "--fold"], 5)
+        fake_yantrik.asked.clear()
+        mcp.yos(["describe", "yantrik"], 5)
+    check("S1 and the shell's reading does not answer for a name another socket is asked first",
+          fake_yantrik.count(None, "app.describe") == 1, [a for _, a, _ in fake_yantrik.asked])
 
     # ── S2: the token is taken once ─────────────────────────────────────────────────────────
     everything_reset()
@@ -530,6 +575,7 @@ real.run(sys.argv[1:])
 
     # ── S3: each guard the review broke ─────────────────────────────────────────────────────
     # the 2 s age limit
+    check("S3 the age limit is 2 s or less", mcp.SHARED_MAX_AGE <= 2.0, mcp.SHARED_MAX_AGE)
     everything_reset()
     mcp.SHARED_MAX_AGE = 0.4
     with mcp.shared_reading():
@@ -597,12 +643,15 @@ real.run(sys.argv[1:])
             first = loaded.request("shell", "app.describe")
             first["state"]["mind_mode"]["mode"] = "bypass_all"      # what a reader does to what it was handed
             again = loaded.request("shell", "app.describe")
+            handed_again = again["state"]["mind_mode"]["mode"]
+            again["state"]["mind_mode"]["mode"] = "bypass_all"      # and to a reading that was handed out from the memo
+            third = loaded.request("shell", "app.describe")["state"]["mind_mode"]["mode"]
             kept_one = shell.count(None, "app.describe") == 1
         finally:
             mcp._CAPTURE.memo = None
     check("S3 the second question was answered from the reading (the test is not vacuous)", kept_one, shell.asked)
     check("S3 a reading handed out and changed is not what the next question gets",
-          again["state"]["mind_mode"]["mode"] == "auto", again["state"]["mind_mode"])
+          handed_again == "auto" and third == "auto", (handed_again, third))
 
     # no lock at all: two questions at once must not read each other's stdin
     everything_reset()

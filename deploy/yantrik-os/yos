@@ -329,7 +329,9 @@ def shell_peer_problem(sock, path):
         return None
     door = os.environ.get("YANTRIK_MIND_RUN", "").strip()
     if door and os.path.dirname(os.path.realpath(path)) == os.path.realpath(door):
-        return door_peer_problem(sock, path, door)
+        problem = door_peer_problem(sock, path, door)
+        _BOUND.peer_is_shell = problem is None
+        return problem
     try:
         creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         pid = struct.unpack("3i", creds)[0]
@@ -339,6 +341,7 @@ def shell_peer_problem(sock, path):
                 "was sent to it" % (path, e))
     name = os.path.basename(exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe)
     if name in SHELL_BINARIES:
+        _BOUND.peer_is_shell = True
         return None
     return ("the process answering as the shell at %s is %s (pid %d), not the desktop's own "
             "yantrik-ui, so nothing was sent to it. Something else has the shell's name; the "
@@ -422,6 +425,7 @@ def open_socket(path, timeout):
     """Connect to `path`, and when it is the shell's, make sure the shell is who answers; when it
     is a Mind's own window, make sure the shell's own child is."""
     timeout = bounded(timeout)
+    _BOUND.peer_is_shell = False        # set by the check below, on this connection, and by nothing else
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -728,11 +732,10 @@ def request(name, method, params=None, timeout=40, waited=False):
         if not buf:
             raise Unreachable("%s closed the connection without answering" % name)
         reply = json.loads(buf)
-        # Which socket this answer came over, as the connection knows it: `open_socket` has just made
-        # the peer check on the shell's, so an answer over that one is the shell's, and an answer over
-        # any other path (`app-yantrik.sock` answers to the shell's other name) is not, whatever the
-        # caller named. A caller that shares a reading asks this, never the name.
-        _BOUND.answered_by_shell = os.path.basename(os.path.realpath(path)) == SHELL_SOCKET
+        # Whether the shell answered, as the peer check found on this very connection (`open_socket`).
+        # Never from the path: whoever answers can move its own socket file while it does, and point
+        # its name at the shell's. A caller that shares a reading asks this, never the name.
+        _BOUND.answered_by_shell = _BOUND.peer_is_shell
         if "error" in reply:
             if method == "app.describe" and no_describe(reply):
                 # Not a surface at all. When an app of that name is declared, this is the service
