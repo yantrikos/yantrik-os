@@ -374,3 +374,55 @@ mod nested_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// #1903: a whole path in `name` is split by `control_files_cursor::make_target`, then the worker
+/// judges the folder as it judges a `parent`. These run the split and the worker together.
+#[cfg(test)]
+mod path_in_name_tests {
+    use super::*;
+    use crate::control_files_cursor::{make_target, Make};
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yantrik-files-pathname-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    fn run(home: &std::path::Path, name: &str) -> Result<Value, String> {
+        let _home = crate::test_home::Home::at(home);
+        match make_target(&json!({ "name": name }), false, "~", home)? {
+            Make::In { dir, name, .. } => make_text_checked(&dir, &name, "hi", home),
+            Make::Levels(_) => unreachable!("a file is never made in levels"),
+        }
+    }
+
+    #[test]
+    fn a_path_in_name_makes_the_file_where_a_parent_would() {
+        let home = scratch("ok");
+        std::fs::create_dir(home.join("sub")).unwrap();
+        for name in ["~/x.txt".to_string(), "~/sub/y.txt".to_string(), format!("{}/z.txt", home.display())] {
+            assert_eq!(run(&home, &name).unwrap()["kind"], "file", "{name}");
+        }
+        assert_eq!(std::fs::read_to_string(home.join("sub/y.txt")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_path_in_name_is_refused_as_a_parent_is() {
+        let root = scratch("refused");
+        let home = root.join("home");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(home.join(".config")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("out")).unwrap();
+        std::fs::write(home.join("there.txt"), "precious").unwrap();
+        assert!(run(&home, "~/.config/x").is_err(), "a hidden folder");
+        assert!(run(&home, "~/../other/x").is_err(), "..");
+        assert!(run(&home, "~/out/x").is_err(), "a link out of the home");
+        assert!(!outside.join("x").exists());
+        let again = run(&home, "~/there.txt").unwrap();
+        assert!(again.get("existed").is_some() && again.get("created").is_none());
+        assert_eq!(std::fs::read_to_string(home.join("there.txt")).unwrap(), "precious", "never replaced");
+        assert!(run(&home, "/etc/x").is_err(), "outside the home");
+    }
+}
