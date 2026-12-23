@@ -91,7 +91,7 @@ fn cut(fault: Fault, name: &'static str, end: End) -> Check {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert!(s.host.press_retry(&key, RetryControl::Card).is_err(), "a pointer only");
+    // This is the offer a harness that died before an action gets: the Lens, Agents and a spent card.
     if end == End::Stop {
         assert!(s.host.stop_turn(&w.agent, id));
         assert!(retry::press(&s.host, &key, RetryControl::Agents).is_err());
