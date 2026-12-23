@@ -171,7 +171,10 @@ def recalled(text: str, now: Optional[float] = None) -> str:
             when, order = "no date kept", 0.0
         sure = row.get("confidence")
         unsure = ", less sure" if isinstance(sure, (int, float)) and sure < UNSURE_BELOW else ""
-        found.append((order, "- %s [%s%s; id %s]" % (" ".join(words.split()), when, unsure, row.get("rid") or row.get("id") or "?")))
+        # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
+        # model asked to forget a memory as a belief and was refused (541, 23 December).
+        key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % (row.get("rid") or row.get("id") or "?")
+        found.append((order, "- %s [%s%s; %s]" % (" ".join(words.split()), when, unsure, key)))
     found.sort(key=lambda r: -r[0])
     return "\n".join(line for _, line in found[:RECALL_ROWS]) or "Nothing about this in memory."
 

@@ -509,8 +509,8 @@ class Recalled(unittest.TestCase):
         old = {"kind": "memory", "rid": "r1", "text": "The retreat is in Lisbon.", "created_at": self.NOW - 86400 * 3}
         new = {"kind": "memory", "rid": "r2", "text": "The retreat is in Porto,\n not Lisbon.", "created_at": self.NOW - 1200}
         self.assertEqual(self.text(old, new).splitlines(), [
-            "- The retreat is in Porto, not Lisbon. [said Wednesday 23 December 2026, 20:40 (today); id r2]",
-            "- The retreat is in Lisbon. [said Sunday 20 December 2026, 21:00 (3 days ago); id r1]"])
+            "- The retreat is in Porto, not Lisbon. [said Wednesday 23 December 2026, 20:40 (today); kind memory, target r2]",
+            "- The retreat is in Lisbon. [said Sunday 20 December 2026, 21:00 (3 days ago); kind memory, target r1]"])
 
     def test_yesterday_is_the_calendars_and_not_twenty_four_hours(self):
         late = {"text": "x", "rid": "r", "created_at": time.mktime((2026, 12, 22, 23, 50, 0, 0, 0, -1))}
@@ -518,7 +518,7 @@ class Recalled(unittest.TestCase):
 
     def test_a_belief_in_milliseconds_and_an_unsure_one(self):
         belief = {"kind": "belief", "id": "b1", "statement": "Likes tea.", "confidence": 0.4, "updated_ms": (self.NOW - 60) * 1000}
-        self.assertEqual(self.text(belief), "- Likes tea. [said Wednesday 23 December 2026, 20:59 (today), less sure; id b1]")
+        self.assertEqual(self.text(belief), "- Likes tea. [said Wednesday 23 December 2026, 20:59 (today), less sure; kind belief]")
 
     def test_ten_at_most_odd_rows_left_out_and_nothing_is_said_plainly(self):
         self.assertEqual(len(self.text(*[{"text": "t%d" % i, "rid": str(i), "created_at": self.NOW - i} for i in range(15)]).splitlines()), 10)
@@ -564,6 +564,13 @@ class Wiring(unittest.TestCase):
         self.assertEqual(yantrik_mind.DETAIL, "yantrik-gateway:picked")
         with open(yantrik_mind.__file__, encoding="utf-8") as f:
             self.assertIn("detail=DETAIL", f.read())
+
+    def test_a_front_with_a_file_missing_does_not_attach(self):
+        with mock.patch.object(yantrik_mind, "refuse_unless_the_mind", lambda: None), \
+                mock.patch.object(yantrik_mind, "_voice", side_effect=FileNotFoundError("voice.txt")), \
+                mock.patch.object(yantrik_mind, "Harness") as harness:
+            self.assertEqual(yantrik_mind.main([]), 3)
+        harness.assert_not_called()
 
     def test_the_manifest_ships_with_the_front(self):
         here = os.path.dirname(support.__file__)
