@@ -113,6 +113,7 @@ import stat
 import statistics
 import struct
 import sys
+import threading
 import time
 
 # yos_web.py ships beside this file (/opt/yantrik/bin): found from wherever yos itself was loaded.
@@ -328,7 +329,9 @@ def shell_peer_problem(sock, path):
         return None
     door = os.environ.get("YANTRIK_MIND_RUN", "").strip()
     if door and os.path.dirname(os.path.realpath(path)) == os.path.realpath(door):
-        return door_peer_problem(sock, path, door)
+        problem = door_peer_problem(sock, path, door)
+        _BOUND.peer_is_shell = problem is None
+        return problem
     try:
         creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         pid = struct.unpack("3i", creds)[0]
@@ -338,6 +341,7 @@ def shell_peer_problem(sock, path):
                 "was sent to it" % (path, e))
     name = os.path.basename(exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe)
     if name in SHELL_BINARIES:
+        _BOUND.peer_is_shell = True
         return None
     return ("the process answering as the shell at %s is %s (pid %d), not the desktop's own "
             "yantrik-ui, so nothing was sent to it. Something else has the shell's name; the "
@@ -420,6 +424,8 @@ def window_peer_problem(sock, path, windows=None):
 def open_socket(path, timeout):
     """Connect to `path`, and when it is the shell's, make sure the shell is who answers; when it
     is a Mind's own window, make sure the shell's own child is."""
+    timeout = bounded(timeout)
+    _BOUND.peer_is_shell = False        # set by the check below, on this connection, and by nothing else
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -427,7 +433,12 @@ def open_socket(path, timeout):
     except BaseException:
         s.close()
         raise
-    problem = shell_peer_problem(s, path) or window_peer_problem(s, path)
+    problem = shell_peer_problem(s, path)
+    by_shell = _BOUND.peer_is_shell
+    # The window check asks the shell itself, over a connection of its own that sets the same mark: this
+    # connection's own answer is put back last.
+    problem = problem or window_peer_problem(s, path)
+    _BOUND.peer_is_shell = by_shell and not problem
     if problem:
         s.close()
         raise Unreachable(problem)
@@ -552,7 +563,7 @@ def still_starting(name, surface):
     while time.time() < deadline:
         if is_up(name):
             return True
-        time.sleep(0.25)
+        bounded_sleep(0.25)
     raise Unreachable(
         "%s is open but still starting: its window is on the desktop and it has not answered for "
         "%d s. Nothing needs opening again — describe %s again in a few seconds."
@@ -596,6 +607,74 @@ def shell_screen_text(name):
             "for you; the person's view is theirs." % key)
 
 
+# A caller that runs `yos`'s commands in its own process (the MCP bridge's questions) gives the
+# thread a time it must be done by, so the socket limits below are the smaller of yos's own and the
+# time that caller has left, exactly as a killed child would have been.
+_BOUND = threading.local()
+# The most a reply may be, for a caller that holds its questions to a time. A reply of any size is
+# read by a program; a caller that reads in its own process and keeps nothing a program would have
+# lost reads at most this, and a line over it is a failed question, never a cut answer read as whole.
+# The shell's whole description is tens of kilobytes on a busy desktop (`yos-mcp-selftest-describe-budget.py`
+# sizes it); this is about a hundred times that.
+BOUND_REPLY_MAX = 4 * 1024 * 1024
+
+
+def bound_calls(until, start_deadline=None):
+    """Hold every request of this thread to the monotonic time `until` (None: no bound), and give it
+    `start_deadline` (seconds since the epoch) as the one a caller that has waited already handed on."""
+    _BOUND.until = until
+    _BOUND.start_deadline = start_deadline
+
+
+def in_bridge():
+    """Whether this thread's questions are held to a time: asked in the MCP bridge's own process, by the
+    guard of an act, where nothing may wait on a person."""
+    return getattr(_BOUND, "until", None) is not None
+
+
+def bounded(timeout):
+    until = getattr(_BOUND, "until", None)
+    if until is None:
+        return timeout
+    left = until - time.monotonic()
+    if left <= 0:
+        raise Unreachable("the time given for this call ran out")
+    return min(timeout, left)
+
+
+def bounded_sleep(seconds):
+    """`time.sleep`, which a bound ends: nothing sleeps past the time the question was given."""
+    until = getattr(_BOUND, "until", None)
+    if until is None:
+        time.sleep(seconds)
+        return
+    left = until - time.monotonic()
+    if left <= 0:
+        raise Unreachable("the time given for this call ran out")
+    time.sleep(min(seconds, left))
+
+
+def read_reply(s):
+    """One line off the socket. Held to the question's one deadline, from its start: every `recv` gets what
+    is left of it, never a fresh timeout, so a socket that sends a byte at a time cannot hold it. And to
+    BOUND_REPLY_MAX, which a longer reply fails."""
+    until = getattr(_BOUND, "until", None)
+    buf = b""
+    while not buf.endswith(b"\n"):
+        if until is not None:
+            left = until - time.monotonic()
+            if left <= 0:
+                raise Unreachable("the time given for this call ran out")
+            s.settimeout(left)
+        chunk = s.recv(1 << 20)
+        if not chunk:
+            break
+        buf += chunk
+        if until is not None and len(buf) > BOUND_REPLY_MAX:
+            raise Unreachable("the reply was larger than %d bytes, so it was not read" % BOUND_REPLY_MAX)
+    return buf
+
+
 def request(name, method, params=None, timeout=40, waited=False):
     """One JSON-RPC round trip. One line in, one line out.
 
@@ -614,6 +693,8 @@ def request(name, method, params=None, timeout=40, waited=False):
     A caller with no token (the person's own tools, in the person's namespace) goes direct, checked
     by `window_peer_problem`.
     """
+    timeout = bounded(timeout)
+    _BOUND.answered_by_shell = False
     if method in ("app.describe", "app.act") and _MIND_WINDOW.match(str(name or "")):
         token = ((params or {}).get("agent_token") or _token_from_environment() or "").strip()
         if token:
@@ -649,16 +730,17 @@ def request(name, method, params=None, timeout=40, waited=False):
             raise Unreachable(
                 "%s is not readable by this user — perception runs as root; try sudo" % path)
         s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}) + "\n").encode())
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(1 << 20)
-            if not chunk:
-                break
-            buf += chunk
-        s.close()
+        try:
+            buf = read_reply(s)
+        finally:
+            s.close()
         if not buf:
             raise Unreachable("%s closed the connection without answering" % name)
         reply = json.loads(buf)
+        # Whether the shell answered, as the peer check found on this very connection (`open_socket`).
+        # Never from the path: whoever answers can move its own socket file while it does, and point
+        # its name at the shell's. A caller that shares a reading asks this, never the name.
+        _BOUND.answered_by_shell = _BOUND.peer_is_shell
         if "error" in reply:
             if method == "app.describe" and no_describe(reply):
                 # Not a surface at all. When an app of that name is declared, this is the service
@@ -711,6 +793,7 @@ def through_the_shell(name, method, params, token, timeout):
     answered = (reply.get("result") or {}).get("reply") if isinstance(reply, dict) else None
     if not isinstance(answered, dict):
         raise Unreachable("%s is not open for you: the shell did not carry the call" % name)
+    _BOUND.answered_by_shell = False    # carried by the shell, said by the window
     return answered
 
 
@@ -889,7 +972,7 @@ def started_on_demand(name, wait=2.0, token=None):
     while time.time() < deadline:
         if is_up(name):
             return True
-        time.sleep(0.1)
+        bounded_sleep(0.1)
     return False
 
 
@@ -1010,6 +1093,9 @@ def refuse_start(said, acting, failed):
 
 def carried_deadline():
     """The deadline a caller that has waited already handed on, as seconds since the epoch."""
+    given = getattr(_BOUND, "start_deadline", None)
+    if given is not None:
+        return given     # a caller in this process hands it on here, never through the environment
     try:
         return float(os.environ.get(START_DEADLINE_ENV, ""))
     except ValueError:
@@ -1022,7 +1108,7 @@ def start_framework_app(name, method, token=None, clock=None, pause=None):
     `name` is nothing that starts on demand; raises `StartRefused` otherwise, and the call is not
     made. The bound is of the whole wait: an app that answers after it is not called."""
     clock = clock or time.time
-    pause = pause or time.sleep
+    pause = pause or bounded_sleep
     if method not in ("app.describe", "app.act"):
         return
     surface = declared_surface(name)
@@ -1099,12 +1185,7 @@ def _describable(path, timeout=2.0):
         return True
     try:
         s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"app.describe","params":{}}\n')
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(1 << 20)
-            if not chunk:
-                break
-            buf += chunk
+        buf = read_reply(s)
         return not no_describe(json.loads(buf))
     except (OSError, ValueError):
         return True
@@ -1130,12 +1211,7 @@ def _one_line(path):
         return ""
     try:
         s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"app.describe","params":{}}\n')
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(1 << 20)
-            if not chunk:
-                break
-            buf += chunk
+        buf = read_reply(s)
         return (json.loads(buf).get("result") or {}).get("summary", "")
     except (OSError, ValueError):
         return ""
@@ -1152,12 +1228,7 @@ def _window_owner(path):
         return ""
     try:
         s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"app.describe","params":{}}\n')
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(1 << 20)
-            if not chunk:
-                break
-            buf += chunk
+        buf = read_reply(s)
         owner = ((json.loads(buf).get("result") or {}).get("state") or {}).get("window_owner", "")
         return owner if isinstance(owner, str) and len(owner) <= 40 else ""
     except (OSError, ValueError):
@@ -1905,7 +1976,9 @@ def cmd_act(argv):
     except Unreachable as e:
         # A refusal for want of a grant is a question, not an ending — unless the caller said
         # it would do its own asking, or already brought a grant that did not hold.
-        if GRANT_MARK not in str(e) or no_ask or grant:
+        # A question a caller asks in its own process (`in_bridge`) is never turned into a card and a wait: the
+        # refusal is the answer, as `--no-ask` would give it.
+        if GRANT_MARK not in str(e) or no_ask or grant or in_bridge():
             die(plain(e) if GRANT_MARK in str(e) else str(e))
         reply = act_after_asking(target, action, params, str(e))
     if full:
@@ -2172,12 +2245,7 @@ def request_service(name, method, params=None, timeout=40):
                 # Whoever listens is not running as the person: nothing is written to it.
                 raise Unreachable("the process answering at %s is not the person's own, so nothing was sent to it" % path)
             s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}) + "\n").encode())
-            buf = b""
-            while not buf.endswith(b"\n"):
-                chunk = s.recv(1 << 20)
-                if not chunk:
-                    break
-                buf += chunk
+            buf = read_reply(s)
         if not buf:
             raise Unreachable("the %s service closed the connection without answering" % name)
         reply = json.loads(buf)
@@ -2872,12 +2940,7 @@ def rpc(path, method, params=None, timeout=10, request_id=1):
         if params is not None:
             line["params"] = params
         s.sendall((json.dumps(line) + "\n").encode())
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = s.recv(1 << 20)
-            if not chunk:
-                break
-            buf += chunk
+        buf = read_reply(s)
     finally:
         s.close()
     if not buf:
@@ -3696,17 +3759,24 @@ def refused_while_private(argv):
     return bool(agent or (argv and argv[0] in PRIVATE_REFUSES)) and private_now()
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+def run(argv):
+    """`yos <argv>` (argv without the program): the one place a command line becomes a command, so
+    a caller that runs yos in its own process refuses, in the same order and words, what a process
+    would: help, the Private refusal, an unknown command."""
+    if len(argv) < 1 or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return
-    if refused_while_private(sys.argv[1:]):
+    if refused_while_private(argv):
         print(PRIVACY_REFUSAL)
         sys.exit(3)
-    command = COMMANDS.get(sys.argv[1])
+    command = COMMANDS.get(argv[0])
     if command is None:
-        die("unknown command %r; try one of: %s" % (sys.argv[1], ", ".join(COMMANDS)))
-    command(sys.argv[2:])
+        die("unknown command %r; try one of: %s" % (argv[0], ", ".join(COMMANDS)))
+    command(argv[1:])
+
+
+def main():
+    run(sys.argv[1:])
 
 
 if __name__ == "__main__":
