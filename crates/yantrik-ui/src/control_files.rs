@@ -195,7 +195,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // point; the result says where it went so a caller is not surprised the next describe
             // is not the file browser. A web page, an SVG or a PDF leaves it for the browser
             // window instead (#233), so the description names that too.
-            Action::new("files_open", "Open a file (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows")
+            Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. A mind is refused for every file, with the act of its own that opens that one")
                 .arg(Param::text("path").describe("The file's whole path: ~/site/index.html or /home/<user>/site/index.html. Touches nobody's screen").optional())
                 .arg(Param::text("name").describe("A whole path as above, or a file name shown in the current listing").optional())
                 .arg(Param::text("parent").describe("The folder `name` is in").optional())
@@ -215,20 +215,15 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // comes up over a waiting card (card_watch). First, so a refusal leaves even the
                 // screen where it was.
                 crate::card_watch::hold_windows("files_open")?;
-                let for_mind = matches!(crate::mind_view::requester_now(), crate::mind_view::Requester::Mind(_));
+                let for_mind = mind::a_mind_is_calling();
                 // A whole path: every check, then the launch by that path, and the person's
                 // screen is neither read nor moved (a Mind's never is).
                 let (answer, app) = if let Some(whole) = whole {
-                    let action = files_open::check(&whole, for_mind, &home, &crate::apps::Catalogue::shared().get())?;
+                    let action = files_open::check(&whole, for_mind, &home, &crate::apps::Catalogue::shared().get(), &crate::mime_dispatch::MimeDefaults::read())?;
                     let app = crate::mime_dispatch::app_name(&action);
                     crate::running::clear_launch_failure(&app);
                     crate::wire::open_with::launch(&action, &whole.name, &whole.full, if for_mind { None } else { Some(&ui) });
-                    let answer = serde_json::json!({
-                        "opened": whole.name,
-                        "path": whole.full.display().to_string(),
-                        "app": app,
-                        "screen": crate::control::screen_name(ui.get_current_screen()),
-                    });
+                    let answer = files_open::answered(&whole, &app, for_mind, || crate::control::screen_name(ui.get_current_screen()));
                     (answer, app)
                 } else {
                     let name = args["name"].as_str().unwrap_or_default().to_string();
@@ -256,7 +251,10 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     // saying `opened` for a launch that was refused (PR #582 review, S5).
                     crate::running::clear_launch_failure(&app);
                     ui.invoke_file_open(name.clone().into());
-                    let answer = serde_json::json!({ "opened": name, "app": app, "screen": crate::control::screen_name(ui.get_current_screen()) });
+                    let mut answer = serde_json::json!({ "opened": name, "app": app });
+                    if !for_mind {
+                        answer["screen"] = serde_json::json!(crate::control::screen_name(ui.get_current_screen()));
+                    }
                     (answer, app)
                 };
                 if !for_mind {
@@ -419,7 +417,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             "Find files by name: under a folder (the home by default), names that hold all the `words`, any order, \
              ignoring case, spaces, - and _ and the extension. Newest first, at most 20, each with its whole path \
              and date (`more` when cut). Hidden folders are not entered; the answer says if a bound on entries or \
-             time stopped it early. Names only, no contents. Then files_open with the whole `path`",
+             time stopped it early. Names only, no contents. Then open a text file with the editor's own `open` and the whole `path`",
         )
         .risk("safe")
         .arg(Param::text("words").describe("Part of the name, like \"lighthouse trip\""))

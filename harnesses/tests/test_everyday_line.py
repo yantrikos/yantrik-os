@@ -21,7 +21,7 @@ import yantrik_pi  # noqa: E402
 BRIDGE = Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp"
 STEERING = Path(__file__).resolve().parents[1] / "hermes" / "steering.py"
 NAMES = ("open_app", "set_volume", "set_brightness", "new_note", "add_event", "files_new_folder", "files_new_file",
-         "files_find", "files_open")
+         "files_find")
 
 
 class EverydayLineTests(unittest.TestCase):
@@ -41,6 +41,17 @@ class EverydayLineTests(unittest.TestCase):
             self.assertIn(name, yantrik_harness.EVERYDAY_LINE)
         self.assertIn("read a value again", yantrik_harness.EVERYDAY_LINE)
         self.assertLessEqual(len(yantrik_harness.EVERYDAY_LINE.split(". ")), 12)
+
+    def test_a_text_file_is_found_then_opened_by_the_editors_own_open(self):
+        # A mind is refused `files_open` for every kind of file (agent_verdict, #942 #953 #978), so
+        # the line must not send it there; the editor's own `open {path}` is the act that works.
+        line = yantrik_harness.EVERYDAY_LINE
+        self.assertIn("files_find words, then `editor`: open path", line)
+        self.assertNotIn("files_open", line)
+        for text in (yantrik_pi.DESKTOP_PROMPT, yantrik_deepseek.SYSTEM_PROMPT, yantrik_openclaw.DESKTOP_PROMPT):
+            self.assertNotIn("files_open path", text)
+        self.assertNotIn("files_open", STEERING.read_text().split("PLATFORM_HINT")[1].split(")\n")[0])
+        self.assertNotIn("files_open", BRIDGE.read_text().split("EVERYDAY_DOOR = (")[1].split(")\n")[0])
 
     def test_the_bridge_says_the_same_sentence(self):
         source = BRIDGE.read_text()

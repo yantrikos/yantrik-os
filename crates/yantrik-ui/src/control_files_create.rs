@@ -632,10 +632,17 @@ mod text_tests {
             include_str!("control_files.rs"),
         ]
         .concat();
-        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file", "files_find", "files_open"] {
+        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file", "files_find"] {
             assert!(line.contains(name), "{name} is not in the line");
             assert!(shell.contains(&format!("\"{name}\"")), "{name} is not a shell action any more");
         }
+        // A text file is found, then opened by the editor's own `open {path}`: `files_open` is refused to
+        // a mind for every kind (`agent_verdict`), so the line never names it.
+        assert!(line.contains("`editor`: open path") && !line.contains("files_open"), "{line}");
+        let editor = include_str!("../../../apps/text-editor/src/intents/documents.rs");
+        let open = &editor[editor.find("\"open\",").expect("the editor's open act")..];
+        assert!(open[..open.find("add(").unwrap()].contains("\"path\""), "the editor's `open` takes `path`");
+        assert!(include_str!("../../../crates/yantrik-ipc-contracts/src/framework_apps.rs").contains("\"editor\", \"Editor\""), "`editor` is the editor's surface id");
         for arg in ["level", "name", "text", "words", "path"] {
             assert!(shell.contains(&format!("Param::text(\"{arg}\")")) || shell.contains(&format!("Param::integer(\"{arg}\")")), "{arg}");
         }

@@ -529,7 +529,7 @@ FILES_DOOR = ("To make, rename or list files and folders, or to write a new text
 # The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
 EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
                "front of the person; do not show or launch it again), set_volume level, set_brightness "
-               "level, files_new_folder name, files_new_file name, files_find words, then files_open path. "
+               "level, files_new_folder name, files_new_file name, files_find words, then `editor`: open path (a text file). "
                "`notes`: new_note title, text. `calendar`: "
                "add_event title, start, end. The desktop changes between messages: read a value again "
                "before saying it is already so.")

@@ -66,21 +66,37 @@ pub fn may_open_in_default_app(
     agent_verdict(action, installed)
 }
 
-/// [`may_open_in_default_app`] for a caller who is not the person.
-pub fn agent_verdict(
-    action: &crate::mime_dispatch::FileAction,
-    installed: &[crate::apps::DesktopEntry],
-) -> Result<(), String> {
+/// The handler the one MIME rule picked, as the rule that refuses a mind names it.
+fn handler_of(action: &crate::mime_dispatch::FileAction) -> yantrik_shell_core::agent_open::Handler<'_> {
     use crate::mime_dispatch::FileAction;
-    use yantrik_shell_core::agent_open::{may_open_file, Handler};
-    let handler = match action {
+    use yantrik_shell_core::agent_open::Handler;
+    match action {
         FileAction::ImageViewer => Handler::ImageViewer,
         FileAction::TextEditor => Handler::TextEditor,
         FileAction::MediaPlayer => Handler::MediaPlayer,
         FileAction::Browser => Handler::Browser,
         FileAction::DesktopApp(id) => Handler::Desktop(id),
-    };
-    may_open_file(handler, installed)
+    }
+}
+
+/// [`may_open_in_default_app`] for a caller who is not the person.
+pub fn agent_verdict(
+    action: &crate::mime_dispatch::FileAction,
+    installed: &[crate::apps::DesktopEntry],
+) -> Result<(), String> {
+    yantrik_shell_core::agent_open::may_open_file(handler_of(action), installed)
+}
+
+/// [`agent_verdict`] for a file named by its whole path (`files_open`): the same verdict, never
+/// looser, and the refusal is the one sentence that names the act of the mind's own that opens
+/// this file, or says the person can open it from Files. `shown` is the path as the caller spelled it.
+pub fn agent_verdict_for_path(
+    action: &crate::mime_dispatch::FileAction,
+    installed: &[crate::apps::DesktopEntry],
+    shown: &str,
+) -> Result<(), String> {
+    agent_verdict(action, installed)
+        .map_err(|_| yantrik_shell_core::agent_open::refusal_for_path(handler_of(action), installed, shown))
 }
 
 /// Refuse a mind launching the app `name` unless it is one of Yantrik's own.

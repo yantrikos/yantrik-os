@@ -5,7 +5,7 @@
 # it, and tests/test_everyday_line.py holds the two together). Said here because a mind that has to
 # look for it spends a model call on the looking, in every new chat (#1882).
 EVERYDAY = (
-    "Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in front of the person; do not show or launch it again), set_volume level, set_brightness level, files_new_folder name, files_new_file name, files_find words, then files_open path. `notes`: new_note title, text. `calendar`: add_event title, start, end. The desktop changes between messages: read a value again before saying it is already so."
+    "Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in front of the person; do not show or launch it again), set_volume level, set_brightness level, files_new_folder name, files_new_file name, files_find words, then `editor`: open path (a text file). `notes`: new_note title, text. `calendar`: add_event title, start, end. The desktop changes between messages: read a value again before saying it is already so."
 )
 
 # What Hermes is told about this desktop (#1070). It steers three things the battery of 2 Nov found
