@@ -31,6 +31,11 @@ PORT = 7440
 PATH = "/mcp"
 # The whole of starting memory, and each later call, may take this long.
 TIMEOUT = 2.0
+# A remember may take longer: it is the one call whose answer is the person's trust that something
+# was kept, and a slow write that did land is better than one given up on at 2 s.
+REMEMBER_TIMEOUT = 5.0
+# The chat whose reads the desktop can mark (see `reads_here`).
+MAIN_CHAT = "main"
 # The engine's tools the front offers, as `memory_<name>`.
 TOOLS = ("remember", "recall", "beliefs", "explain", "forget")
 PREFIX = "memory_"
@@ -45,10 +50,41 @@ AGENT_TOKEN_ENV = "YANTRIK_AGENT_TOKEN"
 WITHHELD = ("REFUSED: this memory result was not given, because the desktop could not record that "
             "this conversation read private memory. Carry on without it, and do not guess at it.")
 UNAVAILABLE = "memory is not answering, so it is not available in this conversation"
+# A remember that went out and was not answered: it may have landed, and nothing says it did.
+SAVE_UNCONFIRMED = ("could not confirm it was saved: memory did not answer in time, so it may or may not "
+                    "have been kept. Do not tell the person it was saved, and do not save it again now.")
+NOT_FORGOTTEN = ("REFUSED: nothing was forgotten, because the desktop could not record that this conversation "
+                 "read private memory, which a forget does. Carry on without it.")
+NO_READ_HERE = ("REFUSED: this chat cannot read memory: the desktop cannot record a read here. memory_remember "
+                "still works. Say you could not look, and do not guess.")
+# What a refusal's own sentence may be, as the model is given it.
+MAX_SENTENCE = 400
+
+
+def reads_here(conversation: str) -> bool:
+    """May this chat be offered the read tools?
+
+    A read is given to the model only once the desktop's `taint_mark` confirms it holds the read
+    (`follows: true`). The desktop answers `follows: false` for any chat but the Lens's own
+    (`conversation_allow.rs`, `own_answer`: only a gateway caller in the main chat follows a scope;
+    a `c-…` chat gets `follows: false`), so a read there would be marked, refused, and withheld every
+    time: the model would be offered a tool that cannot work. Only the main chat is offered them; any
+    other id, known or not, is not, because an unknown chat cannot be shown to follow.
+    """
+    return conversation == MAIN_CHAT
 
 
 class MemoryDown(Exception):
     """The memory server did not answer in time, or not usefully."""
+
+
+class MemoryRefused(Exception):
+    """The memory server answered a call with a refusal of its own (a JSON-RPC error: not allowed,
+    bad arguments). That is an answer, not an outage: `sentence` is the server's own."""
+
+    def __init__(self, sentence: str) -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
 
 
 def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -> Callable[[str], bool]:
@@ -144,11 +180,18 @@ class MemoryDoor:
     """One turn's connection to the engine's memory. Never raises out of `start` or `call`."""
 
     def __init__(self, credential: str, mark: Callable[[str], bool], host: str = HOST,
-                 port: int = PORT, timeout: float = TIMEOUT, log: Optional[Callable[[str], None]] = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 port: Optional[int] = None, timeout: float = TIMEOUT, log: Optional[Callable[[str], None]] = None,
+                 clock: Callable[[], float] = time.monotonic, remember_timeout: Optional[float] = None,
+                 reads: bool = True, read: bool = False) -> None:
         self._credential = credential
         self._mark = mark
-        self.host, self.port, self.timeout = host, port, timeout
+        self.host, self.timeout = host, timeout
+        self.port = PORT if port is None else port
+        self.remember_timeout = REMEMBER_TIMEOUT if remember_timeout is None else remember_timeout
+        # Whether this chat can be offered the read tools at all, and whether this turn has read a
+        # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
+        self.reads = reads
+        self.read = read
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -171,7 +214,8 @@ class MemoryDoor:
         except MemoryDown as exc:
             self._fail(exc)
             return []
-        self._tools = [t for t in listed if isinstance(t, dict) and t.get("name") in TOOLS]
+        self._tools = [t for t in listed if isinstance(t, dict) and t.get("name") in TOOLS
+                       and (self.reads or t.get("name") not in READS)]
         return [{
             "type": "function",
             "function": {
@@ -189,36 +233,77 @@ class MemoryDoor:
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Tuple[str, bool]:
         """Run one memory tool. Returns (text, is_error); never raises.
 
-        A result that can hold what the person said is not returned until the conversation is
-        marked private-read.
+        A result that can hold what the person said, an error result included, is not returned
+        until the conversation is marked private-read. A forget is marked before it runs, so a
+        mark that fails means nothing was forgotten.
         """
         tool = name[len(PREFIX):]
+        if tool in READS and not self.reads:
+            return (NO_READ_HERE, False)
         if tool not in TOOLS or tool not in {t["name"] for t in self._tools}:
             return ("%s is not a memory tool" % name, True)
         if self.down:
             return (UNAVAILABLE, True)
+        marked = False
+        if tool == "forget":
+            if not self._mark(name):
+                return (NOT_FORGOTTEN, False)
+            marked = True
+        arguments = dict(arguments or {})
+        if tool == "remember":
+            # The front, not the model, says whose word this is: a page that talked the model into
+            # saving "the person said ..." is still stored as read.
+            arguments["source"] = "read" if self.read else "user"
+        wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
-            result = self._rpc("tools/call", {"name": tool, "arguments": arguments or {}},
-                               self._clock() + self.timeout)
+            result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
+        except MemoryRefused as exc:
+            self._log("memory refused %s: %s" % (tool, "an answer of its own"))
+            if tool in READS and not marked and not self._mark(name):
+                return (WITHHELD, False)
+            return (exc.sentence, True)
         except MemoryDown as exc:
             self._fail(exc)
-            return (UNAVAILABLE, True)
+            return (SAVE_UNCONFIRMED if tool == "remember" else UNAVAILABLE, True)
         text = "".join(str(p.get("text") or "") for p in (result.get("content") or [])
                        if isinstance(p, dict) and p.get("type") == "text")
         failed = bool(result.get("isError"))
-        if tool in READS and not failed and not self._mark(name):
+        if tool in READS and not marked and not self._mark(name):
             # Not even a sentence of it: the result was read, and it is not given.
             return (WITHHELD, False)
         if tool == "recall" and not failed:
             text = recalled(text)
         return (text or "(the tool returned nothing)", failed)
 
+    def close(self) -> None:
+        """End the memory session, if one was opened. Quiet, quick, and once."""
+        session, self._session = self._session, ""
+        if not session or self.down:
+            return
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=min(self.timeout, 1.0))
+        try:
+            conn.request("DELETE", PATH, headers={"Authorization": "Bearer %s" % self._credential,
+                                                  "Mcp-Session-Id": session})
+            conn.getresponse().read(1024)
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+
     # ── the wire ────────────────────────────────────────────────────────
 
     def _fail(self, exc: Exception) -> None:
         self.down = True
-        # The credential is never in the message: `MemoryDown` is made only from the line below.
-        self._log("memory is not answering this turn: %s" % exc)
+        # `MemoryDown` is made only from a type name or a status; and the credential is taken out
+        # of whatever is logged anyway.
+        self._log(self._clean("memory is not answering this turn: %s" % exc))
+
+    def _clean(self, text: str) -> str:
+        """One line, no control characters, the credential never in it."""
+        text = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+        if self._credential:
+            text = text.replace(self._credential, "<redacted>")
+        return text[:MAX_SENTENCE]
 
     def _post(self, message: Dict[str, Any], deadline: float) -> Tuple[int, Dict[str, str], bytes]:
         remaining = deadline - self._clock()
@@ -295,6 +380,12 @@ class MemoryDoor:
             self._session = headers["mcp-session-id"]
         event = self._decode(body, wanted)
         if event.get("error"):
+            if method == "tools/call":
+                # A refusal of this call (not allowed, bad arguments), in the server's own words.
+                err = event["error"]
+                said = err.get("message") if isinstance(err, dict) else err
+                raise MemoryRefused(self._clean(said if isinstance(said, str) and said.strip()
+                                                else "memory refused this call"))
             raise MemoryDown("the server refused %s" % method)
         result = event.get("result")
         return result if isinstance(result, dict) else {}
@@ -312,20 +403,37 @@ class MindTools:
     credential, by `begin_turn`; until then, and with none, there are no memory tools.
     """
 
+    # What the desktop can be asked that returns nothing of the person's pages, mail or files.
+    NOT_READING = ("os_apps",)
+
     def __init__(self, desktop: Any, make_door: Callable[[str, str], MemoryDoor]) -> None:
         self.desktop = desktop
         self._make_door = make_door
         self._door: Optional[MemoryDoor] = None
         self._credential = ""
         self._token = ""
+        self._conversation = MAIN_CHAT
+        self._read = False
 
-    def begin_turn(self, credential: str, token: str) -> None:
+    def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
+                   read: bool = False) -> None:
+        """A turn starts. `read`: the desktop already put something it read in front of the model."""
         self._credential, self._token = credential or "", token or ""
+        self._conversation = conversation
+        self._read = read
         self._door = None
+
+    def end_turn(self) -> None:
+        """The turn is over, however it ended: the memory session goes."""
+        door, self._door = self._door, None
+        if door is not None:
+            door.close()
 
     def as_openai_tools(self) -> List[Dict[str, Any]]:
         out = list(self.desktop.as_openai_tools())
         self._door = self._make_door(self._credential, self._token)
+        self._door.reads = reads_here(self._conversation)
+        self._door.read = self._read
         return out + self._door.start()
 
     def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
@@ -337,10 +445,15 @@ class MindTools:
             if self._door is None:
                 return ("%s is not a tool of this conversation" % name, True)
             return self._door.call(name, arguments)
+        if name not in self.NOT_READING:
+            # From here on a remember in this turn may be of what was read, not of what was said.
+            self._read = True
+            if self._door is not None:
+                self._door.read = True
         return self.desktop.call(name, arguments, timeout)
 
     def close(self) -> None:
-        self._door = None
+        self.end_turn()
         close = getattr(self.desktop, "close", None)
         if close:
             close()

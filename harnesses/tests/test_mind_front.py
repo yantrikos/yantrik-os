@@ -81,6 +81,13 @@ class Memory:
         self.expect, self.delay, self.sse = expect, delay, sse
         self.bearers = []
         self.calls = []
+        # What a tools/call is answered with: the text, whether it is an error result, or a JSON-RPC
+        # error's message; and what DELETE (the end of a session) has been sent.
+        self.text, self.is_error, self.rpc_error = SECRET_MEMORY, False, None
+        self.deletes = []
+        self.on_call = None
+        self.broken = False
+        self.rpc_error_only = None
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -88,6 +95,12 @@ class Memory:
 
             def log_message(self, *a):
                 pass
+
+            def do_DELETE(self):
+                outer.deletes.append((self.headers.get("Mcp-Session-Id"), self.headers.get("Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -113,8 +126,17 @@ class Memory:
                                         for n in ("remember", "recall", "beliefs", "explain", "forget", "think", "stats")]}
                 else:
                     outer.calls.append((msg["params"]["name"], msg["params"]["arguments"]))
-                    result = {"content": [{"type": "text", "text": SECRET_MEMORY}]}
+                    if outer.on_call:
+                        outer.on_call()
+                    result = {"content": [{"type": "text", "text": outer.text}]}
+                    if outer.is_error:
+                        result["isError"] = True
                 out = json.dumps({"jsonrpc": "2.0", "id": ident, "result": result})
+                if outer.broken and method == "tools/call":
+                    out = "<html>not what a memory server says</html>"
+                if outer.rpc_error is not None and method == "tools/call" \
+                        and outer.rpc_error_only in (None, msg["params"]["name"]):
+                    out = json.dumps({"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": outer.rpc_error}})
                 self.send_response(200)
                 self.close_connection = False
                 if outer.sse:
@@ -160,7 +182,11 @@ with open(%r, "a") as log:
 if mode == "fails":
     sys.stderr.write("the desktop refused it\\n"); sys.exit(1)
 read = json.loads(stdin)["read"]
-if mode == "other-conversation":
+if mode == "exit-1-but-says-so":
+    print(json.dumps({"follows": True, "scope": "a" * 16, "read": [read]})); sys.exit(1)
+elif mode == "unclear":
+    print(json.dumps({"follows": "unclear", "scope": "a" * 16, "read": [read]}))
+elif mode == "other-conversation":
     print(json.dumps({"follows": False}))
 elif mode == "forgot":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": []}))

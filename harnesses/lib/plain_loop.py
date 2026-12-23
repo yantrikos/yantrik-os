@@ -15,9 +15,11 @@ module hands to the panel, to a log or to an exception goes through `redact()` f
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket as _socket
 import sys
+import threading
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,6 +36,17 @@ TOOL_RESULT_CAP = 6_000
 # How a capped result says it was capped. Read as well as written: a truncated `os_describe` is
 # an incomplete list of actions, and the decider must not choose from a list it cannot see all of.
 CUT_MARKER = "… (cut: "
+# What one model reply may hold (#1910): a model that never stops, or a stream with no end to its
+# lines, must not fill the memory of the process that is also the desktop's chat. Each limit ends
+# the reply, says so to the person, and runs nothing from it.
+MAX_REPLY_CHARS = 200_000     # the words of one reply
+MAX_ARGS_CHARS = 100_000      # the arguments of one tool call
+MAX_LINE = 1 << 20            # one line of the stream
+MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
+# No tool of the desktop takes arguments nested deeper than this; a deeper one is a model gone wrong.
+MAX_DEPTH = 24
+# A tool result of an earlier step is shortened to a line once the history is over budget.
+SHRUNK = 200
 # The desktop's model gateway (#673), where a turn's picked `<account>/<model>` can be sent.
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
@@ -67,6 +80,37 @@ def _accrete(current: str, fragment: str) -> str:
 
 
 
+def _too_deep(value: Any, limit: int = MAX_DEPTH) -> bool:
+    """Is `value` nested deeper than `limit`? Without recursion, so no input can break it."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > limit:
+                return True
+            for child in (item.values() if isinstance(item, dict) else item):
+                stack.append((child, depth + 1))
+    return False
+
+
+def _lines(response: Any):
+    """The lines of a stream, none longer than `MAX_LINE`. Raises ValueError for one that is."""
+    readline = getattr(response, "readline", None)
+    if readline is None:
+        for raw in response:
+            if len(raw) > MAX_LINE:
+                raise ValueError("a line of the stream is longer than the limit")
+            yield raw
+        return
+    while True:
+        raw = readline(MAX_LINE + 1)
+        if not raw:
+            return
+        if len(raw) > MAX_LINE:
+            raise ValueError("a line of the stream is longer than the limit")
+        yield raw
+
+
 def _tokens(value: Any) -> Optional[int]:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -92,6 +136,10 @@ class PlainLoop(Handler):
         self._log = log or (lambda m: print("[%s] %s" % (self.label, m), file=sys.stderr))
         self._open = opener or urllib.request.urlopen
         self.messages: List[Dict[str, Any]] = []
+        # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
+        # `self.messages`, and an answer that ends afterwards must land in the list it began with,
+        # not in the new chat's.
+        self._local = threading.local()
         self._context: Optional[str] = None
         # What the person picked for this turn (#673): a model and an effort, used only when this
         # harness talks to the desktop's model gateway, where `<account>/<model>` means something.
@@ -100,6 +148,12 @@ class PlainLoop(Handler):
 
     def log(self, message: str) -> None:
         self._log(redact(message, self.config.secrets))
+
+    @property
+    def history(self) -> List[Dict[str, Any]]:
+        """The chat the turn on this thread is writing to, or the chat as it stands."""
+        mine = getattr(self._local, "messages", None)
+        return self.messages if mine is None else mine
 
     def reset(self) -> None:
         self.messages = []
@@ -138,11 +192,21 @@ class PlainLoop(Handler):
     # ── the loop ────────────────────────────────────────────────────────
 
     def answer(self, turn: Turn) -> None:
+        messages = self.messages
+        self._local.messages = messages
+        try:
+            self._answer(turn, messages)
+        finally:
+            # Whatever ended the turn, no call is left without its result, or the reverse.
+            self._pair(messages)
+            self._local.messages = None
+
+    def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
         self._turn_effort = turn.effort if on_gateway else ""
-        self.messages.append({"role": "user", "content": self.user_content(turn)})
+        messages.append({"role": "user", "content": self.user_content(turn)})
         try:
             schemas = self.tools.as_openai_tools()
         except Exception as exc:
@@ -163,33 +227,39 @@ class PlainLoop(Handler):
             if calls:
                 message["tool_calls"] = [
                     {"id": c["id"], "type": "function",
-                     "function": {"name": c["name"], "arguments": c["arguments"]}}
+                     "function": {"name": c["name"],
+                                  # The model's own words, which can hold the key it was shown.
+                                  "arguments": redact(c["arguments"], self.config.secrets)}}
                     for c in calls
                 ]
-            self.messages.append(message)
+            messages.append(message)
             if not calls:
-                self._trim()
+                self._trim(messages)
                 return
             self._run_tools(turn, calls)
-            self._trim()
+            self._trim(messages)
 
         turn.emit(("\n\n" if turn.said_anything else "")
                   + "(stopped after %d steps without finishing. Ask again, more narrowly, or "
                     "say /new to start over.)" % self.config.max_steps)
 
     def _run_tools(self, turn: Turn, calls: List[Dict[str, str]]) -> None:
+        messages = self.history
         for call in calls:
             try:
                 args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
                 if not isinstance(args, dict):
                     raise ValueError("arguments must be a JSON object")
-            except ValueError as exc:
+                if _too_deep(args):
+                    raise ValueError("arguments nested too deeply")
+            except (ValueError, RecursionError) as exc:
                 # The model's own output was malformed. Told plainly, in the tool result, so the
                 # next step can fix it — this is not a desktop failure and must not read like one.
-                self.messages.append({
+                why = "nested too deeply" if isinstance(exc, RecursionError) else exc
+                messages.append({
                     "role": "tool", "tool_call_id": call["id"], "name": call["name"],
                     "content": "the arguments were not valid JSON (%s); send them again as a "
-                               "JSON object" % exc,
+                               "JSON object" % why,
                 })
                 # A card, so the pane shows a call that was asked for and never ran; no trail
                 # line, because nothing touched the desktop.
@@ -202,14 +272,14 @@ class PlainLoop(Handler):
             # arguments whole, a click away in the agent's own pane.
             turn.tool_start(call["id"], call["name"], tool_target(call["name"], args), args)
             if turn.cancelled.is_set():
-                self.messages.append({
+                messages.append({
                     "role": "tool", "tool_call_id": call["id"], "name": call["name"],
                     "content": "not run: the person said /stop",
                 })
                 turn.tool_end(call["id"], False, "not run: stopped")
                 continue
             text, is_error = self.tools.call(call["name"], args)
-            self.messages.append(self._result(call["id"], call["name"], text, is_error))
+            messages.append(self._result(call["id"], call["name"], text, is_error))
             self._settle(turn, call["id"], text, is_error)
 
     def _settle(self, turn: Turn, call_id: str, text: str, is_error: bool) -> None:
@@ -231,13 +301,11 @@ class PlainLoop(Handler):
 
     # ── one request ─────────────────────────────────────────────────────
 
-    # ── one request ─────────────────────────────────────────────────────
-
     def _payload(self, schemas: List[Dict[str, Any]],
                  tool_choice: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         body: Dict[str, Any] = {
             "model": self._turn_model or self.config.model,
-            "messages": [{"role": "system", "content": self._system()}] + self.messages,
+            "messages": [{"role": "system", "content": self._system()}] + self.history,
             "stream": True,
         }
         if self._turn_effort:
@@ -282,9 +350,17 @@ class PlainLoop(Handler):
         order: List[Any] = []
         usage: Optional[Dict[str, Any]] = None
         model = self.config.model
+        # Why this reply did not arrive whole, if it did not: nothing it asked for is run.
+        cut = ""
+        finished = False
+        received = 0
         try:
-            for raw in response:
+            for raw in _lines(response):
                 if turn.cancelled.is_set():
+                    break
+                received += len(raw)
+                if received > MAX_STREAM_BYTES:
+                    cut = "longer than the limit"
                     break
                 line = raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else str(raw).strip()
                 if not line or line.startswith(":"):
@@ -293,10 +369,11 @@ class PlainLoop(Handler):
                     continue
                 payload = line[5:].strip()
                 if payload == "[DONE]":
+                    finished = True
                     break
                 try:
                     event = json.loads(payload)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(event, dict):
                     continue
@@ -312,6 +389,10 @@ class PlainLoop(Handler):
                 if event.get("model"):
                     model = str(event["model"])
                 for choice in (event.get("choices") or []):
+                    if not isinstance(choice, dict):
+                        continue
+                    if choice.get("finish_reason"):
+                        finished = True
                     delta = choice.get("delta") or {}
                     # Reasoning is the model talking to itself. It is not the answer, and in the
                     # text it reads as the mind rambling — so it goes beside the answer as a
@@ -326,8 +407,12 @@ class PlainLoop(Handler):
                         # echoes the Authorization header back would otherwise put the key in
                         # the history and send it on to every later request and any log of it.
                         piece = redact(piece, self.config.secrets)
-                        turn.emit(piece)
-                        content += piece
+                        room = MAX_REPLY_CHARS - len(content)
+                        if len(piece) > room:
+                            piece, cut = piece[:max(room, 0)], "longer than the limit"
+                        if piece:
+                            turn.emit(piece)
+                            content += piece
                     for call in (delta.get("tool_calls") or []):
                         index = call.get("index", len(order))
                         if index not in pending:
@@ -338,6 +423,16 @@ class PlainLoop(Handler):
                         fn = call.get("function") or {}
                         slot["name"] = _accrete(slot["name"], str(fn.get("name") or ""))
                         slot["arguments"] += str(fn.get("arguments") or "")
+                        if len(slot["arguments"]) > MAX_ARGS_CHARS:
+                            cut = "longer than the limit"
+                if cut:
+                    break
+        except ValueError:
+            cut = "longer than the limit"
+        except (OSError, http.client.HTTPException) as exc:
+            # The connection went in the middle of the reply (a reset, a timeout, a short read).
+            cut = "cut off"
+            self.log("the stream from %s ended early: %s" % (self.config.host, type(exc).__name__))
         finally:
             try:
                 response.close()
@@ -348,13 +443,23 @@ class PlainLoop(Handler):
             turn.usage(model=model, input_tokens=_tokens(usage.get("prompt_tokens")),
                        output_tokens=_tokens(usage.get("completion_tokens")))
 
-        calls = []
+        calls: List[Dict[str, str]] = []
         for position, index in enumerate(order):
             slot = pending[index]
             if not slot["name"]:
                 continue  # a tool call with no name is nothing we can run
-            slot["id"] = slot["id"] or "call_%d_%d" % (len(self.messages), position)
+            slot["id"] = slot["id"] or "call_%d_%d" % (len(self.history), position)
             calls.append(slot)
+        # A call whose reply did not finish is not a call: its arguments may be a part of them, or
+        # none, and `{}` is not what the model meant. Nothing of it runs.
+        if calls and not cut and not finished and not turn.cancelled.is_set():
+            cut = "cut off"
+        if cut:
+            if calls:
+                self.log("a reply %s while it asked for %d tool call(s); none was run" % (cut, len(calls)))
+            calls = []
+            turn.emit(("\n\n" if turn.said_anything else "")
+                      + "(the reply was %s, so what it asked for was not done. Ask again.)" % cut)
         return content, calls
 
     def _http_sentence(self, exc: urllib.error.HTTPError) -> str:
@@ -393,18 +498,93 @@ class PlainLoop(Handler):
 
     # ── history ─────────────────────────────────────────────────────────
 
-    def _trim(self) -> None:
-        """Drop the oldest exchanges when the history gets long.
+    def _trim(self, messages: Optional[List[Dict[str, Any]]] = None) -> None:
+        """Keep the history within its budget without ever losing what the person asked.
 
-        Whole exchanges, from the front, and never leaving a `tool` message at the head with no
-        assistant message asking for it — a history that starts mid-tool-call is rejected by the
-        API, which turns a long conversation into a hard failure rather than a shorter one.
+        In this order, each only while the history is over budget: whole earlier turns, oldest
+        first; then the text of the oldest tool results of this turn, which are shortened where
+        they stand, so a call keeps its result; then whole exchanges of this turn (a call with all
+        its results), oldest first, never the last one. The current turn's user message stays
+        throughout, and so does the pairing: a history that starts mid-tool-call, or holds a call
+        with no result, is rejected by the API and turns a long turn into a hard failure.
         """
+        messages = self.history if messages is None else messages
+
         def size() -> int:
-            return sum(len(json.dumps(m)) for m in self.messages)
+            return sum(len(json.dumps(m)) for m in messages)
 
-        while size() > HISTORY_BUDGET_CHARS and len(self.messages) > 2:
-            self.messages.pop(0)
-            while self.messages and self.messages[0].get("role") in ("tool", "assistant"):
-                self.messages.pop(0)
+        def current() -> int:
+            """Where this turn begins: its user message, the last one there is."""
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i].get("role") == "user":
+                    return i
+            return 0
 
+        # 1. Earlier turns, whole.
+        while size() > HISTORY_BUDGET_CHARS:
+            start = current()
+            if start == 0:
+                break
+            end = next((i for i in range(1, start + 1) if messages[i].get("role") == "user"), start)
+            del messages[:end]
+
+        # 2. This turn's old tool results, shortened in place.
+        if size() > HISTORY_BUDGET_CHARS:
+            exchanges = self._exchanges(messages, current())
+            for first, last in exchanges[:-1]:
+                for m in messages[first + 1:last]:
+                    if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK:
+                        m["content"] = "(cut to make room: %d characters of an earlier result)" % len(m["content"])
+                if size() <= HISTORY_BUDGET_CHARS:
+                    return
+
+        # 3. This turn's old exchanges, whole, but the last.
+        while size() > HISTORY_BUDGET_CHARS:
+            exchanges = self._exchanges(messages, current())
+            if len(exchanges) < 2:
+                break
+            first, last = exchanges[0]
+            del messages[first:last]
+
+    @staticmethod
+    def _exchanges(messages: List[Dict[str, Any]], start: int) -> List[Tuple[int, int]]:
+        """(first, end) of each assistant message after the turn's user message, with the tool
+        results that follow it."""
+        found: List[Tuple[int, int]] = []
+        i = start + 1
+        while i < len(messages):
+            if messages[i].get("role") == "assistant":
+                j = i + 1
+                while j < len(messages) and messages[j].get("role") == "tool":
+                    j += 1
+                found.append((i, j))
+                i = j
+            else:
+                i += 1
+        return found
+
+    @staticmethod
+    def _pair(messages: List[Dict[str, Any]]) -> None:
+        """No call without its result, no result without its call. A call that has none (the turn
+        ended between them) is given one saying so; a result with no call is dropped."""
+        asked = {c["id"] for m in messages if m.get("role") == "assistant" for c in m.get("tool_calls") or []}
+        i = 0
+        while i < len(messages):
+            m = messages[i]
+            if m.get("role") == "tool" and m.get("tool_call_id") not in asked:
+                del messages[i]
+                continue
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                j = i + 1
+                got = set()
+                while j < len(messages) and messages[j].get("role") == "tool":
+                    got.add(messages[j].get("tool_call_id"))
+                    j += 1
+                missing = [c for c in m["tool_calls"] if c["id"] not in got]
+                for c in missing:
+                    messages.insert(j, {"role": "tool", "tool_call_id": c["id"], "name": c["function"]["name"],
+                                        "content": "not run: the turn ended first"})
+                    j += 1
+                i = j
+                continue
+            i += 1

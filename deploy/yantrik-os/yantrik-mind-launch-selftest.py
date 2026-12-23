@@ -188,22 +188,6 @@ class Front(unittest.TestCase):
             "YM_TELEGRAM_TOKEN": "t", "YANTRIK_PERSON_UID": "1000"})
         self.assertEqual(sorted(env), ["HOME", "LANG", "PATH", "YANTRIK_MIND_RUN", "YM_ENV_PATH"])
 
-    def test_plain_without_a_front_is_refused_and_starts_nothing(self):
-        import io
-        from contextlib import redirect_stderr
-        real = launch.FRONT
-        launch.FRONT = "/nonexistent/yantrik_mind.py"
-        started = []
-        real_supervise, launch.supervise = launch.supervise, lambda *a, **k: started.append(a)
-        try:
-            err = io.StringIO()
-            with redirect_stderr(err):
-                self.assertEqual(launch.run_plain({}, []), 2)
-        finally:
-            launch.FRONT, launch.supervise = real, real_supervise
-        self.assertEqual(started, [])
-        self.assertIn("no front", err.getvalue())
-
     def test_plain_starts_the_engine_with_the_mind_args_and_the_front_under_python_isolated(self):
         real = launch.FRONT
         launch.FRONT = __file__
@@ -218,6 +202,105 @@ class Front(unittest.TestCase):
         self.assertEqual(engine[2]["YM_HARNESS"], "off")
         self.assertEqual(front[1], [launch.PYTHON, "-I", __file__])
         self.assertNotIn("YM_HARNESS", front[2])
+
+
+class Fallback(unittest.TestCase):
+    """A front that cannot start must not take memory and reminders down (#1910, round 2, point 4)."""
+
+    def run_plain(self, outcomes, times=None, front="present", env=None):
+        """run_plain with a supervise that plays `outcomes` ((code, info) each), a clock, and an exec
+        that is recorded. Returns (result, supervised, execs, said)."""
+        import io
+        from contextlib import redirect_stderr
+        supervised, execs = [], []
+        plays = list(outcomes)
+        ticks = iter(times or [0.0] * 50)
+
+        def supervise(commands, info=None, **kw):
+            supervised.append(commands)
+            code, said = plays.pop(0)
+            info.update(said)
+            return code
+
+        real = (launch.supervise, launch.FRONT)
+        launch.supervise = supervise
+        launch.FRONT = __file__ if front == "present" else "/nonexistent/yantrik_mind.py"
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                result = launch.run_plain(dict(env or {"HOME": "/h", "PATH": "/p"}), ["--x"],
+                                          clock=lambda: next(ticks), pause=0,
+                                          execve=lambda path, argv, e: execs.append((path, argv, e)) or "exec")
+        finally:
+            launch.supervise, launch.FRONT = real
+        return result, supervised, execs, err.getvalue()
+
+    FRONT_ENDED = (1, {"ended": "the front"})
+
+    def test_three_front_failures_within_a_minute_leave_the_engine_answering_itself(self):
+        result, supervised, execs, said = self.run_plain([self.FRONT_ENDED] * 3, times=[0, 10, 20])
+        self.assertEqual(len(supervised), 3)
+        self.assertEqual(result, "exec", "the unit is not told to restart: the launcher becomes the engine")
+        (path, argv, env), = execs
+        self.assertEqual((path, argv), (launch.MIND, [launch.MIND, "--x"]))
+        self.assertNotIn("YM_HARNESS", env, "the engine answers the desktop itself, as in `engine`")
+        for key in launch.BACKGROUND_OFF:
+            self.assertNotIn(key, env, key)
+        self.assertEqual(sum(1 for line in said.splitlines() if "front" in line and "engine answers" in line), 1,
+                         "one plain line in the log")
+
+    def test_failures_spread_over_more_than_a_minute_do_not_count_together(self):
+        result, supervised, execs, _ = self.run_plain(
+            [self.FRONT_ENDED] * 4 + [(0, {"asked": True})], times=[0, 40, 80, 120])
+        self.assertEqual((result, execs, len(supervised)), (0, [], 5))
+
+    def test_the_engine_ending_is_the_units_to_restart_as_before(self):
+        result, supervised, execs, _ = self.run_plain([(3, {"ended": "the engine"})])
+        self.assertEqual((result, execs, len(supervised)), (3, [], 1))
+
+    def test_a_stop_ends_the_launcher_and_starts_nothing_again(self):
+        result, supervised, execs, _ = self.run_plain([(0, {"asked": True})])
+        self.assertEqual((result, execs, len(supervised)), (0, [], 1))
+
+    def test_a_front_that_is_not_there_is_the_engine_answering_and_one_line(self):
+        result, supervised, execs, said = self.run_plain([], front="absent")
+        self.assertEqual((result, supervised), ("exec", []))
+        self.assertEqual(len(execs), 1)
+        self.assertNotIn("YM_HARNESS", execs[0][2])
+        self.assertEqual(len([l for l in said.splitlines() if l.strip()]), 1)
+
+    def test_a_front_that_cannot_start_counts_as_a_failure_of_the_front(self):
+        real = launch.subprocess.Popen
+        info = {}
+
+        def popen(argv, **kw):
+            if argv[0] == "/nonexistent":
+                raise FileNotFoundError(2, "No such file or directory")
+            return real(argv, **kw)
+
+        launch.supervise([("the engine", [sys.executable, "-c", "import time; time.sleep(30)"], {}),
+                          ("the front", ["/nonexistent"], {})], grace=2.0, popen=popen, poll=0.05, info=info)
+        self.assertEqual(info.get("ended"), "the front")
+
+    def test_a_process_that_ended_is_named_and_a_stop_is_marked(self):
+        info = {}
+        launch.supervise([("the engine", [sys.executable, "-c", "import time; time.sleep(30)"], {}),
+                          ("the front", [sys.executable, "-c", "raise SystemExit(4)"], {})],
+                         grace=2.0, poll=0.05, info=info)
+        self.assertEqual(info, {"ended": "the front"})
+
+
+class EngineBehindAFront(unittest.TestCase):
+    def test_the_two_calls_to_a_model_that_cannot_be_switched_off_are_pushed_far_out(self):
+        env = launch.engine_env({"YM_RESOLVE_SECS": "60", "YM_PROFILE_REFRESH_SECS": "60"})
+        for key in ("YM_RESOLVE_SECS", "YM_PROFILE_REFRESH_SECS"):
+            self.assertGreaterEqual(int(env[key]), 10 ** 8, key)
+        self.assertGreaterEqual(int(launch.engine_env({})["YM_RESOLVE_SECS"]), 10 ** 8)
+
+    def test_the_telegram_token_is_not_given_to_an_engine_behind_a_front(self):
+        env = launch.engine_env({"YM_TELEGRAM_TOKEN": "123:abc", "HOME": "/h"})
+        self.assertNotIn("YM_TELEGRAM_TOKEN", env, "removed, not emptied: an empty one is still a token to the engine")
+        self.assertEqual(env["HOME"], "/h")
 
 
 # A stand-in for either process: it writes its pid, then runs for `life` seconds (or until it

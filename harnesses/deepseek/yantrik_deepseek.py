@@ -1121,7 +1121,7 @@ class DeepSeekMind(PlainLoop):
 
     def __repr__(self) -> str:
         return "DeepSeekMind(%r, %d messages, %s)" % (
-            self.config.model, len(self.messages),
+            self.config.model, len(self.history),
             "%s picks" % self.config.decider.kind if self.config.decider else "no decider")
 
     # ── the loop's hooks ────────────────────────────────────────────────
@@ -1167,19 +1167,19 @@ class DeepSeekMind(PlainLoop):
             return
         if not any((s.get("function") or {}).get("name") == "os_apps" for s in schemas):
             return  # this bridge does not publish it; the stand-aside below says so
-        if world_from_messages(self.messages).apps:
+        if world_from_messages(self.history).apps:
             return
-        call_id = "catalogue_%d" % len(self.messages)
+        call_id = "catalogue_%d" % len(self.history)
         turn.tool_start(call_id, "os_apps", "", {})
         text, is_error = self.tools.call("os_apps", {})
         self._settle(turn, call_id, text, is_error)
         # Written into the conversation as a call and its answer, because that is the one shape
         # both readers of this history already understand. The mind did not ask for this one;
         # the trail line and the README are where that is said.
-        self.messages.append({"role": "assistant", "content": "", "tool_calls": [
+        self.history.append({"role": "assistant", "content": "", "tool_calls": [
             {"id": call_id, "type": "function",
              "function": {"name": "os_apps", "arguments": "{}"}}]})
-        self.messages.append(self._result(call_id, "os_apps", text, is_error))
+        self.history.append(self._result(call_id, "os_apps", text, is_error))
 
     def _aside(self, step: int, why: str) -> None:
         """One line saying the decider was not asked, and why.
@@ -1207,7 +1207,7 @@ class DeepSeekMind(PlainLoop):
         if not schemas:
             self._aside(step, "the desktop's tools are unavailable")
             return None, schemas, None
-        world = world_from_messages(self.messages)
+        world = world_from_messages(self.history)
         aside = standing_aside(world)
         if aside:
             self._aside(step, aside)

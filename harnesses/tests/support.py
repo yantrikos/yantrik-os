@@ -156,7 +156,8 @@ class FakeDesktop:
     # ── what a test drives ──────────────────────────────────────────────
 
     def ask(self, text: str, context: Optional[str] = None, conversation: Optional[str] = None,
-            agent_token: Optional[str] = None, options: Optional[dict] = None) -> int:
+            agent_token: Optional[str] = None, options: Optional[dict] = None,
+            memory_credential: Optional[str] = None) -> int:
         """Type something into the panel. Returns the turn id it will be handed out as."""
         with self.lock:
             turn_id = self._next_turn
@@ -168,6 +169,8 @@ class FakeDesktop:
                 turn["conversation"] = conversation
             if agent_token is not None:
                 turn["agent_token"] = agent_token
+            if memory_credential is not None:
+                turn["memory_credential"] = memory_credential
             if options is not None:
                 turn["options"] = options
             self.queue.append(turn)

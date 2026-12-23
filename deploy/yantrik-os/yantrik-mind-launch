@@ -153,12 +153,32 @@ def front_choice(env):
     return "engine"
 
 
+# Two engine calls to a model that no switch turns off: stored understanding sent to the model
+# unasked, at start and then on a period. Not the person's to set in `plain`, so pushed out ten
+# years (seconds), whatever the settings say.
+FAR_OFF = {
+    "YM_RESOLVE_SECS": "315360000",
+    "YM_PROFILE_REFRESH_SECS": "315360000",
+}
+# The engine's own Telegram line. In `plain` the front answers, and the engine has no business
+# speaking to a chat of its own. Removed, not emptied: an empty one is still a token to it.
+NOT_BEHIND_A_FRONT = ("YM_TELEGRAM_TOKEN",)
+
+# A front that ends this many times within this many seconds is not going to run: the engine
+# answers the desktop itself, as in `engine`, and the unit is never asked to restart for it.
+FRONT_FAILURES = 3
+FRONT_WINDOW = 60.0
+
+
 def engine_env(env):
     """The engine's environment behind a front: its own, with the desktop channel off."""
     out = dict(env)
     out["YM_HARNESS"] = "off"
     for key, value in BACKGROUND_OFF.items():
         out.setdefault(key, value)
+    out.update(FAR_OFF)
+    for key in NOT_BEHIND_A_FRONT:
+        out.pop(key, None)
     return out
 
 
@@ -175,14 +195,17 @@ def _die_with_the_launcher():
         pass
 
 
-def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=time.monotonic):
+def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=time.monotonic, info=None):
     """Run every command, as one: either ending ends the other, and a stop ends both.
 
     `commands` is a list of (name, argv, env). Returns the exit status the launcher should leave
     with: 0 for a stop it was asked for, otherwise the first process's own status (1 when that was
     0, because a process that was meant to run forever ended). The unit restarts it either way.
     Both get SIGTERM at once and `grace` seconds, together, before SIGKILL; none is left behind.
+    `info`, if given, says how it ended: `asked` for a stop, `ended` naming the process that ended
+    or could not start.
     """
+    info = {} if info is None else info
     procs = []
     stop = {"asked": False}
 
@@ -198,6 +221,7 @@ def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=tim
             except OSError as exc:
                 print("Yantrik Mind: could not start %s: %s" % (name, exc.strerror or exc), file=sys.stderr)
                 stop["failed"] = True
+                info["ended"] = name
                 break
         ended = None
         while ended is None and not stop["asked"] and not stop.get("failed"):
@@ -205,6 +229,7 @@ def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=tim
                 code = proc.poll()
                 if code is not None:
                     ended = (name, code)
+                    info["ended"] = name
                     print("Yantrik Mind: %s ended (%s); ending the other" % (name, code), file=sys.stderr)
                     break
             else:
@@ -233,6 +258,8 @@ def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=tim
         for s, handler in old:
             signal.signal(s, handler)
     if stop["asked"]:
+        info.pop("ended", None)
+        info["asked"] = True
         return 0
     if ended is None:
         return 1
@@ -273,15 +300,36 @@ def main():
     os.execv(MIND, [MIND] + sys.argv[1:])
 
 
-def run_plain(env, args):
-    """The engine behind the front, in this one unit (#1910). Refuses, saying why, when there is no front."""
+def run_plain(env, args, clock=time.monotonic, pause=1.0, execve=os.execve):
+    """The engine behind the front, in this one unit (#1910).
+
+    The front ending ends the engine and starts both again, here, without the unit being asked to
+    restart: a front that cannot start must not take memory and reminders down, or run the unit
+    into systemd's start limit. A front that ends `FRONT_FAILURES` times within `FRONT_WINDOW`
+    seconds, or that is not there, is given up on: one line in the log, and this process becomes
+    the engine answering the desktop itself, as in `engine`. The engine ending is its own failure
+    and the unit's to restart, as it always was.
+    """
+    def engine_alone(why):
+        print("Yantrik Mind: %s; the engine answers the desktop itself, as in `engine`" % why, file=sys.stderr)
+        return execve(MIND, [MIND] + args, env)
+
     if not os.path.isfile(FRONT):
-        print("Yantrik Mind: YANTRIK_MIND_FRONT=plain, and there is no front at %s" % FRONT, file=sys.stderr)
-        return 2
-    return supervise([
-        ("the engine", [MIND] + args, engine_env(env)),
-        ("the front", [PYTHON, "-I", FRONT], front_env(env)),
-    ])
+        return engine_alone("YANTRIK_MIND_FRONT=plain, and there is no front at %s" % FRONT)
+    failures = []
+    while True:
+        info = {}
+        code = supervise([
+            ("the engine", [MIND] + args, engine_env(env)),
+            ("the front", [PYTHON, "-I", FRONT], front_env(env)),
+        ], info=info)
+        if info.get("asked") or info.get("ended") != "the front":
+            return code
+        now = clock()
+        failures = [t for t in failures if now - t < FRONT_WINDOW] + [now]
+        if len(failures) >= FRONT_FAILURES:
+            return engine_alone("the front ended %d times within %d seconds" % (len(failures), FRONT_WINDOW))
+        time.sleep(pause)
 
 
 if __name__ == "__main__":
