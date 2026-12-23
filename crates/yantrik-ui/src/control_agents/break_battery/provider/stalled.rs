@@ -126,8 +126,12 @@ fn cut(fault: Fault, name: &'static str, end: End) -> Check {
         assert_eq!(s.send(protocol::EVENT, json!({"turn_id":id,"event":{"kind":"guard_ready"}}))["recorded"], "guard_ready");
     }
     let second = exchange(&g, &token, body).join().unwrap();
-    assert_eq!(p.calls.lock().unwrap().len(), 2, "one new attempt, one send");
-    assert_eq!(p.calls.lock().unwrap()[0], p.calls.lock().unwrap()[1], "the same request to the same model");
+    {
+        // One lock: two in one statement would wait for each other for ever.
+        let calls = p.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "one new attempt, one send");
+        assert_eq!(calls[0], calls[1], "the same request to the same model");
+    }
     assert_eq!(s.runs().attempts(id).unwrap().len(), 2);
     if end == End::Permanent {
         assert!(second.contains("answer_cut") && !second.contains("[DONE]"), "{second}");
