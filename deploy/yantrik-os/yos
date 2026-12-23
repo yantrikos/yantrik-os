@@ -113,6 +113,7 @@ import stat
 import statistics
 import struct
 import sys
+import threading
 import time
 
 # yos_web.py ships beside this file (/opt/yantrik/bin): found from wherever yos itself was loaded.
@@ -596,6 +597,27 @@ def shell_screen_text(name):
             "for you; the person's view is theirs." % key)
 
 
+# A caller that runs `yos`'s commands in its own process (the MCP bridge's questions) gives the
+# thread a time it must be done by, so the socket limits below are the smaller of yos's own and the
+# time that caller has left, exactly as a killed child would have been.
+_BOUND = threading.local()
+
+
+def bound_calls(until):
+    """Hold every request of this thread to the monotonic time `until` (None: no bound)."""
+    _BOUND.until = until
+
+
+def bounded(timeout):
+    until = getattr(_BOUND, "until", None)
+    if until is None:
+        return timeout
+    left = until - time.monotonic()
+    if left <= 0:
+        raise Unreachable("the time given for this call ran out")
+    return min(timeout, left)
+
+
 def request(name, method, params=None, timeout=40, waited=False):
     """One JSON-RPC round trip. One line in, one line out.
 
@@ -614,6 +636,7 @@ def request(name, method, params=None, timeout=40, waited=False):
     A caller with no token (the person's own tools, in the person's namespace) goes direct, checked
     by `window_peer_problem`.
     """
+    timeout = bounded(timeout)
     if method in ("app.describe", "app.act") and _MIND_WINDOW.match(str(name or "")):
         token = ((params or {}).get("agent_token") or _token_from_environment() or "").strip()
         if token:
@@ -3696,17 +3719,24 @@ def refused_while_private(argv):
     return bool(agent or (argv and argv[0] in PRIVATE_REFUSES)) and private_now()
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+def run(argv):
+    """`yos <argv>` (argv without the program): the one place a command line becomes a command, so
+    a caller that runs yos in its own process refuses, in the same order and words, what a process
+    would: help, the Private refusal, an unknown command."""
+    if len(argv) < 1 or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return
-    if refused_while_private(sys.argv[1:]):
+    if refused_while_private(argv):
         print(PRIVACY_REFUSAL)
         sys.exit(3)
-    command = COMMANDS.get(sys.argv[1])
+    command = COMMANDS.get(argv[0])
     if command is None:
-        die("unknown command %r; try one of: %s" % (sys.argv[1], ", ".join(COMMANDS)))
-    command(sys.argv[2:])
+        die("unknown command %r; try one of: %s" % (argv[0], ", ".join(COMMANDS)))
+    command(argv[1:])
+
+
+def main():
+    run(sys.argv[1:])
 
 
 if __name__ == "__main__":

@@ -1788,7 +1788,10 @@ with tempfile.TemporaryDirectory() as d:
     _loader.exec_module(_real)
     saved_module = list(module._YOS_MODULE)
     module._YOS_MODULE[:] = [_real]
+    # The renderer is the real one; the questions before the act (grade, mode, scope) still go to the fake desktop.
+    module.IN_PROCESS_COMMANDS = ()
     text, is_error = module.run_tool(module.BY_NAME["web_click"], {"ref": 12})
+    module.IN_PROCESS_COMMANDS = ("describe", "act")
     module._YOS_MODULE[:] = saved_module
     # web_find answers for the whole page and places each match (#955). The text is the real
     # renderer's, from what the browser's `find` returns.

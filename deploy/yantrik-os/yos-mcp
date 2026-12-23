@@ -25,7 +25,9 @@ and `run_command` / `command_status` / `command_input` / `command_kill` are offe
 acts for" below.
 """
 
+import copy
 import hashlib
+import io
 import json
 import os
 import re
@@ -283,6 +285,7 @@ def run_yos(argv, timeout, **kw):
         if is_act(argv) and not _TOKENLESS_ACT_FOR_TESTS:
             # #1685: a bridge with no agent token must not act as the person.
             return subprocess.CompletedProcess(argv, 1, "", NOT_ATTACHED)
+        _COUNT["processes"] += 1
         return subprocess.run(argv, timeout=timeout, env=env, **kw)
     read_end, write_end = os.pipe()
     try:
@@ -290,6 +293,7 @@ def run_yos(argv, timeout, **kw):
         os.close(write_end)
         write_end = -1
         env[AGENT_TOKEN_FD_ENV] = str(read_end)
+        _COUNT["processes"] += 1
         return subprocess.run(argv, timeout=timeout, env=env, pass_fds=(read_end,), **kw)
     finally:
         os.close(read_end)
@@ -1545,13 +1549,31 @@ def parsed_args(a):
     return given
 
 
+# The questions a bridge asks the desktop before an act, which `yos` answers by one socket request each:
+# run in this process, through `yos`'s own client code, rather than as a program started for each.
+IN_PROCESS_COMMANDS = ("describe", "act")
+
+
 def yos(args, timeout, stdin_text=None):
     """Run `yos` and hand back the completed process, or None if it could not run at all.
 
     One place, because five callers now need the same environment (`yos_env`): yos reaches the
     compositor's session bus and the audio server, and without those it sees an empty desktop and
     reports that as fact — and an act for one of the person's agents carries its token.
+
+    `describe` and `act` (the questions) run in this process when `yos` can be loaded here: the same
+    code, the same refusals (Private, no token), the same limits, `timeout` held as a killed child's
+    would be. Inside `shared_reading` (one act's guard) the questions share the act's one reading of the shell.
+    Anything else, and a `yos` that cannot be loaded, runs as a program.
     """
+    if args and args[0] in IN_PROCESS_COMMANDS:
+        if is_act([YOS] + list(args)) and not AGENT_TOKEN and not _TOKENLESS_ACT_FOR_TESTS:
+            return subprocess.CompletedProcess([YOS] + list(args), 1, "", NOT_ATTACHED)
+        ran = in_process(list(args), stdin_text, bound=timeout)
+        if ran is TIMED_OUT:
+            return None
+        if ran is not None:
+            return ran
     try:
         # stdin is closed to the child on purpose. This process's own stdin is the client's
         # JSON-RPC stream, and a `yos` that inherited it could read a request meant for the
@@ -3139,6 +3161,12 @@ REFUSED_FOR_AGENTS = {
 
 
 def guard_act(args, wire=None):
+    """`_guard_act`, with the shell read once for the whole of it (`shared_reading`)."""
+    with shared_reading():
+        return _guard_act(args, wire)
+
+
+def _guard_act(args, wire=None):
     """Decide whether this action runs, asking the person when the desktop's mode says to.
 
     Returns `(refusal, note, audit, grant)`: a refusal to hand back instead of running; or no
@@ -3430,55 +3458,146 @@ def _captured_print(*values, sep=" ", end="\n", file=None, flush=False):
         target.append(sep.join(str(v) for v in values) + end)
 
 
-def _yos_module():
-    if _YOS_MODULE:
-        return _YOS_MODULE[0]
+class _Stdio:
+    """`sys` as the loaded `yos` sees it: its own stdin for the call (this process's stdin is the
+    client's JSON-RPC stream and is never read by it), everything else the real one."""
+
+    stdin = None
+
+    def __getattr__(self, name):
+        return getattr(sys, name)
+
+
+_STDIO = _Stdio()
+_SHARED = threading.local()     # the reading shared by one act's questions: see `shared_reading`
+SHARED_MAX_AGE = 2.0            # seconds: a reading older than this is never reused (a card was waited for)
+TIMED_OUT = object()
+
+
+def _prepare_yos(module):
+    """The loaded `yos`, set up to run in this process: its prints captured, its stdin its own, and
+    its read of the shell's description answered once per act (`shared_reading`) and never kept."""
+    module.print = _captured_print
+    module.sys = _STDIO
+    real_request = module.request
+
+    def request(name, method, params=None, timeout=40, waited=False):
+        memo = getattr(_CAPTURE, "memo", None)
+        shared = (memo is not None and method == "app.describe" and not params
+                  and module.resolves_to_shell(name))
+        if shared:
+            held = memo.get("shell")
+            if held is not None and time.monotonic() - held[0] <= SHARED_MAX_AGE:
+                _COUNT["shared"] += 1
+                return copy.deepcopy(held[1])
+        result = real_request(name, method, params, timeout, waited)
+        if shared:
+            memo["shell"] = (time.monotonic(), copy.deepcopy(result))
+        return result
+
+    module.request = request
+    return module
+
+
+def _load_yos(path=None):
+    """`yos` loaded as a module of this process, or None when it cannot be."""
     module = None
     try:
-        with open(YOS, encoding="utf-8") as f:
+        with open(path or YOS, encoding="utf-8") as f:
             source = f.read()
         if 'if __name__ == "__main__":' in source and "COMMANDS" in source:
             from importlib.machinery import SourceFileLoader
             import importlib.util
-            loader = SourceFileLoader("yos_in_process", YOS)
+            loader = SourceFileLoader("yos_in_process", path or YOS)
             spec = importlib.util.spec_from_loader("yos_in_process", loader)
             module = importlib.util.module_from_spec(spec)
             for key, value in yos_env().items():
-                os.environ.setdefault(key, value)
+                if key != "YOS_START_DEADLINE":
+                    os.environ.setdefault(key, value)
             loader.exec_module(module)
-            if not isinstance(getattr(module, "COMMANDS", None), dict):
+            if not isinstance(getattr(module, "COMMANDS", None), dict) or not callable(getattr(module, "run", None)):
                 module = None
             else:
-                module.print = _captured_print
+                _prepare_yos(module)
     except (OSError, SyntaxError, ImportError, SystemExit, Exception):  # noqa: BLE001
         module = None
-    _YOS_MODULE.append(module)
     return module
 
 
-def in_process(argv):
-    """`yos <argv>` run in this process, or None when it cannot be (then it runs as a process)."""
+def _yos_module():
+    if _YOS_MODULE:
+        return _YOS_MODULE[0]
+    _YOS_MODULE.append(_load_yos())
+    return _YOS_MODULE[0]
+
+
+# What a question cost, for the test that holds it down: programs started, and shell readings.
+_COUNT = {"processes": 0, "in_process": 0, "shared": 0}
+
+
+class shared_reading:
+    """Within this block (one act's guard), the shell's description is read from the desktop once and
+    that one reading answers each question of the act that needs it: the grade, the mode, the types
+    of a call to the shell. It is never kept for the next act (the block's end drops it), and never
+    reused after SHARED_MAX_AGE, so what a person's card waited for is read again. What is read
+    just before the act on purpose (the mode before the act, a Stop, Private) is read outside it."""
+
+    def __enter__(self):
+        self.before = getattr(_SHARED, "memo", None)
+        _SHARED.memo = {}
+        return self
+
+    def __exit__(self, *exc):
+        _SHARED.memo = self.before
+
+
+def in_process(argv, stdin_text=None, bound=None):
+    """`yos <argv>` run in this process, or None when it cannot be (then it runs as a process).
+
+    `bound` is the seconds this call may take, as a process's timeout would be: yos's own socket
+    limits are held to it, and TIMED_OUT is what a process killed at it would have been.
+    """
+    share = getattr(_SHARED, "memo", None) is not None   # inside one act's guard (`shared_reading`)
     module = _yos_module()
     command = module.COMMANDS.get(argv[0]) if module is not None and argv else None
     if command is None:
         return None
-    with _YOS_LOCK:
+    until = None if bound is None else time.monotonic() + bound
+    if not _YOS_LOCK.acquire(timeout=-1 if bound is None else max(bound, 0)):
+        return TIMED_OUT
+    try:
         _CAPTURE.out, _CAPTURE.err = [], []
+        _CAPTURE.memo = getattr(_SHARED, "memo", None) if share else None
+        _STDIO.stdin = io.StringIO(stdin_text or "")
+        # The token goes into this process's memory and nowhere else (the process is non-dumpable):
+        # yos's own variable for it, never an environment and never an argument.
+        module._FD_TOKEN[:] = [AGENT_TOKEN or ""]
+        deadline = getattr(_LOCAL, "start_deadline", None)
+        if deadline:
+            os.environ[module.START_DEADLINE_ENV] = repr(deadline)
+        module._LEGACY.clear()      # a process starts with nothing remembered
+        module.SOCKET_DIRS[:] = module.socket_dirs()   # nor the directories it looked in last time
+        module.bound_calls(until)
+        _COUNT["in_process"] += 1
         code = 0
-        # This process's own memory is the only place the token goes for a call made in it (the
-        # process is non-dumpable); dropped when the call ends.
-        if AGENT_TOKEN:
-            os.environ[AGENT_TOKEN_ENV] = AGENT_TOKEN
         try:
-            command(list(argv[1:]))
+            module.run(list(argv))
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         except Exception as e:  # noqa: BLE001 — a crash in yos is its failure, not this bridge's
             code = 1
             _CAPTURE.err.append("yos: %s: %s\n" % (type(e).__name__, e))
         finally:
-            os.environ.pop(AGENT_TOKEN_ENV, None)
+            module.bound_calls(None)
+            module._FD_TOKEN[:] = []
+            os.environ.pop(module.START_DEADLINE_ENV, None)
+            _CAPTURE.memo = None
+            _STDIO.stdin = None
+        if until is not None and code != 0 and time.monotonic() >= until:
+            return TIMED_OUT
         return _Ran(code, "".join(_CAPTURE.out), "".join(_CAPTURE.err))
+    finally:
+        _YOS_LOCK.release()
 
 
 # `yos` is a command line, and some of what it prints is advice for someone at one: "re-run with
