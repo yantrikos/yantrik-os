@@ -471,6 +471,40 @@ class PrivateRead(Rig):
         self.assertEqual(len(self.yos.asked()), 4)
 
 
+class Recalled(unittest.TestCase):
+    """What the model sees of a recall: words and dates, never the server's numbers."""
+
+    NOW = time.mktime((2026, 12, 23, 21, 0, 0, 0, 0, -1))
+
+    def text(self, *rows):
+        return mind_memory.recalled(json.dumps({"query": "q", "count": len(rows), "results": list(rows)}), self.NOW)
+
+    def test_a_date_is_words_and_the_newest_comes_first(self):
+        old = {"kind": "memory", "rid": "r1", "text": "The retreat is in Lisbon.", "created_at": self.NOW - 86400 * 3}
+        new = {"kind": "memory", "rid": "r2", "text": "The retreat is in Porto,\n not Lisbon.", "created_at": self.NOW - 1200}
+        self.assertEqual(self.text(old, new).splitlines(), [
+            "- The retreat is in Porto, not Lisbon. [said Wednesday 23 December 2026, 20:40 (today); id r2]",
+            "- The retreat is in Lisbon. [said Sunday 20 December 2026, 21:00 (3 days ago); id r1]"])
+
+    def test_yesterday_is_the_calendars_and_not_twenty_four_hours(self):
+        late = {"text": "x", "rid": "r", "created_at": time.mktime((2026, 12, 22, 23, 50, 0, 0, 0, -1))}
+        self.assertIn("(yesterday)", self.text(late))
+
+    def test_a_belief_in_milliseconds_and_an_unsure_one(self):
+        belief = {"kind": "belief", "id": "b1", "statement": "Likes tea.", "confidence": 0.4, "updated_ms": (self.NOW - 60) * 1000}
+        self.assertEqual(self.text(belief), "- Likes tea. [said Wednesday 23 December 2026, 20:59 (today), less sure; id b1]")
+
+    def test_ten_at_most_odd_rows_left_out_and_nothing_is_said_plainly(self):
+        self.assertEqual(len(self.text(*[{"text": "t%d" % i, "rid": str(i), "created_at": self.NOW - i} for i in range(15)]).splitlines()), 10)
+        self.assertEqual(self.text({"rid": "r"}, "x", {"text": "  "}), "Nothing about this in memory.")
+        self.assertIn("no date kept", self.text({"text": "a", "rid": "r", "created_at": "soon"}))
+        self.assertEqual(self.text(), "Nothing about this in memory.")
+
+    def test_what_is_not_the_servers_shape_is_given_as_it_came(self):
+        for odd in ("not json", "[]", '{"results": 3}'):
+            self.assertEqual(mind_memory.recalled(odd, self.NOW), odd)
+
+
 class Account(unittest.TestCase):
     def test_only_the_minds_own_account_may_attach_as_mind(self):
         class Entry:

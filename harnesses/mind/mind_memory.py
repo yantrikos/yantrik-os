@@ -18,6 +18,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import calendar
 import http.client
 import json
 import os
@@ -95,6 +96,50 @@ def _object(text: str) -> Any:
     return None
 
 
+RECALL_ROWS = 10
+UNSURE_BELOW = 0.6
+
+
+def _said(stamp: Any, now: float) -> str:
+    """When it was said, as a person reads it, in this machine's time zone. A bare number is what the
+    server keeps, and a model read one of them a year wrong (541, 23 December)."""
+    at = float(stamp)
+    at = at / 1000 if at > 1e11 else at
+    then, today = time.localtime(at), time.localtime(now)
+    days = (calendar.timegm(today[:3] + (0, 0, 0)) - calendar.timegm(then[:3] + (0, 0, 0))) // 86400
+    ago = "today" if days == 0 else "yesterday" if days == 1 else "%d days ago" % days if days > 1 else ""
+    words = time.strftime("%A %d %B %Y, %H:%M", then)
+    return "%s (%s)" % (words, ago) if ago else words
+
+
+def recalled(text: str, now: Optional[float] = None) -> str:
+    """A `recall` answer as lines a model cannot misread: the words, when they were said, newest first.
+    Anything that is not the server's own shape is given as it came."""
+    try:
+        rows = json.loads(text)["results"]
+    except (ValueError, TypeError, KeyError):
+        return text
+    if not isinstance(rows, list):
+        return text
+    now = time.time() if now is None else now
+    found = []
+    for row in rows:
+        words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
+        if not isinstance(words, str) or not words.strip():
+            continue
+        stamp = row.get("created_at") or row.get("updated_ms")
+        try:
+            when, order = "said " + _said(stamp, now), float(stamp)
+            order = order / 1000 if order > 1e11 else order
+        except (TypeError, ValueError, OverflowError, OSError):
+            when, order = "no date kept", 0.0
+        sure = row.get("confidence")
+        unsure = ", less sure" if isinstance(sure, (int, float)) and sure < UNSURE_BELOW else ""
+        found.append((order, "- %s [%s%s; id %s]" % (" ".join(words.split()), when, unsure, row.get("rid") or row.get("id") or "?")))
+    found.sort(key=lambda r: -r[0])
+    return "\n".join(line for _, line in found[:RECALL_ROWS]) or "Nothing about this in memory."
+
+
 class MemoryDoor:
     """One turn's connection to the engine's memory. Never raises out of `start` or `call`."""
 
@@ -164,6 +209,8 @@ class MemoryDoor:
         if tool in READS and not failed and not self._mark(name):
             # Not even a sentence of it: the result was read, and it is not given.
             return (WITHHELD, False)
+        if tool == "recall" and not failed:
+            text = recalled(text)
         return (text or "(the tool returned nothing)", failed)
 
     # ── the wire ────────────────────────────────────────────────────────
