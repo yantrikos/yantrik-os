@@ -67,7 +67,7 @@ FILES_LINE = ("To make, rename or list files and folders, or to write a new text
 
 # The few things people ask most, said once and carried by every desktop prompt and the bridge (#1882).
 # Every name and argument is on the shell's surface (a test in yantrik-ui fails when one is renamed).
-EVERYDAY_LINE = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in front of the person; do not show or launch it again), set_volume level, set_brightness level, files_new_folder name, files_new_file name. `notes`: new_note title. `calendar`: add_event title, start, end. The desktop changes between messages: read a value again before saying it is already so.")
+EVERYDAY_LINE = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in front of the person; do not show or launch it again), set_volume level, set_brightness level, files_new_folder name, files_new_file name. `notes`: new_note title, text. `calendar`: add_event title, start, end. The desktop changes between messages: read a value again before saying it is already so.")
 
 ATTACH = "harness.attach"
 POLL = "harness.poll"

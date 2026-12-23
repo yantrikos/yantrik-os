@@ -3,6 +3,7 @@
 The shell's own test (yantrik-ui, `the_everyday_names_are_the_shells_actions`) holds each name to an
 action the shell publishes; this holds the prompts to the one text, and the text to a dozen lines."""
 
+import importlib.util
 import re
 import sys
 import unittest
@@ -18,6 +19,7 @@ import yantrik_openclaw  # noqa: E402
 import yantrik_pi  # noqa: E402
 
 BRIDGE = Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp"
+STEERING = Path(__file__).resolve().parents[1] / "hermes" / "steering.py"
 NAMES = ("open_app", "set_volume", "set_brightness", "new_note", "add_event", "files_new_folder", "files_new_file")
 
 
@@ -26,6 +28,12 @@ class EverydayLineTests(unittest.TestCase):
         for name, prompt in (("pi", yantrik_pi.DESKTOP_PROMPT), ("deepseek", yantrik_deepseek.SYSTEM_PROMPT),
                              ("openclaw", yantrik_openclaw.DESKTOP_PROMPT)):
             self.assertEqual(prompt.count(yantrik_harness.EVERYDAY_LINE), 1, name)
+
+    def test_hermes_is_told_the_same_sentence_every_turn(self):
+        spec = importlib.util.spec_from_file_location("hermes_steering", STEERING)
+        steering = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(steering)
+        self.assertEqual(steering.PLATFORM_HINT.count(yantrik_harness.EVERYDAY_LINE), 1)
 
     def test_it_names_the_acts_and_the_stale_value_rule(self):
         for name in NAMES:
