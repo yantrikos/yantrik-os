@@ -456,10 +456,13 @@ impl Gateway {
         };
         crate::interrupt::identify(agent.clone());
         // A drop before any text is the harness's own retry, once; a further one is held for the person.
-        if let Err(refusal) = refused.and_then(|_| self.after_cut(grant, req, &agent, &body)) {
+        if let Err(refusal) = refused {
             delivered();
             return Err(refusal);
         }
+        // An offer that ended unpressed left the person without an answer: this call is not settled, so
+        // the turn ends as interrupted and the harness's error text never passes for an answer.
+        self.after_cut(grant, req, &agent, &body)?;
         let mut observed = crate::interrupt::Delivery {
             out, done: false, stream: false, body: false, marker: false, failed: false, line: Vec::new(),
         };
@@ -469,8 +472,10 @@ impl Gateway {
         if crate::interrupt::pinned().is_some() && result.as_ref().is_err_and(|r| r.status == 429 || r.status >= 500) {
             result = Err(crate::recovery::stopped("The request could not be sent again. Nothing more was sent."));
         }
+        // A call cut before anything was shown leaves no seam in the reply: it is settled as a refused
+        // one is, so the whole answer of the ask that follows is not called interrupted.
         if !crate::interrupt::cancelled() && !observed.failed &&
-            (result.is_err() || !call.ok() || (observed.body && (!observed.stream || observed.done)
+            (result.is_err() || crate::interrupt::unshown() || !call.ok() || (observed.body && (!observed.stream || observed.done)
                 && !call.outcome.ends_with("upstream_cut_off") && !call.outcome.ends_with("harness_left")))
         {
             delivered();

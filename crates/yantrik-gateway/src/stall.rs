@@ -148,6 +148,9 @@ impl Gateway {
             call.outcome = end.outcome().into();
         }
         if matches!(end, End::ProviderCut | End::QuietEnded) {
+            if !note.shown.load(SeqCst) && !note.tools.load(SeqCst) {
+                interrupt::note_unshown();
+            }
             // What the cut call used is counted: its prompt as sent, and the answer that reached the
             // harness. The day settles on these, and any later send reserves its own.
             if call.prompt_tokens == 0 {

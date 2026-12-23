@@ -24,6 +24,8 @@ pub(crate) struct Call {
     run: OnceLock<crate::quiet::Label>,
     /// How many drops in a row before anything was shown this call is the harness's ordinary retry of.
     chain: OnceLock<u8>,
+    /// The answer was cut before anything of it was shown: nothing of this call is in the reply.
+    unshown: OnceLock<()>,
     /// The sockets of this call's upstream send alone, so a quiet or cut answer can be ended
     /// without closing the harness's own connection.
     upstream: Mutex<Option<Arc<CutFlag>>>,
@@ -89,6 +91,7 @@ impl Gateway {
             requested: OnceLock::new(),
             run: OnceLock::new(),
             chain: OnceLock::new(),
+            unshown: OnceLock::new(),
             upstream: Mutex::new(None),
             sockets: Arc::default(), holds: Arc::downgrade(&self.holds),
             waiting: Mutex::default(), changed: Condvar::new(),
@@ -193,6 +196,16 @@ pub(crate) fn note_chain(drops: u8) {
     if let Some(call) = current() {
         let _ = call.chain.set(drops);
     }
+}
+
+pub(crate) fn note_unshown() {
+    if let Some(call) = current() {
+        let _ = call.unshown.set(());
+    }
+}
+
+pub(crate) fn unshown() -> bool {
+    current().is_some_and(|c| c.unshown.get().is_some())
 }
 
 pub(crate) fn chain() -> u8 {

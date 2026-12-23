@@ -11,6 +11,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 struct Desk {
+    /// Calls told to the host as settled: whole, refused, or cut with nothing shown.
+    settled: Arc<AtomicUsize>,
     base: String,
     /// What the person answers the "cut off" question with; `None` blocks until the test says.
     answer: Mutex<mpsc::Receiver<Option<bool>>>,
@@ -59,7 +61,11 @@ impl Accounts for Desk {
             return Ok(None);
         }
         // The agent has a name of its own, never the person's text.
-        Ok(Some(("pi:main".into(), Box::new(move || drop(cancel)))))
+        let settled = self.settled.clone();
+        Ok(Some(("pi:main".into(), Box::new(move || {
+            settled.fetch_add(1, Ordering::SeqCst);
+            drop(cancel);
+        }))))
     }
     fn picked_model(&self, _: &str) -> Result<String, Refusal> { Ok(self.pick.lock().unwrap().clone()) }
     fn learn_context(&self, _: &str, _: &str, _: u64) {
@@ -90,7 +96,11 @@ impl Accounts for Desk {
         if run.is_some() {
             self.own_calls.lock().unwrap().push(Arc::downgrade(&cancel));
         }
-        Ok(Some(("hermes:main".into(), Box::new(move || drop(cancel)))))
+        let settled = self.settled.clone();
+        Ok(Some(("hermes:main".into(), Box::new(move || {
+            settled.fetch_add(1, Ordering::SeqCst);
+            drop(cancel);
+        }))))
     }
     fn goal_words(&self, _: &Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
         self.labels.load(Ordering::SeqCst).then(|| Box::new(|t: &str| t.contains("count to 400")) as Box<dyn Fn(&str) -> bool + Send>)
@@ -135,6 +145,7 @@ fn rig() -> Rig {
     provider.set_nonblocking(true).unwrap();
     let (say, hear) = mpsc::channel();
     let desk = Arc::new(Desk {
+        settled: Arc::default(),
         base: format!("http://{}", provider.local_addr().unwrap()),
         answer: Mutex::new(hear),
         asked: AtomicUsize::new(0),
@@ -360,7 +371,36 @@ fn a_drop_before_anything_was_shown_goes_once_and_a_further_drop_is_asked_about_
     assert_eq!(r.desk.asked.load(Ordering::SeqCst), 1, "the second drop is asked about");
     r.say.send(Some(false)).unwrap();
     assert!(all(&mut c3).contains("request_ended"));
+    assert_eq!(r.desk.settled.load(Ordering::SeqCst), 2, "the two drops are settled, the ask nobody pressed is not: the turn ends as interrupted");
     nothing_arrives(&r);
+}
+
+#[test]
+fn a_call_cut_before_anything_was_shown_is_settled_and_one_cut_after_text_is_not() {
+    for (before, settles) in [
+        (String::new(), true),
+        ("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n".to_string(), true),
+        (delta("1"), false),
+        ("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n".to_string(), false),
+    ] {
+        let r = rig();
+        let (mut c, _) = ask_body(&r, turn());
+        let (mut up, _) = sent(&r.provider);
+        up.write_all(HEAD).unwrap();
+        up.write_all(before.as_bytes()).unwrap();
+        drop(up);
+        all(&mut c);
+        assert_eq!(r.desk.settled.load(Ordering::SeqCst), usize::from(settles), "{before:?}");
+        if settles {
+            // The harness's own second ask is answered whole: both calls are settled, no seam is left.
+            let (mut c2, _) = ask_body(&r, turn());
+            let (mut up, _) = sent(&r.provider);
+            finish_answer(&mut up, "ok");
+            drop(up);
+            all(&mut c2);
+            assert_eq!(r.desk.settled.load(Ordering::SeqCst), 2);
+        }
+    }
 }
 
 #[test]
