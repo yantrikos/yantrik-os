@@ -62,7 +62,7 @@ fn the_press_to_turn_on_is_a_sheet_with_the_words() {
     assert_eq!(v.sheet, Sheet::TurnOn);
     assert_eq!(
         v.sheet_text,
-        "Yantrik will check your mail every five minutes while this desktop is unlocked. It reads who wrote, when and the subject line, and who you have written to in the last year, so it knows whose mail matters to you. It keeps an index of these details on this computer until you turn this off. It does not send, move or delete anything. Mail that is already there raises nothing: it starts with what arrives after the first check."
+        "Yantrik will check your mail every five minutes while this desktop is unlocked. It looks at who wrote, when, the subject line and whom you have written to in the last year, and keeps a list of these on this computer until you turn this off. New mail that may matter is read once by an AI model on this computer or on your own network, never by one in the cloud, and its text is not kept. What needs you shows up in For you. It does not send, move or delete anything, and mail that is already there raises nothing."
     );
     assert_eq!((v.confirm, v.cancel), ("Turn on", "Not now"));
 }
