@@ -292,10 +292,9 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // The tick runs at a second at rest; what it draws appearing puts it back to a quarter-second
     // (#1615): the workroom opening, the Lens opening, an answer starting (`streaming`).
     crate::at_rest::on_screen(ui, SCREEN, speed_up);
-    ui.on_lens_opened({
-        let host = host.clone();
-        move || {
-            speed_up();
+    ui.on_lens_opened(|| {
+        speed_up();
+        if let Some(host) = crate::wire::harness::host() {
             crate::gateway::read_ahead(host.active_id());
         }
     });
