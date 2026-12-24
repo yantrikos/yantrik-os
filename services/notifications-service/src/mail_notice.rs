@@ -94,6 +94,7 @@ pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_jso
             "title": title,
             "why": why.chars().take(MAX_WHY).collect::<String>(),
             "attention": if *interrupt { "interrupt" } else { "inbox" },
+            "action": { "kind": "open_email", "ref": "email", "label": "Open Email" },
             "useful_until": useful_until,
         }),
         Ready::More { id, supersedes, title, body } => {
@@ -104,6 +105,7 @@ pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_jso
                 "body": body,
                 "why": "The day's mail beyond what could be shown one by one. They are all in For you.",
                 "attention": "inbox",
+                "action": { "kind": "open_email", "ref": "email", "label": "Open Email" },
                 "useful_until": useful_until,
             });
             if let Some(s) = supersedes {

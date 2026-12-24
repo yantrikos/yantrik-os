@@ -554,6 +554,11 @@ pub(crate) fn carry_out(ui: &App, key: &str, opening: Opening, say: Say) {
         Opening::Note(reference) => {
             super::app_act::act(ui, "notes", "open_note", serde_json::json!({ "title": reference }), key, say);
         }
+        Opening::Email => {
+            // The dock's own way in, with the name fixed here and not taken from the card.
+            ui.invoke_launch_app("email".into());
+            say(ui, key, "");
+        }
         Opening::Message(message) => super::app_act::press_message(ui, &message, key, say),
         Opening::Event(reference) => open_event(ui, key, reference, say),
     }

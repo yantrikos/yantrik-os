@@ -70,7 +70,9 @@ fn a_card_is_one_per_thread_filed_as_the_desktops_with_its_reason() {
     assert_eq!(notice.notice_id, format!("{MAIL_CARD}t1"));
     assert_eq!(c[0].title, SECRET_TITLE);
     assert_eq!(notice.why, SECRET_WHY, "Why you got this");
-    assert!(notice.action.is_none(), "a card of mail names nothing to open and sends nothing");
+    let button = notice.action.as_ref().unwrap();
+    assert_eq!((button.kind.as_str(), button.reference.as_str(), button.label.as_str()), ("open_email", "email", "Open Email"));
+    assert!(notice.more.is_empty(), "it names no mail and sends nothing");
     assert!(notice.ask.is_none());
     // The same thread again is the same card.
     assert_eq!(announce(&store, &ready(card("t1", true)), now)["duplicate"], true);
