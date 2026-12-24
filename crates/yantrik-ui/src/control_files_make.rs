@@ -11,7 +11,7 @@
 use serde_json::Value;
 
 use crate::control_files_cursor::{self as cursor, Make};
-use crate::control_files_create::{is_nested, make_checked, make_nested_checked, make_text_checked};
+use crate::control_files_create::{folders_on_the_way, is_nested, make_checked, make_file_on_the_way, make_nested_checked, make_text_checked};
 use crate::control_files_mind as mind;
 use crate::App;
 
@@ -36,7 +36,13 @@ pub(crate) fn make_here(weak: &slint::Weak<App>, args: &Value, folder: bool) -> 
     // must be allowed to see. A nested path's levels are each judged on the worker, where they
     // exist one after another (`make_nested_checked`).
     let target = cursor::make_target(args, folder, &fallback, &home)?;
-    if let Make::In { label, name, .. } = &target {
+    let on_the_way = match &target {
+        Make::In { dir, name, .. } if !folder => folders_on_the_way(dir, name, who.is_mind(), &home),
+        _ => None,
+    };
+    if on_the_way.is_some() {
+        // Every level and the file are judged on the worker, where they exist one after another.
+    } else if let Make::In { label, name, .. } = &target {
         if is_nested(name) && !folder {
             return Err(format!(
                 "`{name}` has folders in it; make the folder first with files_new_folder, then create the file there"
@@ -64,6 +70,10 @@ pub(crate) fn make_here(weak: &slint::Weak<App>, args: &Value, folder: bool) -> 
     let work = move || {
         let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
         let answer = match target {
+            _ if on_the_way.is_some() => {
+                let (levels, leaf) = on_the_way.unwrap_or_default();
+                make_file_on_the_way(&levels, &leaf, text.as_deref(), mind, &home)?
+            }
             Make::Levels(rel) => make_nested_checked(&home, &rel, mind, &home)?,
             Make::In { dir, name, .. } if is_nested(&name) => make_nested_checked(&dir, &name, mind, &home)?,
             Make::In { dir, name, .. } if text.is_some() => {
