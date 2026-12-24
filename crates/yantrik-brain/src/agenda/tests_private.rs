@@ -98,3 +98,36 @@ fn describe_of_an_empty_agenda_is_zero_and_of_a_full_one_counts_by_kind_state_an
     assert_eq!(v["top"].as_array().expect("top").len(), 3);
     assert!(v["top"][0]["terms"]["deadline"].is_number());
 }
+
+/// #1828: a mail entry's sentence is about the person's mail ("Ravi asks you something", "A bill of 86.40").
+/// A mind that reads `describe` is told how many there are and nothing of them.
+#[test]
+fn describe_never_carries_the_title_or_the_reason_of_a_mail_entry() {
+    use crate::ingest::test_support::{mem, sig, NOW, ON};
+    use crate::judge::{apply, waiting, Notice, Outcome};
+    let c = mem();
+    crate::ingest::take(&c, NOW, ON, &[sig("a", "g1"), sig("b", "g2")]).unwrap();
+    let w = waiting(&c, NOW + 1.0, 10).unwrap();
+    let n = |title: &str, why: &'static str| Outcome::Notice(Notice { title: title.into(), why, plain: false, may_interrupt: true });
+    apply(&c, &w[0], &n("SECRET-TITLE-ONE A bill of 86.40", "SECRET-WHY-ONE it asks for a payment"), NOW).unwrap();
+    apply(&c, &w[1], &n("SECRET-TITLE-TWO Ravi asks you something", "SECRET-WHY-TWO"), NOW).unwrap();
+    for (what, mut v) in [("describe", describe(&c, NOW + 2.0).unwrap()), ("as an agent reads it", {
+        let mut v = describe(&c, NOW + 2.0).unwrap();
+        super::redact_for_agent(&mut v);
+        v
+    })] {
+        assert!(!v.to_string().contains("SECRET"), "{what}: {v}");
+        assert!(!v.to_string().contains("86.40"), "{what}");
+        assert_eq!(v["count"], 2, "{what}: it counts them");
+        let top = v["top"].as_array().unwrap();
+        assert_eq!(top.len(), 2, "{what}");
+        for e in top {
+            assert_eq!(e["source"], "mail");
+            assert!(e.get("title").is_none(), "{what}");
+            assert_eq!(e["reason"], "A mail.", "{what}");
+        }
+    }
+    // The person's own view of the entry is the For you list, which reads the table; it is whole there.
+    let title: String = c.query_row("SELECT title FROM agenda WHERE source_id = ?1", [crate::ingest::test_support::sid("g1")], |r| r.get(0)).unwrap();
+    assert!(title.contains("SECRET-TITLE-ONE"));
+}
