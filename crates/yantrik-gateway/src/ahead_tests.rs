@@ -103,7 +103,10 @@ fn nothing_is_sent_when_the_model_is_not_at_home_now() {
     // Kept as if the check before had let them pass, so each check of the reading itself is what stops it.
     keep("home/gpt-oss:120b-cloud", &at("home", "gpt-oss:120b-cloud"));
     assert!(!g.read_ahead_of(&ahead, MIND, NOW), "it forwards");
-    keep("elsewhere/x", &at("elsewhere", "x"));
+    // One that shares nothing private, so that routing lets it through and only its place stops it.
+    let open = Grant { private_context: false, ..mind() };
+    ahead.remember(&open, "elsewhere/x", &at("elsewhere", "x"), &chat("m"), true);
+    assert!(crate::server::route_call(g.accounts.as_ref(), &open, "elsewhere/x", |_| {}).is_ok());
     assert!(!g.read_ahead_of(&ahead, MIND, NOW), "another's address, with a key");
     keep("home/other", &at("home", "qwen3:8b"));
     assert!(!g.read_ahead_of(&ahead, MIND, NOW), "it leads to another model now");
