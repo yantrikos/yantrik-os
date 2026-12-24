@@ -82,6 +82,9 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
                 segment = blocks.len();
                 steps.push(crate::wire::lens_timeline::step_block(card));
             }
+            // What the mind was told of the person's day is for the mind, and openable in Agents: the Lens did not
+            // show it while the reply was made, and does not after a restart (seen on VM 541, 24 December 2026).
+            Item::Note(note) if note.starts_with("Told: ") => {}
             Item::Note(note) => blocks.push(line(note)),
             // Never the question's words: a bubble is a copy the Lens keeps on screen, which an
             // erasure of them could not reach. The question itself is in Agents.
@@ -221,6 +224,17 @@ mod tests {
         let call = step.call;
         assert_eq!(call.name, "os_act");
         assert!(call.summary.contains("notes.create"), "the card's line names what it touched: {}", call.summary);
+    }
+
+    #[test]
+    fn what_the_mind_was_told_of_the_day_is_not_part_of_the_reply_after_a_restart() {
+        let told = "Told: what's going on (1 item)
+What's going on for the person: - dentist, Mon 28 Dec, 09:00";
+        let b = bubbles(&[turn(1, "events on 9 december", vec![Item::Note(told.into()), Item::Text(capped("Three events."))], true)], RESTORED_TURNS, "Yantrik Mind");
+        assert_eq!(kinds(&b[1]), vec!["text"]);
+        // Any other note is still said.
+        let b = bubbles(&[turn(1, "hi", vec![Item::Note("Erased 9 places.".into()), Item::Text(capped("Hello."))], true)], RESTORED_TURNS, "Yantrik Mind");
+        assert_eq!(b[1].blocks.row_count(), 2);
     }
 
     /// A turn's list can be split across its text items (a Hermes turn holds many). Put back from
