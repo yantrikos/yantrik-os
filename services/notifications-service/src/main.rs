@@ -54,6 +54,7 @@ mod archive;
 mod brief_notice;
 mod freedesktop;
 mod grant;
+mod mail_notice;
 mod moments;
 mod names;
 mod notices;
@@ -311,6 +312,8 @@ impl NotificationsHandler {
 
             NOTICE_QUESTION => self.desktop_only(method, peer).and_then(|()| question_notice::Ask::parse(&params).map_err(bad_request).map(|a| question_notice::announce(&self.store, &a, chrono::Local::now()))),
 
+            NOTICE_MAIL => self.desktop_only(method, peer).and_then(|()| mail_notice::Ready::parse(&params).map_err(bad_request).map(|r| mail_notice::announce(&self.store, &r, chrono::Local::now()))),
+
             NOTICE_PREPARED => self.desktop_only(method, peer).and_then(|()| prepared_notice::Done::parse(&params).map_err(bad_request).map(|d| prepared_notice::announce(&self.store, &d, chrono::Local::now()))),
 
             INITIATIVE_SET => {
@@ -352,8 +355,11 @@ impl NotificationsHandler {
 
 /// Everything the machine is currently trying to say, newest first, with the counts a caller
 /// reading one line needs — and, plainly, whether the freedesktop door is open.
-fn describe_view(store: &store::Store, link: &freedesktop::Link) -> View {
-    let showing = store.list();
+///
+/// `desktop`: whether the desktop asks. Any other caller reads of a mail card only that there is one, as in `list`
+/// and `since`.
+fn describe_view(store: &store::Store, link: &freedesktop::Link, desktop: bool) -> View {
+    let showing = store.list_for(desktop);
     let unread = store.unread();
     let critical = showing
         .iter()
@@ -436,7 +442,7 @@ fn describe_view(store: &store::Store, link: &freedesktop::Link) -> View {
 fn notifications_surface(store: Arc<store::Store>, link: Arc<freedesktop::Link>) -> Surface {
     let mut surface = Surface::new(APP).socket_name("notifications").describe({
         let (store, link) = (store.clone(), link.clone());
-        move || describe_view(&store, &link)
+        move || describe_view(&store, &link, is_desktop(caller().map(PeerCred::from)))
     });
     for spec in notification_actions() {
         let (store, link) = (store.clone(), link.clone());
@@ -1549,3 +1555,7 @@ mod tests {
         assert_eq!(direct["result"]["sender"]["verified"], peer_identity::UNIDENTIFIED);
     }
 }
+
+// Declared below the dispatch, which `tests/service-methods` reads up to the first test module.
+#[cfg(test)]
+mod mail_notice_tests;

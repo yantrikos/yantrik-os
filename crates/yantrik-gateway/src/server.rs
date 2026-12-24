@@ -149,6 +149,13 @@ pub trait Accounts: Send + Sync {
     fn picked_model(&self, _harness: &str) -> Result<String, Refusal> {
         Err(no_pick())
     }
+    /// Whether this target sends what it is given somewhere else, though its account is at home: a proxy
+    /// that forwards, a model that runs on a provider's cloud. A call that may be sent only to a model at
+    /// home ([`crate::asked::at_home`]) is refused to one. An implementation that knows more than the model's
+    /// name says so here; the default is the name alone.
+    fn forwards_elsewhere(&self, target: &Target) -> bool {
+        crate::asked::forwards_by_name(&target.model)
+    }
     /// The private lane, `<account>/<model>`: the model on this machine or network that a call
     /// carrying private context goes to when the person keeps it on this computer for the account
     /// the call names. `None` when none is set up.
@@ -402,6 +409,10 @@ impl Gateway {
     /// that was checked.
     pub(crate) fn resolve_again(&self, grant: &Grant, asked: &str, target: &Target) -> Result<Target, Refusal> {
         let fresh = route_call(self.accounts.as_ref(), grant, asked, |_| {})?.target;
+        // A call that may go only to a model at home is checked again here, so that every resend has it.
+        if crate::asked::home_only_now() {
+            crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
+        }
         if fresh.account != target.account || fresh.model != target.model {
             return Err(Refusal::new(
                 503,
@@ -413,6 +424,9 @@ impl Gateway {
     }
 
     fn tracked_forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
+        // The whole forward of one call runs on this thread (an upstream's watcher threads only read), so
+        // what `resolve_again` must know about the call travels with the thread, and is put back on drop.
+        let _home_only = crate::asked::HomeOnlyScope::enter(crate::asked::home_only(req));
         if self.accounts.private_mode() || crate::interrupt::cancelled() {
             return Err(policy::paused());
         }
@@ -491,6 +505,12 @@ impl Gateway {
             call.model = r.model.clone();
         })?;
         let to_lane = routed.lane_for.is_some();
+        // A call that may go only to a model at home goes to the one it names, and nowhere else: no lane, no
+        // day's move, no fall to another account, and what is resolved again is checked again.
+        let home_only = crate::asked::home_only(req);
+        if home_only {
+            crate::asked::at_home(self.accounts.as_ref(), &routed.target, to_lane)?;
+        }
         // What the call named, before any move: what a cut keeps and a press must meet again.
         crate::interrupt::note_requested(format!("{}/{}", call.account, call.model));
         self.check_requested_named(&call.account, &call.model)?;
@@ -513,6 +533,9 @@ impl Gateway {
         // Know before sending what the day can take: moved to a model with room, or refused at once.
         if !to_lane {
             if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
+                if home_only {
+                    crate::asked::at_home(self.accounts.as_ref(), &sibling, true)?;
+                }
                 call.moved_from = Some(format!("{}/{}", target.account, target.model));
                 call.moved_why.get_or_insert_with(|| "day".into());
                 (named, asked, target) = (moved_to.clone(), moved_to, sibling);
@@ -534,7 +557,7 @@ impl Gateway {
         // What a fall would send to the private lane, kept before this account's own rewriting.
         self.check_answered(&target)?;
         let pinned = crate::interrupt::pinned().is_some();
-        let pristine = (!to_lane && !pinned && self.can_move(&target)).then(|| body.clone());
+        let pristine = (!to_lane && !pinned && !home_only && self.can_move(&target)).then(|| body.clone());
         let effort = body::rewrite(&mut body, &target)?;
         call.effort = effort.map(|e| e.as_str().to_string());
         // What this model is known to refuse goes before the first send: from the model's caps, or

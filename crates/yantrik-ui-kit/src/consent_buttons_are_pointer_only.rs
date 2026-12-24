@@ -292,3 +292,18 @@ fn empty_trash_is_destructive() {
         .expect("the toolbar button");
     assert!(src[at..at + 60].contains("variant: 3"));
 }
+
+/// YSwitch's `pointer-only` (#1864, the mail sense row): the same three ways a press can arrive, and only
+/// the pointer's is left open. Its default action, its keys and its focus are shut.
+#[test]
+fn a_pointer_only_switch_answers_a_pointer_and_nothing_else() {
+    let src = read("crates/yantrik-ui-kit/slint/y_switch.slint");
+    assert!(src.contains("in property <bool> pointer-only: false;"), "off unless a consent asks for it");
+    let default_action = src.lines().find(|l| l.contains("accessible-action-default")).expect("YSwitch answers the default action");
+    assert!(default_action.contains("!root.pointer-only"), "the default action is gated: {default_action}");
+    let focus = src.find("keys := FocusScope").expect("the focus scope");
+    assert!(src[focus..focus + 120].contains("!root.pointer-only"), "no focus for a pointer-only switch");
+    assert!(src.contains("accessible-enabled: root.enabled && !root.pointer-only;"), "assistive tech sees it as not pressable");
+    // The three callers of flip(): the default action (gated above), the keys (no focus, so none), the pointer.
+    assert_eq!(src.matches("root.flip()").count(), 3, "a fourth caller of flip() needs a pointer-only gate and a line here");
+}

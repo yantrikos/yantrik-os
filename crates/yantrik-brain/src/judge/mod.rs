@@ -20,11 +20,15 @@ mod answer;
 mod apply;
 mod decide;
 mod facts;
+/// A mail is news for this many days; after them it is no longer wanted on any card or summary.
+pub const MAIL_DAYS: f64 = 3.0;
+
+pub mod told;
 
 pub use answer::{question, read, Asks, Judged, MailText, Sign, MAX_BODY};
 pub(crate) use apply::let_go_entry;
-pub use apply::{apply, let_go, waiting, Applied, Waiting};
-pub use decide::{before_reading, decide, Facts, Notice, Outcome};
+pub use apply::{apply, let_go, waiting, waiting_first, Applied, Waiting};
+pub use decide::{before_reading, decide, Facts, Notice, Outcome, ASKS_NOTHING, A_LIST, GONE, GONE_BEFORE};
 
 #[cfg(test)]
 mod tests;

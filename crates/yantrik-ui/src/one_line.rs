@@ -405,7 +405,7 @@ mod tests {
         let now = utc(8, 0);
         let mut mirror = NotificationMirror::new();
         let mut c = card("c", "cal-brief:e1:20261204T0900", "Board meeting", "", Some(utc(9, 0)));
-        mirror.apply(Since { revision: 1, changed: vec![c.clone()], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 1, changed: vec![c.clone()], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert_eq!(line(mirror.all(), now, None).id, "c");
         // Not now: hidden at once.
         mirror.mark_read_locally("c");
@@ -413,12 +413,12 @@ mod tests {
         // The service's echo of the same card (same revision, read) keeps it hidden.
         let mut echo = c.clone();
         echo.read = true;
-        mirror.apply(Since { revision: 2, changed: vec![echo], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 2, changed: vec![echo], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert_eq!(line(mirror.all(), now, None), Line::nothing());
         // The card changes (a new revision, unread): it comes back.
         c.revision = 2;
         c.title = "Board meeting (moved)".into();
-        mirror.apply(Since { revision: 3, changed: vec![c], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 3, changed: vec![c], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert_eq!(line(mirror.all(), now, None).id, "c");
     }
 
