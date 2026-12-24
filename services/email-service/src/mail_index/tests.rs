@@ -384,6 +384,17 @@ fn switching_off_deletes_every_table() {
     assert_eq!(call(&a, method::SYNC, json!({}))["status"], "disabled");
 }
 
+#[test]
+fn a_damaged_accounts_file_stops_reading_and_never_the_switch() {
+    let damaged = || Err(ServiceError { code: -32000, message: "not a list of accounts".into() });
+    for m in [method::ADAPTER_SET_ENABLED, method::PENDING, method::ACK] {
+        assert!(super::accounts_for(m, damaged).unwrap().is_empty(), "{m}");
+    }
+    for m in [method::ADAPTER_DESCRIBE, method::SYNC, method::TEXT_FOR_JUDGE] {
+        assert!(super::accounts_for(m, damaged).is_err(), "{m}");
+    }
+}
+
 // 8
 #[test]
 fn a_uidvalidity_change_matches_what_the_server_keeps_stable() {

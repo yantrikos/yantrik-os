@@ -1018,3 +1018,91 @@ fn describe_never_starts_a_count() {
 }
 
 mod file;
+
+// ---- The Settings row's press (#1864) ------------------------------------------------------------
+
+/// 4. In full bypass the row turns it on (the sheet is the consent); the control action's path still refuses,
+/// and calls nothing.
+#[test]
+fn the_rows_press_turns_it_on_in_full_bypass_and_the_action_path_still_refuses() {
+    let w = World::new(Switch::Off, false);
+    w.bypass.store(true, Ordering::SeqCst);
+    let m = w.machine();
+    assert_eq!(m.allow(), Err(REFUSED.to_string()));
+    assert!(w.log().is_empty(), "the refusal calls nothing: {:?}", w.log());
+    assert_eq!(m.allow_pressed(Some(1)), Ok(Switch::On));
+    assert_eq!(w.file(), Switch::On);
+    assert!(w.running.load(Ordering::SeqCst), "the clock runs: the same path as `allow`");
+    // The same intent-service-result-clock order as the action's path.
+    let log = w.log();
+    let at = |what: &str| log.iter().position(|l| l == what).unwrap_or_else(|| panic!("{what} not in {log:?}"));
+    assert!(at("mirror:turning_on") < at("set_enabled:true") && at("set_enabled:true") < at("mirror:on") && at("mirror:on") < at("clock:start"));
+}
+
+/// 3. The row's press is refused, in the row's own words, with no account, with a removal owed and while a
+/// change is in flight; none of them calls the service or writes anything.
+#[test]
+fn the_rows_press_is_refused_with_no_account_a_pending_cleanup_or_a_change_in_flight() {
+    let w = World::new(Switch::Off, false);
+    let m = w.machine();
+    assert_eq!(m.allow_pressed(Some(0)), Err(Refusal::NoAccount));
+    *w.cleanup.lock().unwrap() = Cleanup::Pending;
+    assert_eq!(m.allow_pressed(Some(1)), Err(Refusal::Cleaning));
+    assert_eq!(m.allow_pressed(None), Err(Refusal::Cleaning));
+    *w.cleanup.lock().unwrap() = Cleanup::Done;
+    {
+        let _in_flight = m.one_change();
+        assert_eq!(m.allow_pressed(Some(1)), Err(Refusal::Busy));
+    }
+    assert!(w.log().is_empty() && w.saves.load(Ordering::SeqCst) == 0, "nothing was called or written: {:?}", w.log());
+    // An unknown count is not a refusal: the press goes to the service.
+    assert_eq!(m.allow_pressed(None), Ok(Switch::On));
+    // A service that answers off is the Machine's own sentence, not the server's.
+    let w = World::new(Switch::Off, false);
+    w.answers_off.store(true, Ordering::SeqCst);
+    assert_eq!(w.machine().allow_pressed(None), Err(Refusal::Other("The mail service did not turn the mail sense on.".into())));
+}
+
+/// 5. The stop the row presses says what it removed, from the worker's own commit.
+#[test]
+fn the_rows_off_reports_what_was_removed_not_what_was_predicted() {
+    let w = World::new(Switch::Off, false);
+    w.wk_removes.store(12, Ordering::SeqCst);
+    let m = w.machine();
+    assert_eq!(m.allow_pressed(Some(1)), Ok(Switch::On));
+    assert_eq!(m.stop_counted(), Ok(Stopped { switch: Switch::Off, removed: Some(12) }));
+    let w = World::new(Switch::On, true);
+    w.wk_fails.store(true, Ordering::SeqCst);
+    w.wk_removes.store(5, Ordering::SeqCst);
+    assert_eq!(w.machine().stop_counted(), Ok(Stopped { switch: Switch::Off, removed: None }), "absent stays absent");
+}
+
+/// The row's press is reached from one place, and the control actions never reach it.
+#[test]
+fn only_the_settings_row_calls_the_pressed_path_and_no_action_does() {
+    let code = include_str!("../control_mail_sense.rs").split("#[cfg(all(test").next().unwrap();
+    let actions = &code[code.find("pub fn actions(").unwrap()..];
+    assert!(!actions.contains("allow_pressed"), "an action must not press the row's path");
+    assert!(actions.contains("machine().allow()"), "the action keeps its gate");
+    let wire = include_str!("../wire/mail_sense_row.rs").split("#[cfg(test)]").next().unwrap();
+    assert!(wire.contains("allow_pressed(") && wire.contains("stop_counted()"));
+    for (name, src) in [("control.rs", include_str!("../control.rs")), ("control_settings.rs", include_str!("../control_settings.rs"))] {
+        assert!(!src.contains("allow_pressed") && !src.contains("mail_sense_row"), "{name} reaches the row's path");
+    }
+}
+
+/// Round 2: the action and the sheet say the same thing, in the same words.
+#[test]
+fn the_allow_action_says_what_the_sheet_says() {
+    assert!(allow_spec().description.contains(yantrik_shell_core::mail_sense_row::ON_SHEET));
+}
+
+/// Round 2: a change is "in flight" only while the change lock is held, and Off is never refused for it.
+#[test]
+fn a_change_is_in_flight_only_while_the_lock_is_held() {
+    let src = include_str!("../control_mail_sense.rs");
+    let f = src.split("pub fn change_in_flight").nth(1).unwrap().split("\n    }\n").next().unwrap();
+    assert!(f.contains("try_lock()") && f.contains("WouldBlock"));
+    let row_status = src.split("pub fn row_status").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(row_status.contains("change_in_flight()") && row_status.contains("clock().running()"));
+}

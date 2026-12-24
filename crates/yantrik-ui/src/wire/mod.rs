@@ -89,6 +89,7 @@ pub mod meeting_brief_notice;
 pub mod meeting_brief_press;
 // Settings → Minds → Initiative.
 pub mod initiative;
+pub mod mail_sense_row;
 pub mod research;
 mod power;
 pub mod screenshot;
@@ -216,6 +217,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     meeting_brief::wire(ui, ctx);
     initiative::wire(ui);
     research::wire(ui);
+    mail_sense_row::wire(ui);
     skill_store::wire(ui, ctx);
     device_dashboard::wire(ui, ctx);
     permission_dashboard::wire(ui, ctx);
