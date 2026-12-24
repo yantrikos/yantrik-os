@@ -1,0 +1,177 @@
+//! The app's half: one line at a time from the standard input, bounded, and nothing believed that is not in shape.
+
+use std::io::{BufRead, BufReader, Read};
+use yantrik_river::{Day, Moment};
+
+use crate::wire::{kind_of, Line};
+use crate::{MAX_KNOTS, MAX_LINE, VERSION};
+
+/// A day as the app holds it: the picture's input and, for each knot, its sentence and the number to hand back.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub seq: u64,
+    pub day: Day,
+    pub lines: Vec<String>,
+    pub opens: Vec<u32>,
+    pub unreadable: Vec<String>,
+    pub summary: String,
+}
+
+impl PartialEq for Frame {
+    fn eq(&self, o: &Frame) -> bool {
+        let moments = |f: &Frame| f.day.moments.iter().map(|m| (m.at, m.kind, m.waits)).collect::<Vec<_>>();
+        self.seq == o.seq
+            && self.day.now == o.day.now
+            && self.day.flow == o.day.flow
+            && moments(self) == moments(o)
+            && self.lines == o.lines
+            && self.opens == o.opens
+            && self.unreadable == o.unreadable
+            && self.summary == o.summary
+    }
+}
+
+/// Why a line was dropped. The app says it; it never stops for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    TooLong,
+    Unreadable,
+    Version,
+    Shape,
+    TooManyKnots,
+    Stale,
+}
+
+impl Dropped {
+    pub fn words(self) -> &'static str {
+        match self {
+            Dropped::TooLong => "A line from the desktop was too long and was left out.",
+            Dropped::Unreadable => "A line from the desktop could not be read and was left out.",
+            Dropped::Version => "A line from the desktop was of a kind this app does not know and was left out.",
+            Dropped::Shape => "A line from the desktop was not in the shape expected and was left out.",
+            Dropped::TooManyKnots => "A line from the desktop held too many points and was left out.",
+            Dropped::Stale => "An older day arrived after a newer one and was left out.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heard {
+    Day(Frame),
+    /// The shell says Private mode is on.
+    Private,
+    Dropped(Dropped),
+    /// The pipe closed: nobody will write again.
+    Closed,
+}
+
+pub struct Reader<R: Read> {
+    from: BufReader<R>,
+    last_seq: u64,
+}
+
+impl<R: Read> Reader<R> {
+    pub fn new(from: R) -> Reader<R> {
+        Reader { from: BufReader::new(from), last_seq: 0 }
+    }
+
+    /// The next thing the shell said. Blocks until a line is whole or the pipe closes.
+    pub fn next_heard(&mut self) -> Heard {
+        loop {
+            let mut line: Vec<u8> = Vec::new();
+            let mut too_long = false;
+            let mut ended = false;
+            loop {
+                let buf = match self.from.fill_buf() {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        ended = true;
+                        break;
+                    }
+                };
+                if buf.is_empty() {
+                    ended = true;
+                    break;
+                }
+                let (take, found) = match buf.iter().position(|b| *b == b'\n') {
+                    Some(p) => (p, true),
+                    None => (buf.len(), false),
+                };
+                if !too_long {
+                    if line.len() + take > MAX_LINE {
+                        too_long = true;
+                        line.clear();
+                    } else {
+                        line.extend_from_slice(&buf[..take]);
+                    }
+                }
+                self.from.consume(take + usize::from(found));
+                if found {
+                    break;
+                }
+            }
+            if too_long {
+                return Heard::Dropped(Dropped::TooLong);
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if line.iter().all(|b| b.is_ascii_whitespace()) {
+                if ended {
+                    return Heard::Closed;
+                }
+                continue;
+            }
+            return self.parse(&line);
+        }
+    }
+
+    fn parse(&mut self, bytes: &[u8]) -> Heard {
+        let Ok(text) = std::str::from_utf8(bytes) else { return Heard::Dropped(Dropped::Unreadable) };
+        let Ok(line) = serde_json::from_str::<Line>(text) else { return Heard::Dropped(Dropped::Unreadable) };
+        if line.v != VERSION {
+            return Heard::Dropped(Dropped::Version);
+        }
+        match line.say.as_str() {
+            "private" => {
+                let bare = line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
+                if bare { Heard::Private } else { Heard::Dropped(Dropped::Shape) }
+            }
+            "day" => self.day(line),
+            _ => Heard::Dropped(Dropped::Shape),
+        }
+    }
+
+    fn day(&mut self, line: Line) -> Heard {
+        let (Some(seq), Some(now), Some(flow), Some(knots), Some(unreadable), Some(summary)) =
+            (line.seq, line.now, line.flow, line.knots, line.unreadable, line.summary)
+        else {
+            return Heard::Dropped(Dropped::Shape);
+        };
+        if knots.len() > MAX_KNOTS {
+            return Heard::Dropped(Dropped::TooManyKnots);
+        }
+        let minute = |m: f32| (0.0..1440.0).contains(&m);
+        if flow.len() != 96 || !minute(now) || knots.iter().any(|k| !minute(k.at) || kind_of(&k.kind).is_none()) {
+            return Heard::Dropped(Dropped::Shape);
+        }
+        if seq <= self.last_seq {
+            return Heard::Dropped(Dropped::Stale);
+        }
+        self.last_seq = seq;
+        let mut quarters = [0.0f32; 96];
+        for (q, f) in quarters.iter_mut().zip(&flow) {
+            *q = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        let moments = knots.iter().map(|k| Moment { at: k.at, kind: kind_of(&k.kind).expect("checked"), waits: k.waits }).collect();
+        Heard::Day(Frame {
+            seq,
+            day: Day { now, flow: quarters, moments },
+            lines: knots.iter().map(|k| k.line.clone()).collect(),
+            opens: knots.iter().map(|k| k.open).collect(),
+            unreadable,
+            summary,
+        })
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "yantrik-resident-wire"
+version = "0.1.0"
+edition = "2021"
+description = "Resident's one line of day: what the shell writes into the app's standard input, and how the app reads it (#1946)"
+
+[dependencies]
+yantrik-river = { path = "../yantrik-river" }
+serde = { workspace = true }
+serde_json = { workspace = true }

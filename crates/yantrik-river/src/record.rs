@@ -40,11 +40,18 @@ pub struct Records {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guard { Open, Private, Locked }
 
+/// Which record a knot came from: the source, and the place in the list that source gave. The shell keeps its own
+/// lists, so it alone knows what the real thing is; nothing of the record itself leaves with this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin { Event(usize), Promise(usize), Mail(usize), Made(usize) }
+
 #[derive(Clone, Debug)]
 pub struct Built {
     pub day: Day,
     /// One line for each of `day.moments`, in the same order.
     pub lines: Vec<String>,
+    /// Where each of `day.moments` came from, in the same order.
+    pub origins: Vec<Origin>,
     /// What could not be read, as sentences for the person.
     pub unreadable: Vec<String>,
     /// The one sentence for the bottom of the screen when the eye rests on nothing.
@@ -65,12 +72,12 @@ const DAY_END: f32 = 1440.0;
 pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     let mut day = Day { now, flow: [0.0; 96], moments: Vec::new() };
     match guard {
-        Guard::Locked => return Built { day, lines: vec![], unreadable: vec![], summary: String::new() },
-        Guard::Private => return Built { day, lines: vec![], unreadable: vec![], summary: "Private mode is on.".into() },
+        Guard::Locked => return Built { day, lines: vec![], origins: vec![], unreadable: vec![], summary: String::new() },
+        Guard::Private => return Built { day, lines: vec![], origins: vec![], unreadable: vec![], summary: "Private mode is on.".into() },
         Guard::Open => {}
     }
     let mut counts = [0.0f32; 96];
-    let mut knots: Vec<(Moment, String)> = Vec::new();
+    let mut knots: Vec<(Moment, String, Origin)> = Vec::new();
     let mut unreadable = Vec::new();
     let mut bump = |from: f32, to: f32| {
         let a = (from / 15.0) as usize;
@@ -81,38 +88,38 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     };
     match &records.events {
         Source::Read(v) => {
-            for e in v.iter().filter(|e| inside(e.start)) {
+            for (i, e) in v.iter().enumerate().filter(|(_, e)| inside(e.start)) {
                 bump(e.start, e.end);
-                knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, format!("{}, {} to {}.", e.title, clock(e.start), clock(e.end))));
+                knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, format!("{}, {} to {}.", e.title, clock(e.start), clock(e.end)), Origin::Event(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your calendar just now.".to_string()),
     }
     match &records.promises {
         Source::Read(v) => {
-            for p in v.iter().filter(|p| inside(p.due)) {
+            for (i, p) in v.iter().enumerate().filter(|(_, p)| inside(p.due)) {
                 bump(p.due, p.due);
                 let waits = !p.done && p.due <= now;
                 let state = if p.done { "done" } else if waits { "still waiting" } else { "not yet due" };
-                knots.push((Moment { at: p.due, kind: Kind::Promise, waits }, format!("{}, due {}, {}.", p.text, clock(p.due), state)));
+                knots.push((Moment { at: p.due, kind: Kind::Promise, waits }, format!("{}, due {}, {}.", p.text, clock(p.due), state), Origin::Promise(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your promises just now.".to_string()),
     }
     match &records.mail {
         Source::Read(v) => {
-            for m in v.iter().filter(|m| inside(m.at)) {
+            for (i, m) in v.iter().enumerate().filter(|(_, m)| inside(m.at)) {
                 bump(m.at, m.at);
-                knots.push((Moment { at: m.at, kind: Kind::Mail, waits: false }, format!("{}. {}", clock(m.at), m.subject)));
+                knots.push((Moment { at: m.at, kind: Kind::Mail, waits: false }, format!("{}. {}", clock(m.at), m.subject), Origin::Mail(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your mail just now.".to_string()),
     }
     match &records.made {
         Source::Read(v) => {
-            for m in v.iter().filter(|m| inside(m.at)) {
+            for (i, m) in v.iter().enumerate().filter(|(_, m)| inside(m.at)) {
                 bump(m.at, m.at);
-                knots.push((Moment { at: m.at, kind: Kind::Made, waits: false }, format!("{}. {}", clock(m.at), m.what)));
+                knots.push((Moment { at: m.at, kind: Kind::Made, waits: false }, format!("{}. {}", clock(m.at), m.what), Origin::Made(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read what was made today just now.".to_string()),
@@ -127,14 +134,31 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
         (n, true) => format!("{n} on record for today."),
         (n, false) => format!("{n} on record for today; part of it could not be read."),
     };
-    let (moments, lines) = knots.into_iter().unzip();
-    day.moments = moments;
-    Built { day, lines, unreadable, summary }
+    let mut origins = Vec::with_capacity(knots.len());
+    let mut lines = Vec::with_capacity(knots.len());
+    for (moment, line, origin) in knots {
+        day.moments.push(moment);
+        lines.push(line);
+        origins.push(origin);
+    }
+    Built { day, lines, origins, unreadable, summary }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_knot_says_which_record_it_came_from_in_the_same_order() {
+        let mut r = none();
+        r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0 }, MadeRec { what: "mid".into(), at: 500.0 }]);
+        r.events = Source::Read(vec![EventRec { title: "early".into(), start: 60.0, end: 90.0 }]);
+        r.promises = Source::Read(vec![PromiseRec { text: "p".into(), due: 700.0, done: false }]);
+        let b = build(&r, 1000.0, Guard::Open);
+        assert_eq!(b.origins, vec![Origin::Event(0), Origin::Made(1), Origin::Promise(0), Origin::Made(0)]);
+        assert_eq!(b.origins.len(), b.day.moments.len());
+        assert!(build(&r, 1000.0, Guard::Private).origins.is_empty());
+    }
 
     fn none() -> Records {
         Records { events: Source::Read(vec![]), promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }

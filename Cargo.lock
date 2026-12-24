@@ -11948,6 +11948,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-resident-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "yantrik-river",
+]
+
+[[package]]
 name = "yantrik-river"
 version = "0.1.0"
 

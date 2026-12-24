@@ -1,0 +1,154 @@
+use crate::host::{Handed, Host};
+use crate::reader::{Heard, Reader};
+use crate::{EVERY_SECONDS, MAX_KNOTS, MAX_LINE};
+use yantrik_river::record::*;
+
+fn recs() -> Records {
+    Records {
+        events: Source::Read(vec![EventRec { title: "Standup".into(), start: 540.0, end: 555.0 }]),
+        promises: Source::Read(vec![PromiseRec { text: "Send the plan".into(), due: 500.0, done: false }]),
+        mail: Source::Read(vec![]),
+        made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 630.0 }]),
+    }
+}
+
+fn heard(line: &str) -> Heard {
+    Reader::new(format!("{line}\n").into_bytes().as_slice()).next_heard()
+}
+
+#[test]
+fn the_first_day_is_written_at_once_and_reads_back_as_sentences() {
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).expect("the first one is written");
+    assert!(!line.contains('\n') && line.len() <= MAX_LINE);
+    let Heard::Day(f) = heard(&line) else { panic!("a day") };
+    assert_eq!(f.lines, vec!["Send the plan, due 08:20, still waiting.", "Standup, 09:00 to 09:15.", "10:30. Added the dentist"]);
+    assert_eq!(f.opens.len(), 3);
+    assert_eq!(f.day.now, 600.0);
+    assert_eq!(f.day.moments[0].waits, true);
+}
+
+#[test]
+fn nothing_about_the_records_goes_in_only_their_sentences() {
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).unwrap();
+    for word in ["Event", "Promise", "Made", "origin", "card", "helper", "receipt"] {
+        assert!(!line.contains(word), "{word} in {line}");
+    }
+}
+
+#[test]
+fn a_changed_day_waits_for_thirty_seconds_and_an_unchanged_one_is_never_written_again() {
+    let mut h = Host::new();
+    let b = build(&recs(), 600.0, Guard::Open);
+    assert!(h.offer(100, Guard::Open, &b).is_some());
+    assert!(h.offer(110, Guard::Open, &b).is_none(), "same day");
+    let mut r2 = recs();
+    r2.made = Source::Read(vec![]);
+    let b2 = build(&r2, 601.0, Guard::Open);
+    assert!(h.offer(100 + EVERY_SECONDS - 1, Guard::Open, &b2).is_none(), "changed, but too soon");
+    assert!(h.offer(100 + EVERY_SECONDS, Guard::Open, &b2).is_some());
+    assert!(h.offer(100 + 10 * EVERY_SECONDS, Guard::Open, &b2).is_none(), "and then it is the same again");
+}
+
+#[test]
+fn private_mode_writes_one_line_that_says_so_and_nothing_else_until_it_is_off() {
+    let mut h = Host::new();
+    h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).unwrap();
+    let said = h.offer(1, Guard::Private, &build(&recs(), 600.0, Guard::Private)).expect("at once, not held for 30 s");
+    assert_eq!(heard(&said), Heard::Private);
+    assert!(!said.contains("Standup"));
+    assert!(h.offer(2, Guard::Private, &build(&recs(), 601.0, Guard::Private)).is_none());
+    assert!(h.offer(500, Guard::Private, &build(&recs(), 700.0, Guard::Private)).is_none());
+    let back = h.offer(501, Guard::Open, &build(&recs(), 700.0, Guard::Open)).expect("the day returns when it is off, at once");
+    assert!(matches!(heard(&back), Heard::Day(_)));
+}
+
+#[test]
+fn locked_writes_nothing_and_what_it_held_is_not_kept_for_later_but_remade() {
+    let mut h = Host::new();
+    assert!(h.offer(0, Guard::Locked, &build(&recs(), 600.0, Guard::Locked)).is_none());
+    h.offer(1, Guard::Open, &build(&recs(), 600.0, Guard::Open)).unwrap();
+    assert!(h.offer(2, Guard::Locked, &build(&recs(), 600.0, Guard::Locked)).is_none());
+    assert!(h.offer(3, Guard::Locked, &build(&recs(), 600.0, Guard::Locked)).is_none());
+    assert!(h.offer(4, Guard::Open, &build(&recs(), 600.0, Guard::Open)).is_some(), "unlocked: written again at once");
+}
+
+#[test]
+fn a_number_the_shell_handed_out_resolves_and_one_it_did_not_does_nothing() {
+    let mut h = Host::new();
+    let b = build(&recs(), 600.0, Guard::Open);
+    let line = h.offer(0, Guard::Open, &b).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!() };
+    // Knot 0 is the promise (08:20), knot 1 the event, knot 2 the made.
+    assert_eq!(h.resolve(&Handed::line(f.seq, f.opens[0])), Some(Origin::Promise(0)));
+    assert_eq!(h.resolve(&Handed::line(f.seq, f.opens[2])), Some(Origin::Made(0)));
+    assert_eq!(h.resolve(&Handed::line(f.seq, 9999)), None, "not handed");
+    assert_eq!(h.resolve(&Handed::line(f.seq + 7, f.opens[0])), None, "a day it never wrote");
+    for junk in ["", "open", "open 1", "open x y", "open 1 2 3", "close 1 2", "open -1 0", "\u{0}"] {
+        assert_eq!(h.resolve(junk), None, "{junk:?}");
+    }
+}
+
+#[test]
+fn private_mode_forgets_what_was_handed_so_an_old_number_opens_nothing() {
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!() };
+    h.offer(1, Guard::Private, &build(&recs(), 600.0, Guard::Private)).unwrap();
+    assert_eq!(h.resolve(&Handed::line(f.seq, f.opens[0])), None);
+}
+
+#[test]
+fn only_the_latest_two_days_are_remembered() {
+    let mut h = Host::new();
+    let mut seqs = vec![];
+    for i in 0..4u64 {
+        let mut r = recs();
+        r.made = Source::Read(vec![MadeRec { what: format!("m{i}"), at: 630.0 }]);
+        let line = h.offer(i * 100, Guard::Open, &build(&r, 600.0 + i as f32, Guard::Open)).unwrap();
+        let Heard::Day(f) = heard(&line) else { panic!() };
+        seqs.push((f.seq, f.opens[0]));
+    }
+    assert_eq!(h.resolve(&Handed::line(seqs[0].0, seqs[0].1)), None);
+    assert!(h.resolve(&Handed::line(seqs[2].0, seqs[2].1)).is_some());
+    assert!(h.resolve(&Handed::line(seqs[3].0, seqs[3].1)).is_some());
+}
+
+#[test]
+fn more_than_two_hundred_knots_keep_the_nearest_to_now_and_say_so() {
+    let mut r = recs();
+    r.made = Source::Read((0..450).map(|i| MadeRec { what: format!("m{i}"), at: i as f32 * 3.0 }).collect());
+    let b = build(&r, 600.0, Guard::Open);
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &b).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!() };
+    assert_eq!(f.lines.len(), MAX_KNOTS);
+    assert!(f.lines.iter().any(|l| l.contains("m200")), "the one at now is kept");
+    assert!(!f.lines.iter().any(|l| l.ends_with("m0")), "the far one is not");
+    assert!(f.summary.contains("200"), "{}", f.summary);
+    // What was dropped does not resolve either: every number belongs to a knot that was written.
+    assert_eq!(f.opens.len(), MAX_KNOTS);
+}
+
+#[test]
+fn a_line_that_would_pass_the_bound_loses_its_farthest_knots_until_it_fits() {
+    let mut r = recs();
+    let long = "x".repeat(2000);
+    r.made = Source::Read((0..190).map(|i| MadeRec { what: format!("{long}{i}"), at: i as f32 * 7.0 }).collect());
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
+    assert!(line.len() <= MAX_LINE, "{}", line.len());
+    let Heard::Day(f) = heard(&line) else { panic!("the reader takes what the host wrote") };
+    assert!(!f.lines.is_empty() && f.lines.len() < 190);
+}
+
+#[test]
+fn unreadable_sources_travel_as_their_sentences() {
+    let mut r = recs();
+    r.events = Source::Unreadable;
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!() };
+    assert_eq!(f.unreadable, vec!["I cannot read your calendar just now."]);
+}

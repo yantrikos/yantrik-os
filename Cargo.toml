@@ -69,6 +69,7 @@ members = [
     "crates/yantrik-file-find",
     "crates/yantrik-say",
     "crates/yantrik-river",
+    "crates/yantrik-resident-wire",
     # The desktop's icons: what ~/Desktop holds, where each sits, thumbnails and the archive (#1030).
     "crates/yantrik-bench",
     # Installing into a partition beside macOS or Windows without rewriting the table: what
