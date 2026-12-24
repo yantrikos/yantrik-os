@@ -128,3 +128,22 @@ fn an_append_that_names_its_note_is_refused_when_another_note_is_open() {
     // Without a title it is what it always was.
     act(&app, "append", json!({ "text": "- eggs" })).expect("append as before");
 }
+
+/// #1931, round 3: titles are compared with their marks. "C++" is not "C#", and "Trip!" is not "Trip".
+#[test]
+fn an_append_that_names_its_note_compares_the_titles_with_their_marks() {
+    use super::{act, note, started, state};
+    use serde_json::json;
+    let app = started();
+    note(&app, "C++", "- ok\n");
+    let before = state(&app)["content"].clone();
+    for wrong in ["C#", "C", "C+", "C++!"] {
+        let refusal = act(&app, "append", json!({ "text": "- more", "title": wrong })).expect_err(wrong);
+        assert!(refusal.contains("C++"), "{wrong}: {refusal}");
+        assert_eq!(state(&app)["content"], before, "{wrong}: nothing was written");
+    }
+    // Case and the spaces between words are not marks.
+    act(&app, "append", json!({ "text": "- more", "title": "c++" })).expect("case is not a mark");
+    note(&app, "Shopping   list", "- a\n");
+    act(&app, "append", json!({ "text": "- b", "title": "shopping list" })).expect("spaces between words are not marks");
+}

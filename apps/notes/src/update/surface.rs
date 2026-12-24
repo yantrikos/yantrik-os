@@ -49,8 +49,12 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
                     return refuse(m, fx, format!("The open note is \u{201c}{open}\u{201d}, not \u{201c}{meant}\u{201d}, so nothing was added."));
                 }
             }
-            commit(m, fx, appended(text, &addition));
+            let after = appended(text.clone(), &addition);
+            // What was added, exactly, for the one press that takes it back (#1931).
+            let added = after.strip_prefix(text.as_str()).unwrap_or_default().to_string();
+            commit_as(m, fx, after, Expect::Appended { added });
         }
+        Act::TakeBackLine { id, key, added } => take_back_line(m, fx, &id, &key, &added),
         Act::SetContent(text) => {
             if open_text(m, fx).is_some() {
                 commit(m, fx, text);
@@ -275,9 +279,10 @@ fn save_then(m: &mut Model, fx: &mut Effects<Notes>, step: Step) {
 
 /// The open note's text, or a refusal that says what to do about it: one sentence each for
 /// "no note is open" and "that note is in the Trash", for every editing call.
-/// Two titles as the library tells them apart: the same words, whatever the case or punctuation.
+/// Two titles as the shell's plain commands tell them apart: the same words with their marks, whatever the case or the
+/// spaces between them. "C++" is not "C#", and "Trip!" is not "Trip" (#1931).
 fn same_words(a: &str, b: &str) -> bool {
-    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let words = |s: &str| s.to_lowercase().replace('\u{2019}', "'").split_whitespace().map(str::to_string).collect::<Vec<_>>();
     words(a) == words(b)
 }
 
@@ -294,13 +299,37 @@ fn open_text(m: &mut Model, fx: &mut Effects<Notes>) -> Option<String> {
 
 /// New text in the open note, saved, and answered with what the note then holds.
 fn commit(m: &mut Model, fx: &mut Effects<Notes>, text: String) {
+    commit_as(m, fx, text, Expect::Written);
+}
+
+/// [`commit`], answered as `expect` says.
+fn commit_as(m: &mut Model, fx: &mut Effects<Notes>, text: String, expect: Expect) {
     if let Err(e) = validate(&text) {
         return refuse(m, fx, e);
     }
     editing::edit(m, fx, text);
     fx.changed(CONTENT);
-    ask(m, fx, Expect::Written);
+    ask(m, fx, expect);
     saving::save(m, fx, saving::How::Asked);
+}
+
+/// What `take_back_line` says when the note is not as the append left it.
+const LINE_NOT_AS_ADDED: &str = "That line cannot be taken back: the note was changed after it was added, or it is not open, so it was left as it is.";
+
+/// `take_back_line`: the text an append added, off the end of the open note. Only while the note is exactly as that
+/// append left it (the key is bound to the file and to everything the note says), so a line something followed, or
+/// a note the person has edited since, is theirs and is not touched.
+fn take_back_line(m: &mut Model, fx: &mut Effects<Notes>, id: &str, key: &str, added: &str) {
+    let Some(current) = m.current().filter(|c| c.id() == id && !c.trash() && !c.unsaved()) else {
+        return refuse(m, fx, LINE_NOT_AS_ADDED.into());
+    };
+    if added.is_empty() || !crate::take_back_key::opens_for_line(id, current.content(), added, key) {
+        return refuse(m, fx, LINE_NOT_AS_ADDED.into());
+    }
+    let Some(before) = current.text().strip_suffix(added).map(str::to_string) else {
+        return refuse(m, fx, LINE_NOT_AS_ADDED.into());
+    };
+    commit(m, fx, before);
 }
 
 /// The notebook or tags fields set as the window's own would be, then saved.

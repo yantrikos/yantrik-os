@@ -64,10 +64,10 @@ pub fn may_ask(s: &Source, said: &str) -> bool {
 }
 
 /// Whether the words may be the answer to a mind: the last message in the conversation is a mind's
-/// and its last line asks something, or a question card is open.
+/// and it has a question mark **anywhere** (what follows the question may be an offer or a list of the
+/// choices), or a question card is open.
 pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool) -> bool {
-    question_card_open
-        || (last_is_a_minds && last_text.trim_end().lines().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.contains(['?', '\u{ff1f}'])))
+    question_card_open || (last_is_a_minds && last_text.contains(['?', '\u{ff1f}']))
 }
 
 /// The same words typed again while the first are still being done.
@@ -151,7 +151,8 @@ pub enum Verdict {
 pub struct Plan {
     pub steps: Vec<Step>,
     pub done: String,
-    pub undo: Option<Step>,
+    /// What puts back exactly what the steps changed, in order; empty when nothing changed or nothing can.
+    pub undo: Vec<Step>,
 }
 
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
@@ -164,11 +165,12 @@ pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -
             Answer::NotMine => Verdict::ToMind,
             Answer::Ask(q) => Verdict::Ask(q),
             Answer::Do { steps, done, undo } => {
-                // One step with no road and nothing is started: the whole sentence is the mind's.
+                // One step with no road and nothing is started: the whole sentence is the mind's. An undo
+                // with a step that has no road is no undo at all: a half of one would put back half.
                 if steps.iter().any(|s| route(s) == Road::None) {
                     Verdict::ToMind
                 } else {
-                    let undo = undo.filter(|u| route(u) != Road::None);
+                    let undo = if undo.iter().any(|u| route(u) == Road::None) { Vec::new() } else { undo };
                     Verdict::Do(Plan { steps, done, undo })
                 }
             }
@@ -190,8 +192,9 @@ pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -
 pub struct Settled {
     /// Anything to show after the line.
     pub shown: String,
-    /// What the step made, which an undo is for: the id of the event it added.
-    pub made: Option<String>,
+    /// What the step answered that an undo is made from: the take-back Notes made for the line it added
+    /// (see [`made_take_back`]).
+    pub made: Option<serde_json::Value>,
 }
 
 /// The shell's way of doing one step as the person's own press does it. `Ok` only when the step has
@@ -200,17 +203,25 @@ pub trait Doer {
     fn step(&self, step: &Step) -> Result<Settled, String>;
 }
 
-/// The id of what a step made, from the app's answer to it: only an added event has one.
-pub fn made_id(step: &Step, reply: &serde_json::Value) -> Option<String> {
-    match (step.app, step.action) {
-        ("calendar", "add_event") => reply["id"].as_str().map(str::to_string).filter(|id| !id.trim().is_empty()),
-        _ => None,
+/// The press that takes back what a step did, from the app's own answer to it: only an `append` to a note has
+/// one, and only the press `take_back_line` with the note's file name, the key Notes made and exactly the text
+/// it added. Anything else the app says is not a take-back this lane presses.
+pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_json::Value> {
+    if (step.app, step.action) != ("notes", "append") || reply["take_back"]["action"] != "take_back_line" {
+        return None;
     }
+    let args = reply["take_back"]["args"].as_object()?;
+    let text = |k: &str| args.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+    let (id, key, added) = (text("id")?, text("key")?, text("added")?);
+    // The key is hex, as Notes makes it: nothing else is ever sent back as one. The text is what this step added, after the break Notes put before it.
+    let sent = step.args["text"].as_str()?;
+    (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && added.ends_with(sent))
+        .then(|| serde_json::json!({ "id": id, "key": key, "added": added }))
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    Done { said: String, made: Option<String> },
+    Done { said: String, made: Option<serde_json::Value> },
     Stopped { done_steps: usize, of: usize, why: String },
 }
 
@@ -253,40 +264,46 @@ pub fn line(outcome: &Outcome) -> String {
     }
 }
 
-/// The undo the line carries: only for an act that went through whole, and only the one that puts
-/// back exactly what the act changed. An undo of what the act made (`MADE`) has the id the app gave.
-pub fn undo_for(plan: &Plan, outcome: &Outcome) -> Option<Step> {
-    let Outcome::Done { made, .. } = outcome else { return None };
-    let mut undo = plan.undo.clone()?;
-    if let Some(args) = undo.args.as_object_mut() {
-        for value in args.values_mut() {
-            if value.as_str() == Some(crate::MADE) {
-                *value = serde_json::Value::String(made.clone()?);
-            }
+/// The undo the line carries: only for an act that went through whole, and only what puts back exactly
+/// what the act changed. A step that is the app's own take-back (`MADE`) has what the app answered with;
+/// if it answered with none, there is no undo at all.
+pub fn undo_for(plan: &Plan, outcome: &Outcome) -> Vec<Step> {
+    let Outcome::Done { made, .. } = outcome else { return Vec::new() };
+    let mut steps = Vec::new();
+    for undo in &plan.undo {
+        let mut undo = undo.clone();
+        if undo.args == serde_json::json!({ "from": crate::MADE }) {
+            let Some(made) = made.clone() else { return Vec::new() };
+            undo.args = made;
         }
+        steps.push(undo);
     }
-    Some(undo)
+    steps
 }
 
 /// Which line may be undone: the last one, and once.
 #[derive(Default)]
 pub struct LastLine {
     id: Option<u64>,
-    undo: Option<Step>,
+    undo: Vec<Step>,
 }
 
 impl LastLine {
     /// A line was put in the conversation (any line: the lane's, a mind's, the person's).
-    pub fn line_added(&mut self, id: u64, undo: Option<Step>) {
+    pub fn line_added(&mut self, id: u64, undo: Vec<Step>) {
         self.id = Some(id);
         self.undo = undo;
     }
-    pub fn undo(&self, id: u64) -> Option<Step> {
-        if self.id == Some(id) { self.undo.clone() } else { None }
+    /// Whether anything has been put in the conversation after the line `id`: then its Undo is gone.
+    pub fn is_last(&self, id: u64, rows: u64) -> bool {
+        self.id == Some(id) && rows == id + 1
+    }
+    pub fn undo(&self, id: u64) -> Vec<Step> {
+        if self.id == Some(id) { self.undo.clone() } else { Vec::new() }
     }
     /// The undo, for pressing it: it is used up.
-    pub fn take(&mut self, id: u64) -> Option<Step> {
-        if self.id == Some(id) { self.undo.take() } else { None }
+    pub fn take(&mut self, id: u64) -> Vec<Step> {
+        if self.id == Some(id) { std::mem::take(&mut self.undo) } else { Vec::new() }
     }
 }
 
@@ -302,6 +319,9 @@ pub enum Road {
     SettingsToggle,
     /// `app.act` to the app, as the shell.
     AppAct,
+    /// The app's own take-back of the line it added, pressed as the shell's own press is (never `app.act`,
+    /// which refuses it to every caller). Only the undo of an added line has it.
+    TakeBackLine,
     /// Not a road: the step is refused, and a sentence that holds one is the mind's, whole.
     None,
 }
@@ -314,7 +334,8 @@ pub fn route(step: &Step) -> Road {
         ("shell", "open_app") => Road::Dock,
         ("shell", "set_do_not_disturb" | "set_dark_style") => Road::SettingsToggle,
         ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
-        ("notes", "open_note" | "append" | "new_note") | ("calendar", "add_event" | "delete_own_event") => Road::AppAct,
+        ("notes", "open_note" | "append") => Road::AppAct,
+        ("notes", "take_back_line") => Road::TakeBackLine,
         _ => Road::None,
     }
 }

@@ -73,6 +73,12 @@ pub fn number(word: &str) -> Option<i64> {
     }
 }
 
+/// A title as it is compared when marks matter: lower case and one space between words, and nothing else
+/// changed. "C++" is not "C#", and "Trip!" is not "Trip".
+pub fn exact(title: &str) -> String {
+    title.to_lowercase().replace('\u{2019}', "'").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A name as it is compared: lower case, letters and digits only, one space between words.
 pub fn key(name: &str) -> String {
     name.to_lowercase()
@@ -95,6 +101,16 @@ mod tests {
         assert_eq!(low("two\nlines"), None);
         assert_eq!(low(&"a".repeat(201)), None);
         assert_eq!(split("Add Oat Milk").unwrap()[1].raw, "Oat");
+    }
+
+    #[test]
+    fn titles_are_compared_with_their_marks() {
+        assert_eq!(exact("  Shopping   LIST "), "shopping list");
+        assert_ne!(exact("C++"), exact("C#"));
+        assert_ne!(exact("Trip!"), exact("Trip"));
+        assert_eq!(exact("Don\u{2019}t"), exact("don't"));
+        // A name for an app is compared by its words alone.
+        assert_eq!(key("C++"), key("C#"));
     }
 
     #[test]

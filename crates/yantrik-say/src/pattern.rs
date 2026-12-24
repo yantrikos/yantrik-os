@@ -1,7 +1,7 @@
 //! How an action is said: words, `a|b` for either, `[a|b]` for one that may be left out, `{slot}` for
 //! what the person fills in. A sentence fits only whole: every word of it is accounted for.
 
-use crate::when::{self, When};
+use crate::when;
 use crate::words::{self, Word};
 use chrono::NaiveDateTime;
 
@@ -9,7 +9,6 @@ use chrono::NaiveDateTime;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Held {
     Number(i64),
-    When(When),
     Day(chrono::NaiveDate),
     /// Free words, as typed.
     Text(String),
@@ -38,12 +37,6 @@ impl Fit {
     pub fn day(&self, slot: &str) -> Option<chrono::NaiveDate> {
         match self.get(slot) {
             Some(Held::Day(d)) => Some(*d),
-            _ => None,
-        }
-    }
-    pub fn when(&self, slot: &str) -> Option<When> {
-        match self.get(slot) {
-            Some(Held::When(w)) => Some(*w),
             _ => None,
         }
     }
@@ -105,10 +98,6 @@ fn hold(slot: &str, words: &[Word], now: NaiveDateTime) -> Option<Held> {
         "day" => {
             let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
             when::day_only(&low, now).map(Held::Day)
-        }
-        "when" => {
-            let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
-            when::read(&low, now).map(Held::When)
         }
         _ => free(words).map(Held::Text),
     }

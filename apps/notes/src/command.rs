@@ -254,6 +254,9 @@ pub enum Act {
     Trash,
     /// The shell's take-back of a note a helper made: its file name and the key `new_note` answered with.
     TakeBack { id: String, key: String },
+    /// The shell's take-back of the line a plain command added (#1931): the note's file name, the
+    /// key `append` answered with, and exactly the text that was added.
+    TakeBackLine { id: String, key: String, added: String },
     Restore,
     Copy,
     Reload,
@@ -292,6 +295,7 @@ impl Act {
                 | Act::Save
                 | Act::Trash
                 | Act::TakeBack { .. }
+                | Act::TakeBackLine { .. }
                 | Act::Restore
                 | Act::Copy
                 | Act::Undo

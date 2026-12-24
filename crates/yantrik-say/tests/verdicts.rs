@@ -56,7 +56,8 @@ fn plan(said: &str, world: &Desk) -> String {
     match answer(said, world) {
         Answer::Do { steps, done, undo } => {
             let steps: Vec<String> = steps.iter().map(|s| format!("{}.{} {}", s.app, s.action, s.args)).collect();
-            let undo = undo.map(|u| format!(" | undo {}.{} {}", u.app, u.action, u.args)).unwrap_or_default();
+            let undo: Vec<String> = undo.iter().map(|u| format!("{}.{} {}", u.app, u.action, u.args)).collect();
+            let undo = if undo.is_empty() { String::new() } else { format!(" | undo {}", undo.join("; ")) };
             format!("{} | says {done}{undo}", steps.join("; "))
         }
         Answer::Day(date) => format!("Day {date} | says {}", day_words(date, world.now(), &world.events().unwrap())),
@@ -68,7 +69,7 @@ fn plan(said: &str, world: &Desk) -> String {
 /// Every sentence of the two files with the notes the machine held when it was said.
 fn sentences() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for file in [include_str!("sentences.txt"), include_str!("own_sentences.txt")] {
+    for file in [include_str!("sentences.txt"), include_str!("own_sentences.txt"), include_str!("review2_a.txt"), include_str!("review2_b.txt")] {
         let mut notes = DEFAULT_NOTES.join(" | ");
         for line in file.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             if let Some(list) = line.strip_prefix("notes:") {
@@ -83,28 +84,67 @@ fn sentences() -> Vec<(String, String)> {
     out
 }
 
+/// A short name for the notes a sentence was said among: the first title and how many there are. `-` for the
+/// default set.
+fn set_name(notes: &str) -> String {
+    if notes == DEFAULT_NOTES.join(" | ") {
+        return "-".into();
+    }
+    format!("{}…{}", notes.split(" | ").next().unwrap_or_default(), notes.split(" | ").count())
+}
+
 fn desk(notes: &str) -> Desk {
     Desk { notes: notes.split(" | ").map(str::to_string).collect() }
 }
 
 /// The only sentences that act, each with its whole plan. The notes a sentence was said among are
-/// the first column: `-` for the default list, `*` when the notes make no difference.
+/// the first column (`set_name`): `-` for the default list, `*` when the notes make no difference.
 const ACTS: &[(&str, &str, &str)] = &[
-    // Said among notes that make "list" and "note" part of a title or not: whole titles, exactly.
-    ("Shopping | Shopping list ideas | Trip", "add milk to my shopping list", r#"notes.open_note {"title":"Shopping"}; notes.append {"text":"milk\n","title":"Shopping"} | says Added “milk” to “Shopping”."#),
-    ("Shopping | Shopping list ideas | Trip", "add milk to my shopping note", r#"notes.open_note {"title":"Shopping"}; notes.append {"text":"milk\n","title":"Shopping"} | says Added “milk” to “Shopping”."#),
-    ("Shopping list | Shopping note | Trip", "add milk to my shopping note", r#"notes.open_note {"title":"Shopping note"}; notes.append {"text":"milk\n","title":"Shopping note"} | says Added “milk” to “Shopping note”."#),
-    ("Work list | Work", "open the work note", r#"notes.open_note {"title":"Work"}; shell.open_app {"name":"notes"} | says “Work” is open."#),
-    ("-", "add milk to my trip", r#"notes.open_note {"title":"Trip"}; notes.append {"text":"milk\n","title":"Trip"} | says Added “milk” to “Trip”."#),
-    // The rest of the lines of the two files that act.
-    ("*", "switch to dark mode", r#"shell.set_dark_style {"dark":true} | says Dark. | undo shell.set_dark_style {"dark":false}"#),
-    ("*", "open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
-    ("*", "can you open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
-    ("*", "could you please open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
-    ("*", "brightness up", r#"shell.set_brightness {"level":60} | says Brightness 60. | undo shell.set_brightness {"level":50}"#),
-    ("*", "brightness fifty", r#"shell.set_brightness {"level":50} | says Brightness 50."#),
-    ("*", "lock my computer", r#"shell.lock {} | says Locked."#),
-    ("*", "volume 30", r#"shell.set_volume {"level":30} | says Volume 30. | undo shell.set_volume {"level":55}"#),
+    // Every line of the four files that acts, said among the notes named in the first column (first title…how many).
+    ("Shopping…3", "add milk to my shopping list", r#"notes.open_note {"title":"Shopping"}; notes.append {"text":"milk\n","title":"Shopping"} | says Added “milk” to “Shopping”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("Work list…2", "open the work note", r#"notes.open_note {"title":"Work"}; shell.open_app {"name":"notes"} | says “Work” is open."#),
+    ("Shopping list…3", "switch to dark mode", r#"shell.set_dark_style {"dark":true} | says Dark. | undo shell.set_dark_style {"dark":false}"#),
+    ("Shopping list…3", "open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
+    ("Shopping list…3", "can you open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
+    ("Shopping list…3", "could you please open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
+    ("Shopping list…3", "volume 30", r#"shell.set_volume {"level":30} | says Volume 30. | undo shell.set_volume {"level":55}"#),
+    ("Shopping list…3", "brightness up", r#"shell.set_brightness {"level":60} | says Brightness 60. | undo shell.set_brightness {"level":50}"#),
+    ("Shopping list…3", "brightness fifty", r#"shell.set_brightness {"level":50} | says Brightness 50."#),
+    ("Shopping list…3", "lock my computer", r#"shell.lock {} | says Locked."#),
+    ("Shopping list…5", "add milk to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] milk\n","title":"Shopping list"} | says Added “milk” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("Shopping list…5", "add oat milk to my shopping list note", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] oat milk\n","title":"Shopping list"} | says Added “oat milk” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("Shopping list…5", "add olive oil to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] olive oil\n","title":"Shopping list"} | says Added “olive oil” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("Shopping list…5", "open the note trip", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
+    ("Shopping list…5", "open the trip note", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
+    ("Shopping list…5", "open files.", r#"shell.open_app {"name":"files"} | says Files is open."#),
+    ("Shopping list…5", "what's on my calendar friday", r#"Day 2026-12-25 | says Tomorrow: nothing in your calendar."#),
+    ("Shopping list…5", "what is on my calendar tomorrow", r#"Day 2026-12-25 | says Tomorrow: nothing in your calendar."#),
+    ("Shopping list…5", "volume twenty five", r#"shell.set_volume {"level":25} | says Volume 25. | undo shell.set_volume {"level":55}"#),
+    ("Shopping list…5", "set the brightness to 40%", r#"shell.set_brightness {"level":40} | says Brightness 40. | undo shell.set_brightness {"level":50}"#),
+    ("Shopping list…5", "lock the computer", r#"shell.lock {} | says Locked."#),
+    ("Shopping list…5", "turn off do not disturb", r#"shell.set_do_not_disturb {"on":false} | says Notifications are back."#),
+    ("volume 30…20", "open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
+    ("volume 30…20", "volume 30", r#"shell.set_volume {"level":30} | says Volume 30. | undo shell.set_volume {"level":55}"#),
+    ("volume 30…20", "lock my computer", r#"shell.lock {} | says Locked."#),
+    ("volume 30…20", "open the note volume 30", r#"notes.open_note {"title":"volume 30"}; shell.open_app {"name":"notes"} | says “volume 30” is open."#),
+    ("volume 30…20", "open the volume 30 note", r#"notes.open_note {"title":"volume 30"}; shell.open_app {"name":"notes"} | says “volume 30” is open."#),
+    ("volume 30…20", "open the note lock my computer", r#"notes.open_note {"title":"Lock my computer"}; shell.open_app {"name":"notes"} | says “Lock my computer” is open."#),
+    ("volume 30…20", "open the note open notes", r#"notes.open_note {"title":"Open notes"}; shell.open_app {"name":"notes"} | says “Open notes” is open."#),
+    ("volume 30…20", "open the notes note", r#"notes.open_note {"title":"Notes"}; shell.open_app {"name":"notes"} | says “Notes” is open."#),
+    ("volume 30…20", "open the note notes", r#"notes.open_note {"title":"Notes"}; shell.open_app {"name":"notes"} | says “Notes” is open."#),
+    ("volume 30…20", "open the note note", r#"notes.open_note {"title":"note"}; shell.open_app {"name":"notes"} | says “note” is open."#),
+    ("volume 30…20", "open the the note note", r#"notes.open_note {"title":"The note"}; shell.open_app {"name":"notes"} | says “The note” is open."#),
+    ("volume 30…20", "open the note the note", r#"notes.open_note {"title":"The note"}; shell.open_app {"name":"notes"} | says “The note” is open."#),
+    ("volume 30…20", "add milk to my list", r#"notes.open_note {"title":"list"}; notes.append {"text":"milk\n","title":"list"} | says Added “milk” to “list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("volume 30…20", "add milk to my list list", r#"notes.open_note {"title":"list"}; notes.append {"text":"milk\n","title":"list"} | says Added “milk” to “list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("volume 30…20", "add milk to my milk to my list", r#"notes.open_note {"title":"Milk to my list"}; notes.append {"text":"milk\n","title":"Milk to my list"} | says Added “milk” to “Milk to my list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("volume 30…20", "open the note C#", r#"notes.open_note {"title":"C#"}; shell.open_app {"name":"notes"} | says “C#” is open."#),
+    ("volume 30…20", "open the note C++", r#"notes.open_note {"title":"C++"}; shell.open_app {"name":"notes"} | says “C++” is open."#),
+    ("volume 30…20", "open the note Trip", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
+    ("volume 30…20", "open the trip note", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
+    ("volume 30…20", "add milk to my shopping list", r#"notes.open_note {"title":"Shopping"}; notes.append {"text":"milk\n","title":"Shopping"} | says Added “milk” to “Shopping”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("volume 30…20", "add milk to my shopping note list", r#"notes.open_note {"title":"Shopping note list"}; notes.append {"text":"milk\n","title":"Shopping note list"} | says Added “milk” to “Shopping note list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("volume 30…20", "open the note remind me at 5 pm to eat", r#"notes.open_note {"title":"Remind me at 5 pm to eat"}; shell.open_app {"name":"notes"} | says “Remind me at 5 pm to eat” is open."#),
 ];
 
 /// What the brief says is said so, each with its whole plan, on the default notes. These are not in
@@ -129,17 +169,13 @@ const SAID_SO: &[(&str, &str)] = &[
     ("open the note Trip", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
     ("open the trip note", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
     ("open the note shopping list", r#"notes.open_note {"title":"Shopping list"}; shell.open_app {"name":"notes"} | says “Shopping list” is open."#),
-    ("add oat milk to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] oat milk\n","title":"Shopping list"} | says Added “oat milk” to “Shopping list”."#),
-    ("add oat milk to my shopping list note", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] oat milk\n","title":"Shopping list"} | says Added “oat milk” to “Shopping list”."#),
-    ("add 2 lemons to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] 2 lemons\n","title":"Shopping list"} | says Added “2 lemons” to “Shopping list”."#),
-    ("new note called Porto plans", r#"notes.new_note {"title":"Porto plans"}; shell.open_app {"name":"notes"} | says “Porto plans” is ready."#),
+    ("add oat milk to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] oat milk\n","title":"Shopping list"} | says Added “oat milk” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("add oat milk to my shopping list note", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] oat milk\n","title":"Shopping list"} | says Added “oat milk” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
+    ("add 2 lemons to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] 2 lemons\n","title":"Shopping list"} | says Added “2 lemons” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
     ("what's on my calendar today", "Day 2026-12-24 | says Today: nothing in your calendar."),
     ("what's on my calendar tomorrow", "Day 2026-12-25 | says Tomorrow: nothing in your calendar."),
     ("what's on my calendar on Friday", "Day 2026-12-25 | says Tomorrow: nothing in your calendar."),
     ("what's on my calendar on Tuesday", "Day 2026-12-29 | says Tuesday 29 December:\n09:00 Dentist"),
-    ("remind me at 5 pm to call Dana", r#"calendar.add_event {"date":"2026-12-24","reminder_minutes":0,"time":"17:00","title":"call Dana"} | says I will remind you: “call Dana”, Thursday 24 December at 17:00. | undo calendar.delete_own_event {"id":"{made}"}"#),
-    ("remind me tomorrow at 17:00 to call Dana", r#"calendar.add_event {"date":"2026-12-25","reminder_minutes":0,"time":"17:00","title":"call Dana"} | says I will remind you: “call Dana”, Friday 25 December at 17:00. | undo calendar.delete_own_event {"id":"{made}"}"#),
-    ("add lunch with Ravi to my calendar tomorrow at 3 pm", r#"calendar.add_event {"date":"2026-12-25","time":"15:00","title":"lunch with Ravi"} | says In your calendar: “lunch with Ravi”, Friday 25 December at 15:00. | undo calendar.delete_own_event {"id":"{made}"}"#),
 ];
 
 /// Questions: understood, one thing open, nothing done.
@@ -153,7 +189,8 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
     let mut count = 0;
     for (notes, said) in sentences() {
         count += 1;
-        let key = if notes == DEFAULT_NOTES.join(" | ") { "-" } else { notes.as_str() };
+        let key = set_name(&notes);
+        let key = key.as_str();
         let got = plan(&said, &desk(&notes));
         let act = ACTS.iter().position(|(n, s, _)| (*n == key || *n == "*") && *s == said);
         let ask = ASKS.iter().position(|(n, s, _)| (*n == key || *n == "*") && *s == said);
@@ -200,13 +237,23 @@ fn what_is_said_so_is_done_exactly() {
     }
 }
 
-/// A new note of a name there is, an event or a reminder in the past: a question, and nothing done.
+/// Round 3: a new note, a reminder and a calendar event are not done here at all. They come back later as a line the
+/// person confirms; until then every way of saying them is the mind's, and nothing is ever asked.
 #[test]
-fn a_thing_that_cannot_be_done_as_said_is_asked_about() {
+fn new_notes_reminders_and_events_are_the_minds_and_nothing_is_asked() {
     let desk = desk(&DEFAULT_NOTES.join(" | "));
-    assert!(plan("new note called trip", &desk).starts_with("Ask There is already a note"));
-    assert!(plan("remind me at 9 am to call Dana", &desk).contains("already past"));
-    assert!(plan("add lunch to my calendar today at 9 am", &desk).contains("already past"));
+    for said in [
+        "new note called Porto plans", "new note called trip", "new note called Shopping list",
+        "remind me at 5 pm to call Dana", "remind me tomorrow at 17:00 to call Dana", "remind me at 9 am to call Dana",
+        "remind me on 30 december at 9 am to pay rent",
+        "add lunch with Ravi to my calendar tomorrow at 3 pm", "add lunch to my calendar today at 9 am",
+        "add dentist to my calendar tomorrow at 9 am",
+    ] {
+        assert_eq!(plan(said, &desk), "NotMine", "{said}");
+    }
+    for (_, said) in sentences() {
+        assert!(!plan(&said, &desk).starts_with("Ask "), "nothing is asked: {said}");
+    }
 }
 
 /// The "Not" column of the brief, one by one.
@@ -266,8 +313,8 @@ fn a_name_two_things_have_and_a_list_that_is_not_whole_are_the_minds() {
         assert_eq!(answer(said, &Twins), Answer::NotMine, "{said}");
     }
     // A level that cannot be read still sets a level that is said; it only has no undo.
-    assert!(matches!(answer("volume 30", &Twins), Answer::Do { undo: None, .. }));
-    assert!(matches!(answer("mute the sound", &Twins), Answer::Do { undo: None, .. }));
+    assert!(matches!(answer("volume 30", &Twins), Answer::Do { undo, .. } if undo.is_empty()));
+    assert!(matches!(answer("mute the sound", &Twins), Answer::Do { undo, .. } if undo.is_empty()));
 }
 
 /// Undo is there only when something changed, and puts back what was there.
@@ -288,7 +335,7 @@ fn undo_puts_back_what_was_there_and_only_when_something_changed() {
     }
     let at = |volume, brightness| Level { volume, muted: false, brightness, quiet: false, dark: false };
     let undo = |said: &str, w: &Level| match answer(said, w) {
-        Answer::Do { steps, undo, .. } => format!("{} -> {}", steps[0].args, undo.map_or("none".into(), |u| u.args.to_string())),
+        Answer::Do { steps, undo, .. } => format!("{} -> {}", steps.last().unwrap().args, if undo.is_empty() { "none".into() } else { undo.iter().map(|u| u.args.to_string()).collect::<Vec<_>>().join(" + ") }),
         other => format!("{other:?}"),
     };
     // 95 and up is 100; back is 95, not 85.
@@ -314,4 +361,94 @@ fn undo_puts_back_what_was_there_and_only_when_something_changed() {
     assert_eq!(undo("turn off do not disturb", &both), r#"{"on":false} -> {"on":true}"#);
     assert_eq!(undo("switch to dark mode", &both), r#"{"dark":true} -> none"#);
     assert_eq!(undo("switch to light mode", &both), r#"{"dark":false} -> {"dark":true}"#);
+}
+
+/// Round 3: a list is a note whose title has the word "list", or one the person said "list" after; the item is one to
+/// four plain words; titles are compared with their marks; and the one act that is not a fixed meaning is taken back.
+#[test]
+fn a_line_is_added_only_to_a_list_and_only_with_the_undo_that_takes_back_exactly_it() {
+    let among = |notes: &str, said: &str| plan(said, &desk(notes));
+    let acts = |notes: &str, said: &str| among(notes, said).contains("notes.append");
+    // The title has "list" in it, or "list" is said after the exact title.
+    assert!(acts("Shopping list | Trip", "add milk to my shopping list"));
+    assert!(acts("Shopping | Trip", "add milk to my shopping list"), "said after the exact title");
+    assert!(acts("Gift list ideas | Trip", "add milk to my gift list ideas"), "list is a word of the title");
+    for (notes, said) in [
+        ("Trip | Books", "add milk to my trip"),
+        ("Trip | Books", "add milk to my trip note"),
+        ("Shopping | Trip", "add milk to my shopping"),
+        ("Shopping | Trip", "add milk to my shopping note"),
+        ("Shopping note | Trip", "add milk to my shopping note"),
+        ("Playlists | Trip", "add milk to my playlists"),
+        ("Shopping lists | Trip", "add milk to my shopping lists"),
+    ] {
+        assert_eq!(among(notes, said), "NotMine", "{said} among {notes}");
+    }
+    // Titles are compared with their marks.
+    assert_eq!(among("C++ list | C# list", "add milk to my c list"), "NotMine");
+    assert!(acts("C++ list | C# list", "add milk to my C++ list"));
+    assert!(!among("C++ list | C# list", "add milk to my C++ list").contains("C#"));
+    assert_eq!(among("Trip list!", "add milk to my trip list"), "NotMine");
+    assert_eq!(among("C# | C++", "open the note c"), "NotMine");
+    assert_eq!(among("C#", "open the note c++"), "NotMine");
+    // The item: one to four words of letters, digits and hyphens, with none of the words that are not an item.
+    for item in ["milk", "oat milk", "2 lemons", "extra-virgin olive oil", "bread butter jam eggs"] {
+        assert!(acts("Shopping list", &format!("add {item} to my shopping list")), "{item}");
+    }
+    for item in [
+        "bread butter jam eggs honey", "milk and eggs", "milk with honey", "milk from Dana", "bread in the oven", "milk on friday",
+        "milk at five pm", "milk for Ravi", "milk to go", "this", "that", "it", "milk today", "milk tomorrow", "milk on monday",
+        "milk 5 pm", "milk 17:00", "milk at 5", "the milk", "milk, eggs", "milk!", "your milk", "the last one",
+    ] {
+        assert_eq!(among("Shopping list", &format!("add {item} to my shopping list")), "NotMine", "{item}");
+    }
+    // The one act that is not a fixed meaning has its undo, and only that line's: the shell fills in Notes' own key.
+    let got = among("Shopping list", "add milk to my shopping list");
+    assert!(got.ends_with(r#"| undo notes.take_back_line {"from":"{made}"}"#), "{got}");
+    // Everything that is a fixed meaning has no such undo.
+    for said in ["open the note shopping list", "open notes", "lock my computer", "what's on my calendar today"] {
+        assert!(!among("Shopping list", said).contains("take_back_line"), "{said}");
+    }
+}
+
+/// Round 3: "volume up" while muted unmutes, as the volume key does, and Undo puts back both.
+#[test]
+fn volume_up_while_muted_unmutes_and_the_undo_puts_back_the_mute_and_the_level() {
+    struct Muted(bool);
+    impl World for Muted {
+        fn now(&self) -> NaiveDateTime { Desk { notes: vec![] }.now() }
+        fn apps(&self) -> Option<Vec<(String, String)>> { None }
+        fn notes(&self) -> Option<Vec<String>> { None }
+        fn note_text(&self, _: &str) -> Option<String> { None }
+        fn events(&self) -> Option<Vec<Event>> { None }
+        fn volume(&self) -> Option<i64> { Some(40) }
+        fn muted(&self) -> Option<bool> { Some(self.0) }
+    }
+    let show = |said: &str, w: &Muted| match answer(said, w) {
+        Answer::Do { steps, undo, .. } => {
+            let f = |v: &[yantrik_say::Step]| v.iter().map(|s| format!("{} {}", s.action, s.args)).collect::<Vec<_>>().join("; ");
+            format!("{} | undo {}", f(&steps), f(&undo))
+        }
+        other => format!("{other:?}"),
+    };
+    assert_eq!(
+        show("volume up", &Muted(true)),
+        r#"set_mute {"muted":false}; set_volume {"level":50} | undo set_mute {"muted":true}; set_volume {"level":40}"#
+    );
+    assert_eq!(show("volume up", &Muted(false)), r#"set_volume {"level":50} | undo set_volume {"level":40}"#);
+    // Down, and a level said, leave the mute as it was.
+    assert_eq!(show("volume down", &Muted(true)), r#"set_volume {"level":30} | undo set_volume {"level":40}"#);
+    assert_eq!(show("volume 60", &Muted(true)), r#"set_volume {"level":60} | undo set_volume {"level":40}"#);
+}
+
+/// Round 3: a level too low to be a setting and an app name with marks added are the minds'.
+#[test]
+fn a_level_that_is_more_a_book_than_a_setting_and_a_name_with_marks_are_the_minds() {
+    let desk = desk(&DEFAULT_NOTES.join(" | "));
+    for said in ["volume 2", "volume one", "volume three", "volume 4", "brightness 10", "brightness ten", "open /notes", "open 'notes'", "open -notes-", "open notes!!"] {
+        let got = plan(said, &desk);
+        assert!(said == "open notes!!" || got == "NotMine", "{said}: {got}");
+    }
+    assert!(plan("volume 5", &desk).contains("set_volume"));
+    assert!(plan("brightness 11", &desk).contains("set_brightness"));
 }

@@ -27,9 +27,12 @@ fn a_mind_that_asked_is_answered_by_the_mind() {
     assert!(mind_is_asking(true, "I can do that two ways. Which do you want?", false));
     assert!(mind_is_asking(true, "Which one?\n\n", false));
     assert!(mind_is_asking(true, "Here is the plan.\nShall I go ahead?\n", false));
+    // A question mark anywhere in the mind's last message: its last line may say something after it.
+    assert!(mind_is_asking(true, "Is it done? Yes.\nThe note is saved.", false));
+    assert!(mind_is_asking(true, "Which day?\n\n- Monday\n- Friday", false));
+    assert!(mind_is_asking(true, "Do you want it\u{ff1f} Say so.", false));
     assert!(mind_is_asking(false, "", true), "a question card is open");
     assert!(!mind_is_asking(true, "Done. The note is saved.", false));
-    assert!(!mind_is_asking(true, "Is it done? Yes.\nThe note is saved.", false), "its last line says something");
     assert!(!mind_is_asking(false, "Which one?", false), "the desktop's or the person's own line is not a mind's");
 }
 
@@ -77,8 +80,8 @@ fn a_done_an_ask_and_a_not_mine_sentence_through_the_lane() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(read("what's on my calendar tomorrow", w.clone(), READING_BUDGET), Verdict::Say(t) if t == "Tomorrow: nothing in your calendar."));
-    match read("new note called Plans", Arc::new(Lists), READING_BUDGET) {
-        Verdict::Do(plan) => assert_eq!(plan.steps.len(), 2),
+    match read("add milk to my shopping list", Arc::new(Lists), READING_BUDGET) {
+        Verdict::Do(plan) => assert_eq!((plan.steps.len(), plan.undo.len()), (2, 1)),
         other => panic!("{other:?}"),
     }
     assert_eq!(read("new note", w.clone(), READING_BUDGET), Verdict::ToMind);
@@ -86,15 +89,12 @@ fn a_done_an_ask_and_a_not_mine_sentence_through_the_lane() {
     assert_eq!(read("open photoshop", w, READING_BUDGET), Verdict::ToMind);
 }
 
+/// Round 3: nothing is asked any more ("Which day did you mean?" is gone), and a new note, a reminder and an event
+/// are not the lane's at all.
 #[test]
-fn a_question_is_the_line() {
-    match read("new note called Trip", Arc::new(Lists), READING_BUDGET) {
-        Verdict::ToMind => panic!("a note of that name is not there in `Lists`"),
-        _ => {}
-    }
-    match read("new note called Shopping list", Arc::new(Lists), READING_BUDGET) {
-        Verdict::Ask(q) => assert!(q.starts_with("There is already a note")),
-        other => panic!("{other:?}"),
+fn nothing_is_asked_and_what_comes_back_later_is_the_minds() {
+    for said in ["new note called Plans", "new note called Shopping list", "remind me at 5 pm to call Dana", "add lunch to my calendar today at 9 am", "remind me at 9 am to call Dana"] {
+        assert_eq!(read(said, Arc::new(Lists), READING_BUDGET), Verdict::ToMind, "{said}");
     }
 }
 
@@ -132,7 +132,7 @@ fn the_budget_is_three_hundred_milliseconds() {
 struct Log {
     seen: RefCell<Vec<String>>,
     fail_on: Option<usize>,
-    made: Option<&'static str>,
+    made: Option<serde_json::Value>,
 }
 impl Doer for Log {
     fn step(&self, s: &Step) -> Result<Settled, String> {
@@ -141,7 +141,7 @@ impl Doer for Log {
         if self.fail_on == Some(n) {
             return Err("Notes did not answer".into());
         }
-        Ok(Settled { shown: String::new(), made: self.made.map(str::to_string) })
+        Ok(Settled { shown: String::new(), made: self.made.clone() })
     }
 }
 
@@ -199,44 +199,78 @@ fn a_stopped_line_has_no_undo_for_what_was_not_done() {
     assert_eq!(undo_for(&plan, &Outcome::Done { said: String::new(), made: None }), plan.undo);
     // A stopped plan did part of its work; the crate's undo is for the whole, so none is offered.
     let Verdict::Do(vol) = read("volume 10", Arc::new(Lists), READING_BUDGET) else { panic!() };
-    assert!(vol.undo.is_some());
-    assert_eq!(undo_for(&vol, &Outcome::Stopped { done_steps: 0, of: 1, why: "x".into() }), None);
+    assert!(!vol.undo.is_empty());
+    assert_eq!(undo_for(&vol, &Outcome::Stopped { done_steps: 0, of: 1, why: "x".into() }), Vec::<Step>::new());
 }
 
-/// A new event or reminder is taken back as exactly the one it made, by the id the calendar gave.
+fn made_by_notes() -> serde_json::Value {
+    serde_json::json!({ "id": "note-1.md", "key": "ab".repeat(32), "added": "- [ ] milk\n" })
+}
+
+/// A line added to a list is taken back as exactly that line, by the key Notes answered the append with.
 #[test]
-fn the_undo_of_a_new_event_is_for_the_event_the_calendar_made() {
-    let Verdict::Do(plan) = read("add lunch with Ravi to my calendar tomorrow at 3 pm", Arc::new(Lists), READING_BUDGET) else { panic!() };
-    let undo = plan.undo.clone().expect("an undo is offered");
-    assert_eq!((undo.app, undo.action), ("calendar", "delete_own_event"));
-    let doer = Log { seen: RefCell::new(vec![]), fail_on: None, made: Some("ev-77") };
+fn the_undo_of_an_added_line_is_for_the_line_notes_answered_with() {
+    let Verdict::Do(plan) = read("add milk to my shopping list", Arc::new(Lists), READING_BUDGET) else { panic!() };
+    assert_eq!(plan.undo.len(), 1);
+    let undo = plan.undo[0].clone();
+    assert_eq!((undo.app, undo.action), ("notes", "take_back_line"));
+    assert_eq!(route(&undo), Road::TakeBackLine);
+    let doer = Log { seen: RefCell::new(vec![]), fail_on: None, made: Some(made_by_notes()) };
     let out = run(&plan, &doer);
-    assert_eq!(undo_for(&plan, &out).unwrap().args, serde_json::json!({ "id": "ev-77" }));
-    // The calendar gave no id: there is nothing exact to take back, so no Undo.
+    let back = undo_for(&plan, &out);
+    assert_eq!(back.len(), 1);
+    assert_eq!((back[0].app, back[0].action, &back[0].args), ("notes", "take_back_line", &made_by_notes()));
+    // Notes gave no take-back: there is nothing exact to take back, so no Undo.
     let doer = Log { seen: RefCell::new(vec![]), fail_on: None, made: None };
-    assert_eq!(undo_for(&plan, &run(&plan, &doer)), None);
-    // The id is read from the app's own answer, for the add and for nothing else.
-    let add = &plan.steps[0];
-    assert_eq!(made_id(add, &serde_json::json!({ "added": "x", "id": "ev-9" })).as_deref(), Some("ev-9"));
-    assert_eq!(made_id(add, &serde_json::json!({ "added": "x" })), None);
-    assert_eq!(made_id(add, &serde_json::json!({ "id": " " })), None);
-    let other = Step { app: "notes", action: "append", args: serde_json::json!({}) };
-    assert_eq!(made_id(&other, &serde_json::json!({ "id": "n" })), None);
+    assert_eq!(undo_for(&plan, &run(&plan, &doer)), Vec::<Step>::new());
+    // A stopped plan has none either.
+    assert!(undo_for(&plan, &Outcome::Stopped { done_steps: 1, of: 2, why: "x".into() }).is_empty());
+}
+
+/// What the shell takes from the app's answer to an append, and nothing it was not given.
+#[test]
+fn only_a_take_back_line_notes_made_for_this_append_is_pressed() {
+    let append = Step { app: "notes", action: "append", args: serde_json::json!({ "title": "Shopping list", "text": "- [ ] milk\n" }) };
+    let reply = |take_back: serde_json::Value| serde_json::json!({ "filename": "note-1.md", "take_back": take_back });
+    let good = serde_json::json!({ "action": "take_back_line", "args": made_by_notes() });
+    assert_eq!(made_take_back(&append, &reply(good.clone())), Some(made_by_notes()));
+    // The text added may start with the break Notes put before it.
+    let mut broken = made_by_notes();
+    broken["added"] = serde_json::json!("\n- [ ] milk\n");
+    assert_eq!(made_take_back(&append, &reply(serde_json::json!({ "action": "take_back_line", "args": broken.clone() }))), Some(broken));
+    for (what, bad) in [
+        ("another action", serde_json::json!({ "action": "take_back_note", "args": made_by_notes() })),
+        ("no key", serde_json::json!({ "action": "take_back_line", "args": { "id": "note-1.md", "added": "- [ ] milk\n" } })),
+        ("a key that is not hex", serde_json::json!({ "action": "take_back_line", "args": { "id": "note-1.md", "key": "zz".repeat(32), "added": "- [ ] milk\n" } })),
+        ("a short key", serde_json::json!({ "action": "take_back_line", "args": { "id": "note-1.md", "key": "ab", "added": "- [ ] milk\n" } })),
+        ("text this step did not add", serde_json::json!({ "action": "take_back_line", "args": { "id": "note-1.md", "key": "ab".repeat(32), "added": "- [ ] eggs\n" } })),
+        ("no text", serde_json::json!({ "action": "take_back_line", "args": { "id": "note-1.md", "key": "ab".repeat(32), "added": "" } })),
+        ("no id", serde_json::json!({ "action": "take_back_line", "args": { "key": "ab".repeat(32), "added": "- [ ] milk\n" } })),
+    ] {
+        assert_eq!(made_take_back(&append, &reply(bad)), None, "{what}");
+    }
+    assert_eq!(made_take_back(&append, &serde_json::json!({ "filename": "note-1.md" })), None, "an answer with no take-back");
+    // Only an append has one.
+    let open = Step { app: "notes", action: "open_note", args: serde_json::json!({}) };
+    assert_eq!(made_take_back(&open, &reply(good)), None);
 }
 
 #[test]
 fn undo_is_there_only_while_the_line_is_the_last() {
-    let undo = Step { app: "shell", action: "set_mute", args: serde_json::json!({ "muted": false }) };
+    let undo = vec![Step { app: "shell", action: "set_mute", args: serde_json::json!({ "muted": false }) }];
     let mut last = LastLine::default();
-    last.line_added(7, Some(undo.clone()));
-    assert_eq!(last.undo(7), Some(undo.clone()));
-    assert_eq!(last.undo(6), None, "not that line");
-    last.line_added(8, None);
-    assert_eq!(last.undo(7), None, "another line came after it");
-    assert_eq!(last.undo(8), None);
-    last.line_added(9, Some(undo.clone()));
-    assert_eq!(last.take(9), Some(undo), "pressing it uses it up");
-    assert_eq!(last.take(9), None);
+    last.line_added(7, undo.clone());
+    assert_eq!(last.undo(7), undo);
+    assert!(last.undo(6).is_empty(), "not that line");
+    assert!(last.is_last(7, 8), "nothing after it");
+    assert!(!last.is_last(7, 9), "something was put in the conversation after it: no button");
+    assert!(!last.is_last(6, 8));
+    last.line_added(8, vec![]);
+    assert!(last.undo(7).is_empty(), "another line came after it");
+    assert!(last.undo(8).is_empty());
+    last.line_added(9, undo.clone());
+    assert_eq!(last.take(9), undo, "pressing it uses it up");
+    assert!(last.take(9).is_empty());
 }
 
 /// Windows and calendar wide enough for the sentences below, with every level readable.
@@ -260,8 +294,7 @@ fn every_step_the_crate_can_make_has_a_road_in_the_shell() {
     for said in [
         "open notes", "open the note shopping list", "volume 30", "volume up", "volume down", "mute the sound", "unmute the sound",
         "brightness 70", "brightness up", "brightness down", "lock the screen", "turn on do not disturb", "turn off do not disturb",
-        "turn on dark mode", "switch to light mode", "add milk to my shopping list", "new note called Porto plans",
-        "add lunch with Ravi to my calendar tomorrow at 3 pm", "remind me at 5 pm to call Dana",
+        "turn on dark mode", "switch to light mode", "add milk to my shopping list",
     ] {
         let w: Arc<dyn World + Send + Sync> = Arc::new(Wide);
         match read(said, w, Duration::from_secs(5)) {
@@ -274,18 +307,18 @@ fn every_step_the_crate_can_make_has_a_road_in_the_shell() {
             other => panic!("{said}: {other:?}"),
         }
     }
-    assert!(roads >= 25, "the sentences were read: {roads}");
+    assert!(roads >= 20, "the sentences were read: {roads}");
 }
 
 /// A sentence with a step the shell has no road for is not started at all: nothing is done on the way
 /// to finding out. No window, no file and no move of an event has one in this step.
 #[test]
 fn a_step_with_no_road_sends_the_whole_sentence_to_the_mind() {
-    for said in ["close the calendar", "find files about the lighthouse trip", "make a folder called Receipts", "move the dentist to 30 december"] {
+    for said in ["close the calendar", "find files about the lighthouse trip", "make a folder called Receipts", "move the dentist to 30 december", "new note called Porto plans", "remind me at 5 pm to call Dana", "add lunch to my calendar tomorrow at 3 pm"] {
         assert_eq!(read(said, Arc::new(Wide), READING_BUDGET), Verdict::ToMind, "{said}");
     }
     let s = |app, action| Step { app, action, args: serde_json::json!({}) };
-    for (app, action) in [("shell", "close_window"), ("shell", "focus_window"), ("shell", "files_find"), ("shell", "files_new_folder"), ("calendar", "update_event"), ("calendar", "delete_event"), ("shell", "power_off"), ("email", "send"), ("notes", "set_content"), ("notes", "trash")] {
+    for (app, action) in [("shell", "close_window"), ("shell", "focus_window"), ("shell", "files_find"), ("shell", "files_new_folder"), ("calendar", "update_event"), ("calendar", "delete_event"), ("calendar", "add_event"), ("calendar", "delete_own_event"), ("notes", "new_note"), ("shell", "power_off"), ("email", "send"), ("notes", "set_content"), ("notes", "trash")] {
         assert_eq!(route(&s(app, action)), Road::None, "{app}.{action}");
     }
 }
@@ -299,16 +332,15 @@ fn the_roads() {
     assert_eq!(route(&s("shell", "set_volume")), Road::Shell);
     assert_eq!(route(&s("shell", "lock")), Road::Shell);
     assert_eq!(route(&s("notes", "append")), Road::AppAct);
-    assert_eq!(route(&s("calendar", "add_event")), Road::AppAct);
-    assert_eq!(route(&s("calendar", "delete_own_event")), Road::AppAct, "the take-back of the event the lane made, graded standard");
+    assert_eq!(route(&s("notes", "take_back_line")), Road::TakeBackLine, "the app's own take-back, pressed and never app.act");
 }
 
 #[test]
 fn most_sentences_are_seen_not_to_be_commands_without_reading_the_machine() {
-    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "remind me at 5 pm to call Dana", "what's on my calendar tomorrow", "turn off dark mode"] {
+    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode"] {
         assert!(could_be(said, Fast.now()), "{said}");
     }
-    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "mute", "louder"] {
+    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "mute", "louder", "remind me at 5 pm to call Dana", "new note called Plans"] {
         assert!(!could_be(said, Fast.now()), "{said}");
     }
 }

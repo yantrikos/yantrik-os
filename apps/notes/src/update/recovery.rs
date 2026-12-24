@@ -241,6 +241,7 @@ pub fn refused(m: &mut Model, fx: &mut Effects<Notes>, command: &Command) -> boo
             act,
             Act::SetTitle(_)
                 | Act::Append { .. }
+                | Act::TakeBackLine { .. }
                 | Act::SetContent(_)
                 | Act::Tick { .. }
                 | Act::Notebook(_)
