@@ -49,10 +49,15 @@ pub struct Event {
     pub date: NaiveDate,
     /// `None` for one that lasts all day.
     pub time: Option<NaiveTime>,
+    /// Whether moving it is more than moving it: it repeats, or other people are in it.
+    pub shared_or_repeats: bool,
 }
 
-/// The machine as it is now. Each list is asked for only when a sentence needs it; `None` means it
-/// could not be read, and the sentence then goes to the mind.
+/// The machine as it is now. Each list is asked for only when a sentence needs it.
+///
+/// **A list is whole or it is `None`.** One that was cut short, or that holds something that could not
+/// be read, is `None`: the only "Dentist" in half a calendar may be the wrong one, and "nothing on
+/// Monday" from a list with an entry dropped is untrue (both seen on VM 541, 24 December).
 pub trait World {
     fn now(&self) -> NaiveDateTime;
     /// The names `open_app` takes, each with what the person calls it.
@@ -290,6 +295,9 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
                 }
             };
             let e = &events[i];
+            if e.shared_or_repeats {
+                return Err(not());
+            }
             let at = fit.when("when").ok_or_else(not)?;
             let date = at.date.unwrap_or(e.date);
             // An all-day event given an hour is another kind of event: not a move.
@@ -344,6 +352,12 @@ fn note(fit: &Fit, world: &dyn World) -> Result<String, Answer> {
 }
 
 fn make_event(title: &str, date: NaiveDate, time: NaiveTime, now: NaiveDateTime, remind: Option<i64>) -> Result<Answer, Answer> {
+    // "water the plants tomorrow" and "at 8" is one moment cut in two; the other reading has it whole.
+    let words: Vec<String> = title.split(' ').map(str::to_lowercase).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    if (1..=words.len().min(4)).any(|n| when::read(&words[words.len() - n..], now).is_some()) {
+        return Err(Answer::NotMine);
+    }
     if date.and_time(time) <= now {
         return Ok(Answer::Ask(format!("{} is already past. Which day did you mean?", moment(date, Some(time)))));
     }

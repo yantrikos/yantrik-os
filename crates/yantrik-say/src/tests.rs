@@ -24,8 +24,8 @@ impl World for Desk {
         })
     }
     fn events(&self) -> Option<Vec<Event>> {
-        let e = |id: &str, title: &str, day, time: Option<(u32, u32)>| Event { id: id.into(), title: title.into(), date: d(day), time: time.map(|(h, m)| NaiveTime::from_hms_opt(h, m, 0).unwrap()) };
-        Some(vec![e("a", "Dentist", 29, Some((9, 0))), e("b", "Team sync", 28, Some((10, 0))), e("c", "Team sync", 28, Some((14, 0))), e("d", "Market day", 30, None)])
+        let e = |id: &str, title: &str, day, time: Option<(u32, u32)>| Event { id: id.into(), title: title.into(), date: d(day), time: time.map(|(h, m)| NaiveTime::from_hms_opt(h, m, 0).unwrap()), shared_or_repeats: id == "r" };
+        Some(vec![e("a", "Dentist", 29, Some((9, 0))), e("b", "Team sync", 28, Some((10, 0))), e("c", "Team sync", 28, Some((14, 0))), e("d", "Market day", 30, None), e("r", "Choir", 29, Some((19, 0)))])
     }
     fn volume(&self) -> Option<i64> {
         Some(55)
@@ -67,6 +67,8 @@ fn the_twenty() {
         ("add lunch with Ravi on Saturday at 1", r#"calendar.add_event {"date":"2026-12-26","time":"13:00","title":"lunch with Ravi"}"#),
         ("move the dentist to Friday at three", r#"calendar.update_event {"date":"2026-12-25","id":"a","time":"15:00"}"#),
         ("remind me to call Dana at 5", r#"calendar.add_event {"date":"2026-12-24","reminder_minutes":0,"time":"17:00","title":"call Dana"}"#),
+        ("remind me to water the plants tomorrow at 11", r#"calendar.add_event {"date":"2026-12-25","reminder_minutes":0,"time":"11:00","title":"water the plants"}"#),
+        ("remind me on Saturday at 9 to call Dana", r#"calendar.add_event {"date":"2026-12-26","reminder_minutes":0,"time":"09:00","title":"call Dana"}"#),
         ("find files about the lighthouse trip", r#"shell.files_find {"words":"the lighthouse trip"}"#),
         ("make a folder called Receipts", r#"shell.files_new_folder {"name":"~/Receipts"}"#),
     ] {
@@ -88,9 +90,11 @@ fn what_is_not_a_plain_command_goes_to_the_mind_whole() {
         "you could open notes", "what if I mute", "stop reminding me to call Dana at 5",
         // Things that are not there: never the nearest.
         "open notse", "open photoshop", "close the browser", "add milk to my shoping list", "move the doctor to Friday at three",
+        // It repeats, or others are in it: more than a move.
+        "move choir to 30 december",
         // Two readings, or a moment that has two.
         "remind me to call Dana at 7", "move the dentist to next friday", "move the dentist to thursday at three",
-        "add milk to friday at 3", "remind me to call Dana", "add lunch on Saturday", "add lunch at 1",
+        "add milk to friday at 3", "remind me to call Dana", "remind me tomorrow to call Dana at 5", "add lunch on Saturday", "add lunch at 1",
         // What this never does.
         "delete the trip note", "send the trip note to Dana", "pay the plumber", "shut down", "turn off wifi", "empty the trash",
         "delete all my notes", "reply yes to Dana", "log out", "sign out of my mail",
