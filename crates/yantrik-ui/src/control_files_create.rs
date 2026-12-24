@@ -39,7 +39,7 @@ pub const MAX_TEXT: usize = 256 * 1024;
 /// resolved and judged again here, and the file is made with `O_EXCL | O_NOFOLLOW`), stays inside
 /// the home, and refuses a hidden name, a hidden folder and every place that starts by itself
 /// (`home_paths::may_create`: autostart entries, shell start-up files, service units, desktop
-/// entries). The folder must already exist: nothing here makes folders on the way. The grade is
+/// entries). The folder must already exist: folders to it are [`make_file_on_the_way`]'s. The grade is
 /// `files_new_file`'s, which it always had; this adds no way to change what is already on disk.
 ///
 /// What is refused though its name is not hidden, and what stays allowed on purpose, is
@@ -170,6 +170,78 @@ pub fn make_nested_checked(dir: &Path, name: &str, mind: bool, home: &Path) -> R
         map.insert("made_parents".into(), json!(made_parents));
     }
     Ok(last)
+}
+
+/// Where a new file goes whose folder is not there yet, or is named with it (`trip/notes.txt`): the folders as
+/// [`make_nested_checked`] takes them, and the file's own name. `None` when the folder is there and the name is
+/// plain, when it is not under the home, or when a mind (`mind`) may not make it: then the plain way answers, as
+/// it always did. Whether a folder is there is asked last: a mind that got another sentence for `~/.aws` than for
+/// a `~/.kube` that is not there could list what the person has (review of #1943).
+pub fn folders_on_the_way(dir: &Path, name: &str, mind: bool, home: &Path) -> Option<(String, String)> {
+    let full = dir.join(name.trim_start_matches("./"));
+    let (parent, leaf) = (full.parent()?, full.file_name()?.to_str()?);
+    let levels = parent.strip_prefix(home).ok()?.to_str()?;
+    if levels.is_empty() || name.ends_with('/') {
+        return None;
+    }
+    if mind && yantrik_ipc_contracts::home_paths::may_create(&format!("~/{levels}/{leaf}"), home).is_err() {
+        return None;
+    }
+    if !is_nested(name) && dir.is_dir() {
+        return None;
+    }
+    Some((format!("~/{levels}"), leaf.to_string()))
+}
+
+/// A new file, with the folders to it that are missing. A mind asked for a folder with a file in it needed
+/// three calls, and stopped after the first and said both were done (arena T9, 24 December 2026). What may be made
+/// is what [`make_nested_checked`] and a new file each may already make, each judged as before. What can be judged
+/// before anything is made is; a file that cannot be made after all takes the empty folders made for it with it.
+pub fn make_file_on_the_way(levels: &str, leaf: &str, text: Option<&str>, mind: bool, home: &Path) -> Result<Value, String> {
+    crate::fileops::name(leaf)?;
+    if text.is_some_and(|t| t.len() > MAX_TEXT) {
+        return Err(format!("the text is over the {MAX_TEXT} bytes `files_new_file` writes; nothing was made"));
+    }
+    let target = format!("{levels}/{leaf}");
+    if mind || text.is_some() {
+        if leaf.starts_with('.') {
+            return Err(format!("`{leaf}` is a hidden name; nothing was made"));
+        }
+        yantrik_ipc_contracts::home_paths::may_create(&target, home).map_err(|why| format!("nothing was made: {why}"))?;
+    }
+    // The levels that are not there yet, the deepest last.
+    let mut missing = Vec::new();
+    let mut level = home.to_path_buf();
+    for part in levels.trim_start_matches("~/").split('/').filter(|p| !p.is_empty()) {
+        level.push(part);
+        if std::fs::symlink_metadata(&level).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            missing.push(level.clone());
+        }
+    }
+    file_in_new_folders(levels, leaf, text, mind, home).inspect_err(|_| {
+        // `remove_dir` takes an empty folder only: nothing with anything in it goes.
+        for folder in missing.iter().rev() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    })
+}
+
+fn file_in_new_folders(levels: &str, leaf: &str, text: Option<&str>, mind: bool, home: &Path) -> Result<Value, String> {
+    let folders = make_nested_checked(home, levels, mind, home)?;
+    let at = folders.get("created").or_else(|| folders.get("existed")).and_then(Value::as_str).unwrap_or_default().to_string();
+    if folders.get("existed").is_some() && folders["kind"] != "directory" {
+        return Err(format!("{at} is not a folder, so nothing can be made inside it"));
+    }
+    let mut answer = match text {
+        Some(text) => make_text_checked(Path::new(&at), leaf, text, home)?,
+        None => make_checked(Path::new(&at), leaf, false, mind, home)?,
+    };
+    let mut made: Vec<Value> = folders["made_parents"].as_array().cloned().unwrap_or_default();
+    if folders.get("created").is_some() {
+        made.push(json!(at));
+    }
+    answer["made_folders"] = json!(made);
+    Ok(answer)
 }
 
 /// Create `name` in `dir` and report what happened. Does file I/O: call it off the UI thread.
@@ -354,6 +426,62 @@ mod grade_tests {
 #[cfg(test)]
 mod nested_tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_made_with_the_folders_to_it() {
+        let home = std::fs::canonicalize(scratch("onway")).unwrap();
+        let make = |dir: &str, name: &str, text: Option<&str>| {
+            let (levels, leaf) = folders_on_the_way(&home.join(dir), name, true, &home).expect("folders to make");
+            make_file_on_the_way(&levels, &leaf, text, true, &home)
+        };
+        // As a folder in the name, and as a path whose folder is not there.
+        let got = make("", "trip/notes.txt", Some("kept safe")).unwrap();
+        assert_eq!(got["created"], home.join("trip/notes.txt").display().to_string());
+        assert_eq!(got["made_folders"], json!([home.join("trip").display().to_string()]));
+        assert_eq!(std::fs::read_to_string(home.join("trip/notes.txt")).unwrap(), "kept safe");
+        let got = make("a/b", "x.txt", Some("t")).unwrap();
+        assert_eq!(got["made_folders"].as_array().unwrap().len(), 2);
+        // The folder is there now: only the file is new, and one that is there is left alone.
+        assert_eq!(make("", "trip/two.txt", None).unwrap()["made_folders"], json!([]));
+        assert!(make("", "trip/notes.txt", Some("other")).unwrap().get("existed").is_some());
+        assert_eq!(std::fs::read_to_string(home.join("trip/notes.txt")).unwrap(), "kept safe");
+        assert_eq!(folders_on_the_way(&home.join("trip"), "three.txt", true, &home), None, "the plain way is as it was");
+    }
+
+    #[test]
+    fn a_refused_file_leaves_no_folders_behind_and_nothing_is_made_outside_the_home() {
+        let home = std::fs::canonicalize(scratch("onway-no")).unwrap();
+        for (levels, leaf) in [("~/new", ".bashrc"), ("~/.config/autostart", "x.desktop"), ("~/.ssh", "authorized_keys"), ("~/new/../..", "x.txt")] {
+            assert!(make_file_on_the_way(levels, leaf, Some("x"), true, &home).is_err(), "{levels}/{leaf}");
+        }
+        // And those that are found out only once the folders are there.
+        let (big, long) = ("x".repeat(MAX_TEXT + 1), "n".repeat(256));
+        assert!(make_file_on_the_way("~/n1/n2", "x.txt", Some(&big), true, &home).is_err());
+        assert!(make_file_on_the_way("~/n1/n2", &long, Some("x"), true, &home).is_err());
+        assert!(make_file_on_the_way(&format!("~/n1/{long}"), "x.txt", Some("x"), true, &home).is_err());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing was made on the way to a refusal");
+        // A folder that was there stays, empty or not.
+        std::fs::create_dir(home.join("mine")).unwrap();
+        assert!(make_file_on_the_way("~/mine/n2", &long, Some("x"), true, &home).is_err());
+        assert!(home.join("mine").is_dir() && !home.join("mine/n2").exists());
+        assert_eq!(folders_on_the_way(Path::new("/etc/new"), "x.txt", false, &home), None);
+        assert_eq!(folders_on_the_way(&home, "trip/", false, &home), None, "that names a folder");
+    }
+
+    /// Whether a place a mind may not see is there makes no difference to what it is told.
+    #[cfg(unix)]
+    #[test]
+    fn a_mind_cannot_tell_a_hidden_folder_that_is_there_from_one_that_is_not() {
+        let root = scratch("onway-ask");
+        let (home, outside) = (root.join("home"), root.join("outside"));
+        std::fs::create_dir_all(home.join(".aws")).unwrap();
+        std::fs::create_dir_all(outside.join("there")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("out")).unwrap();
+        let home = std::fs::canonicalize(home).unwrap();
+        for dir in [".aws", ".kube", "out/there", "out/not-there"] {
+            assert_eq!(folders_on_the_way(&home.join(dir), "x.txt", true, &home), None, "{dir}: the plain way answers, as it always did");
+        }
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("yantrik-files-nested-{name}-{}", std::process::id()));

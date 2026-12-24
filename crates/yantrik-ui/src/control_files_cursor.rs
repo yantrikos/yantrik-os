@@ -92,6 +92,17 @@ pub(crate) fn move_cursor(key: &str, to: &str) {
     }
 }
 
+/// A new conversation starts at home, whichever mind the person turns to in it: only those at work now (`busy`: an
+/// agent's id and its mind's name) stay in the folder they are in. On 24 December 2026 "write it to ~/count.txt"
+/// went into the folder of a task done two chats before.
+pub(crate) fn home_again(busy: &[(String, String)]) {
+    CURSORS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(key, _)| at_work(key, busy));
+}
+
+fn at_work(key: &str, busy: &[(String, String)]) -> bool {
+    busy.iter().any(|(agent, mind)| key.strip_prefix("agent:") == Some(agent.as_str()) || key.strip_prefix("mind:") == Some(mind.as_str()))
+}
+
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
@@ -357,6 +368,16 @@ pub(crate) fn make_target(args: &Value, folder: bool, fallback: &str, home: &std
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_conversation_starts_at_home_and_only_those_at_work_stay_where_they_are() {
+        // On the rule and not on the one list, which the other tests of this file use at the same time.
+        let busy = [("hermes:c1".to_string(), "Hermes Agent".to_string())];
+        for (key, stays) in [("agent:hermes:c1", true), ("mind:Hermes Agent", true), ("agent:pi:c1", false), ("mind:Pi", false), ("agent:hermes:c2", false)] {
+            assert_eq!(at_work(key, &busy), stays, "{key}");
+            assert!(!at_work(key, &[]), "{key}: a mind the person comes back to later, too");
+        }
+    }
 
     /// A Mind's path never reads or moves the person's screen: nothing above the tests can.
     #[test]
