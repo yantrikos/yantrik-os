@@ -36,7 +36,7 @@ const NO_WRAP_WIDTH: usize = 100_000;
 /// The deepest a page may nest and still be rendered. The renderer calls itself once per level: 8 KB of
 /// `<dl><dd>` overflowed a thread's stack, and that ends the whole program. A newsletter's tables in tables
 /// reach a few dozen.
-const MAX_DEPTH: usize = 200;
+const MAX_DEPTH: usize = 100;
 
 /// The most HTML that is parsed at all, in bytes; the rest is left out. Parsing nested `<div>`s costs more than
 /// the size: 200 KB took 4.5 s, so what comes after this is never looked at.
@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn the_deepest_page_that_is_rendered_fits_the_stack() {
         for open in ["<dl><dd>", "<ul><li>", "<blockquote>", "<div>", "<table><tr><td>", "<b><i>", "<ol><li>", "<pre><div>"] {
-            for levels in (60..200).step_by(4) {
+            for levels in (20..200).step_by(3) {
                 let page = format!("{}word", open.repeat(levels));
                 let run = move || (readable_text(&page), page_text(&page, 100));
                 std::thread::Builder::new().stack_size(1024 * 1024).spawn(run).unwrap().join().unwrap();
