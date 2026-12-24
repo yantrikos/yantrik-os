@@ -934,6 +934,7 @@ mod tests {
         assert!(queue.find("crate::say_lane::take(").expect("a command runs at once") < queue.find("lens_queue::hold(").expect("else it waits"));
         assert!(queue.contains("lens_queue::hold_at("), "a sentence that was not a command waits under the bubble the lane showed");
         // The composer's own Enter is the one door that says "typed".
+        // (That wiring is below the end of `dispatch`, in `wire`; the code above the tests is read, not this test.)
         let code = SELF_SRC.split("\n#[cfg(test)]\nmod tests").next().unwrap();
         assert!(code.contains("ui.on_typed_message(") && code.contains("crate::turn_source::from_the_composer(|| ui.invoke_send_message(text))"));
         assert_eq!(code.matches("crate::say_lane::take(").count(), 2, "dispatch and the queue, and nowhere else");
