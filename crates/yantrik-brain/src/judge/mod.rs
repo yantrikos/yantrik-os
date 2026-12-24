@@ -22,7 +22,7 @@ mod decide;
 mod facts;
 
 pub use answer::{question, read, Asks, Judged, MailText, Sign, MAX_BODY};
-pub(crate) use apply::{let_go_entry, stands};
+pub(crate) use apply::let_go_entry;
 pub use apply::{apply, let_go, waiting, Applied, Waiting};
 pub use decide::{before_reading, decide, Facts, Notice, Outcome};
 

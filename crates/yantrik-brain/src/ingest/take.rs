@@ -31,7 +31,6 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             identity        TEXT NOT NULL,
             needs_review    INTEGER NOT NULL DEFAULT 0,
             judged          TEXT,                        -- 'notice' or 'nothing' once `judge` has said
-            stood           TEXT NOT NULL DEFAULT '0/0.0/0', -- what the person had done with the thread when it came (`judge::stands`)
             PRIMARY KEY (namespace, identity)
         );
         CREATE INDEX IF NOT EXISTS idx_agenda_evidence_entry ON agenda_evidence(source, source_id);",
@@ -50,11 +49,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let judged: i64 =
         conn.query_row("SELECT COUNT(*) FROM pragma_table_info('agenda_evidence') WHERE name = 'judged'", [], |r| r.get(0))?;
     if judged == 0 {
-        // An older mail waits only if its thread is untouched, which is what the default says.
-        conn.execute_batch(
-            "ALTER TABLE agenda_evidence ADD COLUMN judged TEXT;
-             ALTER TABLE agenda_evidence ADD COLUMN stood TEXT NOT NULL DEFAULT '0/0.0/0';",
-        )?;
+        conn.execute_batch("ALTER TABLE agenda_evidence ADD COLUMN judged TEXT;")?;
     }
     Ok(())
 }
@@ -155,11 +150,9 @@ pub fn take_gated(conn: &Connection, now: f64, switches: Switches, signals: &[Si
                 }
             }
             let wrote = tx
-                .prepare_cached(&format!(
-                    "INSERT INTO agenda_evidence (source, source_id, namespace, identity, needs_review, stood) \
-                     SELECT a.source, a.source_id, ?3, ?4, ?5, {} FROM agenda a WHERE a.source = ?1 AND a.source_id = ?2",
-                    crate::judge::stands("a")
-                ))?
+                .prepare_cached(
+                    "INSERT INTO agenda_evidence (source, source_id, namespace, identity, needs_review) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?
                 .execute(params![mail::SOURCE, entry_id, s.namespace, s.identity, s.needs_review])?;
             if wrote != 1 {
                 return Err(rusqlite::Error::StatementChangedRows(wrote));

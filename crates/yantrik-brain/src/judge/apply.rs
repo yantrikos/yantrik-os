@@ -18,28 +18,24 @@ pub struct Waiting {
     pub facts: Facts,
 }
 
+/// How often a notice may be shown: as often as a new entry of the agenda.
+const NEWS: u32 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Applied {
     Done,
-    /// It was judged already, or the person has acted on its thread since it came: nothing was written.
+    /// It was judged already, or the person has its thread put away now: nothing was written.
     Late,
 }
 
-/// What the person has done with a thread, as text to compare: dismissed how often, snoozed until when,
-/// closed or not. What the judge closed itself is not the person's doing. `a` is the agenda.
-pub(crate) fn stands(a: &str) -> String {
-    format!("{a}.dismiss_count || '/' || {a}.snoozed_until || '/' || ({a}.is_open = 0 AND NOT COALESCE({}, 0))", let_go_entry(a))
-}
-
-/// A mail the judge may speak about: the person has done nothing with its thread since it came. While
-/// they have the thread put away it waits, and so it does while something is being prepared for it.
-/// `a` is the agenda, `e` the evidence, `now` the parameter that holds the time.
+/// A mail the judge may speak about: one not judged yet has never reached the person, so nothing they did
+/// with its thread was about it. While they have the thread put away it waits, and so it does while
+/// something is being prepared for it. `a` is the agenda, `e` the evidence, `now` the parameter that
+/// holds the time.
 fn judges(now: &str) -> String {
     format!(
         "a.source = 'mail' AND a.kind = 'mail' AND a.source_hold = 0 AND a.snoozed_until <= {now} \
-         AND (a.is_open = 0 OR a.state IN ('waiting_model', 'waiting_person', 'snoozed')) \
-         AND e.judged IS NULL AND e.stood = {}",
-        stands("a")
+         AND (a.is_open = 0 OR a.state IN ('waiting_model', 'waiting_person', 'snoozed')) AND e.judged IS NULL"
     )
 }
 
@@ -87,7 +83,7 @@ pub fn apply(conn: &Connection, of: &Waiting, outcome: &Outcome, now: f64) -> ru
     let found: Option<(i64, String, String, bool)> = tx
         .query_row(
             &format!(
-                "SELECT a.id, a.source_id, a.state, a.surface_count = 0 FROM agenda_evidence e \
+                "SELECT a.id, a.source_id, a.state, a.surface_count + {NEWS} <= a.max_surfaces FROM agenda_evidence e \
                  JOIN agenda a ON a.source = e.source AND a.source_id = e.source_id \
                  WHERE e.namespace = ?1 AND e.identity = ?2 AND {}",
                 judges("?3")
@@ -123,21 +119,12 @@ pub fn apply(conn: &Connection, of: &Waiting, outcome: &Outcome, now: f64) -> ru
             // Never public: the sentence is about the person's mail. It is news, so it may be shown as often
             // as a first notice, however often the thread was shown before.
             tx.execute(
-                "UPDATE agenda SET title = ?2, title_public = 0, next_step = 'person', max_surfaces = surface_count + 3 WHERE id = ?1",
-                params![id, n.title],
+                "UPDATE agenda SET title = ?2, title_public = 0, next_step = 'person', max_surfaces = surface_count + ?3 WHERE id = ?1",
+                params![id, n.title, NEWS],
             )?;
             store::set_reason(&tx, SOURCE, &source_id, n.why)?;
-            // It may reopen a thread the person had closed. The mails that came with this one wait on.
-            let stood: String = tx.query_row(&format!("SELECT {} FROM agenda a WHERE a.id = ?1", stands("a")), [id], |r| r.get(0))?;
+            // It may reopen a thread the person had closed.
             store::waiting_person(&tx, id, now)?;
-            tx.execute(
-                &format!(
-                    "UPDATE agenda_evidence SET stood = (SELECT {} FROM agenda a WHERE a.id = ?1) \
-                     WHERE source = ?2 AND source_id = ?3 AND judged IS NULL AND stood = ?4",
-                    stands("a")
-                ),
-                params![id, SOURCE, source_id, stood],
-            )?;
         }
     }
     tx.commit()?;

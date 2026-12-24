@@ -253,26 +253,35 @@ fn a_mail_that_comes_after_the_person_dealt_with_the_thread_is_judged_on_its_own
         assert_eq!((e.state, e.title.as_str()), (State::WaitingPerson, "New"), "g{i}");
     }
     // And put away again, they are put away.
-    let more: Vec<_> = (1..=4).map(|i| sig(&format!("d{i}"), &format!("g{i}"))).collect();
-    take(&c, later, ON, &more).unwrap();
     for i in 1..=4 {
         store::done(&c, entry(&c, &format!("g{i}")).id, later).unwrap();
     }
-    assert!(waiting(&c, later + 9.0 * 86400.0, 20).unwrap().is_empty(), "they were in what the person closed");
+    assert!(waiting(&c, later + 9.0 * 86400.0, 20).unwrap().is_empty(), "every mail of theirs was judged");
 }
 
-/// Two mails came after the thread was closed: the first one's notice opens it, and the second still waits.
+/// Review of #1933: a mail the person was never told about went with the thread they put away.
 #[test]
-fn a_notice_that_reopens_a_thread_does_not_lose_the_mail_beside_it() {
+fn a_mail_never_told_of_is_not_lost_when_its_thread_is_put_away() {
     let c = mem();
-    take(&c, NOW, ON, &[sig("a", "g1")]).unwrap();
+    take(&c, NOW, ON, &[sig("a1", "g1"), sig("a2", "g2"), sig("a3", "g3")]).unwrap();
+    for w in waiting(&c, NOW, 10).unwrap() {
+        apply(&c, &w, &notice("Old"), NOW).unwrap();
+    }
+    // The second comes, and before it is judged the person deals with the thread.
+    take(&c, NOW, ON, &[sig("b1", "g1"), sig("b2", "g2"), sig("b3", "g3")]).unwrap();
     store::done(&c, entry(&c, "g1").id, NOW).unwrap();
-    take(&c, NOW, ON, &[sig("b", "g1"), sig("c", "g1")]).unwrap();
-    let w = waiting(&c, NOW, 10).unwrap();
-    assert_eq!(w.len(), 2, "not the one the person closed it with");
-    apply(&c, &w[0], &notice("One"), NOW).unwrap();
-    assert_eq!(apply(&c, &w[1], &notice("Two"), NOW).unwrap(), Applied::Done);
-    assert_eq!(entry(&c, "g1").title, "Two");
+    store::dismiss(&c, entry(&c, "g2").id, 3600.0, NOW).unwrap();
+    store::snooze(&c, entry(&c, "g3").id, NOW + 3600.0, NOW).unwrap();
+    // The thread comes back after its hour with the old words, and is closed.
+    store::done(&c, entry(&c, "g3").id, NOW + 3700.0).unwrap();
+    let w = waiting(&c, NOW + 3701.0, 10).unwrap();
+    assert_eq!(w.iter().map(|w| w.identity.as_str()).collect::<Vec<_>>(), ["b1", "b2", "b3"]);
+    for w in &w {
+        assert_eq!(apply(&c, w, &notice("New"), NOW + 3701.0).unwrap(), Applied::Done);
+    }
+    for g in ["g1", "g2", "g3"] {
+        assert_eq!((entry(&c, g).state, entry(&c, g).title.as_str()), (State::WaitingPerson, "New"), "{g}");
+    }
 }
 
 #[test]
@@ -291,9 +300,15 @@ fn there_is_mail_does_not_take_the_place_of_a_bill_not_yet_seen() {
     apply(&c, &w[2], &plain, NOW).unwrap();
     assert_eq!(entry(&c, "g1").title, "Mail: Ravi");
     assert!(!store::is_exhausted(&entry(&c, "g1")), "news may be shown, however often the old was");
+    // Shown before or not, news not seen yet is not replaced by less.
+    take(&c, NOW, ON, &[sig("d", "g1"), sig("e", "g1")]).unwrap();
+    let w = waiting(&c, NOW, 10).unwrap();
+    apply(&c, &w[0], &notice("Another bill"), NOW).unwrap();
+    apply(&c, &w[1], &plain, NOW).unwrap();
+    assert_eq!(entry(&c, "g1").title, "Another bill");
 }
 
-/// What the person did with a thread stands, whatever a model says later.
+/// What the person did with a thread stands while they have it put away, and a "nothing" never undoes it.
 #[test]
 fn what_the_person_did_is_not_overwritten() {
     let c = mem();
@@ -304,11 +319,15 @@ fn what_the_person_did_is_not_overwritten() {
     store::done(&c, entry(&c, "g3").id, NOW).unwrap();
     store::dropped(&c, entry(&c, "g4").id, NOW).unwrap(); // the person's own, with no reason of the judge's
     let before = crate::ingest::test_support::snapshot(&c);
-    assert!(waiting(&c, NOW + 1.0, 10).unwrap().is_empty());
-    for w in &w {
+    for w in &w[..2] {
         assert_eq!(apply(&c, w, &notice("New"), NOW + 1.0).unwrap(), Applied::Late);
     }
     assert_eq!(crate::ingest::test_support::snapshot(&c), before);
+    for w in &w[2..] {
+        assert_eq!(apply(&c, w, &NOTHING, NOW + 1.0).unwrap(), Applied::Done);
+    }
+    assert_eq!(["g3", "g4"].map(|g| entry(&c, g).state), [State::Done, State::Dropped]);
+    assert_eq!(store::reason_of(&c, entry(&c, "g4").id), None, "it is not turned into the judge's own closing");
 }
 
 /// Off still means off: what was judged and never seen goes too, also what was let go in silence.
@@ -333,7 +352,7 @@ fn turning_it_off_removes_what_was_judged_and_never_seen_and_nothing_of_the_pers
 fn an_older_table_gains_the_column_and_its_mails_wait() {
     let c = mem();
     take(&c, NOW, ON, &[sig("a", "g1")]).unwrap();
-    c.execute_batch("ALTER TABLE agenda_evidence DROP COLUMN judged; ALTER TABLE agenda_evidence DROP COLUMN stood").unwrap();
+    c.execute_batch("ALTER TABLE agenda_evidence DROP COLUMN judged").unwrap();
     assert_eq!(waiting(&c, NOW + 1.0, 10).unwrap().len(), 1);
     assert_eq!(apply(&c, &waiting(&c, NOW + 1.0, 10).unwrap()[0], &NOTHING, NOW).unwrap(), Applied::Done);
 }
