@@ -326,7 +326,7 @@ impl ServiceHandler for EmailHandler {
         if mail_index::is_adapter_method(method) {
             mail_index::shell_only(peer, method)?;
             imap_text::check_params(&params)?;
-            let accounts = self.all_accounts()?;
+            let accounts = mail_index::accounts_for(method, || self.all_accounts())?;
             return self.mail.call(method, &params, &accounts, &|id| self.get_account(id));
         }
         // A mail an agent asked about: no peer rule, the grant is its gate. The kernel's account of

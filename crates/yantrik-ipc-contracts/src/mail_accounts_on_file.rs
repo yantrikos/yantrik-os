@@ -6,7 +6,8 @@
 //! It returns a number and **nothing else**: no address, no server and no field of a record leaves it
 //! (each record is skipped, never deserialized into anything).
 //!
-//! `None` is "not known": the file is absent, cannot be read, or is not a list. It is never read as zero.
+//! No file, or an empty one, is **no accounts**: that is how the service reads it, and it is how every machine
+//! starts. `None` is "not known": the file cannot be read, or is not a list. It is never read as zero.
 
 use std::path::{Path, PathBuf};
 
@@ -25,12 +26,16 @@ pub fn path() -> PathBuf {
 /// The most of the file that is read. An account list is a few kilobytes; more is not one.
 pub const MAX_BYTES: u64 = 1 << 20;
 
-/// How many records the file at `file` holds. `None` when it is absent, unreadable, not a regular file (a
+/// How many records the file at `file` holds; none when there is no file. `None` when it is unreadable, not a regular file (a
 /// link, a pipe, a directory), over [`MAX_BYTES`], or not a list. The file is opened without following a link and
 /// the descriptor is what is examined and read.
 pub fn count_in(file: &Path) -> Option<usize> {
     use std::io::Read;
-    let f = crate::nofollow::open_file(file).ok()?;
+    let f = match crate::nofollow::open_file(file) {
+        Ok(f) => f,
+        Err(crate::nofollow::Refusal::Absent) => return Some(0),
+        Err(_) => return None,
+    };
     let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
@@ -39,6 +44,9 @@ pub fn count_in(file: &Path) -> Option<usize> {
     f.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_BYTES {
         return None;
+    }
+    if bytes.trim_ascii().is_empty() {
+        return Some(0);
     }
     let list: Vec<serde::de::IgnoredAny> = serde_json::from_slice(&bytes).ok()?;
     Some(list.len())
@@ -212,9 +220,11 @@ mod tests {
     }
 
     #[test]
-    fn absent_unreadable_and_not_a_list_are_not_known() {
-        assert_eq!(count_in(Path::new("/nonexistent/dir/email.json")), None);
-        assert_eq!(count_in(&file("empty", "")), None);
+    fn no_file_is_no_accounts_and_what_cannot_be_read_is_not_known() {
+        // As the service reads it (`accounts::load_file`). A fresh machine once said "On. Not checked yet" for good.
+        assert_eq!(count_in(Path::new("/nonexistent/dir/email.json")), Some(0));
+        assert_eq!(count_in(&file("empty", " 
+")), Some(0));
         assert_eq!(count_in(&file("object", r#"{"accounts":[{}]}"#)), None);
         assert_eq!(count_in(&file("junk", "[{")), None);
         let dir = file("dir", "[]").parent().unwrap().to_path_buf();
