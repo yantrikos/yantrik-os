@@ -810,6 +810,17 @@ fn redacted(mut n: Notification, desktop: bool) -> Notification {
         // and nothing it says (#1828).
         if record.harness.id == yantrik_ipc_contracts::notifications::notice::OS_HARNESS && crate::mail_notice::is_mail_card(&record.notice_id) {
             record.why = "A mail card.".to_string();
+            // Not its thread (the id), not what was granted or became of it.
+            record.notice_id = "mail".to_string();
+            record.supersedes = None;
+            record.useful_until = None;
+            record.granted = yantrik_ipc_contracts::notifications::notice::Attention::Inbox;
+            record.held_until = None;
+            record.shown_as = None;
+            record.shown_at = None;
+            record.opened_at = None;
+            record.clamped.clear();
+            n.read = false;
             record.subject = None;
             record.ask = None;
             record.more.clear();
