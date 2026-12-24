@@ -55,8 +55,8 @@ thread_local! {
 enum Msg {
     /// For the mind, as if the lane did not exist.
     ToMind,
-    /// The line to show under the person's words, and what undoes it.
-    Line { text: String, undo: Option<Step> },
+    /// The line to show under the person's words, and what undoes it (in order; none when nothing can).
+    Line { text: String, undo: Vec<Step> },
 }
 
 /// The last message in the conversation: whether it is a mind's, and what it says.
@@ -154,7 +154,7 @@ pub fn take(
             // The worker ended without a word. If it had not started anything the mind has it;
             // if it had, say that it stopped.
             if !gone_to_mind() {
-                show(&gone_ui, "Not done: the desktop stopped while doing that.", None);
+                show(&gone_ui, "Not done: the desktop stopped while doing that.", Vec::new());
             }
             gone_ended();
         },
@@ -170,13 +170,13 @@ fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>)
         }
         Verdict::Ask(question) => {
             if claim.act() {
-                let _ = tx.send(Msg::Line { text: question, undo: None });
+                let _ = tx.send(Msg::Line { text: question, undo: Vec::new() });
             }
         }
         Verdict::Say(reading) => {
             if claim.act() {
                 let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
-                let _ = tx.send(Msg::Line { text, undo: None });
+                let _ = tx.send(Msg::Line { text, undo: Vec::new() });
             }
         }
         Verdict::Do(plan) => {
@@ -193,8 +193,8 @@ fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>)
 }
 
 /// Put the line under the person's words, with "Undo" on it when there is one.
-fn show(ui_weak: &slint::Weak<App>, text: &str, undo: Option<Step>) {
-    let link = if undo.is_some() { UNDO_LINK } else { "" };
+fn show(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>) {
+    let link = if undo.is_empty() { "" } else { UNDO_LINK };
     strip_stale_undo(ui_weak);
     streaming::offer(ui_weak, None, text, link);
     if let Some(ui) = ui_weak.upgrade() {
@@ -223,18 +223,27 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     ui.on_say_undo(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let last = ui.get_messages().row_count().saturating_sub(1) as u64;
-        // Only the line that is still the last one: `take` gives it up once, for that row alone.
-        let step = LAST.with(|l| l.borrow_mut().take(last));
+        let rows = ui.get_messages().row_count() as u64;
+        let last = rows.saturating_sub(1);
+        // Only the line that is still the last one: `take` gives it up once, for that row alone. Anything put in
+        // the conversation after it, by anyone, is a row after the line, and then nothing is undone.
+        let steps = LAST.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.is_last(last, rows) { l.take(last) } else { Vec::new() }
+        });
         strip_stale_undo(&weak);
-        let Some(step) = step else { return };
+        if steps.is_empty() {
+            return;
+        }
         let ui_weak = weak.clone();
         let _ = std::thread::Builder::new().name("yos-say-undo".into()).spawn(move || {
-            let said = match (ShellDoer { ui: ui_weak.clone() }).step(&step) {
-                Ok(_) => format!("Undone. \u{00b7} {}", lane::NO_AI_USED),
+            let doer = ShellDoer { ui: ui_weak.clone() };
+            // In order, the first failure stops the rest, and the line says so.
+            let said = match steps.iter().try_for_each(|step| doer.step(step).map(|_| ())) {
+                Ok(()) => format!("Undone. \u{00b7} {}", lane::NO_AI_USED),
                 Err(why) => format!("Not undone: {}. \u{00b7} {}", why.trim().trim_end_matches('.'), lane::NO_AI_USED),
             };
-            let _ = ui_weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), &said, None));
+            let _ = ui_weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), &said, Vec::new()));
         });
     });
 }
@@ -339,9 +348,12 @@ impl Doer for ShellDoer {
             Road::Shell => shown(self.shell(step)),
             Road::SettingsToggle => shown(self.toggle(step)),
             // As the shell, by `app.act`: the grade is the gate's, as for any press. No card is raised
-            // here and none is avoided; a step that needs one fails and the line says so. What a step
-            // made (the event's id) is read from the app's own answer, for its undo.
-            Road::AppAct => self.app(step).map(|reply| Settled { shown: String::new(), made: lane::made_id(step, &reply) }),
+            // here and none is avoided; a step that needs one fails and the line says so. The take-back Notes
+            // made for the line it added is read from its own answer, for the line's Undo.
+            Road::AppAct => self.app(step).map(|reply| Settled { shown: String::new(), made: lane::made_take_back(step, &reply) }),
+            // The Undo of an added line: Notes' own `take_back_line`, pressed as the shell's own press is
+            // (`control_receipts`), never `app.act`, which refuses it to every caller.
+            Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args).map(|_| Settled::default()),
             Road::None => Err("that is not something I do without the mind".to_string()),
         }
     }
@@ -522,7 +534,7 @@ mod tests {
     fn every_road_the_crate_names_is_done_here() {
         let code = code();
         let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
-        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::None"] {
+        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::None"] {
             assert!(doer.contains(road), "{road}");
         }
     }
@@ -544,10 +556,21 @@ mod tests {
     }
 
     #[test]
-    fn a_made_event_is_taken_back_by_the_id_the_calendar_gave() {
+    fn an_added_line_is_taken_back_by_the_press_notes_made_for_it() {
         let code = code();
         let doer = code.split_once("impl Doer for ShellDoer").unwrap().1.split_once("impl ShellDoer").unwrap().0;
-        assert!(doer.contains("lane::made_id(step, &reply)"));
+        assert!(doer.contains("lane::made_take_back(step, &reply)"), "what Notes answered the append with is kept for the Undo");
+        assert!(doer.contains("Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args)"));
+        // The press is the shell's own and is spelled in one place: not here.
+        assert!(!code.contains("press_blocking") && !code.contains("app.press"));
+    }
+
+    #[test]
+    fn undo_is_for_the_last_line_only_and_is_steps_in_order() {
+        let code = code();
+        let wire = code.split_once("pub fn wire(").unwrap().1;
+        assert!(wire.contains("is_last(") && wire.contains("try_for_each"), "the Undo is for the last row, and its steps run in order, the first failure stopping the rest");
+        assert!(code.contains("undo: Vec<Step>") && !code.contains("Option<Step>"));
     }
 
     #[test]

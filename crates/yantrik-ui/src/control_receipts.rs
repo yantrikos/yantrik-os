@@ -5,7 +5,8 @@
 //! from an agent's token, or from a program the shell cannot call the person's own, is refused with
 //! nothing pressed. It takes one argument, a receipt's id, and presses nothing but the take-back that
 //! receipt derives (`receipts::take_back`). The press waits on the app, so it is answered off the UI
-//! thread. This is the one place `wire::app_act::press_blocking` is called from (`press_scan`).
+//! thread. This is the one place `wire::app_act::press_blocking` is called from (`press_scan`): for a receipt's
+//! take-back, and for the one line the direct lane added to a list (`take_back_line_now`, #1931).
 //!
 //! `record_made` is how a receipt for a thing a helper made through an app is written (see `receipts`):
 //! the app's framework calls it, and the shell answers only the installed program of an app with a
@@ -106,6 +107,15 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
 /// blocking, so never on the UI thread.
 pub fn take_back_now(id: &str) -> Result<String, String> {
     receipts::take_back(id, &|t| crate::wire::app_act::press_blocking(t), &|remote| yantrik_companion::calendar::left::remove_from_google(remote))
+}
+
+/// The one other take-back the shell presses: the line the direct lane added to a list, taken back by Notes' own
+/// `take_back_line` (#1931). The press is built by `TakeBack::for_a_line` from what Notes answered the append with,
+/// and goes through the same `press_blocking`, as the shell's own press and never `app.act`. Blocking, so never on
+/// the UI thread. Only the lane's Undo calls it, and the lane is the person's typing in the composer.
+pub fn take_back_line_now(args: &Value) -> Result<String, String> {
+    let press = receipts::TakeBack::for_a_line(args).ok_or("There is nothing exact to take back.")?;
+    crate::wire::app_act::press_blocking(&press).map(|_| "Undone.".to_string())
 }
 
 /// Why this call may not have the shell write a receipt, or `None`: pure, so each way in is a test. The

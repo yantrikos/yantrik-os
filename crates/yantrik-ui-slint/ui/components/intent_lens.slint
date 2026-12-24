@@ -2315,6 +2315,7 @@ export component IntentLens inherits Rectangle {
                             ChatMessage {
                                 mind-id: PickerState.mind-id;
                                 data: msg;
+                                is-last: idx == root.messages.length - 1;
                                 mind-name: root.mind-name;
                                 group-start: idx == 0 || root.messages[idx - 1].role != msg.role || root.messages[idx - 1].mind != msg.mind;
                                 live: idx == root.live-steps-row ? root.live-steps : [];
@@ -2529,7 +2530,13 @@ export component IntentLens inherits Rectangle {
                     escape => { root.close-lens(); }
                     send(text) => {
                         transcript.jump();
-                        root.typed-message(text);
+                        // Words that code put in the box (a card's "Ask", a starter, `open_lens`'s text) and the
+                        // person did not change by typing are sent as any tapped words are: never a plain command.
+                        if (composer.filled) {
+                            root.send-message(text);
+                        } else {
+                            root.typed-message(text);
+                        }
                         composer.clear();
                     }
                 }

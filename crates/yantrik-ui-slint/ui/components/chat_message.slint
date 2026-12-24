@@ -27,6 +27,9 @@ import { ReplyText, ReplyItem, ReplyQuote, ReplyRule, ReplyHeading, ReplyCode, R
 
 export component ChatMessage inherits Rectangle {
     in property <MessageData> data;
+    // Nothing follows this message in the conversation. The desktop's Undo is for the last line only: it goes the
+    // moment anything is put after it, whoever put it there (#1931).
+    in property <bool> is-last: true;
     // The mind's name, printed at the start of a group of its replies.
     in property <string> mind-name;
     // The active mind's verified id (#1744). Its logo leads the reply header only for a reply that
@@ -238,7 +241,7 @@ export component ChatMessage inherits Rectangle {
                 }
 
                 // The desktop's own line for a plain command done with no AI (#1931): undone while it is the last line.
-                if root.data.run == "say:undo" && !root.data.is-streaming : HorizontalLayout {
+                if root.data.run == "say:undo" && !root.data.is-streaming && root.is-last : HorizontalLayout {
                     alignment: start;
                     padding-top: Theme.sp-1;
                     ChatPill {

@@ -234,6 +234,9 @@ fn only_a_take_back_line_notes_made_for_this_append_is_pressed() {
     let reply = |take_back: serde_json::Value| serde_json::json!({ "filename": "note-1.md", "take_back": take_back });
     let good = serde_json::json!({ "action": "take_back_line", "args": made_by_notes() });
     assert_eq!(made_take_back(&append, &reply(good.clone())), Some(made_by_notes()));
+    // As `app.act` answers it: the action's own answer is under `result`.
+    let acted = serde_json::json!({ "app": "notes", "action_id": "x#1", "accepted": true, "settled": true, "result": reply(good.clone()) });
+    assert_eq!(made_take_back(&append, &acted), Some(made_by_notes()));
     // The text added may start with the break Notes put before it.
     let mut broken = made_by_notes();
     broken["added"] = serde_json::json!("\n- [ ] milk\n");

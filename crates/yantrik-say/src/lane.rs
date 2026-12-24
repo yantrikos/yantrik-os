@@ -207,10 +207,13 @@ pub trait Doer {
 /// one, and only the press `take_back_line` with the note's file name, the key Notes made and exactly the text
 /// it added. Anything else the app says is not a take-back this lane presses.
 pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_json::Value> {
-    if (step.app, step.action) != ("notes", "append") || reply["take_back"]["action"] != "take_back_line" {
+    // `app.act` answers `{ accepted, settled, result: <the action's own answer> }`; the action's own answer
+    // is read as it is when there is no `result`, as the shell's receipts read it.
+    let answer = reply.get("result").filter(|r| r.get("take_back").is_some()).unwrap_or(reply);
+    if (step.app, step.action) != ("notes", "append") || answer["take_back"]["action"] != "take_back_line" {
         return None;
     }
-    let args = reply["take_back"]["args"].as_object()?;
+    let args = answer["take_back"]["args"].as_object()?;
     let text = |k: &str| args.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
     let (id, key, added) = (text("id")?, text("key")?, text("added")?);
     // The key is hex, as Notes makes it: nothing else is ever sent back as one. The text is what this step added, after the break Notes put before it.

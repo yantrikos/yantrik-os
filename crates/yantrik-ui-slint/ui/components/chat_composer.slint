@@ -90,8 +90,10 @@ export component ChatComposer inherits Rectangle {
     public function fill(text: string) {
         input.fill(text);
     }
-    public function clear() { input.text = ""; }
+    public function clear() { input.clear(); }
     out property <string> draft: input.text;
+    // The words were put there by code and not typed (`ComposerField.filled`): never a plain command.
+    out property <bool> filled: input.filled;
 
     height: root.bar-height;
     background: transparent;
