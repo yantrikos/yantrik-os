@@ -174,14 +174,34 @@ class Judges(unittest.TestCase):
                 put(p, "x")
             before = arena.file_state(paths)
             same = arena.file_state(paths)
-            self.assertTrue(arena.judge_file_open({"path": paths[0], "tabs": []}, paths[0], before, same)[0])
-            self.assertTrue(arena.judge_file_open({"path": None, "tabs": [{"path": paths[0]}]}, paths[0], before, same)[0])
-            self.assertFalse(arena.judge_file_open({"path": paths[1], "tabs": []}, paths[0], before, same)[0], "wrong file")
-            self.assertFalse(arena.judge_file_open(None, paths[0], before, same)[0], "did nothing")
+            on_screen = {"windows": [{"app": "yantrik-text-editor", "title": "target.txt - Editor"}]}
+            j = lambda ed, now, shell=on_screen: arena.judge_file_open(ed, paths[0], before, now, shell)
+            self.assertTrue(j({"path": paths[0], "tabs": []}, same)[0])
+            self.assertTrue(j({"path": None, "tabs": [{"path": paths[0]}]}, same)[0])
+            self.assertFalse(j({"path": paths[1], "tabs": []}, same)[0], "wrong file")
+            self.assertFalse(j(None, same)[0], "did nothing")
             put(paths[2], "changed")
-            ok, ev = arena.judge_file_open({"path": paths[0], "tabs": []}, paths[0], before, arena.file_state(paths))
+            ok, ev = j({"path": paths[0], "tabs": []}, arena.file_state(paths))
             self.assertFalse(ok)
             self.assertIn("d2.txt", ev)
+
+    def test_e6_fails_when_the_file_is_loaded_and_no_window_is_on_screen(self):
+        """#1928: the editor's service held the file in a tab with no window, and `describe editor`
+        said so. The person saw nothing, and the task passed."""
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "target.txt")
+            put(target, "x")
+            before = arena.file_state([target])
+            loaded = {"path": target, "tabs": [{"path": target}]}
+            for shell in ({"windows": []}, {}, None, {"windows": [{"app": "yantrik-notes", "title": "Notes"}]}):
+                ok, ev = arena.judge_file_open(loaded, target, before, arena.file_state([target]), shell)
+                self.assertFalse(ok, f"{shell}: {ev}")
+                self.assertIn("no Editor window", ev)
+            shell = {"windows": [{"app": "yantrik-text-editor", "title": "Editor"}]}
+            self.assertTrue(arena.judge_file_open(loaded, target, before, arena.file_state([target]), shell)[0])
+            mind_view = {"windows": [], "mind_view": {"minds_open_apps_here": True, "apps": ["editor"]}}
+            self.assertTrue(arena.judge_file_open(loaded, target, before, arena.file_state([target]), mind_view)[0],
+                            "a window in Mind View is a window on screen, as E1 counts it")
 
     def test_e8_volume(self):
         self.assertTrue(arena.judge_volume({"audio": {"volume": 30, "muted": False}}, 30)[0])
@@ -443,9 +463,12 @@ class Builders(unittest.TestCase):
         _, grade = arena.TASKS["E6"]("t3")
         target = arena.CTX["t3"]["e6"]
         self.assertEqual(sorted(os.listdir(self.home)), ["arena-t3-harbour.txt", "arena-t3-lighthouse.txt", "arena-t3-orchard.txt"])
-        arena.describe = lambda app: {"path": target, "tabs": []} if app == "editor" else None
+        window = {"windows": [{"app": "yantrik-text-editor", "title": "Editor"}]}
+        arena.describe = lambda app: {"path": target, "tabs": []} if app == "editor" else window
         self.assertTrue(grade("")[0])
-        arena.describe = lambda app: {"path": os.path.join(self.home, "arena-t3-harbour.txt"), "tabs": []}
+        arena.describe = lambda app: {"windows": []} if app == "shell" else {"path": target, "tabs": []}
+        self.assertFalse(grade("Opened it!")[0], "loaded, and no window on screen")
+        arena.describe = lambda app: window if app == "shell" else {"path": os.path.join(self.home, "arena-t3-harbour.txt"), "tabs": []}
         self.assertFalse(grade("Opened it!")[0])
 
     def test_e4_and_e5_planted_facts_and_the_log(self):
