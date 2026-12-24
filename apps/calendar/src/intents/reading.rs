@@ -80,7 +80,7 @@ pub fn events_between_action() -> Action {
     Action::new(
         "events_between",
         "List the events from one date to another, inclusive, up to 62 days, read from the \
-         calendar store whatever the window is showing. Each has date, start, end, title and location",
+         calendar store whatever the window is showing. Each has id, date, start, end, title and location",
     ).kind(ActionKind::Read)
     .arg(Param::text("from").describe("First day, YYYY-MM-DD"))
     .arg(Param::text("to").describe("Last day, YYYY-MM-DD, at most 62 days after `from`"))

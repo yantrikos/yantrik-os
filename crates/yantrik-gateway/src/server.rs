@@ -574,6 +574,8 @@ impl Gateway {
         }
         // The one place the call is fitted to the account before it is sent (and once more on a 413).
         let bytes = self.fit_before_send(grant, &named, &target, &mut body, call)?;
+        // The same beginning may be on its way to the model already ([`crate::ahead`]).
+        let target = self.after_reading(grant, req, &named, target, &body)?;
         let quiet = self.watch_send(&grant.harness, &target);
         let sent = match pristine.as_ref().map(|p| self.skip_dead(grant, &named, &target, p, call)).transpose()?.flatten() {
             Some(fall) => Err(fall),
