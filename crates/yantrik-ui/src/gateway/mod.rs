@@ -243,7 +243,7 @@ mod tests {
     /// upstream is the offline one, and the shell's own network reading is what it reads.
     #[test]
     fn the_gateway_says_offline_from_the_same_reading_the_bar_shows() {
-        let this = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        let this = include_str!("mod.rs").split("#[cfg(test)]\nmod tests").next().unwrap();
         assert!(this.contains("upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: PLAIN_COMMANDS_STILL_WORK })"));
         let network = include_str!("../wire/network.rs").split("#[cfg(test)]").next().unwrap();
         let set = network.find("yantrik_offline::set_online(r.online)").expect("the reading is handed on");
