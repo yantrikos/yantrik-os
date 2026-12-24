@@ -648,6 +648,18 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
     PumpOutcome { stop, batches: r.batches, taken: r.taken, acked: r.acked, unreadable: r.unreadable }
 }
 
+/// Is the service's index on? One `describe`. For the shell to settle its switch after a start.
+pub fn is_enabled() -> Result<bool, ()> {
+    ensure()?;
+    Door::open(SYNC_TIMEOUT).adapter().describe().map(|d| d.enabled).map_err(|e| tracing::debug!(error = %e, "mail sense: describe failed"))
+}
+
+/// The switch in the service. Answers what the service now holds. Off clears its index.
+pub fn set_enabled(on: bool) -> Result<bool, ()> {
+    ensure()?;
+    Door::open(SYNC_TIMEOUT).set_enabled(on).map_err(|e| tracing::debug!(error = %e, "mail sense: the switch was not set"))
+}
+
 /// How long the service may take to read one mail for the judge: it opens a connection to the mail server.
 pub const TEXT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -666,18 +678,6 @@ pub fn text_for_judge(identity: &str) -> crate::mail_judge::Read {
         Ok(TextForJudge::Disabled) => Read::Disabled,
         Err(_) => Read::Failed,
     }
-}
-
-/// Is the service's index on? One `describe`. For the shell to settle its switch after a start.
-pub fn is_enabled() -> Result<bool, ()> {
-    ensure()?;
-    Door::open(SYNC_TIMEOUT).adapter().describe().map(|d| d.enabled).map_err(|e| tracing::debug!(error = %e, "mail sense: describe failed"))
-}
-
-/// The switch in the service. Answers what the service now holds. Off clears its index.
-pub fn set_enabled(on: bool) -> Result<bool, ()> {
-    ensure()?;
-    Door::open(SYNC_TIMEOUT).set_enabled(on).map_err(|e| tracing::debug!(error = %e, "mail sense: the switch was not set"))
 }
 
 // ---- the wake flag ----------------------------------------------------------------------------
