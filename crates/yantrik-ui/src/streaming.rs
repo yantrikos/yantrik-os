@@ -182,7 +182,8 @@ impl Reply {
         }
         // The run this reply was: its link, not its text. Never the desktop's own offer to leave
         // Private mode, which only the desktop puts on a bubble (`streaming::offer`).
-        if token.strip_prefix(RUN_MARK) == Some(crate::private_mode::LEAVE_LINK) {
+        // Nor the lane's "Undo" (`say_lane::UNDO_LINK`): a mind's stream cannot put a button on its own bubble.
+        if matches!(token.strip_prefix(RUN_MARK), Some(r) if r == crate::private_mode::LEAVE_LINK || r == crate::say_lane::UNDO_LINK) {
             return Took::More;
         }
         if let Some(run) = token.strip_prefix(RUN_MARK) {
@@ -287,6 +288,56 @@ pub fn stream_into(
     pump(ui_weak, token_rx, bubble, streams);
 }
 
+/// Wait on the event loop, without blocking it, for what a worker sends back, and hand each message
+/// to `on_message` on the UI thread. `on_message` says whether that was the last (`true`). Held by
+/// `streams` like a pump is, and let go when it ends. Nothing here gives up: whoever waits decides,
+/// on a message of its own or in `on_tick`, which is asked every few milliseconds with how long it
+/// has been and says whether to stop waiting.
+pub fn wait_for<T: 'static>(
+    streams: &Streams,
+    rx: std::sync::mpsc::Receiver<T>,
+    mut on_message: impl FnMut(T) -> bool + 'static,
+    mut on_tick: impl FnMut(Duration) -> bool + 'static,
+    on_gone: impl FnOnce() + 'static,
+) {
+    let done = Rc::new(Cell::new(false));
+    let timer = Timer::default();
+    let (finished, held) = (done.clone(), streams.clone());
+    let started = std::time::Instant::now();
+    let on_gone = RefCell::new(Some(on_gone));
+    timer.start(TimerMode::Repeated, Duration::from_millis(5), move || {
+        if finished.get() {
+            return;
+        }
+        let mut end = false;
+        loop {
+            match rx.try_recv() {
+                Ok(m) => {
+                    if on_message(m) {
+                        end = true;
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(f) = on_gone.borrow_mut().take() {
+                        f();
+                    }
+                    end = true;
+                    break;
+                }
+            }
+        }
+        if !end && on_tick(started.elapsed()) {
+            end = true;
+        }
+        if end {
+            held.finish(&finished);
+        }
+    });
+    streams.remember(done, timer);
+}
+
 /// Put a finished message in the conversation: `asked` as the person's bubble first when given,
 /// then `said` under `role`. For words the desktop itself says (`"desktop"`), which the bubble
 /// labels as the desktop's so they are never read as the mind's.
@@ -315,6 +366,25 @@ pub fn say(ui_weak: &slint::Weak<App>, asked: Option<&str>, role: &str, said: &s
         mind: Default::default(),
         model: Default::default(),
     });
+}
+
+/// Put the person's own words in the conversation at once, and say which row they are. The line
+/// that answers them follows under them when it is ready (`say_lane`).
+pub fn person_said(ui_weak: &slint::Weak<App>, text: &str) -> Option<usize> {
+    let ui = ui_weak.upgrade()?;
+    let messages = ui.get_messages();
+    let model = messages.as_any().downcast_ref::<VecModel<MessageData>>()?;
+    model.push(MessageData {
+        run: Default::default(),
+        role: "user".into(),
+        content: SharedString::from(text),
+        is_streaming: false,
+        blocks: ModelRc::default(),
+        mind: Default::default(),
+        model: Default::default(),
+    });
+    ui.set_lens_chat_mode(true);
+    Some(model.row_count() - 1)
 }
 
 /// `say` as the desktop, with a link under the words: `link` is what the bubble's link carries

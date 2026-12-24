@@ -211,6 +211,9 @@ fn dispatch(
     // what is typed is never its answer. Only words the person typed are read for an event they
     // have coming (`typed`: not the shell's `send_message` from a program on the socket), and
     // nothing is read in Private mode. Mail, web, tool output and a mind's replies never come here.
+    // Whether a question card was showing when these words were sent: they may be its answer, so they
+    // are the mind's (the direct lane reads this before the card is withdrawn, just below).
+    let question_open = crate::question_desk::lens_request().is_some();
     if !crate::private_mode::is_on() {
         if let Some(card) = crate::question_desk::lens_request() {
             if let Some(ui) = ui_weak.upgrade() {
@@ -233,6 +236,33 @@ fn dispatch(
         return;
     }
 
+    // Plain commands with no AI (#1931), after the question book and the recipes' word and before
+    // anything is handed to a mind. Only what the person typed in the composer: a queued message
+    // (`shown`) was sent when its mind finished and is never taken as a command now. It works in
+    // Private mode, since no mind is asked. If the sentence is not the lane's (or the lane is slow),
+    // `hand_over` runs, once, exactly as it would have here, with the person's words already shown;
+    // once an act has started it never does.
+    let origin = if shown { yantrik_say::lane::Origin::Queued } else { crate::turn_source::lane_origin() };
+    let handing = {
+        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        move |_row: Option<usize>| hand_over(&ui_weak, &bridge, &text, &streams, true, typed)
+    };
+    if crate::say_lane::take(ui_weak, streams, text, origin, question_open, handing) {
+        return;
+    }
+    hand_over(ui_weak, bridge, text, streams, shown, typed);
+}
+
+/// The rest of `dispatch`: the sentence goes to whichever mind is driving.
+fn hand_over(
+    ui_weak: &slint::Weak<App>,
+    bridge: &Arc<CompanionBridge>,
+    text: &str,
+    streams: &streaming::Streams,
+    shown: bool,
+    typed: bool,
+) {
+    let words = (!shown).then_some(text);
     let Some(host) = super::harness::host() else {
         // No host yet (very early boot). The builtin is the only thing that could answer.
         builtin_turn(ui_weak, bridge, text, None, streams, shown, typed);
@@ -416,7 +446,21 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
         }
         super::lens_queue::Enter::Queue => {
             if let Some(ui) = ui_weak.upgrade() {
-                super::lens_queue::hold(&ui, text, &composer);
+                // A plain command typed while a mind works runs at once; if it is not one, it waits
+                // in the queue for the mind as it always did. It is never taken as a command when
+                // the queue is emptied (`dispatch` knows a queued message by `shown`).
+                let held = {
+                    let (ui_weak, composer, text) = (ui_weak.clone(), composer.clone(), text.to_string());
+                    move |row: Option<usize>| {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            super::lens_queue::hold_at(&ui, &text, &composer, row);
+                        }
+                    }
+                };
+                let question_open = crate::question_desk::lens_request().is_some();
+                if !crate::say_lane::take(ui_weak, streams, text, crate::turn_source::lane_origin(), question_open, held) {
+                    super::lens_queue::hold(&ui, text, &composer);
+                }
             }
         }
         super::lens_queue::Enter::Answer(asking) => {
@@ -477,6 +521,8 @@ pub fn resume_in_lens(
 
 /// Wire on_send_message and on_lens_submit callbacks.
 pub fn wire(ui: &App, ctx: &AppContext) {
+    // The "Undo" under a plain command's line (#1931).
+    crate::say_lane::wire(ui);
     wire_send_message(ui, ctx);
     wire_lens_submit(ui, ctx);
     wire_new_chat(ui, ctx);
@@ -611,6 +657,14 @@ fn wire_send_message(ui: &App, ctx: &AppContext) {
         // V22: No offline guard — companion handles offline mode internally
         // via OfflineResponder (memory recall + pattern matching + templates)
         submit(&ui_weak, &bridge, &text, &streams);
+    });
+    // The composer's own Enter says the same, inside the mark that it was the person's typing
+    // (`turn_source::from_the_composer`); a card, a starter and Retry do not. (#1931)
+    let typed_weak = ui.as_weak();
+    ui.on_typed_message(move |text| {
+        if let Some(ui) = typed_weak.upgrade() {
+            crate::turn_source::from_the_composer(|| ui.invoke_send_message(text));
+        }
     });
 }
 
@@ -843,6 +897,131 @@ mod tests {
         let mind = dispatch.find("harness::host()").expect("dispatch reads the harness host");
         assert!(recipes < mind, "a word to a recipe is taken before any mind is asked");
         assert!(dispatch.contains("crate::recipes::act_from_chat("), "and it acts through the screen's own path");
+    }
+
+    /// Plain commands with no AI (#1931): in `dispatch`, after the recipes' word and before any mind is
+    /// asked, with where the words came from and never for a queued message, and in `submit` for a
+    /// command typed while a mind works; and nowhere else.
+    #[test]
+    fn plain_commands_are_taken_after_the_recipes_and_before_any_mind() {
+        let dispatch = SELF_SRC
+            .split_once("fn dispatch(")
+            .expect("dispatch")
+            .1
+            .split_once("/// Wire on_send_message and on_lens_submit callbacks.")
+            .expect("the wiring doc comment marks the end of dispatch")
+            .0;
+        let (dispatch, rest) = dispatch.split_once("fn hand_over(").expect("the hand-over to a mind is its own function");
+        let recipes = dispatch.find("crate::recipes::said_in_chat(").expect("recipes");
+        let lane = dispatch.find("crate::say_lane::take(").expect("dispatch offers the sentence to the direct lane");
+        assert!(recipes < lane, "the question book and the recipes' word come first");
+        assert!(lane < dispatch.find("hand_over(ui_weak, bridge, text, streams, shown, typed);").expect("and then the mind"), "before the hand-over");
+        assert!(dispatch.contains("take(ui_weak, streams, text, origin, question_open, handing)"), "with where the words came from");
+        assert!(
+            dispatch.contains("if shown { yantrik_say::lane::Origin::Queued } else { crate::turn_source::lane_origin() }"),
+            "a queued message is never taken as a command when the queue is emptied, and only the composer's own Enter is typed"
+        );
+        assert!(
+            dispatch.find("question_desk::lens_request().is_some()").expect("the open question is read") < dispatch.find("withdraw_card(").expect("withdrawn"),
+            "a question card is read before the new request withdraws it"
+        );
+        assert!(!dispatch.contains("harness::host()"), "no mind is asked on the way");
+        assert!(rest.contains("harness::host()"), "the hand-over is where the mind is asked");
+        // The hand-over after the lane is told the person's words are shown already.
+        assert!(dispatch.contains("hand_over(&ui_weak, &bridge, &text, &streams, true, typed)"));
+        // Typed while a mind works: the lane first, and only then the queue.
+        let queue = rest.split_once("Enter::Queue =>").expect("the queue branch").1.split_once("Enter::Answer").expect("its end").0;
+        assert!(queue.find("crate::say_lane::take(").expect("a command runs at once") < queue.find("lens_queue::hold(").expect("else it waits"));
+        assert!(queue.contains("lens_queue::hold_at("), "a sentence that was not a command waits under the bubble the lane showed");
+        // The composer's own Enter is the one door that says "typed".
+        // (That wiring is below the end of `dispatch`, in `wire`; the code above the tests is read, not this test.)
+        let code = SELF_SRC.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(code.contains("ui.on_typed_message(") && code.contains("crate::turn_source::from_the_composer(|| ui.invoke_send_message(text))"));
+        assert_eq!(code.matches("crate::say_lane::take(").count(), 2, "dispatch and the queue, and nowhere else");
+    }
+
+    const LENS: &str = include_str!("../../../yantrik-ui-slint/ui/components/intent_lens.slint");
+    const FIELD: &str = include_str!("../../../yantrik-ui-kit/slint/composer_field.slint");
+    const BOX: &str = include_str!("../../../yantrik-ui-slint/ui/components/chat_composer.slint");
+    const MESSAGE: &str = include_str!("../../../yantrik-ui-slint/ui/components/chat_message.slint");
+
+    /// The code of `file` above its tests.
+    fn production(file: &std::path::Path) -> String {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.split("#[cfg(test)]").next().unwrap_or_default().to_string()
+    }
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// #1931 round 3, the way in: whatever fills the composer from code marks the words as filled, and filled
+    /// words are sent as tapped words are, never as a command. One test for each road that fills it.
+    #[test]
+    fn every_road_that_puts_words_in_the_lens_goes_through_the_one_fill_that_marks_them() {
+        // Rust puts words in the field in three places only: `open_lens` with `text`, a card's "Ask", the minds panel.
+        // A fourth is a new road, and has to be looked at here.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let mut users: Vec<String> = files
+            .iter()
+            .filter(|f| production(f).lines().any(|l| !l.trim_start().starts_with("//") && l.contains("set_lens_input_text(")))
+            .map(|f| f.strip_prefix(&src).unwrap().to_string_lossy().into_owned())
+            .collect();
+        users.sort();
+        assert_eq!(users, ["control.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
+        // Every one of them reaches the box through `asked`, which fills it (below).
+        assert!(LENS.contains("property <string> asked: root.input-text;") && LENS.contains("composer.fill(self.asked)"));
+    }
+
+    #[test]
+    fn the_text_open_lens_prefills_is_filled_not_typed() {
+        let control = production(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control.rs"));
+        assert!(control.contains("ui.set_lens_input_text(text.clone().into())"), "`open_lens` with `text` sets the field's words from code");
+        assert!(LENS.contains("changed asked =>") && LENS.contains("composer.fill(self.asked)"), "and the box takes them by `fill`");
+    }
+
+    #[test]
+    fn a_cards_ask_and_the_minds_panels_text_are_filled_not_typed() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wire");
+        assert!(production(&root.join("for_you.rs")).contains("ui.set_lens_input_text(ask.reference.into())"), "a card's Ask");
+        assert!(production(&root.join("minds_panel.rs")).contains("ui.set_lens_input_text(text.into())"), "the minds panel");
+        assert!(LENS.contains("changed asked =>"), "both reach the box through `asked`, which fills it");
+    }
+
+    #[test]
+    fn the_empty_chats_starters_and_the_words_there_before_the_box_was_are_filled_not_typed() {
+        assert!(LENS.contains("starter(words) => { composer.fill(words); }"), "a starter");
+        assert!(LENS.contains("composer.fill(root.input-text)"), "words set before the box was made");
+    }
+
+    #[test]
+    fn filled_words_are_marked_until_the_person_changes_them_by_typing_and_are_never_sent_as_typed() {
+        assert!(FIELD.contains("in-out property <bool> filled: false;"));
+        assert!(FIELD.contains("root.filled = words != \"\";") && FIELD.contains("public function fill("), "fill marks them");
+        assert!(FIELD.contains("edited => { root.filled = false; }"), "typing, and only typing (Slint emits `edited` for the person's edits), takes the mark off");
+        let clear = FIELD.split_once("public function clear() {").expect("clear").1.split_once('}').unwrap().0;
+        assert!(clear.contains("root.filled = false;"), "an emptied box has none");
+        assert!(BOX.contains("out property <bool> filled: input.filled;"));
+        let send = LENS.split_once("send(text) => {").expect("the composer's send").1.split_once("composer.clear();").expect("then it is emptied").0;
+        let filled = send.find("if (composer.filled)").expect("filled words are told apart");
+        let (tapped, typed) = (send.find("root.send-message(text)").expect("sent as a tap"), send.find("root.typed-message(text)").expect("typed"));
+        assert!(filled < tapped && tapped < typed, "filled: `send-message`, never `typed-message`; else `typed-message`");
+    }
+
+    #[test]
+    fn the_undo_button_is_only_on_the_last_row() {
+        assert!(MESSAGE.contains("in property <bool> is-last: true;"));
+        assert!(MESSAGE.contains("root.data.run == \"say:undo\" && !root.data.is-streaming && root.is-last"));
+        assert!(LENS.contains("is-last: idx == root.messages.length - 1;"), "the Lens says which row is last");
     }
 
     #[test]

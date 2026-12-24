@@ -156,6 +156,9 @@ pub struct Asked {
 pub enum Expect {
     /// The open note, read back off the disk.
     Written,
+    /// The open note after an append, with the one press that takes exactly that line back (#1931): `added` is the text
+    /// the append put at the end, its line break included.
+    Appended { added: String },
     /// A note just made: the open note, with the object a receipt keeps and the key of its take-back (#1554).
     Made,
     /// The open note, refused unless the disk holds exactly it.

@@ -1,0 +1,352 @@
+//! The direct lane as the shell uses it (#1931): every decision that is not reading the screen or
+//! pressing a button, as a function that can be tested without the shell.
+//!
+//! The shell (`crates/yantrik-ui`, `say_lane.rs` and `wire/chat.rs`) reads the machine for a
+//! [`World`], does the [`Step`]s through a [`Doer`], and puts the line where the person's words are.
+//! What it may ask, when it gives up, what it says and what it undoes is decided here.
+//!
+//! **Silence before a wrong act.** Anything not plainly this crate's goes to the mind untouched, and
+//! once a step has started the sentence is never also sent to a mind.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+use crate::{answer, day_words, Answer, Step, World};
+
+/// What the person sees small beside the line.
+pub const NO_AI_USED: &str = "No AI used";
+
+/// How long reading the machine may take before the sentence goes to the mind. Nothing has been
+/// done by then: reading does not act.
+pub const READING_BUDGET: Duration = Duration::from_millis(300);
+
+/// Where the words came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The person typed them in the Lens's composer and pressed Enter.
+    Typed,
+    /// Speech, however well heard.
+    Spoken,
+    /// A suggestion card, the empty chat's starters, the launcher's ask, Retry, and anything else the
+    /// desktop sent in the person's name.
+    Tapped,
+    /// A program on the socket, a mind, a schedule or a mail.
+    Program,
+    /// A message that waited in the queue while a mind worked and is being sent now.
+    Queued,
+}
+
+/// Where a sentence came from, and what the person has switched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub origin: Origin,
+    /// Settings: "Plain commands without AI".
+    pub switch_on: bool,
+    /// Files handed over with it.
+    pub attachments: bool,
+    /// A window picked with it.
+    pub picked_window: bool,
+    /// A mind spoke last and asked something (see [`mind_is_asking`]): these words may be its answer.
+    pub mind_asked: bool,
+}
+
+/// Whether the crate is asked about this sentence at all. Private mode is not a reason: no mind is
+/// asked. (What a mind is told afterwards is nothing: the line is shown, and told to nobody.)
+pub fn may_ask(s: &Source, said: &str) -> bool {
+    s.origin == Origin::Typed
+        && s.switch_on
+        && !s.attachments
+        && !s.picked_window
+        && !s.mind_asked
+        // Pasted text of more than one line is a message, not a command.
+        && !said.contains(['\n', '\r'])
+}
+
+/// Whether the words may be the answer to a mind: the last message in the conversation is a mind's
+/// and it has a question mark **anywhere** (what follows the question may be an offer or a list of the
+/// choices), or a question card is open.
+pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool) -> bool {
+    question_card_open || (last_is_a_minds && last_text.contains(['?', '\u{ff1f}']))
+}
+
+/// The same words typed again while the first are still being done.
+#[derive(Default)]
+pub struct Running(Vec<String>);
+
+impl Running {
+    /// `false` when these words are already being done: pressing Enter again does not do it twice.
+    pub fn begin(&mut self, said: &str) -> bool {
+        let key = crate::words::key(said);
+        if self.0.contains(&key) {
+            return false;
+        }
+        self.0.push(key);
+        true
+    }
+    pub fn end(&mut self, said: &str) {
+        let key = crate::words::key(said);
+        if let Some(i) = self.0.iter().position(|k| *k == key) {
+            self.0.remove(i);
+        }
+    }
+}
+
+/// Whether the sentence has the shape of any command at all, found without reading the machine: the
+/// shell asks this on the UI thread, so an ordinary message to a mind is not delayed by a hop.
+/// `true` is only "worth reading the machine for".
+pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
+    let Some(words) = crate::words::split(said) else { return false };
+    crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
+}
+
+/// What a person calls an app whose id is `notes` or `system-monitor`.
+pub fn app_label(id: &str) -> String {
+    id.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Who holds a sentence while the machine is being read: the lane, once it starts to show or do
+/// anything, or the mind, once the shell has given up waiting. Never both.
+pub struct Claim(AtomicU8);
+
+const OPEN: u8 = 0;
+const LANE: u8 = 1;
+const MIND: u8 = 2;
+
+impl Claim {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(AtomicU8::new(OPEN)))
+    }
+    /// The lane takes the sentence. `false` if the mind has it already: then nothing is done.
+    pub fn act(&self) -> bool {
+        matches!(self.0.compare_exchange(OPEN, LANE, Ordering::SeqCst, Ordering::SeqCst), Ok(_) | Err(LANE))
+    }
+    /// The mind takes the sentence. `false` if the lane has started: then it is not sent.
+    pub fn mind(&self) -> bool {
+        matches!(self.0.compare_exchange(OPEN, MIND, Ordering::SeqCst, Ordering::SeqCst), Ok(_) | Err(MIND))
+    }
+}
+
+/// What the lane decided.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    /// For the mind, exactly as if the lane did not exist.
+    ToMind,
+    /// A question, and nothing was done.
+    Ask(String),
+    /// A reading (a day of the calendar), and nothing was done.
+    Say(String),
+    /// Do this.
+    Do(Plan),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+    pub done: String,
+    /// What puts back exactly what the steps changed, in order; empty when nothing changed or nothing can.
+    pub undo: Vec<Step>,
+}
+
+/// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
+/// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
+pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
+    let (tx, rx) = mpsc::channel();
+    let said = said.to_string();
+    let spawned = std::thread::Builder::new().name("say-read".into()).spawn(move || {
+        let verdict = match answer(&said, world.as_ref()) {
+            Answer::NotMine => Verdict::ToMind,
+            Answer::Ask(q) => Verdict::Ask(q),
+            Answer::Do { steps, done, undo } => {
+                // One step with no road and nothing is started: the whole sentence is the mind's. An undo
+                // with a step that has no road is no undo at all: a half of one would put back half.
+                if steps.iter().any(|s| route(s) == Road::None) {
+                    Verdict::ToMind
+                } else {
+                    let undo = if undo.iter().any(|u| route(u) == Road::None) { Vec::new() } else { undo };
+                    Verdict::Do(Plan { steps, done, undo })
+                }
+            }
+            Answer::Day(date) => match world.events() {
+                Some(events) => Verdict::Say(day_words(date, world.now(), &events)),
+                None => Verdict::ToMind,
+            },
+        };
+        let _ = tx.send(verdict);
+    });
+    if spawned.is_err() {
+        return Verdict::ToMind;
+    }
+    rx.recv_timeout(budget).unwrap_or(Verdict::ToMind)
+}
+
+/// What a step left behind once it settled.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settled {
+    /// Anything to show after the line.
+    pub shown: String,
+    /// What the step answered that an undo is made from: the take-back Notes made for the line it added
+    /// (see [`made_take_back`]).
+    pub made: Option<serde_json::Value>,
+}
+
+/// The shell's way of doing one step as the person's own press does it. `Ok` only when the step has
+/// settled.
+pub trait Doer {
+    fn step(&self, step: &Step) -> Result<Settled, String>;
+}
+
+/// The press that takes back what a step did, from the app's own answer to it: only an `append` to a note has
+/// one, and only the press `take_back_line` with the note's file name, the key Notes made and exactly the text
+/// it added. Anything else the app says is not a take-back this lane presses.
+pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_json::Value> {
+    // `app.act` answers `{ accepted, settled, result: <the action's own answer> }`; the action's own answer
+    // is read as it is when there is no `result`, as the shell's receipts read it.
+    let answer = reply.get("result").filter(|r| r.get("take_back").is_some()).unwrap_or(reply);
+    if (step.app, step.action) != ("notes", "append") || answer["take_back"]["action"] != "take_back_line" {
+        return None;
+    }
+    let args = answer["take_back"]["args"].as_object()?;
+    let text = |k: &str| args.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+    let (id, key, added) = (text("id")?, text("key")?, text("added")?);
+    // The key is hex, as Notes makes it: nothing else is ever sent back as one. The text is what this step added, after the break Notes put before it.
+    let sent = step.args["text"].as_str()?;
+    (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && added.ends_with(sent))
+        .then(|| serde_json::json!({ "id": id, "key": key, "added": added }))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Done { said: String, made: Option<serde_json::Value> },
+    Stopped { done_steps: usize, of: usize, why: String },
+}
+
+/// Do the steps in order. The first failure stops the rest. `Done` only after every step settled.
+pub fn run(plan: &Plan, doer: &dyn Doer) -> Outcome {
+    let mut shown: Vec<String> = Vec::new();
+    let mut made = None;
+    for (i, step) in plan.steps.iter().enumerate() {
+        match doer.step(step) {
+            Ok(settled) => {
+                if !settled.shown.is_empty() {
+                    shown.push(settled.shown);
+                }
+                made = made.or(settled.made);
+            }
+            Err(why) => return Outcome::Stopped { done_steps: i, of: plan.steps.len(), why },
+        }
+    }
+    let mut said = plan.done.clone();
+    for more in shown {
+        said.push('\n');
+        said.push_str(&more);
+    }
+    Outcome::Done { said, made }
+}
+
+/// The words under the person's own, with what was done and, small, that no AI was used.
+pub fn line(outcome: &Outcome) -> String {
+    let body = match outcome {
+        Outcome::Done { said, .. } => said.clone(),
+        Outcome::Stopped { done_steps: 0, why, .. } => format!("Not done: {}.", why.trim().trim_end_matches('.')),
+        Outcome::Stopped { done_steps, of, why } => {
+            format!("Not done: {}. I did {done_steps} of {of} steps before it stopped.", why.trim().trim_end_matches('.'))
+        }
+    };
+    if body.contains('\n') {
+        format!("{body}\n\n{NO_AI_USED}")
+    } else {
+        format!("{body} \u{00b7} {NO_AI_USED}")
+    }
+}
+
+/// The undo the line carries: only for an act that went through whole, and only what puts back exactly
+/// what the act changed. A step that is the app's own take-back (`MADE`) has what the app answered with;
+/// if it answered with none, there is no undo at all.
+pub fn undo_for(plan: &Plan, outcome: &Outcome) -> Vec<Step> {
+    let Outcome::Done { made, .. } = outcome else { return Vec::new() };
+    let mut steps = Vec::new();
+    for undo in &plan.undo {
+        let mut undo = undo.clone();
+        if undo.args == serde_json::json!({ "from": crate::MADE }) {
+            let Some(made) = made.clone() else { return Vec::new() };
+            undo.args = made;
+        }
+        steps.push(undo);
+    }
+    steps
+}
+
+/// Which line may be undone: the last one, and once.
+#[derive(Default)]
+pub struct LastLine {
+    id: Option<u64>,
+    undo: Vec<Step>,
+}
+
+impl LastLine {
+    /// A line was put in the conversation (any line: the lane's, a mind's, the person's).
+    pub fn line_added(&mut self, id: u64, undo: Vec<Step>) {
+        self.id = Some(id);
+        self.undo = undo;
+    }
+    /// Whether anything has been put in the conversation after the line `id`: then its Undo is gone.
+    pub fn is_last(&self, id: u64, rows: u64) -> bool {
+        self.id == Some(id) && rows == id + 1
+    }
+    pub fn undo(&self, id: u64) -> Vec<Step> {
+        if self.id == Some(id) { self.undo.clone() } else { Vec::new() }
+    }
+    /// The undo, for pressing it: it is used up.
+    pub fn take(&mut self, id: u64) -> Vec<Step> {
+        if self.id == Some(id) { std::mem::take(&mut self.undo) } else { Vec::new() }
+    }
+}
+
+/// How the shell does a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Road {
+    /// The dock's own launch.
+    Dock,
+    /// The shell's own state, as its own control surface does it.
+    Shell,
+    /// Settings' own toggle (Do Not Disturb, dark): its own function, never `app.act` and so never
+    /// a card or a grade.
+    SettingsToggle,
+    /// `app.act` to the app, as the shell.
+    AppAct,
+    /// The app's own take-back of the line it added, pressed as the shell's own press is (never `app.act`,
+    /// which refuses it to every caller). Only the undo of an added line has it.
+    TakeBackLine,
+    /// Not a road: the step is refused, and a sentence that holds one is the mind's, whole.
+    None,
+}
+
+/// The road for a step, or [`Road::None`]. The list is the whole of what the lane may do: an action
+/// the crate gains later has no road until it is added here on purpose. No window, no file, no move
+/// of an event (#1931).
+pub fn route(step: &Step) -> Road {
+    match (step.app, step.action) {
+        ("shell", "open_app") => Road::Dock,
+        ("shell", "set_do_not_disturb" | "set_dark_style") => Road::SettingsToggle,
+        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
+        ("notes", "open_note" | "append") => Road::AppAct,
+        ("notes", "take_back_line") => Road::TakeBackLine,
+        _ => Road::None,
+    }
+}
+
+#[cfg(test)]
+use crate::{Event, NaiveDate, NaiveDateTime};
+
+#[cfg(test)]
+mod tests {
+    include!("lane_tests.rs");
+}

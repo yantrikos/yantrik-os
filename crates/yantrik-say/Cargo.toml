@@ -1,0 +1,11 @@
+[package]
+name = "yantrik-say"
+version = "0.1.0"
+edition = "2021"
+description = "Everyday commands with no AI: the person's sentence as the exact action it names, or not this crate's (#1931)"
+
+# No UI, no service and no model: words in, steps out. The shell (crates/yantrik-ui) reads the machine
+# for it and does the steps.
+[dependencies]
+serde_json = { workspace = true }
+chrono = { workspace = true }

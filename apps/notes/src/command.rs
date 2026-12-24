@@ -241,7 +241,9 @@ pub enum Act {
     NewNote { title: String, body: String },
     OpenNote { wanted: String },
     SetTitle(String),
-    Append(String),
+    /// `title`: the note the caller means, when it names one (the shell's plain commands do): a
+    /// different note open is a refusal, never a write to the wrong note (#1931).
+    Append { text: String, title: Option<String> },
     SetContent(String),
     Search(String),
     ReadNotes { query: String, skip: usize },
@@ -252,6 +254,9 @@ pub enum Act {
     Trash,
     /// The shell's take-back of a note a helper made: its file name and the key `new_note` answered with.
     TakeBack { id: String, key: String },
+    /// The shell's take-back of the line a plain command added (#1931): the note's file name, the
+    /// key `append` answered with, and exactly the text that was added.
+    TakeBackLine { id: String, key: String, added: String },
     Restore,
     Copy,
     Reload,
@@ -282,7 +287,7 @@ impl Act {
             self,
             Act::NewNote { .. }
                 | Act::SetTitle(_)
-                | Act::Append(_)
+                | Act::Append { .. }
                 | Act::SetContent(_)
                 | Act::Tick { .. }
                 | Act::Notebook(_)
@@ -290,6 +295,7 @@ impl Act {
                 | Act::Save
                 | Act::Trash
                 | Act::TakeBack { .. }
+                | Act::TakeBackLine { .. }
                 | Act::Restore
                 | Act::Copy
                 | Act::Undo

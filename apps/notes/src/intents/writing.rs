@@ -84,14 +84,24 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "text",
             "Exactly what to add. It starts on a new line: a newline goes before it unless the \
              note is empty, already ends with one, or the text starts with one.",
-        )),
+        ))
+        .arg(
+            arg(
+                "title",
+                "The title of the note the text is meant for. If another note is open the call is \
+                 refused and nothing is written. Leave it out to write to whatever is open.",
+            )
+            .optional(),
+        ),
         |a| {
-            Ok(Act::Append(needed(
+            let text = needed(
                 a,
                 "append",
                 "text",
                 "There is nothing to append without it, and the note was left untouched.",
-            )?))
+            )?;
+            let title = Some(given(a, "title")).filter(|t| !t.trim().is_empty());
+            Ok(Act::Append { text, title })
         },
     );
 
