@@ -70,8 +70,15 @@ pub fn decide(r: &Routing, route_at: f64) -> Decision {
 ///
 /// With a fallback configured, the farther of the two: when the primary is down, a chat-model
 /// judge's questions go to the fallback (security review, 29 Sep 2026).
-pub fn chat_locality(llm: &yantrik_companion_core::config::LLMConfig) -> yantrik_ml::judge::Locality {
+///
+/// Through Yantrik models (`through_gateway`, what the backend says of itself) the address is this
+/// machine's and says nothing: the gateway passes the call on to whichever account is picked, which
+/// may change at any time. That counts as the cloud.
+pub fn chat_locality(llm: &yantrik_companion_core::config::LLMConfig, through_gateway: bool) -> yantrik_ml::judge::Locality {
     use yantrik_ml::judge::Locality;
+    if through_gateway {
+        return Locality::Cloud;
+    }
     let of = |url: Option<String>, backend: &str| match url {
         Some(url) => Locality::of_endpoint(&url),
         None if matches!(backend, "candle" | "llamacpp") => Locality::ThisMachine,
@@ -274,6 +281,18 @@ mod tests {
             out.insert("multi_step".into(), Answer::Noul(self.multi_step));
             Ok(out)
         }
+    }
+
+    /// The gateway listens on this machine and sends the call wherever the picked account is.
+    #[test]
+    fn a_chat_model_behind_the_gateway_is_not_said_to_be_on_this_machine() {
+        use yantrik_ml::judge::Locality;
+        use yantrik_ml::LLMBackend as _;
+        let url = "http://127.0.0.1:7460/v1";
+        let cfg = yantrik_companion_core::config::LLMConfig { backend: "api".into(), api_base_url: Some(url.into()), fallback: None, ..Default::default() };
+        let at = |llm: yantrik_ml::ApiLLM| chat_locality(&cfg, llm.is_gateway());
+        assert_eq!(at(yantrik_ml::ApiLLM::new(url, None, "picked").for_gateway()), Locality::Cloud);
+        assert_eq!(at(yantrik_ml::ApiLLM::new(url, None, "qwen")), Locality::ThisMachine, "a model server of one's own is");
     }
 
     fn judge(tool: &'static str, p: f64, multi_step: f64) -> Scripted {
