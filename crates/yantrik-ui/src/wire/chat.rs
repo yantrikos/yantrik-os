@@ -934,7 +934,9 @@ mod tests {
         assert!(queue.find("crate::say_lane::take(").expect("a command runs at once") < queue.find("lens_queue::hold(").expect("else it waits"));
         assert!(queue.contains("lens_queue::hold_at("), "a sentence that was not a command waits under the bubble the lane showed");
         // The composer's own Enter is the one door that says "typed".
-        assert!(rest.contains("ui.on_typed_message(") && rest.contains("crate::turn_source::from_the_composer(|| ui.invoke_send_message(text))"));
+        // (That wiring is below the end of `dispatch`, in `wire`.)
+        let wiring = SELF_SRC.split_once("/// Wire on_send_message and on_lens_submit callbacks.").expect("the wiring").1;
+        assert!(wiring.contains("ui.on_typed_message(") && wiring.contains("crate::turn_source::from_the_composer(|| ui.invoke_send_message(text))"));
         let code = SELF_SRC.split("\n#[cfg(test)]\nmod tests").next().unwrap();
         assert_eq!(code.matches("crate::say_lane::take(").count(), 2, "dispatch and the queue, and nowhere else");
     }
