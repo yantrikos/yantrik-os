@@ -119,12 +119,15 @@ impl Voice {
                     return;
                 }
                 match result {
-                    Ok(text) if text.trim_start().starts_with('/') => {
+                    Ok(heard) if heard.text.trim_start().starts_with('/') => {
                         crate::streaming::say(&worker, None, "desktop", "Type slash commands in the Lens.");
                     }
-                    Ok(text) if mind() == chosen => {
-                        // Keep the same queue, person-turn checks, narration and receipts as typing.
-                        send_spoken(text, |words| ui.invoke_send_message(words.into()));
+                    Ok(heard) if mind() == chosen => {
+                        // Keep the same queue, person-turn checks, narration and receipts as typing. This is the
+                        // only place a press of the key becomes words the plain-command lane may take (#1945):
+                        // one whole utterance, scored by the engine, over a bar that has been measured.
+                        let sure = yantrik_say::heard::judge(yantrik_say::heard::MEASURED_BAR, heard.confidence, heard.whole);
+                        send_pressed(heard.text, sure, |words| ui.invoke_send_message(words.into()));
                     }
                     Ok(_) => crate::streaming::say(&worker, None, "desktop",
                         "The selected mind changed, so I discarded the voice request."),
@@ -141,6 +144,31 @@ impl Voice {
 
 fn send_spoken<T>(text: String, send: impl FnOnce(String) -> T) -> T {
     crate::turn_source::spoken(|| send(text))
+}
+
+/// A press of the key's transcript: `Some` only when it is sure (`heard::judge`), and then the lane may take it.
+/// Anything else is spoken as before and goes to the mind.
+fn send_pressed<T>(text: String, sure: Option<yantrik_say::heard::Sure>, send: impl FnOnce(String) -> T) -> T {
+    match sure {
+        Some(sure) => crate::turn_source::spoken_from_press(sure, || send(text)),
+        None => send_spoken(text, send),
+    }
+}
+
+/// When the last press's speech ended: only a time, in process memory, like `LAST_MIC_USE`. The shell logs how long it
+/// took from here to the act of a plain command (#1945).
+static SPEECH_ENDED: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(crate) fn since_speech_ended() -> Option<Duration> {
+    SPEECH_ENDED.lock().ok().and_then(|at| at.map(|t| t.elapsed()))
+}
+
+/// What a press of the key came to: the words, how sure the engine is of them, and whether the speech
+/// ended by itself (one whole utterance) and not by the cap, a cancel or a closed microphone.
+struct Heard {
+    text: String,
+    confidence: Option<yantrik_say::heard::Confidence>,
+    whole: bool,
 }
 
 fn progress(ui: &slint::Weak<App>, ticket: Ticket, phase: i32, prefix: &str) {
@@ -208,7 +236,7 @@ fn recognize(
     config: &VoiceConfig,
     ui: &slint::Weak<App>,
     ticket: Ticket,
-) -> Result<String, &'static str> {
+) -> Result<Heard, &'static str> {
     let mut cached = model.lock().map_err(|_| MODEL_MISSING)?;
     if !ticket.valid() {
         return Err(CANCELLED);
@@ -237,6 +265,10 @@ fn recognize(
     });
     let rate = input.rate;
     drop(input);
+    let whole = matches!(stop, Stop::SpeechEnd) && ticket.valid();
+    if let Ok(mut at) = SPEECH_ENDED.lock() {
+        *at = Some(Instant::now());
+    }
     let speech = finish_listening(utterance, stop, ticket.valid())?;
     progress(ui, ticket, TRANSCRIBING, "");
     let pcm = if rate == stt.sample_rate() {
@@ -267,7 +299,8 @@ fn recognize(
     if result.text.trim().is_empty() {
         return Err("I didn’t catch that.");
     }
-    Ok(result.text)
+    let confidence = Some(yantrik_say::heard::Confidence { avg_logprob: result.avg_logprob, no_speech_prob: result.no_speech_prob });
+    Ok(Heard { text: result.text, confidence, whole })
 }
 
 fn resample(samples: &[f32], source_rate: u32, target_rate: u32) -> anyhow::Result<Vec<f32>> {

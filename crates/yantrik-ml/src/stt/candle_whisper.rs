@@ -149,6 +149,8 @@ impl CandleWhisper {
             return Ok(TranscribeResult {
                 text: String::new(),
                 tokens: 0,
+                avg_logprob: f32::NAN,
+                no_speech_prob: f32::NAN,
             });
         }
 
@@ -196,6 +198,9 @@ impl CandleWhisper {
 
         let mut tokens: Vec<u32> = vec![sot, lang_en, transcribe, no_timestamps];
         let mut result_tokens: Vec<u32> = Vec::new();
+        let mut scores = Scores::default();
+        // OpenAI's own: the chance it gives "no speech" at the start token, before it has said a word.
+        let no_speech = m::NO_SPEECH_TOKENS.iter().rev().find_map(|t| token_id(&inner.tokenizer, t));
 
         tracing::info!(
             sot, lang_en, transcribe, no_timestamps, eot,
@@ -219,6 +224,12 @@ impl CandleWhisper {
 
             // Get logits for the last token position
             let seq_len = logits.dim(1)?;
+            if i == 0 {
+                if let Some(id) = no_speech {
+                    let at_start = logits.i((0, 0))?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+                    scores.no_speech = prob_at(&at_start, id as usize);
+                }
+            }
             let next_logits = logits.i((0, seq_len - 1))?;
 
             // Suppress special tokens
@@ -226,6 +237,9 @@ impl CandleWhisper {
 
             // Greedy: pick argmax
             let next_token = next_logits.argmax(0)?.to_scalar::<u32>()?;
+            if next_token != eot {
+                scores.chose(&next_logits.to_dtype(DType::F32)?.to_vec1::<f32>()?, next_token as usize);
+            }
 
             if next_token == eot {
                 tracing::info!(step = i, "Whisper hit EOT");
@@ -258,6 +272,8 @@ impl CandleWhisper {
         Ok(TranscribeResult {
             text: text.trim().to_string(),
             tokens: result_tokens.len(),
+            avg_logprob: scores.avg_logprob(),
+            no_speech_prob: scores.no_speech,
         })
     }
 
@@ -287,6 +303,38 @@ fn token_id(tokenizer: &Tokenizer, token: &str) -> Option<u32> {
 }
 
 /// Apply suppress_tokens by setting their logits to -inf.
+/// The engine's own scores for one transcript: the log probability of each token it chose, and the
+/// probability it gave to "no speech" before it said anything. A caller decides what to trust (#1945).
+#[derive(Default)]
+struct Scores {
+    sum: f64,
+    n: usize,
+    no_speech: f32,
+}
+
+impl Scores {
+    fn chose(&mut self, logits: &[f32], token: usize) {
+        self.sum += f64::from(log_prob_at(logits, token));
+        self.n += 1;
+    }
+    /// NaN when nothing was chosen.
+    fn avg_logprob(&self) -> f32 {
+        if self.n == 0 { f32::NAN } else { (self.sum / self.n as f64) as f32 }
+    }
+}
+
+/// `ln softmax(logits)[token]`.
+fn log_prob_at(logits: &[f32], token: usize) -> f32 {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let z: f32 = logits.iter().map(|l| (l - max).exp()).sum();
+    logits.get(token).map_or(f32::NEG_INFINITY, |l| l - max - z.ln())
+}
+
+/// `softmax(logits)[token]`, 0 outside the vocabulary.
+fn prob_at(logits: &[f32], token: usize) -> f32 {
+    log_prob_at(logits, token).exp()
+}
+
 fn suppress_tokens_mask(logits: &Tensor, suppress: &[u32], eot: u32) -> Result<Tensor> {
     if suppress.is_empty() {
         return Ok(logits.clone());
@@ -397,6 +445,24 @@ fn compute_mel_filters(num_mel_bins: usize, n_fft: usize, sample_rate: f64) -> V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_engines_own_scores_are_the_log_probability_of_what_it_chose_and_of_no_speech() {
+        use super::{log_prob_at, prob_at, Scores};
+        let logits = [2.0_f32, 1.0, 0.0, f32::NEG_INFINITY];
+        let z: f32 = logits.iter().map(|l| l.exp()).sum();
+        assert!((log_prob_at(&logits, 0) - (2.0 - z.ln())).abs() < 1e-5);
+        assert!((prob_at(&logits, 1) - (1.0_f32.exp() / z)).abs() < 1e-6);
+        assert_eq!(prob_at(&logits, 3), 0.0);
+        assert_eq!(prob_at(&logits, 9), 0.0, "a token outside the vocabulary has no probability");
+        // The average is over the tokens chosen.
+        let mut s = Scores::default();
+        assert!(s.avg_logprob().is_nan(), "no tokens, no score");
+        s.chose(&logits, 0);
+        s.chose(&logits, 1);
+        let want = ((2.0 - z.ln()) + (1.0 - z.ln())) / 2.0;
+        assert!((s.avg_logprob() - want).abs() < 1e-5);
+    }
+
     use super::*;
 
     /// Whisper's encoder accepts one chunk length and nothing else. Every clip that is
