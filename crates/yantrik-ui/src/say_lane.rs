@@ -28,6 +28,7 @@ use chrono::{Days, Local, NaiveDateTime};
 use slint::{ComponentHandle, Model, VecModel};
 use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
 use yantrik_ipc_contracts::calendar::EventsParams;
+use yantrik_say::heard;
 use yantrik_say::lane::{self, Claim, Doer, LastLine, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
 use yantrik_say::{library, Event, Step, World};
 
@@ -93,7 +94,13 @@ pub fn take(
         picked_window: false,
         mind_asked: mind_is_asking(ui_weak, question_open),
     };
-    if !lane::may_ask(&source, text) || !lane::could_be(text, Local::now().naive_local()) {
+    if !lane::may_ask(&source, text) {
+        return false;
+    }
+    // What the lane reads: the typed words as they are, or a sure press-to-talk transcript in the typed shape.
+    // The person's own words stay as they were said, for the conversation.
+    let Some(read_as) = lane::reads(origin, text) else { return false };
+    if !lane::could_be(&read_as, Local::now().naive_local()) {
         return false;
     }
     // The same words while they are being done: done once. Nothing else is started for them.
@@ -102,8 +109,8 @@ pub fn take(
     }
     let claim = Claim::new();
     let (tx, rx) = mpsc::channel::<Msg>();
-    let (said, weak, held) = (text.to_string(), ui_weak.clone(), claim.clone());
-    let spawned = std::thread::Builder::new().name("yos-say".into()).spawn(move || work(&said, weak, &held, &tx));
+    let (said, own, weak, held) = (read_as, text.to_string(), ui_weak.clone(), claim.clone());
+    let spawned = std::thread::Builder::new().name("yos-say".into()).spawn(move || work(&said, &own, origin, weak, &held, &tx));
     if spawned.is_err() {
         RUNNING.with(|r| r.borrow_mut().end(text));
         return false;
@@ -164,7 +171,11 @@ pub fn take(
 }
 
 /// The worker: read, decide, and (only after the lane holds the sentence) do.
-fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>) {
+///
+/// `said` is what the lane reads; `own_words` is the person's own words, which a spoken line quotes back.
+fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>) {
+    // Said aloud only because the person spoke, and only by `yantrik_say::heard::aloud`'s rules.
+    let by_voice = matches!(origin, Origin::Pressed(_));
     match lane::read(said, Arc::new(ShellWorld), READING_BUDGET) {
         Verdict::ToMind => {
             let _ = tx.send(Msg::ToMind);
@@ -176,6 +187,9 @@ fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>)
         }
         Verdict::Say(reading) => {
             if claim.act() {
+                if by_voice {
+                    aloud(&heard::Said::Day(&reading));
+                }
                 let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
                 let _ = tx.send(Msg::Line { text, undo: Vec::new() });
             }
@@ -185,11 +199,36 @@ fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>)
             if !claim.act() {
                 return;
             }
+            let plan = if by_voice { lane::spoken_plan(plan, own_words) } else { plan };
             let outcome = lane::run(&plan, &ShellDoer { ui });
             let undo = lane::undo_for(&plan, &outcome);
+            if by_voice {
+                let steps: Vec<(&str, &str)> = plan.steps.iter().map(|s| (s.app, s.action)).collect();
+                match &outcome {
+                    lane::Outcome::Done { .. } => aloud(&heard::Said::Plan { steps: &steps, done: &plan.done }),
+                    lane::Outcome::Stopped { .. } => aloud(&heard::Said::Stopped),
+                }
+                if let Some(took) = crate::voice::since_speech_ended() {
+                    tracing::info!(ms = took.as_millis() as u64, "spoken command: end of speech to the act");
+                }
+            }
             tracing::info!(steps = plan.steps.len(), done = matches!(outcome, lane::Outcome::Done { .. }), "plain command done with no AI");
             let _ = tx.send(Msg::Line { text: lane::line(&outcome), undo });
         }
+    }
+}
+
+/// The short line, said aloud (#1945). What may be said is decided in `yantrik_say::heard::aloud`.
+///
+/// The shell has no signal that the screen is shared, so it is never known that nothing is: the screen counts as
+/// shared until one exists, and a note is never read out and the calendar only as "It is on your screen."
+fn aloud(said: &heard::Said<'_>) {
+    let screen = heard::Screen { locked: crate::session_lock::is_locked(), shared_or_recorded: true };
+    if crate::private_mode::is_on() {
+        return;
+    }
+    if let Some(words) = heard::aloud(said, screen) {
+        crate::wire::onboarding::speak(words);
     }
 }
 
@@ -615,5 +654,31 @@ mod tests {
         let saved = app.find("lane::saved(step, &v)").expect("the append's answer is read");
         let accepted = app.find("Ok(v) if v[\"accepted\"].as_bool().unwrap_or(true) => Ok(v)").expect("and then it is accepted");
         assert!(saved < accepted && app.contains("failure::NOT_SAVED"));
+    }
+
+    #[test]
+    fn speech_is_read_in_the_typed_shape_and_answered_aloud_only_by_the_crates_rules() {
+        let code = code();
+        let take = code.split_once("pub fn take(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let reads = take.find("lane::reads(origin, text)").expect("what the lane reads is the crate's to say");
+        let could = take.find("lane::could_be(&read_as").expect("the shape is asked of what is read, not of the raw transcript");
+        assert!(take.find("lane::may_ask(&source, text)").unwrap() < reads && reads < could);
+        assert!(take.contains("streaming::person_said(ui_weak, text)"), "the person's own words are shown as they were said");
+        // Said aloud: one door, the crate's rules, never in Private mode, never on a locked screen.
+        assert_eq!(code.matches("crate::wire::onboarding::speak(").count(), 1);
+        let aloud = code.split_once("fn aloud(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(aloud.contains("heard::aloud(said, screen)"));
+        assert!(aloud.contains("private_mode::is_on()") && aloud.contains("session_lock::is_locked()"));
+        assert!(aloud.contains("shared_or_recorded: true"), "the shell has no signal that nothing is shared, so it never says so");
+        // Only a press of the key is answered aloud, and each time through `by_voice`.
+        let work = code.split_once("fn work(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(work.contains("let by_voice = matches!(origin, Origin::Pressed(_));"));
+        assert_eq!(work.matches("aloud(&heard::").count(), 3);
+        for call in work.match_indices("aloud(&heard::").map(|(i, _)| i) {
+            let before = &work[..call];
+            let guard = before.rfind("if by_voice").expect("every spoken answer sits under `if by_voice`");
+            assert!(call - guard < 600, "the guard is the one above this call");
+        }
+        assert!(work.contains("lane::spoken_plan(plan, own_words)"), "an added line says what was heard");
     }
 }

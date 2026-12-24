@@ -124,12 +124,34 @@ pub fn from_the_composer<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+thread_local! {
+    /// Set for the length of the send of one press-to-talk transcript that is sure, and never otherwise. It holds
+    /// the proof `yantrik_say::heard::judge` makes: there is no flag to set, only that value.
+    static PRESSED: Cell<Option<yantrik_say::heard::Sure>> = const { Cell::new(None) };
+}
+
+/// The transcript of one press of the push-to-talk key: one whole utterance the engine is sure of. Only
+/// `voice.rs` calls this (a scan in `say_lane.rs` holds it to that): follow mode, barge-in, a wake word, a
+/// phone and a page's sound are `spoken()` and never the lane's. A program on the socket still wins.
+pub fn spoken_from_press<R>(sure: yantrik_say::heard::Sure, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<yantrik_say::heard::Sure>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PRESSED.with(|c| c.set(self.0));
+        }
+    }
+    spoken(|| {
+        let _reset = Reset(PRESSED.with(|c| c.replace(Some(sure))));
+        f()
+    })
+}
+
 /// Where the words being sent on this thread came from, as the direct lane tells them apart.
 pub fn lane_origin() -> yantrik_say::lane::Origin {
     use yantrik_say::lane::Origin;
     match source() {
         Source::Program => Origin::Program,
-        Source::Spoken => Origin::Spoken,
+        Source::Spoken => PRESSED.with(Cell::get).map_or(Origin::Spoken, Origin::Pressed),
         Source::Typed if FROM_COMPOSER.with(Cell::get) => Origin::Typed,
         Source::Typed => Origin::Tapped,
     }
@@ -158,6 +180,67 @@ mod origin_tests {
             assert_eq!(source(), Source::Spoken);
         });
         assert_eq!(source(), Source::Typed);
+    }
+
+    fn a_sure_press() -> yantrik_say::heard::Sure {
+        use yantrik_say::heard::{judge, Bar, Confidence};
+        // Numbers for this test alone; the real bar is `MEASURED_BAR`.
+        let bar = Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4 };
+        judge(Some(bar), Some(Confidence { avg_logprob: -0.1, no_speech_prob: 0.01 }), true).unwrap()
+    }
+
+    #[test]
+    fn a_sure_press_is_the_lanes_and_no_other_speech_is() {
+        use yantrik_say::lane::Origin;
+        let sure = a_sure_press();
+        spoken(|| assert_eq!(lane_origin(), Origin::Spoken, "follow mode, barge-in, a wake word or an unsure press"));
+        spoken_from_press(sure, || {
+            assert_eq!(lane_origin(), Origin::Pressed(sure));
+            assert_eq!(source(), Source::Spoken);
+            from_the_socket(|| assert_eq!(lane_origin(), Origin::Program, "a program on the socket wins"));
+        });
+        from_the_socket(|| spoken_from_press(sure, || assert_eq!(lane_origin(), Origin::Program)));
+        assert_eq!(lane_origin(), Origin::Tapped, "the mark is gone after the send");
+        spoken(|| assert_eq!(lane_origin(), Origin::Spoken, "and does not stay on the thread for the next speech"));
+        let _ = std::panic::catch_unwind(|| spoken_from_press(a_sure_press(), || panic!("test")));
+        assert_eq!(lane_origin(), Origin::Tapped, "unwinding does not leave the mark behind");
+        spoken(|| assert_eq!(lane_origin(), Origin::Spoken));
+    }
+
+    /// The proof of a press is made in one place and used in one place: `voice.rs`, where the key's transcript is scored.
+    #[test]
+    fn only_voice_rs_makes_and_sends_a_sure_press() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        let mut users = Vec::new();
+        for f in files {
+            let name = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            let text = std::fs::read_to_string(&f).unwrap();
+            let code: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+            for needle in ["spoken_from_press(", "heard::judge("] {
+                if code.contains(needle) {
+                    users.push((name.clone(), needle));
+                }
+            }
+        }
+        users.retain(|(f, _)| f != "turn_source.rs" && f != "voice.rs");
+        assert!(users.is_empty(), "a sure press is made and sent in voice.rs alone: {users:?}");
+        let voice = std::fs::read_to_string(src.join("voice.rs")).unwrap();
+        assert_eq!(voice.matches("yantrik_say::heard::judge(").count(), 1);
+        assert_eq!(voice.matches("spoken_from_press(").count(), 1);
+        assert!(voice.contains("heard.whole"), "an utterance that did not end by itself is not whole");
+        assert!(voice.contains("yantrik_say::heard::MEASURED_BAR"), "the measured bar and no other");
     }
 
     #[test]

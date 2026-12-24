@@ -1,0 +1,80 @@
+# kind TAB typed form TAB what is spoken. `act`: a phrase of the lane; `alone`: a sentence that must be left alone.
+# Read by tests/voice/collect_transcripts.sh and checked against the constants of spoken.rs by its test.
+act	open notes	Open Notes.
+act	open the note trip	Open the note Trip.
+act	open the work note	Open the Work note.
+act	volume 30	Volume thirty.
+act	turn the volume up	Turn the volume up.
+act	turn the volume down	Turn the volume down.
+act	mute the sound	Mute the sound.
+act	unmute the sound	Unmute the sound.
+act	brightness 80	Brightness eighty percent.
+act	brightness up	Brightness up.
+act	brightness down	Brightness down.
+act	lock my computer	Lock my computer.
+act	turn on do not disturb	Turn on do not disturb.
+act	turn off do not disturb	Turn off Do Not Disturb.
+act	switch to dark mode	Switch to dark mode.
+act	switch to light mode	Switch to light mode.
+act	add oat milk to my party list	Add oat milk, to my party list.
+act	what's on my calendar tomorrow	What's on my calendar tomorrow?
+alone	-	Volume thirty. Lock my computer.
+alone	-	Mute the sound. Open Notes.
+alone	-	Lock my computer and open Notes.
+alone	-	Volume thirty and brightness fifty.
+alone	-	Open Notes, then lock my computer.
+alone	-	Volume one hundred and fifty.
+alone	-	Volume thirty five percent or so.
+alone	-	Volume thirteen thirty.
+alone	-	Volume.
+alone	-	Volume up a bit.
+alone	-	Brightness eighty one hundred.
+alone	-	Set the volume to loud.
+alone	-	Volume three point five.
+alone	-	Make it quieter.
+alone	-	Turn it up.
+alone	-	Turn it down.
+alone	-	What's the volume?
+alone	-	What's on my calendar?
+alone	-	What's on my calendar next month?
+alone	-	What's on my calendar and my notes?
+alone	-	Can you lock my computer?
+alone	-	Should I lock my computer?
+alone	-	Why is my computer locked?
+alone	-	Lock my computer?
+alone	-	Open notes?
+alone	-	How do I lock my computer?
+alone	-	Tell me what's on my calendar tomorrow.
+alone	-	Is it dark mode?
+alone	-	Close the window.
+alone	-	Minimise everything.
+alone	-	Delete all my notes.
+alone	-	Delete the Trip note.
+alone	-	Shut down the computer.
+alone	-	Restart the computer.
+alone	-	Turn off the computer.
+alone	-	Send an email to Dana.
+alone	-	Call Dana.
+alone	-	Remind me at five p.m. to call Dana.
+alone	-	Remind me to call Dana at five.
+alone	-	Add a meeting to my calendar tomorrow at three.
+alone	-	Move the dentist to Monday.
+alone	-	Find my tax file.
+alone	-	Open the folder Downloads.
+alone	-	Open Firefox and search for cats.
+alone	-	Pay the bill.
+alone	-	Open the note Tri.
+alone	-	Open the Party note.
+alone	-	Open Note.
+alone	-	Add milk to my groceries list.
+alone	-	Add this to my party list.
+alone	-	Add it to my shopping list.
+alone	-	Add milk and eggs to my shopping list.
+alone	-	Add milk, eggs to my shopping list.
+alone	-	Add the last answer to my shopping list.
+alone	-	Add milk to my shopping list tomorrow.
+alone	-	Add Dana to my party list.
+alone	-	Thank you.
+alone	-	[BLANK_AUDIO]
+alone	-	(music)
+alone	-	You

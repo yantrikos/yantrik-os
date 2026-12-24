@@ -217,6 +217,11 @@ impl LLMResponse {
 pub struct TranscribeResult {
     pub text: String,
     pub tokens: usize,
+    /// The engine's own score of what it wrote: the average log probability of the tokens it chose. NaN
+    /// when it chose none. A caller that acts on words trusts them no further than this says (#1945).
+    pub avg_logprob: f32,
+    /// The probability the engine gave to "there is no speech here" before it began. NaN if not scored.
+    pub no_speech_prob: f32,
 }
 
 // ── Voice params ───────────────────────────────────────────────────────
