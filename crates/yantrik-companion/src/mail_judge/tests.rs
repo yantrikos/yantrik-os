@@ -623,3 +623,43 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     assert!(!tables.contains("86.40") || tables.contains("A bill"), "only the sentence made here may hold a sum");
     assert!(told.iter().any(|t| matches!(t, Told::Card { title, .. } if title.starts_with("A bill of 86.40"))), "the sum is written again by plain code: {told:?}");
 }
+
+// ---- the buttons ------------------------------------------------------------------------------------
+
+#[test]
+fn what_the_person_presses_on_a_card_is_written_to_its_entry_and_only_a_mail_cards() {
+    let c = db();
+    let (mem, p) = (Memory::new(), Fake::new());
+    put(&c, vec![sig("a", "g1", Sender::Known), sig("b", "g2", Sender::Known)]);
+    let told = round(&mem, &c, &p, noon());
+    let thread = |g: &str| card_key(&entry(&c, g).source_id);
+    assert_eq!(cards(&told).len(), 2);
+    // Open Email: the person has it in hand now.
+    assert!(pressed(&c, &thread("g1"), Pressed::Opened, noon() + 5.0));
+    assert_eq!(entry(&c, "g1").state, State::Done);
+    // Not now: it leaves the ranking for a while and counts as waved away; it is not closed.
+    assert!(pressed(&c, &thread("g2"), Pressed::NotNow, noon() + 5.0));
+    let e = entry(&c, "g2");
+    assert_eq!((e.state, e.dismiss_count, e.snoozed_until), (State::WaitingPerson, 1, noon() + 5.0 + DISMISS_HOLD_SECS));
+    // A key that is no card's, a card pressed twice, and an entry that is not a mail's.
+    assert!(!pressed(&c, "0000", Pressed::Opened, noon()));
+    assert!(!pressed(&c, &thread("g1"), Pressed::NotNow, noon() + 6.0), "closed already");
+    assert!(!pressed(&c, "../../etc", Pressed::Opened, noon()));
+    let other = store::NewEntry {
+        source: "test",
+        source_id: "notes-entry".into(),
+        kind: yantrik_brain::agenda::Kind::Task,
+        title: "t".into(),
+        title_public: true,
+        state: State::Open,
+        next_step: yantrik_brain::agenda::NextStep::Code,
+        urgency: yantrik_brain::agenda::UrgencyFn::Constant { value: 0.5 },
+        due_at: None,
+        confidence: 0.5,
+        hold_until: 0.0,
+        created_at: None,
+    };
+    store::upsert(&c, &other, noon()).unwrap();
+    assert!(!pressed(&c, &card_key("notes-entry"), Pressed::Opened, noon()), "only a mail's entry");
+    assert_eq!(store::find(&c, "test", "notes-entry").unwrap().unwrap().state, State::Open);
+}

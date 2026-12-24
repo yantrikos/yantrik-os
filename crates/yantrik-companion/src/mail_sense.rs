@@ -445,6 +445,14 @@ impl Door {
         }
     }
 
+    fn text(&self, identity: &str) -> yantrik_kernel::Result<yantrik_ipc_contracts::email::TextForJudge> {
+        match self {
+            Door::Real(a) => a.text_for_judge(identity),
+            #[cfg(any(test, feature = "test-seams"))]
+            Door::Fake(a) => a.text_for_judge(identity),
+        }
+    }
+
     fn set_enabled(&self, on: bool) -> yantrik_kernel::Result<bool> {
         match self {
             Door::Real(a) => a.set_enabled(on),
@@ -638,6 +646,26 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
         }
     });
     PumpOutcome { stop, batches: r.batches, taken: r.taken, acked: r.acked, unreadable: r.unreadable }
+}
+
+/// How long the service may take to read one mail for the judge: it opens a connection to the mail server.
+pub const TEXT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The text of one mail, by the brain's identity for it, for the judge's question alone. No database. It
+/// starts nothing and changes nothing; the mail stays unread on the server. The service's own words are not
+/// kept (they could quote the mail), and nothing here is logged: a failure is `Failed`, whatever it was.
+pub fn text_for_judge(identity: &str) -> crate::mail_judge::Read {
+    use crate::mail_judge::Read;
+    use yantrik_ipc_contracts::email::TextForJudge;
+    if ensure().is_err() {
+        return Read::Failed;
+    }
+    match Door::open(TEXT_TIMEOUT).text(identity) {
+        Ok(TextForJudge::Text { subject, body, cut }) => Read::Text { subject, body, cut },
+        Ok(TextForJudge::Gone) => Read::Gone,
+        Ok(TextForJudge::Disabled) => Read::Disabled,
+        Err(_) => Read::Failed,
+    }
 }
 
 /// Is the service's index on? One `describe`. For the shell to settle its switch after a start.

@@ -26,7 +26,7 @@ use std::sync::Mutex;
 use rusqlite::Connection;
 use yantrik_brain::judge::{self, Applied, Judged, MailText, Outcome, Waiting};
 
-pub use cards::{card_key, day_of, Told, CAP_KNOWN, CAP_OTHER};
+pub use cards::{card_key, day_of, pressed, Pressed, Told, CAP_KNOWN, CAP_OTHER, DISMISS_HOLD_SECS};
 
 /// How many mails are held to be read, and how many are read in one pass.
 pub const HELD: usize = 20;

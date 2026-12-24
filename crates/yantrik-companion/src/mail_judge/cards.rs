@@ -154,3 +154,31 @@ fn entry_of(conn: &Connection, w: &Waiting) -> Option<(i64, String)> {
     )
     .ok()
 }
+
+/// What the person did with a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// "Open Email": the person has it in hand now.
+    Opened,
+    /// "Not now".
+    NotNow,
+}
+
+/// How long "Not now" keeps an entry out of the ranking: three days.
+pub const DISMISS_HOLD_SECS: f64 = 3.0 * 86_400.0;
+
+/// Write a press to the entry its card is for: `Opened` closes it as done, `NotNow` counts as waved away and
+/// puts it out of the ranking for a while (`store::done`, `store::dismiss`, as `prepare_moment` does for its
+/// own). `thread` is the card's key ([`card_key`]). True if an entry of a mail took it. Only a mail's entry is
+/// ever touched, and an entry that is closed already takes nothing.
+pub fn pressed(conn: &Connection, thread: &str, how: Pressed, now: f64) -> bool {
+    use yantrik_brain::agenda::store;
+    let Ok(mut st) = conn.prepare("SELECT id, source_id FROM agenda WHERE source = 'mail' AND is_open = 1") else { return false };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return false };
+    let Some(id) = rows.flatten().find(|(_, s)| card_key(s) == thread).map(|(id, _)| id) else { return false };
+    let wrote = match how {
+        Pressed::Opened => store::done(conn, id, now),
+        Pressed::NotNow => store::dismiss(conn, id, DISMISS_HOLD_SECS, now),
+    };
+    wrote.unwrap_or(false)
+}
