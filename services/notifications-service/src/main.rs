@@ -55,8 +55,6 @@ mod brief_notice;
 mod freedesktop;
 mod grant;
 mod mail_notice;
-#[cfg(test)]
-mod mail_notice_tests;
 mod moments;
 mod names;
 mod notices;
@@ -1554,3 +1552,7 @@ mod tests {
         assert_eq!(direct["result"]["sender"]["verified"], peer_identity::UNIDENTIFIED);
     }
 }
+
+// Declared below the dispatch, which `tests/service-methods` reads up to the first test module.
+#[cfg(test)]
+mod mail_notice_tests;
