@@ -20,6 +20,8 @@ use crate::traits::LLMBackend;
 mod tool_text;
 #[cfg(test)]
 mod gateway_tests;
+#[cfg(test)]
+mod quiet_tests;
 
 use crate::types::{ApiToolCall, ApiToolCallFunction, ChatMessage, GenerationConfig, LLMResponse, ToolCall};
 
@@ -43,6 +45,10 @@ pub struct ApiLLM {
     cut: Option<Arc<super::cut_flag::CutFlag>>,
     /// Told it is Yantrik models ([`ApiLLM::for_gateway`]): tools go in the `tools` field.
     gateway: bool,
+    /// No word of an error's body is logged or put into an error ([`ApiLLM::quiet_about_bodies`]).
+    quiet: bool,
+    /// The call may be sent only to a model at home ([`ApiLLM::home_only`]).
+    home_only: bool,
 }
 
 /// A guess at whether a URL is an Ollama, for callers that were not told.
@@ -96,6 +102,8 @@ impl ApiLLM {
             thinking_switch: AtomicBool::new(false),
             cut: None,
             gateway: false,
+            quiet: false,
+            home_only: false,
         }
     }
 
@@ -160,6 +168,21 @@ impl ApiLLM {
     /// `tools` whatever the name sent, which is the placeholder `picked` and says nothing.
     pub fn for_gateway(mut self) -> Self {
         self.gateway = true;
+        self
+    }
+
+    /// Say what is asked is a person's mail: an error's body (a server may send its input back) is
+    /// neither logged nor kept. Only the status and the sizes are logged, and the error holds the status
+    /// alone.
+    pub fn quiet_about_bodies(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    /// Ask the gateway to send this to the model it names, and only if that is at home
+    /// ([`crate::asked::HOME_ONLY_HEADER`]).
+    pub fn home_only(mut self) -> Self {
+        self.home_only = true;
         self
     }
 
@@ -615,6 +638,9 @@ impl ApiLLM {
             Err(refusal) => refusal,
         };
         let (status, text) = refusal;
+        if self.quiet {
+            anyhow::bail!("API request failed: http status: {status}");
+        }
         match crate::asked::kept(status, &text).map(anyhow::Error::from).or_else(|| crate::ProviderRefused::of(status, &self.base_url, &text, self.api_key.as_deref()).map(Into::into)) {
             Some(refused) => Err(refused),
             None => anyhow::bail!("API request failed: http status: {status}"),
@@ -632,6 +658,9 @@ impl ApiLLM {
 
         let mut req = crate::asked::stamp(agent.post(&url)
             .header("Content-Type", "application/json"), self.gateway);
+        if self.home_only && self.gateway {
+            req = req.header(crate::asked::HOME_ONLY_HEADER, crate::asked::HOME_ONLY);
+        }
 
         if let Some(ref key) = self.api_key {
             req = req.header("Authorization", &format!("Bearer {key}"));
@@ -646,6 +675,10 @@ impl ApiLLM {
         let status = resp.status();
         if status != 200 {
             let err_body = resp.into_body().read_to_string().unwrap_or_default();
+            if self.quiet {
+                tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "OpenAI-compatible API returned error (its body is not logged)");
+                return Ok(Err((status.as_u16(), err_body)));
+            }
             let preview = crate::refusal::excerpt(&err_body, self.api_key.as_deref());
             tracing::error!(
                 status = status.as_u16(),
