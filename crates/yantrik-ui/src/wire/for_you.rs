@@ -344,13 +344,15 @@ fn paint_line(ui: &App, l: &crate::one_line::Line) {
 /// One card as the section draws it. Plain text all the way: the words are a mind's.
 fn card(n: &Notification) -> NoticeCardData {
     let Some(notice) = &n.notice else { return NoticeCardData::default() };
+    let mail = notice_inbox::is_mail_card(n);
     NoticeCardData {
         id: n.id.clone().into(),
         title: crate::notification_sender::one_line(&n.title).into(),
         body: notice::plain(&n.body, notice::MAX_BODY_NEWLINES).into(),
         why: notice_inbox::why_line(n).into(),
-        sender: crate::notifications::sender_line(n).into(),
-        family: notice.family.label().to_string().into(),
+        sender: if mail { Default::default() } else { crate::notifications::sender_line(n).into() },
+        family: notice_inbox::family_label(n).into(),
+        mail,
         answer_0: answer_at(notice, 0).into(),
         answer_1: answer_at(notice, 1).into(),
         answer_2: answer_at(notice, 2).into(),

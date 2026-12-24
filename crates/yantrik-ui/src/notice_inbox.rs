@@ -119,6 +119,14 @@ pub fn is_mail_card(n: &Notification) -> bool {
     })
 }
 
+/// What a card is called beside its title: "Your mail", or its family as Settings names it.
+pub fn family_label(n: &Notification) -> String {
+    if is_mail_card(n) {
+        return "Your mail".to_string();
+    }
+    n.notice.as_ref().map(|c| c.family.label().to_string()).unwrap_or_default()
+}
+
 /// What the screen is doing, for the toast rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
@@ -510,6 +518,24 @@ mod tests {
     }
 
     /// Round 4, 3: "Not now" is the button's whole label, on a card of mail and on any other.
+    /// Walk of 24 December 2026: the card of a mail said "verified by this machine: notifications-service (pid
+    /// 344222)", was filed under "Things a mind noticed" and had six buttons about a mind.
+    #[test]
+    fn a_card_of_mail_is_called_your_mail_and_a_minds_is_not() {
+        let mut n = Notification::default();
+        let mut c = notice::Notice::default();
+        c.harness.id = notice::OS_HARNESS.into();
+        c.notice_id = "mail:0123-ab".into();
+        n.notice = Some(c.clone());
+        assert_eq!(family_label(&n), "Your mail");
+        c.harness.id = "pi".into();
+        n.notice = Some(c);
+        assert_ne!(family_label(&n), "Your mail", "whatever id it gives itself");
+        let card = include_str!("../../yantrik-ui-slint/ui/components/for_you.slint");
+        let section = card.split("component NoticeCard inherits").nth(1).unwrap().split("component NoticeList").next().unwrap();
+        assert_eq!(section.matches("&& !root.data.mail : HorizontalLayout").count(), 2, "the two rows about a mind");
+    }
+
     #[test]
     fn not_now_is_the_whole_label_and_promises_no_day() {
         let m = mail("1", "mail:0123456789abcdef0123456789abcdef-aa");

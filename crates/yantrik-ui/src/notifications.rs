@@ -333,7 +333,7 @@ pub fn to_slint_data(n: &Notification) -> crate::NotificationData {
     // A mind's notice says which kind it is beside who sent it: the family chip the spec gives
     // the centre, in the words Settings uses for the same row.
     let shown_name = match &n.notice {
-        Some(card) => format!("{name} \u{b7} {}", card.family.label()),
+        Some(_) => format!("{name} \u{b7} {}", crate::notice_inbox::family_label(n)),
         None => name.clone(),
     };
     crate::NotificationData {
