@@ -317,6 +317,11 @@ impl Machine {
         self.allow_locked(false)
     }
 
+    /// Whether a change is being made right now (the change lock is held). The row's switch is locked only then.
+    pub fn change_in_flight(&self) -> bool {
+        matches!(self.change.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
     /// The person's own press in Settings (#1864): the same path as [`Machine::allow`], under the same lock,
     /// minus the one thing that is the card's: the refusal in full bypass. The sheet the person pressed *is* the
     /// consent, in every mode. Never reached from a control action (`actions` only calls `allow`). Refused, in
@@ -622,7 +627,7 @@ pub fn status() -> Value {
 /// What the Settings row (#1864) is made from, read the way `status()` reads it: the one `Machine`'s state file,
 /// the clock's cached stats and a count the worker completed a few seconds ago. **No second copy of the state**:
 /// nothing is kept here, and nothing is asked of the mail service. The row's own visit state (the sheet, what
-/// the last Off removed, a refusal) is filled in by the caller. The account file's count is read only while the
+/// the last Off removed, a refusal) is filled in by the caller. The account file's count is the last one a worker read, and only while the
 /// switch is not `on`, so a row that is On never touches it, and nothing is read from it unless Settings shows
 /// the row.
 pub fn row_status(now: i64) -> yantrik_shell_core::mail_sense_row::Status {
@@ -641,6 +646,8 @@ pub fn row_status(now: i64) -> yantrik_shell_core::mail_sense_row::Status {
         Switch::TurningOff => row::Switch::TurningOff,
     };
     s.cleanup_pending = st.cleanup == Cleanup::Pending;
+    s.in_flight = machine().change_in_flight();
+    s.running = crate::mail_tick::clock().running();
     if st.switch == Switch::On {
         let stats = mail_sense::stats();
         s.last_check = stats.last_sync;
@@ -649,7 +656,8 @@ pub fn row_status(now: i64) -> yantrik_shell_core::mail_sense_row::Status {
         s.trouble = stats.trouble;
         s.unseen = if st.cleanup == Cleanup::Done { mail_sense::recent_unseen(COUNT_FRESH) } else { None };
     } else {
-        s.accounts_on_file = yantrik_ipc_contracts::mail_accounts_on_file::count();
+        // The last count that was read, off this thread: the file is never opened here (a redraw is on the UI thread).
+        s.accounts_on_file = yantrik_ipc_contracts::mail_accounts_on_file::cached();
     }
     s
 }

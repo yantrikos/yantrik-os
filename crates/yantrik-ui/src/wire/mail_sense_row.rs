@@ -16,9 +16,10 @@
 //! while Settings is on screen. Off the screen it reads nothing, not the state file, not the accounts file.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Weak};
-use yantrik_shell_core::mail_sense_row::{self as row, Refusal, Sheet};
+use yantrik_shell_core::mail_sense_row::{self as row, Press, Refusal, Sheet};
 
 use crate::control_mail_sense::{self as mail, Machine};
 use crate::{App, InitiativeState, MailSenseRowData};
@@ -33,9 +34,17 @@ struct Visit {
     sheet_unseen: Option<usize>,
     removed: Option<usize>,
     refusal: Option<Refusal>,
+    /// When the sheet was first drawn. A press within the guard of it, or after the shell came forward since,
+    /// is not the person's answer to it.
+    sheet_drawn: Option<Instant>,
 }
 
-static VISIT: Mutex<Visit> = Mutex::new(Visit { sheet: Sheet::None, sheet_unseen: None, removed: None, refusal: None });
+static VISIT: Mutex<Visit> = Mutex::new(Visit { sheet: Sheet::None, sheet_unseen: None, removed: None, refusal: None, sheet_drawn: None });
+
+/// When the unseen count was last asked for by a draw, so a count that cannot be made is not asked for again at
+/// every sweep.
+static COUNT_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+const COUNT_ASK_EVERY: Duration = Duration::from_secs(10);
 
 fn visit() -> std::sync::MutexGuard<'static, Visit> {
     VISIT.lock().unwrap_or_else(|e| e.into_inner())
@@ -72,7 +81,16 @@ fn sheet_fits(sheet: Sheet, s: &row::Status) -> bool {
     match sheet {
         Sheet::None => true,
         Sheet::TurnOn => s.readable && s.switch == row::Switch::Off && !s.cleanup_pending,
-        Sheet::TurnOff => !s.readable || s.switch == row::Switch::On,
+        // Off can always be pressed: also for a turning on or off that nothing is doing (the row says so).
+        Sheet::TurnOff => !s.readable || s.switch != row::Switch::Off,
+    }
+}
+
+/// The shell came forward (or a card was drawn) after `drawn`.
+fn raised_since(drawn: Option<Instant>) -> bool {
+    match (crate::card_watch::raised_at(), drawn) {
+        (Some(raised), Some(drawn)) => raised > drawn,
+        _ => false,
     }
 }
 
@@ -86,7 +104,11 @@ pub fn wire(ui: &App) {
     state.on_mail_sense_switch(move || open_sheet(&weak));
     let weak = ui.as_weak();
     state.on_mail_sense_cancel(move || {
-        visit().sheet = Sheet::None;
+        {
+            let mut v = visit();
+            v.sheet = Sheet::None;
+            v.sheet_drawn = None;
+        }
         redraw(&weak);
     });
     let weak = ui.as_weak();
@@ -107,7 +129,7 @@ fn open_sheet(weak: &Weak<App>) {
             v.refusal = None;
         }
         redraw(weak);
-    } else if !s.readable || s.switch == row::Switch::On {
+    } else if !s.readable || s.switch != row::Switch::Off {
         // The count is made by the worker (at most a second): off the UI thread, and the sheet is drawn with it,
         // or without a number when it could not be made.
         let weak = weak.clone();
@@ -127,7 +149,39 @@ fn open_sheet(weak: &Weak<App>) {
 /// The sheet's button. Turn on and Turn off are the person's press and nothing else's: the callback is reached only
 /// by a `pointer-only` button.
 fn confirm(weak: &Weak<App>) {
-    let sheet = std::mem::take(&mut visit().sheet);
+    // Turn on is the person's answer only if it is not a click meant for something else: the approval card's own
+    // guard (`card_watch::just_raised`, the one that exists), and the same time after the sheet was drawn. A
+    // shell that came forward since the sheet was drawn has closed it. Turn off needs no guard: Off is always
+    // the person's to press.
+    let (sheet, verdict) = {
+        let mut v = visit();
+        let verdict = match v.sheet {
+            Sheet::TurnOn => row::turn_on_press(
+                v.sheet_drawn.map(|at| at.elapsed()),
+                raised_since(v.sheet_drawn),
+                crate::card_watch::just_raised(),
+                crate::card_watch::PRESS_GUARD,
+            ),
+            _ => Press::Take,
+        };
+        let sheet = v.sheet;
+        if verdict != Press::Refuse {
+            v.sheet = Sheet::None;
+            v.sheet_drawn = None;
+        }
+        (sheet, verdict)
+    };
+    match verdict {
+        Press::Refuse => {
+            tracing::info!("ignored Turn on pressed right after the shell came forward or the sheet was drawn");
+            return;
+        }
+        Press::Close => {
+            redraw(weak);
+            return;
+        }
+        Press::Take => {}
+    }
     let later = weak.clone();
     let machine: &'static std::sync::Arc<Machine> = mail::machine();
     let _ = std::thread::Builder::new().name("mail-sense-press".into()).spawn(move || {
@@ -160,6 +214,27 @@ thread_local! {
     static DRAWN: std::cell::RefCell<Option<row::View>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The notes not shown yet are counted by the worker (at most a second, off this thread) when the row is drawn On
+/// and the last count is too old to say; never at idle (this is called by the sweep, and only while Settings is
+/// shown), and not again for ten seconds whether or not it could be made.
+fn ask_for_the_count(ui: &App, s: &row::Status) {
+    if s.switch != row::Switch::On || s.cleanup_pending || s.unseen.is_some() {
+        return;
+    }
+    {
+        let mut asked = COUNT_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.is_some_and(|at| at.elapsed() < COUNT_ASK_EVERY) {
+            return;
+        }
+        *asked = Some(Instant::now());
+    }
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("mail-sense-count".into()).spawn(move || {
+        let _ = mail::unseen_now();
+        redraw(&weak);
+    });
+}
+
 /// Draw the row. Only while Settings is on screen: off it, the visit is dropped and nothing is read.
 pub fn refresh(ui: &App) {
     if ui.get_current_screen() != SETTINGS_SCREEN {
@@ -168,10 +243,21 @@ pub fn refresh(ui: &App) {
         return;
     }
     let mut s = status();
-    if !sheet_fits(s.sheet, &s) {
-        visit().sheet = Sheet::None;
+    // A sheet is the question for the state it was asked in, for as long as the shell is in front and has not come
+    // forward since it was drawn: otherwise it closes (a click aimed elsewhere has nothing to land on).
+    let front = crate::toplevel_watch::front_title();
+    let left = s.sheet != Sheet::None
+        && (!row::sheet_stays_open(front.as_deref(), crate::windows::SHELL_WINDOW_TITLE) || raised_since(visit().sheet_drawn));
+    if left || !sheet_fits(s.sheet, &s) {
+        let mut v = visit();
+        v.sheet = Sheet::None;
+        v.sheet_drawn = None;
         s.sheet = Sheet::None;
+    } else if s.sheet != Sheet::None {
+        // First drawn now (the view below is what puts it on screen).
+        visit().sheet_drawn.get_or_insert_with(Instant::now);
     }
+    ask_for_the_count(ui, &s);
     let view = row::view(&s);
     if DRAWN.with(|d| d.borrow().as_ref() == Some(&view)) {
         return;

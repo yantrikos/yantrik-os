@@ -42,3 +42,46 @@ fn a_sheet_is_closed_when_the_state_moved_under_it() {
     assert!(!sheet_fits(Sheet::TurnOn, &row::Status { cleanup_pending: true, ..off.clone() }));
     assert!(sheet_fits(Sheet::TurnOff, &row::Status { readable: false, ..off }), "an unreadable setting can still be turned off");
 }
+
+/// Round 2, blocker 1: Turn on asks the approval card's own guard, and the sheet closes when the shell loses the
+/// front or comes forward after it was drawn.
+#[test]
+fn turn_on_asks_the_approval_cards_guard_and_the_sheet_closes_when_the_front_changes() {
+    let src = include_str!("../mail_sense_row.rs").split("#[cfg(test)]").next().unwrap();
+    let confirm = src.split("fn confirm(").nth(1).unwrap().split("thread_local!").next().unwrap();
+    assert!(confirm.contains("crate::card_watch::just_raised()"), "the one guard that exists");
+    assert!(confirm.contains("crate::card_watch::PRESS_GUARD"));
+    assert!(confirm.contains("row::turn_on_press("));
+    assert!(confirm.find("row::turn_on_press(").unwrap() < confirm.find("machine.allow_pressed").unwrap());
+    let refresh = src.split("pub fn refresh(").nth(1).unwrap();
+    assert!(refresh.contains("crate::toplevel_watch::front_title()") && refresh.contains("row::sheet_stays_open("));
+    assert!(refresh.contains("raised_since("));
+}
+
+/// Round 2, blocker 3: a turning on or off that nothing is doing leaves Off pressable, and its sheet fits.
+#[test]
+fn off_can_be_asked_for_while_a_turning_is_stuck() {
+    for stuck in [row::Switch::TurningOn, row::Switch::TurningOff] {
+        let s = row::Status { switch: stuck, in_flight: false, ..row::Status::off() };
+        assert!(row::view(&s).enabled, "{stuck:?}");
+        assert!(sheet_fits(Sheet::TurnOff, &s), "{stuck:?}");
+    }
+    let s = row::Status { switch: row::Switch::TurningOff, in_flight: true, ..row::Status::off() };
+    assert!(!row::view(&s).enabled, "only a change really in flight locks the switch");
+}
+
+/// The count is asked for when the row is drawn, by the sweep, and not at each redraw.
+#[test]
+fn the_unseen_count_is_asked_for_when_drawn_and_not_every_sweep() {
+    let src = include_str!("../mail_sense_row.rs").split("#[cfg(test)]").next().unwrap();
+    assert!(src.contains("ask_for_the_count(ui, &s);") && src.contains("mail::unseen_now()"));
+    assert!(src.contains("COUNT_ASK_EVERY"));
+}
+
+/// The accounts file is not opened on the UI thread.
+#[test]
+fn the_accounts_file_is_not_read_by_a_redraw() {
+    let src = include_str!("../../control_mail_sense.rs");
+    let row_status = src.split("pub fn row_status").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(row_status.contains("mail_accounts_on_file::cached()") && !row_status.contains("mail_accounts_on_file::count()"));
+}

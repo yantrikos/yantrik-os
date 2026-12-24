@@ -15,15 +15,23 @@ pub const NO_ACCOUNT: &str = "Add a mail account in Email first.";
 pub const OFF: &str = "Off. Yantrik does not check your mail.";
 pub const TURNING_ON: &str = "Turning on…";
 pub const TURNING_OFF: &str = "Turning off…";
-pub const TROUBLE: &str = "Yantrik couldn't check all your mail. Open Email to check your accounts.";
+pub const TROUBLE: &str =
+    "Yantrik couldn't check all your mail. Open Email to check your accounts.";
 pub const PAUSED_PRIVATE: &str = "Paused while Private mode is on.";
 pub const PAUSED_LOCKED: &str = "Paused while this desktop is locked.";
 pub const CLEANUP_PENDING: &str = "Off. Removing what it had noted has not finished; it will be tried again when the desktop starts.";
-pub const UNREADABLE: &str = "The setting could not be read, so nothing is read from your mail. Turn it off to start clean.";
+pub const UNREADABLE: &str =
+    "The setting could not be read, so nothing is read from your mail. Turn it off to start clean.";
+pub const STALE_TURNING_ON: &str =
+    "Turning on has not finished. Nothing is being read. Turn it off to start clean.";
+pub const STALE_TURNING_OFF: &str =
+    "Turning off has not finished. Nothing is being read. Turn it off again to finish.";
+pub const NOT_CHECKING: &str = "On, but it is not checking. Turn it off and on again.";
 pub const BUSY: &str = "A change is already in progress. Try again in a moment.";
-pub const CLEANING_REFUSAL: &str = "Removing what it had noted has not finished yet. Try again in a moment.";
+pub const CLEANING_REFUSAL: &str =
+    "Removing what it had noted has not finished yet. Try again in a moment.";
 
-pub const ON_SHEET: &str = "Yantrik will check your mail every five minutes while this desktop is unlocked. It reads who wrote, when and the subject line, and notes new mail so it can prepare work for you. It does not send, move or delete anything. Mail that is already there raises nothing: it starts with what arrives after the first check.";
+pub const ON_SHEET: &str = "Yantrik will check your mail every five minutes while this desktop is unlocked. It reads who wrote, when and the subject line, and who you have written to in the last year, so it knows whose mail matters to you. It keeps an index of these details on this computer until you turn this off. It does not send, move or delete anything. Mail that is already there raises nothing: it starts with what arrives after the first check.";
 pub const TURN_ON: &str = "Turn on";
 pub const NOT_NOW: &str = "Not now";
 pub const TURN_OFF: &str = "Turn off";
@@ -63,6 +71,10 @@ pub struct Status {
     /// The state file could be read and holds words this code knows.
     pub readable: bool,
     pub switch: Switch,
+    /// A change is really being made now (the Machine's change lock is held). Only then is the switch locked.
+    pub in_flight: bool,
+    /// The clock that checks is running. "On" is only said while it is.
+    pub running: bool,
     /// A removal after the last Off has not committed.
     pub cleanup_pending: bool,
     /// How many accounts the email service's file holds; `None` is not known (never zero).
@@ -93,6 +105,8 @@ impl Status {
         Status {
             readable: true,
             switch: Switch::Off,
+            in_flight: false,
+            running: false,
             cleanup_pending: false,
             accounts_on_file: None,
             accounts: None,
@@ -153,6 +167,17 @@ fn known_accounts(s: &Status) -> Option<usize> {
     }
 }
 
+/// Whether a refusal is still true of the row as it is now; a line that is no longer true is not said.
+fn refusal_holds(r: &Refusal, s: &Status) -> bool {
+    match r {
+        Refusal::NoAccount => !matches!(known_accounts(s), Some(n) if n > 0),
+        Refusal::Cleaning => s.cleanup_pending,
+        Refusal::Busy => s.in_flight,
+        // A sentence about a change that did not happen: not said once the row is On and checking.
+        Refusal::Other(_) => !(s.switch == Switch::On && s.running),
+    }
+}
+
 fn refusal_line(r: &Refusal) -> String {
     match r {
         Refusal::NoAccount => NO_ACCOUNT.to_string(),
@@ -166,7 +191,10 @@ fn refusal_line(r: &Refusal) -> String {
 pub fn off_sheet(unseen: Option<usize>) -> String {
     let removal = match unseen {
         Some(0) => "No unseen notes will be removed.".to_string(),
-        Some(n) => format!("{} you haven't acted on will be removed.", plural(n, "unseen note", "unseen notes")),
+        Some(n) => format!(
+            "{} you haven't acted on will be removed.",
+            plural(n, "unseen note", "unseen notes")
+        ),
         None => "Unseen notes you haven't acted on will be removed.".to_string(),
     };
     format!("Turning this off stops mail checks and clears the mail index. {removal} Your emails and notes you've seen or acted on stay.")
@@ -206,7 +234,7 @@ pub fn view(s: &Status) -> View {
             v.cancel = KEEP_ON;
         }
     }
-    if let Some(r) = &s.refusal {
+    if let Some(r) = s.refusal.as_ref().filter(|r| refusal_holds(r, s)) {
         v.extra = refusal_line(r);
     }
     // A state that cannot be read: nothing is read from mail. Off can still be pressed; On cannot.
@@ -216,14 +244,24 @@ pub fn view(s: &Status) -> View {
         return v;
     }
     match s.switch {
-        Switch::TurningOn => {
+        // The switch is locked only while a change is really being made. A turning that nothing is doing is
+        // said as what it is, and Off can be pressed: nothing is being read.
+        Switch::TurningOn if s.in_flight => {
             v.line = TURNING_ON.to_string();
             v.enabled = false;
         }
-        Switch::TurningOff => {
+        Switch::TurningOn => {
+            v.line = STALE_TURNING_ON.to_string();
+            v.on = true;
+        }
+        Switch::TurningOff if s.in_flight => {
             v.line = TURNING_OFF.to_string();
             v.on = true;
             v.enabled = false;
+        }
+        Switch::TurningOff => {
+            v.line = STALE_TURNING_OFF.to_string();
+            v.on = true;
         }
         Switch::Off if s.cleanup_pending => {
             v.line = CLEANUP_PENDING.to_string();
@@ -252,7 +290,9 @@ pub fn view(s: &Status) -> View {
                 v.enabled = false;
                 return v;
             }
-            if s.private_mode {
+            if !s.running {
+                v.line = NOT_CHECKING.to_string();
+            } else if s.private_mode {
                 v.line = PAUSED_PRIVATE.to_string();
             } else if s.locked {
                 v.line = PAUSED_LOCKED.to_string();
@@ -262,14 +302,19 @@ pub fn view(s: &Status) -> View {
                     None => "Not checked yet".to_string(),
                 };
                 v.line = match s.accounts {
-                    Some(n) if s.last_check.is_some() => format!("On. {checked} · {}", plural(n, "account", "accounts")),
+                    Some(n) if s.last_check.is_some() => {
+                        format!("On. {checked} · {}", plural(n, "account", "accounts"))
+                    }
                     _ => format!("On. {checked}"),
                 };
                 // One plain line each, never an address: the service's own answer is "some account could not
                 // be checked", so that is all the row can say about trouble.
                 let mut lines: Vec<String> = Vec::new();
                 if let Some(n) = s.unseen.filter(|n| *n > 0) {
-                    lines.push(format!("{} from mail it has not shown you yet", plural(n, "note", "notes")));
+                    lines.push(format!(
+                        "{} from mail it has not shown you yet",
+                        plural(n, "note", "notes")
+                    ));
                 }
                 if s.trouble {
                     lines.push(TROUBLE.to_string());
@@ -285,6 +330,45 @@ pub fn view(s: &Status) -> View {
         }
     }
     v
+}
+
+/// What the Turn on button does with a press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// It is the person's press.
+    Take,
+    /// It may be a click meant for another window: nothing happens and the sheet stays to be answered.
+    Refuse,
+    /// The sheet is no longer the question that was asked: it closes and nothing happens.
+    Close,
+}
+
+/// Whether a press on Turn on is the person's. `drawn_for` is how long the sheet has been drawn (`None`: never),
+/// `raised_since_drawn` whether the shell came forward after it was drawn, `just_raised` whether it came forward
+/// within `guard` (the approval card's own, `card_watch::just_raised()`). A press within `guard` of the sheet being
+/// drawn is refused too: the click that opened it is not the click that answers it.
+pub fn turn_on_press(
+    drawn_for: Option<std::time::Duration>,
+    raised_since_drawn: bool,
+    just_raised: bool,
+    guard: std::time::Duration,
+) -> Press {
+    let Some(drawn_for) = drawn_for else {
+        return Press::Close;
+    };
+    if raised_since_drawn {
+        return Press::Close;
+    }
+    if just_raised || drawn_for < guard {
+        return Press::Refuse;
+    }
+    Press::Take
+}
+
+/// A sheet stays up only while the shell is the window in front. `front` is the title of the window in front, `None`
+/// when the compositor's stream is not being followed (then nothing can be said to have left).
+pub fn sheet_stays_open(front: Option<&str>, shell_title: &str) -> bool {
+    front.is_none_or(|t| t == shell_title)
 }
 
 #[cfg(test)]

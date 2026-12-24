@@ -1081,3 +1081,19 @@ fn only_the_settings_row_calls_the_pressed_path_and_no_action_does() {
         assert!(!src.contains("allow_pressed") && !src.contains("mail_sense_row"), "{name} reaches the row's path");
     }
 }
+
+/// Round 2: the action and the sheet say the same thing, in the same words.
+#[test]
+fn the_allow_action_says_what_the_sheet_says() {
+    assert!(allow_spec().description.contains(yantrik_shell_core::mail_sense_row::ON_SHEET));
+}
+
+/// Round 2: a change is "in flight" only while the change lock is held, and Off is never refused for it.
+#[test]
+fn a_change_is_in_flight_only_while_the_lock_is_held() {
+    let src = include_str!("../control_mail_sense.rs");
+    let f = src.split("pub fn change_in_flight").nth(1).unwrap().split("\n    }\n").next().unwrap();
+    assert!(f.contains("try_lock()") && f.contains("WouldBlock"));
+    let row_status = src.split("pub fn row_status").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(row_status.contains("change_in_flight()") && row_status.contains("clock().running()"));
+}
