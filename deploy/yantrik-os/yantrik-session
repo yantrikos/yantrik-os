@@ -154,8 +154,9 @@ fi
 #
 # An update that was installed while windows were open did not restart this session (#1676). This is
 # the first start of it, so it is where the new build is checked: `verify-pending` rolls back to the
-# backup the install took if the shell does not answer. Nothing waiting: it does nothing.
-if [ -f /opt/yantrik/update-state/restart-waiting ] && [ -x /opt/yantrik/bin/yantrik-update ]; then
+# backup the install took if the shell does not answer. It also restarts a Yantrik Mind that still runs the code
+# of the build before (`mind-front-changed`, also left by --no-restart). Neither: it does nothing.
+if { [ -f /opt/yantrik/update-state/restart-waiting ] || [ -f /opt/yantrik/update-state/mind-front-changed ]; } && [ -x /opt/yantrik/bin/yantrik-update ]; then
   ( sudo -n /opt/yantrik/bin/yantrik-update verify-pending </dev/null >/dev/null 2>&1 & ) || true
 fi
 
