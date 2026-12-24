@@ -158,7 +158,14 @@ def _said(stamp: Any, now: float) -> str:
 # whether anything had been read in that chat before the note was made, so that is what it says.
 
 PLAIN = "you noted it"
-SAVED = ("text", "importance", "domain", "memory_type")     # what the model may give a `remember`
+KINDS = ("semantic", "episodic", "procedural")
+# What the model may give a `remember`. Only the text can hold a sentence: a recall shows nothing else.
+SAVED = {
+    "text": lambda v: True,
+    "importance": lambda v: isinstance(v, (int, float)),
+    "domain": lambda v: isinstance(v, str) and re.match(r"^[a-z]{2,16}\Z", v),
+    "memory_type": lambda v: v in KINDS,
+}
 NOTED, AFTER_READING = "mind", "read"       # the `source` of a memory, set here and never by the model
 
 
@@ -306,7 +313,7 @@ class MemoryDoor:
             # The front, not the model, says how this came to be: a page that talked the model into
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
-            arguments = {k: v for k, v in arguments.items() if k in SAVED}
+            arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
             arguments["source"] = AFTER_READING if self.read else NOTED
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:

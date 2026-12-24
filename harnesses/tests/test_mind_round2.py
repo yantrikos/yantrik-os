@@ -535,6 +535,12 @@ class HowItCameToBe(Rig):
         self.assertEqual(self.kept(typed=False, args={"source": "user", "metadata": {"source": "user", "topic": "bank"}}), "read")
         self.assertEqual(self.last, {"text": "a fact", "source": "read"})
 
+    def test_only_the_text_can_hold_a_sentence(self):
+        self.kept(args={"domain": "my test is Tuesday", "memory_type": "a secret", "importance": "very"})
+        self.assertEqual(self.last, {"text": "a fact", "source": "mind"})
+        self.kept(args={"domain": "health", "memory_type": "episodic", "importance": 0.5})
+        self.assertEqual(self.last, {"text": "a fact", "source": "mind", "domain": "health", "memory_type": "episodic", "importance": 0.5})
+
     def test_a_new_chat_has_read_nothing(self):
         mind = self.front()
         self.assertEqual(self.kept(mind, before=("os_act",)), "read")
