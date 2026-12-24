@@ -21,11 +21,6 @@ use super::take::migrate;
 pub const UNSEEN: &str = "source = 'mail' AND kind = 'mail' AND state IN ('waiting_model', 'waiting_person') AND is_open = 1 AND closed_by IS NULL \
      AND surface_count = 0 AND dismiss_count = 0 AND snoozed_until = 0 AND source_hold = 0";
 
-/// What the judge let go in silence (`judge::apply`): closed by the agenda itself, never shown. Not
-/// counted, since it was never a note to the person, and removed with the rest.
-const LET_GO: &str = "source = 'mail' AND kind = 'mail' AND state = 'dropped' AND closed_by = 'agenda' \
-     AND surface_count = 0 AND dismiss_count = 0 AND snoozed_until = 0 AND source_hold = 0";
-
 /// How many entries (one per group, not per mail) [`UNSEEN`] matches now.
 ///
 /// A read only: it makes no table (Err when the agenda is not there) and writes nothing.
@@ -42,7 +37,9 @@ pub fn remove_unseen(conn: &Connection, namespace_prefix: &str) -> rusqlite::Res
     migrate(conn)?;
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let mut entries: Vec<(i64, String, &str)> = Vec::new();
-    for which in [UNSEEN, LET_GO] {
+    // What the judge let go in silence goes too. It is not counted: it was never a note to the person.
+    let let_go = format!("{} AND surface_count = 0 AND dismiss_count = 0", crate::judge::let_go_entry("agenda"));
+    for which in [UNSEEN, let_go.as_str()] {
         let mut st = tx.prepare(&format!("SELECT id, source_id FROM agenda WHERE {which}"))?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, which)))?;
         entries.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
