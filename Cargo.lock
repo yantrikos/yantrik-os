@@ -11579,6 +11579,7 @@ dependencies = [
  "tracing",
  "ureq 3.2.0",
  "yantrik-ml",
+ "yantrik-offline",
  "yantrik-shown-address",
 ]
 
@@ -11863,6 +11864,10 @@ dependencies = [
  "serde_json",
  "tracing",
 ]
+
+[[package]]
+name = "yantrik-offline"
+version = "0.1.0"
 
 [[package]]
 name = "yantrik-os"
@@ -12223,6 +12228,7 @@ dependencies = [
  "yantrik-ml",
  "yantrik-nested-labwc",
  "yantrik-ocr-client",
+ "yantrik-offline",
  "yantrik-os",
  "yantrik-say",
  "yantrik-service-sdk",

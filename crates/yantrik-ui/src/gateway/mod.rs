@@ -219,7 +219,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
     let gateway = Arc::new(Gateway {
         tokens: tokens(),
         accounts: Arc::new(accounts::ShellAccounts { keys: accounts::Keys::Read(bridge) }),
-        upstream: Arc::new(Http::default()),
+        upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: crate::wire::settings::plain_commands }),
         log: log(),
         template_refused: Default::default(),
         params_refused: Arc::new(yantrik_gateway::refused_store::Remembered::with_state(refused_path())),
@@ -235,6 +235,19 @@ pub fn start(bridge: Arc<CompanionBridge>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wiring of the offline sentence is held to its source (this crate does not build everywhere): the gateway's
+    /// upstream is the offline one, and the shell's own network reading is what it reads.
+    #[test]
+    fn the_gateway_says_offline_from_the_same_reading_the_bar_shows() {
+        let this = include_str!("mod.rs").split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(this.contains("upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: crate::wire::settings::plain_commands })"));
+        let network = include_str!("../wire/network.rs").split("#[cfg(test)]").next().unwrap();
+        let set = network.find("yantrik_offline::set_online(r.online)").expect("the reading is handed on");
+        assert!(set < network.find("ui.set_network_online(r.online)").unwrap(), "before the bar is told");
+        let card = include_str!("../wire/runs_on_card.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(card.contains("yantrik_offline::composer_line(&exact"), "the composer says Offline meanwhile");
+    }
 
     use yantrik_ml::asked::Wait;
 
