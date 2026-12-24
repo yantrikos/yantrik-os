@@ -864,10 +864,7 @@ fn imap_get_message(
     let is_starred = flags.iter().any(|f| matches!(f, imap::types::Flag::Flagged));
 
     let body = msg.body().unwrap_or(&[]);
-    let parsed = mailparse::parse_mail(body).map_err(|e| ServiceError {
-        code: -32000,
-        message: format!("Mail parse error: {e}"),
-    })?;
+    let parsed = parse_mail(body)?;
 
     let from = parsed
         .headers
@@ -930,6 +927,14 @@ fn imap_get_message(
         is_read,
         is_starred,
     })
+}
+
+/// A mail, parsed, unless it is built to break the parser ([`yantrik_email_text::too_many_parts`]).
+pub(crate) fn parse_mail(raw: &[u8]) -> Result<mailparse::ParsedMail<'_>, ServiceError> {
+    if yantrik_email_text::too_many_parts(raw) {
+        return Err(ServiceError { code: -32000, message: "This mail has too many parts to be opened safely.".into() });
+    }
+    mailparse::parse_mail(raw).map_err(|e| ServiceError { code: -32000, message: format!("Mail parse error: {e}") })
 }
 
 /// The body the reading pane shows: the sender's own plain text when the mail has one, and

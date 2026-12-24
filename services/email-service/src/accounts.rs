@@ -137,6 +137,14 @@ fn only_if_legacy(legacy: bool, secret: &Option<String>) -> Option<&str> {
 }
 
 impl Account {
+    /// Whether both name one mailbox: the id, the address and the server the mail is read from.
+    pub fn is_the_same_mailbox(&self, other: &Account) -> bool {
+        self.id == other.id
+            && self.email.eq_ignore_ascii_case(&other.email)
+            && self.imap_server.eq_ignore_ascii_case(&other.imap_server)
+            && self.imap_port == other.imap_port
+    }
+
     /// The account as the file holds it. A secret is written only when it was read from the file:
     /// anything this process learned since (a typed password, a token Google issued, a refreshed
     /// one) belongs to the vault.
