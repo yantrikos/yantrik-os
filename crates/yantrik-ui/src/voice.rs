@@ -78,6 +78,11 @@ pub fn cancel(ui: &App) {
 impl Voice {
     pub fn press(&self, ui: &App, config: &VoiceConfig) {
         use slint::ComponentHandle;
+        let via = if FROM_SHORTCUT.swap(false, Ordering::SeqCst) {
+            yantrik_say::heard::Via::Shortcut
+        } else {
+            yantrik_say::heard::Via::MicButton
+        };
         if ui.get_voice_active() {
             cancel(ui);
             return;
@@ -108,7 +113,7 @@ impl Voice {
         let model = self.model.clone();
         let worker = weak.clone();
         let started = std::thread::Builder::new().name("voice-turn".into()).spawn(move || {
-            let result = recognize(&model, &config, &worker, ticket);
+            let result = recognize(&model, &config, &worker, ticket, via);
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = worker.upgrade() else { return };
                 if latest.load(Ordering::SeqCst) != ticket.0 {
@@ -126,7 +131,7 @@ impl Voice {
                         // Keep the same queue, person-turn checks, narration and receipts as typing. This is the
                         // only place a press of the key becomes words the plain-command lane may take (#1945):
                         // one whole utterance, scored by the engine, over a bar that has been measured.
-                        let sure = yantrik_say::heard::judge(yantrik_say::heard::MEASURED_BAR, heard.confidence, heard.whole);
+                        let sure = yantrik_say::heard::judge(yantrik_say::heard::MEASURED_BAR, heard.confidence, &heard.listened, &heard.text);
                         send_pressed(heard.text, sure, |words| ui.invoke_send_message(words.into()));
                     }
                     Ok(_) => crate::streaming::say(&worker, None, "desktop",
@@ -163,13 +168,34 @@ pub(crate) fn since_speech_ended() -> Option<Duration> {
     SPEECH_ENDED.lock().ok().and_then(|at| at.map(|t| t.elapsed()))
 }
 
-/// What a press of the key came to: the words, how sure the engine is of them, and whether the speech
-/// ended by itself (one whole utterance) and not by the cap, a cancel or a closed microphone.
+/// What a press of the key came to: the words, how sure the engine is of them, and what was seen of the
+/// listening (the key, the quiet before the first word, the sound this machine played). Whether that was one
+/// whole utterance is `Listened::whole`, in `yantrik-say`, where it is tested.
 struct Heard {
     text: String,
     confidence: Option<yantrik_say::heard::Confidence>,
-    whole: bool,
+    listened: yantrik_say::heard::Listened,
 }
+
+/// Set by the shortcut's path just before it starts a press, and taken by that press. The Lens's microphone
+/// button starts the same press without it, and is never sure (`Via::MicButton`).
+static FROM_SHORTCUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn from_shortcut() {
+    FROM_SHORTCUT.store(true, Ordering::SeqCst);
+}
+
+/// What the shell knows of the push-to-talk key right now. The compositor sends one event, at the release of
+/// the key (`config/labwc/rc.xml` `onRelease="yes"`; `voice` in the launch-origin protocol carries only a time),
+/// so the shell cannot see a key held: this is `Unseen`, a short press that listens until speech ends and is
+/// never sure (issue #1945, round 2). When the compositor sends a press and a release, this is the one place
+/// that learns them; `heard::step` already holds the rule for both.
+fn key_now() -> yantrik_say::heard::Key {
+    yantrik_say::heard::Key::Unseen
+}
+
+/// How often this machine's sound is looked at while listening.
+const SOUND_LOOK: Duration = Duration::from_millis(250);
 
 fn progress(ui: &slint::Weak<App>, ticket: Ticket, phase: i32, prefix: &str) {
     let weak = ui.clone();
@@ -189,23 +215,48 @@ const MODEL_MISSING: &str = "I couldn’t load the local speech model.";
 const NO_SPEECH: &str = "I didn’t hear speech in 30 seconds. Try moving closer to the microphone.";
 
 enum Stop {
+    /// The key was let go after being held.
+    Released,
     SpeechEnd,
     Cap,
     Cancel,
     InputClosed,
 }
 
-fn listen(utterance: &mut Utterance, last_voice: &mut Instant, mut read: impl FnMut() -> MicRead) -> Stop {
+/// Until speech ends, as a press that is not held does.
+#[cfg(test)]
+fn listen(utterance: &mut Utterance, last_voice: &mut Instant, read: impl FnMut() -> MicRead) -> Stop {
+    listen_keyed(utterance, last_voice, || yantrik_say::heard::Key::Unseen, read)
+}
+
+/// Listen as the key says (`heard::step`): while it is held only the release ends it, and a pause inside is not
+/// the end of the sentence; a short press, or a key the shell cannot see, until the detector hears quiet.
+fn listen_keyed(
+    utterance: &mut Utterance,
+    last_voice: &mut Instant,
+    mut key: impl FnMut() -> yantrik_say::heard::Key,
+    mut read: impl FnMut() -> MicRead,
+) -> Stop {
+    use yantrik_say::heard::{listen_for, step, Ended};
+    let mut mode = listen_for(key());
     loop {
+        let mut quiet_ended = false;
         match read() {
             MicRead::Pending => std::thread::sleep(Duration::from_millis(20)),
             MicRead::Expired => return Stop::Cap,
             MicRead::Closed => return Stop::InputClosed,
             MicRead::Audio(chunk) => match utterance.push(&chunk) {
                 VADEvent::Speech => *last_voice = Instant::now(),
-                VADEvent::EndOfSpeech => return Stop::SpeechEnd,
+                VADEvent::EndOfSpeech => quiet_ended = true,
                 VADEvent::Silence => {}
             },
+        }
+        let (next, ended) = step(mode, key(), quiet_ended);
+        mode = next;
+        match ended {
+            Some(Ended::Released) => return Stop::Released,
+            Some(_) => return Stop::SpeechEnd,
+            None => {}
         }
     }
 }
@@ -214,6 +265,7 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
     // Disarming wins even when the callback saw the deadline or the last frame first.
     let stop = if valid { stop } else { Stop::Cancel };
     let reason = match stop {
+        Stop::Released => "key released",
         Stop::SpeechEnd => "speech end",
         Stop::Cap => "cap",
         Stop::Cancel => "cancel",
@@ -224,7 +276,7 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
         Stop::Cancel => Err(CANCELLED),
         Stop::InputClosed => Err("The microphone stopped before I heard a complete request."),
         Stop::Cap if !utterance.has_clear_speech() => Err(NO_SPEECH),
-        Stop::SpeechEnd | Stop::Cap => {
+        Stop::Released | Stop::SpeechEnd | Stop::Cap => {
             let speech = utterance.into_samples();
             if speech.is_empty() { Err(NO_SPEECH) } else { Ok(speech) }
         }
@@ -236,6 +288,7 @@ fn recognize(
     config: &VoiceConfig,
     ui: &slint::Weak<App>,
     ticket: Ticket,
+    via: yantrik_say::heard::Via,
 ) -> Result<Heard, &'static str> {
     let mut cached = model.lock().map_err(|_| MODEL_MISSING)?;
     if !ticket.valid() {
@@ -260,12 +313,48 @@ fn recognize(
     progress(ui, ticket, LISTENING, "");
     let mut utterance = Utterance::new(config.silence_threshold, config.silence_duration_ms);
     let mut last_voice = Instant::now();
-    let stop = listen(&mut utterance, &mut last_voice, || {
-        if ticket.valid() { input.read() } else { MicRead::Closed }
-    });
+    // Looks at this machine's sound from the moment the microphone is open: a video, or our own speech, makes
+    // the utterance not sure; a look that could not be made is not silence.
+    let mut looks: Vec<Option<bool>> = Vec::new();
+    let mut next_look = Instant::now();
+    let mut held_ms = None;
+    let stop = listen_keyed(
+        &mut utterance,
+        &mut last_voice,
+        || {
+            let key = key_now();
+            if let yantrik_say::heard::Key::Up { held_ms: ms } = key {
+                held_ms = Some(ms);
+            }
+            key
+        },
+        || {
+            if Instant::now() >= next_look {
+                looks.push(yantrik_os::audio::sound_playing());
+                next_look = Instant::now() + SOUND_LOOK;
+            }
+            if ticket.valid() { input.read() } else { MicRead::Closed }
+        },
+    );
+    looks.push(yantrik_os::audio::sound_playing());
     let rate = input.rate;
     drop(input);
-    let whole = matches!(stop, Stop::SpeechEnd) && ticket.valid();
+    // Quiet before the first word is counted in the detector's own frames, from the microphone's first one.
+    let quiet_before_ms = yantrik_say::heard::quiet_before(utterance.first_speech_frame());
+    let ended = match &stop {
+        Stop::Released if ticket.valid() => yantrik_say::heard::Ended::Released,
+        Stop::SpeechEnd if ticket.valid() => yantrik_say::heard::Ended::Quiet,
+        Stop::Cap if ticket.valid() => yantrik_say::heard::Ended::Cap,
+        Stop::InputClosed if ticket.valid() => yantrik_say::heard::Ended::InputClosed,
+        _ => yantrik_say::heard::Ended::Cancel,
+    };
+    let listened = yantrik_say::heard::Listened {
+        via,
+        held_ms,
+        ended,
+        quiet_before_ms,
+        sound: yantrik_say::heard::sound_of(looks),
+    };
     if let Ok(mut at) = SPEECH_ENDED.lock() {
         *at = Some(Instant::now());
     }
@@ -299,8 +388,12 @@ fn recognize(
     if result.text.trim().is_empty() {
         return Err("I didn’t catch that.");
     }
-    let confidence = Some(yantrik_say::heard::Confidence { avg_logprob: result.avg_logprob, no_speech_prob: result.no_speech_prob });
-    Ok(Heard { text: result.text, confidence, whole })
+    let confidence = Some(yantrik_say::heard::Confidence {
+        avg_logprob: result.avg_logprob,
+        no_speech_prob: result.no_speech_prob,
+        min_token_logprob: result.min_token_logprob,
+    });
+    Ok(Heard { text: result.text, confidence, listened })
 }
 
 fn resample(samples: &[f32], source_rate: u32, target_rate: u32) -> anyhow::Result<Vec<f32>> {
@@ -423,6 +516,74 @@ mod tests {
     fn cap_accepts_a_clear_frame_during_the_replayed_first_word() {
         let request = |i| if i == 1 { 0.12 } else { 0.055 };
         assert_eq!(at_cap(request, true).unwrap().len(), 3000);
+    }
+
+    /// A held key: a pause of a second inside is not the end of the sentence, and only the release ends it (#1945).
+    #[test]
+    fn a_held_key_listens_through_a_pause_and_stops_at_the_release() {
+        use yantrik_say::heard::Key;
+        let mut u = Utterance::new(0.01, 800);
+        let frame = std::cell::Cell::new(0usize);
+        // 3 quiet frames, speech, a pause of 12 frames (1.2 s, over the 0.8 s that ends a sentence), speech again, then the release.
+        let level = |i: usize| match i {
+            0..=2 => 0.025,
+            3..=7 => 0.12,
+            8..=19 => 0.025,
+            _ => 0.12,
+        };
+        let stop = listen_keyed(
+            &mut u,
+            &mut Instant::now(),
+            || if frame.get() >= 30 { Key::Up { held_ms: 3000 } } else { Key::Down },
+            || {
+                let chunk = vec![level(frame.get()); 10];
+                frame.set(frame.get() + 1);
+                MicRead::Audio(chunk)
+            },
+        );
+        assert!(matches!(stop, Stop::Released), "the pause did not end it");
+        assert_eq!(u.first_speech_frame(), Some(3));
+    }
+
+    /// A tap, or a key the shell cannot see, listens until speech ends as before.
+    #[test]
+    fn a_key_that_is_not_seen_held_listens_until_speech_ends() {
+        use yantrik_say::heard::Key;
+        for key in [Key::Unseen, Key::Up { held_ms: 120 }] {
+            let mut u = Utterance::new(0.01, 800);
+            let mut frame = 0usize;
+            let stop = listen_keyed(&mut u, &mut Instant::now(), || key, || {
+                let level = if (3..=7).contains(&frame) { 0.12 } else { 0.025 };
+                frame += 1;
+                assert!(frame < 100);
+                MicRead::Audio(vec![level; 10])
+            });
+            assert!(matches!(stop, Stop::SpeechEnd));
+        }
+    }
+
+    /// The sign that it listens (state `LISTENING`) is raised after the microphone is open, not at the press; the
+    /// press shows `PREPARING` (#1945).
+    #[test]
+    fn the_sign_that_it_listens_comes_after_the_microphone_is_open() {
+        let src = include_str!("voice.rs").split("\nmod tests {").next().unwrap();
+        let open = src.find("Input::open(ticket)").expect("the microphone is opened here");
+        let sign = src.find("progress(ui, ticket, LISTENING, \"\")").expect("the sign is raised here");
+        assert!(open < sign, "the sign must not come before the open microphone");
+        assert_eq!(src.matches("progress(ui, ticket, LISTENING").count(), 1);
+        assert!(src.contains("ui.set_voice_state(PREPARING);"), "the press itself shows only that it prepares");
+        assert!(!src.contains("ui.set_voice_state(LISTENING)"));
+    }
+
+    /// Only the shortcut's path says the key was pressed; the Lens's microphone button never does.
+    #[test]
+    fn only_the_shortcut_marks_a_press_as_the_key() {
+        let shortcut = include_str!("voice/shortcut.rs");
+        assert_eq!(shortcut.matches("super::from_shortcut()").count(), 1);
+        let voice_mode = include_str!("wire/voice_mode.rs");
+        assert!(!voice_mode.contains("from_shortcut"));
+        let src = include_str!("voice.rs").split("\nmod tests {").next().unwrap();
+        assert_eq!(src.matches("FROM_SHORTCUT.swap(false").count(), 1, "taken at the start of every press");
     }
 
     #[test]

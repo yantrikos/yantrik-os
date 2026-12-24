@@ -21,6 +21,11 @@ pub struct Utterance {
     clear_peak: f32,
     calibration: Option<Vec<(f32, Vec<f32>)>>,
     samples: Vec<f32>,
+    // Frames the detector has judged, and those it skipped as digital zeros before any sound: together the position
+    // of a frame in the press. The first frame with speech tells how much quiet came before the first word (#1945).
+    classified: usize,
+    leading_zeros: usize,
+    first_speech: Option<usize>,
 }
 
 impl Utterance {
@@ -33,6 +38,9 @@ impl Utterance {
             clear_peak: 0.0,
             calibration: Some(Vec::with_capacity(LOOKBACK)),
             samples: Vec::new(),
+            classified: 0,
+            leading_zeros: 0,
+            first_speech: None,
         }
     }
 
@@ -49,8 +57,19 @@ impl Utterance {
         self.vad.threshold = self.minimum.max(floor * NOISE_MULTIPLE);
     }
 
+    /// The frame (counted from the first one pushed, 100 ms each) the detector first heard speech in; `None` when
+    /// it has not. The frames before it are quiet, so this is how long the microphone listened before the first word.
+    pub fn first_speech_frame(&self) -> Option<usize> {
+        self.first_speech
+    }
+
     fn classify(&mut self, rms: f32, chunk: &[f32]) -> VADEvent {
+        let at = self.leading_zeros + self.classified;
+        self.classified += 1;
         let event = self.vad.process_rms(rms);
+        if event == VADEvent::Speech && self.first_speech.is_none() {
+            self.first_speech = Some(at);
+        }
         // Compare with the threshold used for this frame, including replay.
         if event == VADEvent::Speech && rms > CAP_MARGIN * self.threshold() {
             self.clear_peak = self.clear_peak.max(rms);
@@ -66,6 +85,7 @@ impl Utterance {
         // Digital zeros give no information about the room. After onset
         // they still count towards elapsed silence, including during replay.
         if rms == 0.0 && self.calibration.as_ref().is_some_and(Vec::is_empty) {
+            self.leading_zeros += 1;
             return VADEvent::Silence;
         }
         if rms > 0.0 {
@@ -123,6 +143,56 @@ impl Utterance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How much quiet came before the first word is read from the detector's own frames, replay included.
+    #[test]
+    fn the_first_word_is_found_at_its_frame_whatever_the_calibration_did() {
+        for quiet in [0usize, 1, 2, 3, 5, 9, 10, 12, 20] {
+            let mut u = Utterance::new(0.01, 800);
+            assert_eq!(u.first_speech_frame(), None);
+            for _ in 0..quiet {
+                u.push(&[0.025; 8]);
+            }
+            assert_eq!(u.first_speech_frame(), None, "{quiet}: quiet is not speech");
+            for _ in 0..15 {
+                u.push(&[0.12; 8]);
+            }
+            assert_eq!(u.first_speech_frame(), Some(quiet), "{quiet} frames of quiet, then speech");
+        }
+    }
+
+    #[test]
+    fn a_word_in_the_first_frame_is_in_the_first_frame_even_when_it_is_loud() {
+        let mut u = Utterance::new(0.01, 800);
+        for _ in 0..12 {
+            u.push(&[0.12; 8]);
+        }
+        assert_eq!(u.first_speech_frame(), Some(0));
+    }
+
+    #[test]
+    fn digital_zeros_before_any_sound_are_quiet_frames_too() {
+        let mut u = Utterance::new(0.01, 800);
+        for _ in 0..3 {
+            u.push(&[0.0; 8]);
+        }
+        for _ in 0..2 {
+            u.push(&[0.025; 8]);
+        }
+        for _ in 0..15 {
+            u.push(&[0.12; 8]);
+        }
+        assert_eq!(u.first_speech_frame(), Some(5));
+    }
+
+    #[test]
+    fn a_press_with_no_speech_has_no_first_word() {
+        let mut u = Utterance::new(0.01, 800);
+        for _ in 0..100 {
+            u.push(&[0.025; 8]);
+        }
+        assert_eq!(u.first_speech_frame(), None);
+    }
 
     #[test]
     fn a_dropout_at_any_calibration_position_does_not_make_the_room_speech() {

@@ -32,7 +32,7 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--model" => model_dir = args.next().context("--model needs a path")?.into(),
             "--timestamps" => timestamps = true,
-            // The engine's own scores of each window (#1945): avg_logprob TAB no_speech_prob TAB text.
+            // The engine's own scores of each window (#1945): avg_logprob TAB no_speech_prob TAB min_token_logprob TAB text.
             "--scores" => scores = true,
             "-h" | "--help" => {
                 eprintln!(
@@ -102,7 +102,7 @@ fn main() -> Result<()> {
             let text = out.text.trim();
             if !text.is_empty() {
                 if scores {
-                    println!("{}\t{}\t{text}", out.avg_logprob, out.no_speech_prob);
+                    println!("{}\t{}\t{}\t{text}", out.avg_logprob, out.no_speech_prob, out.min_token_logprob);
                 } else if timestamps {
                     let at = offset / SAMPLE_RATE;
                     println!("[{:02}:{:02}] {}", at / 60, at % 60, text);

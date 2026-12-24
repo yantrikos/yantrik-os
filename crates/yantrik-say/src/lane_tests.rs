@@ -415,8 +415,8 @@ fn the_question_rule_looks_past_the_desktops_lines_to_the_minds_last_message() {
 // ── Spoken, with the push-to-talk key held (#1945) ──────────────────
 
 fn sure() -> crate::heard::Sure {
-    let bar = crate::heard::Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4 };
-    crate::heard::judge(Some(bar), Some(crate::heard::Confidence { avg_logprob: -0.1, no_speech_prob: 0.01 }), true).unwrap()
+    let bar = crate::heard::Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 };
+    crate::heard::judge(Some(bar), Some(crate::heard::Confidence { avg_logprob: -0.1, no_speech_prob: 0.01, min_token_logprob: -0.3 }), &crate::heard::Listened::of_a_clean_hold(), "Lock my computer.").unwrap()
 }
 
 #[test]

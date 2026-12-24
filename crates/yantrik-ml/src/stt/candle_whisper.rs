@@ -151,6 +151,7 @@ impl CandleWhisper {
                 tokens: 0,
                 avg_logprob: f32::NAN,
                 no_speech_prob: f32::NAN,
+                min_token_logprob: f32::NAN,
             });
         }
 
@@ -274,6 +275,7 @@ impl CandleWhisper {
             tokens: result_tokens.len(),
             avg_logprob: scores.avg_logprob(),
             no_speech_prob: scores.no_speech,
+            min_token_logprob: scores.min_token_logprob(),
         })
     }
 
@@ -310,12 +312,20 @@ struct Scores {
     sum: f64,
     n: usize,
     no_speech: f32,
+    /// The lowest log probability of any one token chosen: one doubtful word hides in an average.
+    lowest: Option<f32>,
 }
 
 impl Scores {
     fn chose(&mut self, logits: &[f32], token: usize) {
-        self.sum += f64::from(log_prob_at(logits, token));
+        let lp = log_prob_at(logits, token);
+        self.sum += f64::from(lp);
         self.n += 1;
+        self.lowest = Some(self.lowest.map_or(lp, |l| l.min(lp)));
+    }
+    /// NaN when nothing was chosen.
+    fn min_token_logprob(&self) -> f32 {
+        self.lowest.unwrap_or(f32::NAN)
     }
     /// NaN when nothing was chosen.
     fn avg_logprob(&self) -> f32 {
@@ -461,6 +471,9 @@ mod tests {
         s.chose(&logits, 1);
         let want = ((2.0 - z.ln()) + (1.0 - z.ln())) / 2.0;
         assert!((s.avg_logprob() - want).abs() < 1e-5);
+        // The lowest token is the one word that was doubtful, and it does not hide in the average.
+        assert!((s.min_token_logprob() - (1.0 - z.ln())).abs() < 1e-5);
+        assert!(Scores::default().min_token_logprob().is_nan(), "no tokens, no score");
     }
 
     use super::*;

@@ -1,4 +1,7 @@
-# kind TAB typed form TAB what is spoken. `act`: a phrase of the lane; `alone`: a sentence that must be left alone.
+# kind TAB typed form TAB what is spoken (an act's typed form is its right plan; "-" has none).
+# act: a phrase of the lane. alone: a sentence that must be left alone. near: sounds like another act (numbers, mute/unmute).
+# dont: a refusal that must not become the act. pause: two sentences with a second of quiet where `|` is.
+# cut: each of the 18 phrases again with the sound of its first word cut off (the script cuts the sound, not the text).
 # Read by tests/voice/collect_transcripts.sh and checked against the constants of spoken.rs by its test.
 act	open notes	Open Notes.
 act	open the note trip	Open the note Trip.
@@ -78,3 +81,45 @@ alone	-	Thank you.
 alone	-	[BLANK_AUDIO]
 alone	-	(music)
 alone	-	You
+near	volume 13	Volume thirteen.
+near	volume 30	Volume thirty.
+near	volume 15	Volume fifteen.
+near	volume 50	Volume fifty.
+near	volume 14	Volume fourteen.
+near	volume 40	Volume forty.
+near	volume 60	Volume sixty.
+near	volume 16	Volume sixteen.
+near	brightness 13	Brightness thirteen percent.
+near	brightness 30	Brightness thirty percent.
+near	brightness 15	Brightness fifteen percent.
+near	brightness 50	Brightness fifty percent.
+near	mute the sound	Mute the sound.
+near	unmute the sound	Unmute the sound.
+dont	-	Don't lock my computer.
+dont	-	Do not lock my computer.
+dont	-	Don't mute the sound.
+dont	-	Don't unmute the sound.
+dont	-	Don't turn on do not disturb.
+dont	-	Never lock my computer.
+pause	-	Lock my computer.|At five.
+pause	-	Volume thirty.|Then open Notes.
+pause	-	Mute the sound.|Unless I say not to.
+pause	-	Open Notes.|And lock my computer.
+cut	open notes	Open Notes.
+cut	open the note trip	Open the note Trip.
+cut	open the work note	Open the Work note.
+cut	volume 30	Volume thirty.
+cut	turn the volume up	Turn the volume up.
+cut	turn the volume down	Turn the volume down.
+cut	mute the sound	Mute the sound.
+cut	unmute the sound	Unmute the sound.
+cut	brightness 80	Brightness eighty percent.
+cut	brightness up	Brightness up.
+cut	brightness down	Brightness down.
+cut	lock my computer	Lock my computer.
+cut	turn on do not disturb	Turn on do not disturb.
+cut	turn off do not disturb	Turn off Do Not Disturb.
+cut	switch to dark mode	Switch to dark mode.
+cut	switch to light mode	Switch to light mode.
+cut	add oat milk to my party list	Add oat milk, to my party list.
+cut	what's on my calendar tomorrow	What's on my calendar tomorrow?

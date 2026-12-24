@@ -68,6 +68,8 @@ impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
                 if ticket.valid() && recent(monotonic_ms) {
                     if let Some(ui) = weak.upgrade() {
                         if !ui.get_voice_active() {
+                            // Only this path says the key was pressed: the Lens's button never does.
+                            super::from_shortcut();
                             ui.invoke_voice_hotkey_pressed();
                         }
                     }

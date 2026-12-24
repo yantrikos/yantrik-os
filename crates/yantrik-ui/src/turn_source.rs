@@ -185,8 +185,8 @@ mod origin_tests {
     fn a_sure_press() -> yantrik_say::heard::Sure {
         use yantrik_say::heard::{judge, Bar, Confidence};
         // Numbers for this test alone; the real bar is `MEASURED_BAR`.
-        let bar = Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4 };
-        judge(Some(bar), Some(Confidence { avg_logprob: -0.1, no_speech_prob: 0.01 }), true).unwrap()
+        let bar = Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 };
+        judge(Some(bar), Some(Confidence { avg_logprob: -0.1, no_speech_prob: 0.01, min_token_logprob: -0.3 }), &yantrik_say::heard::Listened::of_a_clean_hold(), "Lock my computer.").unwrap()
     }
 
     #[test]
@@ -239,7 +239,7 @@ mod origin_tests {
         let voice = std::fs::read_to_string(src.join("voice.rs")).unwrap();
         assert_eq!(voice.matches("yantrik_say::heard::judge(").count(), 1);
         assert_eq!(voice.matches("spoken_from_press(").count(), 1);
-        assert!(voice.contains("heard.whole"), "an utterance that did not end by itself is not whole");
+        assert!(voice.contains("&heard.listened"), "the whole of the listening is judged: the key, the quiet before, the sound");
         assert!(voice.contains("yantrik_say::heard::MEASURED_BAR"), "the measured bar and no other");
     }
 

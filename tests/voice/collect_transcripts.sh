@@ -8,14 +8,24 @@
 # (`transcribe --scores`, crates/yantrik-ml) over each recording. The output is the table
 # crates/yantrik-say/tests/spoken_transcripts.tsv:
 #
-#   id TAB kind TAB typed form TAB transcript TAB avg_logprob TAB no_speech_prob
+#   id TAB kind TAB typed form TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob
+#
+# A transcript the engine left empty is written `<nothing heard>` with `-` for the scores (never `nan`, which a
+# reader takes for the best score there is), and is counted apart in the report.
 #
 # `cargo test -p yantrik-say --test spoken` then holds every row to the rule: a transcript of a sentence to
 # leave alone is left alone, and a phrase is its own plan or the mind's, never another act.
 #
-# It also writes the report that the bar is chosen from (spoken_bar_report.txt): for the phrases and for the
-# sentences left alone, the lowest, median and highest avg_logprob and the highest no_speech_prob. The bar
-# `yantrik_say::heard::MEASURED_BAR` is set from that report by a person, and from nothing else.
+# It also writes the report that the bar is chosen from (spoken_bar_report.txt), by `cargo run -p yantrik-say
+# --example spoken_report`: every row is a right act (the plan of the typed form), a wrong act (any other plan)
+# or the mind's; the report gives the best score among the wrong acts and the share of right acts above it,
+# for the average and for the lowest single token. What the bar must separate is a right act from a wrong act,
+# not phrases from sentences: both are spoken as clearly. `yantrik_say::heard::MEASURED_BAR` is set from that
+# report by a person, and from nothing else.
+#
+# Besides the 18 phrases and 60 sentences it speaks the near misses (13/30, 15/50, 14/40, 60/16, mute/unmute),
+# refusals ("Don't lock my computer."), each phrase with the sound of its first word cut off, and two sentences
+# with a second of quiet between them.
 #
 # These are synthetic voices with noise added. They are not a person, and the bar is not a measured bar
 # until it is also checked on a person's recordings.
@@ -44,7 +54,7 @@ while [ $# -gt 0 ]; do
 done
 [ ${#voices[@]} -gt 0 ] || voices=(/opt/yantrik/models/tts/en_US-ljspeech-medium.onnx)
 
-for tool in piper ffmpeg; do
+for tool in piper ffmpeg cargo; do
     command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 1; }
 done
 transcribe="${TRANSCRIBE:-$root/target/release/transcribe}"
@@ -55,46 +65,61 @@ for v in "${voices[@]}"; do [ -f "$v" ] || { echo "no voice $v" >&2; exit 1; }; 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT   # no recording is kept
 
+# Every program inside the loop reads nothing from the loop's input: the prompts come in on fd 3, ffmpeg gets
+# -nostdin, the rest </dev/null, so none of them eats a row.
+say() { # say VOICE TEXT -> raw s16le on stdout
+    printf '%s' "$2" | piper --model "$1" --output_raw 2>/dev/null
+}
+
 printf '# collected by collect_transcripts.sh on %s; synthetic voices, not a person\n' "$(date -u +%FT%TZ)" > "$out"
 n=0
-while IFS=$'\t' read -r kind typed said; do
+while IFS=$'\t' read -r kind typed said <&3; do
     case "$kind" in ''|'#'*) continue ;; esac
     n=$((n + 1))
     vi=0
     for voice in "${voices[@]}"; do
         vi=$((vi + 1))
-        printf '%s' "$said" | piper --model "$voice" --output_raw > "$work/say.raw" 2>/dev/null
         rate="$(sed -n 's/.*"sample_rate": *\([0-9]*\).*/\1/p' "$voice.json" | head -1)"
         rate="${rate:-22050}"
+        case "$kind" in
+            pause)
+                # Two sentences with a second of quiet between them.
+                first="${said%%|*}"; second="${said#*|}"
+                { say "$voice" "$first"; head -c $((rate * 2)) /dev/zero; say "$voice" "$second"; } > "$work/say.raw" </dev/null
+                ;;
+            cut)
+                # The sound of the first word is cut, not the text: speak the word alone, drop that long from the front.
+                say "$voice" "$said" > "$work/full.raw" </dev/null
+                say "$voice" "${said%% *}" > "$work/word.raw" </dev/null
+                skip=$(( $(wc -c < "$work/word.raw") / 2 * 2 ))
+                tail -c +$((skip + 1)) "$work/full.raw" > "$work/say.raw"
+                ;;
+            *) say "$voice" "$said" > "$work/say.raw" </dev/null ;;
+        esac
         for room in clean noisy; do
             if [ "$room" = clean ]; then
-                ffmpeg -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" -f f32le -ar 16000 -ac 1 "$work/in.f32"
+                ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
             else
                 # Room noise about 18 dB under the voice, one second of silence either side.
-                ffmpeg -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
+                ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
                     -f lavfi -i "anoisesrc=color=pink:amplitude=0.02:sample_rate=$rate" \
                     -filter_complex "[0:a]adelay=1000|1000,apad=pad_dur=1[v];[v][1:a]amix=inputs=2:duration=shortest:normalize=0" \
-                    -f f32le -ar 16000 -ac 1 "$work/in.f32"
+                    -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
             fi
-            line="$("$transcribe" --model "$whisper" --scores "$work/in.f32" 2>/dev/null | head -1 || true)"
-            avg="$(printf '%s' "$line" | cut -f1)"; nsp="$(printf '%s' "$line" | cut -f2)"; text="$(printf '%s' "$line" | cut -f3-)"
-            printf '%03d-v%d-%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$vi" "$room" "$kind" "$typed" "$text" "${avg:-nan}" "${nsp:-nan}" >> "$out"
+            # avg_logprob TAB no_speech_prob TAB min_token_logprob TAB text, first window.
+            line="$("$transcribe" --model "$whisper" --scores "$work/in.f32" 2>/dev/null </dev/null | head -1 | tr -d '\r' || true)"
+            avg="$(printf '%s' "$line" | cut -f1)"; nsp="$(printf '%s' "$line" | cut -f2)"
+            mintok="$(printf '%s' "$line" | cut -f3)"; text="$(printf '%s' "$line" | cut -f4-)"
+            if [ -z "$text" ]; then
+                text='<nothing heard>'; avg='-'; nsp='-'; mintok='-'
+            fi
+            printf '%03d-v%d-%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$vi" "$room" "$kind" "$typed" "$text" "$avg" "$nsp" "$mintok" >> "$out"
         done
     done
-done < "$prompts"
+done 3< "$prompts"
 
 # The report the bar is chosen from.
-awk -F'\t' '
-  /^#/ || NF < 6 { next }
-  { k = $2; a = $5 + 0; s = $6 + 0; n[k]++; la[k, n[k]] = a; if (!(k in maxs) || s > maxs[k]) maxs[k] = s }
-  END {
-    for (k in n) {
-      m = n[k]
-      for (i = 1; i <= m; i++) v[i] = la[k, i]
-      for (i = 2; i <= m; i++) { x = v[i]; j = i - 1; while (j >= 1 && v[j] > x) { v[j + 1] = v[j]; j-- } v[j + 1] = x }
-      printf "%s: %d rows, avg_logprob lowest %.3f median %.3f highest %.3f, no_speech_prob highest %.3f\n", k, m, v[1], v[int((m + 1) / 2)], v[m], maxs[k]
-    }
-  }' "$out" > "$report"
+(cd "$root" && cargo run -q -p yantrik-say --example spoken_report -- "$out") > "$report"
 cat "$report"
 echo "wrote $out"
 echo "now: cargo test -p yantrik-say --test spoken"

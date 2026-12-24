@@ -8,51 +8,11 @@
 //! made on the test machine by `tests/voice/collect_transcripts.sh`; when that file is there, the last
 //! test reads every row of it. It is not in the repo until Y has run the script.
 
-use yantrik_say::heard::clean;
-use yantrik_say::{answer, Answer, Event, NaiveDate, NaiveDateTime, NaiveTime, World};
+mod desk;
 
-fn d(day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, day).unwrap()
-}
-
-struct Desk;
-impl World for Desk {
-    fn now(&self) -> NaiveDateTime {
-        d(24).and_hms_opt(10, 0, 0).unwrap()
-    }
-    fn apps(&self) -> Option<Vec<(String, String)>> {
-        Some([("notes", "Notes"), ("calendar", "Calendar"), ("files", "Files")].map(|(a, b)| (a.to_string(), b.to_string())).into())
-    }
-    fn notes(&self) -> Option<Vec<String>> {
-        Some(["Shopping list", "Party list", "Trip", "Work"].map(String::from).into())
-    }
-    fn note_text(&self, _: &str) -> Option<String> {
-        Some(String::new())
-    }
-    fn events(&self) -> Option<Vec<Event>> {
-        Some(vec![Event { id: "a".into(), title: "Dentist".into(), date: d(29), time: Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()), shared_or_repeats: false }])
-    }
-    fn volume(&self) -> Option<i64> {
-        Some(55)
-    }
-    fn muted(&self) -> Option<bool> {
-        Some(false)
-    }
-    fn brightness(&self) -> Option<i64> {
-        Some(50)
-    }
-    fn quiet(&self) -> Option<bool> {
-        Some(false)
-    }
-    fn dark(&self) -> Option<bool> {
-        Some(false)
-    }
-}
-
-/// What the lane reads for a transcript, as a verdict.
-fn spoken(transcript: &str) -> Answer {
-    clean(transcript).map_or(Answer::NotMine, |said| answer(&said, &Desk))
-}
+use desk::{labelled, spoken, Desk};
+use yantrik_say::heard::{effective, Label, MEASURED_BAR};
+use yantrik_say::{answer, Answer};
 
 /// The 18 phrases: (what the engine writes, what would have been typed).
 const PHRASES: [(&str, &str); 18] = [
@@ -208,9 +168,10 @@ fn cleaning_a_transcript_takes_nothing_that_typing_leaves_alone() {
 }
 
 /// The transcripts collected on the test machine, when they are here. A row is
-/// `id TAB kind TAB typed TAB transcript TAB avg_logprob TAB no_speech_prob`; `kind` is `act` for a
-/// phrase and `alone` for a sentence that must be left alone. A transcript the engine got wrong is
-/// allowed to go to the mind; it is never allowed to be a different act.
+/// `id TAB kind TAB typed TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob`.
+/// Each row is judged **with the bar, not before it**: below the bar it is the mind's, whatever the lane makes
+/// of the words; a wrong act (any plan but the typed form's) over the bar is a failure of the bar. With no
+/// measured bar nothing is taken, so nothing can be wrong; the report says where the bar has to go.
 #[test]
 fn the_collected_transcripts_hold_the_same_rule() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spoken_transcripts.tsv");
@@ -220,29 +181,106 @@ fn the_collected_transcripts_hold_the_same_rule() {
     };
     let mut rows = 0;
     for line in table.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
-        let f: Vec<&str> = line.split('\t').collect();
-        assert_eq!(f.len(), 6, "{line}");
+        let row = labelled(line).unwrap_or_else(|| panic!("not a row of seven fields: {line}"));
         rows += 1;
-        let (kind, typed, transcript) = (f[1], f[2], f[3]);
-        match kind {
-            "alone" => assert_eq!(spoken(transcript), Answer::NotMine, "{line}"),
-            "act" => {
-                let (got, want) = (spoken(transcript), answer(typed, &Desk));
-                assert!(got == want || got == Answer::NotMine, "{line}: {got:?} is not {want:?}");
-            }
-            other => panic!("kind {other:?}: {line}"),
-        }
+        assert_ne!(effective(MEASURED_BAR, &row), Label::Wrong, "{line}: over the bar, and not the act that was said");
     }
     assert!(rows > 0, "an empty table");
 }
+
+/// The same rule on rows written by hand (they are not collected and prove nothing about the engine): a wrong
+/// act under the bar is the mind's, over it is a failure, and one that is silent is nothing.
+#[test]
+fn a_wrong_act_below_the_bar_is_the_minds_and_above_it_is_not() {
+    use yantrik_say::heard::{Bar, NOTHING_HEARD};
+    let bar = Some(Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 });
+    let row = |kind: &str, typed: &str, said: &str, avg: f32, min: f32| {
+        labelled(&format!("x\t{kind}\t{typed}\t{said}\t{avg}\t0.05\t{min}")).unwrap()
+    };
+    // "Unmute the sound" with its first word cut is heard as "Mute the sound": the opposite act.
+    let cut = row("cut", "unmute the sound", "Mute the sound.", -0.2, -0.4);
+    assert_eq!(cut.label, Label::Wrong);
+    assert_eq!(effective(bar, &cut), Label::Wrong, "over the bar a wrong act is a failure of the bar");
+    let doubtful = row("cut", "unmute the sound", "Mute the sound.", -0.9, -0.4);
+    assert_eq!(effective(bar, &doubtful), Label::Mind);
+    // "Volume thirteen" heard as "Volume thirty": a number is a wrong act, caught by its lowest word.
+    let near = row("near", "volume 13", "Volume thirty.", -0.2, -2.6);
+    assert_eq!(near.label, Label::Wrong);
+    assert_eq!(effective(bar, &near), Label::Mind);
+    // "Don't lock my computer" heard without its first word.
+    assert_eq!(row("dont", "-", "Lock my computer.", -0.1, -0.2).label, Label::Wrong);
+    // The right act, and a sentence the lane does not read.
+    assert_eq!(row("act", "lock my computer", "Lock my computer.", -0.1, -0.2).label, Label::Right);
+    assert_eq!(row("pause", "-", "Lock my computer. At five.", -0.1, -0.2).label, Label::Mind);
+    assert_eq!(effective(None, &cut), Label::Mind, "no measured bar: nothing is taken");
+    // Nothing heard has no score and is nothing.
+    let n = labelled(&format!("x\tact\tlock my computer\t{NOTHING_HEARD}\t-\t-\t-")).unwrap();
+    assert_eq!(effective(bar, &n), Label::Mind);
+}
+
+/// The near misses of the brief: numbers that sound alike, mute and unmute, a "don't", the first word cut off
+/// (the sound, not the text), and two sentences with a pause between them.
+const NEAR_ACTS: [(&str, &str); 14] = [
+    ("volume 13", "Volume thirteen."),
+    ("volume 30", "Volume thirty."),
+    ("volume 15", "Volume fifteen."),
+    ("volume 50", "Volume fifty."),
+    ("volume 14", "Volume fourteen."),
+    ("volume 40", "Volume forty."),
+    ("volume 60", "Volume sixty."),
+    ("volume 16", "Volume sixteen."),
+    ("brightness 13", "Brightness thirteen percent."),
+    ("brightness 30", "Brightness thirty percent."),
+    ("brightness 15", "Brightness fifteen percent."),
+    ("brightness 50", "Brightness fifty percent."),
+    ("mute the sound", "Mute the sound."),
+    ("unmute the sound", "Unmute the sound."),
+];
+const DONTS: [&str; 6] = [
+    "Don't lock my computer.",
+    "Do not lock my computer.",
+    "Don't mute the sound.",
+    "Don't unmute the sound.",
+    "Don't turn on do not disturb.",
+    "Never lock my computer.",
+];
+/// Two sentences with a pause between them, `|` marking where the script puts a second of quiet.
+const PAUSED: [&str; 4] = [
+    "Lock my computer.|At five.",
+    "Volume thirty.|Then open Notes.",
+    "Mute the sound.|Unless I say not to.",
+    "Open Notes.|And lock my computer.",
+];
 
 /// The prompts the collection script speaks are these constants, word for word.
 #[test]
 fn the_collection_script_speaks_exactly_these_sentences() {
     let file = include_str!("spoken_prompts.tsv");
     let rows: Vec<Vec<&str>> = file.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').collect()).collect();
-    let acts: Vec<(&str, &str)> = rows.iter().filter(|r| r[0] == "act").map(|r| (r[2], r[1])).collect();
-    let alone: Vec<&str> = rows.iter().filter(|r| r[0] == "alone").map(|r| r[2]).collect();
-    assert_eq!(acts, PHRASES.to_vec());
-    assert_eq!(alone, LEFT_ALONE.to_vec());
+    assert!(rows.iter().all(|r| r.len() == 3), "kind TAB typed TAB said");
+    let of = |kind: &str| -> Vec<(&str, &str)> { rows.iter().filter(|r| r[0] == kind).map(|r| (r[2], r[1])).collect() };
+    assert_eq!(of("act"), PHRASES.to_vec());
+    assert_eq!(of("alone").iter().map(|r| r.0).collect::<Vec<_>>(), LEFT_ALONE.to_vec());
+    assert_eq!(of("near"), NEAR_ACTS.iter().map(|(typed, said)| (*said, *typed)).collect::<Vec<_>>());
+    assert_eq!(of("dont").iter().map(|r| r.0).collect::<Vec<_>>(), DONTS.to_vec());
+    assert_eq!(of("pause").iter().map(|r| r.0).collect::<Vec<_>>(), PAUSED.to_vec());
+    // Each phrase with its first word cut off (the script cuts the sound), judged against the typed form.
+    assert_eq!(of("cut"), PHRASES.to_vec());
+    // The kinds with no typed form say so.
+    for r in rows.iter().filter(|r| ["alone", "dont", "pause"].contains(&r[0])) {
+        assert_eq!(r[1], "-");
+    }
+    assert_eq!(rows.iter().filter(|r| !["act", "alone", "near", "dont", "pause", "cut"].contains(&r[0])).count(), 0);
+}
+
+/// Every near miss is a command when typed: the right act is a plan, so that a wrong one can be told from it.
+#[test]
+fn every_near_miss_is_a_command_when_typed() {
+    for (typed, said) in NEAR_ACTS {
+        assert_ne!(answer(typed, &Desk), Answer::NotMine, "{typed}");
+        assert_eq!(spoken(said), answer(typed, &Desk), "{said}");
+    }
+    for t in DONTS.iter().chain(PAUSED.iter()) {
+        assert_eq!(spoken(&t.replace('|', " ")), Answer::NotMine, "{t:?} is two things, or a refusal: the mind's");
+    }
 }
