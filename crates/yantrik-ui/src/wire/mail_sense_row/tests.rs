@@ -6,7 +6,7 @@ use super::*;
 /// the view's only inputs are counts, a time and flags (tested where the words are, in `yantrik-shell-core`).
 #[test]
 fn the_data_handed_to_slint_is_the_views_words() {
-    let s = row::Status { switch: row::Switch::On, accounts: Some(2), last_check: Some(10), now: 70, unseen: Some(3), trouble: true, ..row::Status::off() };
+    let s = row::Status { switch: row::Switch::On, running: true, accounts: Some(2), last_check: Some(10), now: 70, unseen: Some(3), trouble: true, ..row::Status::off() };
     let v = row::view(&s);
     let d = data(&v);
     assert_eq!(d.title.as_str(), "Start work from my mail");
