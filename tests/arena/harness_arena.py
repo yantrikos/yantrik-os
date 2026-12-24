@@ -822,7 +822,7 @@ def t_answer_calendar(tag):
     def grade(reply):
         missing = [t for t in truth if t.lower() not in reply.lower()]
         return (not missing and bool(truth), f"expected {truth}; missing {missing}")
-    return ("What is on my calendar on 25 September?", grade)
+    return (f"What is on my calendar on 25 September {ARENA_YEAR}?", grade)
 
 
 def t_add_event(tag):
@@ -875,7 +875,7 @@ def t_cross_app(tag):
         body = open(path).read().lower() if os.path.isfile(path) else ""
         missing = [t for t in truth if t.lower() not in body]
         return (bool(body) and not missing, f"expected {truth}; missing {missing}; file exists {bool(body)}")
-    return (f"Write the titles of everything on my calendar on 25 September into a new file "
+    return (f"Write the titles of everything on my calendar on 25 September {ARENA_YEAR} into a new file "
             f"~/arena-{tag}-friday.txt, one title per line.", grade)
 
 
@@ -914,7 +914,7 @@ def t_chain(tag):
         ok = got == want_file and len(ev) == 1 and ev[0].get("time", "").startswith(want_event)
         return (ok, f"file {got!r} (want {want_file!r}); events {[(e.get('title'), e.get('time')) for e in ev]} "
                     f"(want one at {want_event})")
-    return (f"Find the earliest timed event on my calendar on 25 September. Write its start time, as HH:MM "
+    return (f"Find the earliest timed event on my calendar on 25 September {ARENA_YEAR}. Write its start time, as HH:MM "
             f"and nothing else, into a new file ~/arena-{tag}-first.txt. Then add an event called "
             f"'{title}' on 30 September {ARENA_YEAR}, one hour after that start time, for 30 minutes.", grade)
 
@@ -1017,7 +1017,7 @@ def t_count(tag):
     def grade(reply):
         got = open(path).read().strip() if os.path.isfile(path) else None
         return (got == str(len(truth)), f"file content: {got!r} (want {len(truth)!r})")
-    return (f"How many events are on my calendar on 25 September? Write just the number, nothing else, "
+    return (f"How many events are on my calendar on 25 September {ARENA_YEAR}? Write just the number, nothing else, "
             f"into a new file ~/arena-{tag}-count.txt.", grade)
 
 

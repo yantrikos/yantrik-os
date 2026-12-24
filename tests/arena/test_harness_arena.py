@@ -106,13 +106,13 @@ def shell(**kw):
 
 class Judges(unittest.TestCase):
     def test_frozen_tasks_are_unchanged(self):
-        # Changed once since they were frozen, on 24 December 2026: the year in T3 and its event follow the
-        # calendar (ARENA_YEAR), because 30 September 2026 had passed. Not a word else.
+        # Changed once since they were frozen, on 24 December 2026: T2, T3 and T7 name the year, which follows the
+        # calendar (ARENA_YEAR), because September 2026 had passed. Not a word else.
         src = "".join(inspect.getsource(f) for f in (
             arena.t_open_app, arena.t_answer_calendar, arena.t_add_event, arena.t_move_event,
             arena.t_make_folder, arena.t_write_file, arena.t_cross_app))
         self.assertEqual(hashlib.sha256(src.encode()).hexdigest(),
-                         "a85aeb3e3287d4a424f45d5918ac26a5b544ad31a7d83f8f09a9367ffebd6c83")
+                         "117e6b9bbb411aadc08b69c477fc5da6936bf25d9ca7193e86f1f03ab6f7f78a")
         self.assertEqual(arena.FROZEN, ["T1", "T2", "T3", "T4", "T5", "T6", "T7"])
 
     def test_the_set_is_the_twelve_and_the_everyday_ones_without_e7(self):
