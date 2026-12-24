@@ -28,14 +28,31 @@ pub(crate) fn current_fresh() -> Vec<RunsOn> {
 }
 
 fn resolve_all(fresh: bool) -> Vec<RunsOn> {
-    let minds: Vec<MindFact> = super::harness::host()
-        .map(|h| h.list())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| MindFact { gateway: gateway_fact(&e.id, e.detail.as_deref(), fresh), id: e.id, name: e.name, detail: e.detail, answering: e.active, builtin: e.builtin })
-        .collect();
+    let host = super::harness::host();
+    let entries: Vec<(yantrik_harness::Entry, Option<String>)> = host
+        .as_ref()
+        .map(|h| h.list().into_iter().map(|e| { let announced = h.announced_detail(&e.id); (e, announced) }).collect())
+        .unwrap_or_default();
+    let minds = mind_facts(entries, |id, detail| gateway_fact(id, detail, fresh));
     let companion = super::ai_status::companion();
     runs_on::resolve(&minds, companion.as_ref())
+}
+
+/// The host's rows as facts. Each row comes with what its mind announced, apart from the listed
+/// line (#1915): the listing shows the shell's model line in place of the Mind's own
+/// "yantrik-gateway:picked", and a rule that reads the label cannot tell a Mind on the gateway from
+/// one moved off it, so it took every Mind as off the gateway and the line said nothing. The check
+/// reads what the Mind sent; a Mind off the gateway is also said by its own words, not the label.
+fn mind_facts(entries: Vec<(yantrik_harness::Entry, Option<String>)>, gateway_of: impl Fn(&str, Option<&str>) -> Option<GatewayFact>) -> Vec<MindFact> {
+    entries
+        .into_iter()
+        .map(|(e, announced)| {
+            let judged = crate::provider_handoff::detail_to_judge(&e.id, announced, e.detail.clone());
+            let gateway = gateway_of(&e.id, judged.as_deref());
+            let detail = if gateway.is_none() && !e.builtin { judged } else { e.detail };
+            MindFact { gateway, id: e.id, name: e.name, detail, answering: e.active, builtin: e.builtin }
+        })
+        .collect()
 }
 
 /// For a mind wired to this desktop's gateway (its handoff marker names the gateway, and its own
@@ -173,5 +190,74 @@ mod fresh_tests {
         std::fs::File::options().write(true).open(&marker).unwrap().set_modified(first).unwrap();
         assert!(gateway_fact_at(&home, "pi", None, true).is_some(), "the decision sees the gateway");
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// #1915: "Not known where Yantrik sends your words" for the Mind, though the desktop knew.
+#[cfg(test)]
+mod mind_line_tests {
+    use super::*;
+
+    /// The Mind as the host lists it: its detail is the shell's line ("Yantrik Mind · qwen3.8:27b"),
+    /// never what it sent; what it sent travels beside it, as `Host::announced_detail` gives it.
+    fn listed(announced: Option<&str>) -> Vec<(yantrik_harness::Entry, Option<String>)> {
+        let entry = yantrik_harness::Entry {
+            id: "mind".into(),
+            name: "Yantrik Mind".into(),
+            detail: Some("Yantrik Mind \u{b7} qwen3.8:27b".into()),
+            builtin: false,
+            active: true,
+            capabilities: Default::default(),
+            pid: None,
+            shared: false,
+            takes_turns: true,
+            says_id: "mind".into(),
+        };
+        vec![(entry, announced.map(String::from))]
+    }
+
+    /// The gateway's own answer for the account that answers (an input fact), behind the real
+    /// marker rule `still_on_gateway`, which is what `gateway_fact_at` asks of the detail.
+    fn gateway(id: &str, detail: Option<&str>) -> Option<GatewayFact> {
+        crate::provider_handoff::still_on_gateway(id, detail).then(|| GatewayFact::Sends {
+            account: "AIG".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            provider_kind: "ollama".into(),
+            model: "qwen3.8:27b".into(),
+            lane: false,
+        })
+    }
+
+    fn said(announced: Option<&str>) -> (String, crate::ask_window_card::Model) {
+        let minds = mind_facts(listed(announced), gateway);
+        let rows = runs_on::resolve(&minds, None);
+        let destination = rows[0].destination();
+        (crate::assistant_words::destination_line(&destination), crate::ask_window_card::classify(&destination))
+    }
+
+    #[test]
+    fn the_mind_on_the_gateway_is_answered_online_by_its_account_whatever_the_listing_says() {
+        let (line, model) = said(Some("yantrik-gateway:picked"));
+        assert_eq!(line, "Answered online by AIG");
+        assert_eq!(model, crate::ask_window_card::Model::Online("AIG".into()));
+    }
+
+    #[test]
+    fn a_mind_that_said_nothing_stands_on_its_marker() {
+        assert_eq!(said(None).0, "Answered online by AIG");
+    }
+
+    #[test]
+    fn a_mind_moved_to_another_provider_is_said_by_its_own_words_not_the_gateways_or_the_label() {
+        let (line, model) = said(Some("ollama-cloud:deepseek-v4.1-flash"));
+        assert_eq!(line, "Answered online by Ollama Cloud");
+        assert_eq!(model, crate::ask_window_card::Model::Online("Ollama Cloud".into()));
+    }
+
+    /// Unknown counts as online where a window's text is decided: no line is never "local".
+    #[test]
+    fn an_unknown_destination_is_online_for_the_decision() {
+        assert_eq!(crate::assistant_words::destination_line(""), "");
+        assert_eq!(crate::ask_window_card::classify(""), crate::ask_window_card::Model::Online("your model".into()));
     }
 }
