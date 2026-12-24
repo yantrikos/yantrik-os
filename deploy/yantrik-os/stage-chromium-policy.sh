@@ -150,9 +150,13 @@ known = {"GenAILocalFoundationalModelSettings", "BackgroundModeEnabled", "Metric
          "UrlKeyedAnonymizedDataCollectionEnabled", "SyncDisabled",
          # The browser looks like ours on first open (#1504).
          "BookmarkBarEnabled", "ManagedBookmarks", "BrowserThemeColor",
-         "RestoreOnStartup", "DefaultBrowserSettingEnabled", "NewTabPageLocation"}
+         "RestoreOnStartup", "DefaultBrowserSettingEnabled", "NewTabPageLocation",
+         "CookiesAllowedForUrls"}
 want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "RestoreOnStartup": 5,
-        "NewTabPageLocation": "chrome://new-tab-page-third-party/"}
+        "NewTabPageLocation": "chrome://new-tab-page-third-party/",
+        # Debian's Chromium blocks other sites' cookies, which Chrome does not. That stays; the one
+        # exception is the frame of Cloudflare's "verify you are human" check (#1926). Nothing wider.
+        "CookiesAllowedForUrls": ["https://challenges.cloudflare.com"]}
 # NewTabPageLocation is Chromium's plain local new-tab page (chrome://new-tab-page-third-party/; not
 # chrome://newtab, which Chromium rewrites to the search engine's remote page, and not
 # chrome://new-tab-page/, Google's page with its logo, search box and links, seen on a test VM on 4 Dec
