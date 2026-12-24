@@ -33,24 +33,63 @@ use html2text::render::text_renderer::{TaggedLine, TextDecorator};
 /// reach rather than a limit anyone will notice.
 const NO_WRAP_WIDTH: usize = 100_000;
 
+/// The deepest a page may nest and still be rendered. The renderer calls itself once per level: 8 KB of
+/// `<dl><dd>` overflowed a thread's stack, and that ends the whole program. A newsletter's tables in tables
+/// reach a few dozen.
+const MAX_DEPTH: usize = 200;
+
 /// Turn an HTML mail body into text for the reading pane.
 ///
-/// Never fails and never returns markup: if the render itself is refused — which the renderer
-/// only does for a width of zero, not for any input — the words of the source survive with
-/// their whitespace collapsed, because a mail that reads roughly still beats a mail that does
-/// not arrive.
+/// Never fails and never returns markup: if the page nests too deep to be rendered safely, or the render
+/// is refused, the words of the source survive with their whitespace collapsed, because a mail that reads
+/// roughly still beats a mail that does not arrive.
 pub fn readable_text(html: &str) -> String {
-    let rendered = with_decorator(ReadingDecorator)
+    let how = with_decorator(ReadingDecorator)
         // Layout tables traverse as one column of cells: no borders drawn, every cell its own
         // paragraph, in document order.
         .raw_mode(true)
         // Never answer TooNarrow; a line longer than the width is exactly what this crate is
         // for, since the window does the wrapping.
-        .allow_width_overflow()
-        .string_from_read(html.as_bytes(), NO_WRAP_WIDTH);
-    let text = rendered
-        .unwrap_or_else(|_| html.split_whitespace().collect::<Vec<_>>().join(" "));
-    tidy(&text)
+        .allow_width_overflow();
+    tidy(&rendered(how, html, NO_WRAP_WIDTH))
+}
+
+/// A web page as plain text, wrapped at `width`, with links as footnotes.
+pub fn page_text(html: &str, width: usize) -> String {
+    rendered(html2text::config::plain(), html, width)
+}
+
+fn rendered<D: TextDecorator>(how: html2text::config::Config<D>, html: &str, width: usize) -> String {
+    let words = || without_tags(html);
+    let Ok(dom) = how.parse_html(html.as_bytes()) else { return words() };
+    // The depth is the parsed page's own, level by level, so no odd markup can hide it.
+    let mut level = vec![dom.document.clone()];
+    let mut depth = 0;
+    while !level.is_empty() {
+        depth += 1;
+        if depth > MAX_DEPTH {
+            return words();
+        }
+        level = level.iter().flat_map(|n| n.children.borrow().clone()).collect();
+    }
+    how.dom_to_render_tree(&dom).and_then(|tree| how.render_to_string(tree, width)).unwrap_or_else(|_| words())
+}
+
+/// The source without its tags, for a page that cannot be rendered.
+fn without_tags(html: &str) -> String {
+    let (mut out, mut inside) = (String::new(), false);
+    for c in html.chars() {
+        match c {
+            '<' => inside = true,
+            '>' if inside => {
+                inside = false;
+                out.push(' ');
+            }
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Trim trailing whitespace from every line, replace no-break spaces with plain ones, collapse
@@ -157,9 +196,26 @@ impl TextDecorator for ReadingDecorator {
     }
 }
 
+/// The most parts a mail may have and still be parsed.
+pub const MAX_PARTS: usize = 500;
+
+/// Whether a mail must not be given to `mailparse`, which calls itself once per part inside a part and has no
+/// limit of its own: 4,000 of them, a mail of some 200 KB, overflow the stack, and that ends the whole
+/// program. Every part has a `Content-Type` line of its own (a header's name cannot be written in
+/// another way), so counting them bounds the depth without parsing. Ask this before every `parse_mail`.
+pub fn too_many_parts(raw: &[u8]) -> bool {
+    const NAME: &[u8] = b"content-type";
+    let starts_a_line = |at: usize| {
+        let before = raw[..at].iter().rev().find(|b| !matches!(b, b' ' | b'\t'));
+        before.map_or(true, |b| matches!(b, b'\n' | b'\r'))
+    };
+    let lines = raw.windows(NAME.len()).enumerate().filter(|(i, w)| w.eq_ignore_ascii_case(NAME) && starts_a_line(*i));
+    lines.take(MAX_PARTS + 1).count() > MAX_PARTS
+}
+
 #[cfg(test)]
 mod tests {
-    use super::readable_text;
+    use super::{page_text, readable_text, too_many_parts};
 
     /// A notification mail laid out the way marketing mail is actually laid out: nested tables
     /// for the frame, a logo with an alt, a linked title, a paragraph, and a footer row of
@@ -277,5 +333,48 @@ mod tests {
     fn markup_leaves_only_words() {
         let out = readable_text("<p>Hello <b>bold</b> <i>italic</i> <code>code</code> <a href=\"https://x.example\">link</a> world</p>");
         assert_eq!(out, "Hello bold italic code link world");
+    }
+
+    /// Review of #1935: these ended the program they were read in. On a thread with the usual stack.
+    #[test]
+    fn a_page_nested_without_end_is_read_by_its_words() {
+        for (open, levels) in [("<dl><dd>", 1000), ("<dl><dd>", 3000), ("<div>", 6000), ("<b><table><td>", 2000), ("<ul><li>", 2000), ("<blockquote>", 2000)] {
+            let page = format!("{}Please pay EUR 86.40", open.repeat(levels));
+            let run = move || (readable_text(&page), page_text(&page, 100));
+            let (mail, web) = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(run).unwrap().join().unwrap();
+            assert_eq!((mail.as_str(), web.as_str()), ("Please pay EUR 86.40", "Please pay EUR 86.40"), "{open} {levels}");
+        }
+    }
+
+    /// The deepest that is rendered must fit the same stack, whatever it is made of.
+    #[test]
+    fn the_deepest_page_that_is_rendered_fits_the_stack() {
+        for open in ["<dl><dd>", "<ul><li>", "<blockquote>", "<div>", "<table><tr><td>", "<b><i>", "<ol><li>", "<pre><div>"] {
+            for levels in (60..200).step_by(4) {
+                let page = format!("{}word", open.repeat(levels));
+                let run = move || (readable_text(&page), page_text(&page, 100));
+                std::thread::Builder::new().stack_size(1024 * 1024).spawn(run).unwrap().join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_newsletter_of_tables_in_tables_is_still_rendered() {
+        let (open, close) = ("<table><tr><td>".repeat(12), "</td></tr></table>".repeat(12));
+        let out = readable_text(&format!("{open}<p>One</p><p>Two <a href='https://x.example'>here</a></p>{close}"));
+        assert_eq!(out, "One\n\nTwo here");
+    }
+
+    #[test]
+    fn a_web_page_reads_as_it_did() {
+        let page = "<h1>Title</h1><p>Some words with a <a href='https://x.example/a'>link</a>.</p><ul><li>one</li></ul>";
+        assert_eq!(page_text(page, 100), html2text::from_read(page.as_bytes(), 100));
+    }
+
+    #[test]
+    fn words_about_parts_are_not_parts() {
+        assert!(!too_many_parts("see its content-type: text/plain here\n".repeat(900).as_bytes()));
+        assert!(too_many_parts("x\r\n \tConTent-Type: a\r\n".repeat(501).as_bytes()));
+        assert!(!too_many_parts("Content-Type: a\n".repeat(500).as_bytes()));
     }
 }

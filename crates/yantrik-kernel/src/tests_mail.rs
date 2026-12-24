@@ -4,10 +4,10 @@
 use std::cell::RefCell;
 
 use serde_json::{json, Value};
-use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
+use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal, TextForJudge};
 
 use crate::fake::*;
-use crate::mail::{group_key, to_signal, MailAdapter, Rpc};
+use crate::mail::{group_key, identity, to_signal, MailAdapter, Rpc};
 use crate::pump::{pump, Budget, Stop};
 use crate::{Adapter, Result};
 
@@ -64,6 +64,8 @@ impl Rpc for &Service {
                 self.pending.borrow_mut().retain(|s| !ids.contains(&s.id));
                 json!({ "acked": before - self.pending.borrow().len() })
             }
+            method::TEXT_FOR_JUDGE if params["key"] == identity("mail/acct/INBOX/7/1") => json!({ "status": "text", "subject": MARK, "body": MARK, "cut": false }),
+            method::TEXT_FOR_JUDGE => json!({ "status": "gone", "x": MARK }),
             _ => panic!("not an adapter method"),
         })
     }
@@ -270,4 +272,16 @@ fn the_switch_is_a_call_that_answers_what_the_service_holds() {
     assert!(a.set_enabled(true).unwrap());
     assert!(!a.set_enabled(false).unwrap());
     assert_eq!(svc.asked.borrow()[0].1, json!({ "on": true }));
+}
+
+/// The brain keeps this name for a mail it took long ago: it may never change.
+#[test]
+fn a_mail_is_asked_for_by_the_name_the_brain_keeps() {
+    assert_eq!(identity("mail/acct/INBOX/7/1"), "0bd6ac1772c21ce81b4219241e39ff61");
+    let svc = Service::new(vec![]);
+    let a = MailAdapter::new(&svc);
+    assert!(matches!(a.text_for_judge(&identity("mail/acct/INBOX/7/1")).unwrap(), TextForJudge::Text { cut: false, .. }));
+    assert!(matches!(a.text_for_judge("other").unwrap(), TextForJudge::Gone));
+    let asked = serde_json::to_string(&*svc.asked.borrow()).unwrap();
+    assert!(!asked.contains("acct"), "only the hash is sent: {asked}");
 }

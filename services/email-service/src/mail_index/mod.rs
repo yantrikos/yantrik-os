@@ -1,9 +1,9 @@
 //! The mail adapter (design `work-and-initiative-architecture-2026-12-19.md`, 4.1): a small index
 //! of headers, the people the person has written to, and the `mail.new` signals the shell takes.
-//! It reads and never acts. Off until the shell turns it on. Headers only: no body is ever
-//! stored, and nothing here logs an address, a subject or a header value.
+//! It reads and never acts. Off until the shell turns it on. Headers only: a body is read for one
+//! question of the shell's ([`text`]) and never stored, and nothing here logs an address, a subject or a header value.
 //!
-//! The five methods answer the shell alone; a mind's token is refused on each.
+//! The six methods answer the shell alone; a mind's token is refused on each.
 
 mod auth;
 mod db;
@@ -11,6 +11,7 @@ mod paging;
 mod profiles;
 mod source;
 mod sync;
+mod text;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +28,7 @@ pub use source::{Connector, ImapConnector};
 use sync::AccountView;
 
 pub fn is_adapter_method(m: &str) -> bool {
-    matches!(m, method::ADAPTER_DESCRIBE | method::ADAPTER_SET_ENABLED | method::SYNC | method::PENDING | method::ACK)
+    matches!(m, method::ADAPTER_DESCRIBE | method::ADAPTER_SET_ENABLED | method::SYNC | method::PENDING | method::ACK | method::TEXT_FOR_JUDGE)
 }
 
 /// The refusal for anyone but the shell: a mind's token, another program, or no peer at all.
@@ -129,6 +130,11 @@ impl MailAdapter {
                 let n = db.ack(&ids).map_err(|e| err(format!("mail index: {e}")))?;
                 Ok(json!({ "acked": n }))
             }
+            method::TEXT_FOR_JUDGE => {
+                let key = params["key"].as_str().ok_or(ServiceError { code: -32602, message: "`key` must be text".into() })?;
+                let answer = self.text(key, accounts, resolve)?;
+                serde_json::to_value(answer).map_err(|_| err("the mail's text could not be written as an answer"))
+            }
             _ => Err(err("not an adapter method")),
         }
     }
@@ -189,11 +195,7 @@ impl MailAdapter {
             .iter()
             .map(|a| {
                 let full = resolve(&a.id).map_err(|e| e.message)?;
-                let same = full.id == a.id
-                    && full.email.eq_ignore_ascii_case(&a.email)
-                    && full.imap_server.eq_ignore_ascii_case(&a.imap_server)
-                    && full.imap_port == a.imap_port;
-                Ok(same.then_some(full))
+                Ok(full.is_the_same_mailbox(a).then_some(full))
             })
             .collect();
         let own: Vec<String> = resolved

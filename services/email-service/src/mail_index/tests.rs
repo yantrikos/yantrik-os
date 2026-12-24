@@ -35,6 +35,8 @@ struct World {
     incomplete: Vec<u32>,
     /// Records the server sends for UIDs that were not asked for.
     volunteer: Vec<u32>,
+    /// Whole messages, by UID.
+    raw: HashMap<u32, Vec<u8>>,
     /// Run once, after the last read of a sync (a switch-off in flight).
     after_read: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -95,6 +97,11 @@ impl MailSource for Fake {
     }
     fn sent_mailbox(&mut self) -> Result<Option<String>, String> {
         Ok(Some("Sent".into()))
+    }
+    fn raw(&mut self, uid: u32, most: u32) -> Result<Option<Vec<u8>>, String> {
+        let raw = self.world.lock().unwrap().raw.get(&uid).map(|r| r[..r.len().min(most as usize)].to_vec());
+        self.hook();
+        Ok(raw)
     }
 }
 
@@ -435,11 +442,11 @@ fn a_uidvalidity_change_matches_what_the_server_keeps_stable() {
 // 9
 #[cfg(target_os = "linux")]
 #[test]
-fn a_minds_token_is_refused_on_all_five_methods() {
+fn a_minds_token_is_refused_on_every_method() {
     use yantrik_service_sdk::ServiceHandler as _;
     let handler = crate::EmailHandler::new();
     let mind = yantrik_service_sdk::PeerCred { pid: std::process::id() as i32, uid: 0, gid: 0, the_mind: true };
-    for m in [method::ADAPTER_DESCRIBE, method::ADAPTER_SET_ENABLED, method::SYNC, method::PENDING, method::ACK] {
+    for m in [method::ADAPTER_DESCRIBE, method::ADAPTER_SET_ENABLED, method::SYNC, method::PENDING, method::ACK, method::TEXT_FOR_JUDGE] {
         for peer in [Some(mind), None] {
             let e = handler.handle_from(m, json!({"on": true, "limit": 1, "identities": []}), peer).unwrap_err();
             assert_eq!(e.code, -32001, "{m}: {}", e.message);
@@ -1151,4 +1158,5 @@ fn received_line(by: &str, t: i64) -> String {
     format!("Received: from relay.hostinger.io (relay.hostinger.io [192.0.2.10])\r\n\tby {by} (mx.hostinger.com) with ESMTPS id QUEUEID\r\n\tfor <me@account.example>; {at} (UTC)\r\n")
 }
 
+mod text;
 mod vouch;
