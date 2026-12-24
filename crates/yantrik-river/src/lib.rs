@@ -5,6 +5,8 @@
 //! ([`Day::flow`]), a knot is a thing that is in the record, and what lies ahead of now is faint.
 
 const TAU: f32 = std::f32::consts::TAU;
+pub mod record;
+
 const STRANDS: f32 = 5.0;
 /// The day's length in the river's own measure: midnight is at -HALF, the next one at HALF.
 const HALF: f32 = 10.0;
