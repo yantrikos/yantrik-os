@@ -350,7 +350,8 @@ fn card(n: &Notification) -> NoticeCardData {
         title: crate::notification_sender::one_line(&n.title).into(),
         body: notice::plain(&n.body, notice::MAX_BODY_NEWLINES).into(),
         why: notice_inbox::why_line(n).into(),
-        sender: if mail { Default::default() } else { crate::notifications::sender_line(n).into() },
+        // The OS's own card has no sender to check.
+        sender: if notice.harness.id == notice::OS_HARNESS { Default::default() } else { crate::notifications::sender_line(n).into() },
         family: notice_inbox::family_label(n).into(),
         mail,
         answer_0: answer_at(notice, 0).into(),

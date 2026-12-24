@@ -219,44 +219,6 @@ fn how_long_ago() {
 }
 
 #[test]
-fn on_with_notes_not_shown_yet() {
-    assert_eq!(
-        view(&Status {
-            unseen: Some(4),
-            ..on()
-        })
-        .extra,
-        "4 notes from mail it has not shown you yet"
-    );
-    assert_eq!(
-        view(&Status {
-            unseen: Some(1),
-            ..on()
-        })
-        .extra,
-        "1 note from mail it has not shown you yet"
-    );
-    assert_eq!(
-        view(&Status {
-            unseen: Some(0),
-            ..on()
-        })
-        .extra,
-        "",
-        "nothing to say is not said"
-    );
-    assert_eq!(
-        view(&Status {
-            unseen: None,
-            ..on()
-        })
-        .extra,
-        "",
-        "not known is not said"
-    );
-}
-
-#[test]
 fn on_with_trouble_says_one_plain_line_and_never_a_cause() {
     let v = view(&Status {
         trouble: true,
@@ -308,29 +270,13 @@ fn private_mode_and_lock_say_paused_and_off_still_works() {
     assert_eq!((sheet.confirm, sheet.cancel), ("Turn off", "Keep on"));
 }
 
+/// Walk of 24 December 2026: "No unseen notes will be removed" and "1 note it has not shown you yet" said nothing to
+/// a person, and the second was not true: its card was on the screen.
 #[test]
-fn the_off_sheet_shows_the_count_it_was_given_and_none_when_absent() {
-    assert_eq!(
-        off_sheet(Some(12)),
-        "Turning this off stops mail checks and clears the mail index. 12 unseen notes you haven't acted on will be removed. Your emails and notes you've seen or acted on stay."
-    );
-    assert!(off_sheet(Some(1)).contains("1 unseen note you haven't acted on will be removed."));
-    assert!(off_sheet(Some(0)).contains("No unseen notes will be removed."));
-    let none = off_sheet(None);
-    assert_eq!(
-        none,
-        "Turning this off stops mail checks and clears the mail index. Unseen notes you haven't acted on will be removed. Your emails and notes you've seen or acted on stay."
-    );
-    assert!(
-        !none.chars().any(|c| c.is_ascii_digit()),
-        "no number when the count cannot be read"
-    );
-    let v = view(&Status {
-        sheet: Sheet::TurnOff,
-        sheet_unseen: Some(12),
-        ..on()
-    });
-    assert_eq!(v.sheet_text, off_sheet(Some(12)));
+fn no_sentence_of_the_row_counts_notes() {
+    let v = view(&Status { sheet: Sheet::TurnOff, sheet_unseen: Some(12), unseen: Some(4), ..on() });
+    assert_eq!(v.sheet_text, OFF_SHEET);
+    assert_eq!(v.extra, "");
 }
 
 #[test]
@@ -341,7 +287,7 @@ fn after_off_the_visit_says_what_was_removed_then_the_plain_line() {
             ..Status::off()
         })
         .line,
-        "Off. 12 notes removed."
+        OFF_DONE
     );
     assert_eq!(
         view(&Status {
@@ -349,7 +295,7 @@ fn after_off_the_visit_says_what_was_removed_then_the_plain_line() {
             ..Status::off()
         })
         .line,
-        "Off. 1 note removed."
+        OFF_DONE
     );
     assert_eq!(
         view(&Status {
@@ -357,7 +303,7 @@ fn after_off_the_visit_says_what_was_removed_then_the_plain_line() {
             ..Status::off()
         })
         .line,
-        "Off. No notes removed."
+        OFF_DONE
     );
     assert_eq!(
         view(&Status {

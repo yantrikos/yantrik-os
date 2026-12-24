@@ -191,26 +191,11 @@ fn refusal_line(r: &Refusal) -> String {
     }
 }
 
-/// The off sheet's words. The count is the one the person is shown: absent stays absent.
-pub fn off_sheet(unseen: Option<usize>) -> String {
-    let removal = match unseen {
-        Some(0) => "No unseen notes will be removed.".to_string(),
-        Some(n) => format!(
-            "{} you haven't acted on will be removed.",
-            plural(n, "unseen note", "unseen notes")
-        ),
-        None => "Unseen notes you haven't acted on will be removed.".to_string(),
-    };
-    format!("Turning this off stops mail checks and clears the mail index. {removal} Your emails and notes you've seen or acted on stay.")
-}
+/// The off sheet's words.
+pub const OFF_SHEET: &str = "Yantrik stops checking your mail, takes away the cards about it, and forgets the list of who wrote. Your mail stays as it is.";
 
-/// "Off. 12 notes removed."
-pub fn removed_line(n: usize) -> String {
-    match n {
-        0 => "Off. No notes removed.".to_string(),
-        n => format!("Off. {} removed.", plural(n, "note", "notes")),
-    }
-}
+/// Right after an Off: what went with it.
+pub const OFF_DONE: &str = "Off. The cards about your mail and the list of who wrote are gone.";
 
 /// The row, from the status. The whole of the row's wording is decided here.
 /// What the row says when the note for the cards of mail cannot be written.
@@ -236,7 +221,7 @@ pub fn view(s: &Status) -> View {
             v.cancel = NOT_NOW;
         }
         Sheet::TurnOff => {
-            v.sheet_text = off_sheet(s.sheet_unseen);
+            v.sheet_text = OFF_SHEET.to_string();
             v.confirm = TURN_OFF;
             v.cancel = KEEP_ON;
         }
@@ -285,8 +270,8 @@ pub fn view(s: &Status) -> View {
                 if s.refusal == Some(Refusal::NoAccount) {
                     v.extra.clear();
                 }
-            } else if let Some(n) = s.removed {
-                v.line = removed_line(n);
+            } else if s.removed.is_some() {
+                v.line = OFF_DONE.to_string();
             } else {
                 v.line = OFF.to_string();
             }
@@ -320,12 +305,6 @@ pub fn view(s: &Status) -> View {
                 // One plain line each, never an address: the service's own answer is "some account could not
                 // be checked", so that is all the row can say about trouble.
                 let mut lines: Vec<String> = Vec::new();
-                if let Some(n) = s.unseen.filter(|n| *n > 0) {
-                    lines.push(format!(
-                        "{} from mail it has not shown you yet",
-                        plural(n, "note", "notes")
-                    ));
-                }
                 if s.trouble {
                     lines.push(TROUBLE.to_string());
                 }
