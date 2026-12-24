@@ -64,6 +64,36 @@ pub mod method {
     pub const PENDING: &str = "email.pending";
     /// Settle exactly the named pending signals. The shell only.
     pub const ACK: &str = "email.ack";
+    /// The text of one mail the index knows, named by [`super::mail_key`], for the question whether it is
+    /// worth the person's attention. Answers [`super::TextForJudge`]. The mail stays unread, nothing of it
+    /// is stored or logged. The shell only.
+    pub const TEXT_FOR_JUDGE: &str = "email.text_for_judge";
+}
+
+/// The one-way name of a mail: 128 bits of SHA-256 over a signal's `id`, in hex. The shell keeps this and
+/// never the id, which holds the account and the mailbox.
+pub fn mail_key(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"identity\0");
+    h.update(id.as_bytes());
+    h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The answer to [`method::TEXT_FOR_JUDGE`]. No `Debug`: a mail's text must not end in a log line.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TextForJudge {
+    Text {
+        subject: String,
+        body: String,
+        /// The mail is longer than what was read of it.
+        cut: bool,
+    },
+    /// It cannot be read for sure as the mail the index knows.
+    Gone,
+    /// The adapter is off.
+    Disabled,
 }
 
 /// What mail says while the credential vault is shut, in the one wording the service, the app's

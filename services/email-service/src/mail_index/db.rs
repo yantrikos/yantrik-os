@@ -63,6 +63,16 @@ pub struct Known {
     pub size: u32,
 }
 
+/// Where on the server an indexed message is, and what it must still be there.
+pub struct Located {
+    pub account: String,
+    pub mailbox: String,
+    pub uidvalidity: u32,
+    pub uid: u32,
+    pub message_id: String,
+    pub size: u32,
+}
+
 /// Where a mailbox has been read to. After a UIDVALIDITY change the mailbox is *reconciling*
 /// while `reconcile_below` is above 1: UIDs below it are not yet re-read, `reconciled` counts the
 /// headers read so far, and `horizon` is the internal date below which unmatched mail is not new.
@@ -176,6 +186,23 @@ impl Db {
             )
             .optional()
             .map(|r| r.is_some())
+    }
+
+    /// The indexed message whose id `is` the one looked for, the newest first.
+    pub fn find(&self, is: impl Fn(&str) -> bool) -> rusqlite::Result<Option<Located>> {
+        let mut st = self.conn.prepare(
+            "SELECT account, mailbox, uidvalidity, uid, message_id, size FROM messages WHERE namespace=?1 ORDER BY internal_date DESC",
+        )?;
+        let rows = st.query_map([NAMESPACE], |r| {
+            Ok(Located { account: r.get(0)?, mailbox: r.get(1)?, uidvalidity: r.get(2)?, uid: r.get(3)?, message_id: r.get(4)?, size: r.get(5)? })
+        })?;
+        for row in rows {
+            let m = row?;
+            if is(&id_of(&m.account, &m.mailbox, m.uidvalidity, m.uid)) {
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
     }
 
     /// The indexed messages of a mailbox that are not under `uidvalidity`.
