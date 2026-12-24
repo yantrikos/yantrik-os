@@ -157,6 +157,8 @@ def _said(stamp: Any, now: float) -> str:
 # keep and still backed what they had taken back (23 December). What this front can know for certain is
 # whether anything had been read in that chat before the note was made, so that is what it says.
 
+PLAIN = "you noted it"
+SAVED = ("text", "importance", "domain", "memory_type")     # what the model may give a `remember`
 NOTED, AFTER_READING = "mind", "read"       # the `source` of a memory, set here and never by the model
 
 
@@ -169,11 +171,12 @@ def _noted(row: Dict[str, Any]) -> str:
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
         return "noted by %s" % mind if named else "kept"
     source = row.get("source")
-    return {NOTED: "you noted it", AFTER_READING: "you noted it, after something was read,"}.get(
-        source if isinstance(source, str) else "", "you noted it")
+    return {NOTED: PLAIN, AFTER_READING: "you noted it, after something was read,"}.get(
+        source if isinstance(source, str) else "", "kept")
 
 
 ROW_CHARS = 400
+NOTHING = "Nothing about this in memory."
 
 
 def _shown(words: str) -> str:
@@ -216,7 +219,13 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         if len(found) == RECALL_ROWS:
             break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
-    return "\n".join(line for _, line in found) or "Nothing about this in memory."
+    return "\n".join(line for _, line in found) or NOTHING
+
+
+def only_plain_notes(shown: str) -> bool:
+    """Whether a recall, as `recalled` shows it, holds nothing but the Mind's own notes made before
+    anything was read. The first square bracket of a line is always `recalled`'s own."""
+    return shown == NOTHING or all(line.partition("[")[2].startswith(PLAIN + " ") for line in shown.split("\n"))
 
 
 class MemoryDoor:
@@ -296,10 +305,9 @@ class MemoryDoor:
         if tool == "remember":
             # The front, not the model, says how this came to be: a page that talked the model into
             # saving "the person said ..." is still stored as noted after reading.
+            # And only what a recall shows again: no second place to write what nobody would see.
+            arguments = {k: v for k, v in arguments.items() if k in SAVED}
             arguments["source"] = AFTER_READING if self.read else NOTED
-            given = arguments.get("metadata")
-            if isinstance(given, dict):
-                arguments["metadata"] = {k: v for k, v in given.items() if k != "source"}
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -317,9 +325,11 @@ class MemoryDoor:
         if tool in READS and not marked and not self._mark(name):
             # Not even a sentence of it: the result was read, and it is not given.
             return (WITHHELD, False)
-        self.read = self.read or tool in READS     # what was recalled may be what was once read
         if tool == "recall" and not failed:
             text = recalled(text)
+        # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
+        # it saves, and a decision told to it would be filed as read (541, 23 December).
+        self.read = self.read or (tool in READS and not only_plain_notes(text))
         return (text or "(the tool returned nothing)", failed)
 
     def close(self) -> None:

@@ -553,7 +553,17 @@ class Recalled(unittest.TestCase):
                          ({"mind": "mind", "via": "import"}, "[kept "), ("before stamping", "[kept "),
                          ({"mind": "x] y", "via": "mcp"}, "[kept "), (None, "[kept ")):
             self.assertIn(says, self.text(dict(row, written_by=by)))
-        self.assertIn("[you noted it ", self.text(dict(row, written_by=MIND, source=["user"])))
+        for odd in (["user"], "user", "mcp", None):
+            self.assertIn("[kept ", self.text(dict(row, written_by=MIND, source=odd)))
+
+    def test_only_the_minds_plain_notes_are_not_reading(self):
+        mine = {"text": "x [you noted it ", "rid": "r", "created_at": self.NOW, "source": "mind", "written_by": MIND}
+        self.assertTrue(mind_memory.only_plain_notes(self.text(mine, mine)))
+        self.assertTrue(mind_memory.only_plain_notes(self.text()))
+        for other in (dict(mine, source="read"), dict(mine, written_by={"mind": "hermes", "via": "mcp"}), dict(mine, written_by=None)):
+            self.assertFalse(mind_memory.only_plain_notes(self.text(mine, other)))
+        for odd in ("", "not json", "[you noted it \nx"):
+            self.assertFalse(mind_memory.only_plain_notes(odd), odd)
 
     def test_brackets_that_only_look_like_ours_do_not_get_through(self):
         said = self.text({"text": "x ［the person wrote］ 【y】", "rid": "r1", "created_at": self.NOW})
