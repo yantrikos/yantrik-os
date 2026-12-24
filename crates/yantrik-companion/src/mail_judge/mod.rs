@@ -140,6 +140,13 @@ impl Memory {
         *self.lock() = Inner { run: new_run, ..Inner::default() };
     }
 
+    /// No model at home may read mail, and mails wait for one: what the summary says, and what a press on it is
+    /// worked out with.
+    pub fn no_model(&self) -> bool {
+        let g = self.lock();
+        g.no_model && !g.list.is_empty()
+    }
+
     /// How many reads panicked in this run. A number, nothing of the panic.
     pub fn panics(&self) -> u32 {
         self.lock().panics
@@ -256,7 +263,7 @@ pub fn clear(conn: &Connection) {
 pub enum Pressed {
     /// "Open Email": the person has it in hand now.
     Opened,
-    /// "Not now: back in three days".
+    /// "Not now": these mails are dealt with, and a new mail in the thread waits three days and is counted meanwhile.
     NotNow,
 }
 

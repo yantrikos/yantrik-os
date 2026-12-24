@@ -606,3 +606,15 @@ fn the_sheet_closes_when_the_shell_is_not_in_front() {
     );
     assert!(!sheet_stays_open(Some("Firefox"), "Yantrik"));
 }
+
+/// Round 4: if the note for the cards of mail cannot be written, the row says so, in those words.
+#[test]
+fn a_disk_that_cannot_be_written_is_said_on_the_row() {
+    let mut s = Status::off();
+    assert!(view(&s).extra.is_empty());
+    s.cards_unwritable = true;
+    assert_eq!(view(&s).extra, "Mail cards are off: this computer's disk cannot be written");
+    s.switch = Switch::On;
+    s.running = true;
+    assert_eq!(view(&s).extra, CARDS_UNWRITABLE, "also with the switch on, where the cards are the ones not asked for");
+}

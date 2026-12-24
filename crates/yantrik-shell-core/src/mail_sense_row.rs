@@ -97,6 +97,9 @@ pub struct Status {
     /// or it could not finish.
     pub removed: Option<usize>,
     pub refusal: Option<Refusal>,
+    /// The shell could not write the note that says cards of mail may be showing (or are owed away): it asks for
+    /// no card, and the row says so.
+    pub cards_unwritable: bool,
 }
 
 impl Status {
@@ -120,6 +123,7 @@ impl Status {
             sheet_unseen: None,
             removed: None,
             refusal: None,
+            cards_unwritable: false,
         }
     }
 }
@@ -209,6 +213,9 @@ pub fn removed_line(n: usize) -> String {
 }
 
 /// The row, from the status. The whole of the row's wording is decided here.
+/// What the row says when the note for the cards of mail cannot be written.
+pub const CARDS_UNWRITABLE: &str = "Mail cards are off: this computer's disk cannot be written";
+
 pub fn view(s: &Status) -> View {
     let mut v = View {
         title: TITLE,
@@ -236,6 +243,9 @@ pub fn view(s: &Status) -> View {
     }
     if let Some(r) = s.refusal.as_ref().filter(|r| refusal_holds(r, s)) {
         v.extra = refusal_line(r);
+    }
+    if s.cards_unwritable && v.extra.is_empty() {
+        v.extra = CARDS_UNWRITABLE.to_string();
     }
     // A state that cannot be read: nothing is read from mail. Off can still be pressed; On cannot.
     if !s.readable {

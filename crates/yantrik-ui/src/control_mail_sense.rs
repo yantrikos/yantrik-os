@@ -638,6 +638,7 @@ pub fn row_status(now: i64) -> yantrik_shell_core::mail_sense_row::Status {
     let mut s = row::Status { now, ..row::Status::off() };
     s.private_mode = crate::private_mode::is_on();
     s.locked = crate::session_lock::is_locked();
+    s.cards_unwritable = crate::mail_judge_shell::cards_unwritable();
     let Some(st) = machine().state() else {
         s.readable = false;
         return s;

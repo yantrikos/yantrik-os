@@ -11,6 +11,7 @@ use yantrik_brain::ingest::{take, Authenticated, Labels, Privacy, Sender, Signal
 use super::*;
 
 mod round3;
+mod round4;
 mod wanted_tests;
 
 const RUN: u64 = 5;
@@ -173,7 +174,7 @@ fn copy_text(t: &Text) -> Text {
 }
 
 fn turn(mem: &Memory, c: &Connection, now: f64) -> Wanted {
-    turn_for(mem, RUN, RUN, c, now, &[]).unwrap_or_default()
+    turn_for(mem, RUN, RUN, c, now, &[]).expect("this run, and an agenda that can be read")
 }
 fn pass(mem: &Memory, p: &Fake) {
     work_for(mem, RUN, p)

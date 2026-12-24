@@ -332,9 +332,8 @@ pub fn row_actions(n: &Notification) -> Vec<(&'static str, String)> {
             _ => {}
         }
     }
-    // A card of mail comes back in three days (`mail_judge::DISMISS_HOLD_SECS`): it says so.
-    let not_now = if is_mail_card(n) { "Not now: back in three days" } else { "Not now" };
-    out.push((ROW_NOT_NOW, not_now.to_string()));
+    // "Not now" is the button's whole label, on a card of mail too: nothing promises a day.
+    out.push((ROW_NOT_NOW, "Not now".to_string()));
     out.push((ROW_WHY, "Why you got this".to_string()));
     out
 }
@@ -510,11 +509,14 @@ mod tests {
         assert!(person.to_string().contains("SECRET-MAIL-TITLE") && person.get("mail_cards").is_none(), "the person sees their own cards");
     }
 
+    /// Round 4, 3: "Not now" is the button's whole label, on a card of mail and on any other.
     #[test]
-    fn a_card_of_mail_says_how_long_not_now_is() {
+    fn not_now_is_the_whole_label_and_promises_no_day() {
         let m = mail("1", "mail:0123456789abcdef0123456789abcdef-aa");
-        assert!(row_actions(&m).iter().any(|(i, l)| *i == ROW_NOT_NOW && l == "Not now: back in three days"));
-        assert!(row_actions(&card("2", Attention::Inbox, false)).iter().any(|(i, l)| *i == ROW_NOT_NOW && l == "Not now"));
+        let label = |n: &Notification| row_actions(n).into_iter().find(|(i, _)| *i == ROW_NOT_NOW).map(|(_, l)| l);
+        assert_eq!(label(&m).as_deref(), Some("Not now"));
+        assert_eq!(label(&mail("3", "mailmore-bb")).as_deref(), Some("Not now"));
+        assert_eq!(label(&card("2", Attention::Inbox, false)).as_deref(), Some("Not now"));
     }
 
     #[test]

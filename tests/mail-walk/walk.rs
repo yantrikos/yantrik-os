@@ -83,6 +83,8 @@ struct World {
     interrupted: std::collections::HashSet<String>,
     /// The service cannot write its files.
     disk_bad: bool,
+    /// The agenda cannot be read (its table is out of the way).
+    db_bad: bool,
 }
 
 /// The desktop's mirror (`notifications.rs`, `apply`) as the walk holds it: the poll's `changed` replace by id,
@@ -125,7 +127,7 @@ impl World {
         let path = path.with_extension("json");
         let owed = Owed::new(&std::env::temp_dir().join(format!("mail-walk-owed-{}-{seed}", std::process::id())));
         owed.settle();
-        World { conn, store: Store::open(path.clone()), path, mem: Memory::new(), courier: Courier::new(), owed, run: 100, generation: 1, now: noon(), up: true, off: false, next_mail: 0, rng: Rng(seed), mirror: Mirror::default(), late: Vec::new(), interrupted: Default::default(), disk_bad: false }
+        World { conn, store: Store::open(path.clone()), path, mem: Memory::new(), courier: Courier::new(), owed, run: 100, generation: 1, now: noon(), up: true, off: false, next_mail: 0, rng: Rng(seed), mirror: Mirror::default(), late: Vec::new(), interrupted: Default::default(), disk_bad: false, db_bad: false }
     }
 
     fn mail_comes(&mut self) {
@@ -316,6 +318,19 @@ impl World {
         }
     }
 
+    /// A read of the agenda fails: nothing may be sent, and what shows must not change (an error is not an empty answer).
+    fn agenda(&mut self, bad: bool) {
+        if bad == self.db_bad {
+            return;
+        }
+        self.db_bad = bad;
+        if bad {
+            self.conn.execute_batch("ALTER TABLE mail_told RENAME TO mail_told_away; CREATE TABLE mail_told (x INTEGER)").unwrap();
+        } else {
+            self.conn.execute_batch("DROP TABLE mail_told; ALTER TABLE mail_told_away RENAME TO mail_told").unwrap();
+        }
+    }
+
     fn disk(&mut self, bad: bool) {
         if bad == self.disk_bad {
             return;
@@ -359,6 +374,7 @@ impl World {
             return;
         }
         self.disk(false);
+        self.agenda(false);
         for _ in 0..3 {
             self.tick();
         }
@@ -498,6 +514,19 @@ fn walk(seed: u64, steps: usize) {
                 let bad = w.rng.below(2) == 0;
                 w.disk(bad);
                 "the disk fails or heals"
+            }
+            20 => {
+                // The agenda cannot be read for a few turns: nothing is sent, and nothing that shows changes.
+                let before = w.store.mail_ids();
+                let held_back = std::mem::take(&mut w.late);
+                w.agenda(true);
+                for _ in 0..3 {
+                    w.tick();
+                }
+                assert_eq!(w.store.mail_ids(), before, "step {step}: an error of the database was read as an empty answer");
+                w.agenda(false);
+                w.late = held_back;
+                "the agenda cannot be read"
             }
             _ => {
                 w.now += 300.0;

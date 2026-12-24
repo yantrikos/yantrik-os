@@ -10,7 +10,8 @@
 //!   asking ([`reader`]), and the gateway holds the same rule.
 //! - [`on_think`]: the worker's turn. Writes what a press said, runs `turn` (it makes no call) and has the service show what is wanted: one call, the whole set, if the service has not confirmed it.
 //! - [`off_turn`]: with the switch off, the empty set is sent until the service confirms it.
-//! - [`pressed`]: the UI thread says what the person pressed on a card of mail; the next turn writes it down.
+//! - [`pressed`]: the UI thread says what the person pressed on a card of mail, or on the summary; the next turn
+//!   writes it down.
 //!
 //! **Nothing here starts a task, drafts, sends or changes a mail**, and no word of a mail is kept, logged or
 //! put into an error here: what was read is held by the call that reads it and dropped there.
@@ -34,8 +35,32 @@ const POST_TIMEOUT: Duration = Duration::from_secs(5);
 const ASK_TOKENS: usize = 200;
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// What the person pressed on a card of mail, until the next turn writes it down: `(card key, press)`.
-static PRESSED: Mutex<Vec<(String, Pressed)>> = Mutex::new(Vec::new());
+/// What the person pressed, until the next turn writes it down.
+enum Press {
+    /// A card: its key and the button.
+    Card(String, Pressed),
+    /// The summary's button: its rev. It settles the mails the summary of that rev counted.
+    Summary(String),
+}
+
+static PRESSED: Mutex<Vec<Press>> = Mutex::new(Vec::new());
+/// The note that cards of mail may be showing could not be written: no card is asked for, and Settings says so.
+static UNWRITABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the shell could not write the note for the cards of mail (the row in Settings says so).
+pub fn cards_unwritable() -> bool {
+    UNWRITABLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The switch's own generation, from its state file: it counts the Offs, and a restart does not change it.
+/// `None` when the file cannot be read: nothing is sent then.
+fn generation() -> Option<u64> {
+    crate::control_mail_sense::machine().state().map(|s| s.generation)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
 /// What the service last confirmed it holds (see `mail_judge::sync`): `None` after every start.
 static COURIER: Mutex<Courier> = Mutex::new(Courier::new());
 /// One send at a time, so a set never overtakes the one before it.
@@ -133,13 +158,16 @@ pub(crate) fn work(run: u64) {
 /// The person pressed a button on a card (from the UI thread). Anything but a card of mail is not ours: the
 /// caller has checked it is the desktop's own (a mind's notice cannot wear a mail id, the store refuses it).
 pub fn pressed(notice_id: &str, outcome: Outcome) {
+    if matches!(outcome, Outcome::Ignored) {
+        return;
+    }
+    if let Some(rev) = notice_id.strip_prefix(mail_judge::MAIL_SUMMARY).filter(|r| !r.is_empty() && r.len() <= 16 && r.bytes().all(|b| b.is_ascii_hexdigit())) {
+        held(&PRESSED).push(Press::Summary(rev.to_string()));
+        return;
+    }
     let Some(thread) = notice_id.strip_prefix(mail_judge::MAIL_CARD).and_then(mail_judge::thread_of) else { return };
-    let how = match outcome {
-        Outcome::Opened => Pressed::Opened,
-        Outcome::Dismissed => Pressed::NotNow,
-        Outcome::Ignored => return,
-    };
-    held(&PRESSED).push((thread, how));
+    let how = if matches!(outcome, Outcome::Opened) { Pressed::Opened } else { Pressed::NotNow };
+    held(&PRESSED).push(Press::Card(thread, how));
 }
 
 /// The Think arm's call, after the mail sense's pump and only while the switch is on. Writes what was pressed,
@@ -150,20 +178,31 @@ pub fn on_think(conn: &Connection, now: f64, private: bool, brain: bool) {
     if private || !brain {
         return;
     }
-    for (key, how) in std::mem::take(&mut *held(&PRESSED)) {
-        mail_judge::pressed(conn, &key, how, now);
+    let Some(generation) = generation() else { return };
+    let swept = held(&COURIER).swept().to_vec();
+    for press in std::mem::take(&mut *held(&PRESSED)) {
+        match press {
+            Press::Card(key, how) => drop(mail_judge::pressed(conn, &key, how, now)),
+            Press::Summary(rev) => {
+                let ask = mail_judge::Ask { generation, no_model: mail_judge::MEMORY.no_model(), swept: &swept };
+                drop(mail_judge::pressed_summary(conn, &rev, now, &ask));
+            }
+        }
     }
-    let Some(wanted) = mail_judge::turn(conn, now) else { return };
-    send(wanted, mail_sense::current_run());
+    // A turn that could not read the agenda says nothing: nothing is sent and nothing is confirmed.
+    let Some(wanted) = mail_judge::turn(conn, now, generation, &swept) else { return };
+    send(wanted, generation);
 }
 
-/// With the switch off, the empty set is owed until the service has confirmed it (a marker beside the switch's
-/// state file): the cards of mail are taken away, also after a restart or a service that was down.
+/// With the switch off, the empty set is sent after every Off and once at every start, with or without the
+/// marker, until the service confirms it: the cards of mail are taken away, also after a restart or a service
+/// that was down.
 pub fn off_turn() {
-    if crate::control_mail_sense::mirror() != crate::control_mail_sense::Switch::Off || !owed().is_owed() {
+    if crate::control_mail_sense::mirror() != crate::control_mail_sense::Switch::Off {
         return;
     }
-    send(mail_judge::Wanted::default(), mail_sense::current_run());
+    let Some(generation) = generation() else { return };
+    send(mail_judge::Wanted::default(), generation);
 }
 
 /// The switch went off: what the service last confirmed is no longer known to be true.
@@ -177,7 +216,7 @@ fn owed() -> Owed {
 
 /// One send at a time, on a thread of its own. What the service has not confirmed is sent again at the next
 /// turn: nothing is queued here.
-fn send(wanted: mail_judge::Wanted, run: u64) {
+fn send(wanted: mail_judge::Wanted, generation: u64) {
     let spawned = std::thread::Builder::new().name("yos-mail-card".into()).spawn(move || {
         let Some(_one) = courier() else { return };
         let mut known = held(&COURIER);
@@ -185,13 +224,23 @@ fn send(wanted: mail_judge::Wanted, run: u64) {
             return;
         }
         let on = crate::control_mail_sense::mirror() == crate::control_mail_sense::Switch::On;
+        let empty = wanted.cards.is_empty() && wanted.more.is_none();
         // A card is asked for only while the switch is on, and once the marker that cards may be showing is written.
-        if (!wanted.cards.is_empty() || wanted.more.is_some()) && (!on || !owed().mark()) {
-            return;
+        if !empty {
+            if !on {
+                return;
+            }
+            let wrote = owed().mark();
+            UNWRITABLE.store(!wrote, std::sync::atomic::Ordering::Relaxed);
+            if !wrote {
+                return;
+            }
         }
-        let reply = crate::notice_desk::call(NOTICE_MAIL, mail_judge::sync::params(&wanted), POST_TIMEOUT);
-        if known.answered(&wanted, &reply) && wanted.cards.is_empty() && wanted.more.is_none() && !on {
+        let order = known.order(generation, now_ms());
+        let reply = crate::notice_desk::call(NOTICE_MAIL, mail_judge::sync::params(&wanted, order), POST_TIMEOUT);
+        if known.answered(&wanted, &reply) && empty && !on {
             owed().settle();
+            UNWRITABLE.store(false, std::sync::atomic::Ordering::Relaxed);
         }
     });
     if spawned.is_err() {
