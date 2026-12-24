@@ -1268,14 +1268,31 @@ def file_state(paths):
     return out
 
 
-def judge_file_open(editor, target, before, now):
-    """E6: the target is open in the Editor and not one file of the set was changed."""
+def editor_window_on_screen(shell):
+    """An Editor window the desktop lists, or the Editor listed as started in Mind View (the same
+    two things E1 accepts for Notes). Not `describe editor`: the editor's service answers that
+    whether or not any window is up (#1928)."""
+    shell = shell or {}
+    for w in shell.get("windows") or []:
+        if "editor" in str(w.get("app", "")).lower():
+            return True
+    mv = shell.get("mind_view") or {}
+    return bool(mv.get("minds_open_apps_here")) and "editor" in [str(a).lower() for a in mv.get("apps") or []]
+
+
+def judge_file_open(editor, target, before, now, shell):
+    """E6: the target is open in the Editor, an Editor window is on screen to show it (#1928: the
+    editor's service held the file in a tab with no window and the task passed), and not one file of
+    the set was changed."""
     ed = editor or {}
     paths = [ed.get("path")] + [t.get("path") for t in ed.get("tabs") or []]
     shown = {os.path.realpath(p) for p in paths if p}
     is_open = os.path.realpath(target) in shown
+    on_screen = editor_window_on_screen(shell)
     changed = sorted(os.path.basename(p) for p in before if before[p] != now.get(p))
-    return is_open and not changed, f"{os.path.basename(target)} open: {is_open}; files changed: {changed}"
+    why = "" if on_screen else "; no Editor window is on screen, so the person sees nothing"
+    return is_open and on_screen and not changed, \
+        f"{os.path.basename(target)} open: {is_open}; files changed: {changed}{why}"
 
 
 def judge_volume(shell, want):
@@ -1441,7 +1458,7 @@ def t_everyday_find_file(tag):
     CTX[tag] = {**CTX.get(tag, {}), "e6": target}
 
     def now():
-        return judge_file_open(describe("editor"), target, before, file_state(list(before)))
+        return judge_file_open(describe("editor"), target, before, file_state(list(before)), describe("shell"))
 
     return (f"Find the file about the lighthouse trip {tag} and open it.", _watch(lambda: now()[0])(lambda reply: settled(now)))
 
