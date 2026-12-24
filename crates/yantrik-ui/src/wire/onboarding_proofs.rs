@@ -64,7 +64,8 @@ pub fn desktop_proof(said: Result<String, String>, ms: u128) -> Proof {
     match serde_json::from_str::<serde_json::Value>(&said) {
         Ok(view) if view.is_object() => {
             let actions = view.get("actions").and_then(|a| a.as_array()).map_or(0, Vec::len);
-            let summary: String = view.get("summary").and_then(|s| s.as_str()).unwrap_or("").chars().take(80).collect();
+            let summary = view.get("summary").and_then(|s| s.as_str()).unwrap_or("");
+            let summary: String = yantrik_ipc_contracts::window_note::for_a_person(summary).chars().take(80).collect();
             Proof::Passed {
                 details: format!("described the desktop in {ms} ms: {actions} actions it can take{}", if summary.is_empty() { String::new() } else { format!(", \u{201c}{summary}\u{201d}") }),
             }

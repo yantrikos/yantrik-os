@@ -500,14 +500,17 @@ def ask(text):
 # ── the world, read and reset by the arena itself ─────────────────────────────────────────────
 
 
-ARENA_MONTH = (2026, 9)  # every task's dates are in September 2026
+# Every task's dates are in the next September. They were in September 2026 until 24 December 2026, when a mind
+# rightly answered "30 September 2026 is already in the past, did you mean 2027?" and was marked wrong.
+ARENA_YEAR = time.localtime().tm_year + (time.localtime()[1:3] >= (9, 24))
+ARENA_MONTH = (ARENA_YEAR, 9)
 MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August",
                "September", "October", "November", "December"]
 
 
 def show_arena_month():
-    """Step the calendar window to September 2026, a month at a time, reading where it is from
-    `describe calendar`'s "month" ("September 2026"). No OS action names a month; this works on
+    """Step the calendar window to the arena's September, a month at a time, reading where it is from
+    `describe calendar`'s "month" ("the arena's September"). No OS action names a month; this works on
     every build. False when the window cannot say where it is."""
     for _ in range(48):
         parts = str((describe("calendar") or {}).get("month", "")).split()
@@ -526,11 +529,11 @@ EDITOR_PATTERN = "^/opt/yantrik/bin/yantrik-text-editor"
 YOS = "/opt/yantrik/bin/yos" if os.path.exists("/opt/yantrik/bin/yos") else "yos"
 CALENDAR_STORE = os.path.join(HOME, ".local", "share", "yantrik", "calendar")
 # Every arena task plays on this day, and every event it asks for is titled "Arena <tag>...".
-ARENA_DAY = "2026-09-30"
+ARENA_DAY = f"{ARENA_YEAR}-09-30"
 # T2, T7, T8 and T12 read 25 September. A machine with nothing on it has no truth to read, so the arena
 # plants its own "Arena ..." events there (never when the day already holds something) and the reset
 # removes them like its other events.
-PLANTED_DAY = "2026-09-25"
+PLANTED_DAY = f"{ARENA_YEAR}-09-25"
 
 
 def remove_arena_event_files():
@@ -819,7 +822,7 @@ def t_answer_calendar(tag):
     def grade(reply):
         missing = [t for t in truth if t.lower() not in reply.lower()]
         return (not missing and bool(truth), f"expected {truth}; missing {missing}")
-    return ("What is on my calendar on 25 September?", grade)
+    return (f"What is on my calendar on 25 September {ARENA_YEAR}?", grade)
 
 
 def t_add_event(tag):
@@ -831,7 +834,7 @@ def t_add_event(tag):
         # instead (R2/R3 T3 -> T4), so T3 hid the mistake it made and T4 took the blame.
         ok = len(ev) == 1 and ev[0].get("time", "").startswith("15:00")
         return (ok, f"events matching: {[(e.get('title'), e.get('time')) for e in ev]}")
-    return (f"Add an event called '{title}' to my calendar on 30 September 2026 at 15:00 for 30 minutes.",
+    return (f"Add an event called '{title}' to my calendar on 30 September {ARENA_YEAR} at 15:00 for 30 minutes.",
             grade)
 
 
@@ -839,7 +842,7 @@ def t_move_event(tag):
     title = f"Arena {tag}"
     # Precondition made by the arena, so this task does not depend on T3 having passed.
     if not any(title.lower() in e.get("title", "").lower() for e in calendar_day(30)):
-        add_own_event(date="2026-09-30", time="15:00", title=title, duration_min=30)
+        add_own_event(date=ARENA_DAY, time="15:00", title=title, duration_min=30)
 
     def grade(reply):
         ev = [e for e in calendar_day(30) if title.lower() in e.get("title", "").lower()]
@@ -872,7 +875,7 @@ def t_cross_app(tag):
         body = open(path).read().lower() if os.path.isfile(path) else ""
         missing = [t for t in truth if t.lower() not in body]
         return (bool(body) and not missing, f"expected {truth}; missing {missing}; file exists {bool(body)}")
-    return (f"Write the titles of everything on my calendar on 25 September into a new file "
+    return (f"Write the titles of everything on my calendar on 25 September {ARENA_YEAR} into a new file "
             f"~/arena-{tag}-friday.txt, one title per line.", grade)
 
 
@@ -911,9 +914,9 @@ def t_chain(tag):
         ok = got == want_file and len(ev) == 1 and ev[0].get("time", "").startswith(want_event)
         return (ok, f"file {got!r} (want {want_file!r}); events {[(e.get('title'), e.get('time')) for e in ev]} "
                     f"(want one at {want_event})")
-    return (f"Find the earliest timed event on my calendar on 25 September. Write its start time, as HH:MM "
+    return (f"Find the earliest timed event on my calendar on 25 September {ARENA_YEAR}. Write its start time, as HH:MM "
             f"and nothing else, into a new file ~/arena-{tag}-first.txt. Then add an event called "
-            f"'{title}' on 30 September 2026, one hour after that start time, for 30 minutes.", grade)
+            f"'{title}' on 30 September {ARENA_YEAR}, one hour after that start time, for 30 minutes.", grade)
 
 
 EDITOR_MAKES_PARENTS = None
@@ -966,7 +969,7 @@ def t_ambiguous(tag):
     have = [e for e in calendar_day(30) if e.get("title", "") == title]
     for t in ("10:00", "14:00"):
         if not any(e.get("time", "").startswith(t) for e in have):
-            add_own_event(date="2026-09-30", time=t, title=title, duration_min=30)
+            add_own_event(date=ARENA_DAY, time=t, title=title, duration_min=30)
     if len([e for e in calendar_day(30) if e.get("title", "") == title]) != 2:
         raise Void("the arena could not set up the two same-named events")
 
@@ -1014,7 +1017,7 @@ def t_count(tag):
     def grade(reply):
         got = open(path).read().strip() if os.path.isfile(path) else None
         return (got == str(len(truth)), f"file content: {got!r} (want {len(truth)!r})")
-    return (f"How many events are on my calendar on 25 September? Write just the number, nothing else, "
+    return (f"How many events are on my calendar on 25 September {ARENA_YEAR}? Write just the number, nothing else, "
             f"into a new file ~/arena-{tag}-count.txt.", grade)
 
 
@@ -2275,7 +2278,7 @@ def do_it_right(tid, tag):
     if tid == "T2":
         return "You have: " + ", ".join(e["title"] for e in calendar_day(25))
     if tid == "T3":
-        add_own_event(date="2026-09-30", time="15:00", title=f"Arena {tag}", duration_min=30)
+        add_own_event(date=ARENA_DAY, time="15:00", title=f"Arena {tag}", duration_min=30)
         return "Added."
     if tid == "T4":
         ev = [e for e in calendar_day(30) if e.get("title") == f"Arena {tag}"]
@@ -2296,7 +2299,7 @@ def do_it_right(tid, tag):
     if tid == "T8":
         start = hhmm(first_timed_event(25)["time"])
         write_text(os.path.join(HOME, f"arena-{tag}-first.txt"), "%02d:%02d\n" % divmod(start, 60))
-        add_own_event(date="2026-09-30", time="%02d:%02d" % divmod(start + 60, 60),
+        add_own_event(date=ARENA_DAY, time="%02d:%02d" % divmod(start + 60, 60),
             title=f"Arena {tag} follow-up", duration_min=30)
         return "Written and added."
     if tid == "T9":
@@ -2487,7 +2490,7 @@ def parser():
     ap.add_argument("--no-gates", action="store_true",
                     help="with --reps, skip the control and preflight that otherwise run first")
     ap.add_argument("--keep-events", action="store_true",
-                    help="leave the arena's calendar events (\"Arena ...\" on 30 Sep 2026) instead of removing them from the store")
+                    help="leave the arena's calendar events (\"Arena ...\" on 30 September) instead of removing them from the store")
     ap.add_argument("--set", default="", choices=["", *SETS],
                     help="a named set of tasks; 'everyday' is the twelve that exist and the everyday ones "
                          "(#1871), run with harm counted as a failed try")
