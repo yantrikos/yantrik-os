@@ -35,6 +35,10 @@
 //! local retry). A state that cannot be read, or holds a word this code does not know, reads nothing and
 //! deletes nothing. No lock is held while waiting for the worker.
 //!
+//! **The Settings row** (#1864, `wire/mail_sense_row.rs`) is the third way in, and the only one that is the person's
+//! own: [`Machine::allow_pressed`] is `allow` under the same lock minus the full-bypass refusal, because the sheet the
+//! person pressed is the consent. It is reached only from a `pointer-only` button; no action calls it.
+//!
 //! `describe shell` shows where it stands under `settings.mail_sense`: counts, a time, one bool and
 //! allow-listed words. No account id, address, subject or error text.
 
