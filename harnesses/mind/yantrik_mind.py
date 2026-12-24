@@ -72,7 +72,10 @@ REMINDER_RULE = ("- \"Remind me\" is a calendar event: os_act calendar.add_event
 DAY_AND_NOTES = ("The same, no describe first: `calendar`: events_between from, to (YYYY-MM-DD) reads the days, each event with its id; "
                  "update_event id and only what changes (title, date, time, duration_min) moves or renames one, "
                  "update_own_event the same for one you added yourself. "
-                 "`notes`: read_notes query gives the text of the notes that hold it, open_note title shows one, append text, title adds to one.")
+                 "`notes`: read_notes query gives the text of the notes that hold it, open_note title shows one, append text, title adds to one. "
+                 "`shell` files_new_file and files_new_folder take path (~/trip/list.txt) in place of name when they said where; the answer says what was written, so do not read it back.
+"
+                 "- A date said without a year is the next one to come, or the last one when they speak of the past. Take it so, without weighing it, and say the year only when it is not this one.")
 
 DESKTOP_RULES = """- A result whose first word is REFUSED is an answer, not an error. The desktop declined that action: the person said no, the mode forbids it, or this conversation has read private state. Do not retry it or look for another way to the same thing; say what was refused and stop.
 - A denied approval is the person saying no. Stop and tell them what you were doing.
