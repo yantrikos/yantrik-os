@@ -1,0 +1,57 @@
+//! The only code that writes the window: the model, drawn, for the parts that changed.
+
+use slint::{ComponentHandle as _, Image, Rgba8Pixel, SharedPixelBuffer};
+use yantrik_app::app::Changed;
+use yantrik_app::cx::Cx;
+use yantrik_app::rows;
+
+use crate::command::Command;
+use crate::model::Model;
+use crate::update::{PART_LIST, PART_PICTURE, PART_WORDS};
+use crate::{Resident, ResidentApp, ResidentRow};
+
+pub fn wire(cx: &Cx<Resident>, ui: &ResidentApp) {
+    ui.on_key(cx.cmd2(|name: slint::SharedString, shift: bool| Command::Key { name: name.to_string(), shift }));
+    ui.on_wheel(cx.cmd1(Command::Wheel));
+    ui.on_pressed(cx.cmd2(Command::Press));
+    ui.on_moved(cx.cmd2(Command::Moved));
+    ui.on_released(cx.cmd2(Command::Released));
+    ui.on_choose(cx.cmd1(|i: i32| Command::Choose(i.max(0) as usize)));
+    ui.on_open_pressed(cx.cmd(|| Command::Open));
+    ui.on_focus_changed(cx.cmd1(Command::Focus));
+    let sized = cx.clone();
+    ui.on_resized(move || {
+        let size = sized.ui().window().size();
+        sized.run(Command::Size(size.width as usize, size.height as usize));
+    });
+}
+
+pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
+    if changed.has(PART_PICTURE) {
+        let (w, h) = m.picture_size();
+        if m.pixels().len() == w * h * 4 && m.draws_a_river() {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(m.pixels(), w as u32, h as u32);
+            ui.set_picture(Image::from_rgba8(buffer));
+            ui.set_has_picture(true);
+        } else {
+            ui.set_has_picture(false);
+        }
+    }
+    if changed.has(PART_WORDS) {
+        let words = m.words();
+        ui.set_time(words.time.into());
+        ui.set_sentence(words.sentence.into());
+        ui.set_notice(m.notice().into());
+        ui.set_can_open(m.can_open());
+    }
+    if changed.has(PART_LIST) {
+        let chosen = m.selected();
+        let list: Vec<ResidentRow> = m
+            .list()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (time, line))| ResidentRow { time: time.into(), line: line.into(), chosen: chosen == Some(i) })
+            .collect();
+        rows::set(ui.get_rows(), list, |l| ui.set_rows(l));
+    }
+}

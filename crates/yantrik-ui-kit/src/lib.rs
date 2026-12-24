@@ -694,7 +694,9 @@ mod every_app_is_an_app_window {
     /// header and footer (#1023), which the nested compositor keeps above and below Mind View's
     /// apps. A title bar with minimise, maximise and close would be wrong on a wall, so these are
     /// a bare frameless `Window`, and this list says so instead of the check passing them over.
-    const BARS: &[&str] = &["mind-desk"];
+    /// Resident (#1946) is on it for the same reason in the other direction: its window is the whole
+    /// screen, drawn by the app, with no bar of the OS's over it; Esc and Super leave.
+    const BARS: &[&str] = &["mind-desk", "resident"];
 
     /// Every app's window is the base app window (#256).
     ///

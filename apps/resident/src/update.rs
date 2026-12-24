@@ -1,0 +1,90 @@
+//! The one function that changes the model, and the timer that follows its pace.
+
+use std::time::Duration;
+
+use yantrik_app::effects::Effects;
+use yantrik_app::timers::TimerId;
+use yantrik_app::Refused;
+use yantrik_resident_wire::reader::Heard;
+
+use crate::command::Command;
+use crate::model::{Keyed, Model, Pace};
+use crate::Resident;
+
+pub const TICK: TimerId = TimerId("resident.tick");
+pub const PART_PICTURE: &str = "picture";
+pub const PART_WORDS: &str = "words";
+pub const PART_LIST: &str = "list";
+
+pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Result<(), Refused> {
+    let tick = matches!(command, Command::Tick);
+    match command {
+        Command::Heard(h) => {
+            let day = matches!(h, Heard::Day(_) | Heard::Private | Heard::Closed);
+            m.heard(h);
+            if day {
+                fx.changed(PART_LIST);
+            }
+        }
+        Command::Key { name, shift } => {
+            if m.key(&name, shift) == Keyed::Leave {
+                // Esc and Super: the desktop, at once. Nothing is kept, so nothing waits.
+                fx.exit();
+                return Ok(());
+            }
+            fx.changed(PART_LIST);
+        }
+        Command::Wheel(d) => m.wheel(d),
+        Command::Press(x, y) => m.press(x, y),
+        Command::Moved(x, y) => m.moved(x, y),
+        Command::Released(x, y) => {
+            m.release(x, y);
+            fx.changed(PART_LIST);
+        }
+        Command::Choose(i) => {
+            m.select(i);
+            fx.changed(PART_LIST);
+        }
+        Command::Open => m.open(),
+        Command::Size(w, h) => m.set_size(w, h),
+        Command::Focus(on) => m.focus(on),
+        Command::Private(on) => {
+            // The shell writes its own line; this only makes sure nothing waits for it.
+            if on {
+                m.heard(Heard::Private);
+                fx.changed(PART_LIST);
+            }
+        }
+        Command::Tick => {
+            let now = fx.now();
+            let dt = m.last_tick.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.5));
+            m.last_tick = Some(now);
+            m.advance(dt);
+        }
+    }
+    // A picture is drawn on the timer while it moves, and at once for the person's touch while it is still.
+    if (tick || m.pace() == Pace::Still || m.needs_first_picture()) && m.draw() {
+        fx.changed(PART_PICTURE);
+    }
+    fx.changed(PART_WORDS);
+    follow_pace(m, fx);
+    Ok(())
+}
+
+/// The timer runs only at the pace the model has: none at all when still.
+fn follow_pace(m: &mut Model, fx: &mut Effects<Resident>) {
+    let pace = m.pace();
+    if m.armed == Some(pace) {
+        return;
+    }
+    match pace.period_ms() {
+        Some(ms) => {
+            fx.every(TICK, Duration::from_millis(ms), Command::Tick);
+            if m.armed.map_or(true, |p| p == Pace::Still) {
+                m.last_tick = None;
+            }
+        }
+        None => fx.stop_timer(TICK),
+    }
+    m.armed = Some(pace);
+}

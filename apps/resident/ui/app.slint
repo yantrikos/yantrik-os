@@ -1,0 +1,145 @@
+// Resident: the day as a river of light (#1946). Layout and visual state only; every decision is in src/model.rs.
+import { Theme, ThemeMode, AccentPreset } from "@yantrik-design/theme.slint";
+import { WindowChrome } from "@yantrik-kit/window_chrome.slint";
+import { Reveal } from "@yantrik-kit/reveal.slint";
+import { YButton } from "@yantrik-kit/y_button.slint";
+export { ThemeMode, AccentPreset, WindowChrome, Reveal }
+
+export struct ResidentRow { time: string, line: string, chosen: bool }
+
+// The window is a plain `Window`, full screen and without a frame: it is the whole screen, and Esc or Super leave.
+export component ResidentApp inherits Window {
+    // The picture the river was drawn into: the window's size up to 1280 x 800, scaled up to fill.
+    in property <image> picture;
+    in property <bool> has-picture: false;
+    in property <string> time;
+    in property <string> sentence;
+    in property <string> notice;
+    in property <bool> can-open: false;
+    in property <[ResidentRow]> rows;
+    // The window's size in physical pixels, for the model to choose the size to draw at.
+    out property <int> pixels-wide: Math.round(root.width / 1px * 1);
+    out property <int> pixels-high: Math.round(root.height / 1px * 1);
+
+    callback key(string, bool);
+    callback wheel(float);
+    callback pressed(float, float);
+    callback moved(float, float);
+    callback released(float, float);
+    callback choose(int);
+    callback open-pressed();
+    callback focus-changed(bool);
+    callback resized();
+
+    title: "Resident";
+    full-screen: true;
+    no-frame: true;
+    background: Theme.bg-deep;
+    default-font-family: Theme.font-ui;
+    accessible-role: none;
+    changed width => { root.resized(); }
+    changed height => { root.resized(); }
+
+    if root.has-picture: Image {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        source: root.picture;
+        image-fit: fill;
+        accessible-role: none;
+    }
+
+    // Keys and the hand. The river itself is not a control: its knots are the list at the right, and Enter.
+    keys := FocusScope {
+        width: root.width; height: root.height;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.key("escape", false); return accept; }
+            if (e.text == Key.Meta) { root.key("super", false); return accept; }
+            if (e.text == Key.LeftArrow) { root.key("left", e.modifiers.shift); return accept; }
+            if (e.text == Key.RightArrow) { root.key("right", e.modifiers.shift); return accept; }
+            if (e.text == Key.Home) { root.key("home", false); return accept; }
+            if (e.text == Key.Return) { root.key("enter", false); return accept; }
+            return reject;
+        }
+        changed has-focus => { root.focus-changed(self.has-focus); }
+        TouchArea {
+            scroll-event(e) => { root.wheel((e.delta-y + e.delta-x) / 1px); return accept; }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left) {
+                    if (e.kind == PointerEventKind.down) { root.pressed(self.mouse-x / 1px, self.mouse-y / 1px); }
+                    if (e.kind == PointerEventKind.up) { root.released(self.mouse-x / 1px, self.mouse-y / 1px); }
+                }
+            }
+            moved => { root.moved(self.mouse-x / 1px, self.mouse-y / 1px); }
+        }
+    }
+
+    // The knots as a list, reachable with Tab; choosing one comes closer to it, as a click does.
+    if root.rows.length > 0: Rectangle {
+        x: root.width - 320px - Theme.sp-4; y: Theme.sp-4;
+        width: 320px; height: Math.min(root.height - 220px, 420px);
+        background: Theme.bg-surface.with-alpha(0.72);
+        border-radius: 8px;
+        accessible-role: list;
+        accessible-label: "Knots of today";
+        Flickable {
+            viewport-height: list-col.preferred-height;
+            list-col := VerticalLayout {
+                for row[i] in root.rows: item := FocusScope {
+                    accessible-role: button;
+                    accessible-label: row.time + ". " + row.line;
+                    accessible-action-default => { root.choose(i); }
+                    key-pressed(e) => {
+                        if (e.text == Key.Return || e.text == " ") { root.choose(i); return accept; }
+                        return reject;
+                    }
+                    Rectangle {
+                        height: 34px;
+                        background: row.chosen ? Theme.accent-dim : (item.has-focus ? Theme.bg-elevated : transparent);
+                        border-width: item.has-focus ? 2px : 0px;
+                        border-color: Theme.focus-ring;
+                        HorizontalLayout {
+                            padding-left: Theme.sp-3; padding-right: Theme.sp-3; spacing: Theme.sp-3;
+                            Text { text: row.time; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
+                            Text { text: row.line; color: Theme.text-primary; font-size: Theme.fs-caption; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        }
+                        TouchArea { clicked => { root.choose(i); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // The words at the bottom: the time under the eye, and one sentence. Real text, for the screen reader too.
+    Rectangle {
+        x: 0px; y: root.height - 150px; width: root.width; height: 150px;
+        background: Theme.bg-deep.with-alpha(0.55);
+        VerticalLayout {
+            alignment: end;
+            padding: Theme.sp-5; spacing: Theme.sp-2;
+            Text {
+                text: root.time;
+                color: Theme.text-secondary; font-size: Theme.fs-headline;
+                accessible-role: text; accessible-label: root.time;
+            }
+            HorizontalLayout {
+                spacing: Theme.sp-4;
+                Text {
+                    text: root.sentence;
+                    color: Theme.text-primary; font-size: Theme.fs-title-2;
+                    wrap: word-wrap; horizontal-stretch: 1;
+                    accessible-role: text; accessible-label: root.sentence;
+                }
+                if root.can-open: YButton {
+                    label: "Open";
+                    variant: 0;
+                    clicked => { root.open-pressed(); }
+                }
+            }
+            if root.notice != "": Text {
+                text: root.notice;
+                color: Theme.text-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                accessible-role: text; accessible-label: root.notice;
+            }
+        }
+    }
+}

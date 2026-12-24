@@ -244,7 +244,7 @@ fn days_range(today: NaiveDate) -> (String, String) {
     (format!("{}T00:00:00", today.format("%Y-%m-%d")), format!("{}T23:59:59", last.format("%Y-%m-%d")))
 }
 
-fn fetch_days(today: NaiveDate) -> Result<Vec<CalendarEvent>, String> {
+pub(crate) fn fetch_days(today: NaiveDate) -> Result<Vec<CalendarEvent>, String> {
     // Today through today + 6: seven days, so no day read shares today's weekday. `desk_rows`
     // keeps its own one-day reach.
     let (start_date, end_date) = days_range(today);
