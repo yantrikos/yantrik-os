@@ -830,9 +830,9 @@ impl CompanionService {
         // Additional tools selected dynamically per query via select_tools_for_query().
         // Full tool set discoverable via discover_tools meta-tool.
         let max_perm = parse_permission(&config.tools.max_permission);
-        let judge = crate::judge_route::build_judge(&config.judge, &llm, crate::judge_route::chat_locality(&config.llm));
+        let judge = crate::judge_route::build_judge(&config.judge, &llm, crate::judge_route::chat_locality(&config.llm, llm.is_gateway()));
         let decisions = crate::decisions::Decisions::default();
-        decisions.publish(judge.clone(), &config.judge, false, crate::judge_route::chat_locality(&config.llm));
+        decisions.publish(judge.clone(), &config.judge, false, crate::judge_route::chat_locality(&config.llm, llm.is_gateway()));
         if let Some(j) = &judge {
             let info = j.info();
             tracing::info!(adapter = info.adapter, provider = %info.provider, model = %info.model,
@@ -1216,9 +1216,10 @@ impl CompanionService {
         self.native_core_tools = mode.native_core;
         // A decision model that is the chat model follows it.
         if self.config.judge.kind() == yantrik_companion_core::judge_config::JudgeKind::ChatModel {
-            self.judge = crate::judge_route::build_judge(&self.config.judge, &self.llm, crate::judge_route::chat_locality(&self.config.llm));
-            self.publish_decisions();
+            self.judge = crate::judge_route::build_judge(&self.config.judge, &self.llm, crate::judge_route::chat_locality(&self.config.llm, self.llm.is_gateway()));
         }
+        // Also when it does not: Settings says from this where a chat-model one would send things.
+        self.publish_decisions();
         // The profile logged at start-up is the start-up model's; after a swap (the first run
         // picking a provider) it is this one, and a log that only shows the old one misleads.
         tracing::info!(model = %model_id, profile = %self.capability_profile.summary(), "LLM backend swapped");
@@ -1227,7 +1228,7 @@ impl CompanionService {
     /// Switch the decision model at runtime, from Settings. `None` of a judge is Off: every
     /// caller decides as it would without one.
     pub fn set_judge_config(&mut self, config: yantrik_companion_core::judge_config::JudgeConfig) {
-        self.judge = crate::judge_route::build_judge(&config, &self.llm, crate::judge_route::chat_locality(&self.config.llm));
+        self.judge = crate::judge_route::build_judge(&config, &self.llm, crate::judge_route::chat_locality(&self.config.llm, self.llm.is_gateway()));
         self.config.judge = config;
         self.publish_decisions();
         match &self.judge {
@@ -1347,7 +1348,7 @@ impl CompanionService {
     }
 
     fn publish_decisions(&self) {
-        self.decisions.publish(self.judge.clone(), &self.config.judge, self.incognito, crate::judge_route::chat_locality(&self.config.llm));
+        self.decisions.publish(self.judge.clone(), &self.config.judge, self.incognito, crate::judge_route::chat_locality(&self.config.llm, self.llm.is_gateway()));
     }
 
     /// Buffer a system event for automation matching during think cycles.
