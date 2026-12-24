@@ -200,8 +200,7 @@ fn a_document_too_big_to_draw_is_windowed_read_only_and_kept_whole() {
 fn a_file_opened_with_no_window_on_screen_is_not_said_to_be_shown() {
     let app = yantrik_testing::TestApp::<crate::TextEditor>::start_service();
     let path = super::scratch("no-window").join("trip.txt");
-    std::fs::write(&path, "ferry at nine
-").unwrap();
+    std::fs::write(&path, "ferry at nine\n").unwrap();
     let opened = super::act(&app, "open", serde_json::json!({ "path": path.display().to_string() })).unwrap();
     assert!(opened["no_window"].as_str().unwrap().contains("`open_app` with name `editor`"), "{opened}");
     let shown = super::act(&app, "show", super::none()).unwrap();
