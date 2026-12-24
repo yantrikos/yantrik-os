@@ -30,6 +30,35 @@ impl World for Desk {
     fn volume(&self) -> Option<i64> {
         Some(55)
     }
+    fn may_move_events(&self) -> bool {
+        true
+    }
+}
+
+/// The desk as the shell has it in this step: the switch for moving an event is left at its default.
+struct Shut;
+impl World for Shut {
+    fn now(&self) -> NaiveDateTime { Desk.now() }
+    fn apps(&self) -> Option<Vec<(String, String)>> { Desk.apps() }
+    fn windows(&self) -> Option<Vec<String>> { Desk.windows() }
+    fn notes(&self) -> Option<Vec<String>> { Desk.notes() }
+    fn note_text(&self, t: &str) -> Option<String> { Desk.note_text(t) }
+    fn events(&self) -> Option<Vec<Event>> { Desk.events() }
+    fn volume(&self) -> Option<i64> { Desk.volume() }
+}
+
+/// #1931, step two: moving an event is the next step's. With the switch at its default the sentence
+/// is not this crate's, however plainly it is put, and the rest is untouched.
+#[test]
+fn moving_an_event_is_the_minds_until_the_switch_is_turned_on() {
+    assert!(!Shut.may_move_events(), "the default is off");
+    for said in ["move the dentist to Friday at three", "reschedule the dentist to 30 december", "move market day to 31 december", "move the team sync to Friday at three", "move choir to 30 december", "move the dentist to Tuesday at 9"] {
+        assert_eq!(answer(said, &Shut), Answer::NotMine, "{said}");
+    }
+    assert!(matches!(answer("move the dentist to Friday at three", &Desk), Answer::Do { .. }), "on, it is the same move");
+    for said in ["open notes", "volume 30", "add lunch with Ravi on Saturday at 1", "remind me to call Dana at 5", "what's on tomorrow", "switch to dark mode", "lock my computer"] {
+        assert_eq!(answer(said, &Shut), answer(said, &Desk), "{said}");
+    }
 }
 
 fn d(day: u32) -> NaiveDate {

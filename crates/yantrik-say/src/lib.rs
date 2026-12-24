@@ -12,10 +12,12 @@
 //! message from a program, a mail or a mind; this crate cannot tell them apart.
 
 mod pattern;
+pub mod lane;
+pub mod library;
 pub mod when;
 pub mod words;
 
-use chrono::{Days, NaiveDate, NaiveDateTime, NaiveTime};
+pub use chrono::{Days, NaiveDate, NaiveDateTime, NaiveTime};
 use pattern::Fit;
 use serde_json::{json, Value};
 use words::Pick;
@@ -72,6 +74,12 @@ pub trait World {
     fn events(&self) -> Option<Vec<Event>>;
     /// The output volume now, 0 to 100.
     fn volume(&self) -> Option<i64>;
+    /// Whether a sentence that moves an event is this crate's. Off unless the shell turns it on: the
+    /// move is the next step's (#1931), with a way of its own through the Calendar, and until then
+    /// "move my dentist to Friday" goes to the mind untouched.
+    fn may_move_events(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +292,9 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
             make_event(fit.text("text"), at.date.unwrap_or(now.date()), time, now, Some(0))?
         }
         Do::MoveEvent => {
+            if !world.may_move_events() {
+                return Err(not());
+            }
             let events = world.events().ok_or_else(not)?;
             let names: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
             let i = match words::pick(fit.text("event"), &names) {
