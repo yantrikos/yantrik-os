@@ -365,6 +365,10 @@ pub fn registry<A: App>(core: &Rc<Core<A>>, table: Intents<A>) -> LocalRegistry 
                             crate::service::NO_WINDOW_KEY.into(),
                             Value::String(crate::service::no_window_line(A::ID)),
                         );
+                        // `show` answers from the app, which does not know: nothing was shown.
+                        if fields.get("shown") == Some(&Value::Bool(true)) {
+                            fields.insert("shown".into(), Value::Bool(false));
+                        }
                     }
                 }
                 answer

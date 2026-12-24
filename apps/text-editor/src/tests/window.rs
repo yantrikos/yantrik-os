@@ -193,3 +193,23 @@ fn a_document_too_big_to_draw_is_windowed_read_only_and_kept_whole() {
     let summary = super::summary(&app);
     assert!(summary.contains("19002 lines") && summary.contains("Showing the first"), "{summary}");
 }
+
+/// #1928, on VM 541: the editor's service loaded the file, answered as if it were open for the person,
+/// and `show` answered `shown: true`. Nothing was on the screen.
+#[test]
+fn a_file_opened_with_no_window_on_screen_is_not_said_to_be_shown() {
+    let app = yantrik_testing::TestApp::<crate::TextEditor>::start_service();
+    let path = super::scratch("no-window").join("trip.txt");
+    std::fs::write(&path, "ferry at nine
+").unwrap();
+    let opened = super::act(&app, "open", serde_json::json!({ "path": path.display().to_string() })).unwrap();
+    assert!(opened["no_window"].as_str().unwrap().contains("`open_app` with name `editor`"), "{opened}");
+    let shown = super::act(&app, "show", super::none()).unwrap();
+    assert_eq!(shown["shown"], false, "{shown}");
+    assert!(shown["no_window"].is_string(), "{shown}");
+
+    app.launch_again().expect("the person's launch");
+    let shown = super::act(&app, "show", super::none()).unwrap();
+    assert_eq!(shown["shown"], true, "{shown}");
+    assert!(shown.get("no_window").is_none(), "{shown}");
+}
