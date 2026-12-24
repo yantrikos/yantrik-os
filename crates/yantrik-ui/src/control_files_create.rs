@@ -632,20 +632,31 @@ mod text_tests {
             include_str!("control_files.rs"),
         ]
         .concat();
-        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file"] {
+        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file", "files_find"] {
             assert!(line.contains(name), "{name} is not in the line");
             assert!(shell.contains(&format!("\"{name}\"")), "{name} is not a shell action any more");
         }
-        for arg in ["level", "name", "text"] {
+        // A text file is found, then opened by the editor's own `open {path}`: `files_open` is refused to
+        // a mind for every kind (`agent_verdict`), so the line never names it.
+        assert!(line.contains("`editor`: open path") && !line.contains("files_open"), "{line}");
+        let editor = include_str!("../../../apps/text-editor/src/intents/documents.rs");
+        let open = &editor[editor.find("\"open\",").expect("the editor's open act")..];
+        assert!(open[..open.find("add(").unwrap()].contains("\"path\""), "the editor's `open` takes `path`");
+        assert!(include_str!("../../../crates/yantrik-ipc-contracts/src/framework_apps.rs").contains("\"editor\", \"Editor\""), "`editor` is the editor's surface id");
+        for arg in ["level", "name", "text", "words", "path"] {
             assert!(shell.contains(&format!("Param::text(\"{arg}\")")) || shell.contains(&format!("Param::integer(\"{arg}\")")), "{arg}");
         }
         let notes = include_str!("../../../apps/notes/src/tests/parity.rs");
         assert!(notes.contains("name: \"new_note\"") && notes.contains("(\"title\", true"), "new_note takes a title");
-        let calendar = include_str!("../../../services/calendar-service/src/main.rs");
-        for arg in ["title", "start", "end"] {
-            assert!(calendar.contains(&format!("Param::text(\"{arg}\")")), "add_event {arg}");
+        // `os_act calendar add_event` is the Calendar app's own action: title, date and time, not the
+        // calendar service's start and end (which it refuses).
+        let calendar = include_str!("../../../apps/calendar/src/intents/writing.rs");
+        let declared = &calendar[calendar.find("Action::new(\"add_event\"").expect("calendar add_event")..];
+        let declared = &declared[..declared.find("|a| Ok(Command::Add").unwrap()];
+        for arg in ["title", "date", "time", "reminder_minutes"] {
+            assert!(declared.contains(&format!("(\"{arg}\")")), "add_event {arg}");
         }
-        assert!(calendar.contains("add_event"), "calendar add_event");
+        assert!(line.contains("add_event title, date, time") && !line.contains("start, end"), "{line}");
     }
 }
 

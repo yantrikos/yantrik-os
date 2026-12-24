@@ -10,6 +10,13 @@ use serde_json::Value;
 
 use super::{expand, left_for_others, stat, where_programs_look, HIDDEN_RULE};
 
+/// Whether [`stat`]'s `answer` is a folder an agent may take Files to: there, in the home, outside
+/// the protected places, and a folder. The one decision `open_verdict` (the Files screen, `files_list`)
+/// and the walk of `files_find` both rest on.
+pub fn is_listable_folder(answer: &Value) -> bool {
+    answer["exists"] == Value::Bool(true) && answer["kind"].as_str() == Some("directory")
+}
+
 /// Whether an agent may have the file at `asked` read: in the home, outside its protected
 /// places, there, and a file. `Err` says which of those it is not.
 pub fn may_read_file(asked: &str, home: &Path) -> Result<(), String> {

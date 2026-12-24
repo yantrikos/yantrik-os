@@ -1,0 +1,16 @@
+[package]
+name = "yantrik-file-find"
+version = "0.1.0"
+edition = "2021"
+description = "files_find: the walk that finds file names by words, for the person or a Mind, judged by home_paths at every folder (#1907)"
+
+# No UI and no service: the walk and its rule, so it is built and tested on its own. The shell
+# (crates/yantrik-ui, control_files_find.rs) asks who is calling and gives the walk that answer.
+[dependencies]
+yantrik-ipc-contracts = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -79,26 +79,80 @@ fn not_a_yantrik_app(what: &str) -> String {
     format!("Agents can open files only in Yantrik's own apps; {what} isn't one of them. Nothing was opened.")
 }
 
-/// The verdict for an agent or the Mind opening a file in `handler`, `installed` being the
-/// catalogue. Call it only for a non-person caller.
-pub fn may_open_file(handler: Handler, installed: &[DesktopEntry]) -> Result<(), String> {
+/// The apps whose own surface opens a file by its path, as (program, surface id, act, argument).
+/// The one list a refusal points from; a test holds each to the app's own source.
+pub(crate) const OPENS_BY_PATH: &[(&str, &str, &str, &str)] = &[
+    ("yantrik-text-editor", "editor", "open", "path"),
+    ("yantrik-image-viewer", "image-viewer", "open", "path"),
+    ("yantrik-document-editor", "documents", "open", "path"),
+    ("yantrik-spreadsheet", "spreadsheet", "open", "path"),
+    ("yantrik-presentation", "presentation", "open", "path"),
+];
+
+/// The local file types the browser's `go` opens (`WEB_TYPES` in its `local_files.py`; a test holds
+/// the two together). A type not here, a PDF among them, is refused by `go`, so a Mind is not sent there.
+pub(crate) const BROWSER_GO_TYPES: &[&str] = &[
+    ".html", ".htm", ".xhtml", ".svg", ".txt", ".md", ".css", ".js", ".mjs", ".json", ".map", ".xml", ".csv", ".png",
+    ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".wasm", ".mp3",
+    ".ogg", ".wav", ".mp4", ".webm",
+];
+
+/// Whether the browser's `go` opens a local file named `path`, by its type.
+fn browser_go_opens(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    BROWSER_GO_TYPES.iter().any(|t| lower.ends_with(t))
+}
+
+/// The act a Mind may use in place of a window: surface, act, argument.
+type Way = (&'static str, &'static str, &'static str);
+
+fn way_of(program: &str) -> Option<Way> {
+    OPENS_BY_PATH.iter().find(|(p, ..)| *p == program).map(|(_, s, a, g)| (*s, *a, *g))
+}
+
+/// The one rule: why a Mind is refused a window for `handler`, and the act of its own it may use
+/// instead, if any. Refusing is the first half; nothing here lets a handler through.
+fn decide(handler: Handler, installed: &[DesktopEntry]) -> (String, Option<Way>) {
     match handler {
-        Handler::ImageViewer => Err(no_window_for_minds("yantrik-image-viewer", installed)),
-        Handler::TextEditor => Err(no_window_for_minds("yantrik-text-editor", installed)),
+        Handler::ImageViewer => (no_window_for_minds("yantrik-image-viewer", installed), way_of("yantrik-image-viewer")),
+        Handler::TextEditor => (no_window_for_minds("yantrik-text-editor", installed), way_of("yantrik-text-editor")),
         // mpv follows playlists to other local files and draws subtitle files on screen, so a
         // protected text file would be readable through it. There is no framework video app.
-        Handler::MediaPlayer => Err(not_a_yantrik_app("the media player")),
-        Handler::Browser => Err(not_a_yantrik_app("the browser")),
+        Handler::MediaPlayer => (not_a_yantrik_app("the media player"), None),
+        // The browser app's own `go` holds a local file to `home_paths` and a web type (#1152).
+        Handler::Browser => (not_a_yantrik_app("the browser"), Some(("browser", "go", "url"))),
         Handler::Desktop(id) => {
             let stem = id.trim().strip_suffix(".desktop").unwrap_or(id.trim());
             match installed.iter().find(|e| e.app_id.eq_ignore_ascii_case(stem)) {
-                Some(e) if is_libreoffice(e) => Err(CLOSED_TO_AGENTS.to_string()),
-                Some(e) if is_yantrik_app(e) => Err(no_window_for_minds(&e.app_id, installed)),
-                Some(e) => Err(not_a_yantrik_app(shown(e))),
-                None if OFFICE_NAMES.iter().any(|n| canon(stem).contains(n)) => Err(CLOSED_TO_AGENTS.to_string()),
-                None => Err(not_a_yantrik_app(&format!("`{stem}` (not installed, so what it runs cannot be told)"))),
+                Some(e) if is_libreoffice(e) => (CLOSED_TO_AGENTS.to_string(), None),
+                Some(e) if is_yantrik_app(e) => (no_window_for_minds(&e.app_id, installed), way_of(&e.app_id)),
+                Some(e) => (not_a_yantrik_app(shown(e)), None),
+                None if OFFICE_NAMES.iter().any(|n| canon(stem).contains(n)) => (CLOSED_TO_AGENTS.to_string(), None),
+                None => (not_a_yantrik_app(&format!("`{stem}` (not installed, so what it runs cannot be told)")), None),
             }
         }
+    }
+}
+
+/// The verdict for an agent or the Mind opening a file in `handler`, `installed` being the
+/// catalogue. Call it only for a non-person caller.
+pub fn may_open_file(handler: Handler, installed: &[DesktopEntry]) -> Result<(), String> {
+    Err(decide(handler, installed).0)
+}
+
+/// What a Mind's `files_open` by whole path is told, in one sentence: the act of its own that opens
+/// this file, from the same rule that refuses it, or that the person can open it from Files.
+pub fn refusal_for_path(handler: Handler, installed: &[DesktopEntry], path: &str) -> String {
+    let way = decide(handler, installed).1;
+    // The browser's `go` opens a local file only of the types it lists: for a PDF it is no way.
+    let way = way.filter(|(surface, ..)| *surface != "browser" || browser_go_opens(path));
+    match way {
+        Some((surface, act, arg)) => format!(
+            "files_open opens a window for the person, not for you; to open `{path}` use os_act {surface} `{act}` {arg}={path}"
+        ),
+        None => format!(
+            "files_open opens a window for the person, not for you, and no act of yours opens `{path}`; the person can open it from Files"
+        ),
     }
 }
 

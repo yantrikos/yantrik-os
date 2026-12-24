@@ -57,7 +57,7 @@ pub use stat::stat;
 pub use titles::title_names_a_secret;
 pub use tree::{may_land, may_read_tree};
 pub use walk::Walk;
-pub use verdict::{may_create, may_read_file, may_write_file};
+pub use verdict::{is_listable_folder, may_create, may_read_file, may_write_file};
 pub use writes::{resolve, where_programs_look, HIDDEN_RULE};
 
 /// Places in the home no agent reads or writes: keys, the shell's own configuration and memory,

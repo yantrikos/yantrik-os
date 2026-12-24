@@ -15,6 +15,8 @@ use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
 
 use crate::control_files_cursor as files_cursor;
 use crate::control_files_make::make_here;
+use crate::control_files_find as files_find;
+use crate::control_files_open as files_open;
 use crate::control_files_mind as mind;
 use crate::App;
 
@@ -88,7 +90,7 @@ pub(crate) fn begin_open<B: Browser>(
     let label = browser.label();
     refusals(&label)?;
     if !browser.has_entry(name) {
-        return Err(format!("nothing called `{name}` in {label}"));
+        return Err(crate::control_files_open::not_here(name, &label));
     }
     browser.show_files();
     Ok(())
@@ -193,45 +195,68 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // point; the result says where it went so a caller is not surprised the next describe
             // is not the file browser. A web page, an SVG or a PDF leaves it for the browser
             // window instead (#233), so the description names that too.
-            Action::new("files_open", "Open a file in the current directory (image, text, audio; a web page, SVG or PDF in the browser)")
-                .arg(Param::text("name").describe("A file name shown in the current listing"))
+            Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. A mind is refused for every file, with the act of its own that opens that one")
+                .arg(Param::text("path").describe("The file's whole path: ~/site/index.html or /home/<user>/site/index.html. Touches nobody's screen").optional())
+                .arg(Param::text("name").describe("A whole path as above, or a file name shown in the current listing").optional())
+                .arg(Param::text("parent").describe("The folder `name` is in").optional())
                 .defers(),
             move |args| {
-                if let Some(answer) = files_cursor::intercept("files_open", args) {
-                    return answer;
+                let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+                // A whole path is judged by `control_files_open`; anything else goes to the
+                // Files screen's folder as before, and a Mind's bare name is refused there.
+                let whole = files_open::whole_of(args, &home)?;
+                if whole.is_none() {
+                    if let Some(answer) = files_cursor::intercept("files_open", args) {
+                        return answer;
+                    }
                 }
                 let ui = up(&for_open)?;
                 // The file opens in a window of its own (editor, viewer, mpv, the browser), which
                 // comes up over a waiting card (card_watch). First, so a refusal leaves even the
                 // screen where it was.
                 crate::card_watch::hold_windows("files_open")?;
-                let name = args["name"].as_str().unwrap_or_default().to_string();
-                // The answer names the app the one rule picked for this file, so a caller
-                // learns where it went and not only that it went. `invoke_file_open` runs the
-                // same `classify` on the callback side; asking it here too is the cheap way to
-                // keep the answer and the launch on one rule (#233).
-                let action = crate::mime_dispatch::classify(&name);
-                let app = crate::mime_dispatch::app_name(&action);
-                // Every refusal, and the check that the entry is there, come before the person's
-                // screen is touched: a refused or failed action of a Mind's must not take the
-                // person to Files (the 520 gate, and the review of efafef94, F4). A refusal added
-                // later belongs in the closure.
-                begin_open(&UiBrowser(&ui), &name, |label| {
-                    mind::here(label)?;
-                    // Before anything opens: the person's LibreOffice is closed to a mind (#953).
-                    mind::may_open_in_default_app(&action, &crate::apps::Catalogue::shared().get())?;
-                    // The entry too, links followed: opening puts its contents in a window the
-                    // mind can read back, and a link in the home may lead anywhere.
-                    mind::may_open_entry(label, &name)
-                })?;
-                // Asked on this thread, where the caller is in scope: a mind's app opens in Mind
-                // View on a worker, which can be refused, and the person's desktop is not the
-                // fallback. The answer then waits for the window like `open_app`'s, instead of
-                // saying `opened` for a launch that was refused (PR #582 review, S5).
-                let for_mind = matches!(crate::mind_view::requester_now(), crate::mind_view::Requester::Mind(_));
-                crate::running::clear_launch_failure(&app);
-                ui.invoke_file_open(name.clone().into());
-                let answer = serde_json::json!({ "opened": name, "app": app, "screen": crate::control::screen_name(ui.get_current_screen()) });
+                let for_mind = mind::a_mind_is_calling();
+                // A whole path: every check, then the launch by that path, and the person's
+                // screen is neither read nor moved (a Mind's never is).
+                let (answer, app) = if let Some(whole) = whole {
+                    let action = files_open::check(&whole, for_mind, &home, &crate::apps::Catalogue::shared().get(), &crate::mime_dispatch::MimeDefaults::read())?;
+                    let app = crate::mime_dispatch::app_name(&action);
+                    crate::running::clear_launch_failure(&app);
+                    crate::wire::open_with::launch(&action, &whole.name, &whole.full, if for_mind { None } else { Some(&ui) });
+                    let answer = files_open::answered(&whole, &app, for_mind, || crate::control::screen_name(ui.get_current_screen()).to_string());
+                    (answer, app)
+                } else {
+                    let name = args["name"].as_str().unwrap_or_default().to_string();
+                    // The answer names the app the one rule picked for this file, so a caller
+                    // learns where it went and not only that it went. `invoke_file_open` runs the
+                    // same `classify` on the callback side; asking it here too is the cheap way to
+                    // keep the answer and the launch on one rule (#233).
+                    let action = crate::mime_dispatch::classify(&name);
+                    let app = crate::mime_dispatch::app_name(&action);
+                    // Every refusal, and the check that the entry is there, come before the person's
+                    // screen is touched: a refused or failed action of a Mind's must not take the
+                    // person to Files (the 520 gate, and the review of efafef94, F4). A refusal added
+                    // later belongs in the closure.
+                    begin_open(&UiBrowser(&ui), &name, |label| {
+                        mind::here(label)?;
+                        // Before anything opens: the person's LibreOffice is closed to a mind (#953).
+                        mind::may_open_in_default_app(&action, &crate::apps::Catalogue::shared().get())?;
+                        // The entry too, links followed: opening puts its contents in a window the
+                        // mind can read back, and a link in the home may lead anywhere.
+                        mind::may_open_entry(label, &name)
+                    })?;
+                    // Asked on this thread, where the caller is in scope: a mind's app opens in Mind
+                    // View on a worker, which can be refused, and the person's desktop is not the
+                    // fallback. The answer then waits for the window like `open_app`'s, instead of
+                    // saying `opened` for a launch that was refused (PR #582 review, S5).
+                    crate::running::clear_launch_failure(&app);
+                    ui.invoke_file_open(name.clone().into());
+                    let mut answer = serde_json::json!({ "opened": name, "app": app });
+                    if !for_mind {
+                        answer["screen"] = serde_json::json!(crate::control::screen_name(ui.get_current_screen()));
+                    }
+                    (answer, app)
+                };
                 if !for_mind {
                     return Ok(answer);
                 }
@@ -384,6 +409,20 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             let on_screen = || weak.upgrade().map(|ui| ui.get_file_browser_path().to_string()).unwrap_or_else(|| "~".into());
             files_cursor::list(args, on_screen)
         },
+    );
+    // Names under a folder that hold all the words (#1907): read only, names only, no screen.
+    let surface = surface.action(
+        Action::new(
+            "files_find",
+            "Find files by name: under a folder (the home by default), names that hold all the `words`, any order, \
+             ignoring case, spaces, - and _ and the extension. Newest first, at most 20, each with its whole path \
+             and date (`more` when cut). Hidden folders are not entered; the answer says if a bound on entries or \
+             time stopped it early. Names only, no contents. Then open a text file with the editor's own `open` and the whole `path`",
+        )
+        .risk("safe")
+        .arg(Param::text("words").describe("Part of the name, like \"lighthouse trip\""))
+        .arg(Param::text("path").describe("Where to look: an absolute directory path or ~/…; the home when omitted").optional()),
+        |args| files_find::run(args),
     );
     // The grid/list switch in the toolbar, for a caller. Grid is the folder tiles with their
     // item counts and times and the recent row under them; list is one row per entry.
