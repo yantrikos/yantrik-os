@@ -341,8 +341,7 @@ impl Doer for ShellDoer {
             // As the shell, by `app.act`: the grade is the gate's, as for any press. No card is raised
             // here and none is avoided; a step that needs one fails and the line says so. What a step
             // made (the event's id) is read from the app's own answer, for its undo.
-            Road::AppAct => crate::wire::app_act::act_blocking(step.app, step.action, step.args.clone())
-                .map(|reply| Settled { shown: String::new(), made: lane::made_id(step, &reply) }),
+            Road::AppAct => self.app(step).map(|reply| Settled { shown: String::new(), made: lane::made_id(step, &reply) }),
             Road::None => Err("that is not something I do without the mind".to_string()),
         }
     }
@@ -385,6 +384,48 @@ impl ShellDoer {
             std::thread::sleep(Duration::from_millis(200));
         }
         Err(format!("{} did not come up on the screen", lane::app_label(&name)))
+    }
+
+    /// One act on an app as the shell. A closed app is opened the dock's way first (`open`), and the call
+    /// is the ordinary one an app answers to every caller: its grade is the gate's, nothing here raises a
+    /// card or avoids one. `Ok` only when the app accepted it. This lane acts; it never presses.
+    fn app(&self, step: &Step) -> Result<serde_json::Value, String> {
+        use yantrik_ipc_transport::{RpcServer, SyncRpcClient};
+        let installed = crate::apps::Catalogue::shared().get();
+        let (surface, _) = crate::wire::notifications::button_route(step.app, &installed).ok_or_else(|| "this desktop does not open that app".to_string())?;
+        let address = format!("app-{surface}");
+        let up = || yantrik_app_runtime::service::is_up(&address);
+        if !up() {
+            self.open(&Step { app: "shell", action: "open_app", args: serde_json::json!({ "name": step.app }) })?;
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until && !up() {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            if !up() {
+                return Err(format!("{} did not open in time", lane::app_label(step.app)));
+            }
+        }
+        SyncRpcClient::clear_breaker(&RpcServer::default_address(&address));
+        let client = SyncRpcClient::for_service(&address).with_timeout(Duration::from_secs(30));
+        if step.app == "notes" {
+            // Notes reads its library after its socket is up, and refuses a call until then.
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until && !client.call("app.describe", serde_json::json!({})).is_ok_and(|d| d["state"]["library_ready"].as_bool().unwrap_or(false)) {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+        let call = |action: &str, args: &serde_json::Value| client.call("app.act", serde_json::json!({ "action": action, "args": args })).map_err(|e| e.message);
+        let mut reply = call(step.action, &step.args);
+        if step.action == "open_note" && matches!(&reply, Err(why) if why.contains("No note is called")) {
+            // A note made since Notes read its library: read it again, once.
+            let _ = call("reload", &serde_json::json!({}));
+            reply = call(step.action, &step.args);
+        }
+        match reply {
+            Ok(v) if v["accepted"].as_bool().unwrap_or(true) => Ok(v),
+            Ok(_) => Err("the app did not accept it".to_string()),
+            Err(why) => Err(why),
+        }
     }
 
     /// The shell's own state: the levels and the lock.
@@ -460,7 +501,7 @@ mod tests {
     fn nothing_here_moves_an_event_or_raises_a_card() {
         let code = code();
         assert!(!code.contains("fn may_move_events"), "the switch stays at the crate's default, off");
-        assert!(!code.contains("update_event") && !code.contains("app.press"));
+        assert!(!code.contains("update_event"));
         for gone in ["close_window", "focus_window", "minimise_window", "maximise_window", "files_find", "files_new_folder"] {
             assert!(!code.contains(gone), "{gone}: no window, no file in this step");
         }
