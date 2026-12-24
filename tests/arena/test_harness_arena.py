@@ -227,7 +227,7 @@ class Round2(unittest.TestCase):
         self.replace("add_own_event", lambda **kw: added.append(kw))
         self.assertEqual(arena.ensure_day25("x1"), 2)
         self.assertEqual([(a["date"], a["time"], a["title"]) for a in added],
-                         [("2026-09-25", "09:30", "Arena x1 standup"), ("2026-09-25", "13:00", "Arena x1 lunch")])
+                         [(arena.PLANTED_DAY, "09:30", "Arena x1 standup"), (arena.PLANTED_DAY, "13:00", "Arena x1 lunch")])
         added.clear()
         self.replace("calendar_day", lambda day: [{"title": "Dentist"}])
         self.assertEqual(arena.ensure_day25("x1"), 0)
@@ -235,8 +235,8 @@ class Round2(unittest.TestCase):
 
     def test_the_store_sweep_takes_the_planted_day_too(self):
         with tempfile.TemporaryDirectory() as d:
-            for name, title, start in (("a.json", "Arena x standup", "2026-09-25T09:30"), ("b.json", "Dentist", "2026-09-25T09:30"),
-                                       ("c.json", "Arena x", "2026-09-30T15:00"), ("d.json", "Arena y", "2026-10-01T15:00")):
+            for name, title, start in (("a.json", "Arena x standup", f"{arena.PLANTED_DAY}T09:30"), ("b.json", "Dentist", f"{arena.PLANTED_DAY}T09:30"),
+                                       ("c.json", "Arena x", f"{arena.ARENA_DAY}T15:00"), ("d.json", "Arena y", f"{arena.ARENA_YEAR}-10-01T15:00")):
                 put(os.path.join(d, name), json.dumps({"title": title, "start": start}))
             self.replace("CALENDAR_STORE", d)
             self.assertEqual(arena.remove_arena_event_files(), 2)
