@@ -90,7 +90,13 @@ pub struct River {
     /// A quarter of the width and height: what is out of focus, and the glow.
     soft: Vec<[f32; 4]>,
     spare: Vec<[f32; 4]>,
+    /// Which squares of four by four hold a sharp grain: the others need no work of their own.
+    busy: Vec<bool>,
+    /// The glow, its reflection and the night, at the corners of those squares: as light, and as shown.
+    lit: Vec<[f32; 4]>,
+    shown: Vec<[i32; 4]>,
     shade: Vec<f32>,
+    grit: Vec<i32>,
 }
 
 struct Rng(u32);
@@ -123,6 +129,9 @@ fn flow_at(flow: &[f32; 96], x: f32) -> f32 {
 
 /// How far down the picture the water begins.
 const WATER: f32 = 0.60;
+/// A step of brightness as it is counted here, and the side of the square of grain.
+const ONE: i32 = 1 << 16;
+const GRIT: usize = 64;
 const LEVELS: usize = 1024;
 /// Light above this is as bright as it gets.
 const TOP: f32 = 4.0;
@@ -148,7 +157,22 @@ impl River {
             let v = (i as f32 / LEVELS as f32).powi(2) * TOP;
             (1.0 - (-v * 1.35).exp()).powf(1.0 / 2.0) * 254.0
         });
-        River { w, h, grains, sharp: vec![[0.0; 4]; w * h], soft: vec![[0.0; 4]; quarter], spare: vec![[0.0; 4]; quarter], shade: shade.collect() }
+        let shade: Vec<f32> = shade.collect();
+        // Up to one step of grain, always the same: no bands in the dark.
+        let grit = (0..GRIT * GRIT).map(|_| (r.next() * ONE as f32) as i32).collect();
+        River {
+            w,
+            h,
+            grains,
+            sharp: vec![[0.0; 4]; w * h],
+            soft: vec![[0.0; 4]; quarter],
+            spare: vec![[0.0; 4]; quarter],
+            busy: vec![false; quarter],
+            lit: vec![[0.0; 4]; quarter],
+            shown: vec![[0; 4]; quarter],
+            shade,
+            grit,
+        }
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -158,11 +182,24 @@ impl River {
     /// Draw the day at `seconds` into `out`, four bytes a pixel, red first, all of it opaque.
     pub fn draw(&mut self, day: &Day, eye: Eye, seconds: f32, out: &mut [u8]) {
         assert_eq!(out.len(), self.w * self.h * 4);
-        self.sharp.fill([0.0; 4]);
-        self.soft.fill([0.0; 4]);
+        self.wipe();
         self.scatter(day, eye, seconds);
         self.glow();
         self.develop(out);
+    }
+
+    /// Only what the last picture touched.
+    fn wipe(&mut self) {
+        let qw = self.w / 4 + 1;
+        for (y, row) in self.sharp.chunks_exact_mut(self.w).enumerate() {
+            for (four, busy) in row.chunks_mut(4).zip(&self.busy[(y / 4) * qw..]) {
+                if *busy {
+                    four.fill([0.0; 4]);
+                }
+            }
+        }
+        self.busy.fill(false);
+        self.soft.fill([0.0; 4]);
     }
 
     fn scatter(&mut self, day: &Day, eye: Eye, t: f32) {
@@ -236,6 +273,10 @@ impl River {
             let c = [colour[0] * l, colour[1] * l, colour[2] * l, 0.0];
             if blur < 1.0 {
                 splat(&mut self.sharp, self.w, px, py, c, 1.0 - blur);
+                let (x, y) = (px as usize, py as usize);
+                for (x, y) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
+                    self.busy[(y / 4) * qw + x / 4] = true;
+                }
             }
             // The same light over sixteen times the area.
             let (qx, qy) = (px * 0.25, py * 0.25);
@@ -248,10 +289,13 @@ impl River {
     fn glow(&mut self) {
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
         for (y, row) in self.sharp.chunks_exact(self.w).enumerate() {
-            for (four, q) in row.chunks(4).zip(&mut self.soft[(y / 4) * qw..][..qw]) {
-                for c in four {
-                    for i in 0..4 {
-                        q[i] += c[i] * 0.022;
+            let at = (y / 4) * qw;
+            for ((four, q), busy) in row.chunks(4).zip(&mut self.soft[at..at + qw]).zip(&self.busy[at..at + qw]) {
+                if *busy {
+                    for c in four {
+                        for i in 0..4 {
+                            q[i] += c[i] * 0.022;
+                        }
                     }
                 }
             }
@@ -260,49 +304,89 @@ impl River {
             smooth(&self.soft, &mut self.spare, qw, qh);
             smooth(&self.spare, &mut self.soft, qw, qh);
         }
-    }
-
-    fn develop(&self, out: &mut [u8]) {
-        let qw = self.w / 4 + 1;
-        let scale = (LEVELS * LEVELS) as f32 / TOP;
-        let mut line = vec![[0.0f32; 4]; qw];
-        for (y, (row, to)) in self.sharp.chunks_exact(self.w).zip(out.chunks_exact_mut(self.w * 4)).enumerate() {
-            let (q, f) = (y / 4, (y % 4) as f32 * 0.25);
-            let (a, b) = (&self.soft[q * qw..][..qw], &self.soft[(q + 1).min(self.h / 4) * qw..][..qw]);
-            for (l, (a, b)) in line.iter_mut().zip(a.iter().zip(b)) {
-                for i in 0..4 {
-                    l[i] = a[i] + (b[i] - a[i]) * f;
-                }
-            }
-            // Still, dark water under it: the glow again, upside down and fainter the deeper it is.
-            let deep = y as f32 / self.h as f32 - WATER;
-            if deep > 0.0 {
-                let from = (WATER - deep) * self.h as f32 * 0.25;
-                let (q, f) = (from.max(0.0) as usize, from.max(0.0).fract());
-                let (a, b) = (&self.soft[q * qw..][..qw], &self.soft[(q + 1).min(self.h / 4) * qw..][..qw]);
-                let much = 0.42 * (1.0 - deep * 2.1).max(0.0);
-                for (l, (a, b)) in line.iter_mut().zip(a.iter().zip(b)) {
-                    for i in 0..4 {
-                        l[i] += (a[i] + (b[i] - a[i]) * f) * much;
-                    }
-                }
-            }
-            // The night behind it, a little lighter towards the middle.
+        for y in 0..qh {
+            let deep = (y * 4) as f32 / self.h as f32 - WATER;
+            // The night behind it, a little lighter where the water begins.
             let lift = (-(deep * 4.2).powi(2)).exp();
-            let sky = [0.0012 + 0.0046 * lift, 0.0022 + 0.0074 * lift, 0.0058 + 0.0150 * lift];
-            for (x, (c, px)) in row.iter().zip(to.chunks_exact_mut(4)).enumerate() {
-                let (q, f) = (x / 4, (x % 4) as f32 * 0.25);
-                let (a, b) = (line[q], line[(q + 1).min(qw - 1)]);
-                let grain = ((x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77)).wrapping_mul(0xc2b2_ae3d) as f32 * (1.0 / 4_294_967_296.0);
-                for i in 0..3 {
-                    let v = c[i] + a[i] + (b[i] - a[i]) * f + sky[i];
-                    // Half a step of grain, always the same: no bands in the dark.
-                    px[i] = (self.shade[((v * scale).sqrt() as usize).min(LEVELS)] + grain) as u8;
+            let sky = [0.0012 + 0.0046 * lift, 0.0022 + 0.0074 * lift, 0.0058 + 0.0150 * lift, 0.0];
+            // Still, dark water: the glow again, upside down and fainter the deeper it is.
+            let from = ((WATER - deep.max(0.0)) * self.h as f32 * 0.25).max(0.0);
+            let (above, f) = ((from as usize).min(qh - 1), from.fract());
+            let much = if deep > 0.0 { 0.42 * (1.0 - deep * 2.1).max(0.0) } else { 0.0 };
+            let (a, b) = (&self.soft[above * qw..][..qw], &self.soft[(above + 1).min(qh - 1) * qw..][..qw]);
+            let own = &self.soft[y * qw..][..qw];
+            for (x, (lit, shown)) in self.lit[y * qw..][..qw].iter_mut().zip(&mut self.shown[y * qw..][..qw]).enumerate() {
+                for i in 0..4 {
+                    lit[i] = own[x][i] + sky[i] + (a[x][i] + (b[x][i] - a[x][i]) * f) * much;
                 }
-                px[3] = 255;
+                for i in 0..3 {
+                    shown[i] = (tone(&self.shade, lit[i]) * ONE as f32) as i32;
+                }
             }
         }
     }
+
+    /// In two halves, one on a thread of its own.
+    fn develop(&self, out: &mut [u8]) {
+        let top = self.h / 2;
+        let (a, b) = out.split_at_mut(top * self.w * 4);
+        std::thread::scope(|s| {
+            s.spawn(|| self.rows(0, a));
+            self.rows(top, b);
+        });
+    }
+
+    fn rows(&self, first: usize, out: &mut [u8]) {
+        let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
+        let mut line = vec![[0i32; 4]; qw];
+        for (row, to) in out.chunks_exact_mut(self.w * 4).enumerate() {
+            let y = first + row;
+            let (q, f) = (y / 4, (y % 4) as i32);
+            let next = (q + 1).min(qh - 1);
+            let (a, b) = (&self.shown[q * qw..][..qw], &self.shown[next * qw..][..qw]);
+            for (l, (a, b)) in line.iter_mut().zip(a.iter().zip(b)) {
+                for i in 0..4 {
+                    l[i] = a[i] + (b[i] - a[i]) / 4 * f;
+                }
+            }
+            let grit = &self.grit[(y % GRIT) * GRIT..][..GRIT];
+            for (x, square) in to.chunks_mut(16).enumerate() {
+                let right = (x + 1).min(qw - 1);
+                let grit = &grit[(x * 4) % GRIT..][..4];
+                if self.busy[q * qw + x] {
+                    let (a, b) = (self.lit[q * qw + x], self.lit[q * qw + right]);
+                    let (c, d) = (self.lit[next * qw + x], self.lit[next * qw + right]);
+                    let fy = f as f32 * 0.25;
+                    for (n, px) in square.chunks_exact_mut(4).enumerate() {
+                        let fx = n as f32 * 0.25;
+                        let own = self.sharp[y * self.w + x * 4 + n];
+                        for i in 0..3 {
+                            let (l, r) = (a[i] + (c[i] - a[i]) * fy, b[i] + (d[i] - b[i]) * fy);
+                            let v = tone(&self.shade, own[i] + l + (r - l) * fx);
+                            px[i] = ((v * ONE as f32) as i32 + grit[n] >> 16) as u8;
+                        }
+                        px[3] = 255;
+                    }
+                } else {
+                    let mut v = line[x];
+                    let r = line[right];
+                    let step = [(r[0] - v[0]) / 4, (r[1] - v[1]) / 4, (r[2] - v[2]) / 4];
+                    for (n, px) in square.chunks_exact_mut(4).enumerate() {
+                        for i in 0..3 {
+                            px[i] = (v[i] + grit[n] >> 16) as u8;
+                            v[i] += step[i];
+                        }
+                        px[3] = 255;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How bright a light is shown, 0 to 254.
+fn tone(shade: &[f32], v: f32) -> f32 {
+    shade[((v * ((LEVELS * LEVELS) as f32 / TOP)).sqrt() as usize).min(LEVELS)]
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] {
