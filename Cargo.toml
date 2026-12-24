@@ -67,6 +67,7 @@ members = [
     "crates/yantrik-file-follow",
     # files_find: the walk that finds names by words, judged at every folder (#1907).
     "crates/yantrik-file-find",
+    "crates/yantrik-say",
     # The desktop's icons: what ~/Desktop holds, where each sits, thumbnails and the archive (#1030).
     "crates/yantrik-bench",
     # Installing into a partition beside macOS or Windows without rewriting the table: what
@@ -240,6 +241,7 @@ yantrik-notifications = { path = "frameworks/yantrik-notifications" }
 yantrik-foundation = { path = "frameworks/yantrik-foundation" }
 yantrik-file-follow = { path = "crates/yantrik-file-follow" }
 yantrik-file-find = { path = "crates/yantrik-file-find" }
+yantrik-say = { path = "crates/yantrik-say" }
 yantrik-bench = { path = "crates/yantrik-bench" }
 yantrik-install-target = { path = "crates/yantrik-install-target" }
 yantrik-manifest = { path = "crates/yantrik-manifest" }

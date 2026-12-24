@@ -69,6 +69,21 @@ pub fn mint_for(id: &str, content: &NoteText) -> String {
     mint(&format!("{id}:{}", said(content)))
 }
 
+/// The key for the line `added` that an append put at the end of note `id`, now holding `content`: it opens only for
+/// exactly that text, in that note, as it stands (#1931).
+pub fn mint_for_line(id: &str, content: &NoteText, added: &str) -> String {
+    mint(&format!("{id}:line:{}:{}", said_text(added), said(content)))
+}
+
+/// Whether `key` is the key this app made for the line `added` at the end of `id` holding `content`.
+pub fn opens_for_line(id: &str, content: &NoteText, added: &str, key: &str) -> bool {
+    opens(&format!("{id}:line:{}:{}", said_text(added), said(content)), key)
+}
+
+fn said_text(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Whether `key` is the key this app made for `id` holding `content`.
 pub fn opens_for(id: &str, content: &NoteText, key: &str) -> bool {
     opens(&format!("{id}:{}", said(content)), key)

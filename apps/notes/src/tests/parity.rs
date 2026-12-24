@@ -58,6 +58,7 @@ const BEFORE: &[Golden] = &[
         description: r#"Add text to the end of the note that is open and save it. Nothing already in the note is removed; use `set_content` to replace it instead."#,
         params: &[
             ("text", true, r#"Exactly what to add. It starts on a new line: a newline goes before it unless the note is empty, already ends with one, or the text starts with one."#),
+            ("title", false, r#"The title of the note the text is meant for. If another note is open the call is refused and nothing is written. Leave it out to write to whatever is open."#),
         ],
     },
     Golden {

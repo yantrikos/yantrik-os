@@ -18,6 +18,11 @@ export component ComposerField inherits Rectangle {
     in property <color> text-color: Theme.chat-text;
     in property <color> placeholder-color: Theme.chat-text-2;
     in property <length> font-size: Theme.fs-title-2;
+    // Whether the words in the field were put there by code (`fill`: a card's "Ask", a starter, text `open_lens`
+    // prefilled) and not typed. True from the fill until the person changes the words by typing (`edited`, which
+    // Slint emits for the person's edits and never for code's) or the field is cleared. The direct lane reads it:
+    // words that were filled are never a plain command (#1931).
+    in-out property <bool> filled: false;
     // Whether the cursor is in the field.
     out property <bool> has-focus: input.has-focus;
     out property <bool> has-text: input.text != "";
@@ -34,6 +39,7 @@ export component ComposerField inherits Rectangle {
     public function focus-input() { input.focus(); }
     // Words into the field, nothing sent: the cursor goes to the end for the person to finish them.
     public function fill(words: string) {
+        root.filled = words != "";
         input.text = words;
         input.focus();
         input.set-selection-offsets(words.character-count, words.character-count);
@@ -53,7 +59,10 @@ export component ComposerField inherits Rectangle {
             flick.viewport-y = -top;
         }
     }
-    public function clear() { input.text = ""; }
+    public function clear() {
+        root.filled = false;
+        input.text = "";
+    }
 
     forward-focus: input;
     clip: true;
@@ -74,6 +83,7 @@ export component ComposerField inherits Rectangle {
             single-line: false;
             accessible-role: text-input;
             accessible-label: root.label;
+            edited => { root.filled = false; }
             cursor-position-changed(position) => { root.keep-caret-in-view(position.y); }
             key-pressed(event) => {
                 if (event.text == Key.Escape) {

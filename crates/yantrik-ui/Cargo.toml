@@ -27,6 +27,7 @@ yantrik-chat = { workspace = true }
 yantrik-ml = { workspace = true, features = ["api-llm", "claude-cli"] }
 yantrikdb-core = { workspace = true }
 yantrik-os = { workspace = true }
+yantrik-say = { workspace = true }
 yantrik-ui-slint = { path = "../yantrik-ui-slint" }
 # The desktop's icons: what ~/Desktop holds, where each sits, its thumbnail and the archive (#1030).
 yantrik-bench = { workspace = true }

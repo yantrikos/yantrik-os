@@ -93,3 +93,116 @@ fn describe_publishes_the_take_back_by_name_and_not_as_an_action() {
     assert_eq!(described["take_backs"], json!(["take_back_note"]));
     assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_note"));
 }
+
+// ── #1931, round 3: the line a plain command added to a list ───────────────────────────────────
+
+fn press_line(app: &TestApp<Notes>, args: Value) -> Result<Value, String> {
+    let pending = app.act_as(Call::new("take_back_line", args).pressed().as_the_shell())?;
+    settle(app);
+    pending.settle()
+}
+
+fn text_of(app: &TestApp<Notes>) -> String {
+    super::state(app)["content"].as_str().unwrap_or_default().to_string()
+}
+
+/// An append, and what it answered with.
+fn appended_to(app: &TestApp<Notes>, title: &str, text: &str) -> Value {
+    act(app, "append", json!({ "title": title, "text": text })).expect("appended")
+}
+
+#[test]
+fn an_append_answers_with_the_one_press_that_takes_that_line_back() {
+    let app = started();
+    note(&app, "Shopping list", "- [ ] bread\n");
+    let answer = appended_to(&app, "Shopping list", "- [ ] milk\n");
+    let back = &answer["take_back"];
+    assert_eq!(back["action"], json!("take_back_line"));
+    let args = &back["args"];
+    assert!(args["key"].as_str().is_some_and(|k| k.len() == 64 && k.chars().all(|c| c.is_ascii_hexdigit())));
+    assert_eq!(args["id"], answer["filename"]);
+    assert_eq!(args["added"], json!("- [ ] milk\n"), "exactly what was added, and nothing else");
+}
+
+#[test]
+fn the_press_takes_back_exactly_that_line_and_leaves_the_rest() {
+    let app = started();
+    note(&app, "Shopping list", "- [ ] bread\n");
+    let before = text_of(&app);
+    let answer = appended_to(&app, "Shopping list", "- [ ] milk\n");
+    assert!(text_of(&app).ends_with("- [ ] milk\n"));
+    press_line(&app, answer["take_back"]["args"].clone()).expect("taken back");
+    assert_eq!(text_of(&app), before, "the note is as it was before the line");
+}
+
+#[test]
+fn a_line_is_taken_back_with_the_break_that_was_put_before_it() {
+    let app = started();
+    note(&app, "Plain", "x");
+    act(&app, "set_content", json!({ "text": "# Plain\n\nno final newline" })).unwrap();
+    let before = text_of(&app);
+    let answer = appended_to(&app, "Plain", "milk\n");
+    assert_eq!(answer["take_back"]["args"]["added"], json!("\nmilk\n"));
+    press_line(&app, answer["take_back"]["args"].clone()).expect("taken back");
+    assert_eq!(text_of(&app), before);
+}
+
+#[test]
+fn a_line_that_something_followed_is_not_taken_back() {
+    let app = started();
+    note(&app, "Shopping list", "- [ ] bread\n");
+    let answer = appended_to(&app, "Shopping list", "- [ ] milk\n");
+    appended_to(&app, "Shopping list", "- [ ] eggs\n");
+    let after = text_of(&app);
+    let refused = press_line(&app, answer["take_back"]["args"].clone()).unwrap_err();
+    assert!(refused.contains("changed") || refused.contains("not as"), "it says why: {refused}");
+    assert_eq!(text_of(&app), after, "nothing was removed");
+}
+
+#[test]
+fn a_line_is_not_taken_back_from_another_note_or_with_another_key_or_text() {
+    let app = started();
+    note(&app, "Shopping list", "- [ ] bread\n");
+    let answer = appended_to(&app, "Shopping list", "- [ ] milk\n");
+    let args = answer["take_back"]["args"].clone();
+    let after = text_of(&app);
+    for (what, wrong) in [
+        ("a key of nothing", json!({ "key": "0".repeat(64) })),
+        ("no key", json!({ "key": "" })),
+        ("a longer text than was added", json!({ "added": "- [ ] bread\n- [ ] milk\n" })),
+        ("another file", json!({ "id": "note-other.md" })),
+    ] {
+        let mut a = args.clone();
+        for (k, v) in wrong.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        assert!(press_line(&app, a).is_err(), "{what}");
+        assert_eq!(text_of(&app), after, "{what}: nothing removed");
+    }
+    // Another note open: the press does not reach into this one.
+    note(&app, "Trip", "ferry\n");
+    assert!(press_line(&app, args).is_err());
+}
+
+#[test]
+fn a_line_is_not_taken_back_once_the_person_has_typed_in_the_note() {
+    let app = started();
+    note(&app, "Shopping list", "- [ ] bread\n");
+    let answer = appended_to(&app, "Shopping list", "- [ ] milk\n");
+    app.model(|_| ());
+    // The line was taken back once; the same press again finds the note changed (the line is gone).
+    press_line(&app, answer["take_back"]["args"].clone()).expect("taken back once");
+    assert!(press_line(&app, answer["take_back"]["args"].clone()).is_err(), "and not twice");
+}
+
+#[test]
+fn take_back_line_is_the_shells_alone_and_refused_to_every_caller() {
+    let app = started();
+    note(&app, "Shopping list", "- [ ] bread\n");
+    let answer = appended_to(&app, "Shopping list", "- [ ] milk\n");
+    let args = answer["take_back"]["args"].clone();
+    assert!(app.act("take_back_line", args).is_err(), "`app.act` refuses it");
+    let described = app.describe();
+    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_line"), "not published as an action");
+    assert_eq!(described["take_backs"], json!(["take_back_note"]), "and not a make, so not on the list of takes-back of makes");
+}

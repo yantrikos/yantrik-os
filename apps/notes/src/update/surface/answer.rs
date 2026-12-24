@@ -17,6 +17,17 @@ pub(super) fn answer(m: &Model, expect: Expect, landed: bool, kept: Option<Strin
     let note = || written(m).ok_or_else(|| NOTHING_OPEN.to_string());
     match expect {
         Expect::Written => note(),
+        Expect::Appended { added } => {
+            let mut answer = note()?;
+            // The one press that takes exactly this line back, while the note is as the append left it (#1931).
+            if let (Some(file), Some(current)) = (answer["filename"].as_str(), m.current().filter(|c| !c.unsaved())) {
+                if current.text().ends_with(added.as_str()) {
+                    let key = crate::take_back_key::mint_for_line(file, current.content(), &added);
+                    answer["take_back"] = json!({ "action": "take_back_line", "args": { "id": file, "key": key, "added": added } });
+                }
+            }
+            Ok(answer)
+        }
         Expect::Made => {
             let mut answer = note()?;
             let (id, title) = (answer["filename"].clone(), answer["title"].clone());

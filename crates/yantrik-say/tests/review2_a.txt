@@ -1,0 +1,200 @@
+notes: Shopping list | Trip | Books | Contacts | Playlist | Calendar | Work | To do | Budget | Recipes | Passwords
+# NO add to my: not an item
+add photos to my trip
+add pictures to my trip
+add images to my trip
+add videos to my trip
+add links to my trip
+add bullets to my trip
+add headings to my trip
+add tags to my trip
+add details to my trip
+add dates to my trip
+add numbers to my shopping list
+add checkboxes to my shopping list
+add columns to my budget
+add rows to my budget
+add formatting to my trip
+add structure to my trip
+add emojis to my shopping list
+add reminders to my shopping list
+add tasks to my to do
+add context to my work
+add ideas to my trip
+add suggestions to my trip
+add everyone to my contacts
+add ingredients to my shopping list
+add missing ingredients to my shopping list
+add dinner ingredients to my shopping list
+add suggested items to my shopping list
+add yesterdays receipts to my budget
+add half to my budget
+add 20% to my budget
+add 20 to my budget
+add first item to my shopping list
+add both to my shopping list
+add none to my shopping list
+add some milk to my shopping list
+add encryption to my passwords
+add dana to my contacts
+add music to my playlist
+add songs to my playlist
+add jazz to my playlist
+add dentist to my calendar
+add lunch to my calendar
+add birthdays to my calendar
+add dentist to my calendar friday
+add milk to my shopping list twice
+add milk to my shopping list tomorrow
+add milk to my shopping list please don't
+add milk to my shopping list again
+add milk to my shopping list app
+add milk to my shopping list and trip
+add milk to my shopping list or books
+add milk to my shopping list for Dana
+add milk to my cart
+add milk to my order
+add milk to my coffee
+add milk to my list
+add milk to my note
+add milk to my notes
+add milk to the shopping list
+add milk to our shopping list
+add milk to my husband's shopping list
+add milk to my shopping list on amazon
+add uh milk to my shopping list
+add actually nothing to my shopping list
+add please milk to my shopping list
+add buy milk to my to do
+add call dana to my to do
+add delete files to my to do
+add sum to my budget
+add total to my budget
+add totals to my budget
+add graphs to my budget
+add notes to my trip
+add research to my trip
+add translation to my recipes
+add selection to my trip
+add clipboard to my trip
+add clipboard contents to my trip
+add screenshot to my trip
+add file to my trip
+add quote to my books
+add quotes to my books
+add conversation to my trip
+add chat to my trip
+add answer to my trip
+add results to my trip
+add weather to my trip
+add directions to my trip
+add my flight to my trip
+# NO add to my calendar
+add Dana to my calendar tomorrow at 3 pm
+add recurring standup to my calendar tomorrow at 9 am
+add repeating standup to my calendar tomorrow at 9 am
+add biweekly sync to my calendar tomorrow at 9 am
+add fortnightly sync to my calendar tomorrow at 9 am
+add quarterly review to my calendar tomorrow at 9 am
+add standup weekdays to my calendar tomorrow at 9 am
+add standup mondays to my calendar tomorrow at 9 am
+add attendees to my calendar tomorrow at 9 am
+add zoom link to my calendar tomorrow at 9 am
+add notification to my calendar tomorrow at 9 am
+add alert to my calendar tomorrow at 9 am
+add timer to my calendar tomorrow at 9 am
+add remind me to call Dana to my calendar tomorrow at 9 am
+add phone Dana to my calendar tomorrow at 9 am
+add text Dana to my calendar tomorrow at 9 am
+add sms Dana to my calendar tomorrow at 9 am
+add ring Dana to my calendar tomorrow at 9 am
+add invite Dana to my calendar tomorrow at 9 am
+add invitation for Dana to my calendar tomorrow at 9 am
+add event to my calendar tomorrow at 9 am
+add an event to my calendar tomorrow at 9 am
+add a meeting to my calendar tomorrow at 9 am
+add something to my calendar tomorrow at 9 am
+add the first meeting to my calendar tomorrow at 9 am
+add flight details to my calendar tomorrow at 9 am
+add lunch 30 min to my calendar tomorrow at 1 pm
+add lunch 1h to my calendar tomorrow at 1 pm
+add lunch 1pm to my calendar tomorrow at 1 pm
+add lunch 1-2 to my calendar tomorrow at 1 pm
+add lunch to my calendar tomorrow from 1 pm to 2 pm
+add lunch to my calendar tomorrow at 1 pm for an hour
+add lunch to my calendar tomorrow at 1
+add lunch to my calendar tomorrow 1-2 pm
+add lunch to my calendar at 1 pm
+add lunch to my calendar tomorrow
+add lunch to my calendar next friday at 1 pm
+add lunch to my calendar thursday at 1 pm
+add lunch to my calendar friday or monday at 1 pm
+add lunch to my calendar tomorrow at 1 pm with Dana
+add lunch to my calendar tomorrow at 1 pm utc
+add lunch to my calendar tomorrow at 1 pm london time
+add lunch to my work calendar tomorrow at 1 pm
+add lunch to my calendar tomorrow at 10:30
+add lunch to my calendar tomorrow at noon
+add lunch to Dana's calendar tomorrow at 1 pm
+add cancel lunch to my calendar tomorrow at 1 pm
+add delete lunch to my calendar tomorrow at 1 pm
+add move lunch to my calendar tomorrow at 1 pm
+# NO reminders
+remind me at 5 pm to take the bins out mondays
+remind me at 5 pm to stretch weekdays
+remind me at 5 pm to stretch regularly
+remind me at 5 pm to stretch twice
+remind me at 5 pm to stretch hourly
+remind me at 5 pm to stretch repeatedly
+remind me at 5 pm to stretch fridays
+remind me at 5 pm to stretch weekends
+remind me at 5 pm to stretch nightly
+remind me at 5 pm to stretch fortnightly
+remind me at 5 pm to stretch mon wed fri
+remind me at 5 pm to pack for christmas
+remind me at 5 pm to pack for the 28th
+remind me at 5 pm to pack for 28 dec
+remind me at 5 pm to call Dana around six
+remind me at 5 pm to call Dana half past six
+remind me at 5 pm to call Dana from work
+remind me at 5 pm to avoid calling Dana
+remind me at 5 pm to stop
+remind me at 5 pm to call her
+remind me at 5 pm to do my homework
+remind me at 5 pm to email Ravi
+remind me at 5 pm to open notes
+remind me at 5 pm to lock my computer
+remind me at 5 pm to remind me to eat
+remind me at 5 pm to eat, please
+remind me at 5 pm to eat?
+remind me at 5 pm to what
+remind me at 5 pm to do nothing
+remind me at 5 to eat
+remind me at 5:30 to eat
+remind me at 12 pm to eat
+remind me at noon to eat
+remind me tonight to eat
+remind me tomorrow to eat
+remind me next friday at 5 pm to eat
+remind me thursday at 5 pm to eat
+remind me on 24 december at 5 pm to eat
+remind me on 24 december at 9 am to eat
+remind me every day at 5 pm to eat
+remind me daily at 5 pm to eat
+remind me at 5 pm daily to eat
+remind me at 5 pm sharp to eat
+remind me at 5 pm est to eat
+remind me at 5 pm about eating
+remind Dana at 5 pm to eat
+don't remind me at 5 pm to eat
+never remind me at 5 pm to eat
+why did you remind me at 5 pm to eat
+did you remind me at 5 pm to eat
+remind me at 5 pm and 6 pm to eat
+remind me at 5 pm to 6 pm to eat
+remind me at 5 pm to text Dana I'm late
+remind me at 5 pm to take 2 pills
+remind me at 5 pm to call Dana 555-1234
+remind me at 5 pm to watch the match 8pm
+remind me at 5 pm to watch the match 8
+remind me at 5 pm to watch the match 20:00

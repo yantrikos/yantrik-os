@@ -21,6 +21,7 @@ L0  crates/yantrik-email-text
 L0  crates/yantrik-image-core
 L0  crates/yantrik-file-follow
 L0  crates/yantrik-file-find
+L0  crates/yantrik-say
 L0  crates/yantrik-bench
 L0  crates/yantrik-photos
 L0  crates/yantrik-ocr-client

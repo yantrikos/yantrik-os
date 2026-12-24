@@ -309,10 +309,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 "Create a file in the current directory, empty or holding `text`. Answers `created` or \
                  `existed` (already there, left untouched and never overwritten), with the absolute \
                  path and its `kind`. With `text` it is a new text file only: inside the home, not \
-                 hidden, not a link, and never one that starts by itself",
+                 hidden, not a link, and never one that starts by itself. When the person said where, give \
+                 `path`; folders to it that are missing are made too (`made_folders`)",
             )
             .arg(Param::text("text").describe("What to write into the new file (UTF-8, up to 256 KiB); left out, the file is empty").optional())
-            .arg(Param::text("name").describe("The new file's name; in the folder you are in, or in `parent`").optional())
+            .arg(Param::text("name").describe("The new file's name, when no place was said: it goes into the folder you are in (home, until `files_go`), or into `parent`").optional())
             .arg(Param::text("path").describe("The file to make, e.g. /home/user/a/b.txt. With `name`, the folder to make it in. Touches nobody's screen").optional())
             .arg(Param::text("parent").describe("The folder to make `name` in. Touches nobody's screen").optional()),
             move |args| make_here(&for_file, args, false),
