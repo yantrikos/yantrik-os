@@ -95,8 +95,8 @@ struct Inner {
 pub struct Memory(Mutex<Inner>);
 
 impl Memory {
-    pub const fn new() -> Memory {
-        Memory(Mutex::new(Inner { run: 0, list: Vec::new(), kept: HashMap::new(), server: HashMap::new(), model: HashMap::new() }))
+    pub fn new() -> Memory {
+        Memory(Mutex::new(Inner::default()))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -134,7 +134,7 @@ impl Default for Memory {
 }
 
 /// The shell's one memory.
-pub static MEMORY: Memory = Memory::new();
+pub static MEMORY: std::sync::LazyLock<Memory> = std::sync::LazyLock::new(Memory::new);
 
 /// The run ended: [`crate::mail_sense::forget`] calls this with the new run.
 pub(crate) fn forgot(new_run: u64) {

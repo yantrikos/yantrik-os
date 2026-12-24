@@ -314,6 +314,8 @@ fn a_model_that_failed_or_was_unusable_is_asked_once_more_and_no_model_is_not_re
         put(&c, vec![sig("a", "g1", Sender::Known)]);
         p.answers(vec![first, Ans::Said(r#"{"asks":"reply","sure":1}"#.into())]);
         round(&mem, &c, &p, noon());
+        assert_eq!(entry(&c, "g1").state, State::WaitingModel, "not told yet: it is asked again at the next pass");
+        round(&mem, &c, &p, noon() + 1.0);
         assert_eq!((p.questions(), entry(&c, "g1").title.as_str()), (2, "Someone you write to asks you something"), "the second try answers");
     }
     for bad in [vec![Ans::Failed, Ans::Failed], vec![Ans::Said("x".into()), Ans::Said("{}".into())]] {
@@ -321,7 +323,9 @@ fn a_model_that_failed_or_was_unusable_is_asked_once_more_and_no_model_is_not_re
         let (mem, p) = (Memory::new(), Fake::new());
         put(&c, vec![sig("a", "g1", Sender::Known)]);
         p.answers(bad);
-        let told = round(&mem, &c, &p, noon());
+        let mut told = round(&mem, &c, &p, noon());
+        told.extend(round(&mem, &c, &p, noon() + 1.0));
+        told.extend(round(&mem, &c, &p, noon() + 2.0));
         assert_eq!(p.questions(), 2, "once, and once more");
         assert_eq!(store::reason_of(&c, entry(&c, "g1").id).as_deref(), Some("No AI you allow for your mail read it."));
         assert!(cards(&told).is_empty());
@@ -358,7 +362,8 @@ fn twenty_are_held_ten_are_read_in_a_pass_and_the_oldest_come_first() {
     pass(&mem, &p);
     assert_eq!((p.reads(), mem.held()), (PER_PASS, (HELD, PER_PASS)));
     let told = turn(&mem, &c, noon());
-    assert_eq!(told.len(), 8 .min(PER_PASS), "the first ten, oldest first, are told (the known are allowed 8 cards)");
+    assert_eq!(cards(&told).len(), 8, "the first ten, oldest first, are judged; the known are allowed 8 cards");
+    assert!(matches!(told.last(), Some(Told::More { title, .. }) if title == "2 more mails"), "{told:?}");
     for i in 0..PER_PASS {
         assert_eq!(entry(&c, &format!("g{i:02}")).state, State::WaitingPerson, "g{i:02}");
     }
