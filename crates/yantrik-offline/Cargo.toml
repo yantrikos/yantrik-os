@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-offline"
+version = "0.1.0"
+edition = "2021"
+description = "What a mind's answer says when this machine has no network, decided without the shell"
+
+# No dependencies: the shell and the gateway use the one rule.
+[dependencies]
