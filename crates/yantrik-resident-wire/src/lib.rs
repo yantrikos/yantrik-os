@@ -11,6 +11,7 @@
 
 pub mod host;
 pub mod reader;
+pub mod shell;
 mod wire;
 
 /// A line is never longer than this (bytes, without its newline).
@@ -26,3 +27,5 @@ pub const VERSION: u32 = 1;
 mod host_tests;
 #[cfg(test)]
 mod reader_tests;
+#[cfg(test)]
+mod shell_tests;

@@ -131,3 +131,10 @@ fn it_reads_no_file_opens_no_socket_and_draws_no_example_day() {
     }
     assert!(!prod.contains("Standup") && !prod.contains("example"), "no example data in the app");
 }
+
+#[test]
+fn it_has_no_action_at_all_which_is_why_it_has_no_kinds_to_declare() {
+    let d = TestApp::<Resident>::start().describe();
+    let none = d["actions"].as_array().map_or(true, |a| a.iter().all(|x| x["name"] == "present" || x["shell_only"] == true));
+    assert!(none, "an action would need a kind (and Resident off NOT_YET_DECLARED): {}", d["actions"]);
+}

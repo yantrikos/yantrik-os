@@ -73,11 +73,12 @@ impl ActionKind {
 
 /// The surfaces whose tables have not declared kinds yet, by the id they publish (`describe`'s `app`). Notes, Email
 /// and Calendar have declared and are not here; the other apps of the framework are, with the shell and the
-/// surfaces that are not Rust apps. Only ever shrinks (see the module).
+/// surfaces that are not Rust apps. Only ever shrinks (see the module). `resident` (#1946) is on it because it has no
+/// action at all: no table to declare kinds for, and a change to the table would take it off.
 pub const NOT_YET_DECLARED: &[&str] = &[
     "arcade", "blender", "browser", "containers", "documents", "download-manager", "editor", "image-viewer",
-    "mind-desk", "music", "network", "notifications", "presentation", "shell", "snippets", "spreadsheet",
-    "studio", "system-monitor", "terminal", "weather",
+    "mind-desk", "music", "network", "notifications", "presentation", "resident", "shell", "snippets",
+    "spreadsheet", "studio", "system-monitor", "terminal", "weather",
 ];
 
 /// The kind of `action` of surface `app`, as its `describe` actions publish it: `None` for a surface on

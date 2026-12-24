@@ -43,6 +43,7 @@ pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     secret_app("yantrik-network-manager", "network", "Network"),
     app("yantrik-notes", "notes", "Notes"),
     app("yantrik-presentation", "presentation", "yPresent"),
+    app("yantrik-resident", "resident", "Resident"),
     secret_app("yantrik-snippet-manager", "snippets", "Snippets"),
     app("yantrik-spreadsheet", "spreadsheet", "ySheets"),
     app("yantrik-studio", "studio", "Studio"),
