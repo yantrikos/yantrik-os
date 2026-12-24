@@ -291,6 +291,16 @@ class Prompt(Rig):
         for gone in ("consolidat", "improves its own", "while you are away"):
             self.assertNotIn(gone, text)
 
+    def test_the_beginning_is_called_fixed_and_is(self):
+        mind = self.front()
+        for n, text in enumerate(("my dentist is Asha", "and what is on tomorrow")):
+            turn, _ = self.turn(text, context='{"time": "09:4%d", "notes": ["export finished"]}' % n)
+            mind.answer(turn)
+        firsts = [r["messages"][0] for r in self.provider.requests]
+        self.assertEqual({m["content"] for m in firsts}, {yantrik_mind.system_text()}, "nothing of the person's in it")
+        self.assertTrue(all(sum(m["role"] == "system" for m in r["messages"]) == 1 for r in self.provider.requests))
+        self.assertTrue(all(h["X-Yantrik-Beginning"] == "fixed" for h in self.provider.headers))
+
     def test_every_act_the_prompt_names_is_one_the_apps_have_with_those_arguments(self):
         # Told and not looked up (DAY_AND_NOTES), so a renamed action must fail here and not on a desktop.
         root = Path(__file__).resolve().parents[2]

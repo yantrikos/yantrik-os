@@ -1,5 +1,5 @@
-//! What is read ahead, where to, and what a question does meanwhile. No network: a name that has to be looked up is
-//! never asked for here.
+//! What is read ahead, for whom, where to, and what a question does meanwhile. No network: a name that has to be
+//! looked up is never asked for here.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ const NOW: Duration = Duration::ZERO;
 
 fn chat(model: &str) -> Value {
     json!({
-        "model": model, "stream": true, "stream_options": { "include_usage": true }, "tool_choice": "auto",
+        "model": model, "stream": true, "stream_options": { "include_usage": true }, "tool_choice": "auto", "prediction": "A-FIELD",
         "messages": [
             { "role": "system", "content": "RULES" },
             { "role": "user", "content": "MY-WORDS" },
@@ -30,6 +30,16 @@ fn target(base_url: &str, local: bool, key: Option<&str>) -> Target {
     }
 }
 
+fn mind() -> Grant {
+    Grant { harness: MIND.into(), private_context: true }
+}
+
+fn from(token: &str, model: &str, says: Option<&str>) -> Request {
+    let mut r = request("POST", "/v1/chat/completions", Some(token), chat(model));
+    r.headers.extend(says.map(|s| (HEADER.to_string(), s.to_string())));
+    r
+}
+
 #[test]
 fn only_the_rules_and_the_tools_are_read_ahead_for_one_token() {
     let b: Value = serde_json::from_slice(&beginning(&chat("m")).unwrap()).unwrap();
@@ -37,10 +47,12 @@ fn only_the_rules_and_the_tools_are_read_ahead_for_one_token() {
     assert_eq!(b["tools"], chat("m")["tools"], "the tools shape what the model reads first");
     assert_eq!((&b["max_tokens"], &b["stream"]), (&json!(1), &json!(false)));
     let said = b.to_string();
-    for not in ["MY-WORDS", "ITS-ANSWER", "A-RESULT", "tool_choice", "stream_options"] {
+    for not in ["MY-WORDS", "ITS-ANSWER", "A-RESULT", "A-FIELD", "tool_choice", "stream_options"] {
         assert!(!said.contains(not), "{not}");
     }
     assert!(beginning(&json!({ "messages": [{ "role": "user", "content": "hi" }] })).is_none(), "nothing to read ahead");
+    let two = json!({ "messages": [{ "role": "system", "content": "RULES" }, { "role": "system", "content": "a memory" }, { "role": "user", "content": "hi" }] });
+    assert!(beginning(&two).is_none(), "a second system text is something else");
     assert!(beginning(&json!({ "messages": [{ "role": "system", "content": "x".repeat(LONGEST) }] })).is_none());
 }
 
@@ -57,68 +69,77 @@ fn home_is_told_by_the_account_or_by_a_keyless_address() {
     }
 }
 
+/// Through the gateway's own door, with the one memory: this test alone uses the Mind's name there.
 #[test]
-fn the_beginning_of_the_last_request_is_sent_again_to_the_same_model_at_home() {
-    let (g, echo, _, _) = gateway(false);
-    // A mind of this test's own: the one memory is the whole process's.
-    let reader = crate::tokens::mint().unwrap();
-    g.tokens.register(&reader, Grant { harness: "reader".into(), private_context: false }).unwrap();
-    let ahead = Ahead::default();
-    assert!(!g.read_ahead_of(&ahead, "reader", NOW), "nothing was asked yet");
-    assert_eq!(answer(&g, &request("POST", "/v1/chat/completions", Some(&reader), chat("home/qwen3:8b"))).0, 200);
-    assert!(SHARED.held().contains_key("reader"), "a real request is remembered");
-    let s = SHARED.held()["reader"].clone();
-    ahead.held().insert("reader".into(), s);
-    assert!(!g.read_ahead_of(&ahead, "reader", STILL_THERE), "read a moment ago: it is still there");
-    assert!(g.read_ahead_of(&ahead, "reader", NOW));
+fn the_minds_fixed_beginning_is_read_ahead_and_nobody_elses() {
+    let (g, echo, pi, token) = gateway(false);
+    let home = "home/qwen3:8b";
+    assert!(!g.read_ahead_of(&SHARED, MIND, NOW), "nothing was asked yet");
+    // Pi says the word too, and is not believed; the Mind does not say it, or says another.
+    for (t, says) in [(&pi, Some(FIXED)), (&token, None), (&token, Some("mine"))] {
+        assert_eq!(answer(&g, &from(t, home, says)).0, 200);
+        assert!(!g.read_ahead_of(&SHARED, MIND, NOW) && !g.read_ahead_of(&SHARED, "pi", NOW), "{says:?}");
+    }
+    assert_eq!(answer(&g, &from(&token, home, Some(FIXED))).0, 200);
+    let asked = echo.sent().len();
+    assert!(!g.read_ahead_of(&SHARED, MIND, STILL_THERE), "read a moment ago: it is still there");
+    assert!(g.read_ahead_of(&SHARED, MIND, NOW));
     let sent = echo.sent();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].0, sent[0].0, "the same place");
-    assert_eq!(sent[1].2["model"], sent[0].2["model"]);
-    assert_eq!(sent[1].2["tools"], sent[0].2["tools"]);
-    assert!(!sent[1].2.to_string().contains("MY-WORDS"));
-    assert!(!ahead.held()["reader"].reading, "it ended");
-    assert!(!g.read_ahead_of(&ahead, "hermes", NOW), "another mind's is not read");
+    assert_eq!(sent.len(), asked + 1);
+    let (question, ahead) = (&sent[asked - 1], &sent[asked]);
+    assert_eq!((&ahead.0, &ahead.2["model"], &ahead.2["tools"]), (&question.0, &question.2["model"], &question.2["tools"]), "the same place");
+    assert!(!ahead.2.to_string().contains("MY-WORDS") && !SHARED.kept(MIND).unwrap().reading);
+    // The person moves the Mind to a cloud model that runs behind the home server: nothing is kept any more.
+    assert_eq!(answer(&g, &from(&token, "home/gpt-oss:120b-cloud", Some(FIXED))).0, 200);
+    assert!(SHARED.kept(MIND).is_none());
 }
 
 #[test]
-fn nothing_is_sent_in_private_mode_or_to_an_account_with_a_key() {
-    let (g, echo, _, _) = gateway(true);
+fn nothing_is_sent_when_the_model_is_not_at_home_now() {
+    let (g, echo, _, _) = gateway(false);
     let ahead = Ahead::default();
-    let grant = Grant { harness: "pi".into(), private_context: false };
-    let home = g.accounts.target("home", "qwen3:8b").unwrap();
-    ahead.remember(&grant, "home/qwen3:8b", &home, &chat("m"));
-    assert!(!g.read_ahead_of(&ahead, "pi", NOW));
-    // The same mind on a cloud model: what was kept for the one at home goes too.
-    let (g, _, _, _) = gateway(false);
-    ahead.remember(&grant, "cloud/gpt-oss-120b", &g.accounts.target("cloud", "gpt-oss-120b").unwrap(), &chat("m"));
-    assert!(ahead.held().is_empty());
-    // An account that is gone since.
-    ahead.remember(&grant, "nowhere/x", &home, &chat("m"));
-    assert!(!g.read_ahead_of(&ahead, "pi", NOW) && !ahead.held()["pi"].reading);
-    assert!(echo.sent().is_empty());
+    let keep = |named: &str, t: &Target| ahead.remember(&mind(), named, t, &chat("m"), true);
+    let at = |account: &str, model: &str| g.accounts.target(account, model).unwrap();
+    // Kept as if the check before had let them pass, so each check of the reading itself is what stops it.
+    keep("home/gpt-oss:120b-cloud", &at("home", "gpt-oss:120b-cloud"));
+    assert!(!g.read_ahead_of(&ahead, MIND, NOW), "it forwards");
+    keep("elsewhere/x", &at("elsewhere", "x"));
+    assert!(!g.read_ahead_of(&ahead, MIND, NOW), "another's address, with a key");
+    keep("home/other", &at("home", "qwen3:8b"));
+    assert!(!g.read_ahead_of(&ahead, MIND, NOW), "it leads to another model now");
+    keep("nowhere/x", &at("home", "qwen3:8b"));
+    assert!(!g.read_ahead_of(&ahead, MIND, NOW), "the account is gone");
+    assert!(!ahead.kept(MIND).unwrap().reading);
+    keep("home/qwen3:8b", &at("home", "qwen3:8b"));
+    let (private, quiet, _, _) = gateway(true);
+    assert!(!private.read_ahead_of(&ahead, MIND, NOW));
+    assert!(echo.sent().is_empty() && quiet.sent().is_empty());
+    assert!(g.read_ahead_of(&ahead, MIND, NOW), "and the one that may is");
 }
 
 #[test]
-fn a_question_waits_for_the_reading_under_way_and_not_for_another_minds() {
+fn a_question_waits_only_for_its_own_model_reading_its_own_beginning() {
     let ahead = Arc::new(Ahead::default());
-    let grant = Grant { harness: "pi".into(), private_context: false };
-    ahead.remember(&grant, "home/m", &target("http://127.0.0.1/v1", true, None), &chat("m"));
-    assert!(ahead.begin("pi", NOW).is_some());
-    assert!(ahead.begin("pi", NOW).is_none(), "one at a time");
+    let home = target("http://127.0.0.1/v1", true, None);
+    ahead.remember(&mind(), "home/m", &home, &chat("m"), true);
+    assert!(ahead.begin(MIND, NOW).is_some());
+    assert!(ahead.begin(MIND, NOW).is_none(), "one at a time");
     let t = Instant::now();
-    ahead.settle("mind");
+    let cloud = Target { account: "cloud".into(), ..home.clone() };
+    assert!(!ahead.settle("pi", &home) && !ahead.settle(MIND, &cloud), "another mind, another model");
     assert!(t.elapsed() < Duration::from_millis(100));
     let reader = ahead.clone();
     let end = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(250));
-        reader.end("pi");
+        reader.end(MIND);
     });
-    ahead.settle("pi");
+    assert!(ahead.settle(MIND, &home));
     assert!((200..2000).contains(&(t.elapsed().as_millis() as u64)), "{:?}", t.elapsed());
     end.join().unwrap();
-    // The question itself, sent meanwhile, does not end the reading.
-    assert!(ahead.begin("pi", NOW).is_some());
-    ahead.remember(&grant, "home/m", &target("http://127.0.0.1/v1", true, None), &chat("m"));
-    assert!(ahead.held()["pi"].reading);
+    // The question itself, sent meanwhile, does not end the reading; one that may not be read ahead drops it.
+    assert!(ahead.begin(MIND, NOW).is_some());
+    ahead.remember(&mind(), "home/m", &home, &chat("m"), true);
+    assert!(ahead.kept(MIND).unwrap().reading);
+    ahead.remember(&mind(), "home/m", &home, &chat("m"), false);
+    assert!(ahead.kept(MIND).is_none() && !ahead.settle(MIND, &home));
 }

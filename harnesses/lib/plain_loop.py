@@ -193,6 +193,10 @@ class PlainLoop(Handler):
         """Where a turn's picked `<account>/<model>` means something."""
         return GATEWAY_HOSTS
 
+    def request_headers(self) -> Dict[str, str]:
+        """What this mind says to the gateway beside a request: nothing, unless it has something to say."""
+        return {}
+
     def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
         """Before the first step, with the tool schemas."""
 
@@ -346,6 +350,7 @@ class PlainLoop(Handler):
         data = json.dumps(self._payload(schemas, tool_choice)).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
                    "User-Agent": "yantrik-%s/1.0" % self.label}
+        headers.update(self.request_headers())
         if self.config.api_key:
             headers["Authorization"] = "Bearer %s" % self.config.api_key
         request = urllib.request.Request(self.config.endpoint, data=data, headers=headers,

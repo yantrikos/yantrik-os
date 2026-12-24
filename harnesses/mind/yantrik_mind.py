@@ -263,6 +263,11 @@ class MindFront(PlainLoop):
     def _system(self) -> str:
         return self._system_text
 
+    def request_headers(self) -> Dict[str, str]:
+        # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read
+        # it while the person types (`yantrik_gateway::ahead`). Never say this of a text that holds anything of theirs.
+        return {"X-Yantrik-Beginning": "fixed"}
+
     def user_content(self, turn: Turn) -> str:
         return now_before(turn)
 
