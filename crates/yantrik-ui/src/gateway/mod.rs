@@ -24,9 +24,6 @@ use yantrik_gateway::{Gateway, Tokens};
 
 use crate::bridge::CompanionBridge;
 
-/// Whether the offline sentence adds that plain commands still work: true once the direct lane (#1936) is in.
-const PLAIN_COMMANDS_STILL_WORK: bool = false;
-
 static GATEWAY: OnceLock<Arc<Gateway>> = OnceLock::new();
 /// Why the gateway is not listening, when it is not.
 static DOWN: OnceLock<String> = OnceLock::new();
@@ -222,7 +219,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
     let gateway = Arc::new(Gateway {
         tokens: tokens(),
         accounts: Arc::new(accounts::ShellAccounts { keys: accounts::Keys::Read(bridge) }),
-        upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: PLAIN_COMMANDS_STILL_WORK }),
+        upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: crate::wire::settings::plain_commands }),
         log: log(),
         template_refused: Default::default(),
         params_refused: Arc::new(yantrik_gateway::refused_store::Remembered::with_state(refused_path())),
@@ -244,7 +241,7 @@ mod tests {
     #[test]
     fn the_gateway_says_offline_from_the_same_reading_the_bar_shows() {
         let this = include_str!("mod.rs").split("#[cfg(test)]\nmod tests").next().unwrap();
-        assert!(this.contains("upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: PLAIN_COMMANDS_STILL_WORK })"));
+        assert!(this.contains("upstream: Arc::new(yantrik_gateway::offline::WhenOffline { inner: Http::default(), plain_commands: crate::wire::settings::plain_commands })"));
         let network = include_str!("../wire/network.rs").split("#[cfg(test)]").next().unwrap();
         let set = network.find("yantrik_offline::set_online(r.online)").expect("the reading is handed on");
         assert!(set < network.find("ui.set_network_online(r.online)").unwrap(), "before the bar is told");

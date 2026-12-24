@@ -8,15 +8,15 @@ use crate::upstream::{Reply, Unreachable, Upstream};
 /// An upstream that says [`yantrik_offline::SAYS`] for a call that could not be made while the machine is offline.
 pub struct WhenOffline<U> {
     pub inner: U,
-    /// Whether the desktop does plain commands with no mind (the direct lane is in).
-    pub plain_commands: bool,
+    /// Whether the desktop does plain commands with no mind right now (the direct lane is in, and its switch is on).
+    pub plain_commands: fn() -> bool,
 }
 
 impl<U: Upstream> Upstream for WhenOffline<U> {
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         self.inner.chat(base_url, key, body).map_err(|u| {
             // "cancelled" is the person's own press, not the network.
-            match (u.code == "unreachable").then(|| sentence(is_offline(), base_url, self.plain_commands)).flatten() {
+            match (u.code == "unreachable").then(|| sentence(is_offline(), base_url, (self.plain_commands)())).flatten() {
                 Some(message) => Unreachable { code: CODE, message },
                 None => u,
             }
@@ -44,7 +44,7 @@ mod tests {
     /// One test holds the shared reading: `SEEN` is the whole process's.
     #[test]
     fn the_upstream_says_it_only_when_the_call_could_not_be_made_and_the_machine_is_offline() {
-        let say = |code, url: &str, plain| WhenOffline { inner: Down(code), plain_commands: plain }.chat(url, None, b"").err().unwrap();
+        let say = |code, url: &str, plain: bool| WhenOffline { inner: Down(code), plain_commands: if plain { || true } else { || false } }.chat(url, None, b"").err().unwrap();
         // Not read yet: as it was.
         assert_eq!(say("unreachable", "https://api.groq.com/v1", false).code, "unreachable");
         set_online(true);
