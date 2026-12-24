@@ -9,12 +9,41 @@ use crate::{Day, Kind, Moment};
 
 /// One record adds this much to a quarter of an hour.
 pub const WEIGHT: f32 = 1.0;
+/// An all-day event, or one that began before today, adds this much to each quarter it covers: a light band, lighter
+/// than anything that happened at a time.
+pub const BAND: f32 = 0.5;
+/// No line is longer than this many characters.
+pub const MAX_LINE_CHARS: usize = 200;
 /// A quarter of an hour with this much in it is full.
 pub const FULL: f32 = 4.0;
 
-/// A calendar event of today. Minutes from midnight.
+/// How an event sits in today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// Starts and ends on today's clock.
+    Timed,
+    /// A day, not a time: a light band over every hour of today.
+    AllDay,
+    /// Began before today (yesterday or earlier): a light band from midnight to its end.
+    Carried,
+}
+
+/// A calendar event that touches today. Minutes from midnight.
 #[derive(Clone, Debug, PartialEq)]
-pub struct EventRec { pub title: String, pub start: f32, pub end: f32 }
+pub struct EventRec { pub title: String, pub start: f32, pub end: f32, pub span: Span }
+
+impl EventRec {
+    pub fn timed(title: &str, start: f32, end: f32) -> EventRec {
+        EventRec { title: title.to_string(), start, end, span: Span::Timed }
+    }
+    pub fn all_day(title: &str) -> EventRec {
+        EventRec { title: title.to_string(), start: 0.0, end: 1439.0, span: Span::AllDay }
+    }
+    /// An event that began before today and ends at `end` (minutes; 1439 when it goes on past today).
+    pub fn carried(title: &str, end: f32) -> EventRec {
+        EventRec { title: title.to_string(), start: 0.0, end, span: Span::Carried }
+    }
+}
 /// A promise or reminder. `due` is minutes from midnight; `done` as the record says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PromiseRec { pub text: String, pub due: f32, pub done: bool }
@@ -63,6 +92,18 @@ fn clock(m: f32) -> String {
     format!("{:02}:{:02}", t / 60, t % 60)
 }
 
+/// One line of words from `text`: line breaks and every other control character become spaces, and a line over `max`
+/// characters ends in an ellipsis at exactly `max`.
+pub fn tidy(text: &str, max: usize) -> String {
+    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
 fn inside(m: f32) -> bool {
     (0.0..DAY_END).contains(&m)
 }
@@ -79,18 +120,24 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     let mut counts = [0.0f32; 96];
     let mut knots: Vec<(Moment, String, Origin)> = Vec::new();
     let mut unreadable = Vec::new();
-    let mut bump = |from: f32, to: f32| {
+    let mut bump = |from: f32, to: f32, weight: f32| {
         let a = (from / 15.0) as usize;
         let b = if to > from { ((to / 15.0).ceil() as usize).saturating_sub(1).max(a) } else { a };
         for q in a..=b.min(95) {
-            counts[q] += WEIGHT;
+            counts[q] += weight;
         }
     };
     match &records.events {
         Source::Read(v) => {
             for (i, e) in v.iter().enumerate().filter(|(_, e)| inside(e.start)) {
-                bump(e.start, e.end);
-                knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, format!("{}, {} to {}.", e.title, clock(e.start), clock(e.end)), Origin::Event(i)));
+                let title = tidy(&e.title, MAX_LINE_CHARS);
+                let (weight, words) = match e.span {
+                    Span::Timed => (WEIGHT, format!("{title}, {} to {}.", clock(e.start), clock(e.end))),
+                    Span::AllDay => (BAND, format!("{title}, all day.")),
+                    Span::Carried => (BAND, format!("{title}, began before today, until {}.", clock(e.end))),
+                };
+                bump(e.start, e.end, weight);
+                knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, words, Origin::Event(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your calendar just now.".to_string()),
@@ -98,10 +145,10 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     match &records.promises {
         Source::Read(v) => {
             for (i, p) in v.iter().enumerate().filter(|(_, p)| inside(p.due)) {
-                bump(p.due, p.due);
+                bump(p.due, p.due, WEIGHT);
                 let waits = !p.done && p.due <= now;
                 let state = if p.done { "done" } else if waits { "still waiting" } else { "not yet due" };
-                knots.push((Moment { at: p.due, kind: Kind::Promise, waits }, format!("{}, due {}, {}.", p.text, clock(p.due), state), Origin::Promise(i)));
+                knots.push((Moment { at: p.due, kind: Kind::Promise, waits }, format!("{}, due {}, {}.", tidy(&p.text, MAX_LINE_CHARS), clock(p.due), state), Origin::Promise(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your promises just now.".to_string()),
@@ -109,8 +156,8 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     match &records.mail {
         Source::Read(v) => {
             for (i, m) in v.iter().enumerate().filter(|(_, m)| inside(m.at)) {
-                bump(m.at, m.at);
-                knots.push((Moment { at: m.at, kind: Kind::Mail, waits: false }, format!("{}. {}", clock(m.at), m.subject), Origin::Mail(i)));
+                bump(m.at, m.at, WEIGHT);
+                knots.push((Moment { at: m.at, kind: Kind::Mail, waits: false }, format!("{}. {}", clock(m.at), tidy(&m.subject, MAX_LINE_CHARS)), Origin::Mail(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your mail just now.".to_string()),
@@ -118,8 +165,8 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     match &records.made {
         Source::Read(v) => {
             for (i, m) in v.iter().enumerate().filter(|(_, m)| inside(m.at)) {
-                bump(m.at, m.at);
-                knots.push((Moment { at: m.at, kind: Kind::Made, waits: false }, format!("{}. {}", clock(m.at), m.what), Origin::Made(i)));
+                bump(m.at, m.at, WEIGHT);
+                knots.push((Moment { at: m.at, kind: Kind::Made, waits: false }, format!("{}. {}", clock(m.at), tidy(&m.what, MAX_LINE_CHARS)), Origin::Made(i)));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read what was made today just now.".to_string()),
@@ -138,7 +185,7 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     let mut lines = Vec::with_capacity(knots.len());
     for (moment, line, origin) in knots {
         day.moments.push(moment);
-        lines.push(line);
+        lines.push(tidy(&line, MAX_LINE_CHARS));
         origins.push(origin);
     }
     Built { day, lines, origins, unreadable, summary }
@@ -152,7 +199,7 @@ mod tests {
     fn every_knot_says_which_record_it_came_from_in_the_same_order() {
         let mut r = none();
         r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0 }, MadeRec { what: "mid".into(), at: 500.0 }]);
-        r.events = Source::Read(vec![EventRec { title: "early".into(), start: 60.0, end: 90.0 }]);
+        r.events = Source::Read(vec![EventRec::timed("early", 60.0, 90.0)]);
         r.promises = Source::Read(vec![PromiseRec { text: "p".into(), due: 700.0, done: false }]);
         let b = build(&r, 1000.0, Guard::Open);
         assert_eq!(b.origins, vec![Origin::Event(0), Origin::Made(1), Origin::Promise(0), Origin::Made(0)]);
@@ -177,8 +224,8 @@ mod tests {
     fn an_event_is_a_meeting_with_its_words_and_ahead_of_now_too() {
         let mut r = none();
         r.events = Source::Read(vec![
-            EventRec { title: "Standup".into(), start: 540.0, end: 555.0 },
-            EventRec { title: "Dentist".into(), start: 900.0, end: 960.0 },
+            EventRec::timed("Standup", 540.0, 555.0),
+            EventRec::timed("Dentist", 900.0, 960.0),
         ]);
         let b = build(&r, 600.0, Guard::Open);
         assert_eq!(b.day.moments.len(), 2);
@@ -232,7 +279,7 @@ mod tests {
         ]);
         r.made = Source::Read(vec![MadeRec { what: "x".into(), at: 550.0 }]);
         // An event spans quarters 40 and 41 (10:00 to 10:30 is 40 and 41).
-        r.events = Source::Read(vec![EventRec { title: "e".into(), start: 600.0, end: 630.0 }]);
+        r.events = Source::Read(vec![EventRec::timed("e", 600.0, 630.0)]);
         let f = build(&r, 700.0, Guard::Open).day.flow;
         assert_eq!(f[36], 3.0 * WEIGHT / FULL);
         assert_eq!(f[40], WEIGHT / FULL);
@@ -261,7 +308,7 @@ mod tests {
     #[test]
     fn private_mode_and_the_lock_screen_draw_and_say_nothing_of_the_person() {
         let mut r = none();
-        r.events = Source::Read(vec![EventRec { title: "Therapy".into(), start: 540.0, end: 600.0 }]);
+        r.events = Source::Read(vec![EventRec::timed("Therapy", 540.0, 600.0)]);
         for g in [Guard::Private, Guard::Locked] {
             let b = build(&r, 600.0, g);
             assert!(b.day.moments.is_empty() && b.lines.is_empty() && b.unreadable.is_empty());
@@ -276,7 +323,7 @@ mod tests {
     fn moments_are_in_time_order_and_lines_match() {
         let mut r = none();
         r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0 }]);
-        r.events = Source::Read(vec![EventRec { title: "early".into(), start: 60.0, end: 90.0 }]);
+        r.events = Source::Read(vec![EventRec::timed("early", 60.0, 90.0)]);
         let b = build(&r, 1000.0, Guard::Open);
         assert_eq!(b.day.moments[0].at, 60.0);
         assert!(b.lines[0].starts_with("early") && b.lines[1].contains("late"));
@@ -287,5 +334,48 @@ mod tests {
         let mut r = none();
         r.made = Source::Read(vec![MadeRec { what: "x".into(), at: -5.0 }, MadeRec { what: "y".into(), at: 1440.0 }]);
         assert!(build(&r, 600.0, Guard::Open).day.moments.is_empty());
+    }
+
+    #[test]
+    fn an_all_day_event_is_a_light_band_over_the_whole_day_and_a_line() {
+        let mut r = none();
+        r.events = Source::Read(vec![EventRec::all_day("Offsite")]);
+        let b = build(&r, 600.0, Guard::Open);
+        assert_eq!(b.day.moments.len(), 1, "it is said, not left out");
+        assert_eq!(b.day.moments[0].kind, Kind::Meeting);
+        assert_eq!(b.lines[0], "Offsite, all day.");
+        assert!(b.day.flow.iter().all(|f| (*f - BAND / FULL).abs() < 1e-6), "a band over every hour of the day, lighter than a timed event");
+        assert!(BAND < WEIGHT);
+        assert_ne!(b.summary, "Nothing on record for today yet.");
+    }
+
+    #[test]
+    fn an_event_that_began_before_today_is_a_band_up_to_its_end_and_a_line() {
+        let mut r = none();
+        r.events = Source::Read(vec![EventRec::carried("Retreat", 660.0)]);
+        let b = build(&r, 600.0, Guard::Open);
+        assert_eq!(b.lines[0], "Retreat, began before today, until 11:00.");
+        assert_eq!(b.day.moments[0].at, 0.0);
+        assert!((0..44).all(|q| (b.day.flow[q] - BAND / FULL).abs() < 1e-6), "00:00 to 11:00");
+        assert!((44..96).all(|q| b.day.flow[q] == 0.0));
+        assert_ne!(b.summary, "Nothing on record for today yet.");
+    }
+
+    #[test]
+    fn a_line_is_one_line_of_at_most_two_hundred_characters() {
+        assert_eq!(tidy("a\nb\r\nc\td\u{7}e\u{85}f", 200), "a b  c d e f");
+        let long = "x".repeat(500);
+        let t = tidy(&long, 200);
+        assert_eq!(t.chars().count(), 200);
+        assert!(t.ends_with('…'));
+        assert_eq!(tidy("short", 200), "short");
+        assert_eq!(tidy(&"é".repeat(200), 200).chars().count(), 200, "exactly the cap is kept whole");
+        let mut r = none();
+        r.events = Source::Read(vec![EventRec::timed(&format!("Line\nbreak {long}"), 540.0, 555.0)]);
+        r.made = Source::Read(vec![MadeRec { what: format!("a\u{1b}[31m{long}"), at: 600.0 }]);
+        let b = build(&r, 700.0, Guard::Open);
+        for l in &b.lines {
+            assert!(l.chars().count() <= 200 && !l.chars().any(char::is_control), "{l:?}");
+        }
     }
 }

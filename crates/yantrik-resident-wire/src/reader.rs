@@ -46,6 +46,8 @@ pub enum Dropped {
     Shape,
     TooManyKnots,
     Stale,
+    /// A day came after Private mode and before the shell said `live`.
+    AfterPrivate,
 }
 
 impl Dropped {
@@ -57,6 +59,7 @@ impl Dropped {
             Dropped::Shape => "A line from the desktop was not in the shape expected and was left out.",
             Dropped::TooManyKnots => "A line from the desktop held too many points and was left out.",
             Dropped::Stale => "An older day arrived after a newer one and was left out.",
+            Dropped::AfterPrivate => "A day arrived while Private mode was on and was left out.",
         }
     }
 }
@@ -66,6 +69,8 @@ pub enum Heard {
     Day(Frame),
     /// The shell says Private mode is on.
     Private,
+    /// The shell says Private mode is over: days are taken again.
+    Live,
     Dropped(Dropped),
     /// The pipe closed: nobody will write again.
     Closed,
@@ -74,11 +79,13 @@ pub enum Heard {
 pub struct Reader<R: Read> {
     from: BufReader<R>,
     last_seq: u64,
+    /// After a `private` and until a `live`: no day is taken, however it arrives.
+    private: bool,
 }
 
 impl<R: Read> Reader<R> {
     pub fn new(from: R) -> Reader<R> {
-        Reader { from: BufReader::new(from), last_seq: 0 }
+        Reader { from: BufReader::new(from), last_seq: 0, private: false }
     }
 
     /// The next thing the shell said. Blocks until a line is whole or the pipe closes.
@@ -142,7 +149,21 @@ impl<R: Read> Reader<R> {
         match line.say.as_str() {
             "private" => {
                 let bare = line.calm.is_none() && line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
-                if bare { Heard::Private } else { Heard::Dropped(Dropped::Shape) }
+                if bare {
+                    self.private = true;
+                    Heard::Private
+                } else {
+                    Heard::Dropped(Dropped::Shape)
+                }
+            }
+            "live" => {
+                let bare = line.calm.is_none() && line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
+                if bare {
+                    self.private = false;
+                    Heard::Live
+                } else {
+                    Heard::Dropped(Dropped::Shape)
+                }
             }
             "day" => self.day(line),
             _ => Heard::Dropped(Dropped::Shape),
@@ -150,6 +171,9 @@ impl<R: Read> Reader<R> {
     }
 
     fn day(&mut self, line: Line) -> Heard {
+        if self.private {
+            return Heard::Dropped(Dropped::AfterPrivate);
+        }
         let (Some(seq), Some(now), Some(flow), Some(knots), Some(unreadable), Some(summary)) =
             (line.seq, line.now, line.flow, line.knots, line.unreadable, line.summary)
         else {

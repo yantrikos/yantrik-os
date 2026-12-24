@@ -248,6 +248,15 @@ pub(crate) fn fetch_days(today: NaiveDate) -> Result<Vec<CalendarEvent>, String>
     // Today through today + 6: seven days, so no day read shares today's weekday. `desk_rows`
     // keeps its own one-day reach.
     let (start_date, end_date) = days_range(today);
+    fetch_span(start_date, end_date)
+}
+
+/// The events from the first day through the last, both whole days (Resident reads from yesterday).
+pub(crate) fn fetch_between(first: NaiveDate, last: NaiveDate) -> Result<Vec<CalendarEvent>, String> {
+    fetch_span(format!("{}T00:00:00", first.format("%Y-%m-%d")), format!("{}T23:59:59", last.format("%Y-%m-%d")))
+}
+
+fn fetch_span(start_date: String, end_date: String) -> Result<Vec<CalendarEvent>, String> {
     let client = yantrik_app_runtime::service::client("calendar")?.with_timeout(CALENDAR_TIMEOUT);
     let params = EventsParams { start_date, end_date };
     let reply = client.call(method::EVENTS, serde_json::to_value(params).map_err(|e| e.to_string())?).map_err(|e| e.message)?;

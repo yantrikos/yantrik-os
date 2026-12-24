@@ -114,7 +114,7 @@
       A test (crates/yantrik-ipc-contracts framework_apps.rs, private_list_tests) fails when a framework
       app marked `takes_secret` is missing here.
   -->
-  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager yantrik-email labwc lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter org.gnome.keyring.SystemPrompter org.gnome.keyring.PrivatePrompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 x11-ssh-askpass lxqt-openssh-askpass" />
+  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager yantrik-email yantrik-resident labwc lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter org.gnome.keyring.SystemPrompter org.gnome.keyring.PrivatePrompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 x11-ssh-askpass lxqt-openssh-askpass" />
 
   <!--
     Launch origins (#1724; zyantrik_launch_origin_v1: output-local bounds, scale, target app, a

@@ -43,7 +43,8 @@ pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     secret_app("yantrik-network-manager", "network", "Network"),
     app("yantrik-notes", "notes", "Notes"),
     app("yantrik-presentation", "presentation", "yPresent"),
-    app("yantrik-resident", "resident", "Resident"),
+    // Its window draws the person's day: titles of events and promises. Never pictured, never named by title.
+    secret_app("yantrik-resident", "resident", "Resident"),
     secret_app("yantrik-snippet-manager", "snippets", "Snippets"),
     app("yantrik-spreadsheet", "spreadsheet", "ySheets"),
     app("yantrik-studio", "studio", "Studio"),

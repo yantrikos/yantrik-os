@@ -7,8 +7,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use yantrik_resident_wire::host::Handed;
-use yantrik_resident_wire::reader::{Frame, Heard};
+use yantrik_resident_wire::host::{Handed, Outbox};
+use yantrik_resident_wire::reader::{Dropped, Frame, Heard};
 use yantrik_river::{Day, Eye, River};
 
 /// Where the day comes from, as far as the app can tell.
@@ -122,7 +122,14 @@ pub struct Model {
     distance: f32,
     selected: Option<usize>,
     reduce_motion: bool,
-    focused: bool,
+    /// How many parts of the window hold the keyboard (the surface, or a row of the list), and whether any part has
+    /// ever said: Tab moves it from one to another, which is not "covered".
+    focus_in: usize,
+    focus_seen: bool,
+    /// The shell said Private mode is on and has not said it is over: no day is taken.
+    awaiting_live: bool,
+    out: Outbox,
+    began: Instant,
     idle: f32,
     seconds: f32,
     dirty: bool,
@@ -153,7 +160,11 @@ impl Model {
             distance: Self::FAR,
             selected: None,
             reduce_motion: false,
-            focused: true,
+            focus_in: 0,
+            focus_seen: false,
+            awaiting_live: false,
+            out: Outbox::new(),
+            began: Instant::now(),
             idle: 0.0,
             seconds: 4.0,
             dirty: true,
@@ -226,6 +237,13 @@ impl Model {
 
     pub fn heard(&mut self, h: Heard) {
         match h {
+            Heard::Day(_) if self.awaiting_live => self.notice = Dropped::AfterPrivate.words().to_string(),
+            Heard::Live => {
+                self.awaiting_live = false;
+                if self.link == Link::Private {
+                    self.link = Link::Waiting;
+                }
+            }
             Heard::Day(f) => {
                 if self.frame.is_none() {
                     self.eye_at = f.day.now;
@@ -240,13 +258,8 @@ impl Model {
                 self.link = Link::Live;
             }
             Heard::Private => {
-                // Nothing of the person is kept: not the day, not a chosen knot, not a sentence.
-                let now = self.day.now;
-                self.frame = None;
-                self.day = Day { now, flow: [0.0; 96], moments: Vec::new() };
-                self.selected = None;
-                self.notice.clear();
-                self.link = Link::Private;
+                self.hide();
+                self.awaiting_live = true;
             }
             Heard::Dropped(why) => self.notice = why.words().to_string(),
             Heard::Closed => self.link = Link::Closed,
@@ -254,9 +267,23 @@ impl Model {
         self.dirty = true;
     }
 
+    /// Nothing of the person is kept: not the day, not a chosen knot, not a sentence.
+    pub fn hide(&mut self) {
+        let now = self.day.now;
+        self.frame = None;
+        self.day = Day { now, flow: [0.0; 96], moments: Vec::new() };
+        self.selected = None;
+        self.notice.clear();
+        self.link = Link::Private;
+        self.dirty = true;
+    }
+
     // ── the person ──
 
     pub fn key(&mut self, name: &str, shift: bool) -> Keyed {
+        // A key only comes to a window that has the keyboard, whichever part of it holds it.
+        self.focus_in = self.focus_in.max(1);
+        self.focus_seen = true;
         if matches!(name, "escape" | "super") {
             return Keyed::Leave;
         }
@@ -380,7 +407,11 @@ impl Model {
         }
         if let (Some(f), Some(i)) = (&self.frame, self.selected) {
             if let Some(open) = f.opens.get(i) {
-                (self.said)(Handed::line(f.seq, *open));
+                // At most 200 characters a line and five lines a second; more are dropped.
+                let ms = self.began.elapsed().as_millis() as u64;
+                if let Some(line) = self.out.send(Handed::line(f.seq, *open), ms) {
+                    (self.said)(line);
+                }
             }
         }
     }
@@ -391,9 +422,17 @@ impl Model {
         self.dirty = true;
     }
 
+    /// A part of the window gained (`true`) or lost the keyboard. Moving it from one part to another (Tab) is a loss and a
+    /// gain, in either order, and is not covered; covered is none of the parts having it.
     pub fn focus(&mut self, on: bool) {
-        self.focused = on;
+        self.focus_seen = true;
+        self.focus_in = if on { self.focus_in + 1 } else { self.focus_in.saturating_sub(1) };
         self.dirty = true;
+    }
+
+    /// Before any part has said anything, the window is taken to have the keyboard.
+    fn focused(&self) -> bool {
+        !self.focus_seen || self.focus_in > 0
     }
 
     pub fn set_size(&mut self, w: usize, h: usize) {
@@ -410,7 +449,7 @@ impl Model {
     }
 
     pub fn pace(&self) -> Pace {
-        if !self.draws_a_river() || !self.focused || self.reduce_motion || matches!(self.link, Link::Closed | Link::Waiting) {
+        if !self.draws_a_river() || !self.focused() || self.reduce_motion || matches!(self.link, Link::Closed | Link::Waiting) {
             return Pace::Still;
         }
         if self.idle < SLOW_AFTER {
@@ -503,6 +542,19 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// The hour a mind is told the eye is at: the hour only, never a minute, and none at all when a knot is in that hour
+    /// (or chosen): an event's own time is the person's.
+    pub fn hour_for_mind(&self) -> String {
+        if self.selected.is_some() {
+            return String::new();
+        }
+        let hour = (self.eye_at / 60.0).floor();
+        if self.day.moments.iter().any(|m| (m.at / 60.0).floor() == hour) {
+            return String::new();
+        }
+        format!("{:02}:00", hour as u32)
     }
 
     /// What the screen reader says: the same words as the eye reads.

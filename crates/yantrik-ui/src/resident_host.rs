@@ -7,27 +7,68 @@
 //! Not compiled in the environment that wrote it (crates/yantrik-ui does not build there): see the PR.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::Child;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Timelike};
 use serde_json::Value;
 use yantrik_resident_wire::host::Host;
-use yantrik_resident_wire::shell::{self, Opens};
+use yantrik_resident_wire::shell::{self, Ledger, Opens, Slot};
 use yantrik_river::record::{build, Built, Guard, Records, Source};
 
 /// How often the shell looks. What it writes, and how often, is the host's rule (a changed day, every 30 s at most).
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 
-/// The running Resident, if any: so switching it off can end it.
-static RUNNING: AtomicU32 = AtomicU32::new(0);
+/// The running Resident the shell started, if any: so switching it off can end it. Cleared by the reaper when the child
+/// exits (`exited`), so the number is never one that has been given to another process.
+static RUNNING: Slot = Slot::new();
+
+/// Whether `path`, the program a launch resolved to, is the installed Resident (the resolved path, not the text of an
+/// `Exec=` line, and not the id it was started under).
+fn is_installed_resident(path: &Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(shell::INSTALLED)) {
+        (Ok(program), Ok(installed)) => program == installed,
+        _ => false,
+    }
+}
+
+/// A launch that is refused outright: Resident with its switch off, by any id or spelling or program.
+pub fn refuses(app_id: &str, bin: &str, path: &Path) -> Option<&'static str> {
+    shell::refusal(app_id, bin, is_installed_resident(path), crate::wire::settings::resident_on())
+}
+
+/// Whether this launch is given the day on a pipe: the program is the installed Resident, the switch is on, and the
+/// person asked (`by_person` is `mind_view::requester_now()`, read where the launch was asked, and not Mind View).
+/// Otherwise it starts without a pipe, and the shell says why when it was Resident that was meant.
+pub fn gives_the_day(app_id: &str, bin: &str, path: &Path, by_person: bool) -> bool {
+    let (Ok(program), Ok(installed)) = (std::fs::canonicalize(path), std::fs::canonicalize(shell::INSTALLED)) else {
+        if shell::is_resident(app_id) || shell::is_resident(bin) {
+            tracing::warn!(app = app_id, "Resident starts without the day: the installed program or the one asked for cannot be found");
+        }
+        return false;
+    };
+    match shell::no_pipe_because(&program, &installed, crate::wire::settings::resident_on(), by_person) {
+        None => true,
+        Some(why) => {
+            if shell::is_resident(app_id) || shell::is_resident(bin) || program == installed {
+                tracing::warn!(app = app_id, why, "Resident starts without the day");
+            }
+            false
+        }
+    }
+}
+
+/// The reaper's word that `pid` exited.
+pub fn exited(pid: u32) {
+    RUNNING.clear(pid);
+}
 
 /// A Resident just started with a pipe on each end: write its day, answer its one line.
 pub fn attach(child: &mut Child) {
     let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return };
-    RUNNING.store(child.id(), Ordering::SeqCst);
+    RUNNING.set(child.id());
     let host = Arc::new(Mutex::new(Host::new()));
     let answering = host.clone();
     let _ = std::thread::Builder::new().name("yos-resident-answers".into()).spawn(move || {
@@ -53,14 +94,19 @@ pub fn attach(child: &mut Child) {
             Guard::Open => build(&records(&now), minute, guard),
             _ => build(&Records { events: Source::Read(vec![]), promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }, minute, guard),
         };
-        let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
-        h.set_reduce_motion(crate::wire::motion::read(&crate::wire::motion::state_path()));
-        let line = h.offer_with(started.elapsed().as_secs(), guard, &built, &shell::openable);
-        drop(h);
-        if let Some(line) = line {
-            // A closed pipe is the app gone: this thread ends with it.
-            if writeln!(to, "{line}").and_then(|_| to.flush()).is_err() {
-                break;
+        // Reading the calendar can take seconds, and Private mode may have begun in them: the host looks again right
+        // before it hands over a line, and the line is written under the same hold on the host.
+        {
+            let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
+            h.set_reduce_motion(crate::wire::motion::read(&crate::wire::motion::state_path()));
+            let lines = h.offer_checked(started.elapsed().as_secs(), guard, &built, &shell::openable, &|| {
+                shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())
+            });
+            for line in lines {
+                // A closed pipe is the app gone: this thread ends with it.
+                if writeln!(to, "{line}").and_then(|_| to.flush()).is_err() {
+                    return;
+                }
             }
         }
         std::thread::sleep(LOOK_EVERY);
@@ -70,9 +116,9 @@ pub fn attach(child: &mut Child) {
 /// The switch in Settings changed. Off ends a running Resident; the launcher list is read again either way.
 pub fn switched(on: bool) {
     if !on {
-        let pid = RUNNING.swap(0, Ordering::SeqCst);
-        if pid != 0 {
-            // SAFETY: a signal to a process the shell itself started.
+        // Only the Resident this shell started and has not seen exit (`exited` clears it).
+        if let Some(pid) = RUNNING.take() {
+            // SAFETY: a signal to a process the shell itself started, whose number it has not yet seen released.
             unsafe { libc::kill(pid as i32, libc::SIGTERM) };
         }
     }
@@ -83,7 +129,10 @@ pub fn switched(on: bool) {
 fn records(now: &chrono::DateTime<Local>) -> Records {
     let today = now.format("%Y-%m-%d").to_string();
     let midnight = now.date_naive().and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest()).map_or(0, |t| t.timestamp().max(0));
-    let events = match crate::wire::today::fetch_days(now.date_naive()) {
+    // From yesterday, so that an event that began before today and is still going is read too; `event_rec` decides what
+    // touches today (a band and a line for an all-day event or one carried over, a knot for a timed one).
+    let first = now.date_naive().pred_opt().unwrap_or(now.date_naive());
+    let events = match crate::wire::today::fetch_between(first, now.date_naive()) {
         Ok(all) => Source::Read(all.iter().filter_map(|e| shell::event_rec(&e.title, &e.start, &e.end, e.is_all_day, &today)).collect()),
         Err(_) => Source::Unreadable,
     };
@@ -92,18 +141,29 @@ fn records(now: &chrono::DateTime<Local>) -> Records {
     let promises = match crate::agenda_tick::for_describe_to(false).get("promises").and_then(Value::as_array) {
         Some(list) => Source::Read(
             list.iter()
-                .filter_map(|p| shell::promise_rec(p.get("title")?.as_str()?, p.get("due_at")?.as_f64()?, midnight as f64))
+                .filter_map(|p| {
+                    // As `told.rs` leaves them out: a promise only inferred from a note is not drawn. One that does not
+                    // say is taken as inferred.
+                    let inferred = p.get("inferred").and_then(Value::as_bool).unwrap_or(true);
+                    shell::promise_rec(p.get("title")?.as_str()?, p.get("due_at")?.as_f64()?, midnight as f64, inferred)
+                })
                 .collect(),
         ),
         None => Source::Unreadable,
     };
-    let made = Source::Read(
-        crate::receipts::since(midnight.max(0) as u64)
-            .iter()
-            .filter(|r| r.state == crate::receipts::State::Done)
-            .filter_map(|r| shell::made_rec(&r.app, &r.action, r.object.as_ref().map_or("", |o| o.label.as_str()), r.unix, midnight.max(0) as u64))
-            .collect(),
-    );
+    // The checked read: a ledger that cannot be read, is cut short or holds a line that is not JSON is said, never empty.
+    let since = midnight.max(0) as u64;
+    let ledger = match crate::receipts::checked_since(since) {
+        crate::receipts::Checked::Read(all) => Ledger::Read(all),
+        crate::receipts::Checked::Absent => Ledger::Absent,
+        crate::receipts::Checked::Unreadable => Ledger::Unreadable,
+    };
+    let made = shell::made_source(ledger, |r: &crate::receipts::Receipt| {
+        if r.state != crate::receipts::State::Done {
+            return None;
+        }
+        shell::made_rec(&r.app, &r.action, r.object.as_ref().map_or("", |o| o.label.as_str()), r.unix, since)
+    });
     // Mail judged worth the person's time (#1828) is not on main: the place is left, and none is drawn.
     Records { events, promises, mail: Source::Read(vec![]), made }
 }

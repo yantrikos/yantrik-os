@@ -6,8 +6,9 @@ use yantrik_app::control::View;
 use crate::model::{Link, Model};
 
 pub fn view(m: &Model) -> View {
-    let hour = m.words().time;
+    let hour = m.hour_for_mind();
     let at = |what: &str| if hour.is_empty() { format!("Resident — {what}") } else { format!("Resident — {what}, looking at {hour}") };
+    let hour = hour.as_str();
     let (summary, state) = match m.link() {
         Link::NoPipe => ("Resident — not started from the launcher".to_string(), "not_started"),
         Link::Waiting => ("Resident — waiting for the day".to_string(), "waiting"),

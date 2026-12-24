@@ -12,6 +12,9 @@ use crate::model::{Keyed, Model, Pace};
 use crate::Resident;
 
 pub const TICK: TimerId = TimerId("resident.tick");
+/// A Resident whose pipe has closed (the shell restarted, or switched it off) closes itself after this long.
+pub const GIVE_UP: TimerId = TimerId("resident.give-up");
+pub const GIVE_UP_AFTER: Duration = Duration::from_secs(60);
 pub const PART_PICTURE: &str = "picture";
 pub const PART_WORDS: &str = "words";
 pub const PART_LIST: &str = "list";
@@ -20,7 +23,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
     let tick = matches!(command, Command::Tick);
     match command {
         Command::Heard(h) => {
-            let day = matches!(h, Heard::Day(_) | Heard::Private | Heard::Closed);
+            let day = matches!(h, Heard::Day(_) | Heard::Private | Heard::Live | Heard::Closed);
+            if h == Heard::Closed {
+                fx.after(GIVE_UP, GIVE_UP_AFTER, Command::GiveUp);
+            }
             m.heard(h);
             if day {
                 fx.changed(PART_LIST);
@@ -33,6 +39,13 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
                 return Ok(());
             }
             fx.changed(PART_LIST);
+        }
+        Command::GiveUp => {
+            // Only a pipe that is still closed ends it: nothing else makes this arrive.
+            if m.link() == crate::model::Link::Closed {
+                fx.exit();
+                return Ok(());
+            }
         }
         Command::Wheel(d) => m.wheel(d),
         Command::Press(x, y) => m.press(x, y),
@@ -51,7 +64,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
         Command::Private(on) => {
             // The shell writes its own line; this only makes sure nothing waits for it.
             if on {
-                m.heard(Heard::Private);
+                m.hide();
                 fx.changed(PART_LIST);
             }
         }

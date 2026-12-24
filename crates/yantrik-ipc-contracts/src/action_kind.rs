@@ -73,12 +73,11 @@ impl ActionKind {
 
 /// The surfaces whose tables have not declared kinds yet, by the id they publish (`describe`'s `app`). Notes, Email
 /// and Calendar have declared and are not here; the other apps of the framework are, with the shell and the
-/// surfaces that are not Rust apps. Only ever shrinks (see the module). `resident` (#1946) is on it because it has no
-/// action at all: no table to declare kinds for, and a change to the table would take it off.
+/// surfaces that are not Rust apps. Only ever shrinks (see the module).
 pub const NOT_YET_DECLARED: &[&str] = &[
     "arcade", "blender", "browser", "containers", "documents", "download-manager", "editor", "image-viewer",
-    "mind-desk", "music", "network", "notifications", "presentation", "resident", "shell", "snippets",
-    "spreadsheet", "studio", "system-monitor", "terminal", "weather",
+    "mind-desk", "music", "network", "notifications", "presentation", "shell", "snippets", "spreadsheet",
+    "studio", "system-monitor", "terminal", "weather",
 ];
 
 /// The kind of `action` of surface `app`, as its `describe` actions publish it: `None` for a surface on
@@ -160,16 +159,16 @@ mod tests {
         let now = ask_sentence(NOT_YET_DECLARED, true);
         assert_eq!(
             now,
-            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back."
+            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email, Notes and Resident. A new event, note or draft it makes can be taken back."
         );
-        assert_eq!(ask_line(), "Asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes.");
+        assert_eq!(ask_line(), "Asks before anything sensitive, and before every change, send or delete in Calendar, Email, Notes and Resident.");
         assert_eq!(ask_meaning(), now);
         // The list emptied: this change's own sentence, with no app names left to say.
         assert_eq!(ask_sentence(&[], true), "It asks before it changes, sends or deletes anything. A new event, note or draft it makes can be taken back.");
         assert_eq!(ask_sentence(&[], false), "Asks before it changes, sends or deletes anything.");
         // The names follow the apps that declared: one more app off the list is one more name.
         let fewer: Vec<&str> = NOT_YET_DECLARED.iter().copied().filter(|id| *id != "weather").collect();
-        assert!(ask_sentence(&fewer, false).ends_with("in Calendar, Email, Notes and Weather."), "{}", ask_sentence(&fewer, false));
+        assert!(ask_sentence(&fewer, false).ends_with("in Calendar, Email, Notes, Resident and Weather."), "{}", ask_sentence(&fewer, false));
     }
 
     #[test]

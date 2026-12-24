@@ -167,6 +167,9 @@ fn private_mode_draws_the_empty_river_and_says_why_and_keeps_nothing() {
     assert_eq!(m.words().sentence, "Private mode is on. Nothing of your day is shown.");
     assert!(!m.can_open());
     m.heard(Heard::Day(frame(9, 600.0, &[(1.0, Kind::Made, false, "x")])));
+    assert_eq!(m.link(), Link::Private, "no day after private until the shell says live");
+    m.heard(Heard::Live);
+    m.heard(Heard::Day(frame(10, 600.0, &[(1.0, Kind::Made, false, "x")])));
     assert_eq!(m.link(), Link::Live);
 }
 
@@ -402,4 +405,55 @@ fn the_button_is_offered_only_for_a_knot_the_shell_can_open() {
     assert!(!m.can_open());
     m.open();
     assert!(said.lock().unwrap().is_empty());
+}
+
+#[test]
+fn what_it_says_back_is_at_most_five_lines_a_second() {
+    let (mut m, said) = live();
+    m.select(0);
+    for _ in 0..12 {
+        m.open();
+    }
+    assert_eq!(said.lock().unwrap().len(), 5, "more are dropped");
+}
+
+#[test]
+fn a_day_after_private_is_not_taken_until_live() {
+    let (mut m, _) = live();
+    m.heard(Heard::Private);
+    m.heard(Heard::Day(frame(6, 700.0, &[(540.0, Kind::Meeting, false, "Therapy")])));
+    assert_eq!(m.link(), Link::Private);
+    assert!(m.list().is_empty() && m.day().moments.is_empty());
+    m.heard(Heard::Live);
+    assert!(m.list().is_empty(), "live carries no day");
+    m.heard(Heard::Day(frame(7, 700.0, &[(540.0, Kind::Meeting, false, "Therapy")])));
+    assert_eq!(m.link(), Link::Live);
+    assert_eq!(m.list().len(), 1);
+}
+
+#[test]
+fn the_hour_a_mind_is_told_is_never_an_events_own_time() {
+    let (mut m, _) = live();
+    assert_eq!(m.hour_for_mind(), "10:00", "the eye at now is in no knot's hour: only the hour");
+    m.select(0);
+    assert_eq!(m.hour_for_mind(), "", "on a knot: no hour at all");
+    m.home();
+    m.eye_to(300.0);
+    assert_eq!(m.hour_for_mind(), "05:00", "an hour with no knot in it is only the hour, never the minute");
+    m.eye_to(545.0);
+    assert_eq!(m.hour_for_mind(), "", "an hour that has an event in it is not said");
+}
+
+#[test]
+fn a_part_of_the_window_gaining_or_losing_the_keyboard_counts_inside_and_a_key_proves_it() {
+    let (mut m, _) = live();
+    assert_eq!(m.pace(), Pace::Moving, "before any word about focus, it is as it was");
+    m.focus(true);
+    m.focus(false);
+    m.focus(true);
+    assert_eq!(m.pace(), Pace::Moving);
+    m.focus(false);
+    assert_eq!(m.pace(), Pace::Still);
+    m.key("left", false);
+    assert_eq!(m.pace(), Pace::Moving, "a key can only come to a window that has the keyboard");
 }

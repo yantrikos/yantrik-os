@@ -17,10 +17,13 @@ pub enum Command {
     Open,
     /// The window's size in physical pixels.
     Size(usize, usize),
-    /// The window has, or has lost, the keyboard: lost means covered or on another workspace.
+    /// A part of the window (the surface, or a row of the list) has, or has lost, the keyboard: none left means covered or
+    /// on another workspace.
     Focus(bool),
     /// The framework's word that Private mode changed.
     Private(bool),
+    /// A minute after the pipe closed: close.
+    GiveUp,
     /// The picture's timer.
     Tick,
 }

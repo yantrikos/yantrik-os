@@ -71,8 +71,9 @@ fn a_mind_is_told_that_it_is_open_and_at_what_hour_and_none_of_the_lines() {
     app.run(Command::Choose(0));
     let d = app.describe();
     assert_eq!(d["state"]["open"], true);
-    assert_eq!(d["state"]["hour"], "09:00");
+    assert_ne!(d["state"]["hour"], "09:00", "an event's own time is the person's, not a mind's");
     let all = d.to_string();
+    assert!(!all.contains("09:00"), "{all}");
     assert!(!all.contains("Therapy") && !all.contains("Rao"), "{all}");
 }
 
@@ -108,9 +109,91 @@ fn a_closed_pipe_leaves_the_last_picture_and_stops_the_timer() {
     let (app, base) = started();
     app.run(Command::Heard(Heard::Day(day())));
     app.run(Command::Heard(Heard::Closed));
-    assert_eq!(app.timers_armed(), base);
+    assert_eq!(app.timers_armed(), base + 1, "only the one timer that ends it");
     assert!(app.ui(|ui| ui.get_has_picture()));
     assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "This is how it was at 10:00.");
+}
+
+#[test]
+fn without_its_pipe_for_a_minute_it_closes_itself() {
+    // The shell restarted: the pipe closed, and nobody will write or switch it off from the other end.
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Heard(Heard::Closed));
+    app.advance(Duration::from_secs(59));
+    assert!(app.exit_reason().is_none(), "the last picture stays for a minute");
+    app.advance(Duration::from_secs(2));
+    assert!(app.exit_reason().is_some(), "and then it is gone");
+}
+
+#[test]
+fn a_day_that_comes_after_private_waits_for_the_shells_live() {
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Heard(Heard::Private));
+    let mut later = day();
+    later.seq = 2;
+    app.run(Command::Heard(Heard::Day(later.clone())));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 0, "no day after private until `live`");
+    assert!(!app.describe().to_string().contains("Therapy"));
+    app.run(Command::Heard(Heard::Live));
+    later.seq = 3;
+    app.run(Command::Heard(Heard::Day(later)));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 1);
+}
+
+#[test]
+fn the_flow_goes_on_while_the_focus_is_anywhere_inside_the_window_and_tab_is_not_covered() {
+    let (app, base) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    assert_eq!(app.timers_armed(), base + 1);
+    // Tab: the surface lets go and a row takes it (or the row first: either order).
+    for order in [[false, true], [true, false]] {
+        app.run(Command::Focus(true));
+        for on in order {
+            app.run(Command::Focus(on));
+        }
+        assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Moving, "{order:?}");
+        assert_eq!(app.timers_armed(), base + 1);
+        app.run(Command::Focus(false));
+    }
+    app.run(Command::Focus(true));
+    app.run(Command::Focus(false));
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still, "the window lost the keyboard: covered");
+}
+
+/// The text between the braces that follow `start` in `text`.
+fn block<'a>(text: &'a str, start: &str) -> &'a str {
+    let from = text.find(start).unwrap_or_else(|| panic!("{start}")) + start.len();
+    let mut depth = 1;
+    for (i, c) in text[from..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[from..from + i];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced");
+}
+
+#[test]
+fn the_key_handler_is_around_everything_so_escape_and_super_leave_from_the_list_and_the_button_too() {
+    let ui = include_str!("../ui/app.slint");
+    let keys = block(ui, "keys := FocusScope {");
+    for inside in ["Key.Escape", "Key.Meta", "Knots of today", "YButton", "root.sentence", "root.time", "TouchArea"] {
+        assert!(keys.contains(inside), "{inside} must be inside the one FocusScope that handles keys");
+    }
+    // The list's own scopes pass what they do not use on, so Esc reaches the scope around them.
+    let row = block(ui, "item := FocusScope {");
+    assert!(row.contains("return reject;"));
+    assert!(!row.contains("Key.Escape"));
+    // Every scope that can hold the keyboard says so, so that Tab from one to another is never "covered".
+    assert!(ui.matches("changed has-focus => { root.focus-changed(self.has-focus); }").count() >= 2, "the surface and the rows");
 }
 
 #[test]

@@ -2,7 +2,10 @@
 //! shell's own records become the day's records (`yantrik_river::record`). The shell calls these; it decides nothing
 //! else about the day.
 
-use yantrik_river::record::{EventRec, Guard, MadeRec, Origin, PromiseRec};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use yantrik_river::record::{EventRec, Guard, MadeRec, Origin, PromiseRec, Source};
 
 /// Whether `app` (an id, a program, or a path to one) is Resident.
 pub fn is_resident(app: &str) -> bool {
@@ -15,10 +18,75 @@ pub fn listed(app: &str, switch_on: bool) -> bool {
     !is_resident(app) || switch_on
 }
 
-/// Whether a launch of `app` is given a pipe with the day in it: Resident, with the switch on, started on the
-/// person's own desktop. A mind's launch (Mind View) gets no pipe, and no other app ever does.
-pub fn gets_the_day(app: &str, switch_on: bool, in_mind_view: bool) -> bool {
-    is_resident(app) && switch_on && !in_mind_view
+/// Where the installed Resident is. The pipe goes to this program and to no other, whatever a desktop entry's `Exec=`
+/// says and whatever its id is called.
+pub const INSTALLED: &str = "/opt/yantrik/bin/yantrik-resident";
+
+/// Whether a launch is refused outright: Resident, with its switch off, is not started by any road, under any id or
+/// spelling. `program_is_resident` is true when the program that would run (resolved) is the installed Resident.
+pub fn refusal(app: &str, bin: &str, program_is_resident: bool, switch_on: bool) -> Option<&'static str> {
+    (!switch_on && (is_resident(app) || is_resident(bin) || program_is_resident)).then_some("Resident is off in Settings.")
+}
+
+/// Why a launch is not given the day, or `None` when it is: the program that will run (as resolved, not as `Exec=`
+/// spells it) is the installed Resident, the switch is on, and it is the person who asked. Anything else starts with no
+/// pipe, and the shell says so with this sentence.
+pub fn no_pipe_because(resolved: &Path, installed: &Path, switch_on: bool, by_person: bool) -> Option<&'static str> {
+    if !switch_on {
+        return Some("Resident is off in Settings");
+    }
+    if !installed.is_absolute() || resolved != installed {
+        return Some("the program is not the installed Resident");
+    }
+    if !by_person {
+        return Some("it was not the person who asked");
+    }
+    None
+}
+
+/// Whether a launch is given a pipe with the day in it: see [`no_pipe_because`].
+pub fn gets_the_day(resolved: &Path, installed: &Path, switch_on: bool, by_person: bool) -> bool {
+    no_pipe_because(resolved, installed, switch_on, by_person).is_none()
+}
+
+/// The pid of the Resident the shell started and still has, so that switching it off ends that one and no other.
+/// Cleared by the one who reaps it, so a number that has been given to another process is never signalled.
+#[derive(Default)]
+pub struct Slot(AtomicU32);
+
+impl Slot {
+    pub const fn new() -> Slot {
+        Slot(AtomicU32::new(0))
+    }
+    pub fn set(&self, pid: u32) {
+        self.0.store(pid, Ordering::SeqCst);
+    }
+    /// `pid` exited: forget it, but only if it is still the one held.
+    pub fn clear(&self, pid: u32) {
+        let _ = self.0.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    /// The pid to end, once.
+    pub fn take(&self) -> Option<u32> {
+        Some(self.0.swap(0, Ordering::SeqCst)).filter(|p| *p != 0)
+    }
+}
+
+/// What a read of a ledger (the receipts) found: the checked read says a file that cannot be trusted is not the same
+/// as one that was never written.
+pub enum Ledger<R> {
+    Read(Vec<R>),
+    Absent,
+    Unreadable,
+}
+
+/// What was made today, from a checked read of the receipts. A ledger never written is nothing made; one that cannot
+/// be read is said, never read as empty.
+pub fn made_source<R>(ledger: Ledger<R>, rec: impl Fn(&R) -> Option<MadeRec>) -> Source<MadeRec> {
+    match ledger {
+        Ledger::Read(all) => Source::Read(all.iter().filter_map(rec).collect()),
+        Ledger::Absent => Source::Read(vec![]),
+        Ledger::Unreadable => Source::Unreadable,
+    }
 }
 
 /// Locked beats Private beats Open.
@@ -54,33 +122,60 @@ pub fn openable(origin: Origin) -> bool {
     opens(origin).is_some()
 }
 
-/// `(minutes from midnight)` of an ISO timestamp on `today` (`YYYY-MM-DD`); `Err(true)` for another day.
-fn minute_on(iso: &str, today: &str) -> Option<Result<f32, ()>> {
+/// `(minutes from midnight)` of an ISO timestamp on `today` (`YYYY-MM-DD`); `Err` for another day.
+fn minute_on(iso: &str, today: &str) -> Option<Result<f32, std::cmp::Ordering>> {
     let (date, time) = iso.split_once('T')?;
     let mut t = time.split(':');
     let (h, m): (u32, u32) = (t.next()?.parse().ok()?, t.next()?.get(..2)?.parse().ok()?);
     if h > 23 || m > 59 {
         return None;
     }
-    Some(if date == today { Ok((h * 60 + m) as f32) } else { Err(()) })
+    Some(if date == today { Ok((h * 60 + m) as f32) } else { Err(date.cmp(today)) })
 }
 
-/// A calendar event as a record of today. All-day events and events of another day are not knots.
+/// The date part of an ISO timestamp or a bare date.
+fn date_of(iso: &str) -> Option<&str> {
+    let d = iso.get(..10)?;
+    (d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-').then_some(d)
+}
+
+/// A calendar event as a record of today, or `None` when it has nothing to do with today. An all-day event that covers
+/// today, and a timed one that began before today and is still going, are records (a band and a line); the ones
+/// that ended before today or begin after it are not.
 pub fn event_rec(title: &str, start: &str, end: &str, all_day: bool, today: &str) -> Option<EventRec> {
     if all_day {
-        return None;
+        // From the start's day to the end's, both included; an end that is exactly a later midnight is the day before
+        // it (the way a calendar writes "until the next day").
+        let first = date_of(start)?;
+        let last = date_of(end).unwrap_or(first);
+        let exclusive = last > first && end.get(10..).is_some_and(|t| t.starts_with("T00:00"));
+        let covers = first <= today && if exclusive { today < last } else { today <= last };
+        return covers.then(|| EventRec::all_day(title));
     }
-    let from = minute_on(start, today)?.ok()?;
-    let to = match minute_on(end, today) {
-        Some(Ok(m)) => m,
-        Some(Err(())) => 1439.0,
-        None => from,
-    };
-    Some(EventRec { title: title.to_string(), start: from, end: to.max(from) })
+    match minute_on(start, today)? {
+        Ok(from) => {
+            let to = match minute_on(end, today) {
+                Some(Ok(m)) => m,
+                Some(Err(_)) => 1439.0,
+                None => from,
+            };
+            Some(EventRec::timed(title, from, to.max(from)))
+        }
+        Err(std::cmp::Ordering::Less) => match minute_on(end, today) {
+            Some(Ok(m)) => Some(EventRec::carried(title, m)),
+            Some(Err(std::cmp::Ordering::Greater)) => Some(EventRec::carried(title, 1439.0)),
+            _ => None,
+        },
+        Err(_) => None,
+    }
 }
 
-/// An open promise with a due time in `[midnight, midnight + one day)` (unix seconds).
-pub fn promise_rec(title: &str, due_unix: f64, midnight: f64) -> Option<PromiseRec> {
+/// An open promise with a due time in `[midnight, midnight + one day)` (unix seconds). One the agenda only `inferred`
+/// from a note is left out, as `told.rs` leaves it out: nothing the person has not confirmed is drawn or said.
+pub fn promise_rec(title: &str, due_unix: f64, midnight: f64, inferred: bool) -> Option<PromiseRec> {
+    if inferred {
+        return None;
+    }
     let into = due_unix - midnight;
     (0.0..86_400.0).contains(&into).then(|| PromiseRec { text: title.to_string(), due: (into / 60.0) as f32, done: false })
 }

@@ -384,6 +384,10 @@ pub fn openable_with(
         if route(&surface.id).is_some() {
             continue;
         }
+        // Resident (experimental) is listed, and `open_app` takes it, only while its switch in Settings is on.
+        if !yantrik_resident_wire::shell::listed(&surface.id, crate::wire::settings::resident_on()) {
+            continue;
+        }
         let mut entry = serde_json::json!({
             "name": surface.id,
             "opens": "app",
@@ -1139,6 +1143,9 @@ fn spawn_launch(
     adapter: Option<(&str, &str)>,
     persons_browser: bool,
 ) {
+    // Who asked is read here, on the thread of the call that asked, before anything else about the launch: Resident's day
+    // goes only where the person asked.
+    let by_person = matches!(crate::mind_view::requester_now(), crate::mind_view::Requester::Person);
     let route = crate::mind_view::route_now(app_id);
     if !route.spawn {
         // A mind asked for an app that is already open on the person's desktop. A second process
@@ -1148,7 +1155,7 @@ fn spawn_launch(
         return;
     }
     let Some((who, key)) = route.mind_view else {
-        return launch(app_id, bin, args, dir, adapter, None, route.raise_on_handover, persons_browser);
+        return launch(app_id, bin, args, dir, adapter, None, route.raise_on_handover, persons_browser, by_person);
     };
     let (app_id, bin) = (app_id.to_string(), bin.to_string());
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -1179,7 +1186,7 @@ fn spawn_launch(
                     }
                 }
                 tracing::info!(app = %app_id, mind = %who, display = %seat.wayland, "Opening in Mind View");
-                launch(&app_id, &bin, &args, dir.as_deref(), adapter, Some((&seat, key.as_deref())), false, false);
+                launch(&app_id, &bin, &args, dir.as_deref(), adapter, Some((&seat, key.as_deref())), false, false, false);
             }
             // Already logged, and published in `describe shell`. The app does NOT open on the
             // person's desktop: a mind's app never goes there. The refusal is recorded where
@@ -1238,15 +1245,16 @@ pub(super) fn launch(
     seat: Option<(&crate::mind_view::Seat, Option<&str>)>,
     raise_on_handover: bool,
     persons_browser: bool,
+    by_person: bool,
 ) {
-    // Resident, with its switch off, is not started by any road. With it on, the person's own launch is given a pipe
-    // for the day; a mind's (Mind View) is not (`yantrik_resident_wire::shell`, tested there).
-    let resident_on = crate::wire::settings::resident_on();
-    if !yantrik_resident_wire::shell::listed(app_id, resident_on) || !yantrik_resident_wire::shell::listed(bin, resident_on) {
-        return crate::running::mark_launch_failed(app_id, bin, "Resident is off in Settings.", 0);
-    }
-    let gives_the_day = yantrik_resident_wire::shell::gets_the_day(app_id, resident_on, seat.is_some());
+    // Resident, with its switch off, is not started by any road. With it on, the pipe for the day goes to the installed
+    // program, resolved, and only when the person asked (`by_person`, read where the launch was asked) and not in
+    // Mind View; anything else starts without one (`crate::resident_host`, rules in `yantrik_resident_wire::shell`).
     let path = resolve_app_binary(bin);
+    if let Some(why) = crate::resident_host::refuses(app_id, bin, &path) {
+        return crate::running::mark_launch_failed(app_id, bin, why, 0);
+    }
+    let gives_the_day = crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none());
     let mut command = match launch_command(app_id, &path, args, dir, seat) {
         Ok(command) => command,
         Err(why) => return crate::running::mark_launch_failed(app_id, bin, &why, 0),
@@ -1319,7 +1327,9 @@ pub(super) fn launch(
                     crate::terminal_windows::unpin(n);
                     crate::running::mark_exited(&id, pid);
                 }
-                match child.wait() {
+                let waited = child.wait();
+                crate::resident_host::exited(pid);
+                match waited {
                     Ok(status) => {
                         let lived_ms = started.elapsed().as_millis() as u64;
                         let success = status.success();

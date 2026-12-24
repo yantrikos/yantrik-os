@@ -5,7 +5,7 @@ use yantrik_river::record::*;
 
 fn recs() -> Records {
     Records {
-        events: Source::Read(vec![EventRec { title: "Standup".into(), start: 540.0, end: 555.0 }]),
+        events: Source::Read(vec![EventRec::timed("Standup", 540.0, 555.0)]),
         promises: Source::Read(vec![PromiseRec { text: "Send the plan".into(), due: 500.0, done: false }]),
         mail: Source::Read(vec![]),
         made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 630.0 }]),
@@ -134,7 +134,7 @@ fn more_than_two_hundred_knots_keep_the_nearest_to_now_and_say_so() {
 #[test]
 fn a_line_that_would_pass_the_bound_loses_its_farthest_knots_until_it_fits() {
     let mut r = recs();
-    let long = "x".repeat(2000);
+    let long = "日".repeat(2000); // 200 characters is 600 bytes
     r.made = Source::Read((0..190).map(|i| MadeRec { what: format!("{long}{i}"), at: i as f32 * 7.0 }).collect());
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
@@ -181,4 +181,109 @@ fn offer_without_a_rule_makes_every_knot_openable() {
     let mut h = Host::new();
     let Heard::Day(f) = heard(&h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).unwrap()) else { panic!() };
     assert_eq!(f.openable, vec![true; 3]);
+}
+
+fn said_all(lines: &[String]) -> String {
+    lines.join("\n")
+}
+
+#[test]
+fn private_that_begins_while_the_slow_source_is_read_is_seen_again_right_before_the_write() {
+    // The shell looked (open), read the calendar for two seconds, and in those seconds Private mode began.
+    let mut h = Host::new();
+    let built = build(&recs(), 600.0, Guard::Open);
+    let asked = std::cell::Cell::new(0);
+    let lines = h.offer_checked(0, Guard::Open, &built, &|_| true, &|| {
+        asked.set(asked.get() + 1);
+        Guard::Private
+    });
+    assert_eq!(asked.get(), 1, "asked once more, under the same look as the write");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(heard(&lines[0]), Heard::Private, "the line that says so, and none of the day");
+    for word in ["Standup", "Send the plan", "dentist"] {
+        assert!(!said_all(&lines).contains(word), "{word}");
+    }
+    // And nothing of that day is kept for a number to open.
+    assert_eq!(h.resolve("open 1 0"), None);
+}
+
+#[test]
+fn locked_in_between_writes_nothing() {
+    let mut h = Host::new();
+    let built = build(&recs(), 600.0, Guard::Open);
+    assert!(h.offer_checked(0, Guard::Open, &built, &|_| true, &|| Guard::Locked).is_empty());
+}
+
+#[test]
+fn still_open_at_the_second_look_writes_the_day() {
+    let mut h = Host::new();
+    let built = build(&recs(), 600.0, Guard::Open);
+    let lines = h.offer_checked(0, Guard::Open, &built, &|_| true, &|| Guard::Open);
+    assert_eq!(lines.len(), 1);
+    assert!(matches!(heard(&lines[0]), Heard::Day(_)));
+}
+
+#[test]
+fn when_private_ends_the_shell_says_live_in_a_line_of_its_own_and_then_the_day() {
+    let mut h = Host::new();
+    let open = |h: &mut Host, t| h.offer_checked(t, Guard::Open, &build(&recs(), 600.0, Guard::Open), &|_| true, &|| Guard::Open);
+    assert_eq!(open(&mut h, 0).len(), 1, "the first day: no `live`, the app has not been told Private");
+    h.offer_checked(1, Guard::Private, &build(&recs(), 600.0, Guard::Private), &|_| true, &|| Guard::Private);
+    let back = open(&mut h, 2);
+    assert_eq!(back.len(), 2, "{back:?}");
+    assert_eq!(heard(&back[0]), Heard::Live);
+    assert!(!back[0].contains("Standup"), "`live` is a line of its own and carries nothing");
+    assert!(matches!(heard(&back[1]), Heard::Day(_)));
+    assert_eq!(open(&mut h, 3).len(), 0, "and only once");
+}
+
+#[test]
+fn the_app_takes_no_day_after_private_until_live_and_a_day_before_it_is_dropped() {
+    use crate::reader::Dropped;
+    let mut h = Host::new();
+    let day = |h: &mut Host, t| h.offer(t, Guard::Open, &build(&recs(), 600.0 + t as f32, Guard::Open)).unwrap();
+    let first = day(&mut h, 0);
+    let private = h.offer(1, Guard::Private, &build(&recs(), 600.0, Guard::Private)).unwrap();
+    let second = day(&mut h, 100);
+    // The lines in the wrong order: the day before `live`.
+    let wire = format!("{first}\n{private}\n{second}\n{live}\n{third}\n", live = r#"{"v":1,"say":"live"}"#, third = day(&mut h, 200));
+    let mut r = Reader::new(wire.as_bytes());
+    assert!(matches!(r.next_heard(), Heard::Day(_)));
+    assert_eq!(r.next_heard(), Heard::Private);
+    assert_eq!(r.next_heard(), Heard::Dropped(Dropped::AfterPrivate), "no day while private, even a later one");
+    assert_eq!(r.next_heard(), Heard::Live);
+    assert!(matches!(r.next_heard(), Heard::Day(_)), "after `live`, days are taken again");
+}
+
+#[test]
+fn live_with_anything_else_in_it_is_not_live() {
+    use crate::reader::Dropped;
+    let mut r = Reader::new(b"{\"v\":1,\"say\":\"live\",\"summary\":\"x\"}\n".as_slice());
+    assert_eq!(r.next_heard(), Heard::Dropped(Dropped::Shape));
+}
+
+#[test]
+fn a_line_the_shell_writes_has_no_break_or_control_character_in_a_sentence_and_at_most_200_characters() {
+    let mut r = recs();
+    r.events = Source::Read(vec![EventRec::timed(&format!("A\nB\u{7}{}", "z".repeat(900)), 540.0, 555.0)]);
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!() };
+    assert!(f.lines.iter().all(|l| l.chars().count() <= 200 && !l.chars().any(char::is_control)), "{:?}", f.lines);
+}
+
+#[test]
+fn what_the_app_writes_is_at_most_200_characters_a_line_and_five_lines_a_second() {
+    use crate::host::Outbox;
+    let mut o = Outbox::new();
+    assert_eq!(o.send("open 1 0\n".into(), 0).as_deref(), Some("open 1 0\n"));
+    assert_eq!(o.send(format!("open 1 {}\n", "9".repeat(300)), 1), None, "too long: dropped, not cut");
+    for t in 2..5 {
+        assert!(o.send("open 1 1\n".into(), t).is_some());
+    }
+    assert!(o.send("open 1 2\n".into(), 5).is_some(), "the fifth in the second");
+    assert_eq!(o.send("open 1 3\n".into(), 6), None, "the sixth is dropped");
+    assert_eq!(o.send("open 1 3\n".into(), 999), None);
+    assert!(o.send("open 1 3\n".into(), 1001).is_some(), "a second after the first, there is room again");
+    assert_eq!(o.send("open 1 3\n".into(), 1001), None, "and the second is full again");
 }

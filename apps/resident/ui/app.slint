@@ -47,7 +47,9 @@ export component ResidentApp inherits Window {
         accessible-role: none;
     }
 
-    // Keys and the hand. The river itself is not a control: its knots are the list at the right, and Enter.
+    // Keys and the hand, around everything: the list and the button are inside this one scope, and what they do not use
+    // (Esc, Super, the arrows) comes up to it, so the keys work wherever Tab has put the keyboard. The river itself is
+    // not a control: its knots are the list at the right, and Enter.
     keys := FocusScope {
         width: root.width; height: root.height;
         init => { self.focus(); }
@@ -71,7 +73,6 @@ export component ResidentApp inherits Window {
             }
             moved => { root.moved(self.mouse-x / 1px, self.mouse-y / 1px); }
         }
-    }
 
     // The knots as a list, reachable with Tab; choosing one comes closer to it, as a click does.
     if root.rows.length > 0: Rectangle {
@@ -88,6 +89,7 @@ export component ResidentApp inherits Window {
                     accessible-role: button;
                     accessible-label: row.time + ". " + row.line;
                     accessible-action-default => { root.choose(i); }
+                    changed has-focus => { root.focus-changed(self.has-focus); }
                     key-pressed(e) => {
                         if (e.text == Key.Return || e.text == " ") { root.choose(i); return accept; }
                         return reject;
@@ -129,9 +131,10 @@ export component ResidentApp inherits Window {
                     wrap: word-wrap; horizontal-stretch: 1;
                     accessible-role: text; accessible-label: root.sentence;
                 }
-                if root.can-open: YButton {
+                if root.can-open: open-button := YButton {
                     label: "Open";
                     variant: 0;
+                    changed keyboard-focus => { root.focus-changed(self.keyboard-focus); }
                     clicked => { root.open-pressed(); }
                 }
             }
@@ -141,5 +144,6 @@ export component ResidentApp inherits Window {
                 accessible-role: text; accessible-label: root.notice;
             }
         }
+    }
     }
 }
