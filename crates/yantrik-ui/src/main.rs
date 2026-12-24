@@ -64,6 +64,7 @@ mod approval_whole;
 mod apps;
 mod bridge;
 mod brief_tick;
+mod mail_judge_shell;
 mod mail_tick;
 mod worker_guard;
 /// Who is actually on the socket, as far as the kernel and `/proc` can say. See issue #43.

@@ -1445,18 +1445,30 @@ pub fn describe_summary() -> serde_json::Value {
     if crate::attention::describe_gated() {
         return describe_summary_gated();
     }
+    let mind = crate::control_files_mind::a_mind_is_calling();
     with_mirror(|m| {
-        serde_json::json!({
-            "unread": m.unread_count(),
-            "showing": m.showing().len(),
-            "latest": m.latest_for_describe(3),
+        // For a mind the OS's cards of the person's mail are a count: no title, id, time or number in the others.
+        let mails = m.showing().into_iter().filter(|n| crate::notice_inbox::is_mail_card(n)).count();
+        let (unread, showing) = if mind {
+            (m.showing().into_iter().filter(|n| !n.read && !crate::notice_inbox::is_mail_card(n)).count(), m.showing().len() - mails)
+        } else {
+            (m.unread_count(), m.showing().len())
+        };
+        let mut out = serde_json::json!({
+            "unread": unread,
+            "showing": showing,
+            "latest": m.latest_for_describe(3, mind),
             // A caller that sees zero unread needs to know whether that is "nothing to say" or
             // "nobody asked".
             "service": match m.notice() {
                 Some(why) => serde_json::Value::String(why.to_string()),
                 None => serde_json::Value::String("up".to_string()),
             },
-        })
+        });
+        if mind {
+            out["mail_cards"] = serde_json::json!(mails);
+        }
+        out
     })
     .unwrap_or_else(|| serde_json::json!({ "service": "not wired" }))
 }

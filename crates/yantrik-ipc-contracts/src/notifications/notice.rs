@@ -272,6 +272,9 @@ words! {
         /// The same folder, moved to `Prepared/.discarded/`: never deleted. Only in `more`, and
         /// only on the OS's own card.
         DiscardPrepared = "discard_prepared",
+        /// The Email app, as the dock opens it: no message, no account, nothing else. Its `ref` is only
+        /// ever `email`. Only on the OS's own card of mail; the store drops it from a mind's notice.
+        OpenEmail = "open_email",
     }
 }
 
@@ -638,6 +641,7 @@ fn read_action(raw: &serde_json::Value) -> Option<(NoticeAction, bool)> {
         ActionKind::AskMind => true,
         ActionKind::OpenFolder | ActionKind::DiscardPrepared => reference.starts_with('/') && !reference.contains(".."),
         ActionKind::OpenSummary => reference.starts_with('/') && !reference.contains("..") && reference.ends_with("/summary.md"),
+        ActionKind::OpenEmail => reference == "email",
         ActionKind::Other(_) => false,
     };
     if !ok {
@@ -660,6 +664,7 @@ fn default_label(kind: &ActionKind, reference: &str) -> String {
         ActionKind::OpenFolder => "Open folder".into(),
         ActionKind::DiscardPrepared => "Discard".into(),
         ActionKind::OpenSummary => "Open summary".into(),
+        ActionKind::OpenEmail => "Open Email".into(),
         ActionKind::Other(_) => "Open".into(),
     }
 }

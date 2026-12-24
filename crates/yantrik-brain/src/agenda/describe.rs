@@ -12,6 +12,9 @@ use super::senses::in_words;
 use super::store::reason_of;
 
 const TOP: usize = 5;
+/// The source of the entries the mail judge makes (`ingest::mail::SOURCE`). What they say is about the person's
+/// mail, so `describe` counts them and says nothing of them.
+const MAIL: &str = "mail";
 
 pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
     let mut by_kind = Map::new();
@@ -47,7 +50,8 @@ pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
             o.insert("next_step".into(), json!(e.next_step.as_str()));
             o.insert("score".into(), json!(s.total));
             o.insert("terms".into(), Value::Object(terms));
-            if e.title_public {
+            // A mail's sentence is about the person's mail: never its title, whatever the flag says.
+            if e.title_public && e.source != MAIL {
                 o.insert("title".into(), json!(e.title));
             }
             if let Some(due) = e.due_at {
@@ -56,7 +60,8 @@ pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
                 o.insert("when".into(), json!(when));
             }
             // What a sense said in words, or else the largest term of the score.
-            let reason = reason_of(conn, e.id).unwrap_or_else(|| {
+            let reason = if e.source == MAIL { Some("A mail.".to_string()) } else { reason_of(conn, e.id) };
+            let reason = reason.unwrap_or_else(|| {
                 let (name, _) = s.terms.iter().fold(("deadline", 0.0), |b, (n, v)| if *v > b.1 { (*n, *v) } else { b });
                 format!("Ranked mostly by its {name}.")
             });
@@ -111,13 +116,18 @@ fn promises(conn: &Connection, now: f64) -> Vec<Value> {
 
 /// What an agent reader of `describe shell` gets of an agenda `describe` made: the promises read from notes
 /// are the person's own lines and the names of people, so it reads how many there are, and a top entry that
-/// is one keeps its kind, score and time but loses its title and its reason.
+/// is one keeps its kind, score and time but loses its title and its reason; so does one that is a mail.
 pub fn redact_for_agent(v: &mut Value) {
     let Some(o) = v.as_object_mut() else { return };
     let n = o.get("promises").and_then(Value::as_array).map_or(0, Vec::len);
     o.insert("promises".into(), json!({ "count": n }));
     for e in o.get_mut("top").and_then(Value::as_array_mut).into_iter().flatten() {
-        if e["source"] == super::promise_from_note::SOURCE {
+        if e["source"] == MAIL {
+            if let Some(e) = e.as_object_mut() {
+                e.remove("title");
+                e.insert("reason".into(), json!("A mail."));
+            }
+        } else if e["source"] == super::promise_from_note::SOURCE {
             if let Some(e) = e.as_object_mut() {
                 e.remove("title");
                 e.insert("reason".into(), json!("A promise read from a note."));

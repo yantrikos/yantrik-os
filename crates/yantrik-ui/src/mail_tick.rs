@@ -51,6 +51,9 @@ pub trait Ports: Send + Sync + 'static {
     fn end_run(&self);
     /// A sync said the index is off. `epoch` names the run that saw it.
     fn went_off(&self, epoch: u64);
+    /// After a sync that read: read and judge the mails the worker listed (`mail_judge::work`), as run `run`.
+    /// No database. A fake that does not judge leaves this as it is.
+    fn judge(&self, _run: u64) {}
     fn first(&self) -> Duration {
         FIRST
     }
@@ -72,6 +75,8 @@ struct St {
     /// returns late cannot clear a newer run's.
     syncing: Option<u64>,
     pumping: Option<u64>,
+    /// The worker listed new mails since the last read: the thread wakes for them once.
+    listed: bool,
     ports: Option<Arc<dyn Ports>>,
 }
 
@@ -108,6 +113,7 @@ impl Clock {
             }
             st.on = true;
             st.epoch += 1;
+            st.listed = false;
             st.ports = Some(ports.clone());
             st.epoch
         };
@@ -162,16 +168,46 @@ impl Clock {
         st.on && st.epoch == epoch
     }
 
-    /// Sleep until `d` has passed or the run ends. False: the run ended.
+    /// The worker has listed mails nobody has tried to read (a pump's, or what waits after a start): they are read now, and not at the next sync five minutes on.
+    pub fn listed(&self) {
+        let mut st = lock(&self.st);
+        if st.on {
+            st.listed = true;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Whether there is something to read since the last time this was asked, and the door's run to read it in.
+    fn take_listed(&self, epoch: u64) -> Option<u64> {
+        let mut st = lock(&self.st);
+        let ours = st.on && st.epoch == epoch;
+        (ours && std::mem::take(&mut st.listed)).then(|| st.ports.as_ref().map(|p| p.admit())).flatten()
+    }
+
+    /// The mails the worker listed are read now, in this thread, with no database. Each read runs under
+    /// `mail_judge::guard`, whose panic hook keeps a panic's message off stderr (it can hold the text being
+    /// read) and which counts it and goes on with the next mail. This catch is for what is outside a read,
+    /// where the judge holds no text, and drops what it catches unread.
+    fn judge(ports: &Arc<dyn Ports>, run: u64) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ports.judge(run)));
+    }
+
+    /// Sleep until `d` has passed, the worker has listed mails, or the run ends. False: the run ended.
     fn sleep(&self, epoch: u64, d: Duration) -> bool {
         let st = lock(&self.st);
-        let (st, _) = self.cv.wait_timeout_while(st, d, |s| s.on && s.epoch == epoch).unwrap_or_else(|e| e.into_inner());
+        let (st, _) = self.cv.wait_timeout_while(st, d, |s| s.on && s.epoch == epoch && !s.listed).unwrap_or_else(|e| e.into_inner());
         st.on && st.epoch == epoch
     }
 
     fn run(&self, ports: Arc<dyn Ports>, epoch: u64) {
         let mut next = Instant::now() + ports.first();
         loop {
+            // Taken also while gated, or the sleeps below would not sleep: the sync after the gate opens reads them.
+            if let Some(run) = self.take_listed(epoch) {
+                if !ports.gated() {
+                    Self::judge(&ports, run);
+                }
+            }
             let now = Instant::now();
             if now < next {
                 if !self.sleep(epoch, next - now) {
@@ -231,6 +267,10 @@ impl Clock {
                 // Held back between its two calls: due again as soon as the gate opens.
                 SyncOutcome::Skipped => next = Instant::now(),
                 _ => {}
+            }
+            // What an earlier pass could not finish. What this sync found is listed by the worker's next turn.
+            if matches!(found, SyncOutcome::Synced { .. }) && self.current(epoch) {
+                Self::judge(&ports, admitted);
             }
         }
     }
@@ -293,6 +333,9 @@ impl Ports for Shell {
     fn went_off(&self, epoch: u64) {
         crate::control_mail_sense::machine().behind_our_back(epoch);
     }
+    fn judge(&self, run: u64) {
+        crate::mail_judge_shell::work(run);
+    }
 }
 
 /// Start the clock (idempotent).
@@ -313,12 +356,19 @@ pub fn pump_allowed(mirror: Switch, locked: bool) -> bool {
 
 /// The Think arm's call, after the agenda's tick. With the switch off this is two reads and no call.
 pub fn on_think(conn: &Connection) {
+    // With the switch off, the cards of mail still showing are taken away (a cheap check of a marker file).
+    crate::mail_judge_shell::off_turn();
     if !pump_allowed(crate::control_mail_sense::mirror(), crate::session_lock::is_locked()) {
         return;
     }
     let now = chrono::Local::now().timestamp() as f64;
     let switches = yantrik_companion::agenda::Switches { private: crate::private_mode::is_on(), enabled: crate::agenda_tick::brain_on() };
     clock().pump_if_running(|run| mail_sense::pump_once(run, conn, now, switches));
+    // What the clock thread read is written, and a card is posted for what matters (`mail_judge::turn`).
+    crate::mail_judge_shell::on_think(conn, now, switches.private, switches.enabled);
+    if yantrik_companion::mail_judge::MEMORY.fresh() {
+        clock().listed();
+    }
 }
 
 /// The bridge's one call at start: nothing while the switch is off; otherwise the clock, and a
