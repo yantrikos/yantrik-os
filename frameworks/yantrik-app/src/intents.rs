@@ -332,7 +332,13 @@ pub fn registry<A: App>(core: &Rc<Core<A>>, table: Intents<A>) -> LocalRegistry 
     registry.set_describe(Box::new(move || match describe.upgrade() {
         Some(core) => {
             core.agent_used_if(agent_is_calling());
-            core.read(A::describe)
+            let view = core.read(A::describe);
+            // An app with no window says so in its state, once, here (#1928).
+            if core.windows_open().is_empty() {
+                view.with(crate::service::NO_WINDOW_KEY, crate::service::no_window_line(A::ID))
+            } else {
+                view
+            }
         }
         None => View::new(format!("{} (closing)", A::ID)),
     }));
@@ -347,6 +353,23 @@ pub fn registry<A: App>(core: &Rc<Core<A>>, table: Intents<A>) -> LocalRegistry 
             settle,
         } = intent;
         let core = weak.clone();
+        // Every answer says when the app has no window on screen, whatever the act or when it
+        // settles: read on the UI thread, from the core, when the answer is made (#1928).
+        let reply: Reply<A> = {
+            let core = weak.clone();
+            Rc::new(move |m: &A::Model| {
+                let mut answer = reply(m);
+                if let (Some(core), Value::Object(fields)) = (core.upgrade(), &mut answer) {
+                    if core.windows_open().is_empty() {
+                        fields.insert(
+                            crate::service::NO_WINDOW_KEY.into(),
+                            Value::String(crate::service::no_window_line(A::ID)),
+                        );
+                    }
+                }
+                answer
+            })
+        };
         let state_rule = table.state_rule.clone();
         let handler = move |args: &Value| -> Result<Value, String> {
             let core = core.upgrade().ok_or("the app is closing")?;

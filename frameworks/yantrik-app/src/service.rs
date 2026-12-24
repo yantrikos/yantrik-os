@@ -37,6 +37,26 @@ pub fn split_flag(mut args: Vec<OsString>) -> (bool, Vec<OsString>) {
     }
 }
 
+/// The key of the line an app with no window puts in every answer to an act on it and in its
+/// `describe` state (#1928).
+pub const NO_WINDOW_KEY: &str = "no_window";
+
+/// The one line an app with no window of the person's on screen says in every answer and in its
+/// `describe`: an act that settled on "the tab is active" or "the note is open" has not put
+/// anything in front of the person, and a mind that read only "done" told them it had (#1928).
+///
+/// It names the next step the rules leave, and no other. The instance is the person's, on their
+/// display, and shows no window at an agent's word (`present` refuses an agent, #239; a start for
+/// an agent shows nothing, #978), so the line does not send an agent to raise it itself: the
+/// desktop's `open_app` does that in a turn the person started (`show_to_person`, #1774), which is
+/// the person's own launch handed to this instance.
+pub fn no_window_line(app_id: &str) -> String {
+    format!(
+        "no window of this app is on screen; `open_app` with name `{app_id}` puts it there, in a turn the person \
+         started, and nothing is on screen for them until it does"
+    )
+}
+
 /// What a launch drawn for a Mind is told, by an app that will not become its window or its
 /// instance: the one next step, as the shell's own refusal says it, with the name the person
 /// calls the app by ('Notes', 'Photos'), from the one list of the framework's apps.
