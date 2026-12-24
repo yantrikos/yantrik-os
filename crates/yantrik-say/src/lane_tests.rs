@@ -178,9 +178,10 @@ fn the_first_failure_stops_the_rest_and_the_line_says_what_was_and_was_not_done(
     let out = run(&plan, &doer);
     assert_eq!(*doer.seen.borrow(), ["notes.open_note"], "the second step is never tried");
     let Outcome::Stopped { done_steps, of, why } = &out else { panic!("{out:?}") };
-    assert_eq!((*done_steps, *of, why.as_str()), (0, 2, "Notes did not answer"));
+    assert_eq!((*done_steps, *of, why.as_str()), (0, 2, "That note did not open."), "said to a person, not as the app answered it");
     let said = line(&out);
-    assert!(said.contains("Not done") && said.contains("Notes did not answer"), "{said}");
+    assert_eq!(said, "That note did not open. \u{b7} No AI used");
+    assert!(!said.contains("Notes did not answer") && !said.contains("Not done"), "{said}");
     assert!(!said.contains("is open"), "never `done` after a failure: {said}");
 
     // A step that fails in the middle: the first is done, the line says so, and it is not `done`.
@@ -189,7 +190,8 @@ fn the_first_failure_stops_the_rest_and_the_line_says_what_was_and_was_not_done(
     assert_eq!(*doer.seen.borrow(), ["notes.open_note", "shell.open_app"]);
     let said = line(&out);
     assert!(said.contains("1 of 2"), "{said}");
-    assert!(said.contains("Notes did not answer"), "{said}");
+    assert!(said.contains("Notes cannot be opened on this machine.") || said.contains("Notes did not open."), "{said}");
+    assert!(!said.contains("Notes did not answer"), "{said}");
     assert!(!matches!(out, Outcome::Done { .. }));
 }
 
@@ -377,4 +379,35 @@ fn an_app_is_called_by_the_name_a_person_says() {
     assert_eq!(app_label("notes"), "Notes");
     assert_eq!(app_label("system-monitor"), "System Monitor");
     assert_eq!(app_label("music_player"), "Music Player");
+}
+
+/// Round 4: an append is "added" only when Notes answers that the file holds the text.
+#[test]
+fn an_added_line_is_said_only_when_it_is_saved() {
+    let append = Step { app: "notes", action: "append", args: serde_json::json!({ "title": "Shopping", "text": "milk\n" }) };
+    assert!(saved(&append, &serde_json::json!({ "accepted": true, "result": { "matches_disk": true } })));
+    assert!(saved(&append, &serde_json::json!({ "matches_disk": true })), "an answer with no `result` is read as it is");
+    for no in [serde_json::json!({ "accepted": true, "result": { "matches_disk": false } }), serde_json::json!({ "accepted": true, "result": {} }), serde_json::json!({ "accepted": true })] {
+        assert!(!saved(&append, &no), "{no}");
+    }
+    // Any other step is not asked.
+    let open = Step { app: "notes", action: "open_note", args: serde_json::json!({}) };
+    assert!(saved(&open, &serde_json::json!({ "accepted": true })));
+}
+
+/// Round 4: the rule looks back past the desktop's own lines and the person's own rows to the mind's last message.
+#[test]
+fn the_question_rule_looks_past_the_desktops_lines_to_the_minds_last_message() {
+    let row = |role: &'static str, content: &'static str| Row { role, content, streaming: false };
+    let asked = [row("assistant", "Which one do you want?"), row("user", "volume 30"), row("desktop", "Volume 30. \u{b7} No AI used")];
+    assert!(mind_is_asking_in(&asked, false), "the desktop's line after the question does not answer it");
+    let queued = [row("assistant", "Which day?"), row("user", "tomorrow"), row("user", "volume 30")];
+    assert!(mind_is_asking_in(&queued, false));
+    let answered = [row("assistant", "Which one?"), row("user", "the second"), row("assistant", "Done. The note is saved."), row("desktop", "Volume 30.")];
+    assert!(!mind_is_asking_in(&answered, false), "the mind spoke last, and asked nothing");
+    assert!(!mind_is_asking_in(&[row("desktop", "Locked."), row("user", "hi")], false), "no mind has spoken");
+    assert!(!mind_is_asking_in(&[], false));
+    assert!(mind_is_asking_in(&[], true), "a question card is open");
+    let streaming = [Row { role: "assistant", content: "Let me think", streaming: true }];
+    assert!(mind_is_asking_in(&streaming, false), "a mind that is still speaking may be about to ask");
 }

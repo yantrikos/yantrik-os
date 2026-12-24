@@ -70,6 +70,23 @@ pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open
     question_card_open || (last_is_a_minds && last_text.contains(['?', '\u{ff1f}']))
 }
 
+/// One row of the conversation, as far as the question rule reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct Row<'a> {
+    /// "assistant" is a mind's, "user" the person's, "desktop" the desktop's own.
+    pub role: &'a str,
+    pub content: &'a str,
+    pub streaming: bool,
+}
+
+/// The question rule over the whole conversation: it looks back past every row that is not a mind's (the desktop's
+/// own lines, the person's words, rows queued or withdrawn) to the mind's last message. That one asks if it has a
+/// question mark anywhere, or is still being written; or a question card is open.
+pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
+    let minds_last = rows.iter().rev().find(|r| r.role == "assistant");
+    question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
+}
+
 /// The same words typed again while the first are still being done.
 #[derive(Default)]
 pub struct Running(Vec<String>);
@@ -187,6 +204,16 @@ pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -
     rx.recv_timeout(budget).unwrap_or(Verdict::ToMind)
 }
 
+/// Whether a step that went through is also saved: an append is "added" only when Notes answers `matches_disk: true`
+/// (the file holds the text). Any other step has nothing to say about it.
+pub fn saved(step: &Step, reply: &serde_json::Value) -> bool {
+    if (step.app, step.action) != ("notes", "append") {
+        return true;
+    }
+    let answer = reply.get("result").filter(|r| r.is_object()).unwrap_or(reply);
+    answer["matches_disk"] == true
+}
+
 /// What a step left behind once it settled.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settled {
@@ -240,7 +267,8 @@ pub fn run(plan: &Plan, doer: &dyn Doer) -> Outcome {
                 }
                 made = made.or(settled.made);
             }
-            Err(why) => return Outcome::Stopped { done_steps: i, of: plan.steps.len(), why },
+            // What the person reads is the lane's own sentence for the failure; the detail is the doer's to log.
+            Err(why) => return Outcome::Stopped { done_steps: i, of: plan.steps.len(), why: crate::failure::plain(step, &why) },
         }
     }
     let mut said = plan.done.clone();
@@ -255,10 +283,8 @@ pub fn run(plan: &Plan, doer: &dyn Doer) -> Outcome {
 pub fn line(outcome: &Outcome) -> String {
     let body = match outcome {
         Outcome::Done { said, .. } => said.clone(),
-        Outcome::Stopped { done_steps: 0, why, .. } => format!("Not done: {}.", why.trim().trim_end_matches('.')),
-        Outcome::Stopped { done_steps, of, why } => {
-            format!("Not done: {}. I did {done_steps} of {of} steps before it stopped.", why.trim().trim_end_matches('.'))
-        }
+        Outcome::Stopped { done_steps: 0, why, .. } => why.clone(),
+        Outcome::Stopped { done_steps, of, why } => format!("{why} I did {done_steps} of {of} steps before it stopped."),
     };
     if body.contains('\n') {
         format!("{body}\n\n{NO_AI_USED}")

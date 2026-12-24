@@ -174,6 +174,9 @@ const SAID_SO: &[(&str, &str)] = &[
     ("add 2 lemons to my shopping list", r#"notes.open_note {"title":"Shopping list"}; notes.append {"text":"- [ ] 2 lemons\n","title":"Shopping list"} | says Added “2 lemons” to “Shopping list”. | undo notes.take_back_line {"from":"{made}"}"#),
     ("what's on my calendar today", "Day 2026-12-24 | says Today: nothing in your calendar."),
     ("what's on my calendar tomorrow", "Day 2026-12-25 | says Tomorrow: nothing in your calendar."),
+    ("whats on my calendar tomorrow", "Day 2026-12-25 | says Tomorrow: nothing in your calendar."),
+    ("Whats on my calendar on Tuesday", "Day 2026-12-29 | says Tuesday 29 December:\n09:00 Dentist"),
+    ("what’s on my calendar tomorrow", "Day 2026-12-25 | says Tomorrow: nothing in your calendar."),
     ("what's on my calendar on Friday", "Day 2026-12-25 | says Tomorrow: nothing in your calendar."),
     ("what's on my calendar on Tuesday", "Day 2026-12-29 | says Tuesday 29 December:\n09:00 Dentist"),
 ];

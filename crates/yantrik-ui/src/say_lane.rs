@@ -59,16 +59,18 @@ enum Msg {
     Line { text: String, undo: Vec<Step> },
 }
 
-/// The last message in the conversation: whether it is a mind's, and what it says.
-fn last_message(ui_weak: &slint::Weak<App>) -> (bool, String) {
-    let Some(ui) = ui_weak.upgrade() else { return (false, String::new()) };
-    let messages = ui.get_messages();
-    let n = messages.row_count();
-    match n.checked_sub(1).and_then(|i| messages.row_data(i)) {
-        // "assistant" is a mind's bubble; the person's is "user" and the desktop's own "desktop".
-        Some(row) => (row.role == "assistant", row.content.to_string()),
-        None => (false, String::new()),
-    }
+/// Whether a mind's last message in the conversation asks something, looking back past the desktop's own
+/// lines and the person's rows (`lane::mind_is_asking_in`), or a question card is open.
+fn mind_is_asking(ui_weak: &slint::Weak<App>, question_card_open: bool) -> bool {
+    let rows: Vec<(String, String, bool)> = match ui_weak.upgrade() {
+        Some(ui) => {
+            let messages = ui.get_messages();
+            (0..messages.row_count()).filter_map(|i| messages.row_data(i)).map(|r| (r.role.to_string(), r.content.to_string(), r.is_streaming)).collect()
+        }
+        None => Vec::new(),
+    };
+    let rows: Vec<lane::Row<'_>> = rows.iter().map(|(role, content, streaming)| lane::Row { role, content, streaming: *streaming }).collect();
+    lane::mind_is_asking_in(&rows, question_card_open)
 }
 
 /// Take the sentence if it is this lane's. `false`: nothing was started, go on to the mind now.
@@ -83,14 +85,13 @@ pub fn take(
     question_open: bool,
     hand_over: impl FnOnce(Option<usize>) + 'static,
 ) -> bool {
-    let (last_is_a_minds, last_text) = last_message(ui_weak);
     let source = Source {
         origin,
         switch_on: crate::wire::settings::plain_commands(),
         attachments: crate::picker::files_waiting(),
         // The Lens has no way to pick a window for a message in this tree; the crate asks all the same.
         picked_window: false,
-        mind_asked: lane::mind_is_asking(last_is_a_minds, &last_text, question_open),
+        mind_asked: mind_is_asking(ui_weak, question_open),
     };
     if !lane::may_ask(&source, text) || !lane::could_be(text, Local::now().naive_local()) {
         return false;
@@ -154,7 +155,7 @@ pub fn take(
             // The worker ended without a word. If it had not started anything the mind has it;
             // if it had, say that it stopped.
             if !gone_to_mind() {
-                show(&gone_ui, "Not done: the desktop stopped while doing that.", Vec::new());
+                show(&gone_ui, &lane::line(&lane::Outcome::Done { said: "The desktop stopped while doing that.".into(), made: None }), Vec::new());
             }
             gone_ended();
         },
@@ -239,9 +240,9 @@ pub fn wire(ui: &App) {
         let _ = std::thread::Builder::new().name("yos-say-undo".into()).spawn(move || {
             let doer = ShellDoer { ui: ui_weak.clone() };
             // In order, the first failure stops the rest, and the line says so.
-            let said = match steps.iter().try_for_each(|step| doer.step(step).map(|_| ())) {
+            let said = match steps.iter().try_for_each(|step| doer.step(step).map(|_| ()).map_err(|why| yantrik_say::failure::plain(step, &why))) {
                 Ok(()) => format!("Undone. \u{00b7} {}", lane::NO_AI_USED),
-                Err(why) => format!("Not undone: {}. \u{00b7} {}", why.trim().trim_end_matches('.'), lane::NO_AI_USED),
+                Err(sentence) => format!("{sentence} \u{00b7} {}", lane::NO_AI_USED),
             };
             let _ = ui_weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), &said, Vec::new()));
         });
@@ -341,7 +342,18 @@ struct ShellDoer {
 }
 
 impl Doer for ShellDoer {
+    /// What went wrong goes to the log as the app or the machine said it; the lane says its own sentence.
     fn step(&self, step: &Step) -> Result<Settled, String> {
+        let done = self.step_inner(step);
+        if let Err(detail) = &done {
+            tracing::warn!(app = step.app, action = step.action, detail = %detail, "plain command step failed");
+        }
+        done
+    }
+}
+
+impl ShellDoer {
+    fn step_inner(&self, step: &Step) -> Result<Settled, String> {
         let shown = |said: Result<String, String>| said.map(|shown| Settled { shown, made: None });
         match lane::route(step) {
             Road::Dock => shown(self.open(step)),
@@ -357,9 +369,7 @@ impl Doer for ShellDoer {
             Road::None => Err("that is not something I do without the mind".to_string()),
         }
     }
-}
 
-impl ShellDoer {
     fn arg(step: &Step, key: &str) -> Result<String, String> {
         step.args[key].as_str().map(str::to_string).ok_or_else(|| format!("`{key}` is missing"))
     }
@@ -434,6 +444,8 @@ impl ShellDoer {
             reply = call(step.action, &step.args);
         }
         match reply {
+            // "Added" only when it is saved: Notes' answer says the file holds the text.
+            Ok(v) if v["accepted"].as_bool().unwrap_or(true) && !lane::saved(step, &v) => Err(yantrik_say::failure::NOT_SAVED.to_string()),
             Ok(v) if v["accepted"].as_bool().unwrap_or(true) => Ok(v),
             Ok(_) => Err("the app did not accept it".to_string()),
             Err(why) => Err(why),
@@ -558,7 +570,7 @@ mod tests {
     #[test]
     fn an_added_line_is_taken_back_by_the_press_notes_made_for_it() {
         let code = code();
-        let doer = code.split_once("impl Doer for ShellDoer").unwrap().1.split_once("impl ShellDoer").unwrap().0;
+        let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
         assert!(doer.contains("lane::made_take_back(step, &reply)"), "what Notes answered the append with is kept for the Undo");
         assert!(doer.contains("Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args)"));
         // The press is the shell's own and is spelled in one place: not here.
@@ -577,9 +589,31 @@ mod tests {
     fn it_is_asked_only_for_what_the_lane_says_and_a_mind_that_asked_is_answered_by_the_mind() {
         let code = code();
         let take = code.split_once("pub fn take(").unwrap().1;
-        assert!(take.contains("mind_asked: lane::mind_is_asking(last_is_a_minds, &last_text, question_open)"));
+        assert!(take.contains("mind_asked: mind_is_asking(ui_weak, question_open)"));
         assert!(take.contains("lane::may_ask(&source, text)"));
-        // A mind's bubble is the only one that counts as a mind's: the person's and the desktop's do not.
-        assert!(code.contains("row.role == \"assistant\""));
+        // The whole conversation is read, and the crate's rule looks back to the mind's last message.
+        let asking = code.split_once("fn mind_is_asking(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(asking.contains("(0..messages.row_count())") && asking.contains("lane::mind_is_asking_in(&rows, question_card_open)"));
+        assert!(asking.contains("r.is_streaming"));
+    }
+
+    #[test]
+    fn a_failure_is_said_in_the_lanes_own_words_and_the_detail_goes_to_the_log() {
+        let code = code();
+        let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
+        assert!(doer.contains("tracing::warn!(app = step.app, action = step.action, detail = %detail"), "the detail is logged");
+        // `lane::run` turns a failure into the lane's sentence; nothing here shows what an app answered.
+        assert!(!code.contains("Not done") && !code.contains("Not undone"));
+        let wire = code.split_once("pub fn wire(").unwrap().1;
+        assert!(wire.contains("yantrik_say::failure::plain(step, &why)"), "an undo that fails says so in the same words");
+    }
+
+    #[test]
+    fn added_is_said_only_when_notes_says_it_is_saved() {
+        let code = code();
+        let app = code.split_once("fn app(&self").unwrap().1.split_once("fn shell(&self").unwrap().0;
+        let saved = app.find("lane::saved(step, &v)").expect("the append's answer is read");
+        let accepted = app.find("Ok(v) if v[\"accepted\"].as_bool().unwrap_or(true) => Ok(v)").expect("and then it is accepted");
+        assert!(saved < accepted && app.contains("failure::NOT_SAVED"));
     }
 }

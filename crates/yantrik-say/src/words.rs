@@ -20,7 +20,12 @@ pub fn split(text: &str) -> Option<Vec<Word>> {
     let text = text.trim_end_matches(['.', '!']);
     let mut words: Vec<Word> = text
         .split_whitespace()
-        .map(|raw| Word { low: raw.to_lowercase().replace('\u{2019}', "'"), raw: raw.to_string() })
+        .map(|raw| {
+            let low = raw.to_lowercase().replace('\u{2019}', "'");
+            // "whats" and "what's" are one word. ("dont" and the like are not: they stay not ours.)
+            let low = if low == "whats" { "what's".to_string() } else { low };
+            Word { low, raw: raw.to_string() }
+        })
         .collect();
     // Said to someone, and politely.
     let heads: [&[&str]; 8] = [
@@ -121,5 +126,13 @@ mod tests {
         for w in ["101", "-5", "3.5", "thirty-", "dozen", "", "%", "0030"] {
             assert_eq!(number(w), None, "{w}");
         }
+    }
+
+    #[test]
+    fn whats_and_what_is_apostrophe_are_one_word_and_dont_is_not() {
+        let low = |t: &str| split(t).unwrap().iter().map(|w| w.low.clone()).collect::<Vec<_>>();
+        assert_eq!(low("whats on"), low("what's on"));
+        assert_eq!(low("Whats on"), low("what\u{2019}s on"));
+        assert_ne!(low("dont open notes"), low("don't open notes"));
     }
 }
