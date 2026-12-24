@@ -502,6 +502,8 @@ pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
 fn report_press(id: &str, outcome: Outcome) {
     if let Some(notice_id) = with_mirror(|m| m.get(id).and_then(|n| n.notice.as_ref()).map(|c| c.notice_id.clone())).flatten() {
         crate::prepare_moment::pressed(&notice_id, outcome);
+        // A card of mail reports to the judge the same way (`mail_judge_shell`); any other is not its.
+        crate::mail_judge_shell::pressed(&notice_id, outcome);
     }
 }
 
