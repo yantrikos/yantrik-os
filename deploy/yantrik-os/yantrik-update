@@ -6855,6 +6855,10 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   is "and so does every session's start, before it asks whether a restart waited" "restart_old_mind" \
     "$(sed -n '/^cmd_verify_pending()/,/restart_is_waiting/p' "$SELF_PATH" | grep -o '^ *restart_old_mind$' | tr -d ' ')"
 
+  if [ -f "$(dirname "$SELF_PATH")/yantrik-session" ]; then
+    t "and the session calls it for the mark alone" 'mind-front-changed ]; } && [ -x /opt/yantrik/bin/yantrik-update' "$(cat "$(dirname "$SELF_PATH")/yantrik-session")"
+  fi
+
   # A restart never closes the person's windows without their word (#1676).
   local rw="$root/restart-wait"; mkdir -p "$rw"
   local OLD_WAIT_FILE="$RESTART_WAIT_FILE" OLD_STATE_DIR="$UPDATE_STATE_DIR"
