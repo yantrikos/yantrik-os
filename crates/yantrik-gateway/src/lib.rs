@@ -41,6 +41,7 @@ pub mod hold;
 pub mod http;
 pub mod log;
 pub mod now;
+pub mod offline;
 pub mod policy;
 pub mod route;
 pub mod server;
@@ -69,6 +70,8 @@ mod wait;
 
 #[cfg(test)]
 mod asked_tests;
+#[cfg(test)]
+mod home_only_tests;
 #[cfg(test)]
 mod day_tests;
 #[cfg(test)]

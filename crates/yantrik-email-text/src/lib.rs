@@ -38,12 +38,40 @@ const NO_WRAP_WIDTH: usize = 100_000;
 /// reach a few dozen.
 const MAX_DEPTH: usize = 100;
 
+/// The most HTML that is parsed at all, in bytes; the rest is left out. Parsing nested `<div>`s costs more than
+/// the size: 200 KB took 4.5 s, so what comes after this is never looked at.
+pub const MAX_HTML: usize = 256 * 1024;
+
+/// A page as text, and whether that text is all of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub text: String,
+    /// The page was longer than [`MAX_HTML`], or could not be rendered (so its words stand without their
+    /// layout): something of it may be missing or out of order.
+    pub cut: bool,
+}
+
+/// The first [`MAX_HTML`] bytes of `html`, cut on a letter's edge, and whether anything was left out.
+fn limited(html: &str) -> (&str, bool) {
+    let mut end = html.len().min(MAX_HTML);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&html[..end], end < html.len())
+}
+
 /// Turn an HTML mail body into text for the reading pane.
 ///
 /// Never fails and never returns markup: if the page nests too deep to be rendered safely, or the render
 /// is refused, the words of the source survive with their whitespace collapsed, because a mail that reads
-/// roughly still beats a mail that does not arrive.
+/// roughly still beats a mail that does not arrive. Only the first [`MAX_HTML`] bytes are read.
 pub fn readable_text(html: &str) -> String {
+    readable_text_checked(html).text
+}
+
+/// [`readable_text`], and whether it is all of the page: a caller that must not take a part for the whole
+/// (the mail judge) asks this.
+pub fn readable_text_checked(html: &str) -> Read {
     let how = with_decorator(ReadingDecorator)
         // Layout tables traverse as one column of cells: no borders drawn, every cell its own
         // paragraph, in document order.
@@ -51,16 +79,20 @@ pub fn readable_text(html: &str) -> String {
         // Never answer TooNarrow; a line longer than the width is exactly what this crate is
         // for, since the window does the wrapping.
         .allow_width_overflow();
-    tidy(&rendered(how, html, NO_WRAP_WIDTH))
+    let (html, left_out) = limited(html);
+    let (text, plain) = rendered(how, html, NO_WRAP_WIDTH);
+    Read { text: tidy(&text), cut: left_out || plain }
 }
 
-/// A web page as plain text, wrapped at `width`, with links as footnotes.
+/// A web page as plain text, wrapped at `width`, with links as footnotes. Only the first [`MAX_HTML`] bytes
+/// are read.
 pub fn page_text(html: &str, width: usize) -> String {
-    rendered(html2text::config::plain(), html, width)
+    rendered(html2text::config::plain(), limited(html).0, width).0
 }
 
-fn rendered<D: TextDecorator>(how: html2text::config::Config<D>, html: &str, width: usize) -> String {
-    let words = || without_tags(html);
+/// The text, and whether it is only the page's words without their layout.
+fn rendered<D: TextDecorator>(how: html2text::config::Config<D>, html: &str, width: usize) -> (String, bool) {
+    let words = || (without_tags(html), true);
     let Ok(dom) = how.parse_html(html.as_bytes()) else { return words() };
     // The depth is the parsed page's own, level by level, so no odd markup can hide it.
     let mut level = vec![dom.document.clone()];
@@ -72,7 +104,10 @@ fn rendered<D: TextDecorator>(how: html2text::config::Config<D>, html: &str, wid
         }
         level = level.iter().flat_map(|n| n.children.borrow().clone()).collect();
     }
-    how.dom_to_render_tree(&dom).and_then(|tree| how.render_to_string(tree, width)).unwrap_or_else(|_| words())
+    match how.dom_to_render_tree(&dom).and_then(|tree| how.render_to_string(tree, width)) {
+        Ok(text) => (text, false),
+        Err(_) => words(),
+    }
 }
 
 /// The source without its tags, for a page that cannot be rendered.
@@ -215,7 +250,7 @@ pub fn too_many_parts(raw: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_text, readable_text, too_many_parts};
+    use super::{page_text, readable_text, readable_text_checked, too_many_parts, MAX_HTML};
 
     /// A notification mail laid out the way marketing mail is actually laid out: nested tables
     /// for the frame, a logo with an alt, a linked title, a paragraph, and a footer row of
@@ -376,5 +411,41 @@ mod tests {
         assert!(!too_many_parts("see its content-type: text/plain here\n".repeat(900).as_bytes()));
         assert!(too_many_parts("x\r\n \tConTent-Type: a\r\n".repeat(501).as_bytes()));
         assert!(!too_many_parts("Content-Type: a\n".repeat(500).as_bytes()));
+    }
+
+    /// The stack a worker thread has.
+    fn on_a_small_stack<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(run).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn a_page_that_was_rendered_whole_says_so() {
+        let r = readable_text_checked("<p>Please pay EUR 86.40 by Friday.</p>");
+        assert_eq!((r.text.as_str(), r.cut), ("Please pay EUR 86.40 by Friday.", false));
+        assert_eq!(readable_text("<p>Hi</p>"), readable_text_checked("<p>Hi</p>").text, "the old call is the same text");
+    }
+
+    #[test]
+    fn a_page_that_nests_too_deep_is_read_as_words_and_says_so() {
+        let html = format!("{}pay now{}", "<dl><dd>".repeat(5000), "</dd></dl>".repeat(5000));
+        let r = on_a_small_stack(move || readable_text_checked(&html));
+        assert!(r.cut, "the words of the source stand in place of the page");
+        assert!(r.text.contains("pay now") && !r.text.contains('<'), "{}", r.text);
+    }
+
+    #[test]
+    fn a_page_past_the_limit_is_left_out_beyond_it_and_says_so() {
+        let body = "<p>word</p>".repeat(MAX_HTML / 11 + 10);
+        assert!(body.len() > MAX_HTML);
+        let r = readable_text_checked(&format!("<p>First line.</p>{body}<p>LAST-MARK</p>"));
+        assert!(r.cut);
+        assert!(r.text.starts_with("First line."), "the start is read");
+        assert!(!r.text.contains("LAST-MARK"), "what is past the limit is not");
+        // A multi-byte letter on the limit is not cut in two.
+        let r = readable_text_checked(&format!("{}{}", "a".repeat(MAX_HTML - 1), "é".repeat(10)));
+        assert!(r.cut);
+        // The same for a web page.
+        let page = page_text(&format!("<p>First line.</p>{body}<p>LAST-MARK</p>"), 100);
+        assert!(page.starts_with("First line.") && !page.contains("LAST-MARK"));
     }
 }

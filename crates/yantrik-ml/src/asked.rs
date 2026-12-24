@@ -22,6 +22,14 @@ use std::sync::{Mutex, OnceLock};
 pub const HEADER: &str = "x-yantrik-asked";
 /// Its value for a call the companion started itself. No other value means anything.
 pub const BY_ITSELF: &str = "self";
+/// The header a call that may be sent only to a model at home carries (#1828, a mail is read by one). The
+/// gateway then sends it to the resolved target alone, when that is local and does not forward elsewhere, and
+/// refuses it otherwise ([`HOME_ONLY_CODE`]): no lane, no fall-back, no other account.
+pub const HOME_ONLY_HEADER: &str = "x-yantrik-home-only";
+/// What the header says. No other value means anything.
+pub const HOME_ONLY: &str = "1";
+/// The gateway's refusal code for a home-only call whose target is not at home.
+pub const HOME_ONLY_CODE: &str = "not_at_home";
 /// The gateway's refusal code for such a call to a tight account.
 pub const KEPT_CODE: &str = "kept_for_asked";
 

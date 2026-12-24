@@ -4,7 +4,8 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 
-use super::decide::{Facts, Outcome, ASKS_NOTHING, A_LIST};
+use super::told;
+use super::decide::{Facts, Outcome, ASKS_NOTHING, A_LIST, GONE, GONE_BEFORE};
 use crate::agenda::{store, State};
 use crate::ingest::mail::SOURCE;
 use crate::ingest::{Authenticated, Sender};
@@ -15,6 +16,8 @@ pub struct Waiting {
     pub namespace: String,
     /// What the adapter fetches it by.
     pub identity: String,
+    /// When the mail came (unix seconds, the signal's own `at`).
+    pub at: i64,
     pub facts: Facts,
 }
 
@@ -44,7 +47,7 @@ fn judges(now: &str) -> String {
 pub(crate) fn let_go_entry(a: &str) -> String {
     format!(
         "{a}.source = 'mail' AND {a}.kind = 'mail' AND {a}.state = 'dropped' AND {a}.closed_by = 'agenda' \
-         AND {a}.reason IN ('{A_LIST}', '{ASKS_NOTHING}')"
+         AND {a}.reason IN ('{A_LIST}', '{ASKS_NOTHING}', '{GONE}', '{GONE_BEFORE}')"
     )
 }
 
@@ -62,17 +65,27 @@ fn facts(labels: &str, needs_review: bool) -> Facts {
 
 /// The mails to be judged now, oldest first, at most `limit`.
 pub fn waiting(conn: &Connection, now: f64, limit: usize) -> rusqlite::Result<Vec<Waiting>> {
+    waiting_in(conn, now, limit, "t.at, e.namespace, e.identity")
+}
+
+/// The mails to be judged now, in the order they should be read: the newest of the people the person writes to
+/// first, then all the others, newest first. A friend does not wait behind five hundred strangers.
+pub fn waiting_first(conn: &Connection, now: f64, limit: usize) -> rusqlite::Result<Vec<Waiting>> {
+    waiting_in(conn, now, limit, "(json_extract(t.labels, '$.sender') = 'known') DESC, t.at DESC, e.namespace, e.identity")
+}
+
+fn waiting_in(conn: &Connection, now: f64, limit: usize, order: &str) -> rusqlite::Result<Vec<Waiting>> {
     crate::ingest::migrate(conn)?;
     let sql = format!(
-        "SELECT e.namespace, e.identity, t.labels, e.needs_review FROM agenda_evidence e \
+        "SELECT e.namespace, e.identity, t.labels, e.needs_review, t.at FROM agenda_evidence e \
          JOIN agenda a ON a.source = e.source AND a.source_id = e.source_id \
          JOIN signals_taken t ON t.namespace = e.namespace AND t.identity = e.identity \
-         WHERE {} ORDER BY t.at, e.namespace, e.identity LIMIT ?1",
+         WHERE {} ORDER BY {order} LIMIT ?1",
         judges("?2")
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![limit as i64, now], |r| {
-        Ok(Waiting { namespace: r.get(0)?, identity: r.get(1)?, facts: facts(&r.get::<_, String>(2)?, r.get(3)?) })
+        Ok(Waiting { namespace: r.get(0)?, identity: r.get(1)?, at: r.get(4)?, facts: facts(&r.get::<_, String>(2)?, r.get(3)?) })
     })?;
     rows.collect()
 }
@@ -80,19 +93,19 @@ pub fn waiting(conn: &Connection, now: f64, limit: usize) -> rusqlite::Result<Ve
 /// Write what became of one mail. In one transaction, and only while it is still the judge's to say.
 pub fn apply(conn: &Connection, of: &Waiting, outcome: &Outcome, now: f64) -> rusqlite::Result<Applied> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let found: Option<(i64, String, String, bool)> = tx
+    let found: Option<(i64, String, String, bool, bool, i64)> = tx
         .query_row(
             &format!(
-                "SELECT a.id, a.source_id, a.state, a.surface_count + {NEWS} <= a.max_surfaces FROM agenda_evidence e \
+                "SELECT a.id, a.source_id, a.state, a.surface_count + {NEWS} <= a.max_surfaces, a.is_open, a.dismiss_count FROM agenda_evidence e \
                  JOIN agenda a ON a.source = e.source AND a.source_id = e.source_id \
                  WHERE e.namespace = ?1 AND e.identity = ?2 AND {}",
                 judges("?3")
             ),
             params![of.namespace, of.identity, now],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    let Some((id, source_id, state, unseen)) = found else { return Ok(Applied::Late) };
+    let Some((id, source_id, state, unseen, is_open, dismissals)) = found else { return Ok(Applied::Late) };
     let word = if matches!(outcome, Outcome::Notice(_)) { "notice" } else { "nothing" };
     tx.execute("UPDATE agenda_evidence SET judged = ?3 WHERE namespace = ?1 AND identity = ?2", params![of.namespace, of.identity, word])?;
     match outcome {
@@ -114,8 +127,13 @@ pub fn apply(conn: &Connection, of: &Waiting, outcome: &Outcome, now: f64) -> ru
             }
         }
         // "There is mail" does not take the place of "A bill, due Friday" before the person has seen that.
-        Outcome::Notice(n) if n.plain && unseen && state == State::WaitingPerson.as_str() => {}
+        Outcome::Notice(n) if n.plain && unseen && state == State::WaitingPerson.as_str() => {
+            // The entry keeps what it says, and the mail is told all the same: it is counted in the summary.
+            told::write(&tx, of, &source_id, n, dismissals, !is_open)?;
+        }
         Outcome::Notice(n) => {
+            // What this mail said, in the same transaction as its judgement: the cards are made from it.
+            told::write(&tx, of, &source_id, n, dismissals, !is_open)?;
             // Never public: the sentence is about the person's mail. It is news, so it may be shown as often
             // as a first notice, however often the thread was shown before.
             tx.execute(

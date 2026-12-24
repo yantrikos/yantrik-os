@@ -11579,6 +11579,7 @@ dependencies = [
  "tracing",
  "ureq 3.2.0",
  "yantrik-ml",
+ "yantrik-offline",
  "yantrik-shown-address",
 ]
 
@@ -11692,6 +11693,22 @@ dependencies = [
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-ui-kit",
+]
+
+[[package]]
+name = "yantrik-mail-walk-tests"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tracing",
+ "unicode-normalization",
+ "yantrik-brain",
+ "yantrik-companion",
+ "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
 ]
 
 [[package]]
@@ -11863,6 +11880,10 @@ dependencies = [
  "serde_json",
  "tracing",
 ]
+
+[[package]]
+name = "yantrik-offline"
+version = "0.1.0"
 
 [[package]]
 name = "yantrik-os"
@@ -12227,6 +12248,7 @@ dependencies = [
  "yantrik-ml",
  "yantrik-nested-labwc",
  "yantrik-ocr-client",
+ "yantrik-offline",
  "yantrik-os",
  "yantrik-say",
  "yantrik-service-sdk",
