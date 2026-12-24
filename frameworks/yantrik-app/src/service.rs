@@ -57,6 +57,11 @@ pub fn no_window_line(app_id: &str) -> String {
     )
 }
 
+/// The app's own summary with the same fact in front of it.
+pub fn not_on_screen(app_id: &str, summary: &str) -> String {
+    format!("NOT ON THE PERSON'S SCREEN (`open_app` with name `{app_id}` shows it). {summary}")
+}
+
 /// What a launch drawn for a Mind is told, by an app that will not become its window or its
 /// instance: the one next step, as the shell's own refusal says it, with the name the person
 /// calls the app by ('Notes', 'Photos'), from the one list of the framework's apps.

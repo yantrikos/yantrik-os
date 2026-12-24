@@ -500,11 +500,14 @@ fn a_windowless_apps_answers_and_describe_carry_the_line_and_one_with_a_window_d
     assert!(line.contains("service-test"), "it names the app to put on screen: {line}");
     assert!(!line.contains('\n'), "one line: {line}");
     assert!(says_no_window(&app.describe_as_agent("agent-1")["state"]), "describe: {}", app.describe());
+    let head = |app: &TestApp<Service>| app.describe_as_agent("agent-1")["summary"].as_str().unwrap().to_string();
+    assert!(head(&app).starts_with("NOT ON THE PERSON'S SCREEN (`open_app` with name `service-test` shows it). "), "{}", head(&app));
 
     app.launch_again().expect("the person's launch");
     let with_window = app.act("add", json!({ "text": "z" })).unwrap().settle().unwrap();
     assert!(with_window.get("no_window").is_none(), "a window is on screen: {with_window}");
     assert!(app.describe_as_agent("agent-1")["state"].get("no_window").is_none());
+    assert!(!head(&app).contains("SCREEN"), "{}", head(&app));
 
     // The window closes and the instance stays for the agent: the line is back.
     app.close_requested(WindowId::PRIMARY);

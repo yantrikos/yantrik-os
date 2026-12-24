@@ -332,9 +332,12 @@ pub fn registry<A: App>(core: &Rc<Core<A>>, table: Intents<A>) -> LocalRegistry 
     registry.set_describe(Box::new(move || match describe.upgrade() {
         Some(core) => {
             core.agent_used_if(agent_is_calling());
-            let view = core.read(A::describe);
+            let mut view = core.read(A::describe);
             // An app with no window says so in its state, once, here (#1928).
             if core.windows_open().is_empty() {
+                // First in the sentence, too: it heads every answer, and a mind that read "file, saved"
+                // there and the line ninth in the state still told the person "opened" (VM 541: 2 of 3).
+                view.summary = crate::service::not_on_screen(A::ID, &view.summary);
                 view.with(crate::service::NO_WINDOW_KEY, crate::service::no_window_line(A::ID))
             } else {
                 view
