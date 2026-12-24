@@ -258,9 +258,11 @@ pub fn stats() -> Stats {
 pub fn forget() {
     // The run and the pumps' generation move first (atomic), then the reset passes through the commit lock:
     // after this returns no commit of an earlier run is, or will be, written.
-    RUN.fetch_add(1, Ordering::SeqCst);
+    let run = RUN.fetch_add(1, Ordering::SeqCst) + 1;
     PUMPS.fetch_add(1, Ordering::SeqCst);
     pass_through_commit();
+    // What the judge held for the run that ended goes with it, and a late answer of that run writes nothing.
+    crate::mail_judge::forgot(run);
     *STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *COUNTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *carry_lock() = None;

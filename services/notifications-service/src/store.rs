@@ -806,6 +806,16 @@ fn redacted(mut n: Notification, desktop: bool) -> Notification {
         record.feedback.clear();
         record.evidence.clear();
         record.action = None;
+        // A card of the person's mail says who wrote and what they want. A mind reads that the card exists,
+        // and nothing it says (#1828).
+        if record.harness.id == yantrik_ipc_contracts::notifications::notice::OS_HARNESS && crate::mail_notice::is_mail_card(&record.notice_id) {
+            record.why = "A mail card.".to_string();
+            record.subject = None;
+            record.ask = None;
+            record.more.clear();
+            n.title = "A mail".to_string();
+            n.body.clear();
+        }
     }
     n
 }
