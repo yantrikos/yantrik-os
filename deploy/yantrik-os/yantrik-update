@@ -1005,10 +1005,66 @@ restart_session_verified() {
   restart_verify_here "$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
 }
 
+# The Mind is a system service, so restarting the session leaves it on the code it started with. On VM 541
+# (24 December 2026) it answered with a sentence that three updates had taken out, and would have until a reboot.
+#
+# So an install that changes what the Mind's process read when it started leaves a mark, and so does every
+# rollback. The mark goes when the running Mind is younger than it, however that came about. Nothing compares the
+# dates of builds: a rollback brings back an old BUILD with its old date.
+MIND_FRONT_MARK="$UPDATE_STATE_DIR/mind-front-changed"
+
+# Whether the Mind's front, the library it shares with the other minds, its desktop tools or its launcher differ
+# between the installed tree and <backup>. (Its own program is `install-mind`'s, which restarts it.)
+mind_front_differs() { # <backup>
+  local d f
+  [ -d "$1/share/harnesses" ] || return 0
+  for d in mind lib; do
+    diff -rq -x __pycache__ -x install "$PREFIX/share/harnesses/$d" "$1/share/harnesses/$d" >/dev/null 2>&1 || return 0
+  done
+  for f in "$BIN_DIR"/yos "$BIN_DIR"/yos-mcp "$BIN_DIR"/yos_*.py "$BIN_DIR"/yantrik-mind-launch \
+           "$1"/bin/yos "$1"/bin/yos-mcp "$1"/bin/yos_*.py "$1"/bin/yantrik-mind-launch; do
+    f="${f##*/}"
+    [ -e "$BIN_DIR/$f" ] || [ -e "$1/bin/$f" ] || continue
+    cmp -s "$BIN_DIR/$f" "$1/bin/$f" || return 0
+  done
+  return 1
+}
+
+mark_mind_front() { mkdir -p "$UPDATE_STATE_DIR" 2>/dev/null && : > "$MIND_FRONT_MARK" 2>/dev/null || true; }
+
+# When the running Mind started, in seconds, by systemd's own record (the time of /proc/<pid> is when the kernel
+# made that entry). Empty when it does not run.
+mind_started_at() {
+  local said
+  systemctl is-active --quiet yantrik-mind.service 2>/dev/null || return 0
+  said="$(LC_ALL=C systemctl show -p ExecMainStartTimestamp --value yantrik-mind.service 2>/dev/null)"
+  [ -n "$said" ] && LC_ALL=C date -d "$said" +%s 2>/dev/null || true
+}
+
+# Done with the session's restart, when a turn of the Mind's is cut anyway, and at a session's start for a restart
+# that waited. Not waited for: a stop of the Mind can take 30 s. Never fails the update.
+restart_old_mind() {
+  local started marked
+  [ -e "$MIND_FRONT_MARK" ] || return 0
+  started="$(mind_started_at)"
+  marked="$(stat -c %Y "$MIND_FRONT_MARK" 2>/dev/null || echo 0)"
+  if [ -z "$started" ] || [ "$started" -gt "$marked" ]; then
+    rm -f "$MIND_FRONT_MARK" 2>/dev/null
+    return 0
+  fi
+  if systemctl --no-block try-restart yantrik-mind.service >/dev/null 2>&1; then
+    info "restarting Yantrik Mind, so that it runs this build"
+  else
+    warn "Yantrik Mind still runs the code of the build before; restart it with: sudo systemctl restart yantrik-mind"
+  fi
+  return 0
+}
+
 restart_verify_here() { # <backup>
   restart_and_verify "$1"
   refresh_session_chrome || true
   end_stale_switcher
+  restart_old_mind
   clear_restart_waiting
 }
 
@@ -1104,6 +1160,8 @@ verify_pending_run() {
 
 cmd_verify_pending() {
   elevate "$@"
+  # A session that starts on an installed build nobody restarted into (the person said "Later", or --no-restart).
+  restart_old_mind
   restart_is_waiting "$(installed_git)" || return 0
   # Outside the session's own cgroup: rolling back restarts the session, and this process must
   # outlive that restart to check the old build came up.
@@ -1452,6 +1510,7 @@ safely. Old backups live in $BACKUP_DIR."
         fail "install failed at yantrik-root-files.sha256; rolled back to the previous build"
       fi
     fi
+    mind_front_differs "$backup" && mark_mind_front
 
     # ── The app icon ──
     #
@@ -1966,6 +2025,7 @@ restore_backup() {
   fi
   # A rollback moves the version backwards, so the one-line copy has to move with it.
   stamp_version_file "$PREFIX" "$(installed_version)"
+  mark_mind_front
   info "restored from $backup"
 }
 
@@ -2163,6 +2223,7 @@ cmd_rollback() {
   # The restored build's keys into the person's home (#854); a note that no update moves Hermes unasked.
   refresh_session_chrome || true
   end_stale_switcher
+  restart_old_mind
   hi_note_rollback || true
 }
 
@@ -6760,6 +6821,44 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     "$(printf '%s\n' "$rvh" | grep -A4 -F 'restart_and_verify "$1"' | grep -F end_stale_switcher)"
   t "rollback ends it after the restart" 'end_stale_switcher' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
+  # The Mind runs the build that is installed, not the one it started with (walk of 24 December 2026).
+  local mf="$root/mind-front" part
+  mkdir -p "$mf"/{new,old}/bin "$mf"/{new,old}/share/harnesses/{mind,lib/install}
+  for part in new old; do
+    for f in share/harnesses/mind/yantrik_mind.py share/harnesses/lib/plain_loop.py bin/yos bin/yos-mcp bin/yos_mcp_cap.py; do echo same > "$mf/$part/$f"; done
+  done
+  mf_differs() { ( PREFIX="$mf/new"; BIN_DIR="$mf/new/bin"; mind_front_differs "$mf/old" && echo differs || echo same ); }
+  is "the same code, and a launcher neither build has, is no change" "same" "$(mf_differs)"
+  mkdir -p "$mf/new/share/harnesses/lib/__pycache__"; echo x > "$mf/new/share/harnesses/lib/__pycache__/a.pyc"; echo x > "$mf/new/share/harnesses/lib/install/x.sh"
+  is "nor is Python's cache or an installer's script" "same" "$(mf_differs)"
+  echo other > "$mf/new/bin/yos_mcp_cap.py"; is "a part of its desktop tools is" "differs" "$(mf_differs)"; echo same > "$mf/new/bin/yos_mcp_cap.py"
+  echo x > "$mf/old/bin/yos_mcp_gone.py"; is "a part that is gone is" "differs" "$(mf_differs)"; rm "$mf/old/bin/yos_mcp_gone.py"
+  echo other > "$mf/new/share/harnesses/lib/plain_loop.py"; is "the library it shares is" "differs" "$(mf_differs)"
+  is "with no such tree in the backup, it is taken as changed" "differs" "$( PREFIX="$mf/new"; BIN_DIR="$mf/new/bin"; mind_front_differs "$mf/none" && echo differs || echo same )"
+  mf_run() { # <mark age in s, or none> <the Mind's start: s ago, or none>
+    (
+      UPDATE_STATE_DIR="$mf"; MIND_FRONT_MARK="$mf/mark"; rm -f "$mf/mark"
+      [ "$1" = none ] || { mark_mind_front; touch -d "$1 seconds ago" "$mf/mark"; }
+      ago="$2"; mind_started_at() { [ "$ago" = none ] || date -d "$ago seconds ago" +%s; }
+      info() { :; }; systemctl() { echo restarted > "$mf/said"; }; rm -f "$mf/said"
+      restart_old_mind; echo "$(cat "$mf/said" 2>/dev/null || echo left) $([ -e "$mf/mark" ] && echo marked || echo clear)"
+    )
+  }
+  is "with no mark nothing is asked" "left clear" "$(mf_run none 500)"
+  is "a Mind older than the mark is restarted, and the mark stays until one is younger" "restarted marked" "$(mf_run 100 500)"
+  is "one that started since is left alone, and the mark goes" "left clear" "$(mf_run 100 50)"
+  is "and so it does when none runs" "left clear" "$(mf_run 100 none)"
+  t "every rollback leaves the mark" 'mark_mind_front' "$(sed -n '/^restore_backup()/,/^}/p' "$SELF_PATH")"
+  t "an install leaves it when the code changed" 'mind_front_differs "$backup" && mark_mind_front' "$applyfn"
+  t "apply looks after the restart it verified" 'restart_old_mind' "$(printf '%s\n' "$rvh" | sed -n '/restart_and_verify "$1"/,$p')"
+  t "so does a rollback" 'restart_old_mind' "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | sed -n '/restart_and_verify "$backup"/,$p')"
+  is "and so does every session's start, before it asks whether a restart waited" "restart_old_mind" \
+    "$(sed -n '/^cmd_verify_pending()/,/restart_is_waiting/p' "$SELF_PATH" | grep -o '^ *restart_old_mind$' | tr -d ' ')"
+
+  if [ -f "$(dirname "$SELF_PATH")/yantrik-session" ]; then
+    t "and the session calls it for the mark alone" 'mind-front-changed ]; } && [ -x /opt/yantrik/bin/yantrik-update' "$(cat "$(dirname "$SELF_PATH")/yantrik-session")"
+  fi
+
   # A restart never closes the person's windows without their word (#1676).
   local rw="$root/restart-wait"; mkdir -p "$rw"
   local OLD_WAIT_FILE="$RESTART_WAIT_FILE" OLD_STATE_DIR="$UPDATE_STATE_DIR"
