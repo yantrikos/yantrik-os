@@ -13,7 +13,7 @@ pub mod take;
 pub mod unseen;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests_inert;
 #[cfg(test)]
