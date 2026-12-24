@@ -5,7 +5,6 @@ and fake desktop tools. Offline, standard library only."""
 
 import json
 import os
-import re
 import stat
 import tempfile
 import threading
@@ -308,8 +307,7 @@ class Prompt(Rig):
                 self.assertIn('"%s"' % act, source)
             for argument in arguments:
                 self.assertIn(argument, yantrik_mind.DAY_AND_NOTES)
-                self.assertTrue(re.search(r'(Param::[a-z]+|arg)[(][ 
-]*"%s"' % argument, source), argument)
+                self.assertRegex(source, r'(Param::[a-z]+|arg)\(\s*"%s"' % argument)
         self.assertIn('"id": e.id', read("apps/calendar/src/views/range.rs"), "each event with its id")
         text = yantrik_mind.system_text()
         self.assertIn("\n- " + yantrik_mind.DAY_AND_NOTES + "\n" + yantrik_mind.DATE_RULE + "\n- ", text)
