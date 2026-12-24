@@ -28,7 +28,12 @@ fn gather(part: &mailparse::ParsedMail, said: &mut Said) {
     for p in &part.subparts {
         gather(p, said);
     }
-    if !part.subparts.is_empty() || part.get_content_disposition().disposition == mailparse::DispositionType::Attachment {
+    if !part.subparts.is_empty() {
+        return;
+    }
+    if part.get_content_disposition().disposition == mailparse::DispositionType::Attachment {
+        // Left out, and some programs show it below the mail all the same.
+        said.partly |= part.ctype.mimetype.starts_with("text/");
         return;
     }
     let to = match part.ctype.mimetype.as_str() {
@@ -159,8 +164,8 @@ mod tests {
         assert_eq!(body_of(b"Subject: s\r\n\r\n"), (String::new(), false), "this one is empty");
         let long = format!("<p>{}</p>", "word ".repeat(20_000));
         assert!(body_of(&parts(&[("text/html", &long)])).1, "a page read in part");
-        let (body, _) = body_of(&parts(&[("text/plain", "See the file."), ("text/plain\r\nContent-Disposition: attachment; filename=a.txt", "secret plan")]));
-        assert_eq!(body, "See the file.", "a file is not what the mail says");
+        let (body, partly) = body_of(&parts(&[("text/plain", "See the file."), ("text/plain\r\nContent-Disposition: attachment; filename=a.txt", "secret plan")]));
+        assert_eq!((body.as_str(), partly), ("See the file.", true), "a file is not what the mail says, and it is not hidden either");
     }
 
     /// Review of #1935: `mailparse` overflowed the stack on this, which ended the whole service.

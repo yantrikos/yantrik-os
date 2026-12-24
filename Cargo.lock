@@ -11373,7 +11373,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "html2text",
  "libc",
  "proc-macro2",
  "regex",
@@ -11387,6 +11386,7 @@ dependencies = [
  "ureq 2.12.1",
  "yantrik-browser-ports",
  "yantrik-companion-core",
+ "yantrik-email-text",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ml",
