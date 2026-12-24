@@ -44,3 +44,4 @@ pub mod mind_view;
 pub mod window_note;
 pub mod mind_view_displays;
 pub mod mind_desk;
+pub mod mail_accounts_on_file;

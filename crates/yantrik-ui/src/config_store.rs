@@ -165,7 +165,7 @@ pub fn search_categories(query: &str) -> Vec<i32> {
         "privacy security incognito memory retention lock idle timeout notifications disturb dnd",
         "system about version devices packages updates monitor notifications",
         "skills extensions capabilities store installed",
-        "harnesses minds assistant companion agent hermes built in initiative prepare for me research drafts first drafts meeting brief brain moments",
+        "harnesses minds assistant companion agent hermes built in initiative prepare for me research drafts first drafts meeting brief brain moments start work from my mail email inbox notices questions reminders",
     ];
     let query = query.to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
@@ -180,6 +180,14 @@ pub fn search_categories(query: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_is_found_by_the_words_on_it() {
+        for words in ["mail", "Start work from my mail", "email", "prepare for me", "reminders"] {
+            assert!(search_categories(words).contains(&8), "{words}");
+        }
+        assert!(search_categories("zzz").is_empty());
+    }
 
     #[test]
     fn a_file_changed_from_outside_is_seen_and_then_saves_again() {
