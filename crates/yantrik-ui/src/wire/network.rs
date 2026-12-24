@@ -342,8 +342,12 @@ fn publish(ui: &App, snapshot: &NetworkSnapshot) {
 
     // The properties the System screen, Settings > Network and the older readers stand on. One
     // owner, so nothing goes on showing an address after the connection has gone.
+    // What the gateway reads when a mind's call cannot be made: the same reading the bar shows.
+    yantrik_offline::set_online(r.online);
     if ui.get_network_online() != r.online {
         ui.set_network_online(r.online);
+        // The composer says "Offline" meanwhile (`assistant_words::destination_shown`).
+        crate::wire::runs_on_card::publish(ui);
     }
     if ui.get_network_medium().as_str() != r.medium {
         ui.set_network_medium(r.medium.into());

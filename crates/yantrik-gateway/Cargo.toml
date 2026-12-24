@@ -16,3 +16,4 @@ ureq = "3"
 yantrik-ml = { path = "../yantrik-ml", default-features = false, features = ["api-llm"] }
 # "Could not reach …" names the account's host only as it may be drawn.
 yantrik-shown-address = { workspace = true }
+yantrik-offline = { workspace = true }

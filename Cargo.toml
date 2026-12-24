@@ -47,6 +47,7 @@ members = [
     "crates/yantrik-app-runtime",
     # A URL as it may be drawn: the one rule for every address shown, said or logged (#856).
     "crates/yantrik-shown-address",
+    "crates/yantrik-offline",
     # Which DevTools port and profile each browser has, and which browser holds a port (#1085).
     "crates/yantrik-browser-ports",
     # The lock screen as a Wayland session lock (#313).
@@ -229,6 +230,7 @@ yantrik-service-sdk = { path = "crates/yantrik-service-sdk" }
 yantrik-surface = { path = "crates/yantrik-surface" }
 yantrik-app-runtime = { path = "crates/yantrik-app-runtime" }
 yantrik-shown-address = { path = "crates/yantrik-shown-address" }
+yantrik-offline = { path = "crates/yantrik-offline" }
 yantrik-browser-ports = { path = "crates/yantrik-browser-ports" }
 yantrik-app-build = { path = "frameworks/yantrik-app-build" }
 yantrik-app = { path = "frameworks/yantrik-app" }

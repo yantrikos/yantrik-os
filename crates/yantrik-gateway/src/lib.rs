@@ -41,6 +41,7 @@ pub mod hold;
 pub mod http;
 pub mod log;
 pub mod now;
+pub mod offline;
 pub mod policy;
 pub mod route;
 pub mod server;

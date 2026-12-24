@@ -51,6 +51,25 @@ SHRUNK = 200
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
 
+def _gateway_sentence(body: str) -> Optional[str]:
+    """What the gateway said in its own words when it marked them as for a person: `error.code` "offline"."""
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return None
+    if isinstance(error, dict) and error.get("code") == "offline" and isinstance(error.get("message"), str):
+        return error["message"].strip() or None
+    return None
+
+
+SERVICE_HERE = "The model service on this machine"
+
+
+def shown_host(host: str, gateway_hosts: Tuple[str, ...]) -> str:
+    """The name a person reads for where a call went: the gateway's address is never shown."""
+    return SERVICE_HERE if host in gateway_hosts else host
+
+
 class ProviderError(Exception):
     """The API refused or could not be reached. The message is already redacted."""
 
@@ -339,11 +358,11 @@ class PlainLoop(Handler):
         except urllib.error.URLError as exc:
             raise ProviderError(redact(
                 "could not reach %s: %s. Check the machine is online and that base_url in %s is "
-                "right." % (self.config.host, exc.reason, self.config.source),
+                "right." % (shown_host(self.config.host, self.gateway_hosts()), exc.reason, self.config.source),
                 self.config.secrets)) from None
         except _socket.timeout:
-            raise ProviderError("%s did not answer within %ds."
-                                % (self.config.host, int(self.config.request_timeout))) from None
+            raise ProviderError("%s did not answer within %ds." % (
+                shown_host(self.config.host, self.gateway_hosts()), int(self.config.request_timeout))) from None
 
         content = ""
         pending: Dict[Any, Dict[str, str]] = {}
@@ -474,6 +493,12 @@ class PlainLoop(Handler):
             body = ""
         host, where, model = self.config.host, self.config.source, self.config.model
         code = exc.code
+        on_gateway = host in self.gateway_hosts()
+        host = shown_host(host, self.gateway_hosts())
+        said = _gateway_sentence(body) if on_gateway else None
+        if said:
+            # The gateway's own plain sentence (this machine is offline, a day is spent, ...): said as it is.
+            return redact(said, self.config.secrets)
         if code == 401:
             sentence = ("%s rejected the key (401). Check the key in %s — and that it is a key "
                         "for %s, not for another provider." % (host, where, host))
@@ -490,6 +515,9 @@ class PlainLoop(Handler):
         elif code == 429:
             sentence = ("%s is rate-limiting this key (429). Wait a few seconds and ask again; "
                         "if it keeps happening the account is over its quota." % host)
+        elif 500 <= code < 600 and on_gateway:
+            # The gateway cannot tell whose side it was, and a person has no use for its address.
+            sentence = ("%s had a problem (%d). Try again in a moment." % (host, code))
         elif 500 <= code < 600:
             sentence = ("%s had a server error (%d). That is the provider's side, not this "
                         "machine's — try again in a moment." % (host, code))

@@ -13,6 +13,7 @@ L0  crates/yantrik-nested-labwc
 L0  crates/yantrik-version
 L0  crates/yantrik-manifest
 L0  crates/yantrik-shown-address
+L0  crates/yantrik-offline
 L0  crates/yantrik-browser-ports
 L0  crates/yantrik-address-place
 L0  crates/yantrik-web-search
