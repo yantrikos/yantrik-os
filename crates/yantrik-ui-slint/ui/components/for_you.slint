@@ -47,6 +47,9 @@ export struct NoticeCardData {
     unread: bool,
     // A line under the card: what the button did, or why it could not.
     note: string,
+    // One of the OS's own cards of the person's mail: its reason and two buttons. Who sent it and what
+    // to think of the sender are questions about a mind.
+    mail: bool,
 }
 
 export global InboxState {
@@ -133,14 +136,14 @@ export component NoticeCard inherits Rectangle {
             wrap: root.summary ? no-wrap : word-wrap;
             overflow: elide;
         }
-        if !root.summary : Text {
+        if !root.summary && root.data.sender != "" : Text {
             text: root.data.sender;
             color: Theme.text-secondary;
             font-size: Theme.fs-body;
             wrap: word-wrap;
         }
         if !root.summary : Text {
-            text: "Why you got this: " + root.data.why;
+            text: (root.data.mail ? "" : "Why you got this: ") + root.data.why;
             color: Theme.text-secondary;
             font-size: Theme.fs-body;
             wrap: word-wrap;
@@ -160,6 +163,7 @@ export component NoticeCard inherits Rectangle {
                 size: 1;
                 clicked => { InboxState.ask-action(root.data.id); }
             }
+            if root.data.mail : FeedbackButton { card: root.data.id; kind: "not_now"; label: "Not now"; }
         }
         if !root.summary && root.data.folder-label != "" : HorizontalLayout {
             alignment: start;
@@ -223,14 +227,14 @@ export component NoticeCard inherits Rectangle {
         }
         // Two rows of three, so the row fits the Lens at its narrowest. A question's own
         // buttons are above; "Skip" and "Don't ask" are its feedback.
-        if !root.summary && root.data.answer-0 == "" : HorizontalLayout {
+        if !root.summary && root.data.answer-0 == "" && !root.data.mail : HorizontalLayout {
             spacing: Theme.sp-1;
             alignment: start;
             FeedbackButton { card: root.data.id; kind: "useful"; label: "Useful"; }
             FeedbackButton { card: root.data.id; kind: "not_useful"; label: "Not useful"; }
             FeedbackButton { card: root.data.id; kind: "not_now"; label: "Not now"; }
         }
-        if !root.summary && root.data.answer-0 == "" : HorizontalLayout {
+        if !root.summary && root.data.answer-0 == "" && !root.data.mail : HorizontalLayout {
             spacing: Theme.sp-1;
             alignment: start;
             FeedbackButton { card: root.data.id; kind: "never_family"; label: "Never this kind"; }

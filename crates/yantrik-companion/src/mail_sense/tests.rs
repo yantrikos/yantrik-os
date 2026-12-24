@@ -115,6 +115,11 @@ impl Svc {
                 s.pending.retain(|x| !ids.contains(&x.id));
                 json!({ "acked": before - s.pending.len() })
             }
+            method::TEXT_FOR_JUDGE => match p["key"].as_str().unwrap() {
+                "fail" => return Err(format!("{MARK} the mail server said no")),
+                "gone" => json!({ "status": "gone" }), "off" => json!({ "status": "disabled" }), "odd" => json!({ "status": "?" }),
+                _ => json!({ "status": "text", "subject": format!("{MARK} subject"), "body": format!("{MARK} body"), "cut": true }),
+            },
             _ => panic!("not an adapter method"),
         })
     }
@@ -1191,3 +1196,5 @@ fn a_cleanup_request_carries_the_generation_of_its_off() {
     assert_eq!(*seen.lock().unwrap(), [1, 2]);
     set_waker(Box::new(|| {}));
 }
+
+mod text;
