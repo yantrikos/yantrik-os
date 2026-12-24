@@ -82,6 +82,12 @@ pub(crate) struct Echo {
     answer: Mutex<(u16, String, String)>,
 }
 
+impl Echo {
+    pub(crate) fn sent(&self) -> Vec<(String, Option<String>, Value)> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
 impl Upstream for Echo {
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         self.sent.lock().unwrap().push((base_url.to_string(), key.map(str::to_string), serde_json::from_slice(body).unwrap()));

@@ -30,6 +30,7 @@
 //! - **Every call logged without its content** ([`log`]): harness, account, model, effort, status,
 //!   tokens and time, for the honest status and the audit view.
 
+pub mod ahead;
 pub mod asked;
 pub mod body;
 pub mod budget;
