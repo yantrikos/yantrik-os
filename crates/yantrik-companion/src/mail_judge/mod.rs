@@ -30,7 +30,7 @@ use rusqlite::Connection;
 use yantrik_brain::judge::{self, Judged, MailText, Outcome, Waiting};
 
 pub use sync::{Courier, Owed};
-pub use wanted::{card_key, day_of, thread_of, wanted, Card, More, Wanted, CAP_KNOWN, CAP_OTHER, MAIL_CARD, MAIL_SUMMARY, MAX_CARDS};
+pub use wanted::{card_key, day_of, plan, thread_of, wanted, Ask, Card, Counts, More, Wanted, CAP_KNOWN, CAP_OTHER, MAIL_CARD, MAIL_SUMMARY, MAX_CARDS};
 
 /// How many mails are held to be read, and how many are read in one pass.
 pub const HELD: usize = 20;
@@ -168,17 +168,19 @@ pub(crate) fn forgot(new_run: u64) {
 
 // ---- the worker's half -------------------------------------------------------------------------------
 
-/// The worker's turn, in the run now. See [`turn_for`].
-pub fn turn(conn: &Connection, now: f64) -> Option<Wanted> {
-    turn_for(&MEMORY, crate::mail_sense::current_run(), conn, now)
+/// The worker's turn, in the run now, for the switch's `generation`, with the cards the service says the person
+/// swept away. See [`turn_for`].
+pub fn turn(conn: &Connection, now: f64, generation: u64, swept: &[String]) -> Option<Wanted> {
+    turn_for(&MEMORY, crate::mail_sense::current_run(), generation, conn, now, swept)
 }
 
 /// Write what is ready, settle what needs no reading, fill the list, and say what should show now ([`wanted`]).
 ///
-/// `run` is the run the caller is in; an older run gets `None`. Errors of the database end the turn quietly:
-/// what was not written is read again at the next one. What is told is not remembered here: it is worked out
+/// `run` is the run the caller is in (this process's); `generation` is the switch's own, from its state file, so
+/// that ids stay the same across a restart. An older run gets `None`, and so does **any error of the database**:
+/// nothing is sent and nothing is confirmed, and what was not written is read again at the next turn. What is told is not remembered here: it is worked out
 /// anew from the agenda each turn, so there is nothing for this turn to lose.
-pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Option<Wanted> {
+pub fn turn_for(mem: &Memory, run: u64, generation: u64, conn: &Connection, now: f64, swept: &[String]) -> Option<Wanted> {
     let mut held = mem.enter(run)?;
     // 1. What the worker of the clock read.
     let ready: Vec<(Waiting, Kept)> = {
@@ -199,7 +201,13 @@ pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Option<W
     }
     // 2. What needs no reading, and then what is left to read: the newest of the people the person writes
     //    to first, then the rest.
-    let waiting = judge::waiting_first(conn, now, HELD * 3).unwrap_or_default();
+    let waiting = match judge::waiting_first(conn, now, HELD * 3) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::debug!(error = %e, "mail judge: the waiting mails could not be read");
+            return None;
+        }
+    };
     let mut list = Vec::new();
     for w in waiting {
         if let Some(outcome) = judge::before_reading(&w.facts) {
@@ -221,7 +229,13 @@ pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Option<W
     let no_model = held.no_model && !list.is_empty();
     held.list = list;
     drop(held);
-    Some(wanted(conn, now, run, no_model))
+    match wanted(conn, now, &Ask { generation, no_model, swept }) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            tracing::debug!(error = %e, "mail judge: what is wanted could not be read");
+            None
+        }
+    }
 }
 
 /// Write one outcome, with what it said, in one transaction (`judge::apply`). A write that fails is read again at
@@ -268,6 +282,16 @@ pub fn pressed(conn: &Connection, thread: &str, how: Pressed, now: f64) -> bool 
         judge::told::deal(conn, &source_id);
     }
     wrote
+}
+
+/// The person pressed the button of the summary of `rev`: the mails it counted are dealt with. Worked out from the
+/// agenda as it stands now, with the same generation and the same swept cards the shell asked with; a summary that
+/// is no longer the one pressed (it changed meanwhile) settles nothing. True if some mails were settled.
+pub fn pressed_summary(conn: &Connection, rev: &str, now: f64, ask: &Ask) -> bool {
+    let Ok(w) = wanted(conn, now, ask) else { return false };
+    let Some(more) = w.more.filter(|m| m.rev == rev) else { return false };
+    judge::told::deal_identities(conn, &more.members);
+    !more.members.is_empty()
 }
 
 // ---- the clock thread's half -------------------------------------------------------------------------

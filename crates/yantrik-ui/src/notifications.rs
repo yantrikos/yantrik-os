@@ -94,11 +94,17 @@ impl NotificationMirror {
     /// (`Since::changed` includes dismissals for exactly this reason); the shell was not
     /// listening.
     pub fn apply(&mut self, since: Since) -> Applied {
-        let first_poll = !self.primed;
+        // A reset says the store no longer remembers what went: everything is read anew, and nothing of it is new.
+        let first_poll = !self.primed || since.reset;
         self.primed = true;
         self.notice = None;
 
         let mut applied = Applied::default();
+        if since.reset {
+            let again: std::collections::HashSet<&str> = since.changed.iter().map(|n| n.id.as_str()).collect();
+            applied.gone.extend(self.items.iter().filter(|n| !again.contains(n.id.as_str())).map(|n| n.id.clone()));
+            self.items.clear();
+        }
         for incoming in since.changed {
             if incoming.dismissed {
                 applied.gone.push(incoming.id.clone());
@@ -117,6 +123,14 @@ impl NotificationMirror {
                     }
                     self.items.push(incoming);
                 }
+            }
+        }
+        // What the store took away (a card of mail that is no longer wanted, a record pruned) leaves the screen,
+        // toast and centre both: it is not dismissed, it is gone, and `changed` cannot say so.
+        for id in &since.removed {
+            if let Some(index) = self.items.iter().position(|e| &e.id == id) {
+                self.items.remove(index);
+                applied.gone.push(id.clone());
             }
         }
         self.revision = since.revision;
@@ -184,10 +198,12 @@ impl NotificationMirror {
         }
     }
 
-    /// The three most recent, for `describe shell`.
-    pub fn latest_for_describe(&self, limit: usize) -> Vec<serde_json::Value> {
+    /// The three most recent, for `describe shell`. For a mind the OS's cards of the person's mail are not
+    /// among them (`describe_summary` counts them): the same rule `notice_inbox::describe` keeps.
+    pub fn latest_for_describe(&self, limit: usize, mind: bool) -> Vec<serde_json::Value> {
         self.showing()
             .into_iter()
+            .filter(|n| !(mind && crate::notice_inbox::is_mail_card(n)))
             .take(limit)
             .map(|n| {
                 // A browser's download notice names the file; a mind is not told a secret's name (review L6).
@@ -600,7 +616,7 @@ mod tests {
                 note("1", "Downloads", "2026-09-21T09:00:00Z"),
                 note("2", "Calendar", "2026-09-21T09:01:00Z"),
             ],
-            initiative: None, harness_bindings: None,
+            initiative: None, harness_bindings: None, removed: vec![], reset: false,
         });
         assert!(applied.fresh.is_empty());
         assert_eq!(mirror.unread_count(), 2);
@@ -610,11 +626,11 @@ mod tests {
     #[test]
     fn a_new_notification_after_that_is_a_toast() {
         let mut mirror = NotificationMirror::new();
-        mirror.apply(Since { revision: 1, changed: vec![note("1", "A", "2026-09-21T09:00:00Z")], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 1, changed: vec![note("1", "A", "2026-09-21T09:00:00Z")], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         let applied = mirror.apply(Since {
             revision: 2,
             changed: vec![note("2", "B", "2026-09-21T09:05:00Z")],
-            initiative: None, harness_bindings: None,
+            initiative: None, harness_bindings: None, removed: vec![], reset: false,
         });
         assert_eq!(applied.fresh.len(), 1);
         assert_eq!(applied.fresh[0].id, "2");
@@ -623,15 +639,15 @@ mod tests {
     #[test]
     fn being_read_or_dismissed_does_not_re_raise_a_toast() {
         let mut mirror = NotificationMirror::new();
-        mirror.apply(Since { revision: 1, changed: vec![note("1", "A", "2026-09-21T09:00:00Z")], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 1, changed: vec![note("1", "A", "2026-09-21T09:00:00Z")], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         let mut read = note("1", "A", "2026-09-21T09:00:00Z");
         read.read = true;
-        let applied = mirror.apply(Since { revision: 2, changed: vec![read], initiative: None, harness_bindings: None });
+        let applied = mirror.apply(Since { revision: 2, changed: vec![read], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert!(applied.fresh.is_empty());
         assert!(applied.gone.is_empty(), "reading a notification does not take its toast down");
         let mut gone = note("1", "A", "2026-09-21T09:00:00Z");
         gone.dismissed = true;
-        let applied = mirror.apply(Since { revision: 3, changed: vec![gone], initiative: None, harness_bindings: None });
+        let applied = mirror.apply(Since { revision: 3, changed: vec![gone], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert!(applied.fresh.is_empty());
         assert_eq!(applied.gone, vec!["1".to_string()], "`dismiss(id)` takes the toast with it");
         assert_eq!(mirror.unread_count(), 0);
@@ -646,7 +662,7 @@ mod tests {
         // critical toast never expires on its own, so the only way down was its own × — which
         // nothing published could press.
         let mut mirror = NotificationMirror::new();
-        mirror.apply(Since { revision: 1, changed: vec![], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 1, changed: vec![], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         let mut first = note("1", "Yantrik", "2026-09-22T18:00:00Z");
         first.urgency = Urgency::Critical;
         let mut second = note("2", "Yantrik", "2026-09-22T18:01:00Z");
@@ -654,7 +670,7 @@ mod tests {
         let applied = mirror.apply(Since {
             revision: 2,
             changed: vec![first.clone(), second.clone()],
-            initiative: None, harness_bindings: None,
+            initiative: None, harness_bindings: None, removed: vec![], reset: false,
         });
         assert_eq!(applied.fresh.len(), 2, "both are raised");
         assert!(applied.gone.is_empty());
@@ -665,7 +681,7 @@ mod tests {
             n.read = true;
             n.revision = 3;
         }
-        let applied = mirror.apply(Since { revision: 3, changed: vec![first, second], initiative: None, harness_bindings: None });
+        let applied = mirror.apply(Since { revision: 3, changed: vec![first, second], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert!(applied.fresh.is_empty(), "a dismissal is not news");
         assert_eq!(applied.gone, vec!["1".to_string(), "2".to_string()]);
         assert!(mirror.showing().is_empty(), "the centre and the toasts agree");
@@ -678,12 +694,12 @@ mod tests {
         mirror.apply(Since {
             revision: 1,
             changed: vec![note("1", "Downloads", "2026-09-21T09:00:00Z")],
-            initiative: None, harness_bindings: None,
+            initiative: None, harness_bindings: None, removed: vec![], reset: false,
         });
         let applied = mirror.apply(Since {
             revision: 2,
             changed: vec![note("1", "Downloads", "2026-09-21T09:07:00Z")],
-            initiative: None, harness_bindings: None,
+            initiative: None, harness_bindings: None, removed: vec![], reset: false,
         });
         assert_eq!(applied.fresh.len(), 1);
         assert_eq!(mirror.showing().len(), 1, "it replaced, it did not add");
@@ -697,22 +713,38 @@ mod tests {
         assert!(!mirror.service_up());
         assert!(mirror.notice().is_some());
         // And a successful poll clears it without anyone having to remember to.
-        mirror.apply(Since { revision: 1, changed: vec![], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 1, changed: vec![], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         assert!(mirror.service_up());
     }
 
     #[test]
     fn the_mirror_is_bounded() {
         let mut mirror = NotificationMirror::new();
-        mirror.apply(Since { revision: 1, changed: vec![], initiative: None, harness_bindings: None });
+        mirror.apply(Since { revision: 1, changed: vec![], initiative: None, harness_bindings: None, removed: vec![], reset: false });
         for i in 0..(MAX_MIRRORED + 20) {
             mirror.apply(Since {
                 revision: i as u64 + 2,
                 changed: vec![note(&i.to_string(), "Flood", "2026-09-21T09:00:00Z")],
-                initiative: None, harness_bindings: None,
+                initiative: None, harness_bindings: None, removed: vec![], reset: false,
             });
         }
         assert_eq!(mirror.showing().len(), MAX_MIRRORED);
+    }
+
+    /// Round 4, 1: what the store took away (not dismissed: gone) leaves the mirror and its toasts, and a reset
+    /// reads everything anew without raising it again.
+    #[test]
+    fn what_the_store_took_away_leaves_the_mirror() {
+        let mut mirror = NotificationMirror::new();
+        mirror.apply(Since { revision: 2, changed: vec![note("1", "A", "2026-09-21T09:00:00Z"), note("2", "B", "2026-09-21T09:01:00Z")], ..Since::at(2) });
+        assert_eq!(mirror.showing().len(), 2);
+        let applied = mirror.apply(Since { revision: 3, removed: vec!["1".into()], ..Since::at(3) });
+        assert_eq!(applied.gone, vec!["1".to_string()]);
+        assert_eq!(mirror.showing().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["2"]);
+        let applied = mirror.apply(Since { revision: 9, reset: true, changed: vec![note("3", "C", "2026-09-21T09:02:00Z")], ..Since::at(9) });
+        assert_eq!(applied.gone, vec!["2".to_string()], "what the reset no longer lists is gone");
+        assert!(applied.fresh.is_empty(), "a reset reads anew and raises nothing");
+        assert_eq!(mirror.showing().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["3"]);
     }
 
     #[test]

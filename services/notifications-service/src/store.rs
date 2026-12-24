@@ -37,6 +37,8 @@ use yantrik_ipc_contracts::notifications::*;
 
 use crate::archive;
 
+pub(crate) use yantrik_ipc_contracts::notifications::MAX_REMOVED;
+
 /// The file as it is written. A struct rather than a bare array because the revision and the id
 /// counter have to come back too: without them a restart would hand out id "1" again for a
 /// notification the shell already has, and `since` would go backwards.
@@ -74,6 +76,47 @@ pub(crate) struct OnDisk {
     /// Bumped by every change, never written: which snapshot is newer, for [`Store::persist`].
     #[serde(skip)]
     pub(crate) generation: u64,
+    /// The ids that left the store, with the revision they went at: the last [`MAX_REMOVED`]. What `since`
+    /// tells a poller who would otherwise draw them for ever. Never written: a start forgets it and says so
+    /// ([`OnDisk::removed_floor`]).
+    #[serde(skip)]
+    pub(crate) removed: std::collections::VecDeque<(u64, String)>,
+    /// A reader older than this revision cannot be told what went: it is told to read everything anew.
+    #[serde(skip)]
+    pub(crate) removed_floor: u64,
+    /// What the shell's mail cards have settled ([`MailState`]): kept in the sidecar.
+    #[serde(skip)]
+    pub(crate) mail: MailState,
+}
+
+/// What the service keeps of the person's mail cards besides the cards: the order of the last set it took, and
+/// which mails have asked to interrupt (never a word of a mail: a hash the shell makes of its identity).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct MailState {
+    /// The (generation, count) of the newest set accepted: an older one is refused.
+    #[serde(default)]
+    pub(crate) order: (u64, u64),
+    /// The newest mail of each card that asked to interrupt, oldest first, at most 2000.
+    #[serde(default)]
+    pub(crate) interrupted: Vec<String>,
+}
+
+impl OnDisk {
+    /// `ids` left the store at a new revision.
+    pub(crate) fn record_removed(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.revision += 1;
+        for id in ids {
+            self.removed.push_back((self.revision, id));
+        }
+        while self.removed.len() > MAX_REMOVED {
+            if let Some((rev, _)) = self.removed.pop_front() {
+                self.removed_floor = self.removed_floor.max(rev);
+            }
+        }
+    }
 }
 
 fn first_seq() -> u64 {
@@ -117,6 +160,8 @@ pub(crate) struct Sidecar {
     /// could not take yet. Kept until it can.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     orphans: Vec<(String, SidecarNotice)>,
+    #[serde(default)]
+    mail: MailState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +201,7 @@ impl OnDisk {
             next_feedback_seq: self.next_feedback_seq,
             bindings: self.bindings.clone(),
             orphans: self.orphans.clone(),
+            mail: self.mail.clone(),
         };
         (main, sidecar)
     }
@@ -179,6 +225,7 @@ impl OnDisk {
         self.initiative = sidecar.initiative;
         self.feedback_queue = sidecar.feedback_queue;
         self.feedback_cursor = sidecar.feedback_cursor;
+        self.mail = sidecar.mail;
         self.next_feedback_seq = self.next_feedback_seq.max(sidecar.next_feedback_seq);
         for (id, binding) in sidecar.bindings {
             self.bindings.entry(id).or_insert(binding);
@@ -203,6 +250,9 @@ impl Default for OnDisk {
             bindings: Default::default(),
             orphans: Vec::new(),
             generation: 0,
+            removed: Default::default(),
+            removed_floor: 0,
+            mail: Default::default(),
         }
     }
 }
@@ -258,6 +308,8 @@ impl Store {
                     on_disk.next_id = on_disk.next_id.max(highest + 1);
                     let newest_rev = on_disk.notifications.iter().map(|n| n.revision).max();
                     on_disk.revision = on_disk.revision.max(newest_rev.unwrap_or(0));
+                    // What went before this start is not remembered: an older reader reads everything anew.
+                    on_disk.removed_floor = on_disk.revision;
                     crate::notices::bind_existing(&mut on_disk);
                     (on_disk, None)
                 }
@@ -532,8 +584,14 @@ impl Store {
     pub fn since_for(&self, revision: u64, desktop: bool) -> Since {
         self.expire_due(Utc::now());
         let state = self.lock();
+        // A reader older than the removals the store remembers is told to read everything anew; so is one that is
+        // ahead of the store (a restart that lost changes which were never written): it saw what is not there.
+        let reset = revision < state.removed_floor || revision > state.revision;
+        let revision = if reset { 0 } else { revision };
         Since {
             revision: state.revision,
+            removed: state.removed.iter().filter(|(r, _)| *r > revision).map(|(_, id)| id.clone()).collect(),
+            reset,
             changed: state
                 .notifications
                 .iter()
@@ -629,18 +687,44 @@ impl Store {
         state.notifications.iter().filter_map(|n| n.notice.as_ref()).filter(|c| is_mail_notice(c)).map(|c| c.notice_id.clone()).collect()
     }
 
+    /// Where the file is: for the tests, which make it unwritable and reopen it.
+    #[cfg(test)]
+    pub fn path_for_tests(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    /// Write the whole state to disk now, as it stands: `Ok` only when it is there.
+    pub fn save(&self) -> Result<(), String> {
+        let snapshot = {
+            let mut state = self.lock();
+            snapshot(&mut state)
+        };
+        self.persist(&snapshot)
+    }
+
+    /// The ids of the OS's mail cards the person swept away and that are still held.
+    pub fn mail_swept(&self) -> Vec<String> {
+        let state = self.lock();
+        state.notifications.iter().filter(|n| n.dismissed).filter_map(|n| n.notice.as_ref()).filter(|c| is_mail_notice(c)).map(|c| c.notice_id.clone()).collect()
+    }
+
     /// Take away every card of the person's mail (and the summary) whose id is not in `keep`, swept or not.
     /// Nobody is told it was dismissed: it was not the person's doing, and the cards are the desktop's own. None
     /// is kept, and none goes to the archive. Returns how many went.
     pub fn take_away_mail_except(&self, keep: &[String]) -> usize {
         let mut state = self.lock();
-        let before = state.notifications.len();
-        state.notifications.retain(|n| !n.notice.as_ref().is_some_and(|c| is_mail_notice(c) && !keep.contains(&c.notice_id)));
-        let taken = before - state.notifications.len();
+        let gone: Vec<String> = state
+            .notifications
+            .iter()
+            .filter(|n| n.notice.as_ref().is_some_and(|c| is_mail_notice(c) && !keep.contains(&c.notice_id)))
+            .map(|n| n.id.clone())
+            .collect();
+        let taken = gone.len();
         if taken == 0 {
             return 0;
         }
-        state.revision += 1;
+        state.notifications.retain(|n| !gone.contains(&n.id));
+        state.record_removed(gone);
         let snapshot = snapshot(&mut state);
         drop(state);
         let _ = self.persist(&snapshot);
@@ -964,11 +1048,17 @@ pub(crate) fn prune(state: &mut OnDisk, archive_path: &Path) {
     if let Err(e) = &archived {
         tracing::warn!(path = %archive_path.display(), error = %e, "cannot archive notices; they stay in the live store");
     }
+    let mut went = Vec::new();
     state.notifications.retain(|n| {
         let goes = leaving.contains(&n.id);
         // A notice leaves only once the archive holds it.
-        !goes || (n.notice.is_some() && archived.is_err())
+        let stays = !goes || (n.notice.is_some() && archived.is_err());
+        if !stays {
+            went.push(n.id.clone());
+        }
+        stays
     });
+    state.record_removed(went);
 }
 
 #[cfg(test)]

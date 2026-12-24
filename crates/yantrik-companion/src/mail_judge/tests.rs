@@ -173,7 +173,7 @@ fn copy_text(t: &Text) -> Text {
 }
 
 fn turn(mem: &Memory, c: &Connection, now: f64) -> Wanted {
-    turn_for(mem, RUN, c, now).unwrap_or_default()
+    turn_for(mem, RUN, RUN, c, now, &[]).unwrap_or_default()
 }
 fn pass(mem: &Memory, p: &Fake) {
     work_for(mem, RUN, p)
@@ -418,15 +418,15 @@ fn a_late_answer_of_an_old_run_writes_nothing_and_what_was_held_is_dropped() {
     *p.on_ask.lock().unwrap() = Some(Box::new(move || m.forget(RUN + 1)));
     pass(&mem, &p);
     assert_eq!(mem.held(), (0, 0), "dropped, and the answer of the old run was not kept");
-    assert!(turn_for(&mem, RUN, &c, noon()).is_none(), "the old run writes nothing either");
+    assert!(turn_for(&mem, RUN, RUN, &c, noon(), &[]).is_none(), "the old run writes nothing either");
     assert_eq!(entry(&c, "g1").state, State::WaitingModel, "nothing was written");
     // The new run begins from the database, as after a restart.
     *p.on_ask.lock().unwrap() = None;
-    let w = turn_for(&mem, RUN + 1, &c, noon()).unwrap();
+    let w = turn_for(&mem, RUN + 1, RUN + 1, &c, noon(), &[]).unwrap();
     assert!(w.cards.is_empty());
     assert_eq!(mem.held().0, 2);
     work_for(&mem, RUN + 1, &p);
-    assert_eq!(turn_for(&mem, RUN + 1, &c, noon()).unwrap().cards.len(), 2);
+    assert_eq!(turn_for(&mem, RUN + 1, RUN + 1, &c, noon(), &[]).unwrap().cards.len(), 2);
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn the_shells_memory_goes_with_the_run_when_the_switch_goes_off() {
     put(&c, vec![sig("a", "g1", Sender::Known)]);
     // Other tests end the shared run now and then; what is asked is that it is gone after an end.
     for _ in 0..20 {
-        super::turn(&c, noon());
+        super::turn(&c, noon(), 1, &[]);
         if MEMORY.held().0 == 1 {
             break;
         }
@@ -539,7 +539,7 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     assert!(p.asked.lock().unwrap().iter().any(|q| q.contains(MARK)), "the model is asked about it: that is the one place");
     let logged = String::from_utf8(log.lock().unwrap().clone()).unwrap();
     assert!(!logged.contains(MARK), "the log: {logged}");
-    assert!(!format!("{w:?} {}", super::sync::params(&w)).contains(MARK), "the results: {w:?}");
+    assert!(!format!("{w:?} {}", super::sync::params(&w, (1, 1))).contains(MARK), "the results: {w:?}");
     let tables = everything(&c);
     assert!(!tables.contains(MARK), "the tables: {tables}");
     assert!(!tables.contains("86.40") || tables.contains("A bill"), "only the sentence made here may hold a sum");
@@ -562,7 +562,7 @@ fn what_the_person_presses_on_a_card_is_written_to_its_entry_and_only_a_mail_car
     assert!(pressed(&c, &thread(&c, "g2"), Pressed::NotNow, noon() + 5.0));
     let e = entry(&c, "g2");
     assert_eq!((e.state, e.dismiss_count, e.snoozed_until), (State::WaitingPerson, 1, noon() + 5.0 + DISMISS_HOLD_SECS));
-    assert!(wanted(&c, noon() + 6.0, RUN, false).cards.is_empty(), "both are dealt with: nothing is wanted");
+    assert!(want(&c, noon() + 6.0, RUN).cards.is_empty(), "both are dealt with: nothing is wanted");
     // A key that is no card's, a card pressed twice, and an entry that is not a mail's.
     assert!(!pressed(&c, "0000", Pressed::Opened, noon()));
     assert!(!pressed(&c, &thread(&c, "g1"), Pressed::NotNow, noon() + 6.0), "closed already");
@@ -594,4 +594,9 @@ fn a_press_on_a_card_finds_its_thread_by_the_cards_id() {
     for bad in ["", "-1", &key, &format!("{key}-"), &format!("{key}-xyz"), "../etc-1", &format!("{key}0-1"), &format!("{key}-{}", "a".repeat(17))] {
         assert_eq!(thread_of(bad), None, "{bad}");
     }
+}
+
+/// What is wanted at `now`, for the switch's `generation`, with nothing swept and a model there.
+pub(crate) fn want(c: &Connection, now: f64, generation: u64) -> Wanted {
+    wanted(c, now, &Ask { generation, no_model: false, swept: &[] }).expect("the agenda can be read")
 }

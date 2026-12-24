@@ -16,7 +16,7 @@
 //! sees whether the service has what it asked for. Nothing here is a word of a mail. What a mind may read of a
 //! card is that there is one ([`crate::store`]'s redaction).
 
-use chrono::{DateTime, Local, SecondsFormat, Utc};
+use chrono::{DateTime, Local, Utc};
 use yantrik_ipc_contracts::notifications::notice::MAX_WHY;
 
 use crate::store::Store;
@@ -24,12 +24,13 @@ use crate::store::Store;
 const NAME: &str = "Yantrik";
 pub const MAIL_CARD: &str = "mail:";
 pub const MAIL_SUMMARY: &str = "mailmore-";
-/// The most cards one set may hold.
-pub const MAX_CARDS: usize = 24;
+/// The most cards one set may hold: 24 that show, and the ones the person swept away, which take no place under
+/// that cap (the shell counts them out) but are held, so that they are not made again.
+pub const MAX_CARDS: usize = 48;
+/// The mails that asked to interrupt which the service remembers.
+const MAX_INTERRUPTED: usize = 2000;
 const MAX_TITLE: usize = 160;
 const MAX_BODY: usize = 400;
-/// How long a card is useful: a mail that was not looked at in this time is no longer news.
-const USEFUL_DAYS: i64 = 3;
 
 /// One card of the set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub struct Card {
     pub title: String,
     pub why: String,
     pub interrupt: bool,
+    /// A hash of the newest mail's identity: an interrupt is asked for once per mail, ever.
+    pub mail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,8 @@ pub struct More {
 /// What the shell says should show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
+    /// (generation, count): only grows. A set older than the newest the service took is refused.
+    pub order: (u64, u64),
     pub cards: Vec<Card>,
     pub more: Option<More>,
 }
@@ -77,6 +82,8 @@ impl Ready {
         if params["kind"].as_str() != Some("set") {
             return Err("`kind` is `set`".into());
         }
+        let number = |v: &serde_json::Value, k: &str| v[k].as_u64().ok_or_else(|| format!("`order.{k}` is a number"));
+        let order = (number(&params["order"], "generation")?, number(&params["order"], "count")?);
         let text = |v: &serde_json::Value, k: &str, longest: usize| -> Result<String, String> {
             let t = v[k].as_str().unwrap_or_default().trim().to_string();
             if t.is_empty() || t.chars().count() > longest {
@@ -97,7 +104,11 @@ impl Ready {
             if cards.iter().any(|o| o.thread == thread) {
                 return Err("one card to a thread".into());
             }
-            cards.push(Card { thread, rev, title: text(c, "title", MAX_TITLE)?, why: text(c, "why", MAX_WHY.max(MAX_BODY))?, interrupt: c["interrupt"].as_bool().unwrap_or(false) });
+            let mail = text(c, "mail", 16)?;
+            if !hex(&mail, 1, 16) {
+                return Err("`mail` is a key the shell makes".into());
+            }
+            cards.push(Card { thread, rev, title: text(c, "title", MAX_TITLE)?, why: text(c, "why", MAX_WHY.max(MAX_BODY))?, interrupt: c["interrupt"].as_bool().unwrap_or(false), mail });
         }
         let more = match &params["more"] {
             serde_json::Value::Null => None,
@@ -109,7 +120,7 @@ impl Ready {
                 Some(More { rev, title: text(m, "title", MAX_TITLE)?, body: text(m, "body", MAX_BODY)? })
             }
         };
-        Ok(Ready { cards, more })
+        Ok(Ready { order, cards, more })
     }
 
     /// The ids that should be showing.
@@ -123,27 +134,46 @@ pub fn is_mail_card(notice_id: &str) -> bool {
     notice_id.starts_with(MAIL_CARD) || notice_id.starts_with(MAIL_SUMMARY)
 }
 
-/// Make what is showing equal to `ready` at `now`, and answer `{ held, complete }`.
+/// Make what is showing equal to `ready` at `now`, and answer `{ held, swept, complete }`.
+///
+/// `complete` means the cards are what was asked **and the file is saved**: "done" means on disk. A set whose
+/// order is older than the newest taken is refused (`refused: "older"`, with the `last` order), and nothing
+/// changes. An interrupt is asked for once per mail, ever: a card whose newest mail has asked before is an
+/// inbox card.
 pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_json::Value {
+    if let Some(why) = store.blocked() {
+        let _ = why;
+        return serde_json::json!({ "held": store.mail_ids(), "swept": store.mail_swept(), "complete": false });
+    }
+    {
+        let mut state = store.lock();
+        if ready.order < state.mail.order {
+            let last = state.mail.order;
+            drop(state);
+            return serde_json::json!({ "held": store.mail_ids(), "swept": store.mail_swept(), "complete": false, "refused": "older", "last": [last.0, last.1] });
+        }
+        state.mail.order = ready.order;
+    }
     let wanted = ready.ids();
     // What is not wanted goes first, so that the day's two interrupts are not spent beside cards that go.
     store.take_away_mail_except(&wanted);
     let held = store.mail_ids();
-    let useful_until = (now.with_timezone(&Utc) + chrono::Duration::days(USEFUL_DAYS)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let action = serde_json::json!({ "kind": "open_email", "ref": "email", "label": "Open Email" });
     for c in &ready.cards {
         let id = c.id();
         if held.contains(&id) {
             continue;
         }
+        let first = c.interrupt && remember_interrupt(store, &c.mail);
+        // No `useful_until`: a card leaves when the mails it stands for are three days old, by `wanted`, not on the
+        // service's own clock.
         let card = serde_json::json!({
             "notice_id": id,
             "family": "discovery",
             "title": c.title,
             "why": c.why.chars().take(MAX_WHY).collect::<String>(),
-            "attention": if c.interrupt { "interrupt" } else { "inbox" },
+            "attention": if first { "interrupt" } else { "inbox" },
             "action": action,
-            "useful_until": useful_until,
         });
         store.add_os_notice_at(NAME, card, now.with_timezone(&Utc));
     }
@@ -157,7 +187,6 @@ pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_jso
                 "why": "The mail beyond what could be shown one by one. Open Email to see it.",
                 "attention": "inbox",
                 "action": action,
-                "useful_until": useful_until,
             });
             store.add_os_notice_at(NAME, card, now.with_timezone(&Utc));
         }
@@ -166,5 +195,18 @@ pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_jso
     held.sort();
     let mut want = wanted;
     want.sort();
-    serde_json::json!({ "held": held, "complete": held == want })
+    let saved = store.save().is_ok();
+    serde_json::json!({ "held": held, "swept": store.mail_swept(), "complete": saved && held == want })
+}
+
+/// Note that the mail `key` asked to interrupt. False if it had asked before.
+fn remember_interrupt(store: &Store, key: &str) -> bool {
+    let mut state = store.lock();
+    if state.mail.interrupted.iter().any(|k| k == key) {
+        return false;
+    }
+    state.mail.interrupted.push(key.to_string());
+    let over = state.mail.interrupted.len().saturating_sub(MAX_INTERRUPTED);
+    state.mail.interrupted.drain(..over);
+    true
 }

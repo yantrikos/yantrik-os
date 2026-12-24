@@ -26,11 +26,18 @@ pub(crate) fn key(n: u32) -> String {
 }
 
 pub(crate) fn card(thread: u32, rev: &str, interrupt: bool) -> serde_json::Value {
-    json!({ "thread": key(thread), "rev": rev, "title": SECRET_TITLE, "why": SECRET_WHY, "interrupt": interrupt })
+    json!({ "thread": key(thread), "rev": rev, "title": SECRET_TITLE, "why": SECRET_WHY, "interrupt": interrupt, "mail": format!("{thread:x}{rev}") })
+}
+
+/// The next order number: one that only grows, as the shell's does.
+pub(crate) fn next_order() -> serde_json::Value {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(1);
+    json!({ "generation": 1, "count": N.fetch_add(1, Ordering::Relaxed) })
 }
 
 pub(crate) fn set(cards: Vec<serde_json::Value>, more: Option<serde_json::Value>) -> serde_json::Value {
-    json!({ "kind": "set", "cards": cards, "more": more })
+    json!({ "kind": "set", "order": next_order(), "cards": cards, "more": more })
 }
 
 fn summary(rev: &str) -> serde_json::Value {
@@ -54,7 +61,7 @@ fn the_request_is_read_with_bounds_and_a_bad_one_is_refused() {
     assert!(Ready::parse(&set(vec![card(1, "ab12", true)], Some(summary("cd34")))).is_ok());
     assert!(Ready::parse(&set(vec![], None)).is_ok(), "the empty set is the set for Off");
     let long = "a".repeat(17);
-    let many: Vec<_> = (0..25).map(|i| card(i, "ab", false)).collect();
+    let many: Vec<_> = (0..49).map(|i| card(i, "ab", false)).collect();
     let with = |k: &str, v: serde_json::Value| {
         let mut c = card(1, "ab", true);
         c[k] = v;
@@ -198,10 +205,132 @@ fn a_mind_reads_neither_the_title_nor_the_reason_of_a_mail_card_only_how_many() 
 }
 
 #[test]
-fn a_card_is_useful_for_a_few_days_and_not_for_ever() {
+fn a_card_does_not_expire_on_the_services_own_clock() {
+    // It leaves with its mails' three days, by what is wanted, not by the service's `useful_until`.
     let store = test_store();
     send(&store, set(vec![card(1, "aa", false)], None));
-    assert!(shown(&store)[0].notice.as_ref().unwrap().useful_until.is_some());
+    assert!(shown(&store)[0].notice.as_ref().unwrap().useful_until.is_none());
+    store.expire_due(chrono::Utc::now() + chrono::Duration::days(30));
+    assert_eq!(shown(&store).len(), 1, "nothing of mail is expired, archived or taken by the service's clock");
+}
+
+/// Round 4, 1: what is taken away is named in the poll, with the revision it went at.
+#[test]
+fn the_poll_names_what_was_taken_away_and_a_reader_that_is_too_old_reads_anew() {
+    let store = test_store();
+    send(&store, set(vec![card(1, "aa", false), card(2, "bb", false)], None));
+    let seen = store.since_for(0, true);
+    let ids: Vec<String> = seen.changed.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    send(&store, set(vec![card(2, "bb", false)], None));
+    let after = store.since_for(seen.revision, true);
+    assert_eq!(after.removed.len(), 1, "{after:?}");
+    assert!(ids.contains(&after.removed[0]) && !after.reset);
+    // A reader that is current is told nothing it knows already.
+    assert!(store.since_for(after.revision, true).removed.is_empty());
+    // Only the last MAX_REMOVED are remembered: older than that, read everything anew.
+    for i in 0..(yantrik_ipc_contracts::notifications::MAX_REMOVED as u32 + 20) {
+        send(&store, set(vec![card(100 + i, "cc", false)], None));
+    }
+    let old = store.since_for(after.revision, true);
+    assert!(old.reset, "a reader older than the removals the store remembers is told to start again");
+    assert!(old.changed.iter().all(|n| !n.dismissed));
+    // A reader ahead of the store (a restart that lost what it never wrote) reads anew too.
+    assert!(store.since_for(store.revision() + 50, true).reset);
+}
+
+#[test]
+fn what_a_restart_forgets_is_said_and_not_pretended() {
+    let store = test_store();
+    send(&store, set(vec![card(1, "aa", false)], None));
+    send(&store, set(vec![], None));
+    let revision = store.revision();
+    let path = std::env::temp_dir().join(format!("mail-notice-restart-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let one = Store::open(path.clone());
+    send(&one, set(vec![card(1, "aa", false)], None));
+    send(&one, set(vec![], None));
+    let before = one.since_for(0, true).revision;
+    let two = Store::open(path);
+    assert!(two.since_for(before.saturating_sub(1), true).reset, "removals before this start are not remembered");
+    assert_eq!(two.since_for(before, true).reset, false);
+    let _ = revision;
+}
+
+/// Round 4, 6: done means on disk, and an older order is refused.
+#[test]
+fn complete_is_said_only_when_the_file_is_saved() {
+    let store = test_store();
+    let answer = send(&store, set(vec![card(1, "aa", false)], None));
+    assert_eq!(answer["complete"], true);
+    // The file cannot be written: the cards are made, but it is not complete, and the next call is.
+    let main = store.path_for_tests();
+    let temp = main.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let hurt = send(&store, set(vec![card(1, "aa", false), card(2, "bb", false)], None));
+    assert_eq!(hurt["complete"], false, "not on disk, not done: {hurt}");
+    std::fs::remove_dir(&temp).unwrap();
+    let healed = send(&store, set(vec![card(1, "aa", false), card(2, "bb", false)], None));
+    assert_eq!(healed["complete"], true, "{healed}");
+}
+
+#[test]
+fn a_set_older_than_the_newest_taken_is_refused_and_changes_nothing() {
+    let store = test_store();
+    let order = |g: u64, c: u64| json!({ "generation": g, "count": c });
+    let with = |o: serde_json::Value, cards: Vec<serde_json::Value>| {
+        let mut p = set(cards, None);
+        p["order"] = o;
+        p
+    };
+    assert_eq!(send(&store, with(order(2, 50), vec![card(1, "aa", false)]))["complete"], true);
+    let late = send(&store, with(order(2, 49), vec![card(2, "bb", false)]));
+    assert_eq!(late["refused"], "older");
+    assert_eq!(late["last"], json!([2, 50]));
+    assert_eq!(late["complete"], false);
+    assert_eq!(shown(&store).len(), 1, "what shows is what the newer set said");
+    let older_generation = send(&store, with(order(1, 9_999_999), vec![]));
+    assert_eq!(older_generation["refused"], "older", "generation first, then the count");
+    assert_eq!(send(&store, with(order(2, 50), vec![card(1, "aa", false)]))["complete"], true, "the same order again is the same set");
+    assert_eq!(send(&store, with(order(3, 1), vec![]))["complete"], true);
+    // It is kept: a restart of the service does not forget it.
+    let path = store.path_for_tests();
+    drop(store);
+    let again = Store::open(path);
+    assert_eq!(send(&again, with(order(2, 51), vec![]))["refused"], "older");
+}
+
+/// Round 4, 7: an interrupt is asked for once per mail, ever.
+#[test]
+fn a_mail_asks_to_interrupt_once_even_when_its_card_is_made_again() {
+    let store = test_store();
+    let mut c = card(1, "aa", true);
+    c["mail"] = json!("abc1");
+    send(&store, set(vec![c.clone()], None));
+    assert_eq!(shown(&store)[0].notice.as_ref().unwrap().granted, Attention::Interrupt);
+    // Taken away, and wanted again under another rev (a new generation): the same mail does not interrupt again.
+    send(&store, set(vec![], None));
+    let mut again = card(1, "bb", true);
+    again["mail"] = json!("abc1");
+    send(&store, set(vec![again], None));
+    let n = &shown(&store)[0];
+    assert_eq!(n.notice.as_ref().unwrap().attention, Attention::Inbox, "asked for once");
+    let mut other = card(2, "cc", true);
+    other["mail"] = json!("abc2");
+    send(&store, set(vec![other], None));
+    assert!(shown(&store).iter().any(|n| n.notice.as_ref().unwrap().attention == Attention::Interrupt), "another mail may");
+}
+
+#[test]
+fn the_answer_says_which_cards_the_person_swept_away() {
+    let store = test_store();
+    let answer = send(&store, set(vec![card(1, "aa", false), card(2, "bb", false)], None));
+    assert_eq!(answer["swept"], json!([]));
+    let n = shown(&store).into_iter().find(|n| n.notice.as_ref().unwrap().notice_id.contains("-aa")).unwrap();
+    assert!(store.dismiss(&n.id));
+    let after = send(&store, set(vec![card(1, "aa", false), card(2, "bb", false)], None));
+    assert_eq!(after["swept"], json!([format!("{MAIL_CARD}{}-aa", key(1))]));
+    assert_eq!(after["complete"], true, "a swept card is held, and not made again");
 }
 
 #[test]

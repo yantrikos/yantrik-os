@@ -68,6 +68,8 @@ struct World {
     courier: Courier,
     owed: Owed,
     run: u64,
+    /// The switch's own generation (its state file): counts Offs, and a restart does not change it.
+    generation: u64,
     now: f64,
     up: bool,
     off: bool,
@@ -75,6 +77,12 @@ struct World {
     rng: Rng,
     /// The desktop's mirror of the service, kept as the shell keeps it: what each poll says, applied.
     mirror: Mirror,
+    /// Sets held back on the way, delivered later.
+    late: Vec<serde_json::Value>,
+    /// The mails that were granted an interrupt.
+    interrupted: std::collections::HashSet<String>,
+    /// The service cannot write its files.
+    disk_bad: bool,
 }
 
 /// The desktop's mirror (`notifications.rs`, `apply`) as the walk holds it: the poll's `changed` replace by id,
@@ -91,12 +99,7 @@ impl Mirror {
         self.apply(since);
     }
     fn apply(&mut self, since: yantrik_ipc_contracts::notifications::Since) {
-        for incoming in since.changed {
-            match self.items.iter().position(|e| e.id == incoming.id) {
-                Some(i) => self.items[i] = incoming,
-                None => self.items.push(incoming),
-            }
-        }
+        since.apply_to(&mut self.items);
         self.revision = since.revision;
     }
     fn mail_ids(&self) -> Vec<String> {
@@ -122,7 +125,7 @@ impl World {
         let path = path.with_extension("json");
         let owed = Owed::new(&std::env::temp_dir().join(format!("mail-walk-owed-{}-{seed}", std::process::id())));
         owed.settle();
-        World { conn, store: Store::open(path.clone()), path, mem: Memory::new(), courier: Courier::new(), owed, run: 100, now: noon(), up: true, off: false, next_mail: 0, rng: Rng(seed), mirror: Mirror::default() }
+        World { conn, store: Store::open(path.clone()), path, mem: Memory::new(), courier: Courier::new(), owed, run: 100, generation: 1, now: noon(), up: true, off: false, next_mail: 0, rng: Rng(seed), mirror: Mirror::default(), late: Vec::new(), interrupted: Default::default(), disk_bad: false }
     }
 
     fn mail_comes(&mut self) {
@@ -158,9 +161,9 @@ impl World {
                 _ => Asked::Said(r#"{"asks":"reply","sure":1}"#.into()),
             })
             .collect();
-        judge::turn_for(&self.mem, self.run, &self.conn, self.now);
+        judge::turn_for(&self.mem, self.run, self.generation, &self.conn, self.now, self.courier.swept());
         judge::work_for(&self.mem, self.run, &Ports4 { answers: Mutex::new(answers) });
-        judge::turn_for(&self.mem, self.run, &self.conn, self.now);
+        judge::turn_for(&self.mem, self.run, self.generation, &self.conn, self.now, self.courier.swept());
     }
 
     fn showing(&self) -> Vec<(String, String)> {
@@ -203,13 +206,35 @@ impl World {
     }
 
     fn restart(&mut self) {
-        // The shell: its memory, and what it knows of the service. Sometimes the service too.
-        self.run += 0;
+        // Settled first, so that what a restart changes can be told from what time does.
+        let settled = self.up && !self.off && !self.disk_bad;
+        if settled {
+            for _ in 0..3 {
+                self.tick();
+            }
+        }
+        let before = self.store.mail_ids();
+        // The shell: its memory, and what it knows of the service. Its process counter starts from nothing again;
+        // the switch's own generation is in its state file and stays. Sometimes the service too.
+        self.run = 0;
         self.mem = Memory::new();
         self.courier = Courier::new();
         self.mirror = Mirror::default();
-        if self.rng.below(2) == 0 {
+        let service = self.rng.below(2) == 0;
+        if service {
+            // The service reads what it had written; what it could not write is gone.
             self.store = Store::open(self.path.clone());
+            self.late.clear();
+        }
+        if settled && !service {
+            for _ in 0..3 {
+                self.tick();
+            }
+            let mut after = self.store.mail_ids();
+            after.sort();
+            let mut before = before;
+            before.sort();
+            assert_eq!(after, before, "a restart of the shell changed which cards show: ids must stay");
         }
     }
 
@@ -219,7 +244,9 @@ impl World {
         }
         self.off = true;
         self.run += 1;
+        self.generation += 1;
         self.mem.forget(self.run);
+        self.late.clear();
         judge::clear(&self.conn);
         let _ = yantrik_companion::mail_sense::remove_unseen(&self.conn);
         self.courier.forget();
@@ -229,30 +256,101 @@ impl World {
         self.off = false;
     }
 
+    fn clock_ms(&self) -> u64 {
+        (self.now * 1000.0) as u64
+    }
+
+    /// One send, as the shell makes it: the whole set, with the next order number. It may be lost (the service is
+    /// down), held back and delivered late (a set arrives late, after newer ones), or fail to be saved.
+    fn send(&mut self, w: &judge::Wanted) {
+        let order = self.courier.order(self.generation, self.clock_ms());
+        let params = judge::sync::params(w, order);
+        if !self.up {
+            self.courier.answered(w, &Err("down".to_string()));
+            return;
+        }
+        if self.rng.below(12) == 0 {
+            // Held back on the way: the shell hears nothing, and sends again at the next turn.
+            self.late.push(params);
+            self.courier.answered(w, &Err("timed out".to_string()));
+            return;
+        }
+        let before = self.store.mail_ids();
+        let answer = Ok(announce(&self.store, &Ready::parse(&params).unwrap(), Local::now()));
+        self.note_interrupts(&before, w);
+        self.courier.answered(w, &answer);
+    }
+
+    /// A mail asks to interrupt once, ever: no mail's key is on two cards that were granted an interrupt.
+    fn note_interrupts(&mut self, before: &[String], w: &judge::Wanted) {
+        for n in self.store.list() {
+            let Some(c) = n.notice else { continue };
+            if before.contains(&c.notice_id) || !mail_notice::is_mail_card(&c.notice_id) {
+                continue;
+            }
+            if c.attention == yantrik_ipc_contracts::notifications::notice::Attention::Interrupt {
+                let key = w.cards.iter().find(|k| k.id() == c.notice_id).map(|k| k.mail.clone()).expect("an interrupt is a card of the set");
+                assert!(self.interrupted.insert(key), "a mail asked to interrupt twice");
+            }
+        }
+    }
+
+    /// A set held back on the way reaches the service now, older than what it has taken: it is refused.
+    fn deliver_late(&mut self) {
+        if !self.up || self.late.is_empty() || self.rng.below(3) != 0 {
+            return;
+        }
+        let i = self.rng.below(self.late.len() as u64) as usize;
+        let params = self.late.remove(i);
+        let held = self.store.mail_ids();
+        let answer = announce(&self.store, &Ready::parse(&params).unwrap(), Local::now());
+        if answer["refused"] == "older" {
+            assert_eq!(self.store.mail_ids(), held, "a refused set changed what shows");
+        }
+    }
+
+    /// The desktop polls about once a second.
+    fn poll(&mut self) {
+        if self.up {
+            self.mirror.poll(&self.store);
+        }
+    }
+
+    fn disk(&mut self, bad: bool) {
+        if bad == self.disk_bad {
+            return;
+        }
+        self.disk_bad = bad;
+        for file in [self.path.clone(), self.path.with_extension("notices.json")] {
+            let temp = file.with_extension(format!("tmp{}", std::process::id()));
+            if bad {
+                let _ = std::fs::create_dir_all(&temp);
+            } else {
+                let _ = std::fs::remove_dir(&temp);
+            }
+        }
+    }
+
     /// What the shell does at each Think arm: say what should show, if it differs from what the service
-    /// confirmed, and Off is the empty set while it is owed.
+    /// confirmed. Off is the empty set, sent once after every start and after every Off.
     fn tick(&mut self) {
+        self.deliver_late();
         if self.off {
-            if self.owed.is_owed() && self.up {
-                let empty = judge::Wanted::default();
-                let answer = Ok(announce(&self.store, &Ready::parse(&judge::sync::params(&empty)).unwrap(), Local::now()));
-                if self.courier.answered(&empty, &answer) {
+            let empty = judge::Wanted::default();
+            if self.courier.due(&empty) {
+                self.send(&empty);
+                if !self.courier.due(&empty) {
                     self.owed.settle();
                 }
             }
+            self.poll();
             return;
         }
-        let Some(w) = judge::turn_for(&self.mem, self.run, &self.conn, self.now) else { return };
-        if !self.courier.due(&w) {
-            return;
+        let Some(w) = judge::turn_for(&self.mem, self.run, self.generation, &self.conn, self.now, self.courier.swept()) else { return };
+        if self.courier.due(&w) && (w.cards.is_empty() && w.more.is_none() || self.owed.mark()) {
+            self.send(&w);
         }
-        if !w.cards.is_empty() || w.more.is_some() {
-            if !self.owed.mark() {
-                return;
-            }
-        }
-        let answer = if self.up { Ok(announce(&self.store, &Ready::parse(&judge::sync::params(&w)).unwrap(), Local::now())) } else { Err("down".to_string()) };
-        self.courier.answered(&w, &answer);
+        self.poll();
     }
 
     /// Settled: the service is up and has been told. Then the invariants hold.
@@ -260,6 +358,7 @@ impl World {
         if !self.up {
             return;
         }
+        self.disk(false);
         for _ in 0..3 {
             self.tick();
         }
@@ -274,10 +373,10 @@ impl World {
             assert!(held.is_empty(), "step {step} ({what}): Off, and cards of mail are showing: {held:?}");
             return;
         }
-        let want = judge::wanted(&self.conn, self.now, self.run, false);
+        let want = judge::wanted(&self.conn, self.now, &judge::Ask { generation: self.generation, no_model: false, swept: self.courier.swept() }).unwrap();
         assert_eq!(held, want.ids(), "step {step} ({what}): what shows is not what is wanted");
         // Every mail judged to matter, not dealt with and not put away, is on a card or in the count.
-        for r in told::rows(&self.conn, self.now).iter().filter(|r| !r.dealt && !r.hidden) {
+        for r in told::rows(&self.conn, self.now).unwrap().iter().filter(|r| !r.dealt && !r.hidden && self.now - r.at as f64 <= 3.0 * DAY) {
             let key = judge::card_key(&r.thread);
             let on_card = want.cards.iter().any(|c| c.thread == key);
             assert!(on_card || want.more.is_some(), "step {step} ({what}): a mail that matters is on no card and in no count: {r:?}");
@@ -296,9 +395,10 @@ impl World {
     /// The exact set of cards with their words, the summary's number and the limits, worked out here from the
     /// agenda's rows by a plainer rule than `plan`.
     fn exact(&self, step: usize, what: &str, want: &judge::Wanted) {
-        let rows = told::rows(&self.conn, self.now);
+        let rows = told::rows(&self.conn, self.now).expect("the agenda can be read");
         let mut by_thread: std::collections::BTreeMap<String, Vec<&told::Row>> = Default::default();
-        for r in rows.iter().filter(|r| !r.dealt && !r.hidden) {
+        // Mail is news for three days, and no longer.
+        for r in rows.iter().filter(|r| !r.dealt && !r.hidden && self.now - r.at as f64 <= 3.0 * DAY) {
             by_thread.entry(r.thread.clone()).or_default().push(r);
         }
         let mut carded_asks = 0usize;
@@ -322,7 +422,9 @@ impl World {
         for ((day, known), n) in per {
             assert!(n <= if known { judge::CAP_KNOWN } else { judge::CAP_OTHER }, "step {step} ({what}): {n} cards on {day} (known: {known}), over the limit");
         }
-        assert!(want.cards.len() <= judge::MAX_CARDS, "step {step} ({what}): more than {} cards", judge::MAX_CARDS);
+        let swept = self.courier.swept();
+        let open = want.cards.iter().filter(|c| !swept.contains(&c.id())).count();
+        assert!(open <= judge::MAX_CARDS, "step {step} ({what}): more than {} cards that are not swept away", judge::MAX_CARDS);
         // The summary's number: every undealt mail that is not on a card.
         let left = by_thread.values().map(|v| v.len()).sum::<usize>() - carded_asks;
         let said: usize = want.more.as_ref().map_or(0, |m| {
@@ -338,7 +440,7 @@ impl World {
 fn walk(seed: u64, steps: usize) {
     let mut w = World::new(seed);
     for step in 0..steps {
-        let what = match w.rng.below(22) {
+        let what = match w.rng.below(25) {
             0..=4 => {
                 w.mail_comes();
                 "mail comes"
@@ -391,6 +493,11 @@ fn walk(seed: u64, steps: usize) {
             18 => {
                 w.switch_on();
                 "on"
+            }
+            19 => {
+                let bad = w.rng.below(2) == 0;
+                w.disk(bad);
+                "the disk fails or heals"
             }
             _ => {
                 w.now += 300.0;

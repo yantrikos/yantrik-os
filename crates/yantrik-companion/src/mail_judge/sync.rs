@@ -21,11 +21,29 @@ use super::wanted::{Card, More, Wanted};
 pub struct Courier {
     /// The ids the service last confirmed it holds. `None` after every start: it is sent once.
     confirmed: Option<Vec<String>>,
+    /// The cards the service said the person swept away: they take no place under the cap.
+    swept: Vec<String>,
+    /// The newest order number made, or learnt from a refusal.
+    last: (u64, u64),
 }
 
 impl Courier {
     pub const fn new() -> Courier {
-        Courier { confirmed: None }
+        Courier { confirmed: None, swept: Vec::new(), last: (0, 0) }
+    }
+
+    /// The order number of the next set: (the switch's generation, a count that only grows). The count is the
+    /// clock in milliseconds and never lower than the last one: a clock set back changes nothing. A service that
+    /// has taken a newer one refuses this, says which, and the next order is above it ([`Courier::answered`]).
+    pub fn order(&mut self, generation: u64, now_ms: u64) -> (u64, u64) {
+        let next = (generation, now_ms).max((self.last.0, self.last.1 + 1));
+        self.last = next;
+        next
+    }
+
+    /// The ids of the cards the service last said the person swept away.
+    pub fn swept(&self) -> &[String] {
+        &self.swept
     }
 
     /// The service has not confirmed `want`: send it.
@@ -36,6 +54,17 @@ impl Courier {
     /// The service answered a send of `want` with `answer`. True if it holds exactly what was wanted (then it
     /// is not sent again until something changes); anything else leaves it due.
     pub fn answered(&mut self, want: &Wanted, answer: &Result<Value, String>) -> bool {
+        if let Ok(v) = answer {
+            if v["refused"] == "older" {
+                // Another order is above ours: learn it, and the next set is made above it.
+                if let (Some(g), Some(c)) = (v["last"][0].as_u64(), v["last"][1].as_u64()) {
+                    self.last = self.last.max((g, c));
+                }
+                self.confirmed = None;
+                return false;
+            }
+            self.swept = v["swept"].as_array().map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        }
         let held: Option<Vec<String>> = answer.as_ref().ok().filter(|v| v["complete"] == true).and_then(|v| {
             let mut ids: Vec<String> = v["held"].as_array()?.iter().map(|i| i.as_str().map(str::to_string)).collect::<Option<_>>()?;
             ids.sort();
@@ -49,14 +78,15 @@ impl Courier {
     /// Start again: the next turn sends the set.
     pub fn forget(&mut self) {
         self.confirmed = None;
+        self.swept.clear();
     }
 }
 
 /// The parameters of the call: the whole set.
-pub fn params(want: &Wanted) -> Value {
-    let card = |c: &Card| json!({ "thread": c.thread, "rev": c.rev, "title": c.title, "why": c.why, "interrupt": c.interrupt });
+pub fn params(want: &Wanted, order: (u64, u64)) -> Value {
+    let card = |c: &Card| json!({ "thread": c.thread, "rev": c.rev, "title": c.title, "why": c.why, "interrupt": c.interrupt, "mail": c.mail });
     let more = |m: &More| json!({ "rev": m.rev, "title": m.title, "body": m.body });
-    json!({ "kind": "set", "cards": want.cards.iter().map(card).collect::<Vec<_>>(), "more": want.more.as_ref().map(more) })
+    json!({ "kind": "set", "order": { "generation": order.0, "count": order.1 }, "cards": want.cards.iter().map(card).collect::<Vec<_>>(), "more": want.more.as_ref().map(more) })
 }
 
 /// Whether cards of mail may be showing: a marker file, written before a card is asked for and removed once the

@@ -44,18 +44,16 @@ pub struct Row {
 }
 
 /// What the judge said of every mail whose thread is still there, oldest first.
-pub fn rows(conn: &Connection, now: f64) -> Vec<Row> {
-    if migrate(conn).is_err() {
-        return Vec::new();
-    }
-    let Ok(mut st) = conn.prepare(
+///
+/// **A read that fails is an error, never an empty answer**: the caller sends nothing and confirms nothing.
+pub fn rows(conn: &Connection, now: f64) -> rusqlite::Result<Vec<Row>> {
+    migrate(conn)?;
+    let mut st = conn.prepare(
         "SELECT t.source_id, t.identity, t.at, t.known, t.plain, t.title, t.why, t.interrupt, \
                 (t.dealt = 1 OR a.is_open = 0 OR a.dismiss_count > t.dismissals), (a.snoozed_until > ?1 OR a.source_hold != 0) \
          FROM mail_told t JOIN agenda a ON a.source = 'mail' AND a.source_id = t.source_id \
          ORDER BY t.at, t.identity",
-    ) else {
-        return Vec::new();
-    };
+    )?;
     let rows = st.query_map([now], |r| {
         Ok(Row {
             thread: r.get(0)?,
@@ -69,21 +67,31 @@ pub fn rows(conn: &Connection, now: f64) -> Vec<Row> {
             dealt: r.get(8)?,
             hidden: r.get(9)?,
         })
-    });
-    rows.map(|r| r.flatten().collect()).unwrap_or_default()
+    })?;
+    rows.collect()
 }
 
-/// New mails nobody has judged because the person has their thread put away (`Not now`, or put away in For
-/// you): counted, so that they are not lost.
-pub fn put_away(conn: &Connection, now: f64) -> i64 {
-    let _ = crate::ingest::migrate(conn);
-    conn.query_row(
-        "SELECT COUNT(*) FROM agenda_evidence e JOIN agenda a ON a.source = e.source AND a.source_id = e.source_id \
-         WHERE e.source = 'mail' AND a.kind = 'mail' AND e.judged IS NULL AND (a.source_hold != 0 OR a.snoozed_until > ?1)",
-        [now],
-        |r| r.get(0),
-    )
-    .unwrap_or(0)
+/// The identities of the new mails nobody has judged because the person has their thread put away (`Not now`,
+/// or put away in For you), from the last three days: counted, so that they are not lost.
+pub fn put_away(conn: &Connection, now: f64) -> rusqlite::Result<Vec<String>> {
+    crate::ingest::migrate(conn)?;
+    let mut st = conn.prepare(
+        "SELECT e.identity FROM agenda_evidence e JOIN agenda a ON a.source = e.source AND a.source_id = e.source_id \
+         JOIN signals_taken t ON t.namespace = e.namespace AND t.identity = e.identity \
+         WHERE e.source = 'mail' AND a.kind = 'mail' AND e.judged IS NULL AND (a.source_hold != 0 OR a.snoozed_until > ?1) AND t.at >= ?2 \
+         ORDER BY e.identity",
+    )?;
+    let ids = st.query_map([now, now - super::MAIL_DAYS * 86_400.0], |r| r.get::<_, String>(0))?;
+    ids.collect()
+}
+
+/// The summary's button was pressed: the mails it counted (by identity) are dealt with.
+pub fn deal_identities(conn: &Connection, identities: &[String]) {
+    if migrate(conn).is_ok() {
+        for id in identities {
+            let _ = conn.execute("UPDATE mail_told SET dealt = 1 WHERE identity = ?1", [id]);
+        }
+    }
 }
 
 /// The person pressed a button on the card of `source_id`: every mail it stood for is dealt with.

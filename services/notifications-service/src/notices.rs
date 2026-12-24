@@ -453,6 +453,7 @@ impl Store {
             // next successful write, which is the same card the mind will send again.
             let mut state = self.lock();
             state.notifications.retain(|n| n.id != id.to_string());
+            state.record_removed(vec![id.to_string()]);
             if decision.spends {
                 state.budget.used = state.budget.used.saturating_sub(1);
             }

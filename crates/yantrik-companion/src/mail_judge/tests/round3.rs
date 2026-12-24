@@ -139,7 +139,7 @@ fn clear_takes_what_the_judge_said_with_it_and_off_then_on_starts_from_nothing()
     assert_eq!(rows("mail_told"), 1);
     clear(&c);
     assert_eq!(rows("mail_told"), 0);
-    assert!(wanted(&c, noon(), RUN + 1, false).cards.is_empty());
+    assert!(want(&c, noon(), RUN + 1).cards.is_empty());
     // None of the tables the first rounds had is left: nothing but the one.
     let old: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('mail_news', 'mail_more')", [], |r| r.get(0)).unwrap();
     assert_eq!(old, 0, "there is no second ledger");
@@ -189,14 +189,14 @@ fn the_call_carries_the_whole_set_and_nothing_that_counts_up() {
     let c = db();
     let (mem, p) = (Memory::new(), Fake::new());
     let w = want_one(&c, &mem, &p);
-    let v = super::super::sync::params(&w);
+    let v = super::super::sync::params(&w, (1, 1));
     assert_eq!(v["kind"], "set");
     assert_eq!(v["cards"].as_array().unwrap().len(), 1);
     assert_eq!(v["cards"][0]["rev"], w.cards[0].rev);
     assert!(v["more"].is_null());
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["cards", "kind", "more"], "no card, withdraw, supersedes or counter: {v}");
-    assert_eq!(super::super::sync::params(&Wanted::default())["cards"], serde_json::json!([]));
+    assert_eq!(keys, ["cards", "kind", "more", "order"], "no card, withdraw or supersedes; one order number that only grows: {v}");
+    assert_eq!(super::super::sync::params(&Wanted::default(), (1, 1))["cards"], serde_json::json!([]));
 }
 
 #[test]

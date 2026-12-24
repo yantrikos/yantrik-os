@@ -378,6 +378,50 @@ pub struct Since {
     /// shows them in Settings so the person can forget one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_bindings: Option<std::collections::BTreeMap<String, notice::HarnessBinding>>,
+    /// The ids that left the store since `revision` (removed, not dismissed: a card taken away, a record
+    /// pruned). A mirror that was told only what changed would draw them for ever.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+    /// The store no longer remembers what went after the reader's revision (it keeps the last
+    /// [`MAX_REMOVED`]; a restart forgets them): `changed` is then everything, and the mirror starts anew.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+}
+
+/// How many removals the store remembers, with the revision they went at.
+pub const MAX_REMOVED: usize = 500;
+
+impl Since {
+    /// A poll that says only where the store is.
+    pub fn at(revision: u64) -> Since {
+        Since { revision, changed: Vec::new(), initiative: None, harness_bindings: None, removed: Vec::new(), reset: false }
+    }
+
+    /// Apply to a mirror's `items` (oldest first) what `changed` replaces and `removed` takes away. The one
+    /// place the desktop's mirror does it, so a test can hold the logic. Answers the ids that left the mirror
+    /// because the poll named them (or because it was told to read everything anew and they were not in it).
+    pub fn apply_to(&self, items: &mut Vec<Notification>) -> Vec<String> {
+        let mut gone = Vec::new();
+        if self.reset {
+            let again: std::collections::HashSet<&str> = self.changed.iter().map(|n| n.id.as_str()).collect();
+            gone.extend(items.iter().filter(|n| !again.contains(n.id.as_str())).map(|n| n.id.clone()));
+            items.clear();
+        }
+        for incoming in &self.changed {
+            match items.iter().position(|e| e.id == incoming.id) {
+                Some(i) => items[i] = incoming.clone(),
+                None => items.push(incoming.clone()),
+            }
+        }
+        items.retain(|n| {
+            let drop = self.removed.contains(&n.id);
+            if drop {
+                gone.push(n.id.clone());
+            }
+            !drop
+        });
+        gone
+    }
 }
 
 #[cfg(test)]

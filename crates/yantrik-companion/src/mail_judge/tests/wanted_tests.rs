@@ -15,7 +15,7 @@ fn say(p: &Fake, a: &str) {
 }
 
 fn now_wanted(c: &Connection, now: f64) -> Wanted {
-    wanted(c, now, RUN, false)
+    want(c, now, RUN)
 }
 
 #[test]
@@ -167,38 +167,46 @@ fn what_is_wanted_is_the_same_each_time_it_is_asked_and_a_rev_is_what_the_card_s
     put(&c, vec![at(sig("a", "g1", Sender::Known), noon() - 600.0)]);
     let w = round(&mem, &c, &p, noon());
     assert_eq!(now_wanted(&c, noon()), w);
-    assert_eq!(wanted(&c, noon(), RUN, false), wanted(&c, noon(), RUN, false));
-    let other = wanted(&c, noon(), RUN + 1, false);
+    assert_eq!(want(&c, noon(), RUN), want(&c, noon(), RUN));
+    let other = want(&c, noon(), RUN + 1);
     assert_ne!(other.cards[0].rev, w.cards[0].rev, "the switch's generation is in the rev");
     assert_eq!(other.cards[0].title, w.cards[0].title);
     assert!(w.cards[0].rev.len() == 12 && w.cards[0].id().starts_with(&format!("mail:{}-", w.cards[0].thread)));
     assert!(thread_of(w.cards[0].id().strip_prefix("mail:").unwrap()).is_some());
 }
 
+fn ids(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("id{i}")).collect()
+}
+
+fn ask() -> Ask<'static> {
+    Ask { generation: RUN, no_model: false, swept: &[] }
+}
+
 #[test]
 fn the_summary_never_says_for_you_and_says_what_is_in_it() {
     use super::super::wanted::{plan, Counts};
     for (c, title) in [
-        (Counts { put_away: 2, silent: 0, unread: 0 }, "2 new mails in threads you put away"),
-        (Counts { put_away: 0, silent: 0, unread: 3 }, "3 new mails not read"),
-        (Counts { put_away: 0, silent: 4, unread: 0 }, "4 mails let go in silence today"),
+        (Counts { put_away: ids(2), silent: 0, unread: vec![] }, "2 new mails in threads you put away"),
+        (Counts { put_away: vec![], silent: 0, unread: ids(3) }, "3 new mails not read"),
+        (Counts { put_away: vec![], silent: 4, unread: vec![] }, "4 mails let go in silence today"),
     ] {
-        let w = plan(&[], c, RUN, "2026-12-24");
+        let w = plan(&[], &c, &ask(), noon());
         let m = w.more.unwrap();
         assert_eq!(m.title, title);
         assert!(!m.body.contains("For you") && !m.title.contains("For you"), "{}", m.body);
     }
-    let w = plan(&[], Counts { put_away: 0, silent: 0, unread: 3 }, RUN, "d");
+    let w = plan(&[], &Counts { put_away: vec![], silent: 0, unread: ids(3) }, &ask(), noon());
     assert_eq!(w.more.unwrap().body, "3 new mails. No model at home may read them. Open Email to see them.");
-    assert!(plan(&[], Counts::default(), RUN, "d").more.is_none());
+    assert!(plan(&[], &Counts::default(), &ask(), noon()).more.is_none());
 }
 
 #[test]
 fn the_silent_count_alone_is_one_summary_a_day_and_does_not_bring_back_a_swept_one() {
     use super::super::wanted::{plan, Counts};
-    let a = plan(&[], Counts { silent: 1, ..Counts::default() }, RUN, "d1").more.unwrap();
-    let b = plan(&[], Counts { silent: 2, ..Counts::default() }, RUN, "d1").more.unwrap();
-    let next = plan(&[], Counts { silent: 2, ..Counts::default() }, RUN, "d2").more.unwrap();
+    let a = plan(&[], &Counts { silent: 1, ..Counts::default() }, &ask(), noon()).more.unwrap();
+    let b = plan(&[], &Counts { silent: 2, ..Counts::default() }, &ask(), noon()).more.unwrap();
+    let next = plan(&[], &Counts { silent: 2, ..Counts::default() }, &ask(), noon() + 86_400.0).more.unwrap();
     assert_eq!(a.rev, b.rev, "one more mail let go is not news");
     assert_ne!(a.rev, next.rev, "the next day is");
 }
