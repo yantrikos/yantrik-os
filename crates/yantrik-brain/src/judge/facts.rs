@@ -45,16 +45,25 @@ fn number(s: &str) -> Option<(u64, Option<u32>)> {
     (fits && !groups[0].is_empty()).then(|| groups.concat().parse().ok()).flatten().map(|u| (u, cents))
 }
 
-/// Whether `s` stands in `text` as a whole: `86.40` is not in `1,286.40`.
+/// Whether `s` stands in `text` as a whole: `86.40` is not in `1,286.40`, `1 286.40` or `-86.40`.
 fn stands_whole(s: &str, text: &str) -> bool {
     text.match_indices(s).any(|(i, _)| {
         let part = |c: char| c.is_alphanumeric();
-        let before = text[..i].chars().next_back();
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let mut back = text[..i].chars().rev();
+        let before = back.next();
+        // Digits in groups, with a space between them.
+        if before.is_some_and(|c| c != '\n' && c.is_whitespace()) && digit(back.next()) && s.starts_with(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
         let mut after = text[i + s.len()..].chars();
         let (next, then) = (after.next(), after.next());
+        if next.is_some_and(|c| c != '\n' && c.is_whitespace()) && digit(then) && s.ends_with(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
         // `.` and `,` go on a number only when a digit follows them.
         let goes_on = next.is_some_and(part) || (matches!(next, Some('.' | ',')) && then.is_some_and(|c| c.is_ascii_digit()));
-        !(goes_on || before.is_some_and(|c| part(c) || matches!(c, '.' | ',' | '\'')))
+        !(goes_on || before.is_some_and(|c| part(c) || matches!(c, '.' | ',' | '\'' | '-' | '\u{2212}')))
     })
 }
 
@@ -168,6 +177,9 @@ mod tests {
         }
         assert_eq!(amount("86.40", "the sum is 1,286.40"), None, "part of another number");
         assert_eq!(amount("86.40", "the sum is 86.401"), None);
+        for (said, text) in [("286.40", "Total 1 286.40"), ("EUR 1", "EUR 1 286.40"), ("86.40", "credit -86.40"), ("286.40", "1\u{a0}286.40")] {
+            assert_eq!(amount(said, text), None, "{said} in {text}");
+        }
         assert_eq!(amount("86.40", "Pump hire: 86.40.\nDue"), Some("86.40".into()));
     }
 

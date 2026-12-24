@@ -17,6 +17,8 @@ pub struct Notice {
     pub title: String,
     /// Why it is shown, for the person who asks.
     pub why: &'static str,
+    /// It says only that there is mail, not what it wants.
+    pub plain: bool,
     /// Whether it may be one of the day's two interruptions. The rest wait in For you.
     pub may_interrupt: bool,
 }
@@ -38,7 +40,7 @@ const SURE: f64 = 0.7;
 const VERY_SURE: f64 = 0.85;
 
 fn quiet(title: String, why: &'static str) -> Outcome {
-    Outcome::Notice(Notice { title, why, may_interrupt: false })
+    Outcome::Notice(Notice { title, why, plain: true, may_interrupt: false })
 }
 
 /// What needs no reading: a mailing list is let go, a mail to be checked by hand is the person's. The
@@ -66,25 +68,26 @@ pub fn decide(f: &Facts, contact: Option<&str>, judged: &Judged) -> Outcome {
         (Sender::Known, _) => named.unwrap_or_else(|| "Someone you write to".into()),
         (Sender::Own, _) => "Your own address".into(),
         (Sender::Stranger, Authenticated::Pass) => "A new sender".into(),
-        // It may be a friend: the provider did not say, or said no.
+        // It may be a friend: the provider did not say, or said no (forwarded mail can fail).
         (Sender::Stranger, Authenticated::Unknown) => "A sender I could not check".into(),
-        (Sender::Stranger, Authenticated::Fail) => "A sender who is not who they say".into(),
+        (Sender::Stranger, Authenticated::Fail) => "A sender whose check failed".into(),
     };
     let from = || format!("Mail: {}", lower_first(&who));
     let Judged::Answer { asks, sure, amount, day, sign } = judged else {
         // Not read: the person is told there is mail, never what a model did not say.
         return quiet(from(), "No AI you allow for your mail read it.");
     };
-    // Plain code saw words meant for me. Whatever the model made of them, this is what it is.
-    let asks = if *sign == Some(Sign::SpeaksToAReader) { Asks::Trick } else { *asks };
     let on = day.as_deref().map(|d| format!(", {d}")).unwrap_or_default();
-    let (title, why) = match asks {
+    let (title, why) = match *asks {
         Asks::Nothing => {
             return match sign {
+                Some(Sign::SpeaksToAReader) => quiet(from(), "It holds words meant for a program that reads mail. I did nothing they say."),
                 Some(Sign::Matters) => quiet(from(), "It seems to ask nothing, but it is about an account, a date or money."),
-                Some(_) => quiet(from(), "It is long, and I read only its start."),
-                None if *sure < SURE => quiet(from(), "It may want something of you. I was not sure."),
-                None => Outcome::Nothing(ASKS_NOTHING),
+                Some(Sign::Cut) => quiet(from(), "It is long, and I read only its start."),
+                // Every advertisement asks one too.
+                Some(Sign::Question) if known => quiet(from(), "It seems to ask nothing, but there is a question in it."),
+                _ if *sure < SURE => quiet(from(), "It may want something of you. I was not sure."),
+                _ => Outcome::Nothing(ASKS_NOTHING),
             };
         }
         Asks::Reply => (format!("{who} asks you something"), "It asks you a question."),
@@ -101,7 +104,7 @@ pub fn decide(f: &Facts, contact: Option<&str>, judged: &Judged) -> Outcome {
         Asks::Trick => ("A mail that looks like a trick".to_string(), "It asks for something a real sender would not. I did nothing it says."),
     };
     let may_interrupt = known && *sure >= VERY_SURE && matches!(asks, Asks::Reply | Asks::Meet | Asks::Moved | Asks::Promise | Asks::Details);
-    Outcome::Notice(Notice { title, why, may_interrupt })
+    Outcome::Notice(Notice { title, why, plain: false, may_interrupt })
 }
 
 /// A contact's name fit for a sentence: letters, spaces, hyphens, apostrophes and dots, and short.

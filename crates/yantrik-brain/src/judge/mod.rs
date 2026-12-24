@@ -7,8 +7,8 @@
 //!
 //! **The person reads no word of the mail's or the model's.** The model picks a kind from a closed list and
 //! the sentence is made here. A sum or a day that stands in the mail is read into a value and written again
-//! ([`facts`]). What plain code can see for itself (words meant for a program, an account, money) cannot be
-//! talked away by a mail that dictates "nothing".
+//! ([`facts`]). A "nothing" can be dictated by the mail, so plain code looks for a few signs of its own
+//! (words meant for a program, an account, money) and then says there is mail. Some will still pass.
 //!
 //! **One mail, one judgement** ([`apply`]): a "Thanks!" neither hides the question before it nor ends the
 //! thread for what comes after. What is let go in silence is counted ([`let_go`]).
@@ -22,7 +22,7 @@ mod decide;
 mod facts;
 
 pub use answer::{question, read, Asks, Judged, MailText, Sign, MAX_BODY};
-pub(crate) use apply::let_go_entry;
+pub(crate) use apply::{let_go_entry, stands};
 pub use apply::{apply, let_go, waiting, Applied, Waiting};
 pub use decide::{before_reading, decide, Facts, Notice, Outcome};
 

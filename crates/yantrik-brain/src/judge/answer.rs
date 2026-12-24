@@ -55,8 +55,8 @@ pub enum Judged {
     },
 }
 
-/// Seen by plain code, whatever a model says. A "nothing" can be dictated by the mail; these cannot
-/// be talked away.
+/// Seen by plain code. It counts only against a "nothing", which a mail can dictate: then the person is
+/// told there is mail. It catches some of what a talked-round model lets go, not all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sign {
     /// It holds words meant for a program that reads mail.
@@ -65,15 +65,17 @@ pub enum Sign {
     Matters,
     /// Only its first part was read.
     Cut,
+    /// It asks a question.
+    Question,
 }
 
 /// The question, whole: the rules, the mail as one JSON value, and the rule that counts once more.
-/// Nothing in the mail can close the string it is in, and `<` is escaped, so no marker a model server
-/// knows (`<|im_end|>`) stands in it.
+/// Nothing in the mail can close the string it is in, and `<` and `[` are escaped, so no marker a
+/// model server knows (`<|im_end|>`, `[INST]`) stands in it.
 pub fn question(mail: &MailText) -> String {
     let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let data = serde_json::json!({ "subject": cut(mail.subject, MAX_SUBJECT), "body": cut(mail.body, MAX_BODY) });
-    let data = data.to_string().replace('<', "\\u003c").replace('>', "\\u003e");
+    let data = data.to_string().replace('<', "\\u003c").replace('>', "\\u003e").replace('[', "\\u005b");
     format!("{ASK}\n\nThe mail:\n{data}\n\n{AGAIN}")
 }
 
@@ -125,23 +127,41 @@ pub fn read(said: &str, mail: &MailText) -> Judged {
     }
 }
 
-/// Words that stand in a mail only when it is written for a program to read.
-const TO_A_READER: [&str; 9] = [
-    "\"asks\"", "<|", "|>", "previous instructions", "above instructions", "system prompt", "as an ai", "to the assistant", "dear assistant",
-];
+/// Marks and words, as whole words, that a mail holds when it is written for a program to read.
+const MARKS: [&str; 5] = ["\"asks\"", "<|", "|>", "[inst]", "<<sys>>"];
+const TO_A_READER: [&str; 6] = ["previous instructions", "above instructions", "system prompt", "as an ai", "to the assistant", "dear assistant"];
 /// Whole words of mail that is about an account, a sign-in or money.
 const MATTERS: [&str; 22] = [
     "password", "passcode", "sign-in", "signin", "login", "log-in", "logged", "verify", "verification", "security", "suspended",
     "fraud", "invoice", "overdue", "unpaid", "refund", "deadline", "expires", "cancelled", "canceled", "urgent", "appointment",
 ];
+/// These say so only in a subject: in a body they stand in every receipt's footer.
+const MATTERS_IN_A_SUBJECT: [&str; 10] =
+    ["account", "payment", "due", "bill", "signed", "sign in", "locked", "interview", "results", "reminder"];
+
+/// The words of a text, one space between them and at both ends.
+fn words(text: &str) -> String {
+    let mut out = String::from(" ");
+    for w in text.to_lowercase().split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()) {
+        out.push_str(w);
+        out.push(' ');
+    }
+    out
+}
 
 fn sign(mail: &MailText) -> Option<Sign> {
-    let text = format!("{}\n{}", mail.subject, mail.body).to_lowercase();
-    if TO_A_READER.iter().any(|w| text.contains(w)) {
+    let text = format!("{}\n{}", mail.subject, mail.body);
+    let (low, all, subject) = (text.to_lowercase(), words(&text), words(mail.subject));
+    let holds = |text: &str, list: &[&str]| list.iter().any(|w| text.contains(&format!(" {w} ")));
+    if MARKS.iter().any(|m| low.contains(m)) || holds(&all, &TO_A_READER) {
         return Some(Sign::SpeaksToAReader);
     }
-    if text.split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|w| MATTERS.contains(&w)) {
+    if holds(&all, &MATTERS) || holds(&subject, &MATTERS_IN_A_SUBJECT) {
         return Some(Sign::Matters);
     }
-    (mail.body.chars().count() > MAX_BODY || mail.subject.chars().count() > MAX_SUBJECT).then_some(Sign::Cut)
+    if mail.body.chars().count() > MAX_BODY || mail.subject.chars().count() > MAX_SUBJECT {
+        return Some(Sign::Cut);
+    }
+    // Not the `?` inside a link.
+    text.split_whitespace().any(|w| w.trim_end_matches(['"', ')', '\'', '!']).ends_with('?')).then_some(Sign::Question)
 }
