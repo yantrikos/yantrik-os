@@ -82,6 +82,25 @@ pub(super) fn table(table: &mut Intents<Notes>) {
 
     add(
         table,
+        // The shell's alone (`shell_only`), like `take_back_note`: the take-back of one line `append` added (#1931).
+        // Not published, refused by `app.act` to every caller, run only by `app.press`. It removes exactly
+        // that text from the end of the open note, and only while the note is as `append` left it.
+        act(
+            "take_back_line",
+            "Remove from the end of the open note exactly the text an append added, while the note is as that append left it",
+        ).kind(ActionKind::Change)
+        .shell_only()
+        .arg(arg("id", "The note's file name, as `append` answered"))
+        .arg(arg("key", "The key `append` answered with, which only this app can make"))
+        .arg(arg("added", "Exactly the text the append added, its line break included")),
+        |a| {
+            let text = |k: &str| a.raw().get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            Ok(Act::TakeBackLine { id: text("id").trim().to_string(), key: text("key").trim().to_string(), added: text("added") })
+        },
+    );
+
+    add(
+        table,
         act(
             "restore",
             "Put the trashed note that is open back into the library, writing its file into the \

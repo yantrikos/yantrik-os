@@ -11,6 +11,30 @@ fn draft<'a>(app: &'a str, action: &'a str, sha: Option<&'a str>) -> Draft<'a> {
     Draft { source: "unasked", claimed: "a helper", verified: "the program the kernel names", agent: "", companion: false, app, action, card: None, args_sha: sha, sent: false, object: None, recipients: vec![] }
 }
 
+/// #1931 round 3: the press that takes back a line is Notes' own `take_back_line`, built only from what Notes made.
+#[test]
+fn a_line_is_taken_back_only_by_the_press_built_from_what_notes_answered() {
+    let args = json!({ "id": "note-1.md", "key": key(), "added": "- [ ] milk\n" });
+    let press = TakeBack::for_a_line(&args).expect("a take-back of a line");
+    assert_eq!((press.app(), press.action()), ("notes", "take_back_line"));
+    assert_eq!(press.args(), &args);
+    for (what, bad) in [
+        ("no key", json!({ "id": "note-1.md", "added": "x\n" })),
+        ("a key that is not hex", json!({ "id": "note-1.md", "key": "zz".repeat(32), "added": "x\n" })),
+        ("a short key", json!({ "id": "note-1.md", "key": "ab", "added": "x\n" })),
+        ("a path for a file name", json!({ "id": "../x.md", "key": key(), "added": "x\n" })),
+        ("a hidden file", json!({ "id": ".trash", "key": key(), "added": "x\n" })),
+        ("no text", json!({ "id": "note-1.md", "key": key(), "added": "" })),
+        ("no id", json!({ "key": key(), "added": "x\n" })),
+        ("too much text", json!({ "id": "note-1.md", "key": key(), "added": "x".repeat(4001) })),
+    ] {
+        assert_eq!(TakeBack::for_a_line(&bad), None, "{what}");
+    }
+    // Extra arguments are not carried: only the three Notes made.
+    let extra = json!({ "id": "note-1.md", "key": key(), "added": "x\n", "title": "Other", "command": "rm" });
+    assert_eq!(TakeBack::for_a_line(&extra).unwrap().args(), &json!({ "id": "note-1.md", "key": key(), "added": "x\n" }));
+}
+
 /// The key the app made: 64 hex characters.
 fn key() -> String {
     "ab".repeat(32)

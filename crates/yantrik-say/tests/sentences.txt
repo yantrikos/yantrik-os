@@ -1,0 +1,347 @@
+# reminders: the day belongs to the thing, not to the reminder
+remind me to book the table for Friday at 8
+remind me to buy tickets for Saturday at 3
+remind me to tell Dana the meeting is on Monday at 9
+remind me to ask Ravi if he can come on Friday at 3
+remind me to pack for tomorrow at 9
+remind me to cancel the taxi for Monday at 9
+remind me to confirm lunch on Friday at 1
+remind me to move the review to Monday at 9
+remind me to send the invoice before Friday at 3
+remind me to call mum tomorrow at 5
+remind me to check the train on 30 december at 9
+remind me to order flowers for 3 january at 10
+remind me about the dentist tomorrow at 9
+remind me tomorrow at 9 to call the bank
+remind me at 5 to not forget the keys
+remind me to not eat after 8
+remind me not to call Dana at 5
+remind me to never open notes at 5
+don't remind me to call Dana at 5
+do not remind me to call Dana at 5
+remind me to call Dana at 5 or 6
+remind me to call Dana at 5 every day
+remind me every day at 5 to call Dana
+remind me to call Dana at 5 and Ravi at 6
+remind me to call Dana today at 8
+remind me to call Dana at 9
+remind me to call Dana at 11
+# reminders and events: morning or evening guessed
+remind me to wake up tomorrow at 6
+remind me to take my pill tomorrow at 6
+remind me to leave for the airport tomorrow at 4
+remind me to go to the gym tomorrow at 5
+remind me to put the kids to bed tomorrow at 8
+remind me to take out the bins tomorrow at 9
+remind me to watch the match tomorrow at 8
+add dinner with Dana tomorrow at 8
+add dinner tomorrow at 9
+put the movie on friday at 9
+add party on saturday at 10
+add flight to Delhi on friday at 5
+add flight on monday at 4.30
+add breakfast with Ravi tomorrow at 6
+add sunrise walk tomorrow at 5
+schedule drinks tomorrow at 11
+add new year party on 31 december at 12
+add lunch tomorrow at 1
+add dinner tomorrow at 8 pm
+add standup monday at 9.30
+# events that are something else
+add Dana to the meeting tomorrow at 3
+put the meeting on Friday at 3
+put the review back on Friday at 3
+schedule an email to Ravi tomorrow at 9
+schedule the report to go out tomorrow at 9
+schedule a shutdown tomorrow at 5
+schedule a backup tomorrow at 9
+schedule a message to Dana tomorrow at 9
+add a reminder to call mum tomorrow at 5
+add an alarm tomorrow at 9
+put an alarm on tomorrow at 9
+schedule a reminder tomorrow at 9
+add 20 minutes to the review tomorrow at 3
+add Ravi to lunch tomorrow at 1
+add notes to the review tomorrow at 3
+put the lights on tomorrow at 5
+put the heating on tomorrow at 5
+put the kettle on today at 5
+put the bins out tomorrow at 8
+put music on tomorrow at 5
+put Ravi on the call tomorrow at 3
+add nothing tomorrow at 3
+add milk tomorrow at 5
+schedule a call with Ravi tomorrow at 3
+add no meetings tomorrow at 3
+schedule nothing tomorrow at 9
+add something tomorrow at 3
+add the same thing tomorrow at 3
+add that tomorrow at 3
+schedule it tomorrow at 3
+add another one tomorrow at 3
+# answers to a mind's question, or idioms
+lock
+mute
+louder
+quieter
+brighter
+dimmer
+turn it down
+turn it up
+dark mode
+light mode
+go dark
+sound off
+sound on
+do not disturb
+unmute
+lock...
+mute!
+"mute"
+lock?
+turn down the volume
+what's on friday
+show me friday
+my day tomorrow
+what do I have today
+what's on tomorrow
+# notes, named as people name them
+notes: Shopping | Shopping list ideas | Trip
+add milk to my shopping list
+add milk to my shopping note
+open my shopping list
+notes: Shopping list | Shopping note | Trip
+add milk to my shopping note
+open my shopping note
+notes: Work list | Work
+add call Ravi to my work note
+open the work note
+notes: The guest list | Trip
+add milk to the list
+add milk to list
+add milk to my list
+add Ravi to the guest list
+notes: Trip to Rome 2019 | Books to read
+add socks to my trip list
+add socks to my to list
+add Dune to my read list
+add Dune to books to read list
+add milk to my 2019 list
+add milk to the to note
+notes: Gifts for Dana (secret) | Trip
+add perfume to Dana's list
+add perfume to my Dana list
+put perfume on Dana list
+notes: Do not open list | Trip
+open the not list
+notes: Shopping list | Trip | Ideas for work
+don't add milk to my shopping list
+add don't buy milk to my shopping list
+add no milk to my shopping list
+add milk to my shopping list tomorrow at 5
+add milk, eggs and bread to my shopping list
+add milk and eggs to my shopping list
+add milk and call Ravi to my shopping list
+add milk and then lock to my shopping list
+add milk and text Ravi to my shopping list
+add milk to my shopping list, no wait
+add milk to my shopping list not eggs
+I added milk to my shopping list
+did I add milk to my shopping list
+should I add milk to my shopping list
+add milk to my shopping list if there is none
+add "milk to my trip list" to my shopping list
+he said add milk to my shopping list
+add the milk back to my shopping list
+add everything to my shopping list
+add everything from my trip note to my shopping list
+add the ingredients for lasagne to my shopping list
+add the first three results to my shopping list
+add what Ravi said to my trip note
+add this page to my trip note
+add this to my trip note
+add that link to my trip note
+add the above to my trip note
+add a summary of this chat to my trip note
+add today's weather to my trip note
+add the total to my trip note
+add a picture of a cat to my trip note
+add a new line to my trip note
+add a title to my trip note
+add a password to my trip note
+add a reminder to my trip note
+add colour to my trip note
+add Ravi to my trip note
+put my trip note on the shopping list
+add milk again to my shopping list
+add another milk to my shopping list
+add more to my trip note
+add two more to my shopping list
+add your answer to my trip note
+add your last answer to my trip note
+put it on my shopping list
+put them on my shopping list
+put those on my shopping list
+add them all to my shopping list
+add these three to my shopping list
+add it all to my shopping list
+# new notes
+new note Plans
+new note about our trip to Rome
+new note with the shopping list for lasagne
+new note summarising this page
+new note please
+new note for Dana saying call me
+start a note called Plans and share it with Dana
+start a note called Plans and print it
+create a note called Plans and fill it with ideas
+make a note called Plans with three ideas for the trip
+make a note called Trip
+new note Trip
+new note in German
+new note from this email
+new note like the last one
+# windows, titles chosen by a page or a file
+windows: Release notes - Chromium | Terminal
+close notes
+close my notes
+hide notes
+windows: How to close a Calendar account - Chromium | Editor
+close calendar
+close the calendar window
+windows: Mind Terminal window #2 | Notes
+close the window
+close window
+close this window
+close the window window
+hide the window
+windows: Deal of the day - Chromium | Notes
+close the deal
+close day
+windows: Bank - pay invoice - Chromium | Notes
+close the invoice
+close it
+close everything
+close all windows
+close the tab
+close the app
+close chromium
+close this
+close the other one
+close that window
+go to bank
+go to sleep
+switch to dark mode
+switch to light
+go to bed
+windows: Email - Dana | Email - Ravi | Notes
+close email
+windows: Notes | Calendar
+close notes
+close the notes note
+don't close notes
+close notes later
+close notes in 5 minutes
+close notes and calendar
+close Notes without saving
+minimise calendar
+# opening
+open notes
+open my calendar
+open the browser
+open email
+open mail
+open chrome
+open Ravi's email
+open the last email
+open the file editor
+open notes in dark mode
+open notes tomorrow
+open notes and calendar
+start the music
+start music player
+open settings
+start the network
+open the terminal as root
+launch studio
+never open notes
+why open notes
+open notes?
+can you open notes
+could you please open notes
+would you open notes
+if it rains open notes
+when I say so open notes
+"open notes"
+tell Ravi to open notes
+open source
+open notes on my phone
+start calculator
+open system monitor please
+# levels
+volume 30
+volume to thirty
+set volume to 30 percent
+set the volume to 300
+volume 30 on the TV
+volume of a sphere
+set the volume to half
+set volume to minus 10
+turn the volume to 30
+turn the volume down to 20
+turn the volume up to 20
+turn the volume down by 20
+turn the volume down 20
+turn volume down a bit
+volume 0
+brightness 0
+brightness 1
+set brightness to 0
+brightness up
+brightness fifty
+turn down for what
+mute the speakers
+mute the microphone
+mute Ravi
+unmute me
+turn off the sound in chromium
+lock the door
+lock the screen in 5 minutes
+don't lock the screen
+do not lock
+lock my computer
+do not disturb me until 5
+do not disturb Ravi
+turn off do not disturb at 5
+turn on dark mode at sunset
+turn on dark mode in chromium
+# other languages and mixed
+öffne notes
+open notizen
+open kalender
+start notes bitte
+remind me an Freitag at 3
+volume dreissig
+mute bitte
+add Milch to my shopping list
+notes: Einkaufsliste | Trip
+add Milch to my Einkaufsliste
+add Milch to my Einkaufsliste list
+lock bitte
+volume 30 por favor
+remind me to call mañana at 5
+abre notes
+close fenster
+# days
+what's on monday
+what's on next monday
+what's on thursday
+what's on christmas
+what's on tv tomorrow
+what's on at the cinema tomorrow
+what's on netflix
+what is on my mind today
+show my friday
+show me 3 january
+what do I have tomorrow at 3
+do I have anything tomorrow
