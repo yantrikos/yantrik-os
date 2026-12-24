@@ -226,7 +226,7 @@ fn on_with_trouble_says_one_plain_line_and_never_a_cause() {
         ..on()
     });
     assert_eq!(v.line, "On. Checked 3 minutes ago · 1 account");
-    assert_eq!(v.extra, "4 notes from mail it has not shown you yet\nYantrik couldn't check all your mail. Open Email to check your accounts.");
+    assert_eq!(v.extra, "Yantrik couldn't check all your mail. Open Email to check your accounts.");
     assert_eq!(
         view(&Status {
             trouble: true,
