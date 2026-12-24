@@ -522,14 +522,9 @@ mod tests {
     /// 344222)", was filed under "Things a mind noticed" and had six buttons about a mind.
     #[test]
     fn a_card_of_mail_is_called_your_mail_and_a_minds_is_not() {
-        let mut n = Notification::default();
-        let mut c = notice::Notice::default();
-        c.harness.id = notice::OS_HARNESS.into();
-        c.notice_id = "mail:0123-ab".into();
-        n.notice = Some(c.clone());
+        let mut n = mail("1", "mail:0123-ab");
         assert_eq!(family_label(&n), "Your mail");
-        c.harness.id = "pi".into();
-        n.notice = Some(c);
+        n.notice.as_mut().unwrap().harness.id = "pi".into();
         assert_ne!(family_label(&n), "Your mail", "whatever id it gives itself");
         let card = include_str!("../../yantrik-ui-slint/ui/components/for_you.slint");
         let section = card.split("component NoticeCard inherits").nth(1).unwrap().split("component NoticeList").next().unwrap();
