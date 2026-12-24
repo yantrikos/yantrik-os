@@ -59,22 +59,25 @@ fn home_is_told_by_the_account_or_by_a_keyless_address() {
 
 #[test]
 fn the_beginning_of_the_last_request_is_sent_again_to_the_same_model_at_home() {
-    let (g, echo, pi, _) = gateway(false);
+    let (g, echo, _, _) = gateway(false);
+    // A mind of this test's own: the one memory is the whole process's.
+    let reader = crate::tokens::mint().unwrap();
+    g.tokens.register(&reader, Grant { harness: "reader".into(), private_context: false }).unwrap();
     let ahead = Ahead::default();
-    assert!(!g.read_ahead_of(&ahead, "pi", NOW), "nothing was asked yet");
-    assert_eq!(answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), chat("home/qwen3:8b"))).0, 200);
-    assert!(SHARED.held().contains_key("pi"), "a real request is remembered");
-    let s = SHARED.held()["pi"].clone();
-    ahead.held().insert("pi".into(), s);
-    assert!(!g.read_ahead_of(&ahead, "pi", STILL_THERE), "read a moment ago: it is still there");
-    assert!(g.read_ahead_of(&ahead, "pi", NOW));
+    assert!(!g.read_ahead_of(&ahead, "reader", NOW), "nothing was asked yet");
+    assert_eq!(answer(&g, &request("POST", "/v1/chat/completions", Some(&reader), chat("home/qwen3:8b"))).0, 200);
+    assert!(SHARED.held().contains_key("reader"), "a real request is remembered");
+    let s = SHARED.held()["reader"].clone();
+    ahead.held().insert("reader".into(), s);
+    assert!(!g.read_ahead_of(&ahead, "reader", STILL_THERE), "read a moment ago: it is still there");
+    assert!(g.read_ahead_of(&ahead, "reader", NOW));
     let sent = echo.sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].0, sent[0].0, "the same place");
     assert_eq!(sent[1].2["model"], sent[0].2["model"]);
     assert_eq!(sent[1].2["tools"], sent[0].2["tools"]);
     assert!(!sent[1].2.to_string().contains("MY-WORDS"));
-    assert!(!ahead.held()["pi"].reading, "it ended");
+    assert!(!ahead.held()["reader"].reading, "it ended");
     assert!(!g.read_ahead_of(&ahead, "hermes", NOW), "another mind's is not read");
 }
 
