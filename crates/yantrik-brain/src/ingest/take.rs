@@ -30,6 +30,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             namespace       TEXT NOT NULL,
             identity        TEXT NOT NULL,
             needs_review    INTEGER NOT NULL DEFAULT 0,
+            judged          TEXT,                        -- 'notice' or 'nothing' once `judge` has said
             PRIMARY KEY (namespace, identity)
         );
         CREATE INDEX IF NOT EXISTS idx_agenda_evidence_entry ON agenda_evidence(source, source_id);",
@@ -44,6 +45,11 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         if !has {
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;"))?;
         }
+    }
+    let judged: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pragma_table_info('agenda_evidence') WHERE name = 'judged'", [], |r| r.get(0))?;
+    if judged == 0 {
+        conn.execute_batch("ALTER TABLE agenda_evidence ADD COLUMN judged TEXT;")?;
     }
     Ok(())
 }

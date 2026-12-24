@@ -146,7 +146,7 @@ impl Tool for HttpFetchTool {
                     body.to_string()
                 } else {
                     // Use html2text for clean readable output
-                    html2text::from_read(body.as_bytes(), 100)
+                    yantrik_email_text::page_text(&body, 100)
                 };
 
                 if processed.len() > 6000 {
@@ -223,7 +223,7 @@ impl Tool for WebFetchTool {
         if args.get("plain").and_then(|v| v.as_bool()).unwrap_or(false) {
             return match fetch_plain(url) {
                 Ok(html) => {
-                    let text = html2text::from_read(html.as_bytes(), 100);
+                    let text = yantrik_email_text::page_text(&html, 100);
                     let end = text.floor_char_boundary(PLAIN_MAX);
                     format!("Page: {url}\n\n{}", &text[..end])
                 }
@@ -238,7 +238,7 @@ impl Tool for WebFetchTool {
         };
 
         // Step 2: Convert HTML → clean markdown via html2text
-        let markdown = html2text::from_read(html.as_bytes(), 100);
+        let markdown = yantrik_email_text::page_text(&html, 100);
 
         // Truncate to reasonable size for LLM context
         let max_content = 12000;

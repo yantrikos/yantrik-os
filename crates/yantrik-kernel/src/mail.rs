@@ -1,4 +1,4 @@
-//! The mail adapter, from the shell's side: the five `email.*` calls over the existing client, and
+//! The mail adapter, from the shell's side: the `email.*` calls over the existing client, and
 //! each `MailSignal` turned into the brain's generic `Signal`.
 //!
 //! The service's identity for a mail holds the account's id, which is made from its address, and
@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use yantrik_brain::ingest::{Authenticated, Labels, Privacy, Sender, Signal};
-use yantrik_ipc_contracts::email::{method, MailAuth, MailSender, MailSignal};
+use yantrik_ipc_contracts::email::{mail_key, method, MailAuth, MailSender, MailSignal, TextForJudge};
 
 use crate::adapter::{Adapter, Described, Error, Pending, Result, SyncState, Synced, Vouch};
 
@@ -100,6 +100,14 @@ impl<R: Rpc> MailAdapter<R> {
         let v = self.rpc.call(method::ADAPTER_SET_ENABLED, json!({ "on": on }))?;
         v["enabled"].as_bool().ok_or_else(|| bad("`enabled`"))
     }
+
+    /// The text of one mail, by the brain's identity for it, for the judge's question alone. The caller
+    /// asks whether it may be read first, and keeps, logs and shows nothing of it.
+    pub fn text_for_judge(&self, identity: &str) -> Result<TextForJudge> {
+        let v = self.rpc.call(method::TEXT_FOR_JUDGE, json!({ "key": identity }))?;
+        // The parse error could quote the mail.
+        serde_json::from_value(v).map_err(|_| bad("text this build can read"))
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -135,7 +143,7 @@ pub fn group_key(account: &str, thread_id: &str) -> String {
 
 /// The brain's identity for a service identity.
 pub fn identity(service_id: &str) -> String {
-    hashed("identity", &[service_id])
+    mail_key(service_id)
 }
 
 /// A `MailSignal` as the brain's generic signal: labels and hashes, none of the mail's text.
