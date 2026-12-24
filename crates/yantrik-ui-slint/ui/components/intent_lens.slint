@@ -1207,6 +1207,9 @@ export component IntentLens inherits Rectangle {
     callback result-selected(string);    // action-id
     callback close-lens();
     callback send-message(string);
+    // What the person typed in the composer and sent: the one door for a plain command (#1931). A card, a
+    // starter or a retry says `send-message`, and is never read as a command.
+    callback typed-message(string);
     in property <bool> voice-active;
     in property <int> voice-state;
     in property <string> voice-transcribed;
@@ -2312,6 +2315,7 @@ export component IntentLens inherits Rectangle {
                             ChatMessage {
                                 mind-id: PickerState.mind-id;
                                 data: msg;
+                                is-last: idx == root.messages.length - 1;
                                 mind-name: root.mind-name;
                                 group-start: idx == 0 || root.messages[idx - 1].role != msg.role || root.messages[idx - 1].mind != msg.mind;
                                 live: idx == root.live-steps-row ? root.live-steps : [];
@@ -2526,7 +2530,13 @@ export component IntentLens inherits Rectangle {
                     escape => { root.close-lens(); }
                     send(text) => {
                         transcript.jump();
-                        root.send-message(text);
+                        // Words that code put in the box (a card's "Ask", a starter, `open_lens`'s text) and the
+                        // person did not change by typing are sent as any tapped words are: never a plain command.
+                        if (composer.filled) {
+                            root.send-message(text);
+                        } else {
+                            root.typed-message(text);
+                        }
                         composer.clear();
                     }
                 }

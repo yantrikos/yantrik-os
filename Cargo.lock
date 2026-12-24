@@ -11950,6 +11950,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-say"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "yantrik-service-sdk"
 version = "0.1.0"
 dependencies = [
@@ -12232,6 +12240,7 @@ dependencies = [
  "yantrik-nested-labwc",
  "yantrik-ocr-client",
  "yantrik-os",
+ "yantrik-say",
  "yantrik-service-sdk",
  "yantrik-shell-core",
  "yantrik-surface",

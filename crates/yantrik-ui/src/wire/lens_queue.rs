@@ -325,16 +325,36 @@ fn set_role(model: &VecModel<MessageData>, row: usize, role: &str, text: Option<
     }
 }
 
+/// The bubble the direct lane put in the conversation for words that then replaced a message already held: the held
+/// bubble takes the new words (`Queue::hold`), so this one is a second showing of them and goes (#1931). `None`
+/// when the words made the held bubble themselves, or the lane showed nothing.
+pub fn second_showing(shown: Option<usize>, replaced: bool, held_row: Option<usize>) -> Option<usize> {
+    shown.filter(|row| replaced && held_row != Some(*row))
+}
+
 /// Put `text` in the queue for the active mind, as a queued bubble at the end of the conversation.
 pub fn hold(ui: &App, text: &str, composer: &Composer) {
+    hold_at(ui, text, composer, None);
+}
+
+/// `hold`, for words whose bubble is already in the conversation at `shown` (the direct lane put
+/// it there at once, and then found the sentence was the mind's): that bubble waits, and no second
+/// is made.
+pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) {
     let Some(agent) = composer.agent.clone() else { return };
     let transcript = crate::streaming::transcript();
     let replaced = QUEUE.with(|q| {
         let mut q = q.borrow_mut();
         let replaced = q.hold(text, &agent, &composer.mind, transcript, crate::turn_source::typed(), || {
-            with_model(ui, |model| {
-                model.push(MessageData { role: QUEUED_ROLE.into(), content: text.into(), ..Default::default() });
-                model.row_count() - 1
+            with_model(ui, |model| match shown {
+                Some(row) => {
+                    set_role(model, row, QUEUED_ROLE, None);
+                    row
+                }
+                None => {
+                    model.push(MessageData { role: QUEUED_ROLE.into(), content: text.into(), ..Default::default() });
+                    model.row_count() - 1
+                }
             })
             .unwrap_or(0)
         });
@@ -342,6 +362,16 @@ pub fn hold(ui: &App, text: &str, composer: &Composer) {
             if let Some(row) = q.held().map(|h| h.row) {
                 with_model(ui, |model| set_role(model, row, QUEUED_ROLE, Some(text)));
             }
+        }
+        // The words show once: the lane's own bubble for them is withdrawn when the held bubble took them.
+        if let Some(row) = second_showing(shown, replaced, q.held().map(|h| h.row)) {
+            with_model(ui, |model| {
+                if row + 1 == model.row_count() {
+                    model.remove(row);
+                } else {
+                    set_role(model, row, WITHDRAWN_ROLE, None);
+                }
+            });
         }
         replaced
     });
@@ -479,6 +509,18 @@ mod tests {
         let sent = queue.due(|_| false, 7).expect("the turn ended");
         assert_eq!((sent.text.as_str(), sent.row), ("and Austin?", 5));
         assert_eq!(queue.due(|_| false, 7), None, "and only once");
+    }
+
+    /// #1931 round 3: words the lane showed and then passed on while another message waits show once.
+    #[test]
+    fn words_passed_on_while_another_waits_show_once() {
+        // The lane showed them at row 9; the message held at row 5 takes them: row 9 goes.
+        assert_eq!(second_showing(Some(9), true, Some(5)), Some(9));
+        // Nothing held before: the lane's bubble becomes the held one, and stays.
+        assert_eq!(second_showing(Some(9), false, Some(9)), None);
+        // The same row, or no row shown (a message the lane never showed): nothing to withdraw.
+        assert_eq!(second_showing(Some(5), true, Some(5)), None);
+        assert_eq!(second_showing(None, true, Some(5)), None);
     }
 
     #[test]

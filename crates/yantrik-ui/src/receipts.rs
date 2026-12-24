@@ -102,6 +102,18 @@ impl TakeBack {
     pub fn for_test(app: &str, action: &str, args: Value) -> Self {
         Self { app: app.into(), action: action.into(), args }
     }
+    /// The press that takes back the one line the direct lane added to a list (#1931): Notes' own
+    /// `take_back_line`, with the note's file name, the key Notes made for exactly that line and exactly the
+    /// text it added. Nothing else is built here from words the lane was given: a key that is not hex, a file
+    /// name that is a path, or no text is no press.
+    pub fn for_a_line(args: &Value) -> Option<Self> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str);
+        let (id, key, added) = (text("id")?, text("key")?, text("added")?);
+        let key_ok = key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+        let id_ok = !id.is_empty() && id.len() <= 200 && !id.contains(['/', '\\']) && !id.starts_with('.');
+        let added_ok = !added.is_empty() && added.len() <= 4000;
+        (key_ok && id_ok && added_ok).then(|| Self { app: "notes".into(), action: "take_back_line".into(), args: json!({ "id": id, "key": key, "added": added }) })
+    }
     pub fn app(&self) -> &str {
         &self.app
     }

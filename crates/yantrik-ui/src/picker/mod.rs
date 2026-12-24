@@ -223,6 +223,11 @@ pub fn turn_options(mind: &str, via: &str) -> Option<TurnOptions> {
     (!options.is_empty()).then_some(options)
 }
 
+/// Whether files are waiting to go with the next message. A look only: the files stay.
+pub fn files_waiting() -> bool {
+    !lock(&FILES).is_empty()
+}
+
 /// The chips above the words, after a message took the files: none left.
 pub fn files_sent(ui: &slint::Weak<App>) {
     if let Some(ui) = ui.upgrade() {

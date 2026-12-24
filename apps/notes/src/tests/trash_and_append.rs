@@ -106,3 +106,44 @@ fn a_made_note_names_its_object_and_offers_only_a_keyed_take_back_no_caller_can_
     assert!(made["take_back"]["args"]["key"].as_str().is_some_and(|k| k.len() == 64), "keyed by Notes");
     assert!(app.act("take_back_note", json!({ "id": id, "key": made["take_back"]["args"]["key"] })).is_err(), "`app.act` refuses it to every caller");
 }
+
+/// #1931: the shell's plain command "add milk to my shopping list" names the note in the append
+/// itself. A note opened in between is never written to: the call is refused and nothing changes.
+#[test]
+fn an_append_that_names_its_note_is_refused_when_another_note_is_open() {
+    use super::{act, note, started, state};
+    use serde_json::json;
+    let app = started();
+    note(&app, "Shopping list", "- bread\n");
+    note(&app, "Trip", "ferry\n");
+    // "Trip" is the open note now (the last made).
+    let before = state(&app)["content"].clone();
+    let refusal = act(&app, "append", json!({ "text": "- milk", "title": "Shopping list" })).expect_err("another note is open");
+    assert!(refusal.contains("Shopping list") && refusal.contains("Trip"), "it says which is which: {refusal}");
+    assert_eq!(state(&app)["content"], before, "nothing was written to the open note");
+    // Named right, it is written. The name is compared as the library lists it: its words.
+    act(&app, "open_note", json!({ "title": "Shopping list" })).unwrap();
+    act(&app, "append", json!({ "text": "- milk", "title": "shopping LIST" })).expect("the open note is the one named");
+    assert!(state(&app)["content"].as_str().unwrap().contains("- milk"));
+    // Without a title it is what it always was.
+    act(&app, "append", json!({ "text": "- eggs" })).expect("append as before");
+}
+
+/// #1931, round 3: titles are compared with their marks. "C++" is not "C#", and "Trip!" is not "Trip".
+#[test]
+fn an_append_that_names_its_note_compares_the_titles_with_their_marks() {
+    use super::{act, note, started, state};
+    use serde_json::json;
+    let app = started();
+    note(&app, "C++", "- ok\n");
+    let before = state(&app)["content"].clone();
+    for wrong in ["C#", "C", "C+", "C++!"] {
+        let refusal = act(&app, "append", json!({ "text": "- more", "title": wrong })).expect_err(wrong);
+        assert!(refusal.contains("C++"), "{wrong}: {refusal}");
+        assert_eq!(state(&app)["content"], before, "{wrong}: nothing was written");
+    }
+    // Case and the spaces between words are not marks.
+    act(&app, "append", json!({ "text": "- more", "title": "c++" })).expect("case is not a mark");
+    note(&app, "Shopping   list", "- a\n");
+    act(&app, "append", json!({ "text": "- b", "title": "shopping list" })).expect("spaces between words are not marks");
+}

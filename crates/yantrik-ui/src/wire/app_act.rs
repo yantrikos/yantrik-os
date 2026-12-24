@@ -172,8 +172,9 @@ fn bring_up(desk: &Desk, address: &str, surface: &str, opens_as: &str) -> Result
 
 /// A receipt's take-back, pressed as the shell with `app.press`, and the app's reply waited for on this
 /// thread (never the UI's). A closed app is started first, the way the dock starts it, and left open;
-/// if it does not answer within [`TAKE_BACK_START`] nothing is pressed. Only `receipts::take_back`
-/// calls this, with the action its own table names for what the app made.
+/// if it does not answer within [`TAKE_BACK_START`] nothing is pressed. Only `control_receipts` calls this: `receipts::take_back`
+/// with the action its own table names for what the app made, and `take_back_line_now` with the one press Notes made
+/// for the line the direct lane added (#1931).
 pub fn press_blocking(press: &crate::receipts::TakeBack) -> Result<serde_json::Value, String> {
     let desk = Desk {
         is_up: &yantrik_app_runtime::service::is_up,
