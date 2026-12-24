@@ -301,6 +301,7 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("9222") || a.contains("remote-allow-origins")), "{args:?}");
         assert!(flag(&args, "--user-data-dir").is_empty(), "their own profile is the default, named nowhere: {args:?}");
         assert!(args.contains(&"--no-first-run".to_string()));
+        assert!(args.contains(&yantrik_browser_ports::NOT_AUTOMATED.to_string()), "a site must not be told that the person is a robot: {args:?}");
         // A program the desktop does not start as the Browser gets nothing it cannot honour.
         assert_eq!(person_args("firefox", &[]), Vec::<String>::new());
     }
