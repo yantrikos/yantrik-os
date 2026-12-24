@@ -1,0 +1,226 @@
+notes: Shopping list | Trip | Books | Work | To do
+# NO open
+open note
+open the note
+open a note
+open my notes
+open the notes
+open notes app
+open the notes app
+open notes and calendar
+open notes in a new window
+open notes twice
+open notes?
+open the files
+open files from yesterday
+open file
+open mail
+open the email from Ravi
+open email from Ravi
+open email settings
+open settings wifi
+open browser tab
+open browser to bbc.com
+open terminal and run ls
+open terminal here
+open weather in Paris
+open music
+open monitor
+open the door
+open source
+open up
+open notes later
+open notes at 5 pm
+open notes tomorrow
+don't open notes
+do not open notes
+never open notes
+open notes not calendar
+how do I open notes
+what happens when I open notes
+opened notes
+open notes.md
+open /notes
+open "notes"
+open 'notes'
+open -notes-
+open system
+open network
+open the trip
+open trip
+open my trip note
+open the trip notes
+open the trip note in a new window
+open the trip note from last year
+open the trip note and add milk
+open the first note
+open the last note
+open the new note
+open the note about the trip
+open the note I made yesterday
+open the note from Dana
+open calendar friday
+open calendar for friday
+open editor with trip
+open updates please don't
+# NO new note
+new note called that
+new note called this
+new note called whatever
+new note called whatever you like
+new note called something nice
+new note called the same thing
+new note called my last answer
+new note called groceries with milk and eggs
+new note called groceries containing milk
+new note called trip in my travel notebook
+new note called groceries in work
+new note called groceries saying buy milk
+new note called groceries then open it
+new note called groceries and add milk
+new note called groceries and put milk in it
+new note called groceries and pin it
+new note called groceries and archive trip
+new note called ideas from this chat
+new note called summary of this conversation
+new note called what we discussed
+new note called Dana's address with the text 5 High Street
+new note called today's date
+new note called tomorrow
+new note called by its date
+new note called untitled
+new note called foo tagged bar
+new note called foo under work
+new note called foo, bar
+new note called A and new note called B
+new note called shopping list
+# NO levels, lock and modes
+volume
+volume 0
+volume 101
+volume -5
+volume 30 40
+volume 30 for ten minutes
+volume 30 on spotify
+volume up a bit
+volume up by 5
+volume up and lock
+volume up?
+volume of a sphere
+volume 2 of the book
+volume 2
+volume one
+volume three
+set the volume to max
+set the volume to half
+set the volume to 30 at 5 pm
+don't set the volume to 30
+turn the volume up to 80
+turn the volume down on the tv
+turn up the volume
+mute the sound of the video
+mute the sound in 5 minutes
+mute the mic
+mute the sound?
+brightness
+brightness 5
+brightness ten
+brightness up tonight
+lock the door
+lock the screen in 5 minutes
+lock my screen rotation
+lock the computer at 5 pm
+lock my phone
+don't lock my computer
+unlock my computer
+turn on do not disturb until 5 pm
+turn on do not disturb for an hour
+turn on do not disturb except Dana
+turn on dark mode at sunset
+turn on dark mode in chrome
+switch to dark mode?
+switch to light mode tomorrow
+is dark mode on
+should I turn on dark mode
+# NO day
+what's on my calendar
+what's on my calendar next week
+what's on my calendar tomorrow morning
+what's on my calendar tomorrow at 3 pm
+what's on my calendar today?
+what's on my calendar friday night
+what's on my calendar next friday
+what's on my calendar thursday
+what isn't on my calendar today
+what's on dana's calendar today
+what's on my work calendar today
+# YES
+add milk to my shopping list
+add oat milk to my shopping list note
+add olive oil to my shopping list
+add dune to my books
+open the note trip
+open the trip note
+open system monitor
+open files.
+Open Calculator
+new note called Porto 2027
+remind me tomorrow at 7 pm to water the plants
+remind me on 30 december at 9 am to pay rent
+add dentist to my calendar tomorrow at 9 am
+add dinner with Dana to my calendar on 2 january at 7 pm
+what's on my calendar friday
+what is on my calendar tomorrow
+volume twenty five
+set the brightness to 40%
+lock the computer
+turn off do not disturb
+notes: volume 30 | Lock my computer | Milk to my list | Open notes | Notes | The note | mute the sound | Calendar tomorrow at 3 pm | note | list | it | C# | C++ | Trip! | Trip | Shopping | Shopping note list | Work & home | Remind me at 5 pm to eat | Trip 2
+# YES TITLES that look like commands
+open notes
+volume 30
+lock my computer
+open the note volume 30
+open the volume 30 note
+open the note lock my computer
+open the note open notes
+open the notes note
+open the note notes
+open the note note
+open the note note note
+open the the note note
+open the note the note
+add milk to my notes
+add milk to my note
+add milk to my list
+add milk to my note note
+add milk to my list list
+add milk to my milk to my list
+add lunch to my calendar tomorrow at 3 pm
+open the note C#
+open the note C++
+add milk to my C++
+add milk to my C
+add milk to my trip
+open the note Trip
+open the trip note
+add milk to my trip 2
+add milk to my shopping note
+add milk to my shopping list
+add milk to my shopping note list
+add milk to my work & home
+add milk to my work home
+add milk to my it
+open the it note
+new note called volume 30
+new note called open notes
+open the note remind me at 5 pm to eat
+remind me at 5 pm to eat
+notes: C# | Trip? | Meeting (draft)
+# YES titles with marks, one of each
+open the note C
+open the note C++
+add milk to my C++
+open the note trip
+add milk to my trip
+open the note meeting draft
