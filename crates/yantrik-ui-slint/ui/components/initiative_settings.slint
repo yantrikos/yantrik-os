@@ -35,6 +35,21 @@ export struct QuestionOffRowData {
     label: string,
 }
 
+// The row "Start work from my mail" (#1864). Every word in it is made by one pure function of the status
+// (crates/yantrik-shell-core/src/mail_sense_row.rs); this file only draws what it is handed.
+export struct MailSenseRowData {
+    title: string,
+    line: string,
+    // More lines, joined by a newline. Empty when there is nothing to add.
+    extra: string,
+    on: bool,
+    enabled: bool,
+    sheet-open: bool,
+    sheet-text: string,
+    confirm: string,
+    cancel: string,
+}
+
 export global InitiativeState {
     in property <bool> quiet: false;
     in property <[FamilyRowData]> families: [];
@@ -61,6 +76,12 @@ export global InitiativeState {
     in property <bool> research-declined: false;
     callback research-off();
     callback research-ask();
+    // Start work from my mail: the switch, the sheet that is its question, and the two buttons of the sheet.
+    // The switch only asks for the sheet; the sheet's Turn on / Turn off is the press that changes it.
+    in property <MailSenseRowData> mail-sense: { title: "", line: "", extra: "", on: false, enabled: false, sheet-open: false, sheet-text: "", confirm: "", cancel: "" };
+    callback mail-sense-switch();
+    callback mail-sense-confirm();
+    callback mail-sense-cancel();
     callback set-quiet(bool);
     callback set-family(string, string);
     callback next-quiet-hours();
@@ -254,6 +275,72 @@ export component InitiativeSettings inherits VerticalLayout {
                     variant: 1;
                     size: 0;
                     clicked => { if (InitiativeState.research-on) { InitiativeState.research-off(); } else { InitiativeState.research-ask(); } }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: InitiativeState.mail-sense.title; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                    Text {
+                        text: InitiativeState.mail-sense.line;
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                    if InitiativeState.mail-sense.extra != "" : Text {
+                        text: InitiativeState.mail-sense.extra;
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                // A consent: the pointer alone presses it, and it only opens the sheet.
+                YSwitch {
+                    label: "Start work from my mail";
+                    on: InitiativeState.mail-sense.on;
+                    enabled: InitiativeState.mail-sense.enabled && !InitiativeState.mail-sense.sheet-open;
+                    pointer-only: true;
+                    toggled => { InitiativeState.mail-sense-switch(); }
+                }
+            }
+
+            if InitiativeState.mail-sense.sheet-open : Rectangle {
+                background: Theme.bg-card;
+                border-radius: Theme.r-md;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                height: sheet.preferred-height;
+
+                sheet := VerticalLayout {
+                    padding: Theme.sp-3;
+                    spacing: Theme.sp-3;
+                    Text {
+                        text: InitiativeState.mail-sense.sheet-text;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        alignment: end;
+                        YButton {
+                            label: InitiativeState.mail-sense.cancel;
+                            variant: 1;
+                            size: 0;
+                            pointer-only: true;
+                            clicked => { InitiativeState.mail-sense-cancel(); }
+                        }
+                        YButton {
+                            label: InitiativeState.mail-sense.confirm;
+                            variant: 0;
+                            size: 0;
+                            pointer-only: true;
+                            clicked => { InitiativeState.mail-sense-confirm(); }
+                        }
+                    }
                 }
             }
 
