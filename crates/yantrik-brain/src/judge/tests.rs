@@ -1,7 +1,7 @@
 use super::*;
 use crate::agenda::{store, State};
 use crate::ingest::test_support::{count, mem, sid, sig, NOW, ON, TABLES};
-use crate::ingest::{count_unseen, remove_unseen, take, Authenticated, Sender};
+use crate::ingest::{count_unseen, remove_unseen, take, Authenticated, Sender, Signal};
 
 fn mail<'a>(subject: &'a str, body: &'a str) -> MailText<'a> {
     MailText { subject, body, cut: false }
@@ -392,4 +392,53 @@ fn a_mail_dealt_with_elsewhere_is_let_go_in_silence_for_a_reason_of_its_own() {
     assert_eq!(count_unseen(&c).unwrap(), 0, "and not a note to the person");
     assert_eq!(remove_unseen(&c, "mail/").unwrap(), 0);
     assert_eq!(TABLES.map(|t| count(&c, t)), [0, 0, 0], "Off removes it, as it removes every silence");
+}
+
+/// Round 2: nobody waits behind strangers. Among the mails to judge, the newest of the people the person writes
+/// to come first, then the rest, newest first, whatever the number of the rest.
+#[test]
+fn a_friend_does_not_wait_behind_five_hundred_strangers() {
+    let c = mem();
+    let mut all: Vec<Signal> = (0..500).map(|i| {
+        let mut s = sig(&format!("s{i:03}"), &format!("gs{i:03}"));
+        s.at = NOW as i64 - 10_000 + i as i64;
+        s
+    }).collect();
+    // The friend's mail is the oldest of all.
+    let mut f = sig("friend", "gf");
+    f.at = NOW as i64 - 50_000;
+    f.labels = crate::ingest::test_support::labels(Sender::Known);
+    let mut g = sig("friend2", "gf2");
+    g.at = NOW as i64 - 40_000;
+    g.labels = crate::ingest::test_support::labels(Sender::Known);
+    all.push(f);
+    all.push(g);
+    for chunk in all.chunks(40) {
+        take(&c, NOW, ON, chunk).unwrap();
+    }
+    let first = waiting_first(&c, NOW + 1.0, 60).unwrap();
+    assert_eq!(first.len(), 60);
+    let ids: Vec<&str> = first.iter().map(|w| w.identity.as_str()).collect();
+    assert_eq!(&ids[..2], ["friend2", "friend"], "the people the person writes to, newest first");
+    assert_eq!(ids[2], "s499", "then the rest, newest first");
+    assert_eq!(ids[3], "s498");
+    assert_eq!(first[0].at, NOW as i64 - 40_000, "when the mail came is known, for the day it may be tried");
+}
+
+/// Round 2: "you dealt with it elsewhere" is "It is no longer in the inbox.", and what was let go before the
+/// words changed is still counted as let go.
+#[test]
+fn a_mail_that_is_gone_says_it_is_no_longer_in_the_inbox_and_the_old_words_still_count() {
+    assert_eq!(GONE, "It is no longer in the inbox.");
+    let c = mem();
+    take(&c, NOW, ON, &[sig("a", "g1"), sig("b", "g2")]).unwrap();
+    let w = waiting(&c, NOW + 1.0, 10).unwrap();
+    for w in &w {
+        assert_eq!(apply(&c, w, &Outcome::Nothing(GONE), NOW).unwrap(), Applied::Done);
+    }
+    // One was written before the words changed.
+    c.execute("UPDATE agenda SET reason = ?1 WHERE source_id = ?2", rusqlite::params![GONE_BEFORE, sid("g2")]).unwrap();
+    assert_eq!(let_go(&c, NOW - 1.0).unwrap(), 2);
+    let counted: i64 = c.query_row(&format!("SELECT COUNT(*) FROM agenda a WHERE {}", super::apply::let_go_entry("a")), [], |r| r.get(0)).unwrap();
+    assert_eq!(counted, 2, "both are entries closed in silence");
 }

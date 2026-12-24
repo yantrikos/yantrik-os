@@ -500,10 +500,13 @@ pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
 /// Tell the agenda what the person did with a "prepare" card (`prepare_moment`); any other card
 /// is not its.
 fn report_press(id: &str, outcome: Outcome) {
-    if let Some(notice_id) = with_mirror(|m| m.get(id).and_then(|n| n.notice.as_ref()).map(|c| c.notice_id.clone())).flatten() {
+    if let Some((notice_id, harness)) = with_mirror(|m| m.get(id).and_then(|n| n.notice.as_ref()).map(|c| (c.notice_id.clone(), c.harness.id.clone()))).flatten() {
         crate::prepare_moment::pressed(&notice_id, outcome);
-        // A card of mail reports to the judge the same way (`mail_judge_shell`); any other is not its.
-        crate::mail_judge_shell::pressed(&notice_id, outcome);
+        // A card of mail reports to the judge the same way (`mail_judge_shell`), and only the OS's own is one:
+        // the store refuses a mind's notice that wears a mail id, and this does not rely on that alone.
+        if harness == yantrik_ipc_contracts::notifications::notice::OS_HARNESS {
+            crate::mail_judge_shell::pressed(&notice_id, outcome);
+        }
     }
 }
 

@@ -26,8 +26,11 @@ pub struct Notice {
 /// Why a mail was let go in silence. It is counted for the person, who can look ([`super::let_go`]).
 pub const A_LIST: &str = "a mailing list";
 pub const ASKS_NOTHING: &str = "nothing is asked";
-/// The mail was deleted or moved before it was read: the person dealt with it elsewhere.
-pub const GONE: &str = "you dealt with it elsewhere";
+/// The mail was deleted or moved before it was read. It is not said to be the person's doing: it might be a
+/// move by a rule, or a mailbox that was renumbered.
+pub const GONE: &str = "It is no longer in the inbox.";
+/// What [`GONE`] said before its words changed: entries closed with it are still counted as let go.
+pub const GONE_BEFORE: &str = "you dealt with it elsewhere";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {

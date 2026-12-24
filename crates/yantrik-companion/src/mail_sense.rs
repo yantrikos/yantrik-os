@@ -278,6 +278,8 @@ pub const MAIL_NAMESPACE: &str = "mail/";
 /// number is what the transaction removed. Call it only after the service has confirmed Off and `forget()`
 /// has ended the run; it takes no commit lock and calls nothing. Logs a count at most.
 pub fn remove_unseen(conn: &Connection) -> Result<usize, ()> {
+    // The judge's own rows (what was told, and the day's counts) go with what they were about.
+    crate::mail_judge::clear(conn);
     yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::debug!(error = %e, "mail sense: the unseen notes were not removed"))
 }
 

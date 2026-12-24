@@ -244,6 +244,11 @@ impl Store {
         if harness.id.trim().is_empty() {
             return answer::refused("a notice must name the harness that sent it");
         }
+        // The ids of the person's mail cards are the OS's own: a mind's notice that wears one could take the place
+        // of a card, or pass for one (#1828).
+        if !os && post.notice["notice_id"].as_str().is_some_and(crate::mail_notice::is_mail_card) {
+            return answer::refused("ids that start with `mail:` or `mailmore-` are the desktop's own");
+        }
         let mut checked = match notice::check(&post.notice) {
             Ok(checked) => checked,
             Err(why) => return answer::refused(&why),

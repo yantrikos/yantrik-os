@@ -5,21 +5,24 @@
 //!
 //! - [`Judge`]: the clock thread's [`Ports`], after a sync. It asks the switch, Private mode and the lock
 //!   before each step, reads a mail through the mail service, and asks one model at home through the
-//!   gateway, with the companion's own token, marked self-started, no tools, temperature 0, at most 200
-//!   tokens, 30 s.
-//! - [`on_think`]: the worker's turn. Writes what a press said, runs `turn`, and posts what it tells.
+//!   gateway, with the companion's own token, marked self-started and home only, no tools, temperature 0, at
+//!   most 200 tokens, 30 s, and quiet about the body of any error. The model is chosen at the moment of
+//!   asking ([`reader`]), and the gateway holds the same rule.
+//! - [`on_think`]: the worker's turn. Writes what the service said to the posts and what a press said, runs
+//!   `turn`, and posts what it tells (what is not yet posted is told again until the service says stored).
+//! - [`withdraw`]: the switch went off; the cards of mail showing are taken away.
 //! - [`pressed`]: the UI thread says what the person pressed on a card of mail; the next turn writes it down.
 //!
 //! **Nothing here starts a task, drafts, sends or changes a mail**, and no word of a mail is kept, logged or
 //! put into an error here: what was read is held by the call that reads it and dropped there.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::time::Duration;
 
 use rusqlite::Connection;
 use yantrik_companion::agenda::prepare::Outcome;
-use yantrik_companion::mail_judge::{self, model::Candidate, Asked, Ports, Pressed, Read, Told};
+use yantrik_companion::mail_judge::{self, model::Candidate, Asked, Delivery, Ports, Pressed, Read, Told};
 use yantrik_companion::mail_sense;
 use yantrik_ipc_contracts::notifications::NOTICE_MAIL;
 use yantrik_ml::{ChatMessage, GenerationConfig, LLMBackend};
@@ -37,8 +40,8 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the person pressed on a card of mail, until the next turn writes it down: `(card key, press)`.
 static PRESSED: Mutex<Vec<(String, Pressed)>> = Mutex::new(Vec::new());
-/// The model chosen for this pass, by [`Ports::model`], and used by [`Ports::ask`].
-static READER: Mutex<Option<String>> = Mutex::new(None);
+/// What the service said to the courier's posts, until the next turn writes it down: `(notice id, answer)`.
+static POSTED: Mutex<Vec<(String, Delivery)>> = Mutex::new(Vec::new());
 /// One courier at a time, so a summary's update never overtakes the one it replaces.
 static COURIER: Mutex<()> = Mutex::new(());
 
@@ -87,11 +90,7 @@ impl Ports for Judge {
 
     fn model(&self) -> bool {
         // Without the companion's own token on the gateway there is no way to ask by name.
-        let on_gateway = crate::provider_handoff::companion::companion_on_gateway(&crate::wire::harness_provider::home_dir());
-        let name = if on_gateway { reader() } else { None };
-        let any = name.is_some();
-        *held(&READER) = name;
-        any
+        crate::provider_handoff::companion::companion_on_gateway(&crate::wire::harness_provider::home_dir()) && reader().is_some()
     }
 
     fn text(&self, identity: &str) -> Read {
@@ -99,10 +98,13 @@ impl Ports for Judge {
     }
 
     fn ask(&self, question: &str) -> Asked {
-        let Some(name) = held(&READER).clone() else { return Asked::NoModel };
+        // Chosen now, not when the pass began: the account may have been changed or removed since.
+        let Some(name) = reader() else { return Asked::NoModel };
         let Some((base_url, _, token)) = crate::provider_handoff::companion::read(&crate::wire::harness_provider::home_dir()) else { return Asked::NoModel };
         let cut = yantrik_ml::new_cut_flag();
-        let llm = yantrik_ml::ApiLLM::new(base_url, Some(token), name).for_gateway().with_cut(cut.clone());
+        // Home only: the gateway sends it to this model if that is at home, and refuses otherwise. Quiet about
+        // bodies: a server that sends its input back in an error must not put a mail in a log.
+        let llm = yantrik_ml::ApiLLM::new(base_url, Some(token), name).for_gateway().home_only().quiet_about_bodies().with_cut(cut.clone());
         // 30 s, and no longer: the call is cut when the time is up.
         let (done, waiting) = mpsc::channel::<()>();
         let timer = cut.clone();
@@ -132,23 +134,28 @@ pub(crate) fn work(run: u64) {
 
 // ---- the worker's half --------------------------------------------------------------------------------
 
-/// The person pressed a button on a card (from the UI thread). Anything but a card of mail is not ours.
+/// The person pressed a button on a card (from the UI thread). Anything but a card of mail is not ours: the
+/// caller has checked it is the desktop's own (a mind's notice cannot wear a mail id, the store refuses it).
 pub fn pressed(notice_id: &str, outcome: Outcome) {
-    let Some(key) = notice_id.strip_prefix("mail:").filter(|k| !k.is_empty()) else { return };
+    let Some(thread) = notice_id.strip_prefix(mail_judge::MAIL_CARD).and_then(mail_judge::thread_of) else { return };
     let how = match outcome {
         Outcome::Opened => Pressed::Opened,
         Outcome::Dismissed => Pressed::NotNow,
         Outcome::Ignored => return,
     };
-    held(&PRESSED).push((key.to_string(), how));
+    held(&PRESSED).push((thread, how));
 }
 
-/// The Think arm's call, after the mail sense's pump and only while the switch is on. Writes what was pressed,
-/// runs the judge's turn (it makes no call), and posts what it says to post, on a thread of its own.
+/// The Think arm's call, after the mail sense's pump and only while the switch is on. Writes what the service
+/// said and what was pressed, runs the judge's turn (it makes no call), and posts what it says to post, on a
+/// thread of its own.
 pub fn on_think(conn: &Connection, now: f64, private: bool, brain: bool) {
     // Private mode and the Brain switch hold the agenda still, as they hold the pump.
     if private || !brain {
         return;
+    }
+    for (id, how) in std::mem::take(&mut *held(&POSTED)) {
+        mail_judge::delivered(conn, &id, how);
     }
     for (key, how) in std::mem::take(&mut *held(&PRESSED)) {
         mail_judge::pressed(conn, &key, how, now);
@@ -157,10 +164,17 @@ pub fn on_think(conn: &Connection, now: f64, private: bool, brain: bool) {
     if told.is_empty() {
         return;
     }
+    let run = mail_sense::current_run();
     let spawned = std::thread::Builder::new().name("yos-mail-card".into()).spawn(move || {
-        let _one = held(&COURIER);
+        // A courier at work: what it cannot carry is told again by the next turn, until it is posted.
+        let Some(_one) = courier() else { return };
         for t in &told {
-            post(t);
+            if !still(run) {
+                return;
+            }
+            if let Some(how) = post(t, run) {
+                held(&POSTED).push((t.id().to_string(), how));
+            }
         }
     });
     if spawned.is_err() {
@@ -168,22 +182,59 @@ pub fn on_think(conn: &Connection, now: f64, private: bool, brain: bool) {
     }
 }
 
+fn courier() -> Option<std::sync::MutexGuard<'static, ()>> {
+    match COURIER.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// The switch is on and this is still the run that told it. After the switch goes off nothing more is posted.
+fn still(run: u64) -> bool {
+    mail_sense::current_run() == run && crate::control_mail_sense::mirror() == crate::control_mail_sense::Switch::On
+}
+
 fn params(t: &Told) -> serde_json::Value {
     match t {
-        Told::Card { thread, title, why, interrupt, .. } => serde_json::json!({ "kind": "card", "thread": thread, "title": title, "why": why, "interrupt": interrupt }),
+        Told::Card { id: _, supersedes, thread, n, title, why, interrupt, .. } => {
+            serde_json::json!({ "kind": "card", "thread": thread, "n": n, "supersedes": supersedes, "title": title, "why": why, "interrupt": interrupt })
+        }
         Told::More { id, supersedes, title, body } => serde_json::json!({ "kind": "more", "id": id, "supersedes": supersedes, "title": title, "body": body }),
     }
 }
 
-fn post(t: &Told) {
+/// What the service said, when it said it for good: stored (or already held) or refused. `None`: it was not
+/// reached, or was busy, or the switch went off; the card is not posted yet and is told again.
+fn post(t: &Told, run: u64) -> Option<Delivery> {
     for attempt in 0..POST_ATTEMPTS {
+        if !still(run) {
+            return None;
+        }
         match answer_of(&crate::notice_desk::call(NOTICE_MAIL, params(t), POST_TIMEOUT)) {
-            Answer::Later if attempt + 1 < POST_ATTEMPTS => std::thread::sleep(POST_RETRY),
+            Answer::Done => return Some(Delivery::Stored),
             Answer::Refused => {
                 tracing::warn!("the notifications service refused a card of mail");
-                return;
+                return Some(Delivery::Refused);
             }
-            _ => return,
+            Answer::Later if attempt + 1 < POST_ATTEMPTS => std::thread::sleep(POST_RETRY),
+            Answer::Later => {}
         }
     }
+    None
+}
+
+/// The switch went off: take the cards of mail that are showing away with the notes from unseen mail. A few
+/// tries, on a thread of its own; the service may be down, and then there is nothing showing that it could take.
+pub(crate) fn withdraw() {
+    let _ = std::thread::Builder::new().name("yos-mail-card".into()).spawn(|| {
+        for _ in 0..POST_ATTEMPTS {
+            let said = crate::notice_desk::call(NOTICE_MAIL, serde_json::json!({ "kind": "withdraw" }), POST_TIMEOUT);
+            if said.is_ok() {
+                return;
+            }
+            std::thread::sleep(POST_RETRY);
+        }
+        tracing::warn!("the cards of mail were not taken away");
+    });
 }

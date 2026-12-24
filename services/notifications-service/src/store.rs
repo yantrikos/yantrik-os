@@ -622,6 +622,31 @@ impl Store {
         Ok(true)
     }
 
+    /// Take away every card of the person's mail (and the day's summary) that is showing: the switch for mail went
+    /// off. Nobody is told it was dismissed: it was not the person's doing, and the cards are the desktop's own.
+    pub fn withdraw_mail(&self) -> usize {
+        let mut state = self.lock();
+        let revision = state.revision + 1;
+        let mut taken = 0;
+        for n in state.notifications.iter_mut().filter(|n| {
+            !n.dismissed
+                && n.notice.as_ref().is_some_and(|c| c.harness.id == notice::OS_HARNESS && crate::mail_notice::is_mail_card(&c.notice_id))
+        }) {
+            n.dismissed = true;
+            n.read = true;
+            n.revision = revision;
+            taken += 1;
+        }
+        if taken == 0 {
+            return 0;
+        }
+        state.revision = revision;
+        let snapshot = snapshot(&mut state);
+        drop(state);
+        let _ = self.persist(&snapshot);
+        taken
+    }
+
     /// Dismiss everything showing that `desktop` or any other caller may dismiss: from anything
     /// but the desktop, a mind's notices stay (see [`Store::dismiss_by`]).
     pub fn dismiss_all_by(&self, desktop: bool) -> usize {
@@ -810,6 +835,17 @@ fn redacted(mut n: Notification, desktop: bool) -> Notification {
         // and nothing it says (#1828).
         if record.harness.id == yantrik_ipc_contracts::notifications::notice::OS_HARNESS && crate::mail_notice::is_mail_card(&record.notice_id) {
             record.why = "A mail card.".to_string();
+            // Not its thread (the id), not what was granted or became of it.
+            record.notice_id = "mail".to_string();
+            record.supersedes = None;
+            record.useful_until = None;
+            record.granted = yantrik_ipc_contracts::notifications::notice::Attention::Inbox;
+            record.held_until = None;
+            record.shown_as = None;
+            record.shown_at = None;
+            record.opened_at = None;
+            record.clamped.clear();
+            n.read = false;
             record.subject = None;
             record.ask = None;
             record.more.clear();
