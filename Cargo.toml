@@ -246,6 +246,7 @@ yantrik-foundation = { path = "frameworks/yantrik-foundation" }
 yantrik-file-follow = { path = "crates/yantrik-file-follow" }
 yantrik-file-find = { path = "crates/yantrik-file-find" }
 yantrik-say = { path = "crates/yantrik-say" }
+yantrik-resident-wire = { path = "crates/yantrik-resident-wire" }
 yantrik-river = { path = "crates/yantrik-river" }
 yantrik-bench = { path = "crates/yantrik-bench" }
 yantrik-install-target = { path = "crates/yantrik-install-target" }

@@ -1,0 +1,51 @@
+//! `cargo run --release -p yantrik-resident --example measure`: how much of one core the picture costs while it moves
+//! (24 a second, 1280 x 800) and while it is still. It drives the real model's drawing, with an invented day that
+//! exists only in this measurement and is never in the app.
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use yantrik_resident::model::{Link, Model};
+use yantrik_resident_wire::reader::{Frame, Heard};
+use yantrik_river::{Day, Kind, Moment};
+
+fn cpu_seconds() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let after = stat.rsplit(')').next().unwrap_or("");
+    let f: Vec<&str> = after.split_whitespace().collect();
+    let ticks: f64 = f.get(11).and_then(|v| v.parse().ok()).unwrap_or(0.0) + f.get(12).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    ticks / 100.0
+}
+
+fn main() {
+    let mut m = Model::new(Link::Waiting, Arc::new(|_| {}));
+    m.set_size(1280, 800);
+    m.heard(Heard::Day(Frame {
+        seq: 1,
+        day: Day { now: 900.0, flow: [0.5; 96], moments: (0..12).map(|i| Moment { at: 100.0 + i as f32 * 110.0, kind: Kind::Meeting, waits: i % 4 == 0 }).collect() },
+        lines: vec![String::new(); 12],
+        opens: (0..12).collect(),
+        openable: vec![true; 12],
+        unreadable: vec![],
+        summary: String::new(),
+        reduce_motion: false,
+    }));
+    let run = |label: &str, fps: u32, seconds: u64, m: &mut Model| {
+        let (c0, t0) = (cpu_seconds(), Instant::now());
+        let mut next = Instant::now();
+        while t0.elapsed() < Duration::from_secs(seconds) {
+            m.advance(1.0 / fps as f32);
+            m.draw();
+            // The picture is handed to the window: one copy of the pixels, as the view does.
+            std::hint::black_box(m.pixels().to_vec());
+            next += Duration::from_micros(1_000_000 / fps as u64);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        let used = (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0;
+        println!("{label}: {used:.1}% of one core ({} grains)", m.grains());
+    };
+    run("moving, 24 a second", 24, 8, &mut m);
+    m.idle_for(30.0);
+    run("slow, 8 a second", 8, 4, &mut m);
+    let (c0, t0) = (cpu_seconds(), Instant::now());
+    std::thread::sleep(Duration::from_secs(4));
+    println!("still: {:.2}% of one core (no timer, no drawing)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0);
+}

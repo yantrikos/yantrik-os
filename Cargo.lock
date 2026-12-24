@@ -12275,6 +12275,8 @@ dependencies = [
  "yantrik-ocr-client",
  "yantrik-offline",
  "yantrik-os",
+ "yantrik-resident-wire",
+ "yantrik-river",
  "yantrik-say",
  "yantrik-service-sdk",
  "yantrik-shell-core",

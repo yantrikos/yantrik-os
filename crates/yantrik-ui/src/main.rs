@@ -258,6 +258,7 @@ mod one_line;
 mod prepare_moment;
 mod prepare_work;
 mod receipts;
+mod resident_host;
 mod person_only;
 mod reveal;
 mod control_receipts;

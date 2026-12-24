@@ -631,6 +631,10 @@ pub fn entry_is_launchable(entry: &DesktopEntry) -> bool {
     if shelved(&entry.app_id).is_some() || shelved_exec(&entry.exec).is_some() {
         return false;
     }
+    // Resident (experimental, #1946) is listed, and opens, only while its switch in Settings is on.
+    if !yantrik_resident_wire::shell::listed(&entry.app_id, crate::wire::settings::resident_on()) {
+        return false;
+    }
     if entry.exec == "__builtin__" {
         return route(&entry.app_id).is_some();
     }
@@ -1235,6 +1239,13 @@ pub(super) fn launch(
     raise_on_handover: bool,
     persons_browser: bool,
 ) {
+    // Resident, with its switch off, is not started by any road. With it on, the person's own launch is given a pipe
+    // for the day; a mind's (Mind View) is not (`yantrik_resident_wire::shell`, tested there).
+    let resident_on = crate::wire::settings::resident_on();
+    if !yantrik_resident_wire::shell::listed(app_id, resident_on) || !yantrik_resident_wire::shell::listed(bin, resident_on) {
+        return crate::running::mark_launch_failed(app_id, bin, "Resident is off in Settings.", 0);
+    }
+    let gives_the_day = yantrik_resident_wire::shell::gets_the_day(app_id, resident_on, seat.is_some());
     let path = resolve_app_binary(bin);
     let mut command = match launch_command(app_id, &path, args, dir, seat) {
         Ok(command) => command,
@@ -1255,10 +1266,14 @@ pub(super) fn launch(
         // The renderer choice (SLINT_BACKEND, GALLIUM_DRIVER) is deliberately left inherited so
         // apps draw with the same backend the shell settled on.
         .env_remove("SLINT_FULLSCREEN")
-        .stdin(std::process::Stdio::null())
+        .stdin(if gives_the_day { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .stdout(if gives_the_day { std::process::Stdio::piped() } else { std::process::Stdio::inherit() })
         .spawn()
     {
         Ok(mut child) => {
+            if gives_the_day {
+                crate::resident_host::attach(&mut child);
+            }
             let pid = child.id();
             tracing::info!(app = app_id, bin, pid, path = %path.display(), "App launched");
             // The child holds its end now; the shell keeps its own and answers on it as this app.

@@ -52,6 +52,9 @@ pub struct UserSettings {
     pub dnd_mode: bool,
     /// Plain commands typed in the Lens are done with no AI (#1931). On unless the person turns it off.
     pub plain_commands: bool,
+    /// Resident (experimental, #1946): the day as a river of light. Off until the person turns it on; the one thing of it
+    /// that is written to disk.
+    pub resident_on: bool,
     pub wallpaper: String,
     /// The theme (a place: palette, accent, wallpaper) last chosen, by id. A file written before
     /// themes existed has none, and gets the default one.
@@ -116,6 +119,7 @@ impl Default for UserSettings {
             auto_lock_secs: 300,
             dnd_mode: false,
             plain_commands: true,
+            resident_on: false,
             // Named rather than empty: an empty wallpaper draws the flat fallback gradient,
             // which is the one backdrop that makes the translucent surfaces above it pointless.
             wallpaper: DEFAULT_WALLPAPER.to_string(),
@@ -267,6 +271,14 @@ pub fn plain_commands() -> bool {
     match LIVE.get().and_then(|s| s.lock().ok()) {
         Some(settings) => settings.plain_commands,
         None => load().plain_commands,
+    }
+}
+
+/// Whether Resident (experimental) is on (Settings: "Resident (experimental)"). Off unless the person turned it on.
+pub fn resident_on() -> bool {
+    match LIVE.get().and_then(|s| s.lock().ok()) {
+        Some(settings) => settings.resident_on,
+        None => load().resident_on,
     }
 }
 
@@ -738,6 +750,26 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let _ = save(&st);
         }
         tracing::info!(plain_commands = new_val, "Plain commands without AI toggled");
+    });
+
+    // Resident (experimental, #1946): off, and it is not listed, not started and nothing of it runs.
+    let ui_weak = ui.as_weak();
+    ui.on_toggle_resident(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let new_val = !ui.get_resident_on();
+        ui.set_resident_on(new_val);
+        if let Some(shared) = LIVE.get() {
+            if let Ok(mut st) = shared.lock() {
+                st.resident_on = new_val;
+            }
+            let _ = persist(shared);
+        } else {
+            let mut st = load();
+            st.resident_on = new_val;
+            let _ = save(&st);
+        }
+        crate::resident_host::switched(new_val);
+        tracing::info!(resident = new_val, "Resident (experimental) toggled");
     });
 
     // Cycle auto-lock timeout: 30s → 1m → 2m → 5m → 10m → never → 30s

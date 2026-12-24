@@ -92,6 +92,7 @@ impl AppContext {
         // one line is what makes "held until I say otherwise" mean anything across a reboot.
         ui.set_dnd_mode(user_settings.dnd_mode);
         ui.set_plain_commands(user_settings.plain_commands);
+        ui.set_resident_on(user_settings.resident_on);
 
         // Accent color (persisted)
         let accent_idx = crate::wire::settings::accent_name_to_index(&user_settings.accent_color);
