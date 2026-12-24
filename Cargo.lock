@@ -11933,6 +11933,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-say"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "yantrik-service-sdk"
 version = "0.1.0"
 dependencies = [
