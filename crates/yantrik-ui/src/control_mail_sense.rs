@@ -35,6 +35,10 @@
 //! local retry). A state that cannot be read, or holds a word this code does not know, reads nothing and
 //! deletes nothing. No lock is held while waiting for the worker.
 //!
+//! **The Settings row** (#1864, `wire/mail_sense_row.rs`) is the third way in, and the only one that is the person's
+//! own: [`Machine::allow_pressed`] is `allow` under the same lock minus the full-bypass refusal, because the sheet the
+//! person pressed is the consent. It is reached only from a `pointer-only` button; no action calls it.
+//!
 //! `describe shell` shows where it stands under `settings.mail_sense`: counts, a time, one bool and
 //! allow-listed words. No account id, address, subject or error text.
 
@@ -43,6 +47,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 use yantrik_app_runtime::control::{answer_later, Action, App as ControlSurface};
 use yantrik_companion::mail_sense;
+pub use yantrik_shell_core::mail_sense_row::Refusal;
 
 pub const ALLOW: &str = "allow_mail_sense";
 pub const STOP: &str = "stop_mail_sense";
@@ -309,9 +314,39 @@ impl Machine {
     /// Turn it on: the intent, the service, the result, the clock.
     pub fn allow(&self) -> Result<Switch, String> {
         let _one = self.one_change();
+        self.allow_locked(false)
+    }
+
+    /// Whether a change is being made right now (the change lock is held). The row's switch is locked only then.
+    pub fn change_in_flight(&self) -> bool {
+        matches!(self.change.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    /// The person's own press in Settings (#1864): the same path as [`Machine::allow`], under the same lock,
+    /// minus the one thing that is the card's: the refusal in full bypass. The sheet the person pressed *is* the
+    /// consent, in every mode. Never reached from a control action (`actions` only calls `allow`). Refused, in
+    /// the row's own terms, when no account is known, when a removal is owed, and while a change is in flight
+    /// (the lock is tried, never waited for: the press is not queued behind a stop).
+    pub fn allow_pressed(&self, accounts_on_file: Option<usize>) -> Result<Switch, Refusal> {
+        let _one = match self.change.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(Refusal::Busy),
+        };
+        if accounts_on_file == Some(0) {
+            return Err(Refusal::NoAccount);
+        }
+        if self.state().is_some_and(|s| s.cleanup == Cleanup::Pending) {
+            return Err(Refusal::Cleaning);
+        }
+        self.allow_locked(true).map_err(Refusal::Other)
+    }
+
+    /// The change lock is held. `by_person`: the press of the Settings row, which is not asked the mode.
+    fn allow_locked(&self, by_person: bool) -> Result<Switch, String> {
         // The mode is asked here, inside the lock, before anything is written: a stop in progress may have
         // held this change for a long time, and the mode can have moved to full bypass meanwhile.
-        if self.gate.full_bypass() {
+        if !by_person && self.gate.full_bypass() {
             return Err(REFUSED.to_string());
         }
         // A state that cannot be read: nothing is read from mail, nothing is deleted, nothing is turned on.
@@ -540,6 +575,9 @@ impl Service for Door {
     }
     fn forget(&self) {
         mail_sense::forget();
+        // The cards of mail already showing go with the unseen notes: the empty set is owed until the service
+        // confirms it (`mail_judge_shell::off_turn`, at the Think arm).
+        crate::mail_judge_shell::forgot();
     }
 }
 
@@ -589,6 +627,51 @@ pub fn status() -> Value {
     with_cleanup(status_for(st.switch, crate::mail_tick::clock().running(), &stats), st.cleanup)
 }
 
+/// What the Settings row (#1864) is made from, read the way `status()` reads it: the one `Machine`'s state file,
+/// the clock's cached stats and a count the worker completed a few seconds ago. **No second copy of the state**:
+/// nothing is kept here, and nothing is asked of the mail service. The row's own visit state (the sheet, what
+/// the last Off removed, a refusal) is filled in by the caller. The account file's count is the last one a worker read, and only while the
+/// switch is not `on`, so a row that is On never touches it, and nothing is read from it unless Settings shows
+/// the row.
+pub fn row_status(now: i64) -> yantrik_shell_core::mail_sense_row::Status {
+    use yantrik_shell_core::mail_sense_row as row;
+    let mut s = row::Status { now, ..row::Status::off() };
+    s.private_mode = crate::private_mode::is_on();
+    s.locked = crate::session_lock::is_locked();
+    s.cards_unwritable = crate::mail_judge_shell::cards_unwritable();
+    let Some(st) = machine().state() else {
+        s.readable = false;
+        return s;
+    };
+    s.switch = match st.switch {
+        Switch::Off => row::Switch::Off,
+        Switch::TurningOn => row::Switch::TurningOn,
+        Switch::On => row::Switch::On,
+        Switch::TurningOff => row::Switch::TurningOff,
+    };
+    s.cleanup_pending = st.cleanup == Cleanup::Pending;
+    s.in_flight = machine().change_in_flight();
+    s.running = crate::mail_tick::clock().running();
+    if st.switch == Switch::On {
+        let stats = mail_sense::stats();
+        s.last_check = stats.last_sync;
+        // `accounts` is the service's answer only once a check has finished: before that it is its default.
+        s.accounts = stats.last_sync.map(|_| stats.accounts);
+        s.trouble = stats.trouble;
+        s.unseen = if st.cleanup == Cleanup::Done { mail_sense::recent_unseen(COUNT_FRESH) } else { None };
+    } else {
+        // The last count that was read, off this thread: the file is never opened here (a redraw is on the UI thread).
+        s.accounts_on_file = yantrik_ipc_contracts::mail_accounts_on_file::cached();
+    }
+    s
+}
+
+/// The count the Off sheet shows, made now by the worker (at most a second), and `None` when it cannot be made or
+/// the switch is not `on`. Off the UI thread. The same count as the `count_mail_sense_unseen` action.
+pub fn unseen_now() -> Option<usize> {
+    if mirror() == Switch::On { mail_sense::count_unseen_now(COUNT_WAIT).filter(|_| mirror() == Switch::On) } else { None }
+}
+
 /// `setting: "unreadable"` (or `"unsure"`: written but not certain) beside `switch`.
 pub fn with_unreadable(mut said: Value, word: &str) -> Value {
     said["setting"] = json!(word);
@@ -626,9 +709,14 @@ pub fn status_for(switch: Switch, running: bool, stats: &mail_sense::Stats) -> V
 }
 
 fn allow_spec() -> Action {
+    // The sheet's own words (`yantrik_shell_core::mail_sense_row::ON_SHEET`), so the action and the Settings row
+    // say the same thing.
     Action::new(
         ALLOW,
-        "Turn the mail sense on. In the background, every five minutes, the OS reads the headers of the mail in your accounts (who wrote, the subject, when; not the message) through the mail service, keeps an index of them on this machine, and notes new mail in its agenda. It shows you nothing, answers nothing, sends nothing and calls no model on its own. It is off until you turn it on. Stop mail sense turns it off again and deletes the index. It is yours to turn on, in Settings: it asks every time, and it is refused where nothing can be asked",
+        &format!(
+            "Turn the mail sense on. {} It is off until you turn it on. Stop mail sense turns it off again and deletes the index. It is yours to turn on, in Settings: it asks every time, and it is refused where nothing can be asked",
+            yantrik_shell_core::mail_sense_row::ON_SHEET
+        ),
     )
     .risk("sensitive")
     // The person allows it on a card in every mode but full bypass, and no rule covers it.
@@ -638,7 +726,7 @@ fn allow_spec() -> Action {
 fn stop_spec() -> Action {
     Action::new(
         STOP,
-        "Stops mail checks, clears the mail index and removes the notes from mail you have not seen or acted on. The mail itself is not touched. It sends nothing and asks nothing",
+        "Stops mail checks, clears the mail index and removes the notes from mail you have not seen or acted on. Your emails and notes you've seen or acted on stay. It sends nothing and asks nothing",
     )
     .risk("standard")
 }

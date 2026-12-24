@@ -1,10 +1,10 @@
 use super::*;
 use crate::agenda::{store, State};
 use crate::ingest::test_support::{count, mem, sid, sig, NOW, ON, TABLES};
-use crate::ingest::{count_unseen, remove_unseen, take, Authenticated, Sender};
+use crate::ingest::{count_unseen, remove_unseen, take, Authenticated, Sender, Signal};
 
 fn mail<'a>(subject: &'a str, body: &'a str) -> MailText<'a> {
-    MailText { subject, body }
+    MailText { subject, body, cut: false }
 }
 fn from(sender: Sender) -> Facts {
     Facts { sender, authenticated: Authenticated::Pass, list: false, needs_review: false }
@@ -355,4 +355,90 @@ fn an_older_table_gains_the_column_and_its_mails_wait() {
     c.execute_batch("ALTER TABLE agenda_evidence DROP COLUMN judged").unwrap();
     assert_eq!(waiting(&c, NOW + 1.0, 10).unwrap().len(), 1);
     assert_eq!(apply(&c, &waiting(&c, NOW + 1.0, 10).unwrap()[0], &NOTHING, NOW).unwrap(), Applied::Done);
+}
+
+/// The mail service said it read only part of the mail (a part it could not read, a page left out): a
+/// "nothing" about part of a mail is not silence.
+#[test]
+fn a_mail_that_was_read_in_part_is_never_let_go_in_silence() {
+    let nothing = r#"{"asks":"nothing","sure":1}"#;
+    let whole = mail("Hello", "Just saying hello.");
+    let part = MailText { cut: true, ..mail("Hello", "Just saying hello.") };
+    for (who, f, name) in [("stranger", from(Sender::Stranger), "Mail: a new sender"), ("friend", from(Sender::Known), "Mail: Ravi")] {
+        assert_eq!(told(&f, nothing, &whole), "-", "{who}: a whole mail that asks nothing");
+        assert_eq!(told(&f, nothing, &part), name, "{who}");
+        let Outcome::Notice(n) = decide(&f, Some("Ravi"), &read(nothing, &part)) else { panic!("{who}") };
+        assert_eq!((n.why, n.plain, n.may_interrupt), ("I could not read all of it.", true, false), "{who}");
+    }
+    assert_eq!(read(nothing, &part), Judged::Answer { asks: Asks::Nothing, sure: 1.0, amount: None, day: None, sign: Some(Sign::Cut) });
+    // What was seen of it still counts for what it is: a bill read in part is a bill.
+    assert_eq!(told(&from(Sender::Stranger), r#"{"asks":"pay","sure":1}"#, &part), "A bill");
+}
+
+/// The person dealt with a mail elsewhere (deleted or moved it): nothing is said about it, and the person can
+/// look, as for every silence.
+#[test]
+fn a_mail_dealt_with_elsewhere_is_let_go_in_silence_for_a_reason_of_its_own() {
+    let c = mem();
+    take(&c, NOW, ON, &[sig("a", "g1"), sig("b", "g2")]).unwrap();
+    let w = waiting(&c, NOW + 1.0, 10).unwrap();
+    assert_eq!(apply(&c, &w[0], &Outcome::Nothing(GONE), NOW).unwrap(), Applied::Done);
+    assert_eq!(apply(&c, &w[1], &NOTHING, NOW).unwrap(), Applied::Done);
+    assert_eq!(entry(&c, "g1").state, State::Dropped);
+    assert_eq!(store::reason_of(&c, entry(&c, "g1").id).as_deref(), Some(GONE));
+    assert_ne!(GONE, ASKS_NOTHING);
+    assert_ne!(GONE, A_LIST);
+    assert_eq!(let_go(&c, NOW - 1.0).unwrap(), 2, "counted with the others");
+    assert_eq!(count_unseen(&c).unwrap(), 0, "and not a note to the person");
+    assert_eq!(remove_unseen(&c, "mail/").unwrap(), 0);
+    assert_eq!(TABLES.map(|t| count(&c, t)), [0, 0, 0], "Off removes it, as it removes every silence");
+}
+
+/// Round 2: nobody waits behind strangers. Among the mails to judge, the newest of the people the person writes
+/// to come first, then the rest, newest first, whatever the number of the rest.
+#[test]
+fn a_friend_does_not_wait_behind_five_hundred_strangers() {
+    let c = mem();
+    let mut all: Vec<Signal> = (0..500).map(|i| {
+        let mut s = sig(&format!("s{i:03}"), &format!("gs{i:03}"));
+        s.at = NOW as i64 - 10_000 + i as i64;
+        s
+    }).collect();
+    // The friend's mail is the oldest of all.
+    let mut f = sig("friend", "gf");
+    f.at = NOW as i64 - 50_000;
+    f.labels = crate::ingest::test_support::labels(Sender::Known);
+    let mut g = sig("friend2", "gf2");
+    g.at = NOW as i64 - 40_000;
+    g.labels = crate::ingest::test_support::labels(Sender::Known);
+    all.push(f);
+    all.push(g);
+    for chunk in all.chunks(40) {
+        take(&c, NOW, ON, chunk).unwrap();
+    }
+    let first = waiting_first(&c, NOW + 1.0, 60).unwrap();
+    assert_eq!(first.len(), 60);
+    let ids: Vec<&str> = first.iter().map(|w| w.identity.as_str()).collect();
+    assert_eq!(&ids[..2], ["friend2", "friend"], "the people the person writes to, newest first");
+    assert_eq!(ids[2], "s499", "then the rest, newest first");
+    assert_eq!(ids[3], "s498");
+    assert_eq!(first[0].at, NOW as i64 - 40_000, "when the mail came is known, for the day it may be tried");
+}
+
+/// Round 2: "you dealt with it elsewhere" is "It is no longer in the inbox.", and what was let go before the
+/// words changed is still counted as let go.
+#[test]
+fn a_mail_that_is_gone_says_it_is_no_longer_in_the_inbox_and_the_old_words_still_count() {
+    assert_eq!(GONE, "It is no longer in the inbox.");
+    let c = mem();
+    take(&c, NOW, ON, &[sig("a", "g1"), sig("b", "g2")]).unwrap();
+    let w = waiting(&c, NOW + 1.0, 10).unwrap();
+    for w in &w {
+        assert_eq!(apply(&c, w, &Outcome::Nothing(GONE), NOW).unwrap(), Applied::Done);
+    }
+    // One was written before the words changed.
+    c.execute("UPDATE agenda SET reason = ?1 WHERE source_id = ?2", rusqlite::params![GONE_BEFORE, sid("g2")]).unwrap();
+    assert_eq!(let_go(&c, NOW - 1.0).unwrap(), 2);
+    let counted: i64 = c.query_row(&format!("SELECT COUNT(*) FROM agenda a WHERE {}", super::apply::let_go_entry("a")), [], |r| r.get(0)).unwrap();
+    assert_eq!(counted, 2, "both are entries closed in silence");
 }

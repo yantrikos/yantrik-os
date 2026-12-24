@@ -83,7 +83,8 @@ fn revision_and_ids_only_go_up_across_a_restart() {
     drop(store);
 
     let reopened = Store::open(path.clone());
-    assert_eq!(reopened.revision(), rev_before);
+    assert!(reopened.revision() > rev_before, "and every reader reads anew after a start");
+    let rev_before = reopened.revision();
     let third = reopened.add(req("A", "three"));
     assert!(reopened.revision() > rev_before);
     assert_eq!(third.id, "3");

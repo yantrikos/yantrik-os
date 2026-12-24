@@ -20,6 +20,8 @@ use crate::traits::LLMBackend;
 mod tool_text;
 #[cfg(test)]
 mod gateway_tests;
+#[cfg(test)]
+mod quiet_tests;
 
 use crate::types::{ApiToolCall, ApiToolCallFunction, ChatMessage, GenerationConfig, LLMResponse, ToolCall};
 
@@ -43,6 +45,10 @@ pub struct ApiLLM {
     cut: Option<Arc<super::cut_flag::CutFlag>>,
     /// Told it is Yantrik models ([`ApiLLM::for_gateway`]): tools go in the `tools` field.
     gateway: bool,
+    /// No word of an error's body is logged or put into an error ([`ApiLLM::quiet_about_bodies`]).
+    quiet: bool,
+    /// The call may be sent only to a model at home ([`ApiLLM::home_only`]).
+    home_only: bool,
 }
 
 /// A guess at whether a URL is an Ollama, for callers that were not told.
@@ -96,6 +102,8 @@ impl ApiLLM {
             thinking_switch: AtomicBool::new(false),
             cut: None,
             gateway: false,
+            quiet: false,
+            home_only: false,
         }
     }
 
@@ -160,6 +168,21 @@ impl ApiLLM {
     /// `tools` whatever the name sent, which is the placeholder `picked` and says nothing.
     pub fn for_gateway(mut self) -> Self {
         self.gateway = true;
+        self
+    }
+
+    /// Say what is asked is a person's mail: an error's body (a server may send its input back) is
+    /// neither logged nor kept. Only the status and the sizes are logged, and the error holds the status
+    /// alone.
+    pub fn quiet_about_bodies(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    /// Ask the gateway to send this to the model it names, and only if that is at home
+    /// ([`crate::asked::HOME_ONLY_HEADER`]).
+    pub fn home_only(mut self) -> Self {
+        self.home_only = true;
         self
     }
 
@@ -293,6 +316,10 @@ impl ApiLLM {
         let status = resp.status();
         if status != 200 {
             let err_body = resp.into_body().read_to_string().unwrap_or_default();
+            if self.quiet {
+                tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "Ollama API returned error (its body is not logged)");
+                anyhow::bail!("Ollama API request failed: http status: {}", status.as_u16());
+            }
             let preview = &err_body[..err_body.len().min(1000)];
             tracing::error!(
                 status = status.as_u16(),
@@ -615,6 +642,9 @@ impl ApiLLM {
             Err(refusal) => refusal,
         };
         let (status, text) = refusal;
+        if self.quiet {
+            anyhow::bail!("API request failed: http status: {status}");
+        }
         match crate::asked::kept(status, &text).map(anyhow::Error::from).or_else(|| crate::ProviderRefused::of(status, &self.base_url, &text, self.api_key.as_deref()).map(Into::into)) {
             Some(refused) => Err(refused),
             None => anyhow::bail!("API request failed: http status: {status}"),
@@ -632,6 +662,9 @@ impl ApiLLM {
 
         let mut req = crate::asked::stamp(agent.post(&url)
             .header("Content-Type", "application/json"), self.gateway);
+        if self.home_only && self.gateway {
+            req = req.header(crate::asked::HOME_ONLY_HEADER, crate::asked::HOME_ONLY);
+        }
 
         if let Some(ref key) = self.api_key {
             req = req.header("Authorization", &format!("Bearer {key}"));
@@ -646,6 +679,10 @@ impl ApiLLM {
         let status = resp.status();
         if status != 200 {
             let err_body = resp.into_body().read_to_string().unwrap_or_default();
+            if self.quiet {
+                tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "OpenAI-compatible API returned error (its body is not logged)");
+                return Ok(Err((status.as_u16(), err_body)));
+            }
             let preview = crate::refusal::excerpt(&err_body, self.api_key.as_deref());
             tracing::error!(
                 status = status.as_u16(),
@@ -712,8 +749,8 @@ impl ApiLLM {
             .filter_map(|k| message[*k].as_str())
             .map(|r| r.chars().count())
             .sum();
-        no_answer_after_thinking(&text, &api_tool_calls, reasoning_chars, &stop_reason)?;
-        warn_unreadable_calls(&api_tool_calls);
+        no_answer_after_thinking(&text, &api_tool_calls, reasoning_chars, &stop_reason, self.quiet)?;
+        warn_unreadable_calls(&api_tool_calls, self.quiet);
 
         let tool_calls = if !api_tool_calls.is_empty() {
             api_tool_calls
@@ -775,7 +812,13 @@ impl ApiLLM {
 
             // The server's own failure, sent as an event after its 200 (crate::stream_error).
             if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
-                return Err(crate::stream_error::StreamError::of(error).into());
+                // A quiet call keeps none of the server's words: they can quote what it was sent.
+                let failure = if self.quiet {
+                    crate::stream_error::StreamError { message: "its words are not kept".to_string() }
+                } else {
+                    crate::stream_error::StreamError::of(error)
+                };
+                return Err(failure.into());
             }
 
             let delta = &chunk["choices"][0]["delta"];
@@ -875,10 +918,10 @@ impl ApiLLM {
         }
 
         let full_text = strip_think_tags(&full_text);
-        no_answer_after_thinking(&full_text, &api_tool_calls, reasoning_chars, &stop_reason)?;
-        warn_unreadable_calls(&api_tool_calls);
+        no_answer_after_thinking(&full_text, &api_tool_calls, reasoning_chars, &stop_reason, self.quiet)?;
+        warn_unreadable_calls(&api_tool_calls, self.quiet);
         if reasoning_chars > 0 {
-            tracing::debug!(reasoning_chars, finish_reason = %stop_reason, "the model thought before answering");
+            tracing::debug!(reasoning_chars, finish_reason = %logged_finish(&stop_reason, self.quiet), "the model thought before answering");
         }
 
         let tool_calls = if !api_tool_calls.is_empty() {
@@ -912,11 +955,12 @@ fn no_answer_after_thinking(
     tool_calls: &[ApiToolCall],
     reasoning_chars: usize,
     finish_reason: &str,
+    quiet: bool,
 ) -> Result<()> {
     if reasoning_chars == 0 || !text.trim().is_empty() || !tool_calls.is_empty() {
         return Ok(());
     }
-    let failure = ThoughtWithoutAnswer { finish_reason: finish_reason.to_string(), reasoning_chars };
+    let failure = ThoughtWithoutAnswer { finish_reason: logged_finish(finish_reason, quiet).to_string(), reasoning_chars };
     tracing::warn!(
         finish_reason = %failure.finish_reason,
         reasoning_chars,
@@ -925,9 +969,28 @@ fn no_answer_after_thinking(
     Err(failure.into())
 }
 
+/// A server's finish reason as it may be logged and put in an error: its own words, but when the call
+/// is quiet only the ones the API defines (the field is the server's, and can hold anything).
+fn logged_finish(reason: &str, quiet: bool) -> &str {
+    match reason {
+        _ if !quiet => reason,
+        "stop" | "length" | "tool_calls" | "function_call" | "content_filter" | "end_turn" | "max_tokens" => reason,
+        _ => "other",
+    }
+}
+
 /// A native call whose arguments are not JSON drops out of `tool_calls`; until 14 Oct 2026 it
 /// did so without a word, and the turn ended as an empty answer nobody could explain.
-fn warn_unreadable_calls(calls: &[ApiToolCall]) {
+///
+/// A quiet call logs how many, and no name or argument: they are the model's words.
+fn warn_unreadable_calls(calls: &[ApiToolCall], quiet: bool) {
+    if quiet {
+        let unreadable = calls.iter().filter(|c| ToolCall::from_api(c).is_none()).count();
+        if unreadable > 0 {
+            tracing::warn!(unreadable, "the model's native tool calls have arguments that are not JSON (not logged)");
+        }
+        return;
+    }
     for call in calls.iter().filter(|c| ToolCall::from_api(c).is_none()) {
         let arguments: String = call.function.arguments.chars().take(200).collect();
         tracing::warn!(tool = %call.function.name, %arguments, "the model's native tool call has arguments that are not JSON");

@@ -11696,6 +11696,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-mail-walk-tests"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tracing",
+ "unicode-normalization",
+ "yantrik-brain",
+ "yantrik-companion",
+ "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
+]
+
+[[package]]
 name = "yantrik-manifest"
 version = "0.1.0"
 dependencies = [

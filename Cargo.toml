@@ -111,6 +111,7 @@ members = [
     # `a_test_crate_runs_when_ci_runs` in crates/yantrik-ui-kit keeps new ones from drifting.
     "tests/calendar-core",
     "tests/email-core",
+    "tests/mail-walk",
     "tests/files-core",
     "tests/image-core",
     "tests/network-core",
