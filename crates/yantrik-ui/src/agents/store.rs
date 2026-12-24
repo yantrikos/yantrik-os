@@ -1323,7 +1323,9 @@ fn apply(agent: &mut Agent, event: &Event, provenance: Provenance, now: u64) -> 
         Event::ToolEnd { call, ok, summary, exit_code } => {
             let settle = |card: &mut Card| {
                 card.state = if *ok { CallState::Ok } else { CallState::Failed };
-                card.summary = summary.clone();
+                // This record is what the person's chat, the Agents pane and the history draw; the mind has had
+                // its note already.
+                card.summary = yantrik_ipc_contracts::window_note::for_a_person(summary);
                 card.exit_code = *exit_code;
                 card.ended = Some(now);
                 card.output.settle();
@@ -2231,6 +2233,18 @@ mod tests {
         s.event(&pi, &start("t2", "bash", json!({"command": "pwd"})), Provenance::Reported);
         let calls: Vec<String> = s.agent(&pi).unwrap().cards().map(|c| c.call.clone()).collect();
         assert_eq!(calls, vec!["t1", "t2"], "one card per call, the event's");
+    }
+
+    /// The note an app puts in front of its summary for a mind stood in the person's own chat (24 Dec 2026).
+    #[test]
+    fn a_note_meant_for_the_mind_is_not_kept_for_the_person() {
+        let (mut s, _) = store();
+        let pi = id("pi:c1");
+        s.open_turn(&pi, "what is on tomorrow?");
+        s.event(&pi, &start("c-1", "os_describe", json!({ "app": "calendar" })), Provenance::Reported);
+        let summary = yantrik_ipc_contracts::window_note::for_a_mind("calendar", "2 events");
+        s.event(&pi, &Event::ToolEnd { call: "c-1".into(), ok: true, summary, exit_code: None }, Provenance::Reported);
+        assert_eq!(s.agent(&pi).unwrap().cards().next().unwrap().summary, "2 events");
     }
 
     #[test]

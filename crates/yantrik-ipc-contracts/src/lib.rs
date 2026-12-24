@@ -41,5 +41,6 @@ pub mod control_surface;
 pub mod home_paths;
 pub mod framework_apps;
 pub mod mind_view;
+pub mod window_note;
 pub mod mind_view_displays;
 pub mod mind_desk;

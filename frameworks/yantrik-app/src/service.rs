@@ -59,7 +59,7 @@ pub fn no_window_line(app_id: &str) -> String {
 
 /// The app's own summary with the same fact in front of it.
 pub fn not_on_screen(app_id: &str, summary: &str) -> String {
-    format!("NOT ON THE PERSON'S SCREEN (`open_app` with name `{app_id}` shows it). {summary}")
+    yantrik_ipc_contracts::window_note::for_a_mind(app_id, summary)
 }
 
 /// What a launch drawn for a Mind is told, by an app that will not become its window or its
