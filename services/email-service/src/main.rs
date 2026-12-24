@@ -929,16 +929,9 @@ fn imap_get_message(
     })
 }
 
-/// The most parts a mail may have. `mailparse` calls itself once per part inside a part and has no limit of
-/// its own: 4,000 of them, a mail of some 200 KB, overflow the stack, which ends the whole service.
-const MAX_PARTS: usize = 200;
-
-/// A mail, parsed, unless it is built to break the parser. Every part has a `Content-Type` of its own (a
-/// header's name cannot be written in another way), so counting them bounds the depth without parsing.
+/// A mail, parsed, unless it is built to break the parser ([`yantrik_email_text::too_many_parts`]).
 pub(crate) fn parse_mail(raw: &[u8]) -> Result<mailparse::ParsedMail<'_>, ServiceError> {
-    const NAME: &[u8] = b"content-type";
-    let parts = raw.windows(NAME.len()).filter(|w| w.eq_ignore_ascii_case(NAME)).take(MAX_PARTS + 1).count();
-    if parts > MAX_PARTS {
+    if yantrik_email_text::too_many_parts(raw) {
         return Err(ServiceError { code: -32000, message: "This mail has too many parts to be opened safely.".into() });
     }
     mailparse::parse_mail(raw).map_err(|e| ServiceError { code: -32000, message: format!("Mail parse error: {e}") })

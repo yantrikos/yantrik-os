@@ -157,6 +157,18 @@ impl TextDecorator for ReadingDecorator {
     }
 }
 
+/// The most parts a mail may have and still be parsed.
+pub const MAX_PARTS: usize = 200;
+
+/// Whether a mail must not be given to `mailparse`, which calls itself once per part inside a part and has no
+/// limit of its own: 4,000 of them, a mail of some 200 KB, overflow the stack, and that ends the whole
+/// program. Every part has a `Content-Type` of its own (a header's name cannot be written in another
+/// way), so counting them bounds the depth without parsing. Ask this before every `parse_mail`.
+pub fn too_many_parts(raw: &[u8]) -> bool {
+    const NAME: &[u8] = b"content-type";
+    raw.windows(NAME.len()).filter(|w| w.eq_ignore_ascii_case(NAME)).take(MAX_PARTS + 1).count() > MAX_PARTS
+}
+
 #[cfg(test)]
 mod tests {
     use super::readable_text;

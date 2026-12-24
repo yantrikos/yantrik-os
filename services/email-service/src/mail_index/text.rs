@@ -176,7 +176,7 @@ mod tests {
         // A thread with the stack the service's have.
         let run = |raw: Vec<u8>| std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || body_of(&raw)).unwrap().join().unwrap();
         assert_eq!(run(deep(5000)), (String::new(), true));
-        run(deep(crate::MAX_PARTS));
+        run(deep(yantrik_email_text::MAX_PARTS));
         let e = crate::parse_mail(&deep(5000)).err().expect("refused");
         assert!(e.message.contains("too many parts"));
     }
