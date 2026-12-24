@@ -73,6 +73,37 @@ struct World {
     off: bool,
     next_mail: u64,
     rng: Rng,
+    /// The desktop's mirror of the service, kept as the shell keeps it: what each poll says, applied.
+    mirror: Mirror,
+}
+
+/// The desktop's mirror (`notifications.rs`, `apply`) as the walk holds it: the poll's `changed` replace by id,
+/// and whatever the poll says went is dropped.
+#[derive(Default)]
+struct Mirror {
+    items: Vec<yantrik_ipc_contracts::notifications::Notification>,
+    revision: u64,
+}
+
+impl Mirror {
+    fn poll(&mut self, store: &Store) {
+        let since = store.since_for(self.revision, true);
+        self.apply(since);
+    }
+    fn apply(&mut self, since: yantrik_ipc_contracts::notifications::Since) {
+        for incoming in since.changed {
+            match self.items.iter().position(|e| e.id == incoming.id) {
+                Some(i) => self.items[i] = incoming,
+                None => self.items.push(incoming),
+            }
+        }
+        self.revision = since.revision;
+    }
+    fn mail_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.items.iter().filter(|n| !n.dismissed).filter_map(|n| n.notice.as_ref()).map(|c| c.notice_id.clone()).filter(|id| mail_notice::is_mail_card(id)).collect();
+        ids.sort();
+        ids
+    }
 }
 
 fn noon() -> f64 {
@@ -91,7 +122,7 @@ impl World {
         let path = path.with_extension("json");
         let owed = Owed::new(&std::env::temp_dir().join(format!("mail-walk-owed-{}-{seed}", std::process::id())));
         owed.settle();
-        World { conn, store: Store::open(path.clone()), path, mem: Memory::new(), courier: Courier::new(), owed, run: 100, now: noon(), up: true, off: false, next_mail: 0, rng: Rng(seed) }
+        World { conn, store: Store::open(path.clone()), path, mem: Memory::new(), courier: Courier::new(), owed, run: 100, now: noon(), up: true, off: false, next_mail: 0, rng: Rng(seed), mirror: Mirror::default() }
     }
 
     fn mail_comes(&mut self) {
@@ -176,6 +207,7 @@ impl World {
         self.run += 0;
         self.mem = Memory::new();
         self.courier = Courier::new();
+        self.mirror = Mirror::default();
         if self.rng.below(2) == 0 {
             self.store = Store::open(self.path.clone());
         }
@@ -233,6 +265,11 @@ impl World {
         }
         let mut held = self.store.mail_ids();
         held.sort();
+        // What the desktop draws is what the service holds: the mirror of every poll, the removals included.
+        self.mirror.poll(&self.store);
+        let mut shown: Vec<String> = self.showing().into_iter().map(|(_, id)| id).collect();
+        shown.sort();
+        assert_eq!(self.mirror.mail_ids(), shown, "step {step} ({what}): the desktop's mirror draws what the service no longer shows");
         if self.off {
             assert!(held.is_empty(), "step {step} ({what}): Off, and cards of mail are showing: {held:?}");
             return;
@@ -245,12 +282,56 @@ impl World {
             let on_card = want.cards.iter().any(|c| c.thread == key);
             assert!(on_card || want.more.is_some(), "step {step} ({what}): a mail that matters is on no card and in no count: {r:?}");
         }
+        self.exact(step, what, &want);
         // A mind reads that cards exist, and nothing they say.
         let text = serde_json::to_string(&self.store.list_for(false)).unwrap();
         for c in &want.cards {
             assert!(!text.contains(&c.thread), "step {step} ({what}): a thread key reached a mind");
         }
         assert!(!text.contains("asks you something") && !text.contains("Open Email to see"), "step {step} ({what}): words of a card reached a mind");
+    }
+}
+
+impl World {
+    /// The exact set of cards with their words, the summary's number and the limits, worked out here from the
+    /// agenda's rows by a plainer rule than `plan`.
+    fn exact(&self, step: usize, what: &str, want: &judge::Wanted) {
+        let rows = told::rows(&self.conn, self.now);
+        let mut by_thread: std::collections::BTreeMap<String, Vec<&told::Row>> = Default::default();
+        for r in rows.iter().filter(|r| !r.dealt && !r.hidden) {
+            by_thread.entry(r.thread.clone()).or_default().push(r);
+        }
+        let mut carded_asks = 0usize;
+        for c in &want.cards {
+            let (thread, news) = by_thread.iter().find(|(t, _)| judge::card_key(t) == c.thread).unwrap_or_else(|| panic!("step {step} ({what}): a card for a thread with nothing undealt"));
+            let asks: Vec<&&told::Row> = news.iter().filter(|r| !r.plain).collect();
+            let newest = asks.iter().max_by_key(|r| (r.at, r.identity.clone())).expect("a card stands for a mail that asks");
+            assert_eq!(c.title, newest.title, "step {step} ({what}): the card does not say the newest mail ({thread})");
+            assert!(c.why.starts_with(&newest.why), "step {step} ({what}): the card does not say the newest mail's words");
+            let more = asks.len() - 1;
+            assert_eq!(c.why.contains("more mail"), more > 0, "step {step} ({what}): 'and more' is wrong");
+            carded_asks += asks.len();
+        }
+        // The limits, by the day the newest mail came.
+        let mut per: std::collections::BTreeMap<(String, bool), usize> = Default::default();
+        for c in &want.cards {
+            let (_, news) = by_thread.iter().find(|(t, _)| judge::card_key(t) == c.thread).unwrap();
+            let newest = news.iter().filter(|r| !r.plain).max_by_key(|r| (r.at, r.identity.clone())).unwrap();
+            *per.entry((judge::day_of(newest.at as f64).0, newest.known)).or_default() += 1;
+        }
+        for ((day, known), n) in per {
+            assert!(n <= if known { judge::CAP_KNOWN } else { judge::CAP_OTHER }, "step {step} ({what}): {n} cards on {day} (known: {known}), over the limit");
+        }
+        assert!(want.cards.len() <= judge::MAX_CARDS, "step {step} ({what}): more than {} cards", judge::MAX_CARDS);
+        // The summary's number: every undealt mail that is not on a card.
+        let left = by_thread.values().map(|v| v.len()).sum::<usize>() - carded_asks;
+        let said: usize = want.more.as_ref().map_or(0, |m| {
+            let n = |t: &str| t.split_whitespace().next().and_then(|w| w.parse::<usize>().ok());
+            if m.title.contains(" more mail") { n(&m.title).unwrap_or(0) } else { 0 }
+        });
+        if left > 0 {
+            assert_eq!(said, left, "step {step} ({what}): the summary counts {said} mails, {left} are on no card");
+        }
     }
 }
 
