@@ -31,6 +31,7 @@ yantrik-ui-slint = { path = "../yantrik-ui-slint" }
 yantrik-bench = { workspace = true }
 thiserror = { workspace = true }
 yantrik-ipc-contracts = { workspace = true }
+yantrik-file-find = { workspace = true }
 yantrik-browser-ports = { workspace = true }
 # The one web search setting (#1439): its store, address check and Test.
 yantrik-web-search = { path = "../yantrik-web-search" }

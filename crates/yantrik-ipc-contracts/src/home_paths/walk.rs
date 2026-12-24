@@ -35,7 +35,13 @@ pub struct Walk {
 impl Walk {
     /// A walk that starts on `root`.
     pub fn new(root: &Path) -> Walk {
-        let (home, data, config, state) = (from_env("HOME"), from_env("XDG_DATA_HOME"), from_env("XDG_CONFIG_HOME"), from_env("XDG_STATE_HOME"));
+        Walk::in_home(root, from_env("HOME"))
+    }
+
+    /// [`Walk::new`] for a session whose home is `home` (a walk of a home that is not `$HOME`: a
+    /// caller that is given the home asks about that one).
+    pub fn in_home(root: &Path, home: Option<PathBuf>) -> Walk {
+        let (data, config, state) = (from_env("XDG_DATA_HOME"), from_env("XDG_CONFIG_HOME"), from_env("XDG_STATE_HOME"));
         let mut places = Vec::new();
         let mut keep = |at: PathBuf| {
             places.push(lowered(&at));
@@ -62,7 +68,7 @@ impl Walk {
         }
         let roots = home.iter().map(|home| workshops::base(home)).chain(data.iter().map(|base| base.join("yantrik/workshops")));
         let workshops = roots.map(|at| workshops::Root::at(&at)).map(|root| (root.real().to_path_buf(), root.folder_ids())).collect();
-        Walk { root: root.to_path_buf(), real_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()), root_protected: super::is_protected(root), places, workshops }
+        Walk { root: root.to_path_buf(), real_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()), root_protected: super::is_protected_in(root, home.as_deref()), places, workshops }
     }
 
     /// Whether `path` (an entry found under the folder the walk started on, with its `meta` from

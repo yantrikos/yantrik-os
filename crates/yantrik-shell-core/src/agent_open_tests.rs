@@ -185,3 +185,88 @@ fn every_framework_app_is_refused_to_a_mind() {
     assert!(may_launch("browser", &[]).is_ok());
     assert!(may_launch("files", &[]).is_ok());
 }
+
+// The one sentence a Mind's `files_open` by whole path is refused with (#1907): the same rule that
+// refuses says what to use for this file.
+#[test]
+fn a_refused_file_is_pointed_at_the_act_that_may_open_it_or_at_the_person() {
+    let all = installed();
+    let say = |h: Handler| refusal_for_path(h, &all, "~/x/f");
+    // Text: the editor's own `open`.
+    let s = say(Handler::TextEditor);
+    assert!(s.contains("editor") && s.contains("`open`") && s.contains("path=~/x/f"), "{s}");
+    // A picture: the image viewer's own.
+    let s = say(Handler::ImageViewer);
+    assert!(s.contains("image-viewer") && s.contains("`open`") && s.contains("path=~/x/f"), "{s}");
+    // A web page, svg or pdf: the browser's `go`.
+    let s = refusal_for_path(Handler::Browser, &all, "~/x/f.html");
+    assert!(s.contains("browser") && s.contains("`go`") && s.contains("url=~/x/f.html"), "{s}");
+    // A PDF is not a type the browser's `go` opens for a local file: it is the person's, from Files.
+    for name in ["~/x/f.pdf", "~/x/F.PDF", "~/x/f.pdf.bak", "~/x/f", "~/x/f.docx"] {
+        let s = refusal_for_path(Handler::Browser, &all, name);
+        assert!(s.contains("the person can open it from Files") && !s.contains("os_act") && !s.contains("`go`"), "{name}: {s}");
+    }
+    for name in ["~/x/f.html", "~/x/F.HTM", "~/x/f.svg", "~/x/f.xhtml", "~/x/f.png"] {
+        let s = refusal_for_path(Handler::Browser, &all, name);
+        assert!(s.contains("browser") && s.contains("`go`") && s.contains(&format!("url={name}")), "{name}: {s}");
+    }
+    // Framework apps that take a path.
+    for (id, surface) in [("yantrik-document-editor", "documents"), ("yantrik-spreadsheet", "spreadsheet"),
+                          ("yantrik-presentation", "presentation"), ("yantrik-text-editor", "editor")] {
+        let mut with = all.clone();
+        if !with.iter().any(|e| e.app_id == id) { with.push(entry(id, &format!("/opt/yantrik/bin/{id}"))); }
+        let s = refusal_for_path(Handler::Desktop(&format!("{id}.desktop")), &with, "~/x/f");
+        assert!(s.contains(&format!("{surface}`")) || s.contains(&format!("{surface}'s")) || s.contains(surface), "{id}: {s}");
+        assert!(s.contains("`open`") && s.contains("path=~/x/f"), "{id}: {s}");
+    }
+    // Where none may: the person, from Files, and no act is named.
+    let mut with = all.clone();
+    with.push(entry("yantrik-notes", "/opt/yantrik/bin/yantrik-notes"));
+    for h in [Handler::MediaPlayer, Handler::Desktop("yantrik-libreoffice.desktop"), Handler::Desktop("gimp.desktop"),
+              Handler::Desktop("yantrik-notes.desktop"), Handler::Desktop("nothing-installed.desktop"),
+              Handler::Desktop("libreoffice-calc.desktop")] {
+        let s = refusal_for_path(h, &with, "~/x/f");
+        assert!(s.contains("the person can open it from Files"), "{h:?}: {s}");
+        assert!(!s.contains("os_act") && !s.contains("`open`") && !s.contains("`go`"), "{h:?}: {s}");
+    }
+    // One sentence, and never a verdict that is not a refusal.
+    for h in [Handler::TextEditor, Handler::ImageViewer, Handler::MediaPlayer, Handler::Browser, Handler::Desktop("gimp.desktop")] {
+        let s = say(h);
+        assert_eq!(s.matches(". ").count() + s.matches(".\n").count(), 0, "one sentence: {s}");
+        assert!(may_open_file(h, &all).is_err(), "{h:?} stays refused");
+    }
+}
+
+// The pointer comes from the rule: every app the rule can point at has that act on its own surface.
+#[test]
+fn every_act_a_refusal_points_at_is_on_that_apps_own_surface() {
+    let sources = [
+        ("editor", include_str!("../../../apps/text-editor/src/intents/documents.rs"), "\"open\""),
+        ("image-viewer", include_str!("../../../apps/image-viewer/src/intents.rs"), "Action::new(\"open\""),
+        ("spreadsheet", include_str!("../../../apps/spreadsheet/src/intents.rs"), "Action::new(\"open\""),
+        ("presentation", include_str!("../../../apps/presentation/src/intents.rs"), "Action::new(\"open\""),
+    ];
+    for (surface, src, marker) in sources {
+        assert!(src.contains(marker), "{surface} has no `open` act any more");
+        assert!(OPENS_BY_PATH.iter().any(|(_, s, _, _)| *s == surface), "{surface} is not in the rule");
+    }
+    assert!(include_str!("../../../apps/browser/yantrik_browser/service.py").contains("def go("));
+    for (program, surface, _, _) in OPENS_BY_PATH {
+        let app = framework::by_program(program).expect(program);
+        assert_eq!(app.id, *surface, "{program}");
+    }
+}
+
+// What the browser's `go` opens for a local file is what its own source says, not a second guess.
+#[test]
+fn the_types_the_browsers_go_opens_are_the_types_its_own_source_lists() {
+    let src = include_str!("../../../apps/browser/yantrik_browser/local_files.py");
+    let set = &src[src.find("WEB_TYPES = {").unwrap() + "WEB_TYPES = {".len()..];
+    let set = &set[..set.find('}').unwrap()];
+    let mut theirs: Vec<&str> = set.split('"').skip(1).step_by(2).collect();
+    let mut ours: Vec<&str> = BROWSER_GO_TYPES.to_vec();
+    theirs.sort_unstable();
+    ours.sort_unstable();
+    assert_eq!(ours, theirs);
+    assert!(!ours.contains(&".pdf"), "go refuses a local pdf");
+}

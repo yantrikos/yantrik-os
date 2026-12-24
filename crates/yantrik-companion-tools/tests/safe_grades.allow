@@ -86,6 +86,7 @@ crates/yantrik-ui/src/control_chat.rs :: chat_view
 crates/yantrik-ui/src/control_decide.rs :: decide
 
 # crates/yantrik-ui/src/control_files.rs: reads or shows; changes nothing the person keeps
+crates/yantrik-ui/src/control_files.rs :: files_find
 crates/yantrik-ui/src/control_files.rs :: files_list
 crates/yantrik-ui/src/control_files.rs :: files_stat
 

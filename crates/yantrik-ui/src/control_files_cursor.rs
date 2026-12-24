@@ -230,7 +230,12 @@ pub(crate) fn act(who: &Caller, action: &str, args: &Value) -> Result<Value, Str
         }
         "files_rename" => rename(args),
         "files_delete" => delete(args),
-        "files_open" => Err(crate::shell_view::sentence("files")),
+        // A whole path is answered before this (`control_files_open`); a bare name is the Files
+        // screen's folder, which is the person's.
+        "files_open" => Err(format!(
+            "{} To open a file, give its whole path as `path`, like ~/site/index.html.",
+            crate::shell_view::sentence("files")
+        )),
         other => Err(refusal(other)),
     }
 }
@@ -390,10 +395,9 @@ mod tests {
             assert_eq!(said, refusal(action));
             assert!(said.contains("never touches"), "{said}");
         }
-        assert_eq!(
-            act(key, "files_open", &json!({ "name": "a.txt" })).unwrap_err(),
-            "Files can't open in your view; use the shell's files_* actions."
-        );
+        let said = act(key, "files_open", &json!({ "name": "a.txt" })).unwrap_err();
+        assert!(said.starts_with("Files can't open in your view; use the shell's files_* actions."), "{said}");
+        assert!(said.contains("whole path as `path`"), "{said}");
         let view = act(key, "files_view", &json!({ "view": "grid" })).unwrap();
         assert_eq!(view["changed"], false);
         assert!(act(key, "files_view", &json!({ "view": "tiles" })).is_err());
