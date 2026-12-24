@@ -3,8 +3,10 @@ use std::path::PathBuf;
 
 use super::*;
 
-/// A home of its own for each test, removed when the guard drops.
-struct Home(PathBuf);
+/// A home of its own for each test, removed when the guard drops. It also holds the crate's `HOME`
+/// lock: `into` reads `$HOME` twice (`child_path` expands, then collapses), and another test moving
+/// it in between made a mind's "protected" into "outside" on CI now and then.
+struct Home(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -12,13 +14,14 @@ impl Drop for Home {
 }
 
 fn home(name: &str) -> (Home, PathBuf) {
+    let held = crate::test_home::hold_home();
     let dir = std::env::temp_dir().join(format!("yantrik-files-mind-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("Documents")).unwrap();
     std::fs::create_dir_all(dir.join(".ssh")).unwrap();
     std::fs::write(dir.join("notes.txt"), "x").unwrap();
     let home = dir.canonicalize().unwrap();
-    (Home(home.clone()), home)
+    (Home(home.clone(), held), home)
 }
 
 /// The refusal ends with the reason; the words in front name both rules and prove nothing.
