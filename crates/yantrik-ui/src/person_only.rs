@@ -11,6 +11,12 @@ pub fn is_the_person(agent_calling: bool, requester: &Requester) -> bool {
     !agent_calling && *requester == Requester::Person
 }
 
+/// Whether `describe` answers this caller as a mind: without the person's chat, their receipts' names and what they
+/// asked other minds. The companion is this process and reads what it wrote itself.
+pub fn a_mind_reads(agent_calling: bool, requester: &Requester) -> bool {
+    agent_calling || matches!(requester, Requester::Mind(who) if who != crate::mind_view::COMPANION)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -28,6 +34,19 @@ mod tests {
     fn the_person_is_the_person() {
         assert!(is_the_person(false, &facts(|_| {})), "a program the person runs themselves");
         assert!(is_the_person(false, &classify(&CallerFacts::default(), OWN)), "a click: no socket at all");
+    }
+
+    #[test]
+    fn describe_answers_every_mind_but_the_companion_as_a_mind() {
+        assert!(!a_mind_reads(false, &facts(|_| {})), "a program the person runs themselves");
+        assert!(!a_mind_reads(false, &classify(&CallerFacts::default(), OWN)), "the shell's own screen");
+        assert!(!a_mind_reads(false, &facts(|f| f.pid = Some(OWN))), "the companion, inside the shell's own process");
+        assert!(a_mind_reads(true, &facts(|_| {})));
+        for f in [facts(|f| f.attached_mind = Some("pi".into())), facts(|f| f.mind_account = true), facts(|f| f.agent = Some(true)), facts(|f| f.agent = Some(false))] {
+            assert!(a_mind_reads(false, &f), "{f:?}");
+        }
+        let describe = include_str!("control.rs");
+        assert!(describe.contains("let agent_reading = crate::person_only::a_mind_reads("));
     }
 
     #[test]

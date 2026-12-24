@@ -193,7 +193,7 @@ pub fn classify(facts: &CallerFacts, own_pid: u32) -> Requester {
         None => {}
     }
     if pid == own_pid {
-        return Requester::Mind("the companion".to_string());
+        return Requester::Mind(COMPANION.to_string());
     }
     match &facts.attached_mind {
         Some(name) => Requester::Mind(name.clone()),
@@ -222,6 +222,9 @@ pub fn as_persons_launch<T>(f: impl FnOnce() -> T) -> T {
     let _restore = Restore(PERSONS_LAUNCH.with(|flag| flag.replace(true)));
     f()
 }
+
+/// What [`classify`] calls the companion, which is this process.
+pub const COMPANION: &str = "the companion";
 
 /// Who the call being dispatched on this thread is for. Read on the UI thread, inside the
 /// handler that asked for the launch — nowhere else has the caller in scope.
