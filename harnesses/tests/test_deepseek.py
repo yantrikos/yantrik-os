@@ -30,6 +30,8 @@ def frame(delta):
 
 DONE = "data: [DONE]\n\n"
 
+OFFLINE_SAYS = "You're offline, so Yantrik Mind can't answer. It will work again when the network is back."
+
 
 class _Chat(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -43,6 +45,16 @@ class _Chat(BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.requests.append(body)
             nth = sum(1 for b in self.server.requests if b.get("model") == model)
+
+        if model == "offline":
+            # What the gateway answers when this machine has no network: its own sentence, with a code.
+            payload = json.dumps({"error": {"code": "offline", "message": OFFLINE_SAYS}}).encode()
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
 
         if model in ("401", "402", "429", "500"):
             # Providers do echo the Authorization header back in debug fields. That is the leak
@@ -373,6 +385,32 @@ class DeepSeekTests(unittest.TestCase):
                 mind.answer(turn)
             self.assertIn(expected, str(caught.exception))
             self.assertIn(model, str(caught.exception))
+
+    def test_the_gateways_offline_sentence_is_said_as_it_is(self):
+        mind = self.mind("offline")
+        netloc = mind.config.host
+        mind.gateway_hosts = lambda: (netloc,)
+        turn, _ = recording_turn("hi")
+        with self.assertRaises(ProviderError) as caught:
+            mind.answer(turn)
+        self.assertEqual(str(caught.exception), OFFLINE_SAYS)
+
+    def test_the_address_of_the_gateway_is_never_shown_to_a_person(self):
+        from plain_loop import shown_host
+        self.assertEqual(shown_host("127.0.0.1:7460", ("127.0.0.1:7460", "localhost:7460")), "The model service on this machine")
+        self.assertEqual(shown_host("localhost:7460", ("127.0.0.1:7460", "localhost:7460")), "The model service on this machine")
+        self.assertEqual(shown_host("api.groq.com", ("127.0.0.1:7460",)), "api.groq.com")
+        # A 5xx from the gateway does not blame a provider it cannot see, and names no address.
+        mind = self.mind("500")
+        netloc = mind.config.host
+        mind.gateway_hosts = lambda: (netloc,)
+        turn, _ = recording_turn("hi")
+        with self.assertRaises(ProviderError) as caught:
+            mind.answer(turn)
+        said = str(caught.exception)
+        self.assertNotIn(netloc, said)
+        self.assertNotIn("provider's side", said)
+        self.assertIn("500", said)
 
     def test_an_unreachable_endpoint_says_so(self):
         config = Config(base_url="http://127.0.0.1:1/v1", model="plain", api_key=TRIPWIRE)
