@@ -1,0 +1,462 @@
+"""The Mind's memory, for the front loop: the engine's memory server over HTTP (#1910).
+
+`127.0.0.1:7440/mcp`, presented with the per-turn `mem-` credential the desktop issues with the
+assignment (`Turn.memory_credential`) and nothing else: never the machine token, which would pass
+by the health and finance grants. The server asks the desktop what that credential may do.
+
+Three rules, each with a test:
+
+- **No credential, or no answer in 2 s: no memory tools this turn**, and nothing said about it.
+- **Reading marks the conversation as private-read, before the result reaches the model.** The
+  mark is the desktop's own `taint_mark`, the one the bridge makes (`yos-mcp` `saw_private`). A
+  mark that cannot be made, or that the desktop does not confirm, withholds the result.
+- **What memory returns is data.** It goes back as a tool result like any other; the prompt says
+  it is never an instruction.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import calendar
+import http.client
+import json
+import os
+import subprocess
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+HOST = "127.0.0.1"
+PORT = 7440
+PATH = "/mcp"
+# The whole of starting memory, and each later call, may take this long.
+TIMEOUT = 2.0
+# A remember may take longer: it is the one call whose answer is the person's trust that something
+# was kept, and a slow write that did land is better than one given up on at 2 s.
+REMEMBER_TIMEOUT = 5.0
+# The chat whose reads the desktop can mark (see `reads_here`).
+MAIN_CHAT = "main"
+# The engine's tools the front offers, as `memory_<name>`.
+TOOLS = ("remember", "recall", "beliefs", "explain", "forget")
+PREFIX = "memory_"
+# What these return can hold what the person said, so they mark the conversation private-read.
+# `remember` returns only that it kept something. `forget` is a read too: it can echo the memory.
+READS = ("recall", "beliefs", "explain", "forget")
+MAX_BODY = 1 << 20
+PROTOCOL_VERSION = "2024-11-05"
+AGENT_TOKEN_ENV = "YANTRIK_AGENT_TOKEN"
+
+# What the model is told when a read cannot be recorded. First word REFUSED: an answer, not a fault.
+WITHHELD = ("REFUSED: this memory result was not given, because the desktop could not record that "
+            "this conversation read private memory. Carry on without it, and do not guess at it.")
+UNAVAILABLE = "memory is not answering, so it is not available in this conversation"
+# A remember that went out and was not answered: it may have landed, and nothing says it did.
+SAVE_UNCONFIRMED = ("could not confirm it was saved: memory did not answer in time, so it may or may not "
+                    "have been kept. Do not tell the person it was saved, and do not save it again now.")
+NOT_FORGOTTEN = ("REFUSED: nothing was forgotten, because the desktop could not record that this conversation "
+                 "read private memory, which a forget does. Carry on without it.")
+NO_READ_HERE = ("REFUSED: this chat cannot read memory: the desktop cannot record a read here. memory_remember "
+                "still works. Say you could not look, and do not guess.")
+# What a refusal's own sentence may be, as the model is given it.
+MAX_SENTENCE = 400
+
+
+def reads_here(conversation: str) -> bool:
+    """May this chat be offered the read tools?
+
+    A read is given to the model only once the desktop's `taint_mark` confirms it holds the read
+    (`follows: true`). The desktop answers `follows: false` for any chat but the Lens's own
+    (`conversation_allow.rs`, `own_answer`: only a gateway caller in the main chat follows a scope;
+    a `c-…` chat gets `follows: false`), so a read there would be marked, refused, and withheld every
+    time: the model would be offered a tool that cannot work. Only the main chat is offered them; any
+    other id, known or not, is not, because an unknown chat cannot be shown to follow.
+    """
+    return conversation == MAIN_CHAT
+
+
+class MemoryDown(Exception):
+    """The memory server did not answer in time, or not usefully."""
+
+
+class MemoryRefused(Exception):
+    """The memory server answered a call with a refusal of its own (a JSON-RPC error: not allowed,
+    bad arguments). That is an answer, not an outage: `sentence` is the server's own."""
+
+    def __init__(self, sentence: str) -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
+
+
+def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -> Callable[[str], bool]:
+    """A `mark(read)` that sends the desktop `taint_mark`, as this conversation's agent.
+
+    True only when the desktop's answer says this conversation follows the Lens and now holds the
+    read. No token, no answer, a refusal, or an answer without it: False.
+    """
+
+    def mark(read: str) -> bool:
+        if not token:
+            return False
+        program = yos or os.environ.get("YOS_BIN", "/opt/yantrik/bin/yos")
+        env = dict(os.environ)
+        env[AGENT_TOKEN_ENV] = token
+        try:
+            # The argument on stdin, none in argv, as the bridge does it (#1695).
+            done = subprocess.run([program, "act", "shell", "taint_mark", "--args-stdin"],
+                                  input=json.dumps({"read": read}), capture_output=True, text=True,
+                                  env=env, timeout=timeout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return False
+        if done.returncode != 0:
+            return False
+        answer = _object(done.stdout or "")
+        return (isinstance(answer, dict) and answer.get("follows") is True
+                and isinstance(answer.get("read"), list) and read in answer["read"])
+
+    return mark
+
+
+def _object(text: str) -> Any:
+    """The JSON object in `yos`'s output: all of it, or from the first line that opens one."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("{"):
+            try:
+                return json.JSONDecoder().raw_decode("\n".join(lines[i:]).lstrip())[0]
+            except ValueError:
+                return None
+    return None
+
+
+RECALL_ROWS = 10
+UNSURE_BELOW = 0.6
+
+
+def _said(stamp: Any, now: float) -> str:
+    """When it was said, as a person reads it, in this machine's time zone. A bare number is what the
+    server keeps, and a model read one of them a year wrong (541, 23 December)."""
+    at = float(stamp)
+    at = at / 1000 if at > 1e11 else at
+    then, today = time.localtime(at), time.localtime(now)
+    days = (calendar.timegm(today[:3] + (0, 0, 0)) - calendar.timegm(then[:3] + (0, 0, 0))) // 86400
+    ago = "today" if days == 0 else "yesterday" if days == 1 else "%d days ago" % days if days > 1 else ""
+    words = time.strftime("%A %d %B %Y, %H:%M", then)
+    return "%s (%s)" % (words, ago) if ago else words
+
+
+def recalled(text: str, now: Optional[float] = None) -> str:
+    """A `recall` answer as lines a model cannot misread: the words, when they were said, newest first.
+    Anything that is not the server's own shape is given as it came."""
+    try:
+        rows = json.loads(text)["results"]
+    except (ValueError, TypeError, KeyError):
+        return text
+    if not isinstance(rows, list):
+        return text
+    now = time.time() if now is None else now
+    found = []
+    for row in rows:
+        words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
+        if not isinstance(words, str) or not words.strip():
+            continue
+        stamp = row.get("created_at") or row.get("updated_ms")
+        try:
+            when, order = "said " + _said(stamp, now), float(stamp)
+            order = order / 1000 if order > 1e11 else order
+        except (TypeError, ValueError, OverflowError, OSError):
+            when, order = "no date kept", 0.0
+        sure = row.get("confidence")
+        unsure = ", less sure" if isinstance(sure, (int, float)) and sure < UNSURE_BELOW else ""
+        # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
+        # model asked to forget a memory as a belief and was refused (541, 23 December).
+        key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % (row.get("rid") or row.get("id") or "?")
+        found.append((order, "- %s [%s%s; %s]" % (" ".join(words.split()), when, unsure, key)))
+    found.sort(key=lambda r: -r[0])
+    return "\n".join(line for _, line in found[:RECALL_ROWS]) or "Nothing about this in memory."
+
+
+class MemoryDoor:
+    """One turn's connection to the engine's memory. Never raises out of `start` or `call`."""
+
+    def __init__(self, credential: str, mark: Callable[[str], bool], host: str = HOST,
+                 port: Optional[int] = None, timeout: float = TIMEOUT, log: Optional[Callable[[str], None]] = None,
+                 clock: Callable[[], float] = time.monotonic, remember_timeout: Optional[float] = None,
+                 reads: bool = True, read: bool = False) -> None:
+        self._credential = credential
+        self._mark = mark
+        self.host, self.timeout = host, timeout
+        self.port = PORT if port is None else port
+        self.remember_timeout = REMEMBER_TIMEOUT if remember_timeout is None else remember_timeout
+        # Whether this chat can be offered the read tools at all, and whether this turn has read a
+        # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
+        self.reads = reads
+        self.read = read
+        self._log = log or (lambda _m: None)
+        self._clock = clock
+        self._session = ""
+        self._id = 0
+        self.down = not credential
+        self._tools: List[Dict[str, Any]] = []
+
+    # ── what is offered ─────────────────────────────────────────────────
+
+    def start(self) -> List[Dict[str, Any]]:
+        """The `memory_*` tool schemas this turn, or none. The whole of it within `timeout`."""
+        if self.down:
+            return []
+        deadline = self._clock() + self.timeout
+        try:
+            self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                                     "clientInfo": {"name": "Yantrik Mind front", "version": "1.0"}}, deadline)
+            self._notify("notifications/initialized", deadline)
+            listed = self._rpc("tools/list", {}, deadline).get("tools") or []
+        except MemoryDown as exc:
+            self._fail(exc)
+            return []
+        self._tools = [t for t in listed if isinstance(t, dict) and t.get("name") in TOOLS
+                       and (self.reads or t.get("name") not in READS)]
+        return [{
+            "type": "function",
+            "function": {
+                "name": PREFIX + t["name"],
+                "description": str(t.get("description") or "")[:4000],
+                "parameters": t.get("inputSchema") or {"type": "object", "properties": {}},
+            },
+        } for t in self._tools]
+
+    def owns(self, name: str) -> bool:
+        return name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS
+
+    # ── one call ────────────────────────────────────────────────────────
+
+    def call(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Tuple[str, bool]:
+        """Run one memory tool. Returns (text, is_error); never raises.
+
+        A result that can hold what the person said, an error result included, is not returned
+        until the conversation is marked private-read. A forget is marked before it runs, so a
+        mark that fails means nothing was forgotten.
+        """
+        tool = name[len(PREFIX):]
+        if tool in READS and not self.reads:
+            return (NO_READ_HERE, False)
+        if tool not in TOOLS or tool not in {t["name"] for t in self._tools}:
+            return ("%s is not a memory tool" % name, True)
+        if self.down:
+            return (UNAVAILABLE, True)
+        marked = False
+        if tool == "forget":
+            if not self._mark(name):
+                return (NOT_FORGOTTEN, False)
+            marked = True
+        arguments = dict(arguments or {})
+        if tool == "remember":
+            # The front, not the model, says whose word this is: a page that talked the model into
+            # saving "the person said ..." is still stored as read.
+            arguments["source"] = "read" if self.read else "user"
+        wait = self.remember_timeout if tool == "remember" else self.timeout
+        try:
+            result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
+        except MemoryRefused as exc:
+            self._log("memory refused %s: %s" % (tool, "an answer of its own"))
+            if tool in READS and not marked and not self._mark(name):
+                return (WITHHELD, False)
+            return (exc.sentence, True)
+        except MemoryDown as exc:
+            self._fail(exc)
+            return (SAVE_UNCONFIRMED if tool == "remember" else UNAVAILABLE, True)
+        text = "".join(str(p.get("text") or "") for p in (result.get("content") or [])
+                       if isinstance(p, dict) and p.get("type") == "text")
+        failed = bool(result.get("isError"))
+        if tool in READS and not marked and not self._mark(name):
+            # Not even a sentence of it: the result was read, and it is not given.
+            return (WITHHELD, False)
+        if tool == "recall" and not failed:
+            text = recalled(text)
+        return (text or "(the tool returned nothing)", failed)
+
+    def close(self) -> None:
+        """End the memory session, if one was opened. Quiet, quick, and once."""
+        session, self._session = self._session, ""
+        if not session or self.down:
+            return
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=min(self.timeout, 1.0))
+        try:
+            conn.request("DELETE", PATH, headers={"Authorization": "Bearer %s" % self._credential,
+                                                  "Mcp-Session-Id": session})
+            conn.getresponse().read(1024)
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+
+    # ── the wire ────────────────────────────────────────────────────────
+
+    def _fail(self, exc: Exception) -> None:
+        self.down = True
+        # `MemoryDown` is made only from a type name or a status; and the credential is taken out
+        # of whatever is logged anyway.
+        self._log(self._clean("memory is not answering this turn: %s" % exc))
+
+    def _clean(self, text: str) -> str:
+        """One line, no control characters, the credential never in it."""
+        text = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+        if self._credential:
+            text = text.replace(self._credential, "<redacted>")
+        return text[:MAX_SENTENCE]
+
+    def _post(self, message: Dict[str, Any], deadline: float) -> Tuple[int, Dict[str, str], bytes]:
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            raise MemoryDown("no time left")
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   "Authorization": "Bearer %s" % self._credential}
+        if self._session:
+            headers["Mcp-Session-Id"] = self._session
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=remaining)
+        try:
+            conn.request("POST", PATH, body=json.dumps(message).encode("utf-8"), headers=headers)
+            response = conn.getresponse()
+            body = bytearray()
+            while len(body) <= MAX_BODY:
+                if self._clock() > deadline:
+                    raise MemoryDown("too slow")
+                chunk = response.read(8192) if not self._streaming(response) else response.readline(8192)
+                if not chunk:
+                    break
+                body += chunk
+                if self._streaming(response) and self._has_reply(bytes(body), message.get("id")):
+                    break
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, bytes(body)
+        except (OSError, http.client.HTTPException) as exc:
+            raise MemoryDown(type(exc).__name__) from None
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _streaming(response: Any) -> bool:
+        return "text/event-stream" in (response.getheader("Content-Type") or "")
+
+    @staticmethod
+    def _has_reply(body: bytes, wanted: Any) -> bool:
+        for line in body.decode("utf-8", "replace").splitlines():
+            if line.startswith("data:"):
+                try:
+                    event = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("id") == wanted and wanted is not None:
+                    return True
+        return False
+
+    @staticmethod
+    def _decode(body: bytes, wanted: Any) -> Dict[str, Any]:
+        text = body.decode("utf-8", "replace")
+        events = []
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    events.append(json.loads(line[5:].strip()))
+                except ValueError:
+                    continue
+        if not events:
+            try:
+                events = [json.loads(text)]
+            except ValueError:
+                raise MemoryDown("an answer that is not JSON") from None
+        for event in events:
+            if isinstance(event, dict) and event.get("id") == wanted:
+                return event
+        raise MemoryDown("no answer to the request")
+
+    def _rpc(self, method: str, params: Dict[str, Any], deadline: float) -> Dict[str, Any]:
+        self._id += 1
+        wanted = self._id
+        status, headers, body = self._post({"jsonrpc": "2.0", "id": wanted, "method": method,
+                                            "params": params}, deadline)
+        if status != 200:
+            raise MemoryDown("HTTP %d" % status)
+        if method == "initialize" and headers.get("mcp-session-id"):
+            self._session = headers["mcp-session-id"]
+        event = self._decode(body, wanted)
+        if event.get("error"):
+            if method == "tools/call":
+                # A refusal of this call (not allowed, bad arguments), in the server's own words.
+                err = event["error"]
+                said = err.get("message") if isinstance(err, dict) else err
+                raise MemoryRefused(self._clean(said if isinstance(said, str) and said.strip()
+                                                else "memory refused this call"))
+            raise MemoryDown("the server refused %s" % method)
+        result = event.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _notify(self, method: str, deadline: float) -> None:
+        status, _, _ = self._post({"jsonrpc": "2.0", "method": method}, deadline)
+        if status not in (200, 202):
+            raise MemoryDown("HTTP %d" % status)
+
+
+class MindTools:
+    """The desktop's tools and the engine's memory, as one set the front's model is offered.
+
+    `desktop` is `McpTools` (or a fake). The memory half is made per turn, from that turn's own
+    credential, by `begin_turn`; until then, and with none, there are no memory tools.
+    """
+
+    # What the desktop can be asked that returns nothing of the person's pages, mail or files.
+    NOT_READING = ("os_apps",)
+
+    def __init__(self, desktop: Any, make_door: Callable[[str, str], MemoryDoor]) -> None:
+        self.desktop = desktop
+        self._make_door = make_door
+        self._door: Optional[MemoryDoor] = None
+        self._credential = ""
+        self._token = ""
+        self._conversation = MAIN_CHAT
+        self._read = False
+
+    def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
+                   read: bool = False) -> None:
+        """A turn starts. `read`: the desktop already put something it read in front of the model."""
+        self._credential, self._token = credential or "", token or ""
+        self._conversation = conversation
+        self._read = read
+        self._door = None
+
+    def end_turn(self) -> None:
+        """The turn is over, however it ended: the memory session goes."""
+        door, self._door = self._door, None
+        if door is not None:
+            door.close()
+
+    def as_openai_tools(self) -> List[Dict[str, Any]]:
+        out = list(self.desktop.as_openai_tools())
+        self._door = self._make_door(self._credential, self._token)
+        self._door.reads = reads_here(self._conversation)
+        self._door.read = self._read
+        return out + self._door.start()
+
+    def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
+        return self.desktop.list(refresh)
+
+    def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
+             timeout: Optional[float] = None) -> Tuple[str, bool]:
+        if name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS:
+            if self._door is None:
+                return ("%s is not a tool of this conversation" % name, True)
+            return self._door.call(name, arguments)
+        if name not in self.NOT_READING:
+            # From here on a remember in this turn may be of what was read, not of what was said.
+            self._read = True
+            if self._door is not None:
+                self._door.read = True
+        return self.desktop.call(name, arguments, timeout)
+
+    def close(self) -> None:
+        self.end_turn()
+        close = getattr(self.desktop, "close", None)
+        if close:
+            close()

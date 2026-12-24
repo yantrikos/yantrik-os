@@ -655,6 +655,11 @@ harness running as the person; `content_b64` carries a file up to 1 MiB (4 MiB a
 that runs as an account of its own. `harnesses/lib/yantrik_harness.py` gives a handler
 `turn.model`, `turn.effort` and `turn.attachments`.
 
+A turn to a mind the person granted its memory also carries `turn.memory_credential` (the `mem-`
+credential, #447) for that mind's memory server alone: the Mind's front presents it at
+`127.0.0.1:7440/mcp` (`harnesses/mind`, #1910). It is a secret like the agent token: never shown to
+the model, never logged.
+
 ## Notices: a card for the person, outside any turn
 
 A mind that has something to say while no turn is running (a reminder the person asked for, the

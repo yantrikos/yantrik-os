@@ -461,7 +461,8 @@ class Turn:
 
     def __init__(self, harness: "Harness", session: str, turn_id: int, text: str,
                  context: Optional[str] = None, conversation: str = MAIN,
-                 agent_token: str = "", options: Optional[Dict[str, Any]] = None) -> None:
+                 agent_token: str = "", options: Optional[Dict[str, Any]] = None,
+                 memory_credential: str = "") -> None:
         self.harness = harness
         self.session = session
         self.turn_id = turn_id
@@ -472,6 +473,10 @@ class Turn:
         # (AGENT_TOKEN_ENV), never to the model and never into a log.
         self.conversation = conversation or MAIN
         self.agent_token = agent_token or ""
+        # The `mem-` credential the desktop issues with a turn to a mind the person granted its
+        # memory (#447), for the memory server only. Like the token: never to the model, never
+        # in a log, and never to anything but the memory server it is meant for.
+        self.memory_credential = memory_credential or ""
         # What the person chose in the picker for this turn (#673; protocol.rs `TurnOptions`):
         # `model` as `<account>/<model>` at the local model gateway, `effort`, and the files they
         # handed over. Empty when they chose nothing; a handler that ignores it answers as before.
@@ -1096,7 +1101,8 @@ class Harness:
                                     str(reply.get("text") or ""), reply.get("context"),
                                     conversation=conversation,
                                     agent_token=str(reply.get("agent_token") or ""),
-                                    options=reply.get("options"))
+                                    options=reply.get("options"),
+                                    memory_credential=str(reply.get("memory_credential") or ""))
                 if self._leases:
                     if "_lease" not in reply:
                         continue

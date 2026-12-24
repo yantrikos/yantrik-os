@@ -40,6 +40,11 @@ done
 for script in common.sh npm.sh hermes.sh hermes-plugins.sh refresh-plugins.sh hermes_config.py hermes-model.sh hermes-guard.sh hermes_model.py openclaw.sh pi.sh deepseek.sh mind.sh revert.sh; do
     [ -f "$dest/lib/install/$script" ] || { echo "lib/install/$script did not stage" >&2; exit 1; }
 done
+# The Mind's front (#1910) and the loop it shares with DeepSeek: the launcher refuses `plain`
+# without the first, and the first cannot start without the others.
+for file in mind/yantrik_mind.py mind/mind_memory.py mind/voice.txt lib/plain_loop.py; do
+    [ -f "$dest/$file" ] || { echo "$file did not stage" >&2; exit 1; }
+done
 # The three proofs every installer ends with, and the Settings row and onboarding call (#677).
 [ -f "$dest/lib/proofs.py" ] || { echo "lib/proofs.py did not stage" >&2; exit 1; }
 # Where Hermes runs, which hermes.sh and proofs.py both ask (#677).
