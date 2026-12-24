@@ -20,6 +20,7 @@ mod answer;
 mod apply;
 mod decide;
 mod facts;
+pub mod told;
 
 pub use answer::{question, read, Asks, Judged, MailText, Sign, MAX_BODY};
 pub(crate) use apply::let_go_entry;

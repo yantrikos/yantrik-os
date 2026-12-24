@@ -409,6 +409,10 @@ impl Gateway {
     /// that was checked.
     pub(crate) fn resolve_again(&self, grant: &Grant, asked: &str, target: &Target) -> Result<Target, Refusal> {
         let fresh = route_call(self.accounts.as_ref(), grant, asked, |_| {})?.target;
+        // A call that may go only to a model at home is checked again here, so that every resend has it.
+        if crate::asked::home_only_now() {
+            crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
+        }
         if fresh.account != target.account || fresh.model != target.model {
             return Err(Refusal::new(
                 503,
@@ -420,6 +424,9 @@ impl Gateway {
     }
 
     fn tracked_forward(&self, grant: &Grant, req: &Request, out: &mut impl Write, call: &mut Call) -> Result<(), Refusal> {
+        // The whole forward of one call runs on this thread (an upstream's watcher threads only read), so
+        // what `resolve_again` must know about the call travels with the thread, and is put back on drop.
+        let _home_only = crate::asked::HomeOnlyScope::enter(crate::asked::home_only(req));
         if self.accounts.private_mode() || crate::interrupt::cancelled() {
             return Err(policy::paused());
         }
@@ -602,9 +609,6 @@ impl Gateway {
             body::drop_template_switch(&mut body);
             let bytes = serde_json::to_vec(&body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
             let fresh = self.resolve_again(grant, &named, &target)?;
-            if home_only {
-                crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
-            }
             reply = self
                 .upstream
                 .chat(&fresh.base_url, fresh.key.as_deref(), &bytes)

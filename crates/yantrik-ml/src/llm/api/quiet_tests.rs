@@ -132,3 +132,147 @@ fn the_home_only_call_carries_its_header_and_an_ordinary_one_does_not() {
     assert!(sent(true).contains(&format!("{}: 1", crate::asked::HOME_ONLY_HEADER)));
     assert!(!sent(false).contains(crate::asked::HOME_ONLY_HEADER));
 }
+
+// ---- Quiet means quiet: no log line and no error holds what a reply said ----
+
+/// A server that answers every request with `status`, `content_type` and `body`, as it is written.
+fn answering(status: u16, content_type: &'static str, body: String) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut s, _)) = listener.accept() else { return };
+            s.set_read_timeout(Some(std::time::Duration::from_millis(400))).unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got);
+                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                    let length = head.to_ascii_lowercase().split("content-length:").nth(1)
+                        .and_then(|l| l.split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0);
+                    if rest.len() >= length {
+                        break;
+                    }
+                }
+            }
+            let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (url, served)
+}
+
+#[derive(Clone, Copy)]
+enum Way {
+    Whole,
+    Stream,
+    Ollama,
+}
+
+/// What `llm` logged, and what came back (answer fields and error together), for one chat.
+fn chatted(llm: ApiLLM, way: Way) -> (String, String) {
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let config = GenerationConfig { max_tokens: 20, temperature: 0.0, ..Default::default() };
+    let messages = [ChatMessage::user("a mail")];
+    let said = tracing::subscriber::with_default(log_all(sink.clone()), || match way {
+        Way::Stream => llm.chat_streaming(&messages, &config, None, &mut |_| {}),
+        Way::Whole | Way::Ollama => llm.chat(&messages, &config, None),
+    });
+    let back = match said {
+        // An answer is the caller's to read: only that it came is kept here, and only an error is searched.
+        Ok(r) => format!("answered with {} tool calls", r.api_tool_calls.len()),
+        Err(e) => format!("{e:#} {e:?}"),
+    };
+    let log = String::from_utf8_lossy(&sink.lock().unwrap()).into_owned();
+    (log, back)
+}
+
+fn server_says(status: u16, content_type: &'static str, body: String, way: Way, quiet: bool) -> (String, String) {
+    let (url, served) = answering(status, content_type, body);
+    let mut llm = match way {
+        Way::Ollama => ApiLLM::with_flavor(&url, Some("fake-token".into()), "some-model", true),
+        _ => ApiLLM::new(url, Some("fake-token".into()), "some-model").for_gateway(),
+    };
+    if quiet {
+        llm = llm.quiet_about_bodies();
+    }
+    let out = chatted(llm, way);
+    drop(served);
+    out
+}
+
+fn whole(message: serde_json::Value, finish: &str) -> String {
+    serde_json::json!({"choices": [{"message": message, "finish_reason": finish}]}).to_string()
+}
+
+fn sse(chunks: &[serde_json::Value]) -> String {
+    let mut s: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+    s.push_str("data: [DONE]\n\n");
+    s
+}
+
+/// Every reply a server can put the marker in, as (what it is, status, content type, body, how it is asked).
+fn replies() -> Vec<(&'static str, u16, &'static str, String, Way)> {
+    let bad_call = serde_json::json!([{"id": "c1", "type": "function", "function": {"name": format!("tool_{MARK}"), "arguments": format!("not json {MARK}")}}]);
+    let thought = |t: &str| serde_json::json!({"content": "", "reasoning_content": t, "reasoning": t});
+    vec![
+        ("a whole answer whose tool call is not JSON", 200, "application/json", whole(serde_json::json!({"content": "", "tool_calls": bad_call}), "tool_calls"), Way::Whole),
+        ("a streamed answer whose tool call is not JSON", 200, "text/event-stream", sse(&[serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": format!("tool_{MARK}"), "arguments": format!("not json {MARK}")}}]}}]})]), Way::Stream),
+        ("a whole reply of thinking only", 200, "application/json", whole(thought(MARK), &format!("stop-{MARK}")), Way::Whole),
+        ("a streamed reply of thinking only", 200, "text/event-stream", sse(&[serde_json::json!({"choices": [{"delta": {"reasoning_content": MARK}, "finish_reason": format!("stop-{MARK}")}]})]), Way::Stream),
+        ("an error event in a stream", 200, "text/event-stream", sse(&[serde_json::json!({"error": {"message": format!("rejected {MARK}")}})]), Way::Stream),
+        ("an error body from the Ollama path", 500, "application/json", serde_json::json!({"error": format!("failed {MARK}")}).to_string(), Way::Ollama),
+        ("an error body of a 400 that names no parameter", 400, "application/json", serde_json::json!({"error": {"message": format!("bad {MARK}")}}).to_string(), Way::Whole),
+        ("an error body that is not JSON", 502, "text/html", format!("<html>{MARK}</html>"), Way::Whole),
+    ]
+}
+
+#[test]
+fn a_quiet_call_logs_nothing_a_reply_said_and_its_error_holds_none_of_it() {
+    let mut leaks = Vec::new();
+    for (what, status, kind, body, way) in replies() {
+        let (log, back) = server_says(status, kind, body, way, true);
+        if log.contains(MARK) {
+            leaks.push(format!("{what}: a log line holds the reply: {log}"));
+        }
+        if back.contains(MARK) {
+            leaks.push(format!("{what}: the error holds it: {back}"));
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+#[test]
+fn without_the_setting_what_a_reply_said_is_logged_as_it_was() {
+    // The places that log a reply's words when not quiet, and keep doing so: a call that is not about a mail.
+    let mut leaks = Vec::new();
+    for (what, status, kind, body, way) in replies() {
+        let (log, back) = server_says(status, kind, body, way, false);
+        if log.contains(MARK) || back.contains(MARK) {
+            leaks.push(what);
+        }
+    }
+    for expected in [
+        "a whole answer whose tool call is not JSON",
+        "a streamed answer whose tool call is not JSON",
+        "an error event in a stream",
+        "an error body from the Ollama path",
+    ] {
+        assert!(leaks.contains(&expected), "{expected} is logged or said when not quiet, as before: {leaks:?}");
+    }
+}
+
+#[test]
+fn a_quiet_call_still_says_that_a_tool_call_was_unreadable_and_that_it_thought() {
+    let (_, status, kind, body, way) = replies().remove(0);
+    let (log, back) = server_says(status, kind, body, way, true);
+    assert!(log.contains("not JSON"), "the count is still logged: {log}");
+    assert!(back.contains("answered with 1 tool calls"), "the answer is returned whole: {back}");
+    let (_, status, kind, body, way) = replies().remove(2);
+    let (log, back) = server_says(status, kind, body, way, true);
+    assert!(log.contains("thought"), "{log}");
+    assert!(back.contains("gave no answer"), "{back}");
+}

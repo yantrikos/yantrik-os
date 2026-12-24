@@ -17,18 +17,20 @@
 //! **Nothing here starts a task, drafts, sends or changes a mail.** The outcomes are to say nothing and to
 //! tell the person.
 
-mod cards;
 pub mod guard;
 pub mod model;
+pub mod sync;
+pub mod wanted;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
-use yantrik_brain::judge::{self, Applied, Judged, MailText, Outcome, Waiting};
+use yantrik_brain::judge::{self, Judged, MailText, Outcome, Waiting};
 
-pub use cards::{card_id, card_key, clear, day_of, pressed, thread_of, Delivery, Pressed, Told, CAP_KNOWN, CAP_OTHER, DISMISS_HOLD_SECS, MAIL_CARD, MAIL_SUMMARY, RESEND_SECS};
+pub use sync::{Courier, Owed};
+pub use wanted::{card_key, day_of, thread_of, wanted, Card, More, Wanted, CAP_KNOWN, CAP_OTHER, MAIL_CARD, MAIL_SUMMARY, MAX_CARDS};
 
 /// How many mails are held to be read, and how many are read in one pass.
 pub const HELD: usize = 20;
@@ -105,8 +107,6 @@ struct Inner {
     down: HashSet<String>,
     /// No model at home may read mail (what the last pass found).
     no_model: bool,
-    /// When a card was last handed out, by id: it is handed out again if it is not posted.
-    handed: HashMap<String, f64>,
     /// Reads that panicked in this run: counted, never described.
     panics: u32,
 }
@@ -169,17 +169,17 @@ pub(crate) fn forgot(new_run: u64) {
 // ---- the worker's half -------------------------------------------------------------------------------
 
 /// The worker's turn, in the run now. See [`turn_for`].
-pub fn turn(conn: &Connection, now: f64) -> Vec<Told> {
+pub fn turn(conn: &Connection, now: f64) -> Option<Wanted> {
     turn_for(&MEMORY, crate::mail_sense::current_run(), conn, now)
 }
 
-/// Write what is ready, settle what needs no reading, fill the list, and say what to post.
+/// Write what is ready, settle what needs no reading, fill the list, and say what should show now ([`wanted`]).
 ///
-/// `run` is the run the caller is in. Errors of the database end the turn quietly: what was not written is
-/// read again at the next one.
-pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Vec<Told> {
-    let Some(mut held) = mem.enter(run) else { return Vec::new() };
-    let day = cards::Day::open(conn, now);
+/// `run` is the run the caller is in; an older run gets `None`. Errors of the database end the turn quietly:
+/// what was not written is read again at the next one. What is told is not remembered here: it is worked out
+/// anew from the agenda each turn, so there is nothing for this turn to lose.
+pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Option<Wanted> {
+    let mut held = mem.enter(run)?;
     // 1. What the worker of the clock read.
     let ready: Vec<(Waiting, Kept)> = {
         let list = std::mem::take(&mut held.list);
@@ -192,7 +192,7 @@ pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Vec<Told
             Kept::Gone => Outcome::Nothing(judge::GONE),
             Kept::Judged(j) => judge::decide(&w.facts, None, j),
         };
-        settle(conn, &w, &outcome, now, &day);
+        settle(conn, &w, &outcome, now);
         held.server.remove(&w.identity);
         held.model.remove(&w.identity);
         held.down.remove(&w.identity);
@@ -203,10 +203,10 @@ pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Vec<Told
     let mut list = Vec::new();
     for w in waiting {
         if let Some(outcome) = judge::before_reading(&w.facts) {
-            settle(conn, &w, &outcome, now, &day);
+            settle(conn, &w, &outcome, now);
         } else if held.down.contains(&w.identity) && now - w.at as f64 > MODEL_WINDOW_SECS {
             // A day after it came, and no model has answered for it: it could not be judged, and it is said so.
-            settle(conn, &w, &judge::decide(&w.facts, None, &Judged::Unavailable), now, &day);
+            settle(conn, &w, &judge::decide(&w.facts, None, &Judged::Unavailable), now);
             held.down.remove(&w.identity);
         } else if list.len() < HELD {
             list.push(w);
@@ -217,53 +217,57 @@ pub fn turn_for(mem: &Memory, run: u64, conn: &Connection, now: f64) -> Vec<Told
     held.server.retain(|id, _| there.contains(id.as_str()));
     held.model.retain(|id, _| there.contains(id.as_str()));
     held.down.retain(|id| there.contains(id.as_str()));
-    // With no model at home to read them, what waits is counted, once a day, on the summary.
-    let unread = (held.no_model && !list.is_empty()).then(|| judge::waiting(conn, now, 100_000).map_or(list.len(), |w| w.len()) as i64);
+    // With no model at home to read them, what waits is counted on the summary.
+    let no_model = held.no_model && !list.is_empty();
     held.list = list;
-    let held = &mut *held;
-    day.finish(conn, &mut held.handed, now, unread)
+    drop(held);
+    Some(wanted(conn, now, run, no_model))
 }
 
-/// The service answered a post of `id`: it is posted (or will never be taken), and is not handed out again.
-pub fn delivered(conn: &Connection, id: &str, how: Delivery) {
-    delivered_for(&MEMORY, conn, id, how)
-}
-
-/// [`delivered`] for a memory of its own.
-pub fn delivered_for(mem: &Memory, conn: &Connection, id: &str, how: Delivery) {
-    mem.lock().handed.remove(id);
-    cards::delivered(conn, id, how);
-}
-
-/// Write one outcome. A notice is written down for the person **before** the outcome is, and made real after it
-/// (see [`cards`]): nothing judged to matter is lost between the two.
-fn settle(conn: &Connection, w: &Waiting, outcome: &Outcome, now: f64, day: &cards::Day) {
-    let reserved = match outcome {
-        Outcome::Notice(n) => match day.reserve(conn, w, n) {
-            Some(row) => Some(row),
-            // It cannot be written down, so it is not written: judged again at the next turn.
-            None => return,
-        },
-        Outcome::Nothing(_) => None,
-    };
-    match judge::apply(conn, w, outcome, now) {
-        Ok(Applied::Done) => {
-            if let Some(row) = reserved {
-                day.made(conn, row);
-            }
-        }
-        Ok(Applied::Late) => {
-            if let Some(row) = reserved {
-                day.unmade(conn, row);
-            }
-        }
-        Err(e) => {
-            if let Some(row) = reserved {
-                day.unmade(conn, row);
-            }
-            tracing::debug!(error = %e, "mail judge: an outcome was not written");
-        }
+/// Write one outcome, with what it said, in one transaction (`judge::apply`). A write that fails is read again at
+/// the next turn.
+fn settle(conn: &Connection, w: &Waiting, outcome: &Outcome, now: f64) {
+    if let Err(e) = judge::apply(conn, w, outcome, now) {
+        tracing::debug!(error = %e, "mail judge: an outcome was not written");
     }
+}
+
+/// The Off switch took what the person never saw: what the judge said of the mails goes with them.
+pub fn clear(conn: &Connection) {
+    judge::told::clear(conn);
+}
+
+/// What the person did with a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// "Open Email": the person has it in hand now.
+    Opened,
+    /// "Not now: back in three days".
+    NotNow,
+}
+
+/// How long "Not now" keeps an entry out of the ranking: three days.
+pub const DISMISS_HOLD_SECS: f64 = 3.0 * 86_400.0;
+
+/// Write a press to the entry its card is for: `Opened` closes it as done, `NotNow` counts as waved away and
+/// puts it out of the ranking for [`DISMISS_HOLD_SECS`] (`store::done`, `store::dismiss`, as `prepare_moment` does
+/// for its own), and the mails it stood for are dealt with. `thread` is the card's key ([`card_key`]). True if an
+/// entry of a mail took it. Only a mail's entry is ever touched, and an entry that is closed already takes
+/// nothing.
+pub fn pressed(conn: &Connection, thread: &str, how: Pressed, now: f64) -> bool {
+    use yantrik_brain::agenda::store;
+    let Ok(mut st) = conn.prepare("SELECT id, source_id FROM agenda WHERE source = 'mail' AND is_open = 1") else { return false };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return false };
+    let Some((id, source_id)) = rows.flatten().find(|(_, s)| card_key(s) == thread) else { return false };
+    let wrote = match how {
+        Pressed::Opened => store::done(conn, id, now),
+        Pressed::NotNow => store::dismiss(conn, id, DISMISS_HOLD_SECS, now),
+    };
+    let wrote = wrote.unwrap_or(false);
+    if wrote {
+        judge::told::deal(conn, &source_id);
+    }
+    wrote
 }
 
 // ---- the clock thread's half -------------------------------------------------------------------------
@@ -278,7 +282,7 @@ enum Step {
     Done(Kept),
     /// Again at the next pass.
     Later,
-    /// The model failed or is missing: the mail waits, and the pass ends (the next mail would fail the same).
+    /// The model failed or is missing: the mail waits, and is tried again at the next pass.
     Down,
     /// Stop the pass and keep nothing of it.
     Stop,
@@ -307,7 +311,12 @@ pub fn work_for(mem: &Memory, run: u64, ports: &dyn Ports) {
     guard::install();
     let started = Instant::now();
     let todo: Vec<String> = match mem.enter(run) {
-        Some(g) => g.list.iter().filter(|w| !g.kept.contains_key(&w.identity)).take(PER_PASS).map(|w| w.identity.clone()).collect(),
+        Some(g) => {
+            // Mails a model failed to answer last time go behind the ones not yet tried, so that nobody starves.
+            let mut todo: Vec<&Waiting> = g.list.iter().filter(|w| !g.kept.contains_key(&w.identity)).collect();
+            todo.sort_by_key(|w| g.down.contains(&w.identity));
+            todo.into_iter().take(PER_PASS).map(|w| w.identity.clone()).collect()
+        }
         None => return,
     };
     if todo.is_empty() {
@@ -340,10 +349,8 @@ pub fn work_for(mem: &Memory, run: u64, ports: &dyn Ports) {
         match step {
             Step::Done(k) => found.done.push((identity, k)),
             Step::Later => {}
-            Step::Down => {
-                found.down.push(identity);
-                break;
-            }
+            // Every mail of the pass is tried and counted: a model that keeps failing starves nobody.
+            Step::Down => found.down.push(identity),
             Step::Stop => return,
             Step::NoModel => {
                 found.no_model = Some(true);

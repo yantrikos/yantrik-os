@@ -141,6 +141,31 @@ pub fn home_only(req: &Request) -> bool {
     req.header(yantrik_ml::asked::HOME_ONLY_HEADER).is_some_and(|v| v.trim() == yantrik_ml::asked::HOME_ONLY)
 }
 
+thread_local! {
+    static HOME_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// That the call being forwarded on this thread is home only. Entered by `tracked_forward`; what it replaced
+/// is put back when it is dropped, on an early return and on a panic too.
+pub(crate) struct HomeOnlyScope(bool);
+
+impl HomeOnlyScope {
+    pub(crate) fn enter(home_only: bool) -> HomeOnlyScope {
+        HomeOnlyScope(HOME_ONLY.replace(home_only))
+    }
+}
+
+impl Drop for HomeOnlyScope {
+    fn drop(&mut self) {
+        HOME_ONLY.set(self.0);
+    }
+}
+
+/// Whether the call being forwarded on this thread is home only ([`HomeOnlyScope`]).
+pub(crate) fn home_only_now() -> bool {
+    HOME_ONLY.get()
+}
+
 /// A model whose name says it runs on someone else's computer: Ollama's `*:cloud` and `*-cloud`. What an
 /// [`crate::server::Accounts`] that knows more (a proxy that forwards, LiteLLM) adds is its own to say.
 pub fn forwards_by_name(model: &str) -> bool {

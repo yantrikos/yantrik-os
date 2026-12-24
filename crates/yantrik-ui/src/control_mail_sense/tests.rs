@@ -556,10 +556,11 @@ fn only_the_door_starts_the_service_and_the_think_arm_never_does() {
     }
     // `text_for_judge` starts it too, so it is the clock thread's alone: nothing on the worker's side reaches it.
     let turn = include_str!("../../../yantrik-companion/src/mail_judge/mod.rs").split("// ---- the clock thread's half").next().unwrap();
-    let cards = include_str!("../../../yantrik-companion/src/mail_judge/cards.rs");
+    let wanted = include_str!("../../../yantrik-companion/src/mail_judge/wanted.rs");
+    let sync = include_str!("../../../yantrik-companion/src/mail_judge/sync.rs");
     let shell = include_str!("../mail_judge_shell.rs");
-    let on_think = shell.split("pub fn on_think").nth(1).unwrap().split("fn params").next().unwrap();
-    for (what, code) in [("mail_judge::turn", turn), ("mail_judge::cards", cards), ("mail_judge_shell::on_think", on_think)] {
+    let on_think = shell.split("pub fn on_think").nth(1).unwrap().split("fn courier").next().unwrap();
+    for (what, code) in [("mail_judge::turn", turn), ("mail_judge::wanted", wanted), ("mail_judge::sync", sync), ("mail_judge_shell::on_think", on_think)] {
         assert!(!code.contains("text_for_judge") && !code.contains("ensure()"), "{what} never reaches the mail service");
     }
 }

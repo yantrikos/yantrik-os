@@ -622,25 +622,25 @@ impl Store {
         Ok(true)
     }
 
-    /// Take away every card of the person's mail (and the day's summary) that is showing: the switch for mail went
-    /// off. Nobody is told it was dismissed: it was not the person's doing, and the cards are the desktop's own.
-    pub fn withdraw_mail(&self) -> usize {
+    /// The ids of the OS's mail cards this store holds, the ones the person swept away included: a card that
+    /// is held is not made again.
+    pub fn mail_ids(&self) -> Vec<String> {
+        let state = self.lock();
+        state.notifications.iter().filter_map(|n| n.notice.as_ref()).filter(|c| is_mail_notice(c)).map(|c| c.notice_id.clone()).collect()
+    }
+
+    /// Take away every card of the person's mail (and the summary) whose id is not in `keep`, swept or not.
+    /// Nobody is told it was dismissed: it was not the person's doing, and the cards are the desktop's own. None
+    /// is kept, and none goes to the archive. Returns how many went.
+    pub fn take_away_mail_except(&self, keep: &[String]) -> usize {
         let mut state = self.lock();
-        let revision = state.revision + 1;
-        let mut taken = 0;
-        for n in state.notifications.iter_mut().filter(|n| {
-            !n.dismissed
-                && n.notice.as_ref().is_some_and(|c| c.harness.id == notice::OS_HARNESS && crate::mail_notice::is_mail_card(&c.notice_id))
-        }) {
-            n.dismissed = true;
-            n.read = true;
-            n.revision = revision;
-            taken += 1;
-        }
+        let before = state.notifications.len();
+        state.notifications.retain(|n| !n.notice.as_ref().is_some_and(|c| is_mail_notice(c) && !keep.contains(&c.notice_id)));
+        let taken = before - state.notifications.len();
         if taken == 0 {
             return 0;
         }
-        state.revision = revision;
+        state.revision += 1;
         let snapshot = snapshot(&mut state);
         drop(state);
         let _ = self.persist(&snapshot);
@@ -826,6 +826,10 @@ impl Store {
 /// `n` as `desktop` or any other caller may read it: the person's feedback on a mind's notice goes
 /// only to the harness that sent it, and a card's evidence and button are for the person's eyes on
 /// the desktop.
+fn is_mail_notice(c: &notice::Notice) -> bool {
+    c.harness.id == notice::OS_HARNESS && crate::mail_notice::is_mail_card(&c.notice_id)
+}
+
 fn redacted(mut n: Notification, desktop: bool) -> Notification {
     if let (false, Some(record)) = (desktop, n.notice.as_mut()) {
         record.feedback.clear();

@@ -540,8 +540,9 @@ impl Service for Door {
     }
     fn forget(&self) {
         mail_sense::forget();
-        // The cards of mail already showing go with the unseen notes.
-        crate::mail_judge_shell::withdraw();
+        // The cards of mail already showing go with the unseen notes: the empty set is owed until the service
+        // confirms it (`mail_judge_shell::off_turn`, at the Think arm).
+        crate::mail_judge_shell::forgot();
     }
 }
 

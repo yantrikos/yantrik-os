@@ -8,9 +8,8 @@
 //!   gateway, with the companion's own token, marked self-started and home only, no tools, temperature 0, at
 //!   most 200 tokens, 30 s, and quiet about the body of any error. The model is chosen at the moment of
 //!   asking ([`reader`]), and the gateway holds the same rule.
-//! - [`on_think`]: the worker's turn. Writes what the service said to the posts and what a press said, runs
-//!   `turn`, and posts what it tells (what is not yet posted is told again until the service says stored).
-//! - [`withdraw`]: the switch went off; the cards of mail showing are taken away.
+//! - [`on_think`]: the worker's turn. Writes what a press said, runs `turn` (it makes no call) and has the service show what is wanted: one call, the whole set, if the service has not confirmed it.
+//! - [`off_turn`]: with the switch off, the empty set is sent until the service confirms it.
 //! - [`pressed`]: the UI thread says what the person pressed on a card of mail; the next turn writes it down.
 //!
 //! **Nothing here starts a task, drafts, sends or changes a mail**, and no word of a mail is kept, logged or
@@ -22,28 +21,25 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 use yantrik_companion::agenda::prepare::Outcome;
-use yantrik_companion::mail_judge::{self, model::Candidate, Asked, Delivery, Ports, Pressed, Read, Told};
+use yantrik_companion::mail_judge::{self, model::Candidate, Asked, Courier, Owed, Ports, Pressed, Read};
 use yantrik_companion::mail_sense;
 use yantrik_ipc_contracts::notifications::NOTICE_MAIL;
 use yantrik_ml::{ChatMessage, GenerationConfig, LLMBackend};
 
 use crate::ai_accounts::account::Account;
 use crate::ai_accounts::consent;
-use crate::wire::meeting_brief_notice::{answer_of, Answer};
 
 const POST_TIMEOUT: Duration = Duration::from_secs(5);
-const POST_ATTEMPTS: u32 = 3;
-const POST_RETRY: Duration = Duration::from_secs(5);
 /// What a question to the model may cost: 200 tokens and 30 s.
 const ASK_TOKENS: usize = 200;
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the person pressed on a card of mail, until the next turn writes it down: `(card key, press)`.
 static PRESSED: Mutex<Vec<(String, Pressed)>> = Mutex::new(Vec::new());
-/// What the service said to the courier's posts, until the next turn writes it down: `(notice id, answer)`.
-static POSTED: Mutex<Vec<(String, Delivery)>> = Mutex::new(Vec::new());
-/// One courier at a time, so a summary's update never overtakes the one it replaces.
-static COURIER: Mutex<()> = Mutex::new(());
+/// What the service last confirmed it holds (see `mail_judge::sync`): `None` after every start.
+static COURIER: Mutex<Courier> = Mutex::new(Courier::new());
+/// One send at a time, so a set never overtakes the one before it.
+static SENDING: Mutex<()> = Mutex::new(());
 
 fn held<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -146,35 +142,56 @@ pub fn pressed(notice_id: &str, outcome: Outcome) {
     held(&PRESSED).push((thread, how));
 }
 
-/// The Think arm's call, after the mail sense's pump and only while the switch is on. Writes what the service
-/// said and what was pressed, runs the judge's turn (it makes no call), and posts what it says to post, on a
-/// thread of its own.
+/// The Think arm's call, after the mail sense's pump and only while the switch is on. Writes what was pressed,
+/// runs the judge's turn (it makes no call), and asks the service to show what is wanted, if it has not
+/// confirmed that already. Everything it decides is in `mail_judge`.
 pub fn on_think(conn: &Connection, now: f64, private: bool, brain: bool) {
     // Private mode and the Brain switch hold the agenda still, as they hold the pump.
     if private || !brain {
         return;
     }
-    for (id, how) in std::mem::take(&mut *held(&POSTED)) {
-        mail_judge::delivered(conn, &id, how);
-    }
     for (key, how) in std::mem::take(&mut *held(&PRESSED)) {
         mail_judge::pressed(conn, &key, how, now);
     }
-    let told = mail_judge::turn(conn, now);
-    if told.is_empty() {
+    let Some(wanted) = mail_judge::turn(conn, now) else { return };
+    send(wanted, mail_sense::current_run());
+}
+
+/// With the switch off, the empty set is owed until the service has confirmed it (a marker beside the switch's
+/// state file): the cards of mail are taken away, also after a restart or a service that was down.
+pub fn off_turn() {
+    if crate::control_mail_sense::mirror() != crate::control_mail_sense::Switch::Off || !owed().is_owed() {
         return;
     }
-    let run = mail_sense::current_run();
+    send(mail_judge::Wanted::default(), mail_sense::current_run());
+}
+
+/// The switch went off: what the service last confirmed is no longer known to be true.
+pub(crate) fn forgot() {
+    held(&COURIER).forget();
+}
+
+fn owed() -> Owed {
+    Owed::beside(&crate::wire::settings::mail_sense_state_path())
+}
+
+/// One send at a time, on a thread of its own. What the service has not confirmed is sent again at the next
+/// turn: nothing is queued here.
+fn send(wanted: mail_judge::Wanted, run: u64) {
     let spawned = std::thread::Builder::new().name("yos-mail-card".into()).spawn(move || {
-        // A courier at work: what it cannot carry is told again by the next turn, until it is posted.
         let Some(_one) = courier() else { return };
-        for t in &told {
-            if !still(run) {
-                return;
-            }
-            if let Some(how) = post(t, run) {
-                held(&POSTED).push((t.id().to_string(), how));
-            }
+        let mut known = held(&COURIER);
+        if !known.due(&wanted) {
+            return;
+        }
+        let on = crate::control_mail_sense::mirror() == crate::control_mail_sense::Switch::On;
+        // A card is asked for only while the switch is on, and once the marker that cards may be showing is written.
+        if (!wanted.cards.is_empty() || wanted.more.is_some()) && (!on || !owed().mark()) {
+            return;
+        }
+        let reply = crate::notice_desk::call(NOTICE_MAIL, mail_judge::sync::params(&wanted), POST_TIMEOUT);
+        if known.answered(&wanted, &reply) && wanted.cards.is_empty() && wanted.more.is_none() && !on {
+            owed().settle();
         }
     });
     if spawned.is_err() {
@@ -183,58 +200,9 @@ pub fn on_think(conn: &Connection, now: f64, private: bool, brain: bool) {
 }
 
 fn courier() -> Option<std::sync::MutexGuard<'static, ()>> {
-    match COURIER.try_lock() {
+    match SENDING.try_lock() {
         Ok(g) => Some(g),
         Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
         Err(TryLockError::WouldBlock) => None,
     }
-}
-
-/// The switch is on and this is still the run that told it. After the switch goes off nothing more is posted.
-fn still(run: u64) -> bool {
-    mail_sense::current_run() == run && crate::control_mail_sense::mirror() == crate::control_mail_sense::Switch::On
-}
-
-fn params(t: &Told) -> serde_json::Value {
-    match t {
-        Told::Card { id: _, supersedes, thread, n, title, why, interrupt, .. } => {
-            serde_json::json!({ "kind": "card", "thread": thread, "n": n, "supersedes": supersedes, "title": title, "why": why, "interrupt": interrupt })
-        }
-        Told::More { id, supersedes, title, body } => serde_json::json!({ "kind": "more", "id": id, "supersedes": supersedes, "title": title, "body": body }),
-    }
-}
-
-/// What the service said, when it said it for good: stored (or already held) or refused. `None`: it was not
-/// reached, or was busy, or the switch went off; the card is not posted yet and is told again.
-fn post(t: &Told, run: u64) -> Option<Delivery> {
-    for attempt in 0..POST_ATTEMPTS {
-        if !still(run) {
-            return None;
-        }
-        match answer_of(&crate::notice_desk::call(NOTICE_MAIL, params(t), POST_TIMEOUT)) {
-            Answer::Done => return Some(Delivery::Stored),
-            Answer::Refused => {
-                tracing::warn!("the notifications service refused a card of mail");
-                return Some(Delivery::Refused);
-            }
-            Answer::Later if attempt + 1 < POST_ATTEMPTS => std::thread::sleep(POST_RETRY),
-            Answer::Later => {}
-        }
-    }
-    None
-}
-
-/// The switch went off: take the cards of mail that are showing away with the notes from unseen mail. A few
-/// tries, on a thread of its own; the service may be down, and then there is nothing showing that it could take.
-pub(crate) fn withdraw() {
-    let _ = std::thread::Builder::new().name("yos-mail-card".into()).spawn(|| {
-        for _ in 0..POST_ATTEMPTS {
-            let said = crate::notice_desk::call(NOTICE_MAIL, serde_json::json!({ "kind": "withdraw" }), POST_TIMEOUT);
-            if said.is_ok() {
-                return;
-            }
-            std::thread::sleep(POST_RETRY);
-        }
-        tracing::warn!("the cards of mail were not taken away");
-    });
 }

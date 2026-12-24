@@ -25,6 +25,9 @@ struct Home {
     proxy: &'static str,
     lane: Option<&'static str>,
     fall: bool,
+    /// Set once the account's address is found to pass the call on (the person changed the account while a
+    /// call was out): from then on it forwards elsewhere, whatever it is called.
+    moved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Accounts for Home {
@@ -32,6 +35,13 @@ impl Accounts for Home {
         self.inner.models()
     }
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal> {
+        if account == "typedhome" {
+            // A local server with the chat-template switch, as `typed` is a hosted one.
+            let mut t = self.inner.target("typed", model)?;
+            (t.account, t.local, t.key, t.base_url) = (account.into(), true, None, "http://127.0.0.1:8000/v1".into());
+            t.sharing = Sharing::Share;
+            return Ok(t);
+        }
         if account == self.proxy {
             let mut t = self.inner.target("home", model)?;
             t.account = account.into();
@@ -40,7 +50,7 @@ impl Accounts for Home {
         self.inner.target(account, model)
     }
     fn forwards_elsewhere(&self, target: &Target) -> bool {
-        target.account == self.proxy || crate::asked::forwards_by_name(&target.model)
+        self.moved.load(std::sync::atomic::Ordering::SeqCst) || target.account == self.proxy || crate::asked::forwards_by_name(&target.model)
     }
     fn private_mode(&self) -> bool {
         false
@@ -87,7 +97,7 @@ fn rig_sharing(lane: Option<&'static str>, fall: bool, cloud: Sharing) -> Rig {
     *upstream.status.lock().unwrap() = 200;
     let gateway = Gateway {
         tokens,
-        accounts: Arc::new(Home { inner: Fake { private_mode: false, cloud, lane: None }, proxy: "litellm", lane, fall }),
+        accounts: Arc::new(Home { inner: Fake { private_mode: false, cloud, lane: None }, proxy: "litellm", lane, fall, moved: Default::default() }),
         upstream: upstream.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -176,4 +186,137 @@ fn a_home_only_call_whose_target_is_down_is_not_carried_to_another_account() {
     let (status, _) = answer(&r.gateway, &chat(&r.companion, "home/qwen3:8b", Some("1")));
     assert_eq!(status, 503, "the answer of the one model asked");
     assert_eq!(sent(&r).len(), 1, "one send, to one place: {:?}", sent(&r));
+}
+
+// ---- Every resend is checked again, by construction ([`Gateway::resolve_again`]) ----
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+/// Answers its steps in order (the last one again when they run out), and when it has answered the first
+/// one the account is found to forward elsewhere: the change the person made while the call was out.
+struct Scripted {
+    steps: Mutex<Vec<(u16, String, Option<u64>)>>,
+    sent: Mutex<Vec<Value>>,
+    moved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Upstream for Scripted {
+    fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+        self.sent.lock().unwrap().push(serde_json::from_slice(body).unwrap());
+        let mut steps = self.steps.lock().unwrap();
+        let (status, text, wait) = if steps.len() > 1 { steps.remove(0) } else { steps[0].clone() };
+        self.moved.store(true, Ordering::SeqCst);
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: wait.map(Duration::from_secs), body: Box::new(Cursor::new(text.into_bytes())) })
+    }
+    fn wait(&self, _d: Duration) {}
+}
+
+fn fine() -> (u16, String, Option<u64>) {
+    (200, json!({"choices": [{"message": {"content": "hello"}, "finish_reason": "stop"}]}).to_string(), None)
+}
+
+/// One call whose first send takes a resend path, with the account changed meanwhile. Returns what the
+/// caller got and what reached the upstream.
+fn resent(model: &str, extra: Value, steps: Vec<(u16, String, Option<u64>)>, home_only: bool) -> (u16, String, Vec<Value>) {
+    let r = rig(None, false);
+    let moved: Arc<std::sync::atomic::AtomicBool> = Default::default();
+    let up = Arc::new(Scripted { steps: Mutex::new(steps), sent: Mutex::default(), moved: moved.clone() });
+    let gateway = Gateway {
+        tokens: r.gateway.tokens.clone(),
+        accounts: Arc::new(Home { inner: Fake { private_mode: false, cloud: Sharing::Share, lane: None }, proxy: "litellm", lane: None, fall: false, moved }),
+        upstream: up.clone(),
+        log: Arc::new(CallLog::in_memory()),
+        template_refused: Default::default(),
+        params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+    };
+    let mut body = json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let mut req = request("POST", "/v1/chat/completions", Some(&r.companion), body);
+    req.headers.push((yantrik_ml::asked::HEADER.to_string(), "self".to_string()));
+    if home_only {
+        req.headers.push((yantrik_ml::asked::HOME_ONLY_HEADER.to_string(), "1".to_string()));
+    }
+    let (status, text) = answer(&gateway, &req);
+    let sent = up.sent.lock().unwrap().clone();
+    (status, text, sent)
+}
+
+/// The path is reached (a second send is made when the call is not home only), and when it is, the second
+/// send is not made: the call is refused as not at home.
+fn only_the_first_send(model: &str, extra: Value, steps: Vec<(u16, String, Option<u64>)>) {
+    let (status, body, sent) = resent(model, extra.clone(), steps.clone(), false);
+    assert_eq!(status, 200, "without the header: {body}");
+    assert!(sent.len() >= 2, "the path is not reached by this script: {} sends", sent.len());
+    let (status, body, sent) = resent(model, extra, steps, true);
+    refused_as_not_at_home(status, &body);
+    assert_eq!(sent.len(), 1, "something more was sent after the first send: {sent:?}");
+}
+
+#[test]
+fn a_wait_out_of_a_429_is_not_sent_again_to_an_account_that_now_forwards() {
+    let limited = (429, json!({"error": {"message": "API rate limit exceeded"}}).to_string(), Some(1));
+    only_the_first_send("home/qwen3:8b", json!({}), vec![limited, fine()]);
+}
+
+#[test]
+fn a_resend_without_a_refused_parameter_is_not_sent_to_an_account_that_now_forwards() {
+    let refused = (400, include_str!("../../yantrik-ml/src/llm/testdata/anthropic_top_p_deprecated.json").to_string(), None);
+    only_the_first_send("home/qwen3:8b", json!({"top_p": 0.9}), vec![refused, fine()]);
+}
+
+#[test]
+fn a_resend_of_a_malformed_tool_call_is_not_sent_to_an_account_that_now_forwards() {
+    let failed = (400, json!({"error": {"code": "tool_use_failed", "message": "bad call"}}).to_string(), None);
+    only_the_first_send("home/qwen3:8b", json!({}), vec![failed, fine()]);
+}
+
+#[test]
+fn a_resend_at_the_lowest_thinking_is_not_sent_to_an_account_that_now_forwards() {
+    let empty = (200, json!({"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}).to_string(), None);
+    only_the_first_send("home/qwen3:8b", json!({}), vec![empty, fine()]);
+}
+
+#[test]
+fn a_resend_after_a_413_is_not_sent_to_an_account_that_now_forwards() {
+    let page: String = (0..2_000).map(|i| format!("line {i:05} of the long page\n")).collect();
+    let big = json!({"messages": [
+        {"role": "system", "content": "You are a helpful mind."},
+        {"role": "user", "content": "Read the page."},
+        {"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": page},
+        {"role": "user", "content": "Well?"},
+    ]});
+    let too_large = (413, json!({"error": {"message": "too large"}}).to_string(), None);
+    only_the_first_send("home/qwen3:8b", big, vec![too_large, fine()]);
+}
+
+#[test]
+fn a_resend_without_the_template_switch_is_not_sent_to_an_account_that_now_forwards() {
+    let refused = (400, json!({"error": {"message": "Unrecognized request argument supplied: chat_template_kwargs"}}).to_string(), None);
+    only_the_first_send("typedhome/qwen3.5:27b", json!({"effort": "easy"}), vec![refused, fine()]);
+}
+
+#[test]
+fn the_home_only_mark_of_a_call_is_put_back_when_it_ends_even_by_a_panic() {
+    use crate::asked::{home_only_now, HomeOnlyScope};
+    assert!(!home_only_now());
+    {
+        let _a = HomeOnlyScope::enter(true);
+        assert!(home_only_now());
+        {
+            let _b = HomeOnlyScope::enter(false);
+            assert!(!home_only_now());
+        }
+        assert!(home_only_now());
+    }
+    assert!(!home_only_now());
+    let panicked = std::panic::catch_unwind(|| {
+        let _a = HomeOnlyScope::enter(true);
+        panic!("a call that panics");
+    });
+    assert!(panicked.is_err());
+    assert!(!home_only_now(), "the next call on this thread is not home only because the last was");
 }

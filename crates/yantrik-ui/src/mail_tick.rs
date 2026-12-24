@@ -326,6 +326,8 @@ pub fn pump_allowed(mirror: Switch, locked: bool) -> bool {
 
 /// The Think arm's call, after the agenda's tick. With the switch off this is two reads and no call.
 pub fn on_think(conn: &Connection) {
+    // With the switch off, the cards of mail still showing are taken away (a cheap check of a marker file).
+    crate::mail_judge_shell::off_turn();
     if !pump_allowed(crate::control_mail_sense::mirror(), crate::session_lock::is_locked()) {
         return;
     }

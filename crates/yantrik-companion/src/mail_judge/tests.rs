@@ -10,6 +10,9 @@ use yantrik_brain::ingest::{take, Authenticated, Labels, Privacy, Sender, Signal
 
 use super::*;
 
+mod round3;
+mod wanted_tests;
+
 const RUN: u64 = 5;
 const MARK: &str = "ZZMARKERZZ";
 const ON: Switches = Switches { private: false, enabled: true };
@@ -169,30 +172,33 @@ fn copy_text(t: &Text) -> Text {
     }
 }
 
-fn turn(mem: &Memory, c: &Connection, now: f64) -> Vec<Told> {
-    turn_for(mem, RUN, c, now)
+fn turn(mem: &Memory, c: &Connection, now: f64) -> Wanted {
+    turn_for(mem, RUN, c, now).unwrap_or_default()
 }
 fn pass(mem: &Memory, p: &Fake) {
     work_for(mem, RUN, p)
 }
-/// One full round: the worker lists, the clock reads, the worker writes.
-/// What is told is posted, as a courier that finds the service up does (see `round2` for the rest).
-fn round(mem: &Memory, c: &Connection, p: &Fake, now: f64) -> Vec<Told> {
-    let mut told = turn(mem, c, now);
+/// One full round: the worker lists, the clock reads, the worker writes and says what should show.
+fn round(mem: &Memory, c: &Connection, p: &Fake, now: f64) -> Wanted {
+    turn(mem, c, now);
     pass(mem, p);
-    told.extend(turn(mem, c, now));
-    for t in &told {
-        delivered_for(mem, c, t.id(), Delivery::Stored);
-    }
-    told
+    turn(mem, c, now)
 }
 
 fn entry(c: &Connection, group: &str) -> store::Entry {
     store::find(c, "mail", &yantrik_brain::ingest::mail::source_id(NS, group)).unwrap().unwrap()
 }
 
-fn cards(told: &[Told]) -> Vec<&Told> {
-    told.iter().filter(|t| matches!(t, Told::Card { .. })).collect()
+fn thread(c: &Connection, group: &str) -> String {
+    card_key(&entry(c, group).source_id)
+}
+
+fn titles(w: &Wanted) -> Vec<&str> {
+    w.cards.iter().map(|c| c.title.as_str()).collect()
+}
+
+fn summary(w: &Wanted) -> (&str, &str) {
+    w.more.as_ref().map(|m| (m.title.as_str(), m.body.as_str())).unwrap_or(("", ""))
 }
 
 // ---- the model that may read ----------------------------------------------------------------------
@@ -218,21 +224,20 @@ fn only_a_model_at_home_may_read_mail() {
 // ---- the reading ------------------------------------------------------------------------------------
 
 #[test]
-fn a_mail_that_asks_is_read_judged_and_told_once() {
+fn a_mail_that_asks_is_read_judged_and_shown_once() {
     let c = db();
     let (mem, p) = (Memory::new(), Fake::new());
     put(&c, vec![sig("a", "g1", Sender::Known)]);
-    let told = round(&mem, &c, &p, noon());
-    assert_eq!(told.len(), 1, "{told:?}");
-    let Told::Card { title, why, interrupt, entry: id, thread, n, .. } = &told[0] else { panic!("{told:?}") };
-    assert_eq!((title.as_str(), why.as_str(), *interrupt), ("Someone you write to asks you something", "It asks you a question.", true));
-    assert_eq!(entry(&c, "g1").id, *id);
-    assert_eq!(thread, &card_key(&entry(&c, "g1").source_id));
-    assert_eq!((*n, told[0].id()), (1, format!("mail:{thread}-1").as_str()));
+    let w = round(&mem, &c, &p, noon());
+    assert_eq!(w.cards.len(), 1, "{w:?}");
+    let card = &w.cards[0];
+    assert_eq!((card.title.as_str(), card.why.as_str(), card.interrupt), ("Someone you write to asks you something", "It asks you a question.", true));
+    assert_eq!(card.thread, thread(&c, "g1"));
+    assert!(w.more.is_none());
     assert_eq!((entry(&c, "g1").state, entry(&c, "g1").title_public), (State::WaitingPerson, false));
     assert_eq!((p.reads(), p.questions()), (1, 1));
-    // Nothing is read twice.
-    assert!(round(&mem, &c, &p, noon() + 1.0).is_empty());
+    // Nothing is read twice, and the same set is wanted again.
+    assert_eq!(round(&mem, &c, &p, noon() + 1.0), w);
     assert_eq!((p.reads(), p.questions()), (1, 1));
 }
 
@@ -245,9 +250,11 @@ fn what_needs_no_reading_is_settled_before_any_is_read() {
     let mut odd = sig("odd", "g2", Sender::Stranger);
     odd.needs_review = true;
     put(&c, vec![list, odd]);
-    let told = turn(&mem, &c, noon());
+    let w = turn(&mem, &c, noon());
     assert_eq!(entry(&c, "g1").state, State::Dropped, "a mailing list is let go");
-    assert_eq!(told.iter().filter(|t| matches!(t, Told::More { .. })).count(), 1, "one summary: a mail to be placed by hand, and one let go");
+    assert!(w.cards.is_empty());
+    assert_eq!(summary(&w).0, "1 more mail I could not judge", "one summary: a mail to be placed by hand");
+    assert!(summary(&w).1.contains("1 mail let go in silence today."), "{w:?}");
     assert_eq!(mem.held(), (0, 0), "nothing is listed to read");
     pass(&mem, &p);
     assert_eq!(p.reads(), 0);
@@ -259,12 +266,12 @@ fn a_mail_the_person_dealt_with_elsewhere_is_let_go_in_silence() {
     let (mem, p) = (Memory::new(), Fake::new());
     put(&c, vec![sig("a", "g1", Sender::Known)]);
     p.script("a", vec![Text::Gone]);
-    let told = round(&mem, &c, &p, noon());
+    let w = round(&mem, &c, &p, noon());
     assert_eq!(entry(&c, "g1").state, State::Dropped);
     assert_eq!(store::reason_of(&c, entry(&c, "g1").id).as_deref(), Some(yantrik_brain::judge::GONE));
     assert_eq!(p.questions(), 0, "nothing was asked of a model");
-    assert!(cards(&told).is_empty());
-    assert!(matches!(told.as_slice(), [Told::More { title, .. }] if title == "1 mail let go in silence today"), "{told:?}");
+    assert!(w.cards.is_empty());
+    assert_eq!(summary(&w).0, "1 mail let go in silence today", "{w:?}");
 }
 
 #[test]
@@ -318,9 +325,10 @@ fn the_server_failing_is_asked_again_at_most_five_passes_and_then_the_mail_is_no
     pass(&mem, &p);
     assert_eq!((p.reads(), mem.held()), (SERVER_PASSES as usize, (1, 1)));
     assert_eq!(p.questions(), 0);
-    let told = turn(&mem, &c, noon());
+    let w = turn(&mem, &c, noon());
     assert_eq!(store::reason_of(&c, entry(&c, "g1").id).as_deref(), Some("No AI you allow for your mail read it."));
-    assert!(told.iter().all(|t| matches!(t, Told::More { .. })), "a plain notice is in the summary, not a card: {told:?}");
+    assert!(w.cards.is_empty(), "a plain notice is in the summary, not a card: {w:?}");
+    assert_eq!(summary(&w).0, "1 more mail I could not judge");
 }
 
 #[test]
@@ -340,13 +348,13 @@ fn a_model_that_failed_or_was_unusable_is_asked_again_and_a_missing_model_leaves
     let (mem, p) = (Memory::new(), Fake::new());
     put(&c, vec![sig("a", "g1", Sender::Known)]);
     p.answers(vec![Ans::Said("x".into()), Ans::Said("{}".into())]);
-    let mut told = round(&mem, &c, &p, noon());
-    told.extend(round(&mem, &c, &p, noon() + 1.0));
-    told.extend(round(&mem, &c, &p, noon() + 2.0));
+    round(&mem, &c, &p, noon());
+    round(&mem, &c, &p, noon() + 1.0);
+    let w = round(&mem, &c, &p, noon() + 2.0);
     assert_eq!(p.questions(), 2, "once, and once more");
     assert_eq!(store::reason_of(&c, entry(&c, "g1").id).as_deref(), Some("No AI you allow for your mail read it."));
-    assert!(cards(&told).is_empty());
-    // A model that fails leaves the mail waiting (see round2 for the day it is given).
+    assert!(w.cards.is_empty());
+    // A model that fails leaves the mail waiting.
     let c = db();
     let (mem, p) = (Memory::new(), Fake::new());
     put(&c, vec![sig("a", "g1", Sender::Known)]);
@@ -386,9 +394,9 @@ fn twenty_are_held_ten_are_read_in_a_pass_and_the_newest_come_first() {
     assert_eq!(mem.held(), (HELD, 0));
     pass(&mem, &p);
     assert_eq!((p.reads(), mem.held()), (PER_PASS, (HELD, PER_PASS)));
-    let told = turn(&mem, &c, noon());
-    assert_eq!(cards(&told).len(), 8, "the first ten, newest first, are judged; the known are allowed 8 cards");
-    assert!(matches!(told.last(), Some(Told::More { title, .. }) if title == "2 more mails"), "{told:?}");
+    let w = turn(&mem, &c, noon());
+    assert_eq!(w.cards.len(), 8, "the first ten, newest first, are judged; the known are allowed 8 cards");
+    assert_eq!(summary(&w).0, "2 more mails", "{w:?}");
     for i in (30 - PER_PASS)..30 {
         assert_eq!(entry(&c, &format!("g{i:02}")).state, State::WaitingPerson, "g{i:02}");
     }
@@ -410,15 +418,15 @@ fn a_late_answer_of_an_old_run_writes_nothing_and_what_was_held_is_dropped() {
     *p.on_ask.lock().unwrap() = Some(Box::new(move || m.forget(RUN + 1)));
     pass(&mem, &p);
     assert_eq!(mem.held(), (0, 0), "dropped, and the answer of the old run was not kept");
-    assert!(turn(&mem, &c, noon()).is_empty(), "the old run writes nothing either");
+    assert!(turn_for(&mem, RUN, &c, noon()).is_none(), "the old run writes nothing either");
     assert_eq!(entry(&c, "g1").state, State::WaitingModel, "nothing was written");
     // The new run begins from the database, as after a restart.
     *p.on_ask.lock().unwrap() = None;
-    let told = turn_for(&mem, RUN + 1, &c, noon());
-    assert!(told.is_empty());
+    let w = turn_for(&mem, RUN + 1, &c, noon()).unwrap();
+    assert!(w.cards.is_empty());
     assert_eq!(mem.held().0, 2);
     work_for(&mem, RUN + 1, &p);
-    assert_eq!(turn_for(&mem, RUN + 1, &c, noon()).len(), 2);
+    assert_eq!(turn_for(&mem, RUN + 1, &c, noon()).unwrap().cards.len(), 2);
 }
 
 #[test]
@@ -442,138 +450,19 @@ fn a_restart_loses_only_what_was_in_memory() {
     let p = Fake::new();
     put(&c, vec![sig("a", "g1", Sender::Known), sig("b", "g2", Sender::Known)]);
     let first = Memory::new();
-    let mut posted = turn(&first, &c, noon());
+    turn(&first, &c, noon());
     pass(&first, &p);
-    posted.extend(turn(&first, &c, noon()));
-    for t in &posted {
-        delivered_for(&first, &c, t.id(), Delivery::Stored);
-    }
-    assert_eq!((entry(&c, "g1").state, entry(&c, "g2").state), (State::WaitingPerson, State::WaitingPerson));
+    let before = turn(&first, &c, noon());
+    assert_eq!(before.cards.len(), 2);
     put(&c, vec![sig("c", "g3", Sender::Known)]);
     turn(&first, &c, noon());
-    // Restart: a new memory and the same file. The one not yet read is listed again; the two told are not told again.
+    // Restart: a new memory and the same file. The one not yet read is listed again; the two told are wanted
+    // again, as they were, and nothing is read twice.
     let second = Memory::new();
-    let told = round(&second, &c, &p, noon() + 5.0);
-    assert_eq!(cards(&told).len(), 1, "{told:?}");
+    let w = round(&second, &c, &p, noon() + 5.0);
+    assert_eq!(w.cards.len(), 3, "{w:?}");
+    assert!(before.cards.iter().all(|k| w.cards.contains(k)), "the same cards, the same revs");
     assert_eq!(p.reads(), 3, "each mail read once");
-}
-
-// ---- the limits -------------------------------------------------------------------------------------
-
-#[test]
-fn eight_cards_a_day_from_people_the_person_writes_to_and_the_rest_in_one_card() {
-    let c = db();
-    let (mem, p) = (Memory::new(), Fake::new());
-    put(&c, (0..10).map(|i| sig(&format!("m{i}"), &format!("g{i}"), Sender::Known)).collect());
-    let told = round(&mem, &c, &p, noon());
-    assert_eq!(cards(&told).len(), CAP_KNOWN as usize, "{told:?}");
-    let more: Vec<_> = told.iter().filter_map(|t| if let Told::More { title, .. } = t { Some(title.as_str()) } else { None }).collect();
-    assert_eq!(more, ["2 more mails"], "over the limit is not 'could not judge'");
-    for i in 0..10 {
-        assert_eq!(entry(&c, &format!("g{i}")).state, State::WaitingPerson, "the entry in For you is made whatever the card does");
-    }
-}
-
-#[test]
-fn a_flood_of_two_hundred_strangers_is_three_cards_and_one_summary() {
-    let c = db();
-    let (mem, p) = (Memory::new(), Fake::new());
-    put(&c, (0..200).map(|i| sig(&format!("m{i:03}"), &format!("g{i:03}"), Sender::Stranger)).collect());
-    let mut all = Vec::new();
-    for n in 0..60 {
-        all.extend(round(&mem, &c, &p, noon() + n as f64));
-    }
-    assert_eq!(p.reads(), 200);
-    assert_eq!(cards(&all).len(), CAP_OTHER as usize, "three cards");
-    // The summary is updated in place: each version takes the place of the one before, and one stands.
-    let mut standing: Vec<(String, String)> = Vec::new();
-    for t in &all {
-        if let Told::More { id, supersedes, title, .. } = t {
-            if let Some(old) = supersedes {
-                standing.retain(|(i, _)| i != old);
-            }
-            standing.push((id.clone(), title.clone()));
-        }
-    }
-    assert_eq!(standing.len(), 1, "{standing:?}");
-    assert_eq!(standing[0].1, "197 more mails");
-    for i in 0..200 {
-        assert_eq!(entry(&c, &format!("g{i:03}")).state, State::WaitingPerson);
-    }
-}
-
-#[test]
-fn the_summary_says_what_it_could_not_judge_and_what_was_let_go() {
-    let c = db();
-    // Four mails whose answer the model could not make sense of, twice: they could not be judged.
-    let (mem, p) = (Memory::new(), Fake::new().says("I think this is about a pump"));
-    put(&c, (0..4).map(|i| sig(&format!("m{i}"), &format!("g{i}"), Sender::Known)).collect());
-    let mut told = round(&mem, &c, &p, noon());
-    told.extend(round(&mem, &c, &p, noon() + 1.0));
-    let told: Vec<Told> = told.into_iter().filter(|t| matches!(t, Told::More { title, .. } if title == "4 more mails I could not judge")).collect();
-    assert_eq!(told.len(), 1, "a plain notice is never a card of its own: {told:?}");
-    let Told::More { title, body, supersedes, .. } = &told[0] else { panic!() };
-    assert_eq!((title.as_str(), supersedes), ("4 more mails I could not judge", &None));
-    assert!(!body.contains("silence"));
-    // Two newsletters later, the same card says so at its foot, in place.
-    let q = Fake::new().says(r#"{"asks":"nothing","sure":1}"#);
-    put(&c, vec![sig("n1", "gn1", Sender::Stranger), sig("n2", "gn2", Sender::Stranger)]);
-    let told = round(&mem, &c, &q, noon() + 60.0);
-    let Some(Told::More { title, body, supersedes, id }) = told.last() else { panic!("{told:?}") };
-    assert_eq!(title, "4 more mails I could not judge");
-    assert!(body.ends_with("2 mails let go in silence today."), "{body}");
-    assert!(supersedes.is_some() && supersedes.as_ref() != Some(id));
-    // Nothing changed: nothing is said again.
-    assert!(round(&mem, &c, &q, noon() + 120.0).is_empty());
-}
-
-#[test]
-fn what_was_let_go_is_told_alone_when_that_is_all_there_is() {
-    let c = db();
-    let (mem, p) = (Memory::new(), Fake::new().says(r#"{"asks":"nothing","sure":1}"#));
-    put(&c, vec![sig("n1", "g1", Sender::Stranger), sig("n2", "g2", Sender::Stranger)]);
-    let told = round(&mem, &c, &p, noon());
-    assert!(matches!(told.as_slice(), [Told::More { title, .. }] if title == "2 mails let go in silence today"), "{told:?}");
-}
-
-#[test]
-fn the_limits_are_the_days_and_a_restart_and_midnight_are_both_seen() {
-    let c = db();
-    let p = Fake::new();
-    let first = Memory::new();
-    put(&c, (0..5).map(|i| sig(&format!("a{i}"), &format!("ga{i}"), Sender::Stranger)).collect());
-    let told = round(&first, &c, &p, noon());
-    assert_eq!(cards(&told).len(), 3);
-    // A restart in the same day: the count is in the database, so three are not three more.
-    let second = Memory::new();
-    put(&c, (0..3).map(|i| sig(&format!("b{i}"), &format!("gb{i}"), Sender::Stranger)).collect());
-    let told = round(&second, &c, &p, noon() + 600.0);
-    assert!(cards(&told).is_empty(), "{told:?}");
-    assert!(matches!(told.as_slice(), [Told::More { title, supersedes: Some(_), .. }] if title == "5 more mails"), "{told:?}");
-    // After midnight the day is new: three cards again, and a summary of its own, not the old one's.
-    let (_, start) = day_of(noon());
-    let tomorrow = start + 86_400.0 + 3600.0;
-    put(&c, (0..4).map(|i| sig(&format!("c{i}"), &format!("gc{i}"), Sender::Stranger)).collect());
-    let told = round(&Memory::new(), &c, &p, tomorrow);
-    assert_eq!(cards(&told).len(), 3, "{told:?}");
-    let Some(Told::More { title, supersedes, .. }) = told.last() else { panic!("{told:?}") };
-    assert_eq!((title.as_str(), supersedes), ("1 more mail", &None));
-}
-
-#[test]
-fn two_mails_in_one_thread_are_one_entry_and_one_card_showing_the_newest() {
-    let c = db();
-    let (mem, p) = (Memory::new(), Fake::new());
-    put(&c, vec![sig("a", "g1", Sender::Known), sig("b", "g1", Sender::Known)]);
-    let told = round(&mem, &c, &p, noon());
-    assert_eq!(cards(&told).len(), 1, "{told:?}");
-    assert_eq!(c.query_row::<i64, _, _>("SELECT COUNT(*) FROM agenda", [], |r| r.get(0)).unwrap(), 1);
-    // A later mail of the thread is news: a card of its own, in the old one's place (round 2).
-    put(&c, vec![sig("c", "g1", Sender::Known)]);
-    let later = round(&mem, &c, &p, noon() + 60.0);
-    let [Told::Card { id, supersedes, .. }] = cards(&later)[..] else { panic!("{later:?}") };
-    assert_eq!(supersedes.as_deref(), Some(told[0].id()));
-    assert_ne!(id, told[0].id());
 }
 
 // ---- no word of a mail ------------------------------------------------------------------------------
@@ -637,24 +526,24 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     p.script("d", vec![Text::Mail { subject: MARK.into(), body: MARK.into(), cut: false }]);
     p.answers(vec![Ans::Said(format!("not json {MARK}")), Ans::Failed]);
     let log = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let mut told = Vec::new();
+    let mut w = Wanted::default();
     tracing::subscriber::with_default(log_all(log.clone()), || {
         for n in 0..8 {
-            told.extend(round(&mem, &c, &p, noon() + n as f64));
+            w = round(&mem, &c, &p, noon() + n as f64);
         }
         // A pass that is stopped in the middle, and one whose answer is late.
         p.may_for.store(2, Ordering::SeqCst);
         pass(&mem, &p);
     });
-    assert!(!told.is_empty());
+    assert!(!w.cards.is_empty());
     assert!(p.asked.lock().unwrap().iter().any(|q| q.contains(MARK)), "the model is asked about it: that is the one place");
     let logged = String::from_utf8(log.lock().unwrap().clone()).unwrap();
     assert!(!logged.contains(MARK), "the log: {logged}");
-    assert!(!format!("{told:?}").contains(MARK), "the results: {told:?}");
+    assert!(!format!("{w:?} {}", super::sync::params(&w)).contains(MARK), "the results: {w:?}");
     let tables = everything(&c);
     assert!(!tables.contains(MARK), "the tables: {tables}");
     assert!(!tables.contains("86.40") || tables.contains("A bill"), "only the sentence made here may hold a sum");
-    assert!(told.iter().any(|t| matches!(t, Told::Card { title, .. } if title.starts_with("A bill of 86.40"))), "the sum is written again by plain code: {told:?}");
+    assert!(w.cards.iter().any(|k| k.title.starts_with("A bill of 86.40")), "the sum is written again by plain code: {w:?}");
 }
 
 // ---- the buttons ------------------------------------------------------------------------------------
@@ -664,19 +553,19 @@ fn what_the_person_presses_on_a_card_is_written_to_its_entry_and_only_a_mail_car
     let c = db();
     let (mem, p) = (Memory::new(), Fake::new());
     put(&c, vec![sig("a", "g1", Sender::Known), sig("b", "g2", Sender::Known)]);
-    let told = round(&mem, &c, &p, noon());
-    let thread = |g: &str| card_key(&entry(&c, g).source_id);
-    assert_eq!(cards(&told).len(), 2);
+    let w = round(&mem, &c, &p, noon());
+    assert_eq!(w.cards.len(), 2);
     // Open Email: the person has it in hand now.
-    assert!(pressed(&c, &thread("g1"), Pressed::Opened, noon() + 5.0));
+    assert!(pressed(&c, &thread(&c, "g1"), Pressed::Opened, noon() + 5.0));
     assert_eq!(entry(&c, "g1").state, State::Done);
     // Not now: it leaves the ranking for a while and counts as waved away; it is not closed.
-    assert!(pressed(&c, &thread("g2"), Pressed::NotNow, noon() + 5.0));
+    assert!(pressed(&c, &thread(&c, "g2"), Pressed::NotNow, noon() + 5.0));
     let e = entry(&c, "g2");
     assert_eq!((e.state, e.dismiss_count, e.snoozed_until), (State::WaitingPerson, 1, noon() + 5.0 + DISMISS_HOLD_SECS));
+    assert!(wanted(&c, noon() + 6.0, RUN, false).cards.is_empty(), "both are dealt with: nothing is wanted");
     // A key that is no card's, a card pressed twice, and an entry that is not a mail's.
     assert!(!pressed(&c, "0000", Pressed::Opened, noon()));
-    assert!(!pressed(&c, &thread("g1"), Pressed::NotNow, noon() + 6.0), "closed already");
+    assert!(!pressed(&c, &thread(&c, "g1"), Pressed::NotNow, noon() + 6.0), "closed already");
     assert!(!pressed(&c, "../../etc", Pressed::Opened, noon()));
     let other = store::NewEntry {
         source: "test",
@@ -697,4 +586,12 @@ fn what_the_person_presses_on_a_card_is_written_to_its_entry_and_only_a_mail_car
     assert_eq!(store::find(&c, "test", "notes-entry").unwrap().unwrap().state, State::Open);
 }
 
-mod round2;
+#[test]
+fn a_press_on_a_card_finds_its_thread_by_the_cards_id() {
+    let key = card_key("mail/acct/x");
+    assert_eq!(thread_of(&format!("{key}-0123456789ab")).as_deref(), Some(key.as_str()));
+    assert_eq!(thread_of(&format!("{key}-1")).as_deref(), Some(key.as_str()));
+    for bad in ["", "-1", &key, &format!("{key}-"), &format!("{key}-xyz"), "../etc-1", &format!("{key}0-1"), &format!("{key}-{}", "a".repeat(17))] {
+        assert_eq!(thread_of(bad), None, "{bad}");
+    }
+}
