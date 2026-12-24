@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 import support
@@ -289,6 +290,40 @@ class Prompt(Rig):
         self.assertIn("ask which, naming both, before acting", text)
         for gone in ("consolidat", "improves its own", "while you are away"):
             self.assertNotIn(gone, text)
+
+    def test_the_beginning_is_called_fixed_and_is(self):
+        mind = self.front()
+        for n, text in enumerate(("my dentist is Asha", "and what is on tomorrow")):
+            turn, _ = self.turn(text, context='{"time": "09:4%d", "notes": ["export finished"]}' % n)
+            mind.answer(turn)
+        firsts = [r["messages"][0] for r in self.provider.requests]
+        self.assertEqual({m["content"] for m in firsts}, {yantrik_mind.system_text()}, "nothing of the person's in it")
+        self.assertTrue(all(sum(m["role"] == "system" for m in r["messages"]) == 1 for r in self.provider.requests))
+        self.assertTrue(all(h["X-Yantrik-Beginning"] == "fixed" for h in self.provider.headers))
+
+    def test_every_act_the_prompt_names_is_one_the_apps_have_with_those_arguments(self):
+        # Told and not looked up (DAY_AND_NOTES), so a renamed action must fail here and not on a desktop.
+        root = Path(__file__).resolve().parents[2]
+        read = lambda *names: "".join((root / n).read_text(encoding="utf-8") for n in names)
+        calendar = read("apps/calendar/src/intents/reading.rs", "apps/calendar/src/intents/writing.rs")
+        notes = read("apps/notes/src/intents/library.rs", "apps/notes/src/intents/writing.rs")
+        shell = read("crates/yantrik-ui/src/control_files.rs")
+        for source, acts, arguments in (
+                (calendar, ("events_between", "update_event", "update_own_event"), ("from", "to", "id", "title", "date", "time", "duration_min")),
+                (notes, ("read_notes", "open_note", "append"), ("query", "title", "text")),
+                (shell, ("files_new_file", "files_new_folder"), ("path",))):
+            for act in acts:
+                self.assertIn(act, yantrik_mind.DAY_AND_NOTES)
+                self.assertIn('"%s"' % act, source)
+            for argument in arguments:
+                self.assertIn(argument, yantrik_mind.DAY_AND_NOTES)
+                self.assertRegex(source, r'(Param::[a-z]+|arg)\(\s*"%s"' % argument)
+        self.assertIn('"id": e.id', read("apps/calendar/src/views/range.rs"), "each event with its id")
+        text = yantrik_mind.system_text()
+        self.assertIn("\n- " + yantrik_mind.DAY_AND_NOTES + "\n" + yantrik_mind.OPEN_RULE + "\n" + yantrik_mind.DATE_RULE + "\n- ", text)
+        # The words the rule leans on are the ones the desktop says.
+        self.assertIn("NOT ON THE PERSON'S SCREEN", yantrik_mind.OPEN_RULE)
+        self.assertIn("NOT ON THE PERSON'S SCREEN", read("crates/yantrik-ipc-contracts/src/window_note.rs"))
 
 
 class Model(Rig):
