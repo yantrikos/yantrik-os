@@ -413,7 +413,7 @@ fn a_mail_is_fresh_until_a_pass_has_tried_it() {
     let c = db();
     let (mem, p) = (Memory::new(), Fake::new());
     assert!(!mem.fresh(), "nothing is listed");
-    put(&c, vec![sig("m1", "g1", Sender::Correspondent)]);
+    put(&c, vec![sig("m1", "g1", Sender::Known)]);
     turn(&mem, &c, noon());
     assert!(mem.fresh());
     // Stopped by the lock or Private mode: it was not tried.
@@ -427,7 +427,7 @@ fn a_mail_is_fresh_until_a_pass_has_tried_it() {
     turn(&mem, &c, noon());
     assert!(!mem.fresh() && mem.held().0 == 1);
     // Another one comes: that one is new.
-    put(&c, vec![sig("m2", "g2", Sender::Correspondent)]);
+    put(&c, vec![sig("m2", "g2", Sender::Known)]);
     turn(&mem, &c, noon());
     assert!(mem.fresh());
     pass(&mem, &p);
