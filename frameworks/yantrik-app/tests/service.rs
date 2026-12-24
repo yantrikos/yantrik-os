@@ -141,6 +141,13 @@ impl App for Service {
             })
             .reply(|m: &Model| json!({ "notes": m.notes.len() })),
         );
+        table.add(
+            Intent::new(Action::new("add_and_wait", "Add a note, answered when it settles").arg(Param::text("text")), |a| {
+                Ok(Command::Add(a.text("text")?.to_string()))
+            })
+            .settles(yantrik_app::intents::Settle::Explicit { within: Duration::from_secs(2) })
+            .reply(|m: &Model| json!({ "notes": m.notes.len() })),
+        );
     }
 
     fn render(ui: &ServiceWin, _: WindowId, m: &Model, _: &Changed) {
@@ -469,4 +476,59 @@ fn an_agents_act_opens_no_window_during_a_linger_either() {
     assert!(app.lingering());
     app.launch_again().unwrap();
     assert_eq!(app.windows(), vec![WindowId::PRIMARY], "the person's launch is the way back");
+}
+
+// ── #1928: an app with no window says so ─────────────────────────────────────────────────────────
+
+const NO_WINDOW: &str = "no window of this app is on screen";
+
+fn says_no_window(answer: &serde_json::Value) -> bool {
+    answer["no_window"].as_str().is_some_and(|line| line.starts_with(NO_WINDOW))
+}
+
+/// An act on an instance with no window is answered with the one line, whoever asks and however
+/// the act settles; describe carries it too. One with a window carries neither.
+#[test]
+fn a_windowless_apps_answers_and_describe_carry_the_line_and_one_with_a_window_does_not() {
+    let app = TestApp::<Service>::start_service();
+    let added = app.act("add", json!({ "text": "x" })).unwrap().settle().unwrap();
+    assert!(says_no_window(&added), "an act: {added}");
+    assert_eq!(added["notes"], 2, "the answer is otherwise what it was");
+    let agent = app.act_as(yantrik_testing::Call::new("add", json!({ "text": "y" })).as_agent("agent-1")).unwrap().settle().unwrap();
+    assert!(says_no_window(&agent), "an agent's act: {agent}");
+    let line = agent["no_window"].as_str().unwrap();
+    assert!(line.contains("service-test"), "it names the app to put on screen: {line}");
+    assert!(!line.contains('\n'), "one line: {line}");
+    assert!(says_no_window(&app.describe_as_agent("agent-1")["state"]), "describe: {}", app.describe());
+    let head = |app: &TestApp<Service>| app.describe_as_agent("agent-1")["summary"].as_str().unwrap().to_string();
+    assert!(head(&app).starts_with("NOT ON THE PERSON'S SCREEN (`open_app` with name `service-test` shows it). "), "{}", head(&app));
+
+    app.launch_again().expect("the person's launch");
+    let with_window = app.act("add", json!({ "text": "z" })).unwrap().settle().unwrap();
+    assert!(with_window.get("no_window").is_none(), "a window is on screen: {with_window}");
+    assert!(app.describe_as_agent("agent-1")["state"].get("no_window").is_none());
+    assert!(!head(&app).contains("SCREEN"), "{}", head(&app));
+
+    // The window closes and the instance stays for the agent: the line is back.
+    app.close_requested(WindowId::PRIMARY);
+    assert!(says_no_window(&app.act("add", json!({ "text": "w" })).unwrap().settle().unwrap()));
+}
+
+#[test]
+fn the_line_rides_an_answer_that_settles_later_too() {
+    let app = TestApp::<Service>::start_service();
+    let waited = app.act("add_and_wait", json!({ "text": "x" })).unwrap().settle().unwrap();
+    assert!(says_no_window(&waited), "{waited}");
+    app.launch_again().unwrap();
+    let waited = app.act("add_and_wait", json!({ "text": "y" })).unwrap().settle().unwrap();
+    assert!(waited.get("no_window").is_none(), "{waited}");
+}
+
+/// A person who started the app has a window; nothing is said to them or to a mind.
+#[test]
+fn an_app_the_person_started_says_nothing_of_windows() {
+    let app = TestApp::<Service>::start();
+    let answer = app.act("add", json!({ "text": "x" })).unwrap().settle().unwrap();
+    assert!(answer.get("no_window").is_none(), "{answer}");
+    assert!(app.describe()["state"].get("no_window").is_none());
 }

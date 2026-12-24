@@ -16,9 +16,9 @@ use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use super::mail;
 use super::take::migrate;
 
-/// The entries the person was never shown and never acted on (today: all of the mail producer's).
-/// Used verbatim by [`count_unseen`] and [`remove_unseen`].
-pub const UNSEEN: &str = "source = 'mail' AND kind = 'mail' AND state = 'waiting_model' AND is_open = 1 AND closed_by IS NULL \
+/// The entries the person was never shown and never acted on: not judged yet, or judged worth telling
+/// and not told. Used verbatim by [`count_unseen`] and [`remove_unseen`].
+pub const UNSEEN: &str = "source = 'mail' AND kind = 'mail' AND state IN ('waiting_model', 'waiting_person') AND is_open = 1 AND closed_by IS NULL \
      AND surface_count = 0 AND dismiss_count = 0 AND snoozed_until = 0 AND source_hold = 0";
 
 /// How many entries (one per group, not per mail) [`UNSEEN`] matches now.
@@ -36,15 +36,18 @@ pub fn count_unseen(conn: &Connection) -> rusqlite::Result<usize> {
 pub fn remove_unseen(conn: &Connection, namespace_prefix: &str) -> rusqlite::Result<usize> {
     migrate(conn)?;
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let entries: Vec<(i64, String)> = {
-        let mut st = tx.prepare(&format!("SELECT id, source_id FROM agenda WHERE {UNSEEN}"))?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
+    let mut entries: Vec<(i64, String, &str)> = Vec::new();
+    // What the judge let go in silence goes too. It is not counted: it was never a note to the person.
+    let let_go = format!("{} AND surface_count = 0 AND dismiss_count = 0", crate::judge::let_go_entry("agenda"));
+    for which in [UNSEEN, let_go.as_str()] {
+        let mut st = tx.prepare(&format!("SELECT id, source_id FROM agenda WHERE {which}"))?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, which)))?;
+        entries.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+    }
     let mut removed = 0;
-    for (id, source_id) in entries {
+    for (id, source_id, which) in entries {
         // The predicate again, on the row itself: only an entry this delete took is counted.
-        let gone = tx.execute(&format!("DELETE FROM agenda WHERE id = ?1 AND {UNSEEN}"), params![id])?;
+        let gone = tx.execute(&format!("DELETE FROM agenda WHERE id = ?1 AND {which}"), params![id])?;
         if gone == 0 {
             continue;
         }
@@ -54,7 +57,7 @@ pub fn remove_unseen(conn: &Connection, namespace_prefix: &str) -> rusqlite::Res
             params![mail::SOURCE, source_id],
         )?;
         tx.execute("DELETE FROM agenda_evidence WHERE source = ?1 AND source_id = ?2", params![mail::SOURCE, source_id])?;
-        removed += 1;
+        removed += usize::from(which == UNSEEN);
     }
     tx.execute(
         "DELETE FROM signals_taken WHERE substr(namespace, 1, length(?1)) = ?1 AND NOT EXISTS \

@@ -197,6 +197,10 @@ pub fn fetch_body(
     let body = msg.body()
         .ok_or("No body in message")?;
 
+    // This runs in the desktop's own process: a mail that ends the parser would end the desktop.
+    if yantrik_email_text::too_many_parts(body) {
+        return Err("This mail has too many parts to be opened safely".into());
+    }
     // Parse MIME and extract text
     match mailparse::parse_mail(body) {
         Ok(parsed) => Ok(extract_text_from_mime(&parsed)),

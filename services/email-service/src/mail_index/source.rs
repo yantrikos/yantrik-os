@@ -1,6 +1,7 @@
 //! The seam between the adapter and a mail server: what a sync needs, and nothing it could act
 //! with. A fake of [`MailSource`] stands in for IMAP in tests; [`ImapConnector`] is the real one.
-//! Everything here only reads: headers are fetched with PEEK, and no body is ever requested.
+//! Everything here only reads, and with PEEK, so a mail stays unread. A sync asks for headers alone; a
+//! body is asked for by [`MailSource::raw`] and nothing else.
 
 use super::paging::{page_below, page_between, Fetched, Reader};
 use crate::accounts::Account;
@@ -63,6 +64,8 @@ pub trait MailSource {
     fn before(&mut self, uid: u32, count: u32) -> Result<Vec<Header>, String>;
     /// The Sent mailbox's name, when the account has one.
     fn sent_mailbox(&mut self) -> Result<Option<String>, String>;
+    /// The first `most` bytes of one message of the selected mailbox; none when it is not there.
+    fn raw(&mut self, uid: u32, most: u32) -> Result<Option<Vec<u8>>, String>;
 }
 
 pub trait Connector: Send + Sync {
@@ -308,6 +311,12 @@ impl MailSource for ImapSource {
             }
         }
         Ok(None)
+    }
+
+    fn raw(&mut self, uid: u32, most: u32) -> Result<Option<Vec<u8>>, String> {
+        let got = self.session.uid_fetch(uid.to_string(), format!("(UID BODY.PEEK[]<0.{most}>)")).map_err(|e| format!("IMAP FETCH failed: {e}"))?;
+        // The server may volunteer records for others: only this one's counts.
+        Ok(got.iter().find(|m| m.uid == Some(uid)).and_then(|m| m.body()).map(|b| b[..b.len().min(most as usize)].to_vec()))
     }
 }
 
