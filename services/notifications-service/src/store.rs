@@ -162,6 +162,11 @@ pub(crate) struct Sidecar {
     orphans: Vec<(String, SidecarNotice)>,
     #[serde(default)]
     mail: MailState,
+    /// The mail cards, whole. Never in the main file, with a mark in this one that they are mail: when the two
+    /// files disagreed (a full disk, a power cut, a damaged sidecar), a card came back as a plain notification,
+    /// which Off never took away and a mind could read (review of #1940).
+    #[serde(default)]
+    mail_cards: Vec<Notification>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,9 +185,9 @@ impl OnDisk {
     /// The two files' contents: the main file with no notice in it, and the sidecar.
     fn split(&self) -> (MainFile, Sidecar) {
         let mut notices = std::collections::BTreeMap::new();
-        let notifications = self
-            .notifications
-            .iter()
+        let (mail_cards, others): (Vec<&Notification>, Vec<&Notification>) = self.notifications.iter().partition(|n| is_mail(n));
+        let notifications = others
+            .into_iter()
             .map(|n| {
                 let mut plain = n.clone();
                 if let Some(record) = plain.notice.take() {
@@ -202,6 +207,7 @@ impl OnDisk {
             bindings: self.bindings.clone(),
             orphans: self.orphans.clone(),
             mail: self.mail.clone(),
+            mail_cards: mail_cards.into_iter().cloned().collect(),
         };
         (main, sidecar)
     }
@@ -221,6 +227,19 @@ impl OnDisk {
                 }
             }
         }
+        let number = |n: &Notification| n.id.parse::<u64>().unwrap_or(0);
+        for card in sidecar.mail_cards.into_iter().filter(is_mail) {
+            // One whose id something else has by now is not put back: the shell asks for its set again.
+            if self.notifications.iter().any(|n| n.id == card.id) {
+                continue;
+            }
+            // This file is written first, so it can be ahead of the main one.
+            self.next_id = self.next_id.max(number(&card) + 1);
+            self.revision = self.revision.max(card.revision);
+            let at = self.notifications.iter().position(|n| number(n) > number(&card)).unwrap_or(self.notifications.len());
+            self.notifications.insert(at, card);
+        }
+        self.removed_floor = self.revision;
         self.budget = sidecar.budget;
         self.initiative = sidecar.initiative;
         self.feedback_queue = sidecar.feedback_queue;
@@ -907,13 +926,18 @@ impl Store {
     }
 }
 
-/// `n` as `desktop` or any other caller may read it: the person's feedback on a mind's notice goes
-/// only to the harness that sent it, and a card's evidence and button are for the person's eyes on
-/// the desktop.
 fn is_mail_notice(c: &notice::Notice) -> bool {
     c.harness.id == notice::OS_HARNESS && crate::mail_notice::is_mail_card(&c.notice_id)
 }
 
+/// Whether `n` is one of the OS's cards of the person's mail.
+fn is_mail(n: &Notification) -> bool {
+    n.notice.as_ref().is_some_and(is_mail_notice)
+}
+
+/// `n` as `desktop` or any other caller may read it: the person's feedback on a mind's notice goes
+/// only to the harness that sent it, and a card's evidence and button are for the person's eyes on
+/// the desktop.
 fn redacted(mut n: Notification, desktop: bool) -> Notification {
     if let (false, Some(record)) = (desktop, n.notice.as_mut()) {
         record.feedback.clear();
@@ -921,7 +945,7 @@ fn redacted(mut n: Notification, desktop: bool) -> Notification {
         record.action = None;
         // A card of the person's mail says who wrote and what they want. A mind reads that the card exists,
         // and nothing it says (#1828).
-        if record.harness.id == yantrik_ipc_contracts::notifications::notice::OS_HARNESS && crate::mail_notice::is_mail_card(&record.notice_id) {
+        if is_mail_notice(record) {
             record.why = "A mail card.".to_string();
             // Not its thread (the id), not what was granted or became of it.
             record.notice_id = "mail".to_string();
@@ -1043,7 +1067,8 @@ pub(crate) fn prune(state: &mut OnDisk, archive_path: &Path) {
 
     let archived = archive::append(
         archive_path,
-        state.notifications.iter().filter(|n| n.notice.is_some() && leaving.contains(&n.id)),
+        // A mail card is never archived: it simply goes.
+        state.notifications.iter().filter(|n| n.notice.is_some() && !is_mail(n) && leaving.contains(&n.id)),
     );
     if let Err(e) = &archived {
         tracing::warn!(path = %archive_path.display(), error = %e, "cannot archive notices; they stay in the live store");
@@ -1052,7 +1077,7 @@ pub(crate) fn prune(state: &mut OnDisk, archive_path: &Path) {
     state.notifications.retain(|n| {
         let goes = leaving.contains(&n.id);
         // A notice leaves only once the archive holds it.
-        let stays = !goes || (n.notice.is_some() && archived.is_err());
+        let stays = !goes || (n.notice.is_some() && !is_mail(n) && archived.is_err());
         if !stays {
             went.push(n.id.clone());
         }

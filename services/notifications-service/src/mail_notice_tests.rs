@@ -341,15 +341,113 @@ fn the_services_answer_to_a_mind_is_a_count_of_mail_cards_and_nothing_they_say()
     let store = Arc::new(test_store());
     let handler = crate::NotificationsHandler::new(store.clone(), Arc::new(crate::freedesktop::Link::new()));
     send(&store, set(vec![card(1, "aa", true)], None));
-    for answer in [handler.handle(LIST, json!({})).unwrap(), handler.handle(SINCE, json!({ "revision": 0 })).unwrap()] {
+    let described = handler.handle("app.describe", json!({})).unwrap();
+    assert_eq!(described["state"]["count"], 1, "{described}");
+    for answer in [handler.handle(LIST, json!({})).unwrap(), handler.handle(SINCE, json!({ "revision": 0 })).unwrap(), described] {
         let text = answer.to_string();
-        assert!(text.contains("\"mail\""), "the card is counted: {text}");
+        assert!(text.contains("A mail"), "the card is counted: {text}");
         assert!(!text.contains(&key(1)), "not its thread: {text}");
         assert!(!text.contains("SECRET"), "{text}");
     }
     // A mind cannot post one, whoever it says it is.
     assert!(handler.handle(NOTICE_MAIL, set(vec![card(9, "aa", true)], None)).is_err(), "the desktop's own");
     assert_eq!(shown(&store).len(), 1);
+}
+
+fn texts_beside(store: &std::path::Path) -> Vec<(String, String)> {
+    let stem = store.file_stem().unwrap().to_string_lossy().to_string();
+    let files = std::fs::read_dir(store.parent().unwrap()).unwrap().flatten();
+    files.filter(|f| f.file_name().to_string_lossy().starts_with(&stem)).map(|f| (f.file_name().to_string_lossy().to_string(), std::fs::read_to_string(f.path()).unwrap_or_default())).collect()
+}
+
+/// Review of round 4: the store is two files, and whatever becomes of one of them, no card comes back as a plain
+/// notification that Off does not take away and a mind can read.
+#[test]
+fn one_file_without_the_other_never_leaves_a_mails_words_behind() {
+    let sidecar = |p: &std::path::Path| crate::store::sidecar_path(p);
+    let two = || {
+        let store = test_store();
+        store.add_os_notice("Yantrik", json!({ "notice_id": "other-1", "family": "discovery", "title": "A reminder", "why": "You set it.", "attention": "inbox" }));
+        assert_eq!(send(&store, set(vec![card(1, "aa", false)], Some(summary("cc"))))["complete"], true);
+        let path = store.path_for_tests();
+        (store, path)
+    };
+    let nothing_left = |path: std::path::PathBuf, case: &str| {
+        let again = Store::open(path);
+        assert_eq!(send(&again, set(vec![], None))["complete"], true, "{case}");
+        let left: Vec<String> = again.list().into_iter().map(|n| n.title).collect();
+        assert!(!format!("{left:?}").contains("SECRET"), "{case}: {left:?}");
+        left
+    };
+
+    // The words are in one file only.
+    let (_store, path) = two();
+    let main = std::fs::read_to_string(&path).unwrap();
+    assert!(!main.contains("SECRET") && main.contains("A reminder"), "{main}");
+    assert!(std::fs::read_to_string(sidecar(&path)).unwrap().contains("SECRET-TITLE"));
+
+    // At Off the sidecar is written and the main file is not: the disk is full, or the power goes.
+    let (store, path) = two();
+    let old_main = std::fs::read(&path).unwrap();
+    send(&store, set(vec![], None));
+    drop(store);
+    std::fs::write(&path, old_main).unwrap();
+    assert_eq!(nothing_left(path, "an old main file"), ["A reminder"]);
+
+    // A card is being added when the power goes: the sidecar has it, the main file was never written.
+    let (store, path) = two();
+    let old_main = std::fs::read(&path).unwrap();
+    send(&store, set(vec![card(2, "bb", false)], None));
+    drop(store);
+    std::fs::write(&path, old_main).unwrap();
+    let again = Store::open(path.clone());
+    let one = again.add_os_notice("Yantrik", json!({ "notice_id": "other-2", "family": "discovery", "title": "Another", "why": "w", "attention": "inbox" }));
+    assert!(one.get("refused").is_none(), "{one}");
+    let mut ids: Vec<String> = again.list().into_iter().map(|n| n.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), again.list().len(), "no id twice");
+    drop(again);
+    nothing_left(path.clone(), "a new sidecar");
+
+    // The sidecar is damaged, or gone.
+    let (store, path) = two();
+    drop(store);
+    std::fs::write(sidecar(&path), "{ not json").unwrap();
+    assert_eq!(nothing_left(path, "a damaged sidecar"), ["A reminder"]);
+    let (store, path) = two();
+    drop(store);
+    std::fs::remove_file(sidecar(&path)).unwrap();
+    assert_eq!(nothing_left(path.clone(), "no sidecar"), ["A reminder"]);
+    assert!(texts_beside(&path).iter().all(|(_, t)| !t.contains("SECRET")));
+}
+
+#[test]
+fn the_cards_come_back_after_a_restart_in_their_place() {
+    let store = test_store();
+    send(&store, set(vec![card(1, "aa", false)], None));
+    store.add_os_notice("Yantrik", json!({ "notice_id": "other-1", "family": "discovery", "title": "A reminder", "why": "You set it.", "attention": "inbox" }));
+    send(&store, set(vec![card(1, "aa", false), card(2, "bb", false)], None));
+    let before = serde_json::to_value(store.list()).unwrap();
+    let path = store.path_for_tests();
+    drop(store);
+    assert_eq!(serde_json::to_value(Store::open(path).list()).unwrap(), before);
+}
+
+#[test]
+fn an_old_card_goes_without_a_line_in_the_archive() {
+    let store = test_store();
+    send(&store, set(vec![card(1, "aa", false)], None));
+    let archive = std::env::temp_dir().join(format!("mail-notice-archive-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&archive);
+    let mut state = store.lock();
+    for n in state.notifications.iter_mut() {
+        n.dismissed = true;
+        n.created_at = "2020-01-01T00:00:00Z".to_string();
+    }
+    crate::store::prune(&mut state, &archive);
+    assert!(state.notifications.is_empty());
+    assert!(!archive.exists(), "nothing of it is written anywhere");
 }
 
 #[test]
