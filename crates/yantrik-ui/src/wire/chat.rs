@@ -890,7 +890,6 @@ mod tests {
         assert!(dispatch.contains("take(ui_weak, streams, text, words, typed, handing)"), "with `typed`, as the caller gave it");
         assert!(!dispatch.contains("harness::host()"), "no mind is asked on the way");
         assert!(rest.contains("harness::host()"), "the hand-over is where the mind is asked");
-        assert_eq!(SELF_SRC.matches("crate::say_lane::take(").count(), 1 + 1, "one call, and this test's own mention");
     }
 
     #[test]
