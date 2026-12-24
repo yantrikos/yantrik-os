@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// What a person reads.
-pub const SAYS: &str = "You're offline, so Yantrik Mind can't answer. It will work again when the network is back.";
+pub const SAYS: &str = "You're offline, and this model needs the internet. It will work again when the network is back.";
 
 /// Added, when the desktop does plain commands with no mind.
 pub const PLAIN_COMMANDS: &str = "Plain commands like \"volume 30\" still work.";
@@ -120,10 +120,10 @@ mod tests {
     #[test]
     fn the_sentence_is_said_for_a_model_on_the_internet_with_the_network_out_and_not_otherwise() {
         let far = "https://api.groq.com/openai/v1";
-        assert_eq!(sentence(true, far, false).as_deref(), Some("You're offline, so Yantrik Mind can't answer. It will work again when the network is back."));
+        assert_eq!(sentence(true, far, false).as_deref(), Some("You're offline, and this model needs the internet. It will work again when the network is back."));
         assert_eq!(
             sentence(true, far, true).as_deref(),
-            Some("You're offline, so Yantrik Mind can't answer. It will work again when the network is back. Plain commands like \"volume 30\" still work.")
+            Some("You're offline, and this model needs the internet. It will work again when the network is back. Plain commands like \"volume 30\" still work.")
         );
         assert_eq!(sentence(false, far, true), None, "online, or not yet read: the failure is about something else");
         assert_eq!(sentence(true, "http://127.0.0.1:11434/v1", true), None, "a model on this machine does not need the network");

@@ -30,7 +30,7 @@ def frame(delta):
 
 DONE = "data: [DONE]\n\n"
 
-OFFLINE_SAYS = "You're offline, so Yantrik Mind can't answer. It will work again when the network is back."
+OFFLINE_SAYS = "You're offline, and this model needs the internet. It will work again when the network is back."
 
 
 class _Chat(BaseHTTPRequestHandler):
