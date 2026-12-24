@@ -105,6 +105,8 @@ struct Inner {
     model: HashMap<String, u8>,
     /// The mails a model failed to answer, or was missing for: they wait, and are tried again each pass.
     down: HashSet<String>,
+    /// The listed mails a pass has tried in this run, whatever came of it: the next try is after the next sync.
+    tried: HashSet<String>,
     /// No model at home may read mail (what the last pass found).
     no_model: bool,
     /// Reads that panicked in this run: counted, never described.
@@ -145,6 +147,12 @@ impl Memory {
     pub fn no_model(&self) -> bool {
         let g = self.lock();
         g.no_model && !g.list.is_empty()
+    }
+
+    /// A mail is listed that no pass has tried yet: it should be read now, and not after the next sync.
+    pub fn fresh(&self) -> bool {
+        let g = self.lock();
+        g.list.iter().any(|w| !g.tried.contains(&w.identity) && !g.kept.contains_key(&w.identity))
     }
 
     /// How many reads panicked in this run. A number, nothing of the panic.
@@ -232,6 +240,7 @@ pub fn turn_for(mem: &Memory, run: u64, generation: u64, conn: &Connection, now:
     held.server.retain(|id, _| there.contains(id.as_str()));
     held.model.retain(|id, _| there.contains(id.as_str()));
     held.down.retain(|id| there.contains(id.as_str()));
+    held.tried.retain(|id| there.contains(id.as_str()));
     // With no model at home to read them, what waits is counted on the summary.
     let no_model = held.no_model && !list.is_empty();
     held.list = list;
@@ -328,6 +337,7 @@ struct Found {
     server_failed: Vec<String>,
     unusable: Vec<String>,
     down: Vec<String>,
+    tried: Vec<String>,
     panics: u32,
     no_model: Option<bool>,
 }
@@ -357,10 +367,11 @@ pub fn work_for(mem: &Memory, run: u64, ports: &dyn Ports) {
     if !ports.model() {
         // No model at home may read mail: the mails stay unjudged, so that they are judged when one is there.
         found.no_model = Some(true);
+        found.tried = todo;
         return end_pass(mem, run, found);
     }
     found.no_model = Some(false);
-    for identity in todo {
+    for identity in todo.iter().cloned() {
         if ports.late(started) {
             break;
         }
@@ -377,6 +388,7 @@ pub fn work_for(mem: &Memory, run: u64, ports: &dyn Ports) {
         };
         found.server_failed.extend(server_failed);
         found.unusable.extend(unusable);
+        found.tried.push(identity.clone());
         match step {
             Step::Done(k) => found.done.push((identity, k)),
             Step::Later => {}
@@ -385,6 +397,7 @@ pub fn work_for(mem: &Memory, run: u64, ports: &dyn Ports) {
             Step::Stop => return,
             Step::NoModel => {
                 found.no_model = Some(true);
+                found.tried = todo.clone();
                 break;
             }
         }
@@ -402,6 +415,7 @@ fn end_pass(mem: &Memory, run: u64, found: Found) {
         held.no_model = none;
     }
     held.panics += found.panics;
+    held.tried.extend(found.tried);
     for id in found.server_failed {
         let n = held.server.entry(id.clone()).or_insert(0);
         *n += 1;

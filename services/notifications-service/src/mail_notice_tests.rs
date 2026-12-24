@@ -253,7 +253,9 @@ fn what_a_restart_forgets_is_said_and_not_pretended() {
     let before = one.since_for(0, true).revision;
     let two = Store::open(path);
     assert!(two.since_for(before.saturating_sub(1), true).reset, "removals before this start are not remembered");
-    assert_eq!(two.since_for(before, true).reset, false);
+    assert!(two.since_for(before, true).reset, "a desktop that was up all the while reads everything anew");
+    let now = two.since_for(0, true).revision;
+    assert!(!two.since_for(now, true).reset, "once");
     let _ = revision;
 }
 

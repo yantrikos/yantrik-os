@@ -168,7 +168,7 @@ impl Clock {
         st.on && st.epoch == epoch
     }
 
-    /// The worker has listed the mails of a pump: they are read now, and not at the next sync five minutes on.
+    /// The worker has listed mails nobody has tried to read (a pump's, or what waits after a start): they are read now, and not at the next sync five minutes on.
     pub fn listed(&self) {
         let mut st = lock(&self.st);
         if st.on {
@@ -363,10 +363,10 @@ pub fn on_think(conn: &Connection) {
     }
     let now = chrono::Local::now().timestamp() as f64;
     let switches = yantrik_companion::agenda::Switches { private: crate::private_mode::is_on(), enabled: crate::agenda_tick::brain_on() };
-    let pumped = clock().pump_if_running(|run| mail_sense::pump_once(run, conn, now, switches));
+    clock().pump_if_running(|run| mail_sense::pump_once(run, conn, now, switches));
     // What the clock thread read is written, and a card is posted for what matters (`mail_judge::turn`).
     crate::mail_judge_shell::on_think(conn, now, switches.private, switches.enabled);
-    if pumped.is_some_and(|p| p.taken > 0) {
+    if yantrik_companion::mail_judge::MEMORY.fresh() {
         clock().listed();
     }
 }

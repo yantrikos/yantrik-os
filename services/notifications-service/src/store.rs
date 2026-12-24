@@ -415,6 +415,11 @@ impl Store {
             && std::fs::symlink_metadata(&legacy).is_ok_and(|m| m.file_type().is_file());
         let put_aside = blocked.is_none() && ((migrating && legacy.is_file()) || superseded);
 
+        // A start is a new page for every reader: what the files lost, or a crash undid, would otherwise stay on a
+        // desktop that was up all the while (second review of #1940).
+        state.revision += 1;
+        state.removed_floor = state.revision;
+
         let mut reserved = std::collections::BTreeMap::new();
         // Not in tests, whose stores post as `mind` from any uid, whatever machine runs them.
         let mind = if cfg!(test) { None } else { crate::notices::account_uid(crate::notices::MIND_ACCOUNT) };

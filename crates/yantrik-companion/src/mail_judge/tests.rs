@@ -407,6 +407,41 @@ fn twenty_are_held_ten_are_read_in_a_pass_and_the_newest_come_first() {
 
 // ---- one run, and a switch that goes off ------------------------------------------------------------
 
+/// What the clock wakes for: a listed mail no pass has tried, once, and not the one that waits for a retry.
+#[test]
+fn a_mail_is_fresh_until_a_pass_has_tried_it() {
+    let c = db();
+    let (mem, p) = (Memory::new(), Fake::new());
+    assert!(!mem.fresh(), "nothing is listed");
+    put(&c, vec![sig("m1", "g1", Sender::Correspondent)]);
+    turn(&mem, &c, noon());
+    assert!(mem.fresh());
+    // Stopped by the lock or Private mode: it was not tried.
+    p.may_for.store(0, Ordering::SeqCst);
+    pass(&mem, &p);
+    assert!(mem.fresh());
+    p.may_for.store(usize::MAX, Ordering::SeqCst);
+    // The model fails: it was tried, and waits for the next sync.
+    p.answers(vec![Ans::Failed]);
+    pass(&mem, &p);
+    turn(&mem, &c, noon());
+    assert!(!mem.fresh() && mem.held().0 == 1);
+    // Another one comes: that one is new.
+    put(&c, vec![sig("m2", "g2", Sender::Correspondent)]);
+    turn(&mem, &c, noon());
+    assert!(mem.fresh());
+    pass(&mem, &p);
+    assert!(!mem.fresh(), "read, and not yet written");
+    // No model at home: once is enough to know.
+    let (mem, p) = (Memory::new(), Fake::new());
+    turn(&mem, &c, noon());
+    p.answers(vec![Ans::NoModel]);
+    assert!(mem.fresh());
+    pass(&mem, &p);
+    turn(&mem, &c, noon());
+    assert!(!mem.fresh() && mem.held().0 > 0);
+}
+
 #[test]
 fn a_late_answer_of_an_old_run_writes_nothing_and_what_was_held_is_dropped() {
     let c = db();
