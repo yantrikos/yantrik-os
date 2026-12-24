@@ -325,6 +325,15 @@ pub(crate) fn still_on_gateway(harness: &str, detail: Option<&str>) -> bool {
     }
 }
 
+/// The detail a mind's own rules must read (#1915): for the Mind, the words it sent
+/// ("yantrik-gateway:picked"), apart from the line the shell lists in their place
+/// ("Yantrik Mind \u{b7} qwen3.8:27b"), which is made for display and says nothing of where its
+/// provider is set. `None` when the Mind sent nothing; the listing is never a stand-in for that.
+/// Every other mind: what is listed, as before (their configs are what is read).
+pub(crate) fn detail_to_judge(harness: &str, announced: Option<String>, listed: Option<String>) -> Option<String> {
+    if harness == mind::ID { announced } else { listed }
+}
+
 /// Whether an address is this desktop's gateway, as `plan_gateway` writes it.
 pub(crate) fn is_gateway(base_url: &str) -> bool {
     base_url.trim().trim_end_matches('/') == yantrik_gateway::base_url().trim_end_matches('/')
