@@ -11,6 +11,7 @@
 //! - `card`: one piece of news, one card (`mail:<thread>-<n>`), so a repeat is the same card, and a second mail of
 //!   a thread is the next one, in the place of the one before: it shows, whatever became of the first. It
 //!   interrupts only when the judge said it may, and then only within the day's two.
+//! - `withdraw`: the switch went off, so every card of mail still showing is taken away, the summary with them.
 //! - `more`: the day's one summary ("4 more mails I could not judge"). It never interrupts. Each version takes
 //!   the place of the one before (`supersedes`), so there is one card, not one each.
 //!
@@ -37,6 +38,8 @@ pub enum Ready {
     /// The `n`th piece of news of a thread: its own card, which takes the place of the one before (`n - 1`).
     Card { thread: String, n: u32, title: String, why: String, interrupt: bool },
     More { id: String, supersedes: Option<String>, title: String, body: String },
+    /// The switch went off: every card of mail showing is taken away.
+    Withdraw,
 }
 
 fn plain_id(s: &str, longest: usize) -> bool {
@@ -47,6 +50,9 @@ impl Ready {
     /// Read the shell's request. A fault here is the shell's, so it is refused, not retried.
     pub fn parse(params: &serde_json::Value) -> Result<Ready, String> {
         let text = |k: &str| params[k].as_str().unwrap_or_default().trim().to_string();
+        if params["kind"].as_str() == Some("withdraw") {
+            return Ok(Ready::Withdraw);
+        }
         let (title, why) = (text("title"), text("why"));
         if title.is_empty() {
             return Err("`title` is needed".into());
@@ -97,6 +103,9 @@ pub fn card_id(thread: &str, n: u32) -> String {
 
 /// Make the card for `ready` at `now`, and answer as the store does.
 pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_json::Value {
+    if matches!(ready, Ready::Withdraw) {
+        return serde_json::json!({ "withdrawn": store.withdraw_mail() });
+    }
     let useful_until = (now.with_timezone(&Utc) + chrono::Duration::days(USEFUL_DAYS)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let notice = match ready {
         Ready::Card { thread, n, title, why, interrupt } => {
@@ -114,6 +123,7 @@ pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_jso
             }
             card
         }
+        Ready::Withdraw => unreachable!("answered above"),
         Ready::More { id, supersedes, title, body } => {
             let mut n = serde_json::json!({
                 "notice_id": id,

@@ -235,8 +235,10 @@ impl Clock {
                 SyncOutcome::Skipped => next = Instant::now(),
                 _ => {}
             }
-            // The mails the worker listed are read now, in this thread, with no database. A panic is dropped
-            // with its words: nothing of a mail may travel in one.
+            // The mails the worker listed are read now, in this thread, with no database. Each read runs under
+            // `mail_judge::guard`, whose panic hook keeps a panic's message off stderr (it can hold the
+            // text being read) and which counts it and goes on with the next mail. This catch is for what is
+            // outside a read, where the judge holds no text, and drops what it catches unread.
             if matches!(found, SyncOutcome::Synced { .. }) && self.current(epoch) {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ports.judge(admitted)));
             }

@@ -254,3 +254,20 @@ fn a_mind_sees_that_a_mail_card_exists_and_not_its_thread_or_state() {
         }
     }
 }
+
+/// Round 2: when the switch goes off, the cards of mail already showing are taken away with the unseen notes.
+#[test]
+fn withdraw_takes_every_mail_card_and_the_summary_and_nothing_else() {
+    let store = test_store();
+    let now = Local::now();
+    announce(&store, &ready(news("t1", 1, false)), now);
+    announce(&store, &ready(news("t2", 1, false)), now);
+    announce(&store, &ready(json!({ "kind": "more", "id": "mailmore-2026-12-24-1", "title": "4 more mails", "body": "Open Email to see them." })), now);
+    store.add_os_notice("Yantrik", json!({ "notice_id": "other-1", "family": "discovery", "title": "A reminder", "why": "You set it.", "attention": "inbox" }));
+    let answer = announce(&store, &ready(json!({ "kind": "withdraw" })), now);
+    assert_eq!(answer["withdrawn"], 3, "{answer}");
+    let left = cards(&store);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].title, "A reminder");
+    assert_eq!(announce(&store, &ready(json!({ "kind": "withdraw" })), now)["withdrawn"], 0, "nothing more to take");
+}
