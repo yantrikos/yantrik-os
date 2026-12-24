@@ -534,7 +534,7 @@ class NothingListensOnThePersonsOldPort(unittest.TestCase):
 
     def test_the_persons_launch_gives_no_port_and_nothing_else_spells_9222_for_listening(self):
         flags = open(os.path.join(ROOT, "crates", "yantrik-browser-ports", "src", "lib.rs"), encoding="utf-8").read()
-        self.assertIn('Side::Person => vec![PIPE_FLAG.into()]', flags)
+        self.assertIn('Side::Person => vec![PIPE_FLAG.into(), NOT_AUTOMATED.into()]', flags)
 
     def test_nothing_in_the_deploy_tools_reaches_the_persons_browser_by_port(self):
         """M4: release-check, yos and its web helpers drive the Browser through its service; no port is spelled."""

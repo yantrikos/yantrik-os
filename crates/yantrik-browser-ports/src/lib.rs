@@ -83,17 +83,21 @@ pub fn identity_profile(identity: &str) -> PathBuf {
 /// opens no port (#1137, #1200). Both of the desktop's browsers run with this.
 pub const PIPE_FLAG: &str = "--remote-debugging-pipe";
 
+/// Keeps `navigator.webdriver` false in a browser that has the pipe.
+pub const NOT_AUTOMATED: &str = "--disable-blink-features=AutomationControlled";
+
 /// What makes a Chromium-family browser the browser of `side`: the pipe, and no port at all (so
 /// nothing of either listens on TCP). The person's has no profile: it runs on its default one, so
 /// nothing of theirs changes and Chrome 136+ keeps DevTools on. Mind View's has its own
-/// `--user-data-dir`, and `AutomationControlled` off: a pipe, unlike a port, would otherwise
-/// make `navigator.webdriver` true, which a bot check reads and a port never showed it.
+/// `--user-data-dir`. `AutomationControlled` is off in both: a pipe, unlike a port, would otherwise
+/// make `navigator.webdriver` true, and in the person's own Browser that is untrue: a person is
+/// browsing, and sites sent them round a "checking you are human" page without end.
 pub fn launch_flags(side: Side) -> Vec<String> {
     match side {
-        Side::Person => vec![PIPE_FLAG.into()],
+        Side::Person => vec![PIPE_FLAG.into(), NOT_AUTOMATED.into()],
         Side::MindView => vec![
             PIPE_FLAG.into(),
-            "--disable-blink-features=AutomationControlled".into(),
+            NOT_AUTOMATED.into(),
             // After a crash Chromium offers to restore the last session; a mind's browser is never
             // offered it (the shell also removes the session files before the start).
             "--disable-session-crashed-bubble".into(),
@@ -236,7 +240,7 @@ mod tests {
             assert!(flags.contains(&PIPE_FLAG.to_string()), "{side:?}: the pipe");
             assert!(!flags.iter().any(|f| f.contains("port") || f.contains("origins") || f.contains("address")), "{side:?}: {flags:?}");
         }
-        assert_eq!(launch_flags(Side::Person), vec![PIPE_FLAG.to_string()], "the pipe and nothing else of DevTools");
+        assert_eq!(launch_flags(Side::Person), vec![PIPE_FLAG.to_string(), NOT_AUTOMATED.to_string()], "the pipe, nothing else of DevTools, and no claim to be a robot");
         let mind = launch_flags(Side::MindView);
         assert!(mind.iter().any(|f| f.ends_with(MIND_VIEW_PROFILE)), "{mind:?}");
         assert!(mind.contains(&"--disable-blink-features=AutomationControlled".to_string()));

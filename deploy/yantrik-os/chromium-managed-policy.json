@@ -9,5 +9,6 @@
   "BrowserThemeColor": "#14161a",
   "NewTabPageLocation": "chrome://new-tab-page-third-party/",
   "RestoreOnStartup": 5,
-  "DefaultBrowserSettingEnabled": false
+  "DefaultBrowserSettingEnabled": false,
+  "CookiesAllowedForUrls": ["https://challenges.cloudflare.com"]
 }
