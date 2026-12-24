@@ -184,6 +184,12 @@ fn start_press_guard() {
     }
 }
 
+/// When the shell last came forward (or a card was last drawn), if it has. The Settings row's sheet closes when
+/// this is later than the moment it was drawn (#1864).
+pub fn raised_at() -> Option<Instant> {
+    RAISED_AT.lock().ok().and_then(|at| *at)
+}
+
 /// Whether the shell came forward, or another card was drawn where a person presses, less than
 /// [`PRESS_GUARD`] ago, so that a press on Allow now may be a click that was aimed somewhere else.
 pub fn just_raised() -> bool {

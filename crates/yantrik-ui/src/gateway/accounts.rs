@@ -183,6 +183,16 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         crate::private_mode::is_on()
     }
 
+    /// For a call that may be sent only to a model at home (`yantrik_gateway::asked::at_home`): the one rule
+    /// the shell already has for a provider that sends what it is given somewhere else (a LiteLLM proxy, a
+    /// model on Ollama's cloud). An account that is not found is not at home.
+    fn forwards_elsewhere(&self, target: &Target) -> bool {
+        let accounts = ai_accounts::accounts();
+        let Some(a) = accounts.iter().find(|a| a.id == target.account) else { return true };
+        let provider = crate::runs_on::identity::from_url(&a.base_url);
+        crate::runs_on::forwards_elsewhere(&provider, &a.provider_type, Some(&target.model)).is_some()
+    }
+
     fn room(&self, account: &str, model: &str) -> yantrik_gateway::Room {
         room_of(account, model)
     }

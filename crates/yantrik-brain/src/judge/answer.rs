@@ -8,6 +8,9 @@ use super::facts;
 pub struct MailText<'a> {
     pub subject: &'a str,
     pub body: &'a str,
+    /// The mail service read only part of the mail (a part it could not read, a page left out or read as bare
+    /// words). A "nothing" about part of a mail is never silence ([`Sign::Cut`]).
+    pub cut: bool,
 }
 
 /// How much of a body is asked about, in characters. What a mail wants is said early; the rest is
@@ -63,7 +66,7 @@ pub enum Sign {
     SpeaksToAReader,
     /// It is about an account, a sign-in or money.
     Matters,
-    /// Only its first part was read.
+    /// Only part of it was read: the service could not read all of it, or it is longer than is asked about.
     Cut,
     /// It asks a question.
     Question,
@@ -159,7 +162,7 @@ fn sign(mail: &MailText) -> Option<Sign> {
     if holds(&all, &MATTERS) || holds(&subject, &MATTERS_IN_A_SUBJECT) {
         return Some(Sign::Matters);
     }
-    if mail.body.chars().count() > MAX_BODY || mail.subject.chars().count() > MAX_SUBJECT {
+    if mail.cut || mail.body.chars().count() > MAX_BODY || mail.subject.chars().count() > MAX_SUBJECT {
         return Some(Sign::Cut);
     }
     // Not the `?` inside a link.

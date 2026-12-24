@@ -164,7 +164,7 @@ pub fn fallback_label(backend: &str, api_base_url: Option<&str>) -> String {
 /// promise about where the words end up: a LiteLLM proxy — the catalogue's, one on LiteLLM's
 /// port, or one set up as LiteLLM on any port — and a model that runs on Ollama's cloud
 /// (`*-cloud` / `*:cloud`) through a daemon on this machine or this network.
-fn forwards_elsewhere(provider: &ProviderRef, kind: &str, model: Option<&str>) -> Option<String> {
+pub(crate) fn forwards_elsewhere(provider: &ProviderRef, kind: &str, model: Option<&str>) -> Option<String> {
     let id = match provider {
         ProviderRef::Known(p) => Some(p.id),
         ProviderRef::Local(h) if identity::is_loopback(h) => local_by_port(h).map(|p| p.id),

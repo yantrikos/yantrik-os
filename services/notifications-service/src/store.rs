@@ -622,6 +622,31 @@ impl Store {
         Ok(true)
     }
 
+    /// The ids of the OS's mail cards this store holds, the ones the person swept away included: a card that
+    /// is held is not made again.
+    pub fn mail_ids(&self) -> Vec<String> {
+        let state = self.lock();
+        state.notifications.iter().filter_map(|n| n.notice.as_ref()).filter(|c| is_mail_notice(c)).map(|c| c.notice_id.clone()).collect()
+    }
+
+    /// Take away every card of the person's mail (and the summary) whose id is not in `keep`, swept or not.
+    /// Nobody is told it was dismissed: it was not the person's doing, and the cards are the desktop's own. None
+    /// is kept, and none goes to the archive. Returns how many went.
+    pub fn take_away_mail_except(&self, keep: &[String]) -> usize {
+        let mut state = self.lock();
+        let before = state.notifications.len();
+        state.notifications.retain(|n| !n.notice.as_ref().is_some_and(|c| is_mail_notice(c) && !keep.contains(&c.notice_id)));
+        let taken = before - state.notifications.len();
+        if taken == 0 {
+            return 0;
+        }
+        state.revision += 1;
+        let snapshot = snapshot(&mut state);
+        drop(state);
+        let _ = self.persist(&snapshot);
+        taken
+    }
+
     /// Dismiss everything showing that `desktop` or any other caller may dismiss: from anything
     /// but the desktop, a mind's notices stay (see [`Store::dismiss_by`]).
     pub fn dismiss_all_by(&self, desktop: bool) -> usize {
@@ -801,11 +826,36 @@ impl Store {
 /// `n` as `desktop` or any other caller may read it: the person's feedback on a mind's notice goes
 /// only to the harness that sent it, and a card's evidence and button are for the person's eyes on
 /// the desktop.
+fn is_mail_notice(c: &notice::Notice) -> bool {
+    c.harness.id == notice::OS_HARNESS && crate::mail_notice::is_mail_card(&c.notice_id)
+}
+
 fn redacted(mut n: Notification, desktop: bool) -> Notification {
     if let (false, Some(record)) = (desktop, n.notice.as_mut()) {
         record.feedback.clear();
         record.evidence.clear();
         record.action = None;
+        // A card of the person's mail says who wrote and what they want. A mind reads that the card exists,
+        // and nothing it says (#1828).
+        if record.harness.id == yantrik_ipc_contracts::notifications::notice::OS_HARNESS && crate::mail_notice::is_mail_card(&record.notice_id) {
+            record.why = "A mail card.".to_string();
+            // Not its thread (the id), not what was granted or became of it.
+            record.notice_id = "mail".to_string();
+            record.supersedes = None;
+            record.useful_until = None;
+            record.granted = yantrik_ipc_contracts::notifications::notice::Attention::Inbox;
+            record.held_until = None;
+            record.shown_as = None;
+            record.shown_at = None;
+            record.opened_at = None;
+            record.clamped.clear();
+            n.read = false;
+            record.subject = None;
+            record.ask = None;
+            record.more.clear();
+            n.title = "A mail".to_string();
+            n.body.clear();
+        }
     }
     n
 }

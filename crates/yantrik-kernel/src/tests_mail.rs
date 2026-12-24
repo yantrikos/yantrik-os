@@ -101,7 +101,7 @@ fn two_accounts_with_one_thread_text_are_two_groups_and_one_thread_is_one() {
     assert_ne!(to_signal(&a1).namespace, to_signal(&a2).namespace);
     assert_eq!(to_signal(&a1).group_key, to_signal(&mail("acct-one", 9, "thread-x")).group_key);
     assert_ne!(to_signal(&a1).group_key, to_signal(&mail("acct-one", 1, "thread-y")).group_key);
-    assert_eq!(to_signal(&a1).group_key, group_key("acct-one", "thread-x"));
+    assert_eq!(to_signal(&a1).group_key, group_key("acct-one", "thread-x", &a1.from));
     for s in [to_signal(&a1), to_signal(&a2)] {
         assert!(!s.group_key.contains("thread") && !s.identity.contains("acct") && !s.namespace.contains("acct"));
         assert!(s.labels.untrusted());
@@ -215,7 +215,7 @@ fn mails_with_no_thread_are_their_own_groups_and_a_kind_is_kept() {
     let c = mem();
     pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None, describe: true });
     assert_eq!((count(&c, "agenda"), count(&c, "agenda_evidence")), (2, 2));
-    assert_ne!(to_signal(&mail("a", 1, "")).group_key, group_key("a", ""));
+    assert_ne!(to_signal(&mail("a", 1, "")).group_key, group_key("a", "", &mail("a", 1, "").from));
 
     let mut other = mail("a", 3, "t");
     other.kind = "mail.other".into();
@@ -284,4 +284,28 @@ fn a_mail_is_asked_for_by_the_name_the_brain_keeps() {
     assert!(matches!(a.text_for_judge("other").unwrap(), TextForJudge::Gone));
     let asked = serde_json::to_string(&*svc.asked.borrow()).unwrap();
     assert!(!asked.contains("acct"), "only the hash is sent: {asked}");
+}
+
+/// #1828: a stranger who knows a thread's id (it is in every reply's headers) must not join the thread, or
+/// the entry's notice, which says who wrote, would be replaced by theirs.
+#[test]
+fn a_thread_is_the_thread_of_one_sender_and_a_stranger_who_knows_its_id_is_not_in_it() {
+    let (ravi, stranger) = (mail("a", 1, "thread-x"), { let mut m = mail("a", 2, "thread-x"); m.from = "mallory@evil.example".into(); m });
+    assert_ne!(to_signal(&ravi).group_key, to_signal(&stranger).group_key, "same account, same thread, another sender");
+    // The same sender, however the address is written.
+    let mut again = mail("a", 3, "thread-x");
+    again.from = format!("  {}  ", ravi.from.to_uppercase());
+    assert_eq!(to_signal(&ravi).group_key, to_signal(&again).group_key);
+    assert_ne!(group_key("a", "t", "x@y"), group_key("a", "t", ""), "no sender is not any sender");
+    // None of the three is in the key, and the pieces cannot be moved across each other.
+    for s in [to_signal(&ravi), to_signal(&stranger)] {
+        assert!(!s.group_key.contains("mallory") && !s.group_key.contains("sender") && !s.group_key.contains("thread"));
+    }
+    assert_ne!(group_key("ab", "c", "d"), group_key("a", "bc", "d"));
+    assert_ne!(group_key("a", "bc", "d"), group_key("a", "b", "cd"));
+    // In the agenda: a mail from the stranger is its own entry, and the first one keeps its title.
+    let c = mem();
+    let svc = Service::new(vec![ravi, stranger]);
+    pump(&c, NOW, ON, &MailAdapter::new(&svc), Budget { batches: 2, sync_due: false, deadline: None, describe: true });
+    assert_eq!(count(&c, "agenda"), 2);
 }

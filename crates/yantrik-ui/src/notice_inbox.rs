@@ -87,9 +87,14 @@ pub fn describe<'a>(items: impl Iterator<Item = &'a Notification>, now: DateTime
     let live = cards(all.iter().copied(), now);
     let mut newest: Vec<&Notification> = all.iter().copied().filter(|n| self::live(n, now)).collect();
     newest.reverse();
-    serde_json::json!({
+    // The OS's cards of the person's mail are a count for a mind: no title, id, time, attention or grant (#1828).
+    let mails = live.iter().filter(|n| is_mail_card(n)).count();
+    if mind {
+        newest.retain(|n| !is_mail_card(n));
+    }
+    let mut out = serde_json::json!({
         "count": live.len(),
-        "unread": live.iter().filter(|n| !n.read).count(),
+        "unread": live.iter().filter(|n| !n.read && !(mind && is_mail_card(n))).count(),
         // A title can name a file (`Download complete: tokens.json`): a mind gets the notification
         // judge's answer, as `notifications.latest` does (#1247, gate 12 audit).
         "newest": newest.iter().take(5).map(|n| {
@@ -100,6 +105,17 @@ pub fn describe<'a>(items: impl Iterator<Item = &'a Notification>, now: DateTime
             }
             row
         }).collect::<Vec<_>>(),
+    });
+    if mind {
+        out["mail_cards"] = serde_json::json!(mails);
+    }
+    out
+}
+
+/// One of the OS's cards of the person's mail (a card, or the summary), or what the store shows a mind of one.
+pub fn is_mail_card(n: &Notification) -> bool {
+    n.notice.as_ref().is_some_and(|c| {
+        c.harness.id == notice::OS_HARNESS && (c.notice_id == "mail" || c.notice_id.starts_with("mail:") || c.notice_id.starts_with("mailmore-"))
     })
 }
 
@@ -171,6 +187,8 @@ pub enum Opening {
     /// notes and links); the meeting brief's rows do, and open it through the same opener. Only
     /// the brief can make a [`BriefMessage`], so this variant is the brief's by construction.
     Message(BriefMessage),
+    /// The Email app, as the dock opens it. It names no message: a card of mail does not know one.
+    Email,
     /// An http or https URL, and the host the button shows.
     Url { url: String, host: String },
 }
@@ -192,6 +210,8 @@ pub fn plan(action: &NoticeAction, home: &Path) -> Result<Opening, String> {
             .ok_or_else(|| "that summary is not in a Prepared folder any more".to_string()),
         ActionKind::OpenEvent => Ok(Opening::Event(action.reference.clone())),
         ActionKind::OpenNote => Ok(Opening::Note(action.reference.clone())),
+        ActionKind::OpenEmail if action.reference == "email" => Ok(Opening::Email),
+        ActionKind::OpenEmail => Err("that button opens the Email app and nothing else".to_string()),
         // Words for the Lens, not something to open: `wire::for_you` puts them in the field.
         ActionKind::AskMind => Err("that button puts words in the ask bar; it opens nothing".to_string()),
         // The prepared card's own buttons: `wire::prepared_card` checks the folder against the ledger.
@@ -312,7 +332,9 @@ pub fn row_actions(n: &Notification) -> Vec<(&'static str, String)> {
             _ => {}
         }
     }
-    out.push((ROW_NOT_NOW, "Not now".to_string()));
+    // A card of mail comes back in three days (`mail_judge::DISMISS_HOLD_SECS`): it says so.
+    let not_now = if is_mail_card(n) { "Not now: back in three days" } else { "Not now" };
+    out.push((ROW_NOT_NOW, not_now.to_string()));
     out.push((ROW_WHY, "Why you got this".to_string()));
     out
 }
@@ -465,6 +487,36 @@ mod tests {
         assert!(person.to_string().contains("tokens.json") && !person.to_string().contains("title_hidden"), "{person}");
     }
 
+    fn mail(id: &str, notice_id: &str) -> Notification {
+        let mut n = card(id, Attention::Interrupt, false);
+        n.title = "SECRET-MAIL-TITLE".into();
+        let c = n.notice.as_mut().unwrap();
+        c.notice_id = notice_id.into();
+        c.harness.id = notice::OS_HARNESS.into();
+        n
+    }
+
+    /// Round 3, 7: for a mind, the OS's mail cards are a count, and nothing of them. The real function.
+    #[test]
+    fn describe_shows_a_mind_a_count_of_mail_cards_and_nothing_they_say() {
+        let items = [mail("1", "mail:0123456789abcdef0123456789abcdef-aa"), mail("2", "mailmore-bb"), mail("3", "mail"), card("4", Attention::Inbox, false)];
+        let mind = describe(items.iter(), now(), true);
+        let text = mind.to_string();
+        assert!(!text.contains("SECRET") && !text.contains("mail:") && !text.contains("mailmore"), "{text}");
+        assert_eq!(mind["mail_cards"], 3);
+        assert_eq!(mind["newest"].as_array().unwrap().len(), 1, "{text}");
+        assert_eq!(mind["unread"], 1);
+        let person = describe(items.iter(), now(), false);
+        assert!(person.to_string().contains("SECRET-MAIL-TITLE") && person.get("mail_cards").is_none(), "the person sees their own cards");
+    }
+
+    #[test]
+    fn a_card_of_mail_says_how_long_not_now_is() {
+        let m = mail("1", "mail:0123456789abcdef0123456789abcdef-aa");
+        assert!(row_actions(&m).iter().any(|(i, l)| *i == ROW_NOT_NOW && l == "Not now: back in three days"));
+        assert!(row_actions(&card("2", Attention::Inbox, false)).iter().any(|(i, l)| *i == ROW_NOT_NOW && l == "Not now"));
+    }
+
     #[test]
     fn hidden_dismissed_and_expired_cards_are_not_in_the_inbox() {
         let mut off = card("1", Attention::Inbox, false);
@@ -566,6 +618,15 @@ mod tests {
         let url = action(ActionKind::OpenUrl, "https://bank.example/login");
         assert_eq!(button_label(&NoticeAction { label: "Open your bank".into(), ..url }), "Open bank.example");
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_mail_cards_button_opens_the_email_app_and_nothing_a_card_could_name() {
+        let action = |r: &str| NoticeAction { label: "Open Email".into(), kind: ActionKind::OpenEmail, reference: r.into() };
+        assert_eq!(plan(&action("email"), Path::new("/home/p")), Ok(Opening::Email));
+        for other in ["terminal", "email ", "Email", "email --open x", "/usr/bin/email", ""] {
+            assert!(plan(&action(other), Path::new("/home/p")).is_err(), "{other:?}");
+        }
     }
 
     #[test]

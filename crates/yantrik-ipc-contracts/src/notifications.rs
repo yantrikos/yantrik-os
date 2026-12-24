@@ -77,6 +77,13 @@ pub const NOTICE_PREPARE: &str = "notifications.notice_prepare";
 /// per item, with Open summary (when `summary` is true), Open folder and Discard, and answers as a notice post does. Nothing
 /// is posted when Prepare for me is off. Desktop only.
 pub const NOTICE_PREPARED: &str = "notifications.notice_prepared";
+/// A mail that matters, judged at home by a model the person allowed: one card for a thread, or the day's one
+/// summary of the rest. Params: `{ kind: "card", thread, title, why, interrupt }` or
+/// `{ kind: "more", id, supersedes?, title, body }`. The titles and reasons are sentences made by the shell's
+/// plain code from a closed list, and counts: never a word of a mail. The service makes the card and grants its
+/// attention itself (an interrupt only within the day's two), answers as a notice post does, and shows a mind
+/// only that the card exists. Desktop only.
+pub const NOTICE_MAIL: &str = "notifications.notice_mail";
 /// The shell asks the store to post a Questions card ("How did the interview go?", #1761). Only
 /// the desktop may call it.
 pub const NOTICE_QUESTION: &str = "notifications.notice_question";
