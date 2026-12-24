@@ -4,7 +4,7 @@ use crate::ingest::test_support::{count, mem, sid, sig, NOW, ON, TABLES};
 use crate::ingest::{count_unseen, remove_unseen, take, Authenticated, Sender};
 
 fn mail<'a>(subject: &'a str, body: &'a str) -> MailText<'a> {
-    MailText { subject, body }
+    MailText { subject, body, cut: false }
 }
 fn from(sender: Sender) -> Facts {
     Facts { sender, authenticated: Authenticated::Pass, list: false, needs_review: false }
@@ -355,4 +355,41 @@ fn an_older_table_gains_the_column_and_its_mails_wait() {
     c.execute_batch("ALTER TABLE agenda_evidence DROP COLUMN judged").unwrap();
     assert_eq!(waiting(&c, NOW + 1.0, 10).unwrap().len(), 1);
     assert_eq!(apply(&c, &waiting(&c, NOW + 1.0, 10).unwrap()[0], &NOTHING, NOW).unwrap(), Applied::Done);
+}
+
+/// The mail service said it read only part of the mail (a part it could not read, a page left out): a
+/// "nothing" about part of a mail is not silence.
+#[test]
+fn a_mail_that_was_read_in_part_is_never_let_go_in_silence() {
+    let nothing = r#"{"asks":"nothing","sure":1}"#;
+    let whole = mail("Hello", "Just saying hello.");
+    let part = MailText { cut: true, ..mail("Hello", "Just saying hello.") };
+    for (who, f, name) in [("stranger", from(Sender::Stranger), "Mail: a new sender"), ("friend", from(Sender::Known), "Mail: Ravi")] {
+        assert_eq!(told(&f, nothing, &whole), "-", "{who}: a whole mail that asks nothing");
+        assert_eq!(told(&f, nothing, &part), name, "{who}");
+        let Outcome::Notice(n) = decide(&f, Some("Ravi"), &read(nothing, &part)) else { panic!("{who}") };
+        assert_eq!((n.why, n.plain, n.may_interrupt), ("I could not read all of it.", true, false), "{who}");
+    }
+    assert_eq!(read(nothing, &part), Judged::Answer { asks: Asks::Nothing, sure: 1.0, amount: None, day: None, sign: Some(Sign::Cut) });
+    // What was seen of it still counts for what it is: a bill read in part is a bill.
+    assert_eq!(told(&from(Sender::Stranger), r#"{"asks":"pay","sure":1}"#, &part), "A bill");
+}
+
+/// The person dealt with a mail elsewhere (deleted or moved it): nothing is said about it, and the person can
+/// look, as for every silence.
+#[test]
+fn a_mail_dealt_with_elsewhere_is_let_go_in_silence_for_a_reason_of_its_own() {
+    let c = mem();
+    take(&c, NOW, ON, &[sig("a", "g1"), sig("b", "g2")]).unwrap();
+    let w = waiting(&c, NOW + 1.0, 10).unwrap();
+    assert_eq!(apply(&c, &w[0], &Outcome::Nothing(GONE), NOW).unwrap(), Applied::Done);
+    assert_eq!(apply(&c, &w[1], &NOTHING, NOW).unwrap(), Applied::Done);
+    assert_eq!(entry(&c, "g1").state, State::Dropped);
+    assert_eq!(store::reason_of(&c, entry(&c, "g1").id).as_deref(), Some(GONE));
+    assert_ne!(GONE, ASKS_NOTHING);
+    assert_ne!(GONE, A_LIST);
+    assert_eq!(let_go(&c, NOW - 1.0).unwrap(), 2, "counted with the others");
+    assert_eq!(count_unseen(&c).unwrap(), 0, "and not a note to the person");
+    assert_eq!(remove_unseen(&c, "mail/").unwrap(), 0);
+    assert_eq!(TABLES.map(|t| count(&c, t)), [0, 0, 0], "Off removes it, as it removes every silence");
 }

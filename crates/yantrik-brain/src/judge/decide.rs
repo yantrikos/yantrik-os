@@ -26,6 +26,8 @@ pub struct Notice {
 /// Why a mail was let go in silence. It is counted for the person, who can look ([`super::let_go`]).
 pub const A_LIST: &str = "a mailing list";
 pub const ASKS_NOTHING: &str = "nothing is asked";
+/// The mail was deleted or moved before it was read: the person dealt with it elsewhere.
+pub const GONE: &str = "you dealt with it elsewhere";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -83,7 +85,7 @@ pub fn decide(f: &Facts, contact: Option<&str>, judged: &Judged) -> Outcome {
             return match sign {
                 Some(Sign::SpeaksToAReader) => quiet(from(), "It holds words meant for a program that reads mail. I did nothing they say."),
                 Some(Sign::Matters) => quiet(from(), "It seems to ask nothing, but it is about an account, a date or money."),
-                Some(Sign::Cut) => quiet(from(), "It is long, and I read only its start."),
+                Some(Sign::Cut) => quiet(from(), "I could not read all of it."),
                 // Every advertisement asks one too.
                 Some(Sign::Question) if known => quiet(from(), "It seems to ask nothing, but there is a question in it."),
                 _ if *sure < SURE => quiet(from(), "It may want something of you. I was not sure."),

@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 
-use super::decide::{Facts, Outcome, ASKS_NOTHING, A_LIST};
+use super::decide::{Facts, Outcome, ASKS_NOTHING, A_LIST, GONE};
 use crate::agenda::{store, State};
 use crate::ingest::mail::SOURCE;
 use crate::ingest::{Authenticated, Sender};
@@ -44,7 +44,7 @@ fn judges(now: &str) -> String {
 pub(crate) fn let_go_entry(a: &str) -> String {
     format!(
         "{a}.source = 'mail' AND {a}.kind = 'mail' AND {a}.state = 'dropped' AND {a}.closed_by = 'agenda' \
-         AND {a}.reason IN ('{A_LIST}', '{ASKS_NOTHING}')"
+         AND {a}.reason IN ('{A_LIST}', '{ASKS_NOTHING}', '{GONE}')"
     )
 }
 
