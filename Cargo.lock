@@ -11927,6 +11927,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-river"
+version = "0.1.0"
+
+[[package]]
 name = "yantrik-sandbox"
 version = "0.1.0"
 dependencies = [
