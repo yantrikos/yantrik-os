@@ -37,7 +37,7 @@ pub(crate) fn make_here(weak: &slint::Weak<App>, args: &Value, folder: bool) -> 
     // exist one after another (`make_nested_checked`).
     let target = cursor::make_target(args, folder, &fallback, &home)?;
     let on_the_way = match &target {
-        Make::In { dir, name, .. } if !folder => folders_on_the_way(dir, name, &home),
+        Make::In { dir, name, .. } if !folder => folders_on_the_way(dir, name, who.is_mind(), &home),
         _ => None,
     };
     if on_the_way.is_some() {

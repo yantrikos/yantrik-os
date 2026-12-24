@@ -554,9 +554,13 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         if let Some(host) = super::harness::host() {
             let agent = super::lens_queue::answering(host);
             super::lens_queue::close_questions(&agent, crate::agents::model::Question::NEW_CONVERSATION);
-            let active = host.active_id();
-            let mind = host.list().into_iter().find(|h| h.id == active).map(|h| h.name);
-            crate::control_files_cursor::home_again(&agent.0, mind.as_deref());
+            let now = crate::agents::model::now();
+            let busy = crate::agents::store().read(|s| {
+                // Not the one this chat was with: what it was in ends here, a question it still asked too.
+                let at_work = s.agents().iter().filter(|a| a.meta.id != agent && crate::agents::progress::of(a, now).is_some());
+                at_work.map(|a| (a.meta.id.0.clone(), a.meta.mind.clone())).collect::<Vec<_>>()
+            });
+            crate::control_files_cursor::home_again(&busy);
         }
         // A message queued for the old conversation goes with it, unsent.
         super::lens_queue::cancel(&ui);
