@@ -131,3 +131,32 @@ pub fn over_its_share(grant: &Grant, mark: Option<&str>, target: &Target, daily:
         ),
     ))
 }
+
+
+// ---- home only (#1828) --------------------------------------------------------------------------------
+
+/// Whether the request asks to be sent only to a model at home ([`yantrik_ml::asked::HOME_ONLY_HEADER`]). Any
+/// harness may ask: the header only narrows where a call may go.
+pub fn home_only(req: &Request) -> bool {
+    req.header(yantrik_ml::asked::HOME_ONLY_HEADER).is_some_and(|v| v.trim() == yantrik_ml::asked::HOME_ONLY)
+}
+
+/// A model whose name says it runs on someone else's computer: Ollama's `*:cloud` and `*-cloud`. What an
+/// [`crate::server::Accounts`] that knows more (a proxy that forwards, LiteLLM) adds is its own to say.
+pub fn forwards_by_name(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.ends_with(":cloud") || m.ends_with("-cloud")
+}
+
+/// The refusal for a home-only call whose target is not at home, else `Ok`. `moved` is that the routing would
+/// send it elsewhere than the account it named (the private lane): a home-only call has no lane.
+pub fn at_home(accounts: &dyn crate::server::Accounts, target: &Target, moved: bool) -> Result<(), Refusal> {
+    if !moved && target.local && !accounts.forwards_elsewhere(target) {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        403,
+        yantrik_ml::asked::HOME_ONLY_CODE,
+        format!("{} is not a model at home, and this call may be sent only to one. It was not sent.", target.provider),
+    ))
+}

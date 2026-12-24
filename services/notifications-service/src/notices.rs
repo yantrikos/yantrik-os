@@ -244,6 +244,11 @@ impl Store {
         if harness.id.trim().is_empty() {
             return answer::refused("a notice must name the harness that sent it");
         }
+        // The ids of the person's mail cards are the OS's own: a mind's notice that wears one could take the place
+        // of a card, or pass for one (#1828).
+        if !os && post.notice["notice_id"].as_str().is_some_and(crate::mail_notice::is_mail_card) {
+            return answer::refused("ids that start with `mail:` or `mailmore-` are the desktop's own");
+        }
         let mut checked = match notice::check(&post.notice) {
             Ok(checked) => checked,
             Err(why) => return answer::refused(&why),
@@ -272,6 +277,7 @@ impl Store {
                 ActionKind::OpenFile => notice::file_under(&action.reference, home).is_none(),
                 // The OS's own prepared card is checked by the shell at the press (this path has no real home).
                 ActionKind::OpenSummary => !os && notice::summary_under(&action.reference, home).is_none(),
+                ActionKind::OpenEmail => !os,
                 _ => false,
             };
             if gone {
@@ -923,6 +929,17 @@ mod tests {
         assert_eq!(stored.body.split_whitespace().count(), 45);
         assert_eq!(stored.notice.as_ref().unwrap().clamped, vec!["body", "action"]);
         assert!(stored.notice.unwrap().action.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_minds_card_cannot_carry_the_mail_cards_button() {
+        let (store, dir) = temp_store();
+        let mut n = notice("m1", "delegated", "inbox");
+        n["action"] = json!({ "kind": "open_email", "ref": "email", "label": "Open Email" });
+        let answer = store.add_notice(post("mind", n), &home());
+        assert_eq!(answer["clamped"], json!(["action"]), "{answer}");
+        assert!(store.list().into_iter().find_map(|n| n.notice).unwrap().action.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

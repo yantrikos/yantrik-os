@@ -51,6 +51,9 @@ pub trait Ports: Send + Sync + 'static {
     fn end_run(&self);
     /// A sync said the index is off. `epoch` names the run that saw it.
     fn went_off(&self, epoch: u64);
+    /// After a sync that read: read and judge the mails the worker listed (`mail_judge::work`), as run `run`.
+    /// No database. A fake that does not judge leaves this as it is.
+    fn judge(&self, _run: u64) {}
     fn first(&self) -> Duration {
         FIRST
     }
@@ -232,6 +235,13 @@ impl Clock {
                 SyncOutcome::Skipped => next = Instant::now(),
                 _ => {}
             }
+            // The mails the worker listed are read now, in this thread, with no database. Each read runs under
+            // `mail_judge::guard`, whose panic hook keeps a panic's message off stderr (it can hold the
+            // text being read) and which counts it and goes on with the next mail. This catch is for what is
+            // outside a read, where the judge holds no text, and drops what it catches unread.
+            if matches!(found, SyncOutcome::Synced { .. }) && self.current(epoch) {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ports.judge(admitted)));
+            }
         }
     }
 
@@ -293,6 +303,9 @@ impl Ports for Shell {
     fn went_off(&self, epoch: u64) {
         crate::control_mail_sense::machine().behind_our_back(epoch);
     }
+    fn judge(&self, run: u64) {
+        crate::mail_judge_shell::work(run);
+    }
 }
 
 /// Start the clock (idempotent).
@@ -319,6 +332,8 @@ pub fn on_think(conn: &Connection) {
     let now = chrono::Local::now().timestamp() as f64;
     let switches = yantrik_companion::agenda::Switches { private: crate::private_mode::is_on(), enabled: crate::agenda_tick::brain_on() };
     clock().pump_if_running(|run| mail_sense::pump_once(run, conn, now, switches));
+    // What the clock thread read is written, and a card is posted for what matters (`mail_judge::turn`).
+    crate::mail_judge_shell::on_think(conn, now, switches.private, switches.enabled);
 }
 
 /// The bridge's one call at start: nothing while the switch is off; otherwise the clock, and a

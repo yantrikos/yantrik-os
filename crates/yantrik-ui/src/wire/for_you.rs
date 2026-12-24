@@ -500,8 +500,13 @@ pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
 /// Tell the agenda what the person did with a "prepare" card (`prepare_moment`); any other card
 /// is not its.
 fn report_press(id: &str, outcome: Outcome) {
-    if let Some(notice_id) = with_mirror(|m| m.get(id).and_then(|n| n.notice.as_ref()).map(|c| c.notice_id.clone())).flatten() {
+    if let Some((notice_id, harness)) = with_mirror(|m| m.get(id).and_then(|n| n.notice.as_ref()).map(|c| (c.notice_id.clone(), c.harness.id.clone()))).flatten() {
         crate::prepare_moment::pressed(&notice_id, outcome);
+        // A card of mail reports to the judge the same way (`mail_judge_shell`), and only the OS's own is one:
+        // the store refuses a mind's notice that wears a mail id, and this does not rely on that alone.
+        if harness == yantrik_ipc_contracts::notifications::notice::OS_HARNESS {
+            crate::mail_judge_shell::pressed(&notice_id, outcome);
+        }
     }
 }
 
@@ -551,6 +556,11 @@ pub(crate) fn carry_out(ui: &App, key: &str, opening: Opening, say: Say) {
         // The app's answer comes back to the card's line, so a press that opened nothing says so.
         Opening::Note(reference) => {
             super::app_act::act(ui, "notes", "open_note", serde_json::json!({ "title": reference }), key, say);
+        }
+        Opening::Email => {
+            // The dock's own way in, with the name fixed here and not taken from the card.
+            ui.invoke_launch_app("email".into());
+            say(ui, key, "");
         }
         Opening::Message(message) => super::app_act::press_message(ui, &message, key, say),
         Opening::Event(reference) => open_event(ui, key, reference, say),

@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 
-use super::decide::{Facts, Outcome, ASKS_NOTHING, A_LIST};
+use super::decide::{Facts, Outcome, ASKS_NOTHING, A_LIST, GONE, GONE_BEFORE};
 use crate::agenda::{store, State};
 use crate::ingest::mail::SOURCE;
 use crate::ingest::{Authenticated, Sender};
@@ -15,6 +15,8 @@ pub struct Waiting {
     pub namespace: String,
     /// What the adapter fetches it by.
     pub identity: String,
+    /// When the mail came (unix seconds, the signal's own `at`).
+    pub at: i64,
     pub facts: Facts,
 }
 
@@ -44,7 +46,7 @@ fn judges(now: &str) -> String {
 pub(crate) fn let_go_entry(a: &str) -> String {
     format!(
         "{a}.source = 'mail' AND {a}.kind = 'mail' AND {a}.state = 'dropped' AND {a}.closed_by = 'agenda' \
-         AND {a}.reason IN ('{A_LIST}', '{ASKS_NOTHING}')"
+         AND {a}.reason IN ('{A_LIST}', '{ASKS_NOTHING}', '{GONE}', '{GONE_BEFORE}')"
     )
 }
 
@@ -62,17 +64,27 @@ fn facts(labels: &str, needs_review: bool) -> Facts {
 
 /// The mails to be judged now, oldest first, at most `limit`.
 pub fn waiting(conn: &Connection, now: f64, limit: usize) -> rusqlite::Result<Vec<Waiting>> {
+    waiting_in(conn, now, limit, "t.at, e.namespace, e.identity")
+}
+
+/// The mails to be judged now, in the order they should be read: the newest of the people the person writes to
+/// first, then all the others, newest first. A friend does not wait behind five hundred strangers.
+pub fn waiting_first(conn: &Connection, now: f64, limit: usize) -> rusqlite::Result<Vec<Waiting>> {
+    waiting_in(conn, now, limit, "(json_extract(t.labels, '$.sender') = 'known') DESC, t.at DESC, e.namespace, e.identity")
+}
+
+fn waiting_in(conn: &Connection, now: f64, limit: usize, order: &str) -> rusqlite::Result<Vec<Waiting>> {
     crate::ingest::migrate(conn)?;
     let sql = format!(
-        "SELECT e.namespace, e.identity, t.labels, e.needs_review FROM agenda_evidence e \
+        "SELECT e.namespace, e.identity, t.labels, e.needs_review, t.at FROM agenda_evidence e \
          JOIN agenda a ON a.source = e.source AND a.source_id = e.source_id \
          JOIN signals_taken t ON t.namespace = e.namespace AND t.identity = e.identity \
-         WHERE {} ORDER BY t.at, e.namespace, e.identity LIMIT ?1",
+         WHERE {} ORDER BY {order} LIMIT ?1",
         judges("?2")
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![limit as i64, now], |r| {
-        Ok(Waiting { namespace: r.get(0)?, identity: r.get(1)?, facts: facts(&r.get::<_, String>(2)?, r.get(3)?) })
+        Ok(Waiting { namespace: r.get(0)?, identity: r.get(1)?, at: r.get(4)?, facts: facts(&r.get::<_, String>(2)?, r.get(3)?) })
     })?;
     rows.collect()
 }

@@ -54,6 +54,7 @@ mod archive;
 mod brief_notice;
 mod freedesktop;
 mod grant;
+mod mail_notice;
 mod moments;
 mod names;
 mod notices;
@@ -310,6 +311,8 @@ impl NotificationsHandler {
             NOTICE_PREPARE => self.desktop_only(method, peer).and_then(|()| prepare_notice::Ready::parse(&params).map_err(bad_request).map(|r| prepare_notice::announce(&self.store, &r, chrono::Local::now()))),
 
             NOTICE_QUESTION => self.desktop_only(method, peer).and_then(|()| question_notice::Ask::parse(&params).map_err(bad_request).map(|a| question_notice::announce(&self.store, &a, chrono::Local::now()))),
+
+            NOTICE_MAIL => self.desktop_only(method, peer).and_then(|()| mail_notice::Ready::parse(&params).map_err(bad_request).map(|r| mail_notice::announce(&self.store, &r, chrono::Local::now()))),
 
             NOTICE_PREPARED => self.desktop_only(method, peer).and_then(|()| prepared_notice::Done::parse(&params).map_err(bad_request).map(|d| prepared_notice::announce(&self.store, &d, chrono::Local::now()))),
 
@@ -1549,3 +1552,7 @@ mod tests {
         assert_eq!(direct["result"]["sender"]["verified"], peer_identity::UNIDENTIFIED);
     }
 }
+
+// Declared below the dispatch, which `tests/service-methods` reads up to the first test module.
+#[cfg(test)]
+mod mail_notice_tests;

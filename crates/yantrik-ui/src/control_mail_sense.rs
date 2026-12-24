@@ -575,6 +575,8 @@ impl Service for Door {
     }
     fn forget(&self) {
         mail_sense::forget();
+        // The cards of mail already showing go with the unseen notes.
+        crate::mail_judge_shell::withdraw();
     }
 }
 

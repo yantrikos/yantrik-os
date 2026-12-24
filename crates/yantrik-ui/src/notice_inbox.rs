@@ -171,6 +171,8 @@ pub enum Opening {
     /// notes and links); the meeting brief's rows do, and open it through the same opener. Only
     /// the brief can make a [`BriefMessage`], so this variant is the brief's by construction.
     Message(BriefMessage),
+    /// The Email app, as the dock opens it. It names no message: a card of mail does not know one.
+    Email,
     /// An http or https URL, and the host the button shows.
     Url { url: String, host: String },
 }
@@ -192,6 +194,8 @@ pub fn plan(action: &NoticeAction, home: &Path) -> Result<Opening, String> {
             .ok_or_else(|| "that summary is not in a Prepared folder any more".to_string()),
         ActionKind::OpenEvent => Ok(Opening::Event(action.reference.clone())),
         ActionKind::OpenNote => Ok(Opening::Note(action.reference.clone())),
+        ActionKind::OpenEmail if action.reference == "email" => Ok(Opening::Email),
+        ActionKind::OpenEmail => Err("that button opens the Email app and nothing else".to_string()),
         // Words for the Lens, not something to open: `wire::for_you` puts them in the field.
         ActionKind::AskMind => Err("that button puts words in the ask bar; it opens nothing".to_string()),
         // The prepared card's own buttons: `wire::prepared_card` checks the folder against the ledger.
@@ -566,6 +570,15 @@ mod tests {
         let url = action(ActionKind::OpenUrl, "https://bank.example/login");
         assert_eq!(button_label(&NoticeAction { label: "Open your bank".into(), ..url }), "Open bank.example");
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_mail_cards_button_opens_the_email_app_and_nothing_a_card_could_name() {
+        let action = |r: &str| NoticeAction { label: "Open Email".into(), kind: ActionKind::OpenEmail, reference: r.into() };
+        assert_eq!(plan(&action("email"), Path::new("/home/p")), Ok(Opening::Email));
+        for other in ["terminal", "email ", "Email", "email --open x", "/usr/bin/email", ""] {
+            assert!(plan(&action(other), Path::new("/home/p")).is_err(), "{other:?}");
+        }
     }
 
     #[test]

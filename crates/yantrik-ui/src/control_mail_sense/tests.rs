@@ -554,6 +554,14 @@ fn only_the_door_starts_the_service_and_the_think_arm_never_does() {
     for f in ["pub fn is_enabled", "pub fn set_enabled"] {
         assert!(door.split(f).nth(1).unwrap().trim_start().lines().nth(1).unwrap().contains("ensure()"), "{f} starts the service first");
     }
+    // `text_for_judge` starts it too, so it is the clock thread's alone: nothing on the worker's side reaches it.
+    let turn = include_str!("../../../yantrik-companion/src/mail_judge/mod.rs").split("// ---- the clock thread's half").next().unwrap();
+    let cards = include_str!("../../../yantrik-companion/src/mail_judge/cards.rs");
+    let shell = include_str!("../mail_judge_shell.rs");
+    let on_think = shell.split("pub fn on_think").nth(1).unwrap().split("fn params").next().unwrap();
+    for (what, code) in [("mail_judge::turn", turn), ("mail_judge::cards", cards), ("mail_judge_shell::on_think", on_think)] {
+        assert!(!code.contains("text_for_judge") && !code.contains("ensure()"), "{what} never reaches the mail service");
+    }
 }
 
 /// 3 (round 3). The mode is asked inside the change lock: an `allow` that waited behind a change while the mode
