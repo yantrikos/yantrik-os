@@ -355,8 +355,11 @@ impl NotificationsHandler {
 
 /// Everything the machine is currently trying to say, newest first, with the counts a caller
 /// reading one line needs — and, plainly, whether the freedesktop door is open.
-fn describe_view(store: &store::Store, link: &freedesktop::Link) -> View {
-    let showing = store.list();
+///
+/// `desktop`: whether the desktop asks. Any other caller reads of a mail card only that there is one, as in `list`
+/// and `since`.
+fn describe_view(store: &store::Store, link: &freedesktop::Link, desktop: bool) -> View {
+    let showing = store.list_for(desktop);
     let unread = store.unread();
     let critical = showing
         .iter()
@@ -439,7 +442,7 @@ fn describe_view(store: &store::Store, link: &freedesktop::Link) -> View {
 fn notifications_surface(store: Arc<store::Store>, link: Arc<freedesktop::Link>) -> Surface {
     let mut surface = Surface::new(APP).socket_name("notifications").describe({
         let (store, link) = (store.clone(), link.clone());
-        move || describe_view(&store, &link)
+        move || describe_view(&store, &link, is_desktop(caller().map(PeerCred::from)))
     });
     for spec in notification_actions() {
         let (store, link) = (store.clone(), link.clone());
