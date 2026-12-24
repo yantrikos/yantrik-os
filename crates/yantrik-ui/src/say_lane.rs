@@ -562,7 +562,7 @@ mod tests {
         assert!(doer.contains("lane::made_take_back(step, &reply)"), "what Notes answered the append with is kept for the Undo");
         assert!(doer.contains("Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args)"));
         // The press is the shell's own and is spelled in one place: not here.
-        assert!(!code.contains("press_blocking") && !code.contains("app.press"));
+        assert!(!code.contains("press_blocking") && !code.contains(concat!("app", ".press")));
     }
 
     #[test]
