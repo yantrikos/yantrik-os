@@ -1,0 +1,132 @@
+//! Resident through the framework: the window, the timer and what a Mind may read. The rules of the day itself are
+//! in `model_tests.rs`; the line that carries it is tested in `yantrik-resident-wire`.
+
+use std::time::Duration;
+use yantrik_resident_wire::reader::{Frame, Heard};
+use yantrik_river::{Day, Kind, Moment};
+use slint::Model as _;
+use yantrik_testing::TestApp;
+
+use crate::{Command, Resident};
+
+fn day() -> Frame {
+    Frame {
+        seq: 1,
+        day: Day { now: 600.0, flow: [0.4; 96], moments: vec![Moment { at: 540.0, kind: Kind::Meeting, waits: false }] },
+        lines: vec!["Therapy with Dr. Rao, 09:00 to 10:00.".into()],
+        opens: vec![0],
+        unreadable: vec![],
+        summary: "1 on record for today.".into(),
+        reduce_motion: false,
+    }
+}
+
+fn started() -> (TestApp<Resident>, usize) {
+    let app = TestApp::<Resident>::start();
+    // A small window: a debug build draws a full-size picture slowly, and the timer test draws a thousand.
+    app.run(Command::Size(160, 100));
+    let base = app.timers_armed();
+    (app, base)
+}
+
+#[test]
+fn started_without_a_pipe_it_says_so_and_draws_nothing() {
+    let (app, base) = started();
+    assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "Open Resident from the launcher.");
+    assert!(!app.ui(|ui| ui.get_has_picture()), "no record, no light");
+    assert_eq!(app.timers_armed(), base, "nothing runs");
+    assert_eq!(app.describe()["summary"], "Resident — not started from the launcher");
+}
+
+#[test]
+fn escape_and_super_leave_at_once() {
+    for key in ["escape", "super"] {
+        let (app, _) = started();
+        assert!(app.exit_reason().is_none());
+        app.run(Command::Key { name: key.into(), shift: false });
+        assert!(app.exit_reason().is_some(), "{key}");
+    }
+}
+
+#[test]
+fn a_day_from_the_shell_is_drawn_listed_and_said() {
+    let (app, _) = started();
+    app.run(Command::Size(640, 400));
+    app.run(Command::Heard(Heard::Day(day())));
+    assert!(app.ui(|ui| ui.get_has_picture()));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 1);
+    assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "1 on record for today.", "the eye is at now, an hour from the knot");
+    assert_eq!(app.ui(|ui| ui.get_time().to_string()), "10:00");
+    assert!(!app.ui(|ui| ui.get_can_open()));
+    app.run(Command::Choose(0));
+    assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "Therapy with Dr. Rao, 09:00 to 10:00.");
+    assert!(app.ui(|ui| ui.get_can_open()), "one button that opens the real thing");
+}
+
+#[test]
+fn a_mind_is_told_that_it_is_open_and_at_what_hour_and_none_of_the_lines() {
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Choose(0));
+    let d = app.describe();
+    assert_eq!(d["state"]["open"], true);
+    assert_eq!(d["state"]["hour"], "09:00");
+    let all = d.to_string();
+    assert!(!all.contains("Therapy") && !all.contains("Rao"), "{all}");
+}
+
+#[test]
+fn private_mode_empties_the_window_and_the_description() {
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Private(true));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 0);
+    let said = app.ui(|ui| ui.get_sentence().to_string());
+    assert_eq!(said, "Private mode is on. Nothing of your day is shown.");
+    assert!(!app.describe().to_string().contains("Therapy"));
+}
+
+#[test]
+fn the_timer_follows_the_pace_and_nothing_runs_when_still() {
+    let (app, base) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    assert_eq!(app.timers_armed(), base + 1, "moving: one timer");
+    app.advance(Duration::from_secs(25));
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Slow);
+    app.advance(Duration::from_secs(120));
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still);
+    assert_eq!(app.timers_armed(), base, "after two minutes without a touch: a still picture, no timer");
+    app.run(Command::Key { name: "left".into(), shift: false });
+    assert_eq!(app.timers_armed(), base + 1, "a touch wakes it");
+    app.run(Command::Focus(false));
+    assert_eq!(app.timers_armed(), base, "covered: nothing runs");
+}
+
+#[test]
+fn a_closed_pipe_leaves_the_last_picture_and_stops_the_timer() {
+    let (app, base) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Heard(Heard::Closed));
+    assert_eq!(app.timers_armed(), base);
+    assert!(app.ui(|ui| ui.get_has_picture()));
+    assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "This is how it was at 10:00.");
+}
+
+#[test]
+fn the_window_asks_for_the_whole_screen_and_leaves_through_two_keys_and_has_its_words_as_text() {
+    let ui = include_str!("../ui/app.slint");
+    assert!(ui.contains("full-screen: true;"));
+    assert!(ui.contains("Key.Escape") && ui.contains("Key.Meta"));
+    assert!(ui.contains("accessible-role: list;") && ui.contains("accessible-role: button;"), "the knots are a list, reachable with Tab");
+    assert!(ui.contains("accessible-role: text;"), "the words are text for the screen reader, not pixels");
+}
+
+#[test]
+fn it_reads_no_file_opens_no_socket_and_draws_no_example_day() {
+    let src = [include_str!("lib.rs"), include_str!("model.rs"), include_str!("update.rs"), include_str!("view.rs")].join("\n");
+    let prod: String = src.split("#[cfg(test)]").next().unwrap().to_string();
+    for forbidden in ["std::fs::read", "File::open", "UnixStream", "TcpStream", "service::client", "describe shell", "receipts"] {
+        assert!(!prod.contains(forbidden), "{forbidden}");
+    }
+    assert!(!prod.contains("Standup") && !prod.contains("example"), "no example data in the app");
+}

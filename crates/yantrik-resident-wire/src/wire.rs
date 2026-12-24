@@ -19,6 +19,9 @@ pub(crate) struct Line {
     pub unreadable: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Reduce motion, as the shell has it: the app reads no file of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calm: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

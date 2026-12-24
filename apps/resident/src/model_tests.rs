@@ -1,0 +1,390 @@
+use crate::model::*;
+use std::sync::{Arc, Mutex};
+use yantrik_resident_wire::reader::{Dropped, Frame, Heard};
+use yantrik_river::{Day, Kind, Moment};
+
+fn frame(seq: u64, now: f32, knots: &[(f32, Kind, bool, &str)]) -> Frame {
+    Frame {
+        seq,
+        day: Day { now, flow: [0.3; 96], moments: knots.iter().map(|k| Moment { at: k.0, kind: k.1, waits: k.2 }).collect() },
+        lines: knots.iter().map(|k| k.3.to_string()).collect(),
+        opens: (0..knots.len() as u32).collect(),
+        unreadable: vec![],
+        summary: format!("{} on record for today.", knots.len()),
+        reduce_motion: false,
+    }
+}
+
+fn model() -> (Model, Arc<Mutex<Vec<String>>>) {
+    let said = Arc::new(Mutex::new(vec![]));
+    let sink = said.clone();
+    (Model::new(Link::Waiting, Arc::new(move |l: String| sink.lock().unwrap().push(l))), said)
+}
+
+fn live() -> (Model, Arc<Mutex<Vec<String>>>) {
+    let (mut m, said) = model();
+    m.heard(Heard::Day(frame(5, 600.0, &[(540.0, Kind::Meeting, false, "Standup, 09:00 to 09:15."), (700.0, Kind::Made, false, "11:40. Added the dentist")])));
+    (m, said)
+}
+
+#[test]
+fn it_opens_at_now_and_home_goes_back_to_now() {
+    let (mut m, _) = live();
+    assert_eq!(m.eye_at(), 600.0);
+    m.key("left", false);
+    assert!(m.eye_at() < 600.0);
+    m.key("home", false);
+    assert_eq!(m.eye_at(), 600.0);
+}
+
+#[test]
+fn a_new_day_does_not_move_the_eye_the_person_moved() {
+    let (mut m, _) = live();
+    m.key("left", true);
+    let at = m.eye_at();
+    m.heard(Heard::Day(frame(6, 640.0, &[])));
+    assert_eq!(m.eye_at(), at);
+}
+
+#[test]
+fn wheel_keys_and_a_drag_travel_and_stay_inside_the_day() {
+    let (mut m, _) = live();
+    m.wheel(-40.0);
+    let a = m.eye_at();
+    assert_ne!(a, 600.0);
+    m.key("right", false);
+    assert!(m.eye_at() > a);
+    m.key("right", true);
+    let b = m.eye_at();
+    m.press(300.0, 300.0);
+    m.moved(200.0, 300.0);
+    assert!(m.eye_at() > b, "dragging left carries the day to the left, so the eye goes later");
+    m.release(200.0, 300.0);
+    for _ in 0..100 {
+        m.key("left", true);
+    }
+    assert_eq!(m.eye_at(), 0.0);
+    for _ in 0..100 {
+        m.key("right", true);
+    }
+    assert_eq!(m.eye_at(), 1439.0);
+}
+
+#[test]
+fn enter_comes_closer_to_the_knot_under_the_eye_and_shows_its_line_and_the_button_opens_it() {
+    let (mut m, said) = live();
+    m.eye_to(545.0);
+    m.key("enter", false);
+    assert_eq!(m.selected(), Some(0));
+    assert_eq!(m.eye_at(), 540.0, "it goes to the knot");
+    assert!(m.target_distance() < Model::FAR);
+    assert_eq!(m.words().sentence, "Standup, 09:00 to 09:15.");
+    assert_eq!(m.words().time, "09:00");
+    assert!(m.can_open());
+    m.open();
+    assert_eq!(said.lock().unwrap().as_slice(), ["open 5 0\n"]);
+}
+
+#[test]
+fn enter_with_no_knot_near_does_nothing_and_the_button_is_not_offered() {
+    let (mut m, said) = live();
+    m.eye_to(100.0);
+    m.key("enter", false);
+    assert_eq!(m.selected(), None);
+    assert!(!m.can_open());
+    m.open();
+    assert!(said.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_click_on_a_knot_selects_it_and_a_drag_that_ends_over_one_does_not() {
+    let (mut m, _) = live();
+    m.set_size(1280, 800);
+    let (x, y, _) = yantrik_river::project(1280, 800, m.eye(), 700.0);
+    m.press(x, y);
+    m.release(x, y);
+    assert_eq!(m.selected(), Some(1));
+    m.key("home", false);
+    assert_eq!(m.selected(), None, "home lets go of it");
+    m.press(x, y);
+    m.moved(x + 60.0, y);
+    m.release(x + 60.0, y);
+    assert_eq!(m.selected(), None);
+}
+
+#[test]
+fn a_click_on_nothing_lets_go_of_the_knot() {
+    let (mut m, _) = live();
+    m.set_size(1280, 800);
+    m.select(0);
+    m.press(5.0, 790.0);
+    m.release(5.0, 790.0);
+    assert_eq!(m.selected(), None);
+}
+
+#[test]
+fn the_list_is_the_same_knots_and_choosing_one_is_selecting_it() {
+    let (mut m, _) = live();
+    let list = m.list();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0], ("09:00".to_string(), "Standup, 09:00 to 09:15.".to_string()));
+    m.select(1);
+    assert_eq!(m.selected(), Some(1));
+    assert_eq!(m.eye_at(), 700.0);
+    m.select(9);
+    assert_eq!(m.selected(), Some(1), "a place that is not in the list does nothing");
+}
+
+#[test]
+fn with_nothing_selected_the_sentence_is_the_nearest_record_or_the_summary() {
+    let (mut m, _) = live();
+    m.eye_to(545.0);
+    assert_eq!(m.words().sentence, "Standup, 09:00 to 09:15.");
+    assert_eq!(m.words().time, "09:05");
+    m.eye_to(100.0);
+    assert_eq!(m.words().sentence, "2 on record for today.");
+}
+
+#[test]
+fn an_empty_day_says_so_from_the_summary_it_was_given() {
+    let (mut m, _) = model();
+    let mut f = frame(1, 600.0, &[]);
+    f.summary = "Nothing on record for today yet.".into();
+    m.heard(Heard::Day(f));
+    assert_eq!(m.words().sentence, "Nothing on record for today yet.");
+    assert!(m.list().is_empty());
+}
+
+#[test]
+fn private_mode_draws_the_empty_river_and_says_why_and_keeps_nothing() {
+    let (mut m, _) = live();
+    m.select(0);
+    m.heard(Heard::Private);
+    assert_eq!(m.link(), Link::Private);
+    assert!(m.day().moments.is_empty() && m.day().flow.iter().all(|f| *f == 0.0));
+    assert!(m.list().is_empty() && m.selected().is_none());
+    assert_eq!(m.words().sentence, "Private mode is on. Nothing of your day is shown.");
+    assert!(!m.can_open());
+    m.heard(Heard::Day(frame(9, 600.0, &[(1.0, Kind::Made, false, "x")])));
+    assert_eq!(m.link(), Link::Live);
+}
+
+#[test]
+fn a_closed_pipe_keeps_the_last_picture_and_says_when_it_was() {
+    let (mut m, said) = live();
+    m.select(0);
+    m.heard(Heard::Closed);
+    assert_eq!(m.link(), Link::Closed);
+    assert_eq!(m.words().sentence, "This is how it was at 10:00.");
+    assert_eq!(m.day().moments.len(), 2, "the last picture stays");
+    assert!(!m.can_open(), "nobody to ask");
+    m.open();
+    assert!(said.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_pipe_that_closed_before_any_day_says_so() {
+    let (mut m, _) = model();
+    m.heard(Heard::Closed);
+    assert_eq!(m.words().sentence, "The desktop closed the connection before it sent your day.");
+}
+
+#[test]
+fn without_a_pipe_it_says_to_open_it_from_the_launcher_and_shows_nothing() {
+    let (mut m, said) = model();
+    m.set_link(Link::NoPipe);
+    assert_eq!(m.words().sentence, "Open Resident from the launcher.");
+    assert!(!m.draws_a_river());
+    m.key("enter", false);
+    m.open();
+    assert!(said.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_line_that_was_dropped_is_said_not_hidden_and_is_cleared_by_the_next_good_one() {
+    let (mut m, _) = live();
+    m.heard(Heard::Dropped(Dropped::TooLong));
+    assert_eq!(m.notice(), Dropped::TooLong.words());
+    m.heard(Heard::Day(frame(6, 601.0, &[])));
+    assert_eq!(m.notice(), "");
+}
+
+#[test]
+fn what_could_not_be_read_is_said_under_the_picture() {
+    let (mut m, _) = model();
+    let mut f = frame(1, 600.0, &[]);
+    f.unreadable = vec!["I cannot read your calendar just now.".into()];
+    m.heard(Heard::Day(f));
+    assert_eq!(m.notice(), "I cannot read your calendar just now.");
+}
+
+#[test]
+fn it_never_draws_a_river_it_was_not_given() {
+    let (m, _) = model();
+    assert!(m.day().moments.is_empty());
+    assert!(m.day().flow.iter().all(|f| *f == 0.0), "a thin, dark river until a record says otherwise");
+}
+
+#[test]
+fn escape_and_super_leave_at_once_from_any_state() {
+    for link in [Link::Waiting, Link::NoPipe, Link::Live, Link::Private, Link::Closed] {
+        for k in ["escape", "super"] {
+            let (mut m, _) = live();
+            m.set_link(link);
+            assert_eq!(m.key(k, false), Keyed::Leave, "{k} in {link:?}");
+        }
+    }
+}
+
+// ── pace ──
+
+#[test]
+fn it_moves_at_24_then_8_after_20_seconds_then_stands_still_after_2_minutes() {
+    let (mut m, _) = live();
+    assert_eq!(m.pace(), Pace::Moving);
+    assert_eq!(Pace::Moving.period_ms(), Some(1000 / 24));
+    m.idle_for(19.9);
+    assert_eq!(m.pace(), Pace::Moving);
+    m.idle_for(0.2);
+    assert_eq!(m.pace(), Pace::Slow);
+    assert_eq!(Pace::Slow.period_ms(), Some(125));
+    m.idle_for(99.0);
+    assert_eq!(m.pace(), Pace::Slow);
+    m.idle_for(2.0);
+    assert_eq!(m.pace(), Pace::Still);
+    assert_eq!(Pace::Still.period_ms(), None, "no timer at all");
+}
+
+#[test]
+fn a_touch_wakes_it() {
+    let (mut m, _) = live();
+    m.idle_for(500.0);
+    assert_eq!(m.pace(), Pace::Still);
+    m.key("left", false);
+    assert_eq!(m.pace(), Pace::Moving);
+    m.idle_for(500.0);
+    m.wheel(3.0);
+    assert_eq!(m.pace(), Pace::Moving);
+}
+
+#[test]
+fn nothing_runs_when_it_is_covered_or_the_pipe_is_gone() {
+    let (mut m, _) = live();
+    m.focus(false);
+    assert_eq!(m.pace(), Pace::Still, "covered, on another workspace");
+    m.focus(true);
+    assert_eq!(m.pace(), Pace::Moving);
+    m.heard(Heard::Closed);
+    assert_eq!(m.pace(), Pace::Still, "a closed pipe is a still picture");
+    let (mut n, _) = model();
+    n.set_link(Link::NoPipe);
+    assert_eq!(n.pace(), Pace::Still);
+}
+
+#[test]
+fn reduce_motion_is_one_still_picture_moved_only_by_the_person() {
+    let (mut m, _) = live();
+    m.set_reduce_motion(true);
+    assert_eq!(m.pace(), Pace::Still);
+    m.key("left", false);
+    assert_eq!(m.pace(), Pace::Still, "a touch moves the picture, it does not start the flow");
+    assert!(m.wants_draw(), "but the picture is drawn once for it");
+    let t = m.seconds();
+    m.advance(1.0);
+    assert_eq!(m.seconds(), t, "the flow does not run");
+}
+
+#[test]
+fn the_flow_advances_only_while_it_moves() {
+    let (mut m, _) = live();
+    let t = m.seconds();
+    m.advance(0.5);
+    assert!((m.seconds() - t - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn coming_closer_is_eased_and_a_reduce_motion_person_gets_it_at_once() {
+    let (mut m, _) = live();
+    m.select(0);
+    let d0 = m.eye().distance;
+    m.advance(0.1);
+    let d1 = m.eye().distance;
+    assert!(d1 < d0, "it comes closer a little at a time");
+    for _ in 0..100 {
+        m.advance(0.1);
+    }
+    assert!((m.eye().distance - m.target_distance()).abs() < 0.01);
+    let (mut r, _) = live();
+    r.set_reduce_motion(true);
+    r.select(0);
+    assert_eq!(r.eye().distance, r.target_distance());
+}
+
+#[test]
+fn a_slow_machine_uses_fewer_grains_by_itself_and_a_fast_one_keeps_them() {
+    let mut g = Grains::new(60_000);
+    for _ in 0..30 {
+        assert_eq!(g.after_draw(10.0), None, "fast: nothing changes");
+    }
+    let mut slow = Grains::new(60_000);
+    let mut now = 60_000;
+    let mut cuts = 0;
+    for _ in 0..200 {
+        // The time a frame takes goes with the grains: 0.8 ms per thousand.
+        let ms = now as f32 / 1000.0 * 0.8;
+        if let Some(n) = slow.after_draw(ms) {
+            assert!(n < now);
+            now = n;
+            cuts += 1;
+        }
+    }
+    assert!(cuts > 0 && now >= Grains::LEAST);
+    assert!(now as f32 / 1000.0 * 0.8 <= Grains::BUDGET_MS * 1.3, "it settles inside the budget: {now}");
+}
+
+#[test]
+fn the_picture_is_drawn_at_the_window_up_to_1280_by_800_with_the_same_shape() {
+    assert_eq!(draw_size(1000, 600), (1000, 600));
+    assert_eq!(draw_size(2560, 1600), (1280, 800));
+    assert_eq!(draw_size(3840, 1080), (1280, 360));
+    assert_eq!(draw_size(1920, 1200), (1280, 800));
+    assert_eq!(draw_size(0, 0), (16, 16), "never an empty picture");
+    assert_eq!(draw_size(1, 5000).0, 16);
+}
+
+#[test]
+fn the_flow_and_the_picture_follow_the_day_and_never_the_drawing_of_one_that_was_not_given() {
+    let (mut m, _) = model();
+    m.set_size(320, 200);
+    m.heard(Heard::Day(frame(1, 600.0, &[])));
+    assert!(m.draw(), "a day that arrived is drawn");
+    assert_eq!(m.pixels().len(), 320 * 200 * 4);
+    assert!(!m.wants_draw(), "and then it is still");
+}
+
+#[test]
+fn the_screen_reader_gets_the_same_words_as_the_eye() {
+    let (mut m, _) = live();
+    m.select(0);
+    assert_eq!(m.spoken(), "09:00. Standup, 09:00 to 09:15.");
+}
+
+#[test]
+fn reduce_motion_comes_from_the_shell_with_the_day() {
+    let (mut m, _) = model();
+    let mut f = frame(1, 600.0, &[]);
+    f.reduce_motion = true;
+    m.heard(Heard::Day(f));
+    assert!(m.reduce_motion());
+    assert_eq!(m.pace(), Pace::Still);
+    m.heard(Heard::Day(frame(2, 601.0, &[])));
+    assert!(!m.reduce_motion(), "and the next day says it is off");
+}
+
+#[test]
+fn grains_follow_the_picture_so_a_small_window_draws_few() {
+    assert_eq!(grains_for((1280, 800)), 60_000);
+    assert!(grains_for((320, 200)) < 4_000);
+    assert_eq!(grains_for((1, 1)), 500);
+    assert_eq!(grains_for((4000, 4000)), 60_000);
+}

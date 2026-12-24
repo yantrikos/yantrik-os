@@ -125,3 +125,11 @@ fn text_that_is_not_utf8_is_dropped_not_a_crash() {
 fn the_open_line_names_a_day_and_a_knot() {
     assert_eq!(crate::host::Handed::line(3, 9), "open 3 9\n");
 }
+
+#[test]
+fn reduce_motion_is_read_and_is_off_when_the_line_does_not_say() {
+    let Heard::Day(f) = &all(day("").as_bytes())[0] else { panic!() };
+    assert!(!f.reduce_motion);
+    let Heard::Day(f) = &all(day(r#","calm":true"#).as_bytes())[0] else { panic!() };
+    assert!(f.reduce_motion);
+}

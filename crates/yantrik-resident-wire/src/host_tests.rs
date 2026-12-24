@@ -152,3 +152,14 @@ fn unreadable_sources_travel_as_their_sentences() {
     let Heard::Day(f) = heard(&line) else { panic!() };
     assert_eq!(f.unreadable, vec!["I cannot read your calendar just now."]);
 }
+
+#[test]
+fn reduce_motion_travels_with_the_day_and_a_change_of_it_is_a_change() {
+    let mut h = Host::new();
+    let b = build(&recs(), 600.0, Guard::Open);
+    let Heard::Day(f) = heard(&h.offer(0, Guard::Open, &b).unwrap()) else { panic!() };
+    assert!(!f.reduce_motion, "off unless the shell says so");
+    h.set_reduce_motion(true);
+    let Heard::Day(f) = heard(&h.offer(EVERY_SECONDS, Guard::Open, &b).expect("the same day, but the setting changed")) else { panic!() };
+    assert!(f.reduce_motion);
+}

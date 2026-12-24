@@ -94,6 +94,7 @@ members = [
     "apps/email",
     "apps/calendar",
     "apps/weather",
+    "apps/resident",
     "apps/studio",
     "crates/yantrik-harness",
     "crates/yantrik-agent-terminal",

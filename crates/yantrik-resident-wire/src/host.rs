@@ -28,6 +28,7 @@ pub struct Host {
     mode: Option<Mode>,
     last_body: String,
     last_at: u64,
+    calm: bool,
     /// The latest two days the shell wrote: what each number it handed out was for.
     handed: VecDeque<(u64, Vec<Origin>)>,
 }
@@ -40,7 +41,7 @@ impl Default for Host {
 
 impl Host {
     pub fn new() -> Host {
-        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, handed: VecDeque::new() }
+        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, handed: VecDeque::new() }
     }
 
     /// The line to write now (without its newline), or `None`. `now` is seconds on any steady clock.
@@ -65,6 +66,7 @@ impl Host {
             }
             Guard::Open => {
                 let (mut line, mut origins) = day_line(built);
+                line.calm = self.calm.then_some(true);
                 let body = encode(&line);
                 if self.mode == Some(Mode::Open) && (body == self.last_body || now.saturating_sub(self.last_at) < EVERY_SECONDS) {
                     return None;
@@ -104,6 +106,11 @@ impl Host {
                 Some(text)
             }
         }
+    }
+
+    /// Reduce motion, as the person set it. It goes in the next day's line.
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.calm = on;
     }
 
     fn forget(&mut self) {
@@ -166,6 +173,7 @@ fn day_line(built: &Built) -> (Line, Vec<Origin>) {
         knots: Some(knots),
         unreadable: Some(built.unreadable.clone()),
         summary: Some(summary),
+        calm: None,
     };
     (line, origins)
 }

@@ -1,0 +1,519 @@
+//! What Resident knows and does, with no window: the day it was given, where the eye is, what is chosen, how fast it
+//! moves. Every rule here is tested without Slint (`model_tests.rs`).
+//!
+//! Nothing here reads a record. The day is whatever the shell wrote into the standard input (`yantrik-resident-wire`);
+//! until it has written one there is no light.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use yantrik_resident_wire::host::Handed;
+use yantrik_resident_wire::reader::{Frame, Heard};
+use yantrik_river::{Day, Eye, River};
+
+/// Where the day comes from, as far as the app can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// Started with no pipe on its standard input (by a mind, from a terminal): it shows nothing.
+    NoPipe,
+    /// The pipe is there; the shell has not written yet.
+    Waiting,
+    Live,
+    /// The shell said Private mode is on.
+    Private,
+    /// The shell closed the pipe: the last picture stays.
+    Closed,
+}
+
+/// How fast it moves. The shell's timer period for each is `period_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// 24 pictures a second.
+    Moving,
+    /// 8 a second, after 20 seconds without a touch.
+    Slow,
+    /// One picture, after 2 minutes without a touch, when covered, with no pipe or with Reduce motion.
+    Still,
+}
+
+/// Seconds without a touch after which the flow slows, and after which it stops.
+pub const SLOW_AFTER: f32 = 20.0;
+pub const STILL_AFTER: f32 = 120.0;
+
+impl Pace {
+    pub fn period_ms(self) -> Option<u64> {
+        match self {
+            Pace::Moving => Some(1000 / 24),
+            Pace::Slow => Some(125),
+            Pace::Still => None,
+        }
+    }
+}
+
+/// What a key did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keyed {
+    /// Escape or Super: back to the desktop, at once.
+    Leave,
+    Handled,
+    Ignored,
+}
+
+pub struct Words {
+    pub time: String,
+    pub sentence: String,
+}
+
+/// The size it draws at: the window's, never more than 1280 by 800, the same shape, never empty.
+pub fn draw_size(w: usize, h: usize) -> (usize, usize) {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = (1280.0 / w).min(800.0 / h).min(1.0);
+    (((w * scale).round() as usize).max(16), ((h * scale).round() as usize).max(16))
+}
+
+/// One grain of light for about every 17 pixels: 60 000 at 1280 by 800, fewer for a smaller window.
+pub fn grains_for(size: (usize, usize)) -> usize {
+    (size.0 * size.1 / 17).clamp(500, 60_000)
+}
+
+/// How many grains of light to draw: fewer by itself when the machine is slower than the budget.
+pub struct Grains {
+    now: usize,
+    took: Vec<f32>,
+}
+
+impl Grains {
+    /// A frame may take this long: under 60% of a core at 24 pictures a second.
+    pub const BUDGET_MS: f32 = 1000.0 / 24.0 * 0.6;
+    pub const LEAST: usize = 8_000;
+    const WINDOW: usize = 12;
+
+    pub fn new(n: usize) -> Grains {
+        Grains { now: n, took: Vec::new() }
+    }
+
+    pub fn now(&self) -> usize {
+        self.now
+    }
+
+    /// One drawing took `ms`. The new number of grains when twelve in a row (their median) were over the budget.
+    pub fn after_draw(&mut self, ms: f32) -> Option<usize> {
+        self.took.push(ms);
+        if self.took.len() < Self::WINDOW {
+            return None;
+        }
+        let mut s = std::mem::take(&mut self.took);
+        s.sort_by(f32::total_cmp);
+        if s[s.len() / 2] <= Self::BUDGET_MS || self.now <= Self::LEAST {
+            return None;
+        }
+        self.now = (self.now * 3 / 4).max(Self::LEAST);
+        Some(self.now)
+    }
+}
+
+type Say = Arc<dyn Fn(String) + Send + Sync>;
+
+pub struct Model {
+    link: Link,
+    frame: Option<Frame>,
+    day: Day,
+    eye_at: f32,
+    distance: f32,
+    selected: Option<usize>,
+    reduce_motion: bool,
+    focused: bool,
+    idle: f32,
+    seconds: f32,
+    dirty: bool,
+    notice: String,
+    press: Option<(f32, f32, bool)>,
+    size: (usize, usize),
+    grains: Grains,
+    river: Option<(River, (usize, usize), usize)>,
+    pixels: Vec<u8>,
+    said: Say,
+    pub(crate) last_tick: Option<Instant>,
+    pub(crate) armed: Option<Pace>,
+}
+
+const REACH_MINUTES: f32 = 20.0;
+
+impl Model {
+    /// The distance of the eye from the river: far, and close to a chosen knot.
+    pub const FAR: f32 = 4.6;
+    pub const CLOSE: f32 = 3.2;
+
+    pub fn new(link: Link, said: Say) -> Model {
+        Model {
+            link,
+            frame: None,
+            day: Day { now: 0.0, flow: [0.0; 96], moments: Vec::new() },
+            eye_at: 0.0,
+            distance: Self::FAR,
+            selected: None,
+            reduce_motion: false,
+            focused: true,
+            idle: 0.0,
+            seconds: 4.0,
+            dirty: true,
+            notice: String::new(),
+            press: None,
+            size: (1280, 800),
+            grains: Grains::new(60_000),
+            river: None,
+            pixels: Vec::new(),
+            said,
+            last_tick: None,
+            armed: None,
+        }
+    }
+
+    pub fn link(&self) -> Link {
+        self.link
+    }
+    pub fn set_link(&mut self, link: Link) {
+        self.link = link;
+        self.dirty = true;
+    }
+    pub fn day(&self) -> &Day {
+        &self.day
+    }
+    pub fn eye_at(&self) -> f32 {
+        self.eye_at
+    }
+    pub fn eye(&self) -> Eye {
+        Eye { distance: self.distance, ..Eye::on(self.eye_at) }
+    }
+    pub fn eye_to(&mut self, at: f32) {
+        self.eye_at = at.clamp(0.0, 1439.0);
+        self.dirty = true;
+    }
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+    pub fn seconds(&self) -> f32 {
+        self.seconds
+    }
+    pub fn notice(&self) -> &str {
+        &self.notice
+    }
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+    pub fn picture_size(&self) -> (usize, usize) {
+        draw_size(self.size.0, self.size.1)
+    }
+    pub fn grains(&self) -> usize {
+        self.grains.now()
+    }
+    pub fn target_distance(&self) -> f32 {
+        if self.selected.is_some() { Self::CLOSE } else { Self::FAR }
+    }
+    pub fn draws_a_river(&self) -> bool {
+        self.link != Link::NoPipe
+    }
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
+    }
+
+    fn touch(&mut self) {
+        self.idle = 0.0;
+        self.dirty = true;
+    }
+
+    // ── what the shell said ──
+
+    pub fn heard(&mut self, h: Heard) {
+        match h {
+            Heard::Day(f) => {
+                if self.frame.is_none() {
+                    self.eye_at = f.day.now;
+                }
+                self.notice = f.unreadable.join(" ");
+                self.set_reduce_motion(f.reduce_motion);
+                self.day = f.day.clone();
+                if self.selected.is_some_and(|i| i >= f.day.moments.len()) {
+                    self.selected = None;
+                }
+                self.frame = Some(f);
+                self.link = Link::Live;
+            }
+            Heard::Private => {
+                // Nothing of the person is kept: not the day, not a chosen knot, not a sentence.
+                let now = self.day.now;
+                self.frame = None;
+                self.day = Day { now, flow: [0.0; 96], moments: Vec::new() };
+                self.selected = None;
+                self.notice.clear();
+                self.link = Link::Private;
+            }
+            Heard::Dropped(why) => self.notice = why.words().to_string(),
+            Heard::Closed => self.link = Link::Closed,
+        }
+        self.dirty = true;
+    }
+
+    // ── the person ──
+
+    pub fn key(&mut self, name: &str, shift: bool) -> Keyed {
+        if matches!(name, "escape" | "super") {
+            return Keyed::Leave;
+        }
+        let step = if shift { 60.0 } else { 15.0 };
+        match name {
+            "left" => self.travel(-step),
+            "right" => self.travel(step),
+            "home" => self.home(),
+            "enter" => self.enter(),
+            _ => return Keyed::Ignored,
+        }
+        Keyed::Handled
+    }
+
+    fn travel(&mut self, minutes: f32) {
+        self.eye_at = (self.eye_at + minutes).clamp(0.0, 1439.0);
+        self.touch();
+    }
+
+    pub fn wheel(&mut self, delta: f32) {
+        self.travel(-delta * 0.75);
+    }
+
+    pub fn home(&mut self) {
+        self.selected = None;
+        self.eye_at = self.frame.as_ref().map_or(self.day.now, |f| f.day.now);
+        self.touch();
+        self.settle();
+    }
+
+    fn enter(&mut self) {
+        self.touch();
+        if self.link != Link::Live {
+            return;
+        }
+        if let Some(i) = self.nearest(self.eye_at) {
+            self.select(i);
+        }
+    }
+
+    fn nearest(&self, at: f32) -> Option<usize> {
+        self.day
+            .moments
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (i, (m.at - at).abs()))
+            .filter(|(_, d)| *d <= REACH_MINUTES)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Come closer to a knot. A place that is not in the list does nothing.
+    pub fn select(&mut self, i: usize) {
+        self.touch();
+        if !matches!(self.link, Link::Live | Link::Closed) || i >= self.day.moments.len() {
+            return;
+        }
+        self.selected = Some(i);
+        self.eye_at = self.day.moments[i].at;
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        if self.reduce_motion {
+            self.distance = self.target_distance();
+        }
+    }
+
+    pub fn press(&mut self, x: f32, y: f32) {
+        self.press = Some((x, y, false));
+        self.touch();
+    }
+
+    /// Screen pixels to minutes of the day, at the eye: how far the river runs across the picture there.
+    fn minutes_per_pixel(&self) -> f32 {
+        let (w, h) = self.picture_size();
+        let (a, _, _) = yantrik_river::project(w, h, self.eye(), self.eye_at - 30.0);
+        let (b, _, _) = yantrik_river::project(w, h, self.eye(), self.eye_at + 30.0);
+        let per_minute = (b - a) / 60.0;
+        if per_minute.abs() < 0.01 { 0.5 } else { 1.0 / per_minute }
+    }
+
+    pub fn moved(&mut self, x: f32, y: f32) {
+        let Some((px, py, dragged)) = self.press else { return };
+        if dragged || (x - px).hypot(y - py) > 6.0 {
+            // The day follows the hand: drag left, and the eye goes later. Only the step since the last move counts.
+            self.press = Some((x, y, true));
+            let minutes = (x - px) * self.minutes_per_pixel();
+            self.travel(-minutes);
+        }
+        self.touch();
+    }
+
+    pub fn release(&mut self, x: f32, y: f32) {
+        let Some((_, _, dragged)) = self.press.take() else { return };
+        self.touch();
+        if dragged {
+            return;
+        }
+        let (w, h) = self.picture_size();
+        let hit = if self.link == Link::Live { yantrik_river::knot_at(&self.day, w, h, self.eye(), x, y) } else { None };
+        match hit {
+            Some(i) => self.select(i),
+            None => {
+                self.selected = None;
+                self.settle();
+            }
+        }
+    }
+
+    pub fn can_open(&self) -> bool {
+        self.link == Link::Live && self.selected.is_some()
+    }
+
+    /// The button: ask the shell, on the standard output, to open the real thing behind the chosen knot.
+    pub fn open(&mut self) {
+        self.touch();
+        if !self.can_open() {
+            return;
+        }
+        if let (Some(f), Some(i)) = (&self.frame, self.selected) {
+            if let Some(open) = f.opens.get(i) {
+                (self.said)(Handed::line(f.seq, *open));
+            }
+        }
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+        self.settle();
+        self.dirty = true;
+    }
+
+    pub fn focus(&mut self, on: bool) {
+        self.focused = on;
+        self.dirty = true;
+    }
+
+    pub fn set_size(&mut self, w: usize, h: usize) {
+        if self.size != (w, h) {
+            self.size = (w, h);
+            self.dirty = true;
+        }
+    }
+
+    // ── time ──
+
+    pub fn idle_for(&mut self, seconds: f32) {
+        self.idle += seconds;
+    }
+
+    pub fn pace(&self) -> Pace {
+        if !self.draws_a_river() || !self.focused || self.reduce_motion || matches!(self.link, Link::Closed | Link::Waiting) {
+            return Pace::Still;
+        }
+        if self.idle < SLOW_AFTER {
+            Pace::Moving
+        } else if self.idle < STILL_AFTER {
+            Pace::Slow
+        } else {
+            Pace::Still
+        }
+    }
+
+    /// Time passes for `dt` seconds: the flow runs (unless Reduce motion is on) and the eye comes closer.
+    pub fn advance(&mut self, dt: f32) {
+        self.idle += dt;
+        if !self.reduce_motion {
+            self.seconds += dt;
+        }
+        if self.reduce_motion {
+            self.distance = self.target_distance();
+        } else {
+            let to = self.target_distance();
+            self.distance += (to - self.distance) * (1.0 - (-dt * 6.0).exp());
+            if (to - self.distance).abs() < 0.002 {
+                self.distance = to;
+            }
+        }
+        self.dirty = true;
+    }
+
+    // ── the picture ──
+
+    /// A day or a window with no picture yet is drawn at once, not at the next tick.
+    pub fn needs_first_picture(&self) -> bool {
+        self.draws_a_river() && self.pixels.is_empty()
+    }
+
+    pub fn wants_draw(&self) -> bool {
+        self.dirty && self.draws_a_river()
+    }
+
+    /// Draw the river for what is known now. `false` when there is nothing to draw or nothing changed while still.
+    pub fn draw(&mut self) -> bool {
+        if !self.draws_a_river() || (!self.dirty && self.pace() == Pace::Still) {
+            return false;
+        }
+        let size = self.picture_size();
+        let grains = self.grains.now().min(grains_for(size));
+        let rebuild = match &self.river {
+            Some((_, s, g)) => *s != size || *g != grains,
+            None => true,
+        };
+        if rebuild {
+            self.river = Some((River::new(size.0, size.1, grains), size, grains));
+            self.pixels = vec![0; size.0 * size.1 * 4];
+        }
+        let started = Instant::now();
+        let (river, _, _) = self.river.as_mut().expect("made above");
+        river.draw(&self.day, Eye { distance: self.distance, ..Eye::on(self.eye_at) }, self.seconds, &mut self.pixels);
+        self.grains.after_draw(started.elapsed().as_secs_f32() * 1000.0);
+        self.dirty = false;
+        true
+    }
+
+    // ── words ──
+
+    pub fn list(&self) -> Vec<(String, String)> {
+        match (&self.frame, self.link) {
+            (Some(f), Link::Live | Link::Closed) => f.day.moments.iter().zip(&f.lines).map(|(m, l)| (clock(m.at), l.clone())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn words(&self) -> Words {
+        let said = |time: String, sentence: &str| Words { time, sentence: sentence.to_string() };
+        match self.link {
+            Link::NoPipe => said(String::new(), "Open Resident from the launcher."),
+            Link::Waiting => said(String::new(), "Waiting for the desktop to send your day."),
+            Link::Private => said(clock(self.eye_at), "Private mode is on. Nothing of your day is shown."),
+            Link::Closed | Link::Live => {
+                let Some(f) = &self.frame else {
+                    return said(String::new(), "The desktop closed the connection before it sent your day.");
+                };
+                if self.link == Link::Closed {
+                    return said(clock(self.eye_at), &format!("This is how it was at {}.", clock(f.day.now)));
+                }
+                let near = self.selected.or_else(|| self.nearest(self.eye_at));
+                match near {
+                    Some(i) => said(clock(if self.selected.is_some() { f.day.moments[i].at } else { self.eye_at }), &f.lines[i]),
+                    None => said(clock(self.eye_at), &f.summary),
+                }
+            }
+        }
+    }
+
+    /// What the screen reader says: the same words as the eye reads.
+    pub fn spoken(&self) -> String {
+        let w = self.words();
+        if self.selected.is_some() { format!("{}. {}", w.time, w.sentence) } else { w.sentence }
+    }
+}
+
+fn clock(m: f32) -> String {
+    let t = m.clamp(0.0, 1439.0) as u32;
+    format!("{:02}:{:02}", t / 60, t % 60)
+}
+
+

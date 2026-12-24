@@ -15,6 +15,8 @@ pub struct Frame {
     pub opens: Vec<u32>,
     pub unreadable: Vec<String>,
     pub summary: String,
+    /// The person asked for Reduce motion.
+    pub reduce_motion: bool,
 }
 
 impl PartialEq for Frame {
@@ -28,6 +30,7 @@ impl PartialEq for Frame {
             && self.opens == o.opens
             && self.unreadable == o.unreadable
             && self.summary == o.summary
+            && self.reduce_motion == o.reduce_motion
     }
 }
 
@@ -135,7 +138,7 @@ impl<R: Read> Reader<R> {
         }
         match line.say.as_str() {
             "private" => {
-                let bare = line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
+                let bare = line.calm.is_none() && line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
                 if bare { Heard::Private } else { Heard::Dropped(Dropped::Shape) }
             }
             "day" => self.day(line),
@@ -172,6 +175,7 @@ impl<R: Read> Reader<R> {
             opens: knots.iter().map(|k| k.open).collect(),
             unreadable,
             summary,
+            reduce_motion: line.calm.unwrap_or(false),
         })
     }
 }

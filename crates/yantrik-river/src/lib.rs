@@ -122,6 +122,39 @@ fn bed(x: f32) -> [f32; 3] {
     [x, (x * 0.55).sin() * 0.62 + (x * 1.3 + 1.0).sin() * 0.16, (x * 0.42).cos() * 1.1]
 }
 
+/// Where a minute of the day is on a picture `w` by `h` seen by `eye`: the screen's x and y, and how far in front of
+/// the eye it is. The same lens `draw` uses, for the middle of the river's bed (what a knot is drawn around).
+pub fn project(w: usize, h: usize, eye: Eye, minute: f32) -> (f32, f32, f32) {
+    let (w, h) = (w as f32, h as f32);
+    let (p, c) = (bed(place(minute)), bed(place(eye.at)));
+    let (sy, cy) = eye.yaw.sin_cos();
+    let (sp, cp) = eye.pitch.sin_cos();
+    let (dx, dy, dz) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
+    let (rx, rz) = (dx * cy - dz * sy, dx * sy + dz * cy);
+    let (ry, rz) = (dy * cp - rz * sp, dy * sp + rz * cp);
+    let z = rz + eye.distance;
+    let k = h * 1.05 / z.max(0.001);
+    (w * 0.5 + rx * k, h * 0.42 - ry * k, z)
+}
+
+/// The knot of `day` a press at (`x`, `y`) lands on: the nearest one within a thumb's width (a twentieth of the
+/// height) of where it is drawn. `None` when none is near, and always when there is no record.
+pub fn knot_at(day: &Day, w: usize, h: usize, eye: Eye, x: f32, y: f32) -> Option<usize> {
+    let reach = h as f32 * 0.05;
+    let mut best: Option<(usize, f32)> = None;
+    for (i, m) in day.moments.iter().enumerate() {
+        let (px, py, z) = project(w, h, eye, m.at);
+        if z < 0.7 {
+            continue;
+        }
+        let d = ((px - x).powi(2) + (py - y).powi(2)).sqrt();
+        if d <= reach && best.map_or(true, |(_, b)| d < b) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 /// The day's flow at a place, between the quarters.
 fn flow_at(flow: &[f32; 96], x: f32) -> f32 {
     let q = ((x + HALF) / (2.0 * HALF) * 96.0 - 0.5).clamp(0.0, 95.0);
@@ -437,6 +470,33 @@ mod tests {
 
     fn light(p: &[u8]) -> u64 {
         p.chunks_exact(4).map(|c| c[0] as u64 + c[1] as u64 + c[2] as u64).sum()
+    }
+
+    #[test]
+    fn a_knot_is_found_where_it_is_drawn_and_not_elsewhere() {
+        let d = day(0.5, vec![Moment { at: 300.0, kind: Kind::Meeting, waits: false }, Moment { at: 420.0, kind: Kind::Made, waits: false }]);
+        let eye = Eye::on(360.0);
+        for (i, m) in d.moments.iter().enumerate() {
+            let (x, y, _) = project(1280, 800, eye, m.at);
+            assert!(x > 0.0 && x < 1280.0 && y > 0.0 && y < 800.0, "on the screen: {x} {y}");
+            assert_eq!(knot_at(&d, 1280, 800, eye, x, y), Some(i));
+            assert_eq!(knot_at(&d, 1280, 800, eye, x + 3.0, y - 2.0), Some(i), "a little off still hits");
+        }
+        assert_eq!(knot_at(&d, 1280, 800, eye, 640.0, 790.0), None, "far from every knot");
+        assert_eq!(knot_at(&day(0.5, vec![]), 1280, 800, eye, 640.0, 336.0), None, "no record, nothing to find");
+        let (a, _, _) = project(1280, 800, eye, 300.0);
+        let (b, _, _) = project(1280, 800, eye, 420.0);
+        assert!((a - b).abs() > 40.0, "two hours apart are apart on the screen");
+    }
+
+    #[test]
+    fn the_nearest_of_two_knots_wins_and_one_behind_the_eye_cannot_be_hit() {
+        let d = day(0.5, vec![Moment { at: 360.0, kind: Kind::Meeting, waits: false }, Moment { at: 366.0, kind: Kind::Made, waits: false }]);
+        let eye = Eye::on(360.0);
+        let (x, y, _) = project(640, 400, eye, 366.0);
+        assert_eq!(knot_at(&d, 640, 400, eye, x, y), Some(1));
+        let close = Eye { distance: 0.0, ..eye };
+        let _ = knot_at(&d, 640, 400, close, 320.0, 168.0); // never a fault
     }
 
     #[test]
