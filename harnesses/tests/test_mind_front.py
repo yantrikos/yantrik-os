@@ -320,7 +320,10 @@ class Prompt(Rig):
                 self.assertRegex(source, r'(Param::[a-z]+|arg)\(\s*"%s"' % argument)
         self.assertIn('"id": e.id', read("apps/calendar/src/views/range.rs"), "each event with its id")
         text = yantrik_mind.system_text()
-        self.assertIn("\n- " + yantrik_mind.DAY_AND_NOTES + "\n" + yantrik_mind.DATE_RULE + "\n- ", text)
+        self.assertIn("\n- " + yantrik_mind.DAY_AND_NOTES + "\n" + yantrik_mind.OPEN_RULE + "\n" + yantrik_mind.DATE_RULE + "\n- ", text)
+        # The words the rule leans on are the ones the desktop says.
+        self.assertIn("NOT ON THE PERSON'S SCREEN", yantrik_mind.OPEN_RULE)
+        self.assertIn("NOT ON THE PERSON'S SCREEN", read("crates/yantrik-ipc-contracts/src/window_note.rs"))
 
 
 class Model(Rig):
