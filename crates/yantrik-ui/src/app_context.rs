@@ -91,6 +91,7 @@ impl AppContext {
         // toast reads `dnd_mode` off the window (see `wire::notifications::maybe_toast`), so this
         // one line is what makes "held until I say otherwise" mean anything across a reboot.
         ui.set_dnd_mode(user_settings.dnd_mode);
+        ui.set_plain_commands(user_settings.plain_commands);
 
         // Accent color (persisted)
         let accent_idx = crate::wire::settings::accent_name_to_index(&user_settings.accent_color);

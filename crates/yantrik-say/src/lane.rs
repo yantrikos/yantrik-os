@@ -8,6 +8,7 @@
 //! **Silence before a wrong act.** Anything not plainly this crate's goes to the mind untouched, and
 //! once a step has started the sentence is never also sent to a mind.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -40,10 +41,46 @@ pub fn may_ask(s: &Source) -> bool {
     s.typed && s.switch_on && !s.attachments && !s.picked_window
 }
 
-/// Whether a line the lane made may reach a mind later: the `now_line`, a hand-over, memory. Not
-/// while Private mode is on.
-pub fn told_to_minds(private_mode: bool) -> bool {
-    !private_mode
+/// Whether the sentence has the shape of any command at all, found without reading the machine: the
+/// shell asks this on the UI thread, so an ordinary message to a mind is not delayed by a hop.
+/// `true` is only "worth reading the machine for".
+pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
+    let Some(words) = crate::words::split(said) else { return false };
+    crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
+}
+
+/// What a person calls an app whose id is `notes` or `system-monitor`.
+pub fn app_label(id: &str) -> String {
+    id.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Who holds a sentence while the machine is being read: the lane, once it starts to show or do
+/// anything, or the mind, once the shell has given up waiting. Never both.
+pub struct Claim(AtomicU8);
+
+const OPEN: u8 = 0;
+const LANE: u8 = 1;
+const MIND: u8 = 2;
+
+impl Claim {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(AtomicU8::new(OPEN)))
+    }
+    /// The lane takes the sentence. `false` if the mind has it already: then nothing is done.
+    pub fn act(&self) -> bool {
+        matches!(self.0.compare_exchange(OPEN, LANE, Ordering::SeqCst, Ordering::SeqCst), Ok(_) | Err(LANE))
+    }
+    /// The mind takes the sentence. `false` if the lane has started: then it is not sent.
+    pub fn mind(&self) -> bool {
+        matches!(self.0.compare_exchange(OPEN, MIND, Ordering::SeqCst, Ordering::SeqCst), Ok(_) | Err(MIND))
+    }
 }
 
 /// What the lane decided.
@@ -75,7 +112,15 @@ pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -
         let verdict = match answer(&said, world.as_ref()) {
             Answer::NotMine => Verdict::ToMind,
             Answer::Ask(q) => Verdict::Ask(q),
-            Answer::Do { steps, done, undo } => Verdict::Do(Plan { steps, done, undo }),
+            Answer::Do { steps, done, undo } => {
+                // One step with no road and nothing is started: the whole sentence is the mind's.
+                if steps.iter().any(|s| route(s) == Road::None) {
+                    Verdict::ToMind
+                } else {
+                    let undo = undo.filter(|u| route(u) != Road::None);
+                    Verdict::Do(Plan { steps, done, undo })
+                }
+            }
             Answer::Day(date) => match world.events() {
                 Some(events) => Verdict::Say(day_words(date, world.now(), &events)),
                 None => Verdict::ToMind,
@@ -174,7 +219,8 @@ pub enum Road {
     SettingsToggle,
     /// `app.act` to the app, as the shell.
     AppAct,
-    /// Not a road: the step is refused. The move of an event is here until the next step.
+    /// Not a road: the step is refused, and a sentence that holds one is the mind's, whole. The move of
+    /// an event and the two Files steps are here in this step.
     None,
 }
 
@@ -184,7 +230,7 @@ pub fn route(step: &Step) -> Road {
     match (step.app, step.action) {
         ("shell", "open_app") => Road::Dock,
         ("shell", "set_do_not_disturb" | "set_dark_style") => Road::SettingsToggle,
-        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock" | "close_window" | "focus_window" | "minimise_window" | "maximise_window" | "files_find" | "files_new_folder") => Road::Shell,
+        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock" | "close_window" | "focus_window" | "minimise_window" | "maximise_window") => Road::Shell,
         ("notes", "open_note" | "append" | "new_note") | ("calendar", "add_event") => Road::AppAct,
         _ => Road::None,
     }

@@ -87,6 +87,48 @@ pub fn press_message(ui: &App, message: &BriefMessage, key: &str, say: Say) {
     send(ui, "email", PRESS, "open_message_id", args, key, say);
 }
 
+/// One `app.act` as the shell, for the direct lane (#1931), and the app's answer waited for on this
+/// thread (never the UI's). A closed app is started the way the dock starts it and left open. Always
+/// `app.act`: an app refuses it for what it declares `shell_only`, and the grade of the action is the
+/// gate's as for every other press. `Ok` only when the app accepted it.
+pub fn act_blocking(app: &str, action: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let installed = crate::apps::Catalogue::shared().get();
+    let (surface, opens_as) = button_route(app, &installed).ok_or_else(|| "this desktop does not open that app".to_string())?;
+    let address = format!("app-{surface}");
+    let opens_as = opens_as.ok_or_else(|| format!("{} is closed and cannot be started", titled(app)))?;
+    let desk = Desk {
+        is_up: &yantrik_app_runtime::service::is_up,
+        ready: &ready_now,
+        launch: &launch_on_ui_thread,
+        wait: COLD_START,
+        poll: Duration::from_millis(150),
+    };
+    match bring_up(&desk, &address, &surface, &opens_as) {
+        Ok(()) => {}
+        Err(NotUp::CannotStart) => return Err(format!("{} is closed and cannot be started", titled(app))),
+        Err(NotUp::TooSlow) => return Err(format!("{} did not open in time", titled(app))),
+    }
+    SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(&address));
+    let client = SyncRpcClient::for_service(&address).with_timeout(ANSWER_WITHIN);
+    let press = || client.call(ACT, serde_json::json!({ "action": action, "args": args })).map_err(|e| e.message);
+    let asked = args["title"].as_str().unwrap_or_default().to_string();
+    let mut reply = press();
+    if library_may_be_stale(&surface, action, &asked, &reply) {
+        // Notes reads its library once: a note made since is not in it until it is read again.
+        let _ = client.call(ACT, serde_json::json!({ "action": "reload", "args": {} }));
+        reply = match press() {
+            again if opened_another(&asked, &again) => Err("Notes opened another note".to_string()),
+            again => again,
+        };
+    }
+    let words = said(&reply);
+    if words.is_empty() {
+        reply
+    } else {
+        Err(words.trim_start_matches("Not opened: ").trim_end_matches('.').to_string())
+    }
+}
+
 /// How long a take-back waits for the app it started to answer on its socket.
 const TAKE_BACK_START: Duration = Duration::from_secs(10);
 

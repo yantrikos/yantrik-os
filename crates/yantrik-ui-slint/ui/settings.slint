@@ -372,6 +372,9 @@ export component SettingsScreen inherits Rectangle {
     in-out property <bool> dnd-mode: false;
     callback toggle-incognito-mode();
     callback toggle-dnd-mode();
+    // Plain commands typed in the Lens are done with no AI (#1931); on unless the person turns it off.
+    in-out property <bool> plain-commands: true;
+    callback toggle-plain-commands();
 
     // Network — the reading from the network service, the same one the status
     // bar's mark and the System screen's row are drawn from. This row used to
@@ -2401,6 +2404,7 @@ SettingRow{label:"Network manager";description:"Open the native app to inspect a
 
 SettingRow{label:"Incognito";description:"Pause new built-in companion memories for this session. Existing memories remain. Resets when the shell restarts.";value:root.incognito-mode?"On":"Off";activated=>{root.toggle-incognito-mode();}}
 SettingRow{label:"Do Not Disturb";description:"Mute shell notification interruptions. This preference stays after a restart.";value:root.dnd-mode?"On":"Off";activated=>{root.toggle-dnd-mode();}}
+SettingRow{label:"Plain commands without AI";description:"Commands typed in the Lens, like volume 30 or open Notes, are done at once with no AI. Anything else goes to your mind as before.";value:root.plain-commands?"On":"Off";activated=>{root.toggle-plain-commands();}}
 SettingRow{label:"Lock when away";description:"Lock the screen after this long with no keyboard or mouse. An agent working does not count as you being here.";value:root.auto-lock-secs==0?"Never":!root.auto-lock-available?"Unavailable on this display":root.auto-lock-secs<60?"30 seconds":"\{root.auto-lock-secs/60} minutes";activated=>{root.cycle-auto-lock();}}
 SettingRow{label:"Permissions";description:"Review the shell's tool permissions and outstanding requests.";value:"Review";activated=>{root.navigate-to(28);}} AskWindowAlwaysList{}
 

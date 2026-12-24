@@ -12223,6 +12223,7 @@ dependencies = [
  "yantrik-nested-labwc",
  "yantrik-ocr-client",
  "yantrik-os",
+ "yantrik-say",
  "yantrik-service-sdk",
  "yantrik-shell-core",
  "yantrik-surface",

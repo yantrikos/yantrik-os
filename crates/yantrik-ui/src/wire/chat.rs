@@ -233,6 +233,30 @@ fn dispatch(
         return;
     }
 
+    // Plain commands with no AI (#1931), after the question book and the recipes' word and before
+    // anything is handed to a mind. Only the person's own typed words; it works in Private mode, since
+    // no mind is asked. If the sentence is not the lane's (or the lane is slow), `hand_over` runs, once,
+    // exactly as it would have here; once an act has started it never does.
+    let handing = {
+        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        move || hand_over(&ui_weak, &bridge, &text, &streams, shown, typed)
+    };
+    if crate::say_lane::take(ui_weak, streams, text, words, typed, handing) {
+        return;
+    }
+    hand_over(ui_weak, bridge, text, streams, shown, typed);
+}
+
+/// The rest of `dispatch`: the sentence goes to whichever mind is driving.
+fn hand_over(
+    ui_weak: &slint::Weak<App>,
+    bridge: &Arc<CompanionBridge>,
+    text: &str,
+    streams: &streaming::Streams,
+    shown: bool,
+    typed: bool,
+) {
+    let words = (!shown).then_some(text);
     let Some(host) = super::harness::host() else {
         // No host yet (very early boot). The builtin is the only thing that could answer.
         builtin_turn(ui_weak, bridge, text, None, streams, shown, typed);
@@ -477,6 +501,8 @@ pub fn resume_in_lens(
 
 /// Wire on_send_message and on_lens_submit callbacks.
 pub fn wire(ui: &App, ctx: &AppContext) {
+    // The "Undo" under a plain command's line (#1931).
+    crate::say_lane::wire(ui);
     wire_send_message(ui, ctx);
     wire_lens_submit(ui, ctx);
     wire_new_chat(ui, ctx);
@@ -843,6 +869,28 @@ mod tests {
         let mind = dispatch.find("harness::host()").expect("dispatch reads the harness host");
         assert!(recipes < mind, "a word to a recipe is taken before any mind is asked");
         assert!(dispatch.contains("crate::recipes::act_from_chat("), "and it acts through the screen's own path");
+    }
+
+    /// Plain commands with no AI (#1931): in `dispatch`, after the recipes' word and before any mind is
+    /// asked, with the sentence's own `typed` and the words the person typed, and never anywhere else.
+    #[test]
+    fn plain_commands_are_taken_after_the_recipes_and_before_any_mind() {
+        let dispatch = SELF_SRC
+            .split_once("fn dispatch(")
+            .expect("dispatch")
+            .1
+            .split_once("/// Wire on_send_message and on_lens_submit callbacks.")
+            .expect("the wiring doc comment marks the end of dispatch")
+            .0;
+        let (dispatch, rest) = dispatch.split_once("fn hand_over(").expect("the hand-over to a mind is its own function");
+        let recipes = dispatch.find("crate::recipes::said_in_chat(").expect("recipes");
+        let lane = dispatch.find("crate::say_lane::take(").expect("dispatch offers the sentence to the direct lane");
+        assert!(recipes < lane, "the question book and the recipes' word come first");
+        assert!(lane < dispatch.find("hand_over(ui_weak, bridge, text, streams, shown, typed);").expect("and then the mind"), "before the hand-over");
+        assert!(dispatch.contains("take(ui_weak, streams, text, words, typed, handing)"), "with `typed`, as the caller gave it");
+        assert!(!dispatch.contains("harness::host()"), "no mind is asked on the way");
+        assert!(rest.contains("harness::host()"), "the hand-over is where the mind is asked");
+        assert_eq!(SELF_SRC.matches("crate::say_lane::take(").count(), 1 + 1, "one call, and this test's own mention");
     }
 
     #[test]

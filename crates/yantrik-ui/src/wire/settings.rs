@@ -50,6 +50,8 @@ pub struct UserSettings {
     pub tool_permission: String,
     pub auto_lock_secs: i32,
     pub dnd_mode: bool,
+    /// Plain commands typed in the Lens are done with no AI (#1931). On unless the person turns it off.
+    pub plain_commands: bool,
     pub wallpaper: String,
     /// The theme (a place: palette, accent, wallpaper) last chosen, by id. A file written before
     /// themes existed has none, and gets the default one.
@@ -113,6 +115,7 @@ impl Default for UserSettings {
             tool_permission: "sensitive".into(),
             auto_lock_secs: 300,
             dnd_mode: false,
+            plain_commands: true,
             // Named rather than empty: an empty wallpaper draws the flat fallback gradient,
             // which is the one backdrop that makes the translucent surfaces above it pointless.
             wallpaper: DEFAULT_WALLPAPER.to_string(),
@@ -248,6 +251,14 @@ pub fn dnd_mode() -> bool {
     match LIVE.get().and_then(|s| s.lock().ok()) {
         Some(settings) => settings.dnd_mode,
         None => load().dnd_mode,
+    }
+}
+
+/// Whether plain commands typed in the Lens are done with no AI (Settings: "Plain commands without AI").
+pub fn plain_commands() -> bool {
+    match LIVE.get().and_then(|s| s.lock().ok()) {
+        Some(settings) => settings.plain_commands,
+        None => load().plain_commands,
     }
 }
 
@@ -700,6 +711,25 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // screen, and a click has nowhere else to put an error.
         let _ = set_dnd_mode(new_val);
         tracing::info!(dnd = new_val, "Do Not Disturb toggled");
+    });
+
+    // Plain commands without AI (#1931): off, and the direct lane is never asked.
+    let ui_weak = ui.as_weak();
+    ui.on_toggle_plain_commands(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let new_val = !ui.get_plain_commands();
+        ui.set_plain_commands(new_val);
+        if let Some(shared) = LIVE.get() {
+            if let Ok(mut st) = shared.lock() {
+                st.plain_commands = new_val;
+            }
+            let _ = persist(shared);
+        } else {
+            let mut st = load();
+            st.plain_commands = new_val;
+            let _ = save(&st);
+        }
+        tracing::info!(plain_commands = new_val, "Plain commands without AI toggled");
     });
 
     // Cycle auto-lock timeout: 30s → 1m → 2m → 5m → 10m → never → 30s
