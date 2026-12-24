@@ -31,6 +31,16 @@ pub fn is_adapter_method(m: &str) -> bool {
     matches!(m, method::ADAPTER_DESCRIBE | method::ADAPTER_SET_ENABLED | method::SYNC | method::PENDING | method::ACK | method::TEXT_FOR_JUDGE)
 }
 
+/// The accounts `m` works on. The switch, the pending list and its settling ask for none, so they work
+/// whatever state the accounts are in: a damaged accounts file once left "Turning off has not finished" for
+/// good, with the index still there (walk of #1934).
+pub fn accounts_for(m: &str, all: impl FnOnce() -> Result<Vec<Account>, ServiceError>) -> Result<Vec<Account>, ServiceError> {
+    match m {
+        method::ADAPTER_SET_ENABLED | method::PENDING | method::ACK => Ok(Vec::new()),
+        _ => all(),
+    }
+}
+
 /// The refusal for anyone but the shell: a mind's token, another program, or no peer at all.
 pub fn shell_only(peer: Option<yantrik_service_sdk::PeerCred>, m: &str) -> Result<(), ServiceError> {
     let refuse = |why: String| ServiceError { code: -32001, message: format!("{m} answers the shell only: {why}") };

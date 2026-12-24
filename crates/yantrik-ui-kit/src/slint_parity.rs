@@ -619,3 +619,61 @@ fn both_agents_pages_deliver_the_personal_press_only_with_an_offer() {
         t.hide().unwrap();
     }
 }
+
+// ── The pointer-only switch (#1864), by behaviour: real pointer and key events ──
+
+fn switch_probe(pointer_only: bool) -> ComponentInstance {
+    let t = instance(
+        &format!(
+            r#"import {{ YSwitch }} from "y_switch.slint";
+export component Probe inherits Window {{
+    width: 300px; height: 100px;
+    in-out property <int> toggles: 0;
+    YSwitch {{ x: 0px; y: 0px; label: "A"; pointer-only: {pointer_only}; toggled => {{ root.toggles += 1; }} }}
+}}"#
+        ),
+        "Probe",
+    );
+    t.show().unwrap();
+    t.window().set_size(slint::PhysicalSize::new(300, 100));
+    t
+}
+
+fn toggles(t: &ComponentInstance) -> i64 {
+    match t.get_property("toggles").unwrap() {
+        Value::Number(n) => n as i64,
+        other => panic!("toggles is {other:?}"),
+    }
+}
+
+/// A click flips a pointer-only switch; Tab, Space and Enter do not (it takes no focus). The same probe without
+/// `pointer-only` answers the keys, so the test would see them.
+#[test]
+fn a_pointer_only_switch_answers_a_click_and_not_the_keys() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let keyed = switch_probe(false);
+    press_key(&keyed, Key::Tab);
+    press_key(&keyed, Key::Return);
+    assert_eq!(toggles(&keyed), 1, "the control: an ordinary switch answers Tab, Enter");
+    let only = switch_probe(true);
+    for key in [Key::Tab, Key::Return] {
+        press_key(&only, key);
+    }
+    for text in [" ", "\n"] {
+        only.window().dispatch_event(WindowEvent::KeyPressed { text: SharedString::from(text) });
+        only.window().dispatch_event(WindowEvent::KeyReleased { text: SharedString::from(text) });
+    }
+    assert_eq!(toggles(&only), 0, "no key presses a pointer-only switch");
+    click(&only, 10.0, 5.0);
+    assert_eq!(toggles(&only), 1, "the pointer does");
+}
+
+/// The real Settings file compiles with the row's global, its struct and its three callbacks.
+#[test]
+fn the_initiative_settings_file_compiles_with_the_mail_sense_row() {
+    let src = r#"import { InitiativeSettings, InitiativeState } from "../../yantrik-ui-slint/ui/components/initiative_settings.slint";
+export component Probe inherits Window { width: 800px; height: 900px; InitiativeSettings { } }"#;
+    let result = compile(src);
+    let errors: Vec<String> = result.diagnostics().filter(|d| d.level() == slint_interpreter::DiagnosticLevel::Error).map(|d| d.to_string()).collect();
+    assert!(errors.is_empty(), "does not compile:\n  {}", errors.join("\n  "));
+}

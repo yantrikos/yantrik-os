@@ -73,7 +73,9 @@ fn body_of(raw: &[u8]) -> (String, bool) {
         }
         said.partly |= end < page.len();
         left -= end;
-        for line in yantrik_email_text::readable_text(&page[..end]).lines().filter(|l| !l.trim().is_empty()) {
+        let read = yantrik_email_text::readable_text_checked(&page[..end]);
+        said.partly |= read.cut;
+        for line in read.text.lines().filter(|l| !l.trim().is_empty()) {
             let new: Vec<String> = words(line).filter(|w| !has.contains(w)).collect();
             if !new.is_empty() {
                 body.push('\n');
@@ -174,7 +176,7 @@ mod tests {
         let deep = |levels: usize| {
             let mut raw = String::from("Subject: s\r\n");
             for i in 0..levels {
-                raw += &format!("CONTENT-Type: multipart/mixed; boundary=b{i}\r\n\r\n--b{i}\r\n");
+                raw += &format!("CONTENT-Type: multipart/mixed; boundary=b{i:05}\r\n\r\n--b{i:05}\r\n");
             }
             (raw + "\r\ndeep").into_bytes()
         };
@@ -184,6 +186,16 @@ mod tests {
         run(deep(yantrik_email_text::MAX_PARTS));
         let e = crate::parse_mail(&deep(5000)).err().expect("refused");
         assert!(e.message.contains("too many parts"));
+    }
+
+    /// Review of #1935: a page read as its bare words, because it could not be rendered, is not all of the mail.
+    #[test]
+    fn a_page_that_could_not_be_rendered_makes_the_mail_cut() {
+        let nested = format!("<p>Please pay EUR 86.40.</p>{}end{}", "<dl><dd>".repeat(1000), "</dd></dl>".repeat(1000));
+        let run = |html: String| std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || body_of(&parts(&[("text/html", &html)]))).unwrap().join().unwrap();
+        let (body, partly) = run(nested);
+        assert!(partly && body.contains("86.40"), "{body}");
+        assert!(!run("<p>Please pay EUR 86.40.</p>".into()).1, "an ordinary page is whole");
     }
 
     #[test]

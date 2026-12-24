@@ -22,6 +22,8 @@ struct P {
     ended: AtomicUsize,
     /// The run each sync was given.
     given: Mutex<Vec<u64>>,
+    /// The run each read of the listed mails was given.
+    judged: Mutex<Vec<u64>>,
 }
 
 impl P {
@@ -37,6 +39,7 @@ impl P {
             runs: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             given: Mutex::new(Vec::new()),
+            judged: Mutex::new(Vec::new()),
         })
     }
     fn n(&self) -> usize {
@@ -64,6 +67,9 @@ impl Ports for P {
     }
     fn end_run(&self) {
         self.ended.fetch_add(1, Ordering::SeqCst);
+    }
+    fn judge(&self, run: u64) {
+        self.judged.lock().unwrap().push(run);
     }
     fn went_off(&self, epoch: u64) {
         self.off_seen.lock().unwrap().push(epoch);
@@ -351,6 +357,31 @@ fn the_clock_sleeps_until_the_next_sync_and_a_stop_wakes_it() {
     let t = Instant::now();
     clock.stop_and_wait(Duration::from_secs(5));
     assert!(t.elapsed() < Duration::from_millis(300) && !clock.running());
+}
+
+/// Walk of 24 December 2026: a mail that was fetched waited five minutes for the next sync before it was read.
+#[test]
+fn mails_the_worker_listed_are_read_at_once_and_only_once() {
+    let far = Duration::from_secs(600);
+    let p = P::new(SyncOutcome::Synced { more: false, new_signals: 1 }, far);
+    let clock = Arc::new(Clock::new());
+    clock.listed(); // before a start it is nothing
+    clock.start(p.clone());
+    let reads = || p.judged.lock().unwrap().len();
+    until("the read after the first sync", || reads() == 1);
+    clock.listed();
+    until("the read of what was listed", || reads() == 2);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!((reads(), p.n()), (2, 1), "once, and no sync for it");
+    // Private mode or the lock: nothing is read, and the thread sleeps as before.
+    p.gated.store(true, Ordering::SeqCst);
+    clock.listed();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(reads(), 2);
+    clock.stop_and_wait(Duration::from_secs(5));
+    clock.listed();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(reads(), 2, "nothing after a stop");
 }
 
 /// 5 (round 3). A call is admitted into the run that is current under the clock's lock, and a stop ends

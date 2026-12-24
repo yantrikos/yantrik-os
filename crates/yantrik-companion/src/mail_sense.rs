@@ -258,9 +258,11 @@ pub fn stats() -> Stats {
 pub fn forget() {
     // The run and the pumps' generation move first (atomic), then the reset passes through the commit lock:
     // after this returns no commit of an earlier run is, or will be, written.
-    RUN.fetch_add(1, Ordering::SeqCst);
+    let run = RUN.fetch_add(1, Ordering::SeqCst) + 1;
     PUMPS.fetch_add(1, Ordering::SeqCst);
     pass_through_commit();
+    // What the judge held for the run that ended goes with it, and a late answer of that run writes nothing.
+    crate::mail_judge::forgot(run);
     *STATS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *COUNTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *carry_lock() = None;
@@ -276,6 +278,8 @@ pub const MAIL_NAMESPACE: &str = "mail/";
 /// number is what the transaction removed. Call it only after the service has confirmed Off and `forget()`
 /// has ended the run; it takes no commit lock and calls nothing. Logs a count at most.
 pub fn remove_unseen(conn: &Connection) -> Result<usize, ()> {
+    // The judge's own rows (what was told, and the day's counts) go with what they were about.
+    crate::mail_judge::clear(conn);
     yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::debug!(error = %e, "mail sense: the unseen notes were not removed"))
 }
 
@@ -440,6 +444,14 @@ impl Door {
             Door::Real(a) => a,
             #[cfg(any(test, feature = "test-seams"))]
             Door::Fake(a) => a,
+        }
+    }
+
+    fn text(&self, identity: &str) -> yantrik_kernel::Result<yantrik_ipc_contracts::email::TextForJudge> {
+        match self {
+            Door::Real(a) => a.text_for_judge(identity),
+            #[cfg(any(test, feature = "test-seams"))]
+            Door::Fake(a) => a.text_for_judge(identity),
         }
     }
 
@@ -648,6 +660,26 @@ pub fn is_enabled() -> Result<bool, ()> {
 pub fn set_enabled(on: bool) -> Result<bool, ()> {
     ensure()?;
     Door::open(SYNC_TIMEOUT).set_enabled(on).map_err(|e| tracing::debug!(error = %e, "mail sense: the switch was not set"))
+}
+
+/// How long the service may take to read one mail for the judge: it opens a connection to the mail server.
+pub const TEXT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The text of one mail, by the brain's identity for it, for the judge's question alone. No database. It
+/// starts nothing and changes nothing; the mail stays unread on the server. The service's own words are not
+/// kept (they could quote the mail), and nothing here is logged: a failure is `Failed`, whatever it was.
+pub fn text_for_judge(identity: &str) -> crate::mail_judge::Read {
+    use crate::mail_judge::Read;
+    use yantrik_ipc_contracts::email::TextForJudge;
+    if ensure().is_err() {
+        return Read::Failed;
+    }
+    match Door::open(TEXT_TIMEOUT).text(identity) {
+        Ok(TextForJudge::Text { subject, body, cut }) => Read::Text { subject, body, cut },
+        Ok(TextForJudge::Gone) => Read::Gone,
+        Ok(TextForJudge::Disabled) => Read::Disabled,
+        Err(_) => Read::Failed,
+    }
 }
 
 // ---- the wake flag ----------------------------------------------------------------------------

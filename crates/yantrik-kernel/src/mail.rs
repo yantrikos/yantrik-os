@@ -136,9 +136,15 @@ pub fn lone_key(service_id: &str) -> String {
     hashed("message", &[service_id])
 }
 
-/// The key under which two mails are one entry: the account and the thread, hashed.
-pub fn group_key(account: &str, thread_id: &str) -> String {
-    hashed("thread", &[account, thread_id])
+/// The key under which two mails are one entry: the account, the thread and the sender's address, hashed.
+/// The sender is in it because a thread's id is in every reply's headers: without it, anyone who knows the id
+/// could write into the thread and take the place of its notice. The address is compared as written but for
+/// its case and the space around it.
+///
+/// Entries made before this keep the key they had (the account and the thread only): the agenda does not
+/// rewrite a key. A later mail of such a thread has the new key, so it is an entry of its own.
+pub fn group_key(account: &str, thread_id: &str, sender: &str) -> String {
+    hashed("thread-sender", &[account, thread_id, &sender.trim().to_lowercase()])
 }
 
 /// The brain's identity for a service identity.
@@ -165,7 +171,7 @@ pub fn to_signal(m: &MailSignal) -> Signal {
         identity: identity(&m.id),
         kind: m.kind.clone(),
         at: m.received_at,
-        group_key: if m.thread_id.is_empty() { lone_key(&m.id) } else { group_key(&m.account, &m.thread_id) },
+        group_key: if m.thread_id.is_empty() { lone_key(&m.id) } else { group_key(&m.account, &m.thread_id, &m.from) },
         labels: Labels::outside("mail", Privacy::Private, sender, authenticated, m.list_mail),
         needs_review: m.needs_review,
     }

@@ -770,13 +770,14 @@ pub fn publish(
                 })
                 .collect();
 
-            // Whether the one reading this is an agent the desktop can tell apart from the person:
-            // the mind account, by the kernel's word (`describe` carries no token). The person's
+            // Whether the one reading this is a mind: the mind account, by the kernel's word (`describe`
+            // carries no token), and a program launched in Mind View or run from an agent's terminal, which
+            // runs as the person and used to be given all of it (found while building #1946). The person's
             // chat and what they asked each agent are theirs, not every mind's — a mind reading
             // `describe` used to be handed the last six messages of the person's chat with another
             // mind, and every agent's first prompt, commands and files (yantrik-mind-72's review).
             // An agent reads its own session with `read_agent`.
-            let agent_reading = yantrik_app_runtime::control::agent_is_calling();
+            let agent_reading = crate::person_only::a_mind_reads(yantrik_app_runtime::control::agent_is_calling(), &crate::mind_view::requester_now());
 
             // What was said. Roles and text, newest last, so a caller that asked a question can
             // read the answer instead of photographing it. The person's, so not an agent's.
