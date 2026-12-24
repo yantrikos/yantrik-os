@@ -12,9 +12,11 @@
 //! - [`curiosity`]            — curiosity sources and scoring
 //! - [`brain_consolidation`]  — idle-time consolidation pass
 //! - [`agenda`]               — one ordered store of everything worth doing, with a readable score
+//! - [`judge`]                — which mail is worth attention: the question, the distrust of its answer, the outcome
 
 pub mod agenda;
 pub mod ingest;
+pub mod judge;
 pub mod people;
 pub mod brain;
 pub mod brain_consolidation;
