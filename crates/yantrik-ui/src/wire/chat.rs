@@ -211,6 +211,9 @@ fn dispatch(
     // what is typed is never its answer. Only words the person typed are read for an event they
     // have coming (`typed`: not the shell's `send_message` from a program on the socket), and
     // nothing is read in Private mode. Mail, web, tool output and a mind's replies never come here.
+    // Whether a question card was showing when these words were sent: they may be its answer, so they
+    // are the mind's (the direct lane reads this before the card is withdrawn, just below).
+    let question_open = crate::question_desk::lens_request().is_some();
     if !crate::private_mode::is_on() {
         if let Some(card) = crate::question_desk::lens_request() {
             if let Some(ui) = ui_weak.upgrade() {
@@ -233,6 +236,33 @@ fn dispatch(
         return;
     }
 
+    // Plain commands with no AI (#1931), after the question book and the recipes' word and before
+    // anything is handed to a mind. Only what the person typed in the composer: a queued message
+    // (`shown`) was sent when its mind finished and is never taken as a command now. It works in
+    // Private mode, since no mind is asked. If the sentence is not the lane's (or the lane is slow),
+    // `hand_over` runs, once, exactly as it would have here, with the person's words already shown;
+    // once an act has started it never does.
+    let origin = if shown { yantrik_say::lane::Origin::Queued } else { crate::turn_source::lane_origin() };
+    let handing = {
+        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        move |_row: Option<usize>| hand_over(&ui_weak, &bridge, &text, &streams, true, typed)
+    };
+    if crate::say_lane::take(ui_weak, streams, text, origin, question_open, handing) {
+        return;
+    }
+    hand_over(ui_weak, bridge, text, streams, shown, typed);
+}
+
+/// The rest of `dispatch`: the sentence goes to whichever mind is driving.
+fn hand_over(
+    ui_weak: &slint::Weak<App>,
+    bridge: &Arc<CompanionBridge>,
+    text: &str,
+    streams: &streaming::Streams,
+    shown: bool,
+    typed: bool,
+) {
+    let words = (!shown).then_some(text);
     let Some(host) = super::harness::host() else {
         // No host yet (very early boot). The builtin is the only thing that could answer.
         builtin_turn(ui_weak, bridge, text, None, streams, shown, typed);
@@ -416,7 +446,21 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
         }
         super::lens_queue::Enter::Queue => {
             if let Some(ui) = ui_weak.upgrade() {
-                super::lens_queue::hold(&ui, text, &composer);
+                // A plain command typed while a mind works runs at once; if it is not one, it waits
+                // in the queue for the mind as it always did. It is never taken as a command when
+                // the queue is emptied (`dispatch` knows a queued message by `shown`).
+                let held = {
+                    let (ui_weak, composer, text) = (ui_weak.clone(), composer.clone(), text.to_string());
+                    move |row: Option<usize>| {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            super::lens_queue::hold_at(&ui, &text, &composer, row);
+                        }
+                    }
+                };
+                let question_open = crate::question_desk::lens_request().is_some();
+                if !crate::say_lane::take(ui_weak, streams, text, crate::turn_source::lane_origin(), question_open, held) {
+                    super::lens_queue::hold(&ui, text, &composer);
+                }
             }
         }
         super::lens_queue::Enter::Answer(asking) => {
@@ -477,6 +521,8 @@ pub fn resume_in_lens(
 
 /// Wire on_send_message and on_lens_submit callbacks.
 pub fn wire(ui: &App, ctx: &AppContext) {
+    // The "Undo" under a plain command's line (#1931).
+    crate::say_lane::wire(ui);
     wire_send_message(ui, ctx);
     wire_lens_submit(ui, ctx);
     wire_new_chat(ui, ctx);
@@ -611,6 +657,14 @@ fn wire_send_message(ui: &App, ctx: &AppContext) {
         // V22: No offline guard — companion handles offline mode internally
         // via OfflineResponder (memory recall + pattern matching + templates)
         submit(&ui_weak, &bridge, &text, &streams);
+    });
+    // The composer's own Enter says the same, inside the mark that it was the person's typing
+    // (`turn_source::from_the_composer`); a card, a starter and Retry do not. (#1931)
+    let typed_weak = ui.as_weak();
+    ui.on_typed_message(move |text| {
+        if let Some(ui) = typed_weak.upgrade() {
+            crate::turn_source::from_the_composer(|| ui.invoke_send_message(text));
+        }
     });
 }
 
@@ -843,6 +897,47 @@ mod tests {
         let mind = dispatch.find("harness::host()").expect("dispatch reads the harness host");
         assert!(recipes < mind, "a word to a recipe is taken before any mind is asked");
         assert!(dispatch.contains("crate::recipes::act_from_chat("), "and it acts through the screen's own path");
+    }
+
+    /// Plain commands with no AI (#1931): in `dispatch`, after the recipes' word and before any mind is
+    /// asked, with where the words came from and never for a queued message, and in `submit` for a
+    /// command typed while a mind works; and nowhere else.
+    #[test]
+    fn plain_commands_are_taken_after_the_recipes_and_before_any_mind() {
+        let dispatch = SELF_SRC
+            .split_once("fn dispatch(")
+            .expect("dispatch")
+            .1
+            .split_once("/// Wire on_send_message and on_lens_submit callbacks.")
+            .expect("the wiring doc comment marks the end of dispatch")
+            .0;
+        let (dispatch, rest) = dispatch.split_once("fn hand_over(").expect("the hand-over to a mind is its own function");
+        let recipes = dispatch.find("crate::recipes::said_in_chat(").expect("recipes");
+        let lane = dispatch.find("crate::say_lane::take(").expect("dispatch offers the sentence to the direct lane");
+        assert!(recipes < lane, "the question book and the recipes' word come first");
+        assert!(lane < dispatch.find("hand_over(ui_weak, bridge, text, streams, shown, typed);").expect("and then the mind"), "before the hand-over");
+        assert!(dispatch.contains("take(ui_weak, streams, text, origin, question_open, handing)"), "with where the words came from");
+        assert!(
+            dispatch.contains("if shown { yantrik_say::lane::Origin::Queued } else { crate::turn_source::lane_origin() }"),
+            "a queued message is never taken as a command when the queue is emptied, and only the composer's own Enter is typed"
+        );
+        assert!(
+            dispatch.find("question_desk::lens_request().is_some()").expect("the open question is read") < dispatch.find("withdraw_card(").expect("withdrawn"),
+            "a question card is read before the new request withdraws it"
+        );
+        assert!(!dispatch.contains("harness::host()"), "no mind is asked on the way");
+        assert!(rest.contains("harness::host()"), "the hand-over is where the mind is asked");
+        // The hand-over after the lane is told the person's words are shown already.
+        assert!(dispatch.contains("hand_over(&ui_weak, &bridge, &text, &streams, true, typed)"));
+        // Typed while a mind works: the lane first, and only then the queue.
+        let queue = rest.split_once("Enter::Queue =>").expect("the queue branch").1.split_once("Enter::Answer").expect("its end").0;
+        assert!(queue.find("crate::say_lane::take(").expect("a command runs at once") < queue.find("lens_queue::hold(").expect("else it waits"));
+        assert!(queue.contains("lens_queue::hold_at("), "a sentence that was not a command waits under the bubble the lane showed");
+        // The composer's own Enter is the one door that says "typed".
+        // (That wiring is below the end of `dispatch`, in `wire`; the code above the tests is read, not this test.)
+        let code = SELF_SRC.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(code.contains("ui.on_typed_message(") && code.contains("crate::turn_source::from_the_composer(|| ui.invoke_send_message(text))"));
+        assert_eq!(code.matches("crate::say_lane::take(").count(), 2, "dispatch and the queue, and nowhere else");
     }
 
     #[test]

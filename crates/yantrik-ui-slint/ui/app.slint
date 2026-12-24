@@ -751,6 +751,12 @@ export component App inherits Window {
     in-out property <bool> dnd-mode: false;
     callback toggle-dnd-mode();
 
+    // Plain commands without AI (#1931)
+    in-out property <bool> plain-commands: true;
+    callback toggle-plain-commands();
+    // "Undo" under a plain command's line (#1931)
+    callback say-undo();
+
     // Focus mode (Workspace Morph)
     in-out property <bool> focus-mode: false;
     in property <string> focus-remaining: "";
@@ -1511,6 +1517,8 @@ export component App inherits Window {
 
     // Callbacks to Rust
     callback send-message(string);
+    // The composer's own Enter (#1931).
+    callback typed-message(string);
     callback mic-pressed();
     callback navigate(int);
     // A screen's × was pressed: it leaves the dock (#1591). Going home does not.
@@ -1887,6 +1895,8 @@ export component App inherits Window {
             open-run(run) => {
                 if run == "private:leave" {
                     root.mind-private-chosen(false);
+                } else if run == "say:undo" {
+                    root.say-undo();
                 } else {
                     AgentsState.show-agent(run);
                 }
@@ -1958,6 +1968,7 @@ export component App inherits Window {
             end-focus-mode => { root.end-focus-mode(); }
             // Callbacks
             send-message(text) => { root.send-message(text); }
+            typed-message(text) => { root.typed-message(text); }
             voice-active: root.voice-active;
             voice-state: root.voice-state;
             voice-transcribed: root.voice-transcribed;
@@ -2184,6 +2195,7 @@ export component App inherits Window {
                 dark-mode <=> root.settings-dark-mode;
                 incognito-mode <=> root.settings-incognito-mode;
                 dnd-mode <=> root.dnd-mode;
+                plain-commands <=> root.plain-commands;
                 accent-color <=> root.settings-accent-color;
                 theme-id <=> root.settings-theme;
                 themes: root.theme-cards;
@@ -2193,6 +2205,7 @@ export component App inherits Window {
                 set-agent-mode(value) => { root.set-agent-mode(value); }
                 toggle-incognito-mode => { root.toggle-incognito-mode(); }
                 toggle-dnd-mode => { root.toggle-dnd-mode(); }
+                toggle-plain-commands => { root.toggle-plain-commands(); }
                 cycle-accent-color => { root.cycle-accent-color(); }
                 cycle-tool-permission => { root.cycle-tool-permission(); }
                 // The mode, beside the ceiling it can never reach past.

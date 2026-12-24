@@ -106,6 +106,35 @@ pub fn spoken<R>(f: impl FnOnce() -> R) -> R {
     }
 }
 
+thread_local! {
+    /// Set for the length of the Lens composer's own Enter (`App::typed-message`), and never otherwise.
+    static FROM_COMPOSER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The composer's own Enter: words the person typed there. A suggestion card, a starter, Retry and
+/// the launcher's ask send the same message and do not run inside this (#1931).
+pub fn from_the_composer<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FROM_COMPOSER.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(FROM_COMPOSER.with(|c| c.replace(true)));
+    f()
+}
+
+/// Where the words being sent on this thread came from, as the direct lane tells them apart.
+pub fn lane_origin() -> yantrik_say::lane::Origin {
+    use yantrik_say::lane::Origin;
+    match source() {
+        Source::Program => Origin::Program,
+        Source::Spoken => Origin::Spoken,
+        Source::Typed if FROM_COMPOSER.with(Cell::get) => Origin::Typed,
+        Source::Typed => Origin::Tapped,
+    }
+}
+
 /// Existing Lens and queue callers use this as the person-turn bit for typed and spoken words.
 pub fn typed() -> bool {
     matches!(source(), Source::Typed | Source::Spoken)
@@ -129,6 +158,20 @@ mod origin_tests {
             assert_eq!(source(), Source::Spoken);
         });
         assert_eq!(source(), Source::Typed);
+    }
+
+    #[test]
+    fn only_the_composers_own_enter_is_typed_words_for_the_direct_lane() {
+        use yantrik_say::lane::Origin;
+        assert_eq!(lane_origin(), Origin::Tapped, "a card, a starter or Retry runs outside the composer");
+        from_the_composer(|| {
+            assert_eq!(lane_origin(), Origin::Typed);
+            spoken(|| assert_eq!(lane_origin(), Origin::Spoken, "speech is not typed, from inside or out"));
+            from_the_socket(|| assert_eq!(lane_origin(), Origin::Program, "a program on the socket wins"));
+        });
+        assert_eq!(lane_origin(), Origin::Tapped);
+        let _ = std::panic::catch_unwind(|| from_the_composer(|| panic!("test")));
+        assert_eq!(lane_origin(), Origin::Tapped, "unwinding does not leave the mark behind");
     }
 
     #[test]

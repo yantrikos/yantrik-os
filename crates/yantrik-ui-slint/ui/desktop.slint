@@ -223,6 +223,7 @@ export component DesktopScreen inherits Rectangle {
 
     // Callbacks
     callback send-message(string);
+    callback typed-message(string);
     in property <bool> voice-active;
     in property <int> voice-state;
     in property <string> voice-transcribed;
@@ -727,6 +728,7 @@ export component DesktopScreen inherits Rectangle {
             root.close-lens();
         }
         send-message(text) => { root.send-message(text); }
+        typed-message(text) => { root.typed-message(text); }
         voice-active: root.voice-active;
         voice-state: root.voice-state;
         voice-transcribed: root.voice-transcribed;
