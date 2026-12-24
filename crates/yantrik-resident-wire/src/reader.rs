@@ -13,6 +13,8 @@ pub struct Frame {
     pub day: Day,
     pub lines: Vec<String>,
     pub opens: Vec<u32>,
+    /// For each knot: the shell can open the real thing behind it.
+    pub openable: Vec<bool>,
     pub unreadable: Vec<String>,
     pub summary: String,
     /// The person asked for Reduce motion.
@@ -28,6 +30,7 @@ impl PartialEq for Frame {
             && moments(self) == moments(o)
             && self.lines == o.lines
             && self.opens == o.opens
+            && self.openable == o.openable
             && self.unreadable == o.unreadable
             && self.summary == o.summary
             && self.reduce_motion == o.reduce_motion
@@ -173,6 +176,7 @@ impl<R: Read> Reader<R> {
             day: Day { now, flow: quarters, moments },
             lines: knots.iter().map(|k| k.line.clone()).collect(),
             opens: knots.iter().map(|k| k.open).collect(),
+            openable: knots.iter().map(|k| k.openable).collect(),
             unreadable,
             summary,
             reduce_motion: line.calm.unwrap_or(false),

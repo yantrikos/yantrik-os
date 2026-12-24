@@ -31,6 +31,17 @@ pub(crate) struct KnotLine {
     pub waits: bool,
     pub line: String,
     pub open: u32,
+    /// The shell can open the real thing behind it. Said only when it cannot.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub openable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(b: &bool) -> bool {
+    *b
 }
 
 pub(crate) fn kind_word(k: Kind) -> &'static str {

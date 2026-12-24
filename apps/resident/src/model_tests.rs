@@ -12,6 +12,7 @@ fn frame(seq: u64, now: f32, knots: &[(f32, Kind, bool, &str)]) -> Frame {
         unreadable: vec![],
         summary: format!("{} on record for today.", knots.len()),
         reduce_motion: false,
+        openable: vec![true; knots.len()],
     }
 }
 
@@ -387,4 +388,18 @@ fn grains_follow_the_picture_so_a_small_window_draws_few() {
     assert!(grains_for((320, 200)) < 4_000);
     assert_eq!(grains_for((1, 1)), 500);
     assert_eq!(grains_for((4000, 4000)), 60_000);
+}
+
+#[test]
+fn the_button_is_offered_only_for_a_knot_the_shell_can_open() {
+    let (mut m, said) = model();
+    let mut f = frame(5, 600.0, &[(540.0, Kind::Meeting, false, "Standup"), (560.0, Kind::Made, false, "A made thing")]);
+    f.openable = vec![true, false];
+    m.heard(Heard::Day(f));
+    m.select(0);
+    assert!(m.can_open());
+    m.select(1);
+    assert!(!m.can_open());
+    m.open();
+    assert!(said.lock().unwrap().is_empty());
 }

@@ -163,3 +163,22 @@ fn reduce_motion_travels_with_the_day_and_a_change_of_it_is_a_change() {
     let Heard::Day(f) = heard(&h.offer(EVERY_SECONDS, Guard::Open, &b).expect("the same day, but the setting changed")) else { panic!() };
     assert!(f.reduce_motion);
 }
+
+#[test]
+fn a_knot_the_shell_cannot_open_says_so_and_a_number_for_it_still_does_nothing() {
+    use yantrik_river::record::Origin;
+    let mut h = Host::new();
+    let b = build(&recs(), 600.0, Guard::Open);
+    let line = h.offer_with(0, Guard::Open, &b, &|o| !matches!(o, Origin::Made(_))).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!() };
+    assert_eq!(f.openable, vec![true, true, false], "the made one has no screen to open");
+    assert_eq!(h.resolve(&Handed::line(f.seq, f.opens[2])), None, "and asking anyway does nothing");
+    assert!(h.resolve(&Handed::line(f.seq, f.opens[1])).is_some());
+}
+
+#[test]
+fn offer_without_a_rule_makes_every_knot_openable() {
+    let mut h = Host::new();
+    let Heard::Day(f) = heard(&h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).unwrap()) else { panic!() };
+    assert_eq!(f.openable, vec![true; 3]);
+}

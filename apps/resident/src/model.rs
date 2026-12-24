@@ -368,7 +368,8 @@ impl Model {
     }
 
     pub fn can_open(&self) -> bool {
-        self.link == Link::Live && self.selected.is_some()
+        self.link == Link::Live
+            && self.selected.is_some_and(|i| self.frame.as_ref().and_then(|f| f.openable.get(i)).copied().unwrap_or(false))
     }
 
     /// The button: ask the shell, on the standard output, to open the real thing behind the chosen knot.

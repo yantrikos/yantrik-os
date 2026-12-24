@@ -133,3 +133,11 @@ fn reduce_motion_is_read_and_is_off_when_the_line_does_not_say() {
     let Heard::Day(f) = &all(day(r#","calm":true"#).as_bytes())[0] else { panic!() };
     assert!(f.reduce_motion);
 }
+
+#[test]
+fn a_knot_is_openable_unless_the_line_says_it_is_not() {
+    let Heard::Day(f) = &all(day("").as_bytes())[0] else { panic!() };
+    assert_eq!(f.openable, vec![true]);
+    let Heard::Day(f) = &all(day("").replace("\"open\":7", "\"open\":7,\"openable\":false").as_bytes())[0] else { panic!() };
+    assert_eq!(f.openable, vec![false]);
+}

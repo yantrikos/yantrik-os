@@ -18,6 +18,7 @@ fn day() -> Frame {
         unreadable: vec![],
         summary: "1 on record for today.".into(),
         reduce_motion: false,
+        openable: vec![true],
     }
 }
 

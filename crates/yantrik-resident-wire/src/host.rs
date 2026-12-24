@@ -30,7 +30,7 @@ pub struct Host {
     last_at: u64,
     calm: bool,
     /// The latest two days the shell wrote: what each number it handed out was for.
-    handed: VecDeque<(u64, Vec<Origin>)>,
+    handed: VecDeque<(u64, Vec<Option<Origin>>)>,
 }
 
 impl Default for Host {
@@ -50,6 +50,12 @@ impl Host {
     /// once, and nothing else until it is off; what was handed out is forgotten. Open: the first day at once, then a
     /// changed day at most every [`EVERY_SECONDS`].
     pub fn offer(&mut self, now: u64, guard: Guard, built: &Built) -> Option<String> {
+        self.offer_with(now, guard, built, &|_| true)
+    }
+
+    /// [`Host::offer`], saying which knots the shell can open the real thing behind. A number for one it cannot
+    /// does nothing, as one it never handed out does nothing.
+    pub fn offer_with(&mut self, now: u64, guard: Guard, built: &Built, openable: &dyn Fn(Origin) -> bool) -> Option<String> {
         match guard {
             Guard::Locked => {
                 self.forget();
@@ -65,7 +71,7 @@ impl Host {
                 Some(encode(&Line { v: VERSION, say: "private".into(), ..Line::default() }))
             }
             Guard::Open => {
-                let (mut line, mut origins) = day_line(built);
+                let (mut line, mut origins) = day_line(built, openable);
                 line.calm = self.calm.then_some(true);
                 let body = encode(&line);
                 if self.mode == Some(Mode::Open) && (body == self.last_body || now.saturating_sub(self.last_at) < EVERY_SECONDS) {
@@ -131,7 +137,7 @@ impl Host {
             return None;
         }
         let (_, origins) = self.handed.iter().find(|(s, _)| *s == seq)?;
-        origins.get(open as usize).copied()
+        origins.get(open as usize).copied().flatten()
     }
 }
 
@@ -145,7 +151,7 @@ fn encode(line: &Line) -> String {
 
 /// The day as a line (without its day number), and where each of its knots came from, keeping the
 /// [`MAX_KNOTS`] nearest to now when there are more.
-fn day_line(built: &Built) -> (Line, Vec<Origin>) {
+fn day_line(built: &Built, openable: &dyn Fn(Origin) -> bool) -> (Line, Vec<Option<Origin>>) {
     let now = built.day.now;
     let mut keep: Vec<usize> = (0..built.day.moments.len()).collect();
     let cut = keep.len() > MAX_KNOTS;
@@ -159,10 +165,10 @@ fn day_line(built: &Built) -> (Line, Vec<Origin>) {
         .enumerate()
         .map(|(n, i)| {
             let m = &built.day.moments[*i];
-            KnotLine { at: m.at, kind: kind_word(m.kind).into(), waits: m.waits, line: built.lines[*i].clone(), open: n as u32 }
+            KnotLine { at: m.at, kind: kind_word(m.kind).into(), waits: m.waits, line: built.lines[*i].clone(), open: n as u32, openable: openable(built.origins[*i]) }
         })
         .collect();
-    let origins = keep.iter().map(|i| built.origins[*i]).collect();
+    let origins = keep.iter().map(|i| openable(built.origins[*i]).then_some(built.origins[*i])).collect();
     let summary = if cut { shown(built, knots.len()) } else { built.summary.clone() };
     let line = Line {
         v: VERSION,
