@@ -1005,10 +1005,46 @@ restart_session_verified() {
   restart_verify_here "$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
 }
 
+# What the Mind's process read when it started: its own front, the library it shares with the other minds, its
+# desktop tools and its launcher. (Its own program is `install-mind`'s, which restarts it.)
+MIND_FRONT_PARTS="share/harnesses/mind share/harnesses/lib bin/yos-mcp bin/yantrik-mind-launch"
+
+# Whether a Mind that started at <started> runs a front this machine no longer has: it started before this build
+# was installed, and that code differs from <backup>'s, or it is older than even that build.
+mind_front_is_old() { # <started, seconds> <backup>
+  local installed before part
+  installed="$(stat -c %Y "$BUILD_FILE" 2>/dev/null || echo 0)"
+  [ "$1" -gt 0 ] && [ "$1" -lt "$installed" ] || return 1
+  [ -n "$2" ] && [ -f "$2/BUILD" ] || return 0
+  before="$(stat -c %Y "$2/BUILD" 2>/dev/null || echo 0)"
+  [ "$1" -lt "$before" ] && return 0
+  for part in $MIND_FRONT_PARTS; do
+    diff -rq -x __pycache__ "$PREFIX/$part" "$2/$part" >/dev/null 2>&1 || return 0
+  done
+  return 1
+}
+
+# The Mind is a system service, so restarting the session leaves it on the code it started with. On VM 541
+# (24 December 2026) it answered with a sentence that three updates had taken out, and would have until a reboot.
+# Done with the session's restart, when a turn of its is cut anyway; without waiting, because its stop takes 30 s.
+restart_old_mind() { # <backup>
+  [ "$(id -u)" = 0 ] || return 0
+  local pid started
+  pid="$(systemctl show -p MainPID --value yantrik-mind.service 2>/dev/null)"
+  case "$pid" in ''|0|*[!0-9]*) return 0 ;; esac
+  started="$(stat -c %Y "/proc/$pid" 2>/dev/null || echo 0)"
+  mind_front_is_old "$started" "$1" || return 0
+  systemctl --no-block try-restart yantrik-mind.service >/dev/null 2>&1 \
+    && info "restarting Yantrik Mind, so that it runs this build" \
+    || warn "Yantrik Mind still runs the code of the build before; restart it with: sudo systemctl restart yantrik-mind"
+  return 0
+}
+
 restart_verify_here() { # <backup>
   restart_and_verify "$1"
   refresh_session_chrome || true
   end_stale_switcher
+  restart_old_mind "$1"
   clear_restart_waiting
 }
 
@@ -2163,6 +2199,7 @@ cmd_rollback() {
   # The restored build's keys into the person's home (#854); a note that no update moves Hermes unasked.
   refresh_session_chrome || true
   end_stale_switcher
+  restart_old_mind ""
   hi_note_rollback || true
 }
 
@@ -6760,6 +6797,28 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     "$(printf '%s\n' "$rvh" | grep -A4 -F 'restart_and_verify "$1"' | grep -F end_stale_switcher)"
   t "rollback ends it after the restart" 'end_stale_switcher' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
+  # The Mind runs the build that is installed, not the one it started with (walk of 24 December 2026).
+  local mf="$root/mind-front" part
+  mkdir -p "$mf"/{new,old}/bin "$mf"/{new,old}/share/harnesses/{mind,lib}
+  for part in new old; do
+    echo same > "$mf/$part/share/harnesses/mind/yantrik_mind.py"; echo same > "$mf/$part/share/harnesses/lib/plain_loop.py"
+    echo same > "$mf/$part/bin/yos-mcp"; echo same > "$mf/$part/bin/yantrik-mind-launch"
+    echo "$part" > "$mf/$part/BUILD"
+  done
+  touch -d @1000 "$mf/old/BUILD"; touch -d @3000 "$mf/new/BUILD"
+  mf_old() { ( PREFIX="$mf/new"; BUILD_FILE="$mf/new/BUILD"; mind_front_is_old "$1" "$2" && echo old || echo current ); }
+  is "a Mind started after the install is left alone" "current" "$(mf_old 3500 "$mf/old")"
+  is "one started before it, when its code did not change, too" "current" "$(mf_old 2000 "$mf/old")"
+  is "one no process answers for, too" "current" "$(mf_old 0 "$mf/old")"
+  is "one older than the build before runs code nobody compared" "old" "$(mf_old 500 "$mf/old")"
+  is "with no backup to compare with, it is restarted" "old" "$(mf_old 2000 "")"
+  mkdir -p "$mf/new/share/harnesses/lib/__pycache__"; echo x > "$mf/new/share/harnesses/lib/__pycache__/a.pyc"
+  is "Python's own cache is not a change" "current" "$(mf_old 2000 "$mf/old")"
+  echo other > "$mf/new/share/harnesses/lib/plain_loop.py"
+  is "the library it shares changed: it is restarted" "old" "$(mf_old 2000 "$mf/old")"
+  t "apply does it after the restart it verified" 'restart_old_mind "$1"' "$(printf '%s\n' "$rvh" | sed -n '/restart_and_verify "$1"/,$p')"
+  t "and so does a rollback" 'restart_old_mind ""' "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | sed -n '/restart_and_verify "$backup"/,$p')"
+
   # A restart never closes the person's windows without their word (#1676).
   local rw="$root/restart-wait"; mkdir -p "$rw"
   local OLD_WAIT_FILE="$RESTART_WAIT_FILE" OLD_STATE_DIR="$UPDATE_STATE_DIR"
