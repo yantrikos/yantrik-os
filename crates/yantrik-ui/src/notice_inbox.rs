@@ -70,13 +70,19 @@ fn meeting_started_since_made<Tz: chrono::TimeZone>(n: &Notification, now: DateT
     now >= start && made.is_some_and(|made| made < start)
 }
 
+/// The day's line about mail that needed nothing or could not be shown one by one.
+fn is_mail_summary(n: &Notification) -> bool {
+    is_mail_card(n) && n.notice.as_ref().is_some_and(|c| c.notice_id.starts_with("mailmore-"))
+}
+
 /// The live cards, in the order the inbox draws them: unread granted interrupts first, then
-/// newest first. `items` is the mirror's, oldest first.
+/// newest first, and the summary of the mail last: it is made anew all day, and three are drawn, so it stood
+/// above a bill (walk of 24 December 2026). `items` is the mirror's, oldest first.
 pub fn cards<'a>(items: impl Iterator<Item = &'a Notification>, now: DateTime<Utc>) -> Vec<&'a Notification> {
     let mut live: Vec<&Notification> = items.filter(|n| live(n, now)).collect();
     // Newest first is the store's order reversed; a stable sort then lifts the unread interrupts.
     live.reverse();
-    live.sort_by_key(|n| !(granted_interrupt(n) && !n.read));
+    live.sort_by_key(|n| (is_mail_summary(n), !(granted_interrupt(n) && !n.read)));
     live
 }
 
@@ -515,6 +521,15 @@ mod tests {
         assert_eq!(mind["unread"], 1);
         let person = describe(items.iter(), now(), false);
         assert!(person.to_string().contains("SECRET-MAIL-TITLE") && person.get("mail_cards").is_none(), "the person sees their own cards");
+    }
+
+    #[test]
+    fn the_summary_of_the_mail_comes_after_every_card() {
+        let mut bill = mail("2", "mail:aa-1");
+        bill.notice.as_mut().unwrap().granted = Attention::Inbox;
+        let items = [card("1", Attention::Inbox, false), bill, mail("3", "mailmore-bb")];
+        let order: Vec<&str> = cards(items.iter(), now()).iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(order, ["2", "1", "3"]);
     }
 
     /// Round 4, 3: "Not now" is the button's whole label, on a card of mail and on any other.
