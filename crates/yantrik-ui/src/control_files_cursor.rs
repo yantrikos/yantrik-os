@@ -92,6 +92,13 @@ pub(crate) fn move_cursor(key: &str, to: &str) {
     }
 }
 
+/// A new conversation starts at home: the mind that answers it is in no folder an earlier one left it in. On 24
+/// December 2026 "write it to ~/count.txt" went into the folder of a task done two chats before.
+pub(crate) fn home_again(agent: &str, mind: Option<&str>) {
+    let mut all = CURSORS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(k, _)| k.strip_prefix("agent:") != Some(agent) && (mind.is_none() || k.strip_prefix("mind:") != mind));
+}
+
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
@@ -357,6 +364,18 @@ pub(crate) fn make_target(args: &Value, folder: bool, fallback: &str, home: &std
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_conversation_starts_at_home_and_leaves_the_others_where_they_are() {
+        for key in ["agent:pi:home-again", "mind:Pi Home Again", "agent:hermes:home-again"] {
+            move_cursor(key, "~/trip");
+        }
+        home_again("pi:home-again", Some("Pi Home Again"));
+        assert_eq!((cursor_of("agent:pi:home-again").as_str(), cursor_of("mind:Pi Home Again").as_str()), ("~", "~"));
+        assert_eq!(cursor_of("agent:hermes:home-again"), "~/trip", "another mind's work is not touched");
+        home_again("hermes:home-again", None);
+        assert_eq!(cursor_of("agent:hermes:home-again"), "~");
+    }
 
     /// A Mind's path never reads or moves the person's screen: nothing above the tests can.
     #[test]

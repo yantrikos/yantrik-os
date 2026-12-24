@@ -554,6 +554,9 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         if let Some(host) = super::harness::host() {
             let agent = super::lens_queue::answering(host);
             super::lens_queue::close_questions(&agent, crate::agents::model::Question::NEW_CONVERSATION);
+            let active = host.active_id();
+            let mind = host.list().into_iter().find(|h| h.id == active).map(|h| h.name);
+            crate::control_files_cursor::home_again(&agent.0, mind.as_deref());
         }
         // A message queued for the old conversation goes with it, unsent.
         super::lens_queue::cancel(&ui);
