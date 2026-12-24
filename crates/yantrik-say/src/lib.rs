@@ -5,6 +5,10 @@
 //! every name in it is one that exists, and one reading is left. Two things with one name are asked
 //! about. Nothing is guessed, corrected or completed.
 //!
+//! **Few commands, none of them guessed.** A sentence is one of a short list said in one way, with
+//! names said whole and times said plainly; everything else is for the mind. No window, no file, no
+//! move of an event (#1931, round 2).
+//!
 //! **Only what the person can undo, and nothing that leaves the machine.** No delete, no send, no
 //! payment, no account and no power-off: those stay with their own buttons and cards.
 //!
@@ -12,6 +16,7 @@
 //! message from a program, a mail or a mind; this crate cannot tell them apart.
 
 mod pattern;
+pub mod text;
 pub mod lane;
 pub mod library;
 pub mod when;
@@ -20,7 +25,6 @@ pub mod words;
 pub use chrono::{Days, NaiveDate, NaiveDateTime, NaiveTime};
 use pattern::Fit;
 use serde_json::{json, Value};
-use words::Pick;
 
 /// One act on one app, as `app.act` takes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,8 +68,6 @@ pub trait World {
     fn now(&self) -> NaiveDateTime;
     /// The names `open_app` takes, each with what the person calls it.
     fn apps(&self) -> Option<Vec<(String, String)>>;
-    /// Titles of the open windows.
-    fn windows(&self) -> Option<Vec<String>>;
     /// Titles of the notes, Trash left out.
     fn notes(&self) -> Option<Vec<String>>;
     /// The text of one note.
@@ -74,22 +76,31 @@ pub trait World {
     fn events(&self) -> Option<Vec<Event>>;
     /// The output volume now, 0 to 100.
     fn volume(&self) -> Option<i64>;
-    /// Whether a sentence that moves an event is this crate's. Off unless the shell turns it on: the
-    /// move is the next step's (#1931), with a way of its own through the Calendar, and until then
-    /// "move my dentist to Friday" goes to the mind untouched.
-    fn may_move_events(&self) -> bool {
-        false
+    /// Whether the sound is muted now.
+    fn muted(&self) -> Option<bool> {
+        None
+    }
+    /// The screen's brightness now, 0 to 100.
+    fn brightness(&self) -> Option<i64> {
+        None
+    }
+    /// Whether Do Not Disturb is on now.
+    fn quiet(&self) -> Option<bool> {
+        None
+    }
+    /// Whether the dark style is on now.
+    fn dark(&self) -> Option<bool> {
+        None
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Do {
     Open,
+    /// "open the note <title>": the words after `note` are the title.
     OpenNote,
-    Close,
-    Focus,
-    Minimise,
-    Maximise,
+    /// "open the <title> note": `note` said by the person is first tried as part of the title.
+    OpenNoteLast,
     Volume,
     VolumeBy(i64),
     Mute(bool),
@@ -102,45 +113,45 @@ enum Do {
     NewNote,
     Day,
     AddEvent,
-    MoveEvent,
     Remind,
-    Find,
-    NewFolder,
 }
 
-/// How each is said. The first line of each is the plainest.
+/// How each is said. The whole list: a sentence that is not one of these, said like this, is not
+/// this crate's.
 const PHRASES: &[(Do, &[&str])] = &[
-    (Do::Open, &["open|launch|start [the|my] {app}", "open|launch|start [the|my] {app} app"]),
-    (Do::OpenNote, &["open|show [the|my] {note} note|list", "open|show [the|my] note|list [called|about] {note}"]),
-    (Do::Close, &["close [the|my] {window}", "close [the|my] {window} window"]),
-    (Do::Focus, &["go|switch to [the|my] {window}", "go|switch to [the|my] {window} window"]),
-    (Do::Minimise, &["minimise|minimize|hide [the|my] {window}", "minimise|minimize|hide [the|my] {window} window"]),
-    (Do::Maximise, &["maximise|maximize [the|my] {window}", "maximise|maximize [the|my] {window} window"]),
-    (Do::Volume, &["[set|turn] [the] volume [to|at] {n}", "[set|turn] [the] volume up|down to {n}", "turn up|down the volume to {n}"]),
-    (Do::VolumeBy(10), &["[turn] [the] volume up", "turn up the volume", "turn it up", "louder"]),
-    (Do::VolumeBy(-10), &["[turn] [the] volume down", "turn down the volume", "turn it down", "quieter"]),
-    (Do::Mute(true), &["mute", "mute the sound|speaker|speakers|volume", "sound off", "turn the sound off", "turn off the sound"]),
-    (Do::Mute(false), &["unmute", "unmute the sound|speaker|speakers|volume", "sound on", "turn the sound on", "turn on the sound"]),
-    (Do::Brightness, &["[set|turn] [the] [screen] brightness [to|at] {n}"]),
-    (Do::BrightnessBy(10), &["[turn] [the] [screen] brightness up", "turn up the brightness", "brighter"]),
-    (Do::BrightnessBy(-10), &["[turn] [the] [screen] brightness down", "turn down the brightness", "dimmer"]),
-    (Do::Lock, &["lock", "lock the|my|this screen|computer|desktop"]),
-    (Do::Quiet(true), &["do not disturb", "do not disturb on", "turn on do not disturb", "turn do not disturb on"]),
-    (Do::Quiet(false), &["do not disturb off", "turn off do not disturb", "turn do not disturb off"]),
-    (Do::Dark(true), &["dark mode", "dark mode on", "turn on dark mode", "switch to dark mode", "go dark"]),
-    (Do::Dark(false), &["light mode", "light mode on", "turn on light mode", "switch to light mode", "turn off dark mode", "dark mode off"]),
-    (Do::AddToNote, &["add|put {text} to|on|in [my|the] {note} list|note", "add|put {text} to|on|in [my|the] note|list called {note}"]),
-    (Do::NewNote, &["new note {title}", "new note called|titled {title}", "make|create|start a [new] note called|titled {title}"]),
-    (Do::Day, &["what's on [my calendar] {when}", "what's on {when}", "what is on {when}", "what do i have {when}", "show [me] [my] {when}", "my day {when}"]),
-    (Do::AddEvent, &["add|put|schedule {title} {when}", "add|put|schedule {title} to|on|in my|the calendar {when}"]),
-    (Do::MoveEvent, &["move|reschedule [my|the] {event} to {when}"]),
-    (Do::Remind, &["remind me to {text} {when}", "remind me {when} to {text}"]),
-    (Do::Find, &["find [the|my] file|files [called|named|about] {words}"]),
-    (Do::NewFolder, &["new folder {title}", "new folder called|named {title}", "make|create a [new] folder called|named {title}"]),
+    (Do::Open, &["open {app}"]),
+    (Do::OpenNote, &["open the note {note}"]),
+    (Do::OpenNoteLast, &["open the {note} note"]),
+    (Do::Volume, &["volume {n}", "set the volume to {n}"]),
+    (Do::VolumeBy(10), &["volume up", "turn the volume up"]),
+    (Do::VolumeBy(-10), &["volume down", "turn the volume down"]),
+    (Do::Mute(true), &["mute the sound"]),
+    (Do::Mute(false), &["unmute the sound"]),
+    (Do::Brightness, &["brightness {n}", "set the brightness to {n}"]),
+    (Do::BrightnessBy(10), &["brightness up"]),
+    (Do::BrightnessBy(-10), &["brightness down"]),
+    (Do::Lock, &["lock my|the computer|screen"]),
+    (Do::Quiet(true), &["turn on do not disturb"]),
+    (Do::Quiet(false), &["turn off do not disturb"]),
+    (Do::Dark(true), &["turn on dark mode", "switch to dark mode"]),
+    (Do::Dark(false), &["turn off dark mode", "switch to light mode"]),
+    (Do::AddToNote, &["add {text} to my {note}"]),
+    (Do::NewNote, &["new note called {title}"]),
+    (Do::Day, &["what's on my calendar {day}", "what is on my calendar {day}"]),
+    (Do::AddEvent, &["add {title} to my calendar {when}"]),
+    (Do::Remind, &["remind me {when} to {text}"]),
 ];
+
+/// A step's argument that the shell fills in with what the first step made (the id of the event it
+/// added), for an undo that cannot be known before the act.
+pub const MADE: &str = "{made}";
 
 /// What the person's sentence comes to on this machine now.
 pub fn answer(said: &str, world: &dyn World) -> Answer {
+    // Quoted words are somebody's words, or the thing itself and not an order.
+    if said.contains(['"', '\u{201c}', '\u{201d}']) {
+        return Answer::NotMine;
+    }
     let Some(words) = words::split(said) else { return Answer::NotMine };
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
@@ -171,21 +182,37 @@ fn done(steps: Vec<Step>, done: impl Into<String>, undo: Option<Step>) -> Answer
     Answer::Do { steps, done: done.into(), undo }
 }
 
-/// One of `names`, or what to answer instead.
-fn one_of(said: &str, names: &[&str], kind: &str) -> Result<usize, Answer> {
-    match words::pick(said, names) {
-        Pick::One(i) => Ok(i),
-        Pick::None => Err(Answer::NotMine),
-        Pick::Several(hits) => {
-            let shown: Vec<String> = hits.iter().take(4).map(|i| format!("\u{201c}{}\u{201d}", names[*i])).collect();
-            let more = if hits.len() > 4 { format!(" and {} more", hits.len() - 4) } else { String::new() };
-            Err(Answer::Ask(format!("Which {kind}? I found {}{more}. Say its whole name.", shown.join(", "))))
-        }
-    }
-}
-
 fn resolve(what: Do, fit: &Fit, world: &dyn World) -> Answer {
     resolved(what, fit, world).unwrap_or_else(|e| e)
+}
+
+/// The one of `names` whose whole name is `said`, or one of `candidates` in turn (the first that
+/// is any name at all). Two of one name: none. Never the nearest, never a part of a name.
+fn whole_name(candidates: &[String], names: &[&str]) -> Option<usize> {
+    for said in candidates {
+        let key = words::key(said);
+        if key.is_empty() {
+            continue;
+        }
+        let hits: Vec<usize> = (0..names.len()).filter(|i| words::key(names[*i]) == key).collect();
+        match hits.len() {
+            0 => continue,
+            1 => return Some(hits[0]),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// "shopping list" is first the title "shopping list", and only then the title "shopping".
+fn with_and_without_ending(said: &str) -> Vec<String> {
+    let mut out = vec![said.to_string()];
+    for ending in [" list", " note"] {
+        if let Some(rest) = said.to_lowercase().strip_suffix(ending).map(str::len) {
+            out.push(said[..rest].to_string());
+        }
+    }
+    out
 }
 
 fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
@@ -195,11 +222,13 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
         Do::Open => {
             let apps = world.apps().ok_or_else(not)?;
             let names: Vec<&str> = apps.iter().map(|(_, n)| n.as_str()).collect();
-            let i = one_of(fit.text("app"), &names, "app")?;
+            let i = whole_name(&[fit.text("app").to_string()], &names).ok_or_else(not)?;
             done(vec![step("shell", "open_app", json!({ "name": apps[i].0 }))], format!("{} is open.", apps[i].1), None)
         }
-        Do::OpenNote => {
-            let title = note(fit, world)?;
+        Do::OpenNote | Do::OpenNoteLast => {
+            let said = fit.text("note");
+            let candidates = if what == Do::OpenNoteLast { vec![format!("{said} note"), said.to_string()] } else { vec![said.to_string()] };
+            let title = note(&candidates, world)?;
             // The note, then the window: `open_note` alone can leave it loaded with nothing on screen (#1928).
             done(
                 vec![step("notes", "open_note", json!({ "title": title })), step("shell", "open_app", json!({ "name": "notes" }))],
@@ -207,64 +236,79 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
                 None,
             )
         }
-        Do::Close | Do::Focus | Do::Minimise | Do::Maximise => {
-            let windows = world.windows().ok_or_else(not)?;
-            let names: Vec<&str> = windows.iter().map(String::as_str).collect();
-            let title = names[one_of(fit.text("window"), &names, "window")?];
-            let (action, said) = match what {
-                Do::Close => ("close_window", "is closed"),
-                Do::Focus => ("focus_window", "is in front"),
-                Do::Minimise => ("minimise_window", "is out of the way"),
-                _ => ("maximise_window", "fills the screen"),
-            };
-            done(vec![step("shell", action, json!({ "title": title }))], format!("{title} {said}."), None)
-        }
         Do::Volume => {
             let n = fit.number("n").ok_or_else(not)?;
-            let back = world.volume().map(|v| step("shell", "set_volume", json!({ "level": v })));
-            done(vec![step("shell", "set_volume", json!({ "level": n }))], format!("Volume {n}."), back)
+            if n < 1 {
+                return Err(not());
+            }
+            let before = world.volume();
+            let undo = before.filter(|v| *v != n).map(|v| step("shell", "set_volume", json!({ "level": v })));
+            done(vec![step("shell", "set_volume", json!({ "level": n }))], format!("Volume {n}."), undo)
         }
         Do::VolumeBy(by) => {
-            let back = world.volume().map(|v| step("shell", "set_volume", json!({ "level": v })));
-            done(vec![step("shell", "set_volume", json!({ "step": by }))], if by > 0 { "Louder." } else { "Quieter." }, back)
+            // The level is worked out here, from what it is now, so that the undo puts back what was
+            // there (95 and up is 100, and back is 95, not 90).
+            let before = world.volume().ok_or_else(not)?;
+            let to = (before + by).clamp(0, 100);
+            let undo = (to != before).then(|| step("shell", "set_volume", json!({ "level": before })));
+            done(vec![step("shell", "set_volume", json!({ "level": to }))], format!("Volume {to}."), undo)
         }
-        Do::Mute(on) => done(
-            vec![step("shell", "set_mute", json!({ "muted": on }))],
-            if on { "Muted." } else { "Sound is on." },
-            Some(step("shell", "set_mute", json!({ "muted": !on }))),
-        ),
+        Do::Mute(on) => {
+            // Undo only when something changed: "mute" when it is muted has none.
+            let undo = (world.muted() == Some(!on)).then(|| step("shell", "set_mute", json!({ "muted": !on })));
+            done(vec![step("shell", "set_mute", json!({ "muted": on }))], if on { "Muted." } else { "Sound is on." }, undo)
+        }
         Do::Brightness => {
             let n = fit.number("n").ok_or_else(not)?;
-            done(vec![step("shell", "set_brightness", json!({ "level": n }))], format!("Brightness {n}."), None)
+            // A dark screen is not a setting to say in a sentence.
+            if n < MIN_BRIGHTNESS {
+                return Err(not());
+            }
+            let undo = world.brightness().filter(|b| *b != n).map(|b| step("shell", "set_brightness", json!({ "level": b })));
+            done(vec![step("shell", "set_brightness", json!({ "level": n }))], format!("Brightness {n}."), undo)
         }
-        Do::BrightnessBy(by) => done(
-            vec![step("shell", "set_brightness", json!({ "step": by }))],
-            if by > 0 { "Brighter." } else { "Dimmer." },
-            Some(step("shell", "set_brightness", json!({ "step": -by }))),
-        ),
+        Do::BrightnessBy(by) => {
+            let before = world.brightness().ok_or_else(not)?;
+            let to = (before + by).clamp(MIN_BRIGHTNESS, 100);
+            let undo = (to != before).then(|| step("shell", "set_brightness", json!({ "level": before })));
+            done(vec![step("shell", "set_brightness", json!({ "level": to }))], format!("Brightness {to}."), undo)
+        }
         Do::Lock => done(vec![step("shell", "lock", json!({}))], "Locked.", None),
-        Do::Quiet(on) => done(
-            vec![step("shell", "set_do_not_disturb", json!({ "on": on }))],
-            if on { "Nothing will disturb you." } else { "Notifications are back." },
-            Some(step("shell", "set_do_not_disturb", json!({ "on": !on }))),
-        ),
-        Do::Dark(on) => done(
-            vec![step("shell", "set_dark_style", json!({ "dark": on }))],
-            if on { "Dark." } else { "Light." },
-            Some(step("shell", "set_dark_style", json!({ "dark": !on }))),
-        ),
+        Do::Quiet(on) => {
+            let undo = (world.quiet() == Some(!on)).then(|| step("shell", "set_do_not_disturb", json!({ "on": !on })));
+            done(
+                vec![step("shell", "set_do_not_disturb", json!({ "on": on }))],
+                if on { "Nothing will disturb you." } else { "Notifications are back." },
+                undo,
+            )
+        }
+        Do::Dark(on) => {
+            let undo = (world.dark() == Some(!on)).then(|| step("shell", "set_dark_style", json!({ "dark": !on })));
+            done(vec![step("shell", "set_dark_style", json!({ "dark": on }))], if on { "Dark." } else { "Light." }, undo)
+        }
         Do::AddToNote => {
-            let title = note(fit, world)?;
             let text = fit.text("text");
+            if !text::note_line(text) {
+                return Err(not());
+            }
+            // "list" and "note" said after the title are first tried as part of it, exactly.
+            let title = note(&with_and_without_ending(fit.text("note")), world)?;
             let line = as_next_line(&world.note_text(&title).ok_or_else(not)?, text);
             done(
-                vec![step("notes", "open_note", json!({ "title": title })), step("notes", "append", json!({ "text": line }))],
+                vec![
+                    step("notes", "open_note", json!({ "title": title })),
+                    // The title is in the append itself: a note opened in between is not written to.
+                    step("notes", "append", json!({ "title": title, "text": line })),
+                ],
                 format!("Added \u{201c}{text}\u{201d} to \u{201c}{title}\u{201d}."),
                 None,
             )
         }
         Do::NewNote => {
             let title = fit.text("title");
+            if !text::note_title(title) {
+                return Err(not());
+            }
             // A second note of one name would make every later sentence about it a question.
             let notes = world.notes().ok_or_else(not)?;
             if notes.iter().any(|n| words::key(n) == words::key(title)) {
@@ -276,110 +320,52 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
                 None,
             )
         }
-        Do::Day => match fit.when("when").ok_or_else(not)? {
-            when::When { date: Some(date), time: None } => Answer::Day(date),
-            _ => return Err(not()),
-        },
+        Do::Day => Answer::Day(fit.day("day").ok_or_else(not)?),
         Do::AddEvent => {
             let title = fit.text("title");
+            if !text::event_title(title) {
+                return Err(not());
+            }
             let at = fit.when("when").ok_or_else(not)?;
             let (Some(date), Some(time)) = (at.date, at.time) else { return Err(not()) };
-            make_event(title, date, time, now, None)?
+            make_event(title, date, time, now, false)?
         }
         Do::Remind => {
+            let text = fit.text("text");
+            if !text::reminder(text) {
+                return Err(not());
+            }
             let at = fit.when("when").ok_or_else(not)?;
             let time = at.time.ok_or_else(not)?;
-            make_event(fit.text("text"), at.date.unwrap_or(now.date()), time, now, Some(0))?
-        }
-        Do::MoveEvent => {
-            if !world.may_move_events() {
-                return Err(not());
-            }
-            let events = world.events().ok_or_else(not)?;
-            let names: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
-            let i = match words::pick(fit.text("event"), &names) {
-                Pick::One(i) => i,
-                Pick::None => return Err(not()),
-                Pick::Several(hits) => {
-                    let shown: Vec<String> = hits.iter().take(4).map(|i| format!("\u{201c}{}\u{201d} on {}", events[*i].title, moment(events[*i].date, events[*i].time))).collect();
-                    return Ok(Answer::Ask(format!("Which one? I found {}. Open the calendar to move the one you mean.", shown.join(", "))));
-                }
-            };
-            let e = &events[i];
-            if e.shared_or_repeats {
-                return Err(not());
-            }
-            let at = fit.when("when").ok_or_else(not)?;
-            let date = at.date.unwrap_or(e.date);
-            // An all-day event given an hour is another kind of event: not a move.
-            let time = match (at.time, e.time) {
-                (Some(_), None) => return Err(not()),
-                (said, had) => said.or(had),
-            };
-            if (date, time) == (e.date, e.time) {
-                return Ok(Answer::Ask(format!("\u{201c}{}\u{201d} is already on {}.", e.title, moment(date, time))));
-            }
-            if time.is_some_and(|t| date.and_time(t) <= now) {
-                return Ok(Answer::Ask(format!("{} is already past. Which day did you mean?", moment(date, time))));
-            }
-            let args = |date: NaiveDate, time: Option<NaiveTime>| {
-                let mut a = json!({ "id": e.id, "date": date.to_string() });
-                if let Some(t) = time {
-                    a["time"] = json!(t.format("%H:%M").to_string());
-                }
-                a
-            };
-            done(
-                vec![step("calendar", "update_event", args(date, time))],
-                format!("\u{201c}{}\u{201d} is on {}.", e.title, moment(date, time)),
-                Some(step("calendar", "update_event", args(e.date, e.time))),
-            )
-        }
-        Do::Find => {
-            let words = fit.text("words");
-            done(vec![step("shell", "files_find", json!({ "words": words }))], format!("Files named \u{201c}{words}\u{201d}:"), None)
-        }
-        Do::NewFolder => {
-            let title = fit.text("title");
-            if title.contains(['/', '\\']) || title.starts_with(['.', '~']) {
-                return Err(not());
-            }
-            done(vec![step("shell", "files_new_folder", json!({ "name": format!("~/{title}") }))], format!("The folder \u{201c}{title}\u{201d} is in your home."), None)
+            make_event(text, at.date.unwrap_or(now.date()), time, now, true)?
         }
     })
 }
 
-fn note(fit: &Fit, world: &dyn World) -> Result<String, Answer> {
+/// The dimmest a sentence sets the screen to.
+const MIN_BRIGHTNESS: i64 = 10;
+
+/// The note whose whole title is one of `candidates`, in turn.
+fn note(candidates: &[String], world: &dyn World) -> Result<String, Answer> {
     let notes = world.notes().ok_or(Answer::NotMine)?;
     let names: Vec<&str> = notes.iter().map(String::as_str).collect();
-    // "my shopping list" is the note "Shopping list" before it is the only one with "shopping" in it.
-    let said = fit.text("note");
-    for ending in ["list", "note"] {
-        if let Pick::One(i) = words::pick(&format!("{said} {ending}"), &names) {
-            return Ok(notes[i].clone());
-        }
-    }
-    Ok(notes[one_of(said, &names, "note")?].clone())
+    whole_name(candidates, &names).map(|i| notes[i].clone()).ok_or(Answer::NotMine)
 }
 
-fn make_event(title: &str, date: NaiveDate, time: NaiveTime, now: NaiveDateTime, remind: Option<i64>) -> Result<Answer, Answer> {
-    // "water the plants tomorrow" and "at 8" is one moment cut in two; the other reading has it whole.
-    let words: Vec<String> = title.split(' ').map(str::to_lowercase).collect();
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    if (1..=words.len().min(4)).any(|n| when::read(&words[words.len() - n..], now).is_some()) {
-        return Err(Answer::NotMine);
-    }
+fn make_event(title: &str, date: NaiveDate, time: NaiveTime, now: NaiveDateTime, reminder: bool) -> Result<Answer, Answer> {
     if date.and_time(time) <= now {
         return Ok(Answer::Ask(format!("{} is already past. Which day did you mean?", moment(date, Some(time)))));
     }
     let mut args = json!({ "title": title, "date": date.to_string(), "time": time.format("%H:%M").to_string() });
-    let what = if let Some(minutes) = remind {
-        args["reminder_minutes"] = json!(minutes);
+    let what = if reminder {
+        args["reminder_minutes"] = json!(0);
         "I will remind you:"
     } else {
         "In your calendar:"
     };
-    Ok(done(vec![step("calendar", "add_event", args)], format!("{what} \u{201c}{title}\u{201d}, {}.", moment(date, Some(time))), None))
+    // Taken back as exactly the event it made: its id is the one the calendar answers with.
+    let undo = step("calendar", "delete_own_event", json!({ "id": MADE }));
+    Ok(done(vec![step("calendar", "add_event", args)], format!("{what} \u{201c}{title}\u{201d}, {}.", moment(date, Some(time))), Some(undo)))
 }
 
 fn moment(date: NaiveDate, time: Option<NaiveTime>) -> String {

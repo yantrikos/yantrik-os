@@ -368,6 +368,25 @@ pub fn say(ui_weak: &slint::Weak<App>, asked: Option<&str>, role: &str, said: &s
     });
 }
 
+/// Put the person's own words in the conversation at once, and say which row they are. The line
+/// that answers them follows under them when it is ready (`say_lane`).
+pub fn person_said(ui_weak: &slint::Weak<App>, text: &str) -> Option<usize> {
+    let ui = ui_weak.upgrade()?;
+    let messages = ui.get_messages();
+    let model = messages.as_any().downcast_ref::<VecModel<MessageData>>()?;
+    model.push(MessageData {
+        run: Default::default(),
+        role: "user".into(),
+        content: SharedString::from(text),
+        is_streaming: false,
+        blocks: ModelRc::default(),
+        mind: Default::default(),
+        model: Default::default(),
+    });
+    ui.set_lens_chat_mode(true);
+    Some(model.row_count() - 1)
+}
+
 /// `say` as the desktop, with a link under the words: `link` is what the bubble's link carries
 /// (a run id, or `private_mode::LEAVE_LINK`).
 pub fn offer(ui_weak: &slint::Weak<App>, asked: Option<&str>, said: &str, link: &str) {

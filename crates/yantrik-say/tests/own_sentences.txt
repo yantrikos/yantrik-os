@@ -1,0 +1,146 @@
+# Sentences that sound like commands and are not (round 2, #1931), by group. Every line here is
+# `NotMine` unless crates/yantrik-say/tests/verdicts.rs lists it, whole, as an act.
+# volume
+volume
+volume 0
+volume 101
+volume 30 percent louder
+volume is 30
+set volume to 30
+set the volume 30
+turn the volume to 30
+turn up the volume
+turn down the volume
+volume a bit up
+volume up a bit
+volume up please now
+make it louder
+raise the volume
+lower the volume
+mute the mic
+mute the sound in five minutes
+mute the sound and lock my computer
+unmute the sound tomorrow
+mute sound
+silence
+# brightness
+brightness
+brightness 9
+brightness 5
+set the brightness to 3
+brightness to 60
+set brightness to 60
+brightness a bit up
+turn up the brightness
+make the screen brighter
+dim the screen
+brightness 60 and volume 30
+# lock
+lock
+lock it
+lock my phone
+lock my computer and go to sleep
+lock the computer in an hour
+unlock my computer
+lock screen
+# do not disturb, dark mode
+do not disturb
+turn on dnd
+turn on do not disturb until 5
+turn off do not disturb for Ravi
+turn on dark mode now
+switch to dark mode in the evening
+switch to dark
+dark
+turn off light mode
+enable dark mode
+toggle dark mode
+disable do not disturb
+# open an app
+open
+open the notes app
+open my notes
+open Notes please and Calendar
+open notes calendar
+open notes app
+open a terminal
+open notes now
+launch notes
+run notes
+open note
+# open a note
+open the note
+open the note Ideas
+open the note shopping
+open the shopping note
+open the ideas note
+open the trip list
+open note trip
+open my trip note
+open the note Trip and add milk
+# add to a note
+add milk to my shopping
+add milk to my list
+add milk to shopping list
+add milk to the shopping list
+add Milk to my note
+add milk to my trip
+add milk to my Trip and Shopping list
+add milk and my eggs to my shopping list
+add the milk to my shopping list
+add a lemon to my shopping list
+add your idea to my shopping list
+add last week's list to my shopping list
+add oat milk for Ravi to my shopping list
+add oat milk at 5 to my shopping list
+add Dune; Emma to my shopping list
+add (milk) to my shopping list
+add milk! to my shopping list
+add one two three four five to my shopping list
+# new note
+new note called
+new note called Plans for tomorrow and share them
+new note called Plans, then delete it
+new note named Plans
+make a new note called Plans
+new notes called Plans
+# the day
+what's on my calendar
+what's on my calendar next week
+what's on my calendar on Thursday
+what's on my calendar on 30 december
+what's on my calendar tomorrow at 3 pm
+what's on my calendar friday and monday
+what's on my diary tomorrow
+what's in my calendar tomorrow
+# a reminder
+remind me
+remind me at 5 pm
+remind me at 5 pm to
+remind me at 5 to call Dana
+remind me at 17:00
+remind me tomorrow to call Dana at 5 pm
+remind me tomorrow at 10:30 to call Dana
+remind me tomorrow at 12 pm to call Dana
+remind me at 5 pm to not call Dana
+remind me at 5 pm to never call Dana
+remind me at 5 pm to call Dana every day
+remind me at 5 pm to do that
+remind me at 5 pm to call Dana and Ravi
+remind me at 5.30 pm to call Dana
+remind me on Thursday at 5 pm to call Dana
+remind me yesterday at 5 pm to call Dana
+# an event
+add lunch to my calendar tomorrow
+add lunch to my calendar at 1 pm
+add lunch with Ravi to my calendar tomorrow at 1
+add lunch with Ravi to the calendar tomorrow at 1 pm
+add lunch tomorrow at 1 pm to my calendar
+add call Ravi to my calendar tomorrow at 1 pm
+add email Ravi to my calendar tomorrow at 1 pm
+add a reminder to my calendar tomorrow at 1 pm
+add alarm to my calendar tomorrow at 1 pm
+add mail the form to my calendar tomorrow at 1 pm
+add message Dana to my calendar tomorrow at 1 pm
+add lunch to my calendar tomorrow at 12 pm
+add lunch to my calendar tomorrow at noon

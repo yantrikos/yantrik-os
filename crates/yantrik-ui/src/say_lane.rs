@@ -7,14 +7,17 @@
 //! reads the machine for the crate (`ShellWorld`), does the steps as the person's own press does
 //! them (`ShellDoer`) and puts the line in the conversation. It decides nothing of its own.
 //!
-//! * Asked only for words the person typed (`typed`), with the switch on, no files handed over.
+//! * Asked only for words the person typed in the composer (`turn_source::lane_origin() == Typed`: not
+//!   speech, a tapped card, Retry, the queue or a program), one line, with the switch on, no files
+//!   handed over, and not in answer to a mind that asked something.
+//! * The person's words are in the conversation at once; the same words pressed again while they are
+//!   being done are done once.
 //! * It works in Private mode: no mind is asked. Nothing of a line is written anywhere but the Lens
 //!   transcript (never `now_line`, the hand-over or memory), in either mode.
 //! * Reading is off the UI thread and over `READING_BUDGET`, the sentence goes to the mind. The
 //!   `Claim` makes it one or the other: once an act has started it is never also sent to a mind.
 //! * Do Not Disturb and dark mode are the Settings toggles' own presses, never `app.act`, so no card
-//!   is raised and no grade is touched. Moving an event is not here (`World::may_move_events` stays
-//!   false: the next step).
+//!   is raised and no grade is touched. No window, no file and no move of an event is here.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,7 +28,7 @@ use chrono::{Days, Local, NaiveDateTime};
 use slint::{ComponentHandle, Model, VecModel};
 use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
 use yantrik_ipc_contracts::calendar::EventsParams;
-use yantrik_say::lane::{self, Claim, Doer, LastLine, Road, Source, Verdict, READING_BUDGET};
+use yantrik_say::lane::{self, Claim, Doer, LastLine, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
 use yantrik_say::{library, Event, Step, World};
 
 use crate::{streaming, App, MessageData};
@@ -44,6 +47,8 @@ const WINDOW_WITHIN: Duration = Duration::from_secs(8);
 thread_local! {
     /// Which line may be undone: by its row, on the UI thread, which owns the transcript.
     static LAST: RefCell<LastLine> = RefCell::new(LastLine::default());
+    /// The words being done now: Enter again on them does nothing.
+    static RUNNING: RefCell<Running> = RefCell::new(Running::default());
 }
 
 /// What the worker tells the UI thread.
@@ -54,42 +59,64 @@ enum Msg {
     Line { text: String, undo: Option<Step> },
 }
 
+/// The last message in the conversation: whether it is a mind's, and what it says.
+fn last_message(ui_weak: &slint::Weak<App>) -> (bool, String) {
+    let Some(ui) = ui_weak.upgrade() else { return (false, String::new()) };
+    let messages = ui.get_messages();
+    let n = messages.row_count();
+    match n.checked_sub(1).and_then(|i| messages.row_data(i)) {
+        // "assistant" is a mind's bubble; the person's is "user" and the desktop's own "desktop".
+        Some(row) => (row.role == "assistant", row.content.to_string()),
+        None => (false, String::new()),
+    }
+}
+
 /// Take the sentence if it is this lane's. `false`: nothing was started, go on to the mind now.
-/// `true`: the lane has it, and `hand_over` is called on the UI thread, once, if it turns out to be
-/// the mind's after all.
+/// `true`: the lane has it, the person's words are in the conversation, and `hand_over` is called on
+/// the UI thread, once, with the row of those words, if it turns out to be the mind's after all.
+/// `question_open`: a question card was showing when the words were sent.
 pub fn take(
     ui_weak: &slint::Weak<App>,
     streams: &streaming::Streams,
     text: &str,
-    words: Option<&str>,
-    typed: bool,
-    hand_over: impl FnOnce() + 'static,
+    origin: Origin,
+    question_open: bool,
+    hand_over: impl FnOnce(Option<usize>) + 'static,
 ) -> bool {
+    let (last_is_a_minds, last_text) = last_message(ui_weak);
     let source = Source {
-        typed,
+        origin,
         switch_on: crate::wire::settings::plain_commands(),
         attachments: crate::picker::files_waiting(),
         // The Lens has no way to pick a window for a message in this tree; the crate asks all the same.
         picked_window: false,
+        mind_asked: lane::mind_is_asking(last_is_a_minds, &last_text, question_open),
     };
-    if !lane::may_ask(&source) || !lane::could_be(text, Local::now().naive_local()) {
+    if !lane::may_ask(&source, text) || !lane::could_be(text, Local::now().naive_local()) {
         return false;
+    }
+    // The same words while they are being done: done once. Nothing else is started for them.
+    if !RUNNING.with(|r| r.borrow_mut().begin(text)) {
+        return true;
     }
     let claim = Claim::new();
     let (tx, rx) = mpsc::channel::<Msg>();
     let (said, weak, held) = (text.to_string(), ui_weak.clone(), claim.clone());
     let spawned = std::thread::Builder::new().name("yos-say".into()).spawn(move || work(&said, weak, &held, &tx));
     if spawned.is_err() {
+        RUNNING.with(|r| r.borrow_mut().end(text));
         return false;
     }
-    let hand_over: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(hand_over))));
+    // The person's words show at once, before anything is read or done.
+    let row = streaming::person_said(ui_weak, text);
+    let hand_over: Rc<RefCell<Option<Box<dyn FnOnce(Option<usize>)>>>> = Rc::new(RefCell::new(Some(Box::new(hand_over))));
     let to_mind = {
         let (hand_over, claim) = (hand_over.clone(), claim.clone());
         move || {
             // The mind takes it only if the lane has not started to show or do anything.
             if claim.mind() {
                 if let Some(f) = hand_over.borrow_mut().take() {
-                    f();
+                    f(row);
                 }
                 true
             } else {
@@ -97,28 +124,39 @@ pub fn take(
             }
         }
     };
-    let (asked, ui, line_to_mind) = (words.map(str::to_string), ui_weak.clone(), to_mind.clone());
-    let (tick_to_mind, gone_to_mind, gone_ui, gone_asked) = (to_mind.clone(), to_mind, ui_weak.clone(), words.map(str::to_string));
+    let ended = {
+        let words = text.to_string();
+        move || RUNNING.with(|r| r.borrow_mut().end(&words))
+    };
+    let (ui, line_to_mind, line_ended) = (ui_weak.clone(), to_mind.clone(), ended.clone());
+    let (tick_to_mind, gone_to_mind, gone_ui, tick_ended, gone_ended) = (to_mind.clone(), to_mind, ui_weak.clone(), ended.clone(), ended);
     streaming::wait_for(
         streams,
         rx,
-        move |m| match m {
-            Msg::ToMind => {
-                line_to_mind();
-                true
+        move |m| {
+            match m {
+                Msg::ToMind => {
+                    line_to_mind();
+                }
+                Msg::Line { text, undo } => show(&ui, &text, undo),
             }
-            Msg::Line { text, undo } => {
-                show(&ui, asked.as_deref(), &text, undo);
-                true
-            }
+            line_ended();
+            true
         },
-        move |waited| waited > READING_BUDGET + GRACE && tick_to_mind(),
+        move |waited| {
+            let gave_up = waited > READING_BUDGET + GRACE && tick_to_mind();
+            if gave_up {
+                tick_ended();
+            }
+            gave_up
+        },
         move || {
             // The worker ended without a word. If it had not started anything the mind has it;
             // if it had, say that it stopped.
             if !gone_to_mind() {
-                show(&gone_ui, gone_asked.as_deref(), "Not done: the desktop stopped while doing that.", None);
+                show(&gone_ui, "Not done: the desktop stopped while doing that.", None);
             }
+            gone_ended();
         },
     );
     true
@@ -137,7 +175,7 @@ fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>)
         }
         Verdict::Say(reading) => {
             if claim.act() {
-                let text = lane::line(&lane::Outcome::Done { said: reading });
+                let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
                 let _ = tx.send(Msg::Line { text, undo: None });
             }
         }
@@ -154,12 +192,11 @@ fn work(said: &str, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>)
     }
 }
 
-/// Put the person's words and the line under them in the conversation, with "Undo" on the line when
-/// there is one.
-fn show(ui_weak: &slint::Weak<App>, asked: Option<&str>, text: &str, undo: Option<Step>) {
+/// Put the line under the person's words, with "Undo" on it when there is one.
+fn show(ui_weak: &slint::Weak<App>, text: &str, undo: Option<Step>) {
     let link = if undo.is_some() { UNDO_LINK } else { "" };
     strip_stale_undo(ui_weak);
-    streaming::offer(ui_weak, asked, text, link);
+    streaming::offer(ui_weak, None, text, link);
     if let Some(ui) = ui_weak.upgrade() {
         let row = ui.get_messages().row_count().saturating_sub(1) as u64;
         LAST.with(|l| l.borrow_mut().line_added(row, undo));
@@ -197,7 +234,7 @@ pub fn wire(ui: &App) {
                 Ok(_) => format!("Undone. \u{00b7} {}", lane::NO_AI_USED),
                 Err(why) => format!("Not undone: {}. \u{00b7} {}", why.trim().trim_end_matches('.'), lane::NO_AI_USED),
             };
-            let _ = ui_weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), None, &said, None));
+            let _ = ui_weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), &said, None));
         });
     });
 }
@@ -205,7 +242,7 @@ pub fn wire(ui: &App) {
 // ── Reading the machine ─────────────────────────────────────────────
 
 /// The machine as it is now. Read on the worker, never the UI thread; each list is whole or `None`.
-/// `may_move_events` is left at the crate's default, off: the move of an event is the next step's.
+/// No window is read and no event is moved: neither is in this step.
 struct ShellWorld;
 
 impl World for ShellWorld {
@@ -218,11 +255,6 @@ impl World for ShellWorld {
         let installed = crate::apps::Catalogue::shared().get();
         let ids = crate::wire::dock::launchable_app_ids(&installed);
         (!ids.is_empty()).then(|| ids.into_iter().map(|id| { let label = lane::app_label(&id); (id, label) }).collect())
-    }
-
-    /// The shell's own list of windows, read fresh.
-    fn windows(&self) -> Option<Vec<String>> {
-        Some(crate::windows::list_windows().into_iter().map(|w| w.title).collect())
     }
 
     /// From the library's own files, as the agenda reads them, not `describe notes` (which stops at 100).
@@ -263,6 +295,23 @@ impl World for ShellWorld {
     fn volume(&self) -> Option<i64> {
         yantrik_os::audio::read().map(|a| i64::from(a.volume_pct))
     }
+
+    fn muted(&self) -> Option<bool> {
+        yantrik_os::audio::read().map(|a| a.muted)
+    }
+
+    /// The panel's own level; `None` on a machine with no backlight, where a brightness sentence is the mind's.
+    fn brightness(&self) -> Option<i64> {
+        yantrik_os::backlight::available().then(yantrik_os::backlight::read).flatten().map(i64::from)
+    }
+
+    fn quiet(&self) -> Option<bool> {
+        Some(crate::wire::settings::dnd_mode())
+    }
+
+    fn dark(&self) -> Option<bool> {
+        Some(crate::wire::settings::dark_mode())
+    }
 }
 
 // ── Doing the steps ─────────────────────────────────────────────────
@@ -283,14 +332,17 @@ struct ShellDoer {
 }
 
 impl Doer for ShellDoer {
-    fn step(&self, step: &Step) -> Result<String, String> {
+    fn step(&self, step: &Step) -> Result<Settled, String> {
+        let shown = |said: Result<String, String>| said.map(|shown| Settled { shown, made: None });
         match lane::route(step) {
-            Road::Dock => self.open(step),
-            Road::Shell => self.shell(step),
-            Road::SettingsToggle => self.toggle(step),
+            Road::Dock => shown(self.open(step)),
+            Road::Shell => shown(self.shell(step)),
+            Road::SettingsToggle => shown(self.toggle(step)),
             // As the shell, by `app.act`: the grade is the gate's, as for any press. No card is raised
-            // here and none is avoided; a step that needs one fails and the line says so.
-            Road::AppAct => crate::wire::app_act::act_blocking(step.app, step.action, step.args.clone()).map(|_| String::new()),
+            // here and none is avoided; a step that needs one fails and the line says so. What a step
+            // made (the event's id) is read from the app's own answer, for its undo.
+            Road::AppAct => crate::wire::app_act::act_blocking(step.app, step.action, step.args.clone())
+                .map(|reply| Settled { shown: String::new(), made: lane::made_id(step, &reply) }),
             Road::None => Err("that is not something I do without the mind".to_string()),
         }
     }
@@ -335,7 +387,7 @@ impl ShellDoer {
         Err(format!("{} did not come up on the screen", lane::app_label(&name)))
     }
 
-    /// The shell's own state: the levels, the windows, the lock.
+    /// The shell's own state: the levels and the lock.
     fn shell(&self, step: &Step) -> Result<String, String> {
         use crate::control_levels::{self as levels, Machine};
         match step.action {
@@ -346,36 +398,6 @@ impl ShellDoer {
                 ui.invoke_lock_screen();
                 Ok(String::new())
             }),
-            "close_window" => {
-                let want = Self::arg(step, "title")?;
-                let title = crate::windows::window_to_close(&want, &crate::windows::addressable_titles())?;
-                crate::windows::close(&title)?;
-                // The request is the × and an app may answer with its own dialog: `done` is said only
-                // when the window is gone.
-                let until = Instant::now() + Duration::from_millis(2500);
-                while Instant::now() < until {
-                    if !crate::windows::list_windows().iter().any(|w| w.title == title) {
-                        return Ok(String::new());
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                }
-                Err(format!("{title} is still open; it may be asking you to save first"))
-            }
-            "minimise_window" | "maximise_window" => {
-                let want = Self::arg(step, "title")?;
-                let title = crate::windows::window_named(&want, &crate::windows::addressable_titles())?;
-                let asked = if step.action == "minimise_window" { crate::windows::minimise(&title) } else { crate::windows::maximise(&title) };
-                asked.map(|_| String::new())
-            }
-            "focus_window" => {
-                crate::card_watch::hold_windows("focus_window")?;
-                let want = Self::arg(step, "title")?;
-                let title = crate::windows::window_named(&want, &crate::windows::addressable_titles())?;
-                on_ui(&self.ui, move |ui| {
-                    ui.invoke_switch_window(title.into());
-                    Ok(String::new())
-                })
-            }
             other => Err(format!("no way to do {other} here")),
         }
     }
@@ -439,6 +461,9 @@ mod tests {
         let code = code();
         assert!(!code.contains("fn may_move_events"), "the switch stays at the crate's default, off");
         assert!(!code.contains("update_event") && !code.contains("app.press"));
+        for gone in ["close_window", "focus_window", "minimise_window", "maximise_window", "files_find", "files_new_folder"] {
+            assert!(!code.contains(gone), "{gone}: no window, no file in this step");
+        }
         for forbidden in ["approval", "grant", "must_be_the_shell", "set_ceiling", "tool_permission"] {
             assert!(!code.contains(forbidden), "{forbidden}");
         }
@@ -459,5 +484,38 @@ mod tests {
         for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::None"] {
             assert!(doer.contains(road), "{road}");
         }
+    }
+
+    #[test]
+    fn the_persons_words_show_at_once_and_the_same_words_are_done_once() {
+        let code = code();
+        let take = code.split_once("pub fn take(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let begin = take.find("begin(text)").expect("the words are registered as running");
+        let spawn = take.find("thread::Builder").expect("the worker");
+        let shown = take.find("streaming::person_said(").expect("the person's words are put in the conversation");
+        let wait = take.find("streaming::wait_for(").expect("and the line is waited for");
+        assert!(begin < spawn && spawn < shown && shown < wait, "registered, started, shown, then waited for");
+        assert!(take.contains("None => ") || take.contains("return true"), "a second Enter on the same words does nothing");
+        // Every way the lane ends lets the same words be said again.
+        assert!(take.matches("line_ended()").count() == 1 && take.contains("tick_ended()") && take.contains("gone_ended()"));
+        // The line goes under the words and does not repeat them.
+        assert!(code.contains("streaming::offer(ui_weak, None, text, link)"));
+    }
+
+    #[test]
+    fn a_made_event_is_taken_back_by_the_id_the_calendar_gave() {
+        let code = code();
+        let doer = code.split_once("impl Doer for ShellDoer").unwrap().1.split_once("impl ShellDoer").unwrap().0;
+        assert!(doer.contains("lane::made_id(step, &reply)"));
+    }
+
+    #[test]
+    fn it_is_asked_only_for_what_the_lane_says_and_a_mind_that_asked_is_answered_by_the_mind() {
+        let code = code();
+        let take = code.split_once("pub fn take(").unwrap().1;
+        assert!(take.contains("mind_asked: lane::mind_is_asking(last_is_a_minds, &last_text, question_open)"));
+        assert!(take.contains("lane::may_ask(&source, text)"));
+        // A mind's bubble is the only one that counts as a mind's: the person's and the desktop's do not.
+        assert!(code.contains("row.role == \"assistant\""));
     }
 }

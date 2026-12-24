@@ -21,24 +21,75 @@ pub const NO_AI_USED: &str = "No AI used";
 /// done by then: reading does not act.
 pub const READING_BUDGET: Duration = Duration::from_millis(300);
 
+/// Where the words came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The person typed them in the Lens's composer and pressed Enter.
+    Typed,
+    /// Speech, however well heard.
+    Spoken,
+    /// A suggestion card, the empty chat's starters, the launcher's ask, Retry, and anything else the
+    /// desktop sent in the person's name.
+    Tapped,
+    /// A program on the socket, a mind, a schedule or a mail.
+    Program,
+    /// A message that waited in the queue while a mind worked and is being sent now.
+    Queued,
+}
+
 /// Where a sentence came from, and what the person has switched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// The person typed it at the desktop: not a program on the socket, a queued message that was
-    /// not typed, a mind, a schedule or a mail.
-    pub typed: bool,
+    pub origin: Origin,
     /// Settings: "Plain commands without AI".
     pub switch_on: bool,
     /// Files handed over with it.
     pub attachments: bool,
     /// A window picked with it.
     pub picked_window: bool,
+    /// A mind spoke last and asked something (see [`mind_is_asking`]): these words may be its answer.
+    pub mind_asked: bool,
 }
 
 /// Whether the crate is asked about this sentence at all. Private mode is not a reason: no mind is
-/// asked. (What a mind is told afterwards is [`told_to_minds`].)
-pub fn may_ask(s: &Source) -> bool {
-    s.typed && s.switch_on && !s.attachments && !s.picked_window
+/// asked. (What a mind is told afterwards is nothing: the line is shown, and told to nobody.)
+pub fn may_ask(s: &Source, said: &str) -> bool {
+    s.origin == Origin::Typed
+        && s.switch_on
+        && !s.attachments
+        && !s.picked_window
+        && !s.mind_asked
+        // Pasted text of more than one line is a message, not a command.
+        && !said.contains(['\n', '\r'])
+}
+
+/// Whether the words may be the answer to a mind: the last message in the conversation is a mind's
+/// and its last line asks something, or a question card is open.
+pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool) -> bool {
+    question_card_open
+        || (last_is_a_minds && last_text.trim_end().lines().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.contains(['?', '\u{ff1f}'])))
+}
+
+/// The same words typed again while the first are still being done.
+#[derive(Default)]
+pub struct Running(Vec<String>);
+
+impl Running {
+    /// `false` when these words are already being done: pressing Enter again does not do it twice.
+    pub fn begin(&mut self, said: &str) -> bool {
+        let key = crate::words::key(said);
+        if self.0.contains(&key) {
+            return false;
+        }
+        self.0.push(key);
+        true
+    }
+    pub fn end(&mut self, said: &str) {
+        let key = crate::words::key(said);
+        if let Some(i) = self.0.iter().position(|k| *k == key) {
+            self.0.remove(i);
+        }
+    }
 }
 
 /// Whether the sentence has the shape of any command at all, found without reading the machine: the
@@ -134,25 +185,47 @@ pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -
     rx.recv_timeout(budget).unwrap_or(Verdict::ToMind)
 }
 
+/// What a step left behind once it settled.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settled {
+    /// Anything to show after the line.
+    pub shown: String,
+    /// What the step made, which an undo is for: the id of the event it added.
+    pub made: Option<String>,
+}
+
 /// The shell's way of doing one step as the person's own press does it. `Ok` only when the step has
-/// settled; the text is anything to show after the line (the files a search found).
+/// settled.
 pub trait Doer {
-    fn step(&self, step: &Step) -> Result<String, String>;
+    fn step(&self, step: &Step) -> Result<Settled, String>;
+}
+
+/// The id of what a step made, from the app's answer to it: only an added event has one.
+pub fn made_id(step: &Step, reply: &serde_json::Value) -> Option<String> {
+    match (step.app, step.action) {
+        ("calendar", "add_event") => reply["id"].as_str().map(str::to_string).filter(|id| !id.trim().is_empty()),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    Done { said: String },
+    Done { said: String, made: Option<String> },
     Stopped { done_steps: usize, of: usize, why: String },
 }
 
 /// Do the steps in order. The first failure stops the rest. `Done` only after every step settled.
 pub fn run(plan: &Plan, doer: &dyn Doer) -> Outcome {
     let mut shown: Vec<String> = Vec::new();
+    let mut made = None;
     for (i, step) in plan.steps.iter().enumerate() {
         match doer.step(step) {
-            Ok(more) if !more.is_empty() => shown.push(more),
-            Ok(_) => {}
+            Ok(settled) => {
+                if !settled.shown.is_empty() {
+                    shown.push(settled.shown);
+                }
+                made = made.or(settled.made);
+            }
             Err(why) => return Outcome::Stopped { done_steps: i, of: plan.steps.len(), why },
         }
     }
@@ -161,13 +234,13 @@ pub fn run(plan: &Plan, doer: &dyn Doer) -> Outcome {
         said.push('\n');
         said.push_str(&more);
     }
-    Outcome::Done { said }
+    Outcome::Done { said, made }
 }
 
 /// The words under the person's own, with what was done and, small, that no AI was used.
 pub fn line(outcome: &Outcome) -> String {
     let body = match outcome {
-        Outcome::Done { said } => said.clone(),
+        Outcome::Done { said, .. } => said.clone(),
         Outcome::Stopped { done_steps: 0, why, .. } => format!("Not done: {}.", why.trim().trim_end_matches('.')),
         Outcome::Stopped { done_steps, of, why } => {
             format!("Not done: {}. I did {done_steps} of {of} steps before it stopped.", why.trim().trim_end_matches('.'))
@@ -180,9 +253,19 @@ pub fn line(outcome: &Outcome) -> String {
     }
 }
 
-/// The undo the line carries: only for an act that went through whole.
+/// The undo the line carries: only for an act that went through whole, and only the one that puts
+/// back exactly what the act changed. An undo of what the act made (`MADE`) has the id the app gave.
 pub fn undo_for(plan: &Plan, outcome: &Outcome) -> Option<Step> {
-    matches!(outcome, Outcome::Done { .. }).then(|| plan.undo.clone()).flatten()
+    let Outcome::Done { made, .. } = outcome else { return None };
+    let mut undo = plan.undo.clone()?;
+    if let Some(args) = undo.args.as_object_mut() {
+        for value in args.values_mut() {
+            if value.as_str() == Some(crate::MADE) {
+                *value = serde_json::Value::String(made.clone()?);
+            }
+        }
+    }
+    Some(undo)
 }
 
 /// Which line may be undone: the last one, and once.
@@ -219,19 +302,19 @@ pub enum Road {
     SettingsToggle,
     /// `app.act` to the app, as the shell.
     AppAct,
-    /// Not a road: the step is refused, and a sentence that holds one is the mind's, whole. The move of
-    /// an event and the two Files steps are here in this step.
+    /// Not a road: the step is refused, and a sentence that holds one is the mind's, whole.
     None,
 }
 
-/// The road for a step, or [`Road::None`]. The list is the whole of what this step may do: an
-/// action the crate gains later has no road until it is added here on purpose.
+/// The road for a step, or [`Road::None`]. The list is the whole of what the lane may do: an action
+/// the crate gains later has no road until it is added here on purpose. No window, no file, no move
+/// of an event (#1931).
 pub fn route(step: &Step) -> Road {
     match (step.app, step.action) {
         ("shell", "open_app") => Road::Dock,
         ("shell", "set_do_not_disturb" | "set_dark_style") => Road::SettingsToggle,
-        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock" | "close_window" | "focus_window" | "minimise_window" | "maximise_window") => Road::Shell,
-        ("notes", "open_note" | "append" | "new_note") | ("calendar", "add_event") => Road::AppAct,
+        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
+        ("notes", "open_note" | "append" | "new_note") | ("calendar", "add_event" | "delete_own_event") => Road::AppAct,
         _ => Road::None,
     }
 }

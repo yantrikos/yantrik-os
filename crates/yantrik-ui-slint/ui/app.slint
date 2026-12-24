@@ -1517,6 +1517,8 @@ export component App inherits Window {
 
     // Callbacks to Rust
     callback send-message(string);
+    // The composer's own Enter (#1931).
+    callback typed-message(string);
     callback mic-pressed();
     callback navigate(int);
     // A screen's × was pressed: it leaves the dock (#1591). Going home does not.
@@ -1966,6 +1968,7 @@ export component App inherits Window {
             end-focus-mode => { root.end-focus-mode(); }
             // Callbacks
             send-message(text) => { root.send-message(text); }
+            typed-message(text) => { root.typed-message(text); }
             voice-active: root.voice-active;
             voice-state: root.voice-state;
             voice-transcribed: root.voice-transcribed;

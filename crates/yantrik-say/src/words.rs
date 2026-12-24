@@ -82,35 +82,6 @@ pub fn key(name: &str) -> String {
         .join(" ")
 }
 
-/// Which of `names` was meant.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Pick {
-    One(usize),
-    /// Several fit; the person is asked.
-    Several(Vec<usize>),
-    None,
-}
-
-/// The name said, among the names there are: the same name, or else the only one that holds every
-/// word said. Never the nearest: a name that is not there is not there.
-pub fn pick(said: &str, names: &[&str]) -> Pick {
-    let said = key(said);
-    if said.is_empty() {
-        return Pick::None;
-    }
-    let keys: Vec<String> = names.iter().map(|n| key(n)).collect();
-    let some = |hits: Vec<usize>| match hits.len() {
-        0 => None,
-        1 => Some(Pick::One(hits[0])),
-        _ => Some(Pick::Several(hits)),
-    };
-    let same: Vec<usize> = (0..keys.len()).filter(|i| keys[*i] == said).collect();
-    let holds: Vec<usize> = (0..keys.len())
-        .filter(|i| said.split(' ').all(|w| keys[*i].split(' ').any(|k| k == w)))
-        .collect();
-    some(same).or_else(|| some(holds)).unwrap_or(Pick::None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,17 +105,5 @@ mod tests {
         for w in ["101", "-5", "3.5", "thirty-", "dozen", "", "%", "0030"] {
             assert_eq!(number(w), None, "{w}");
         }
-    }
-
-    #[test]
-    fn a_name_is_the_same_or_the_only_one_that_holds_it_and_never_the_nearest() {
-        let names = ["Shopping list", "Shopping for Dana", "Trip", "trip", "Müller & Co"];
-        assert_eq!(pick("shopping list", &names), Pick::One(0));
-        assert_eq!(pick("dana", &names), Pick::One(1));
-        assert_eq!(pick("shopping", &names), Pick::Several(vec![0, 1]));
-        assert_eq!(pick("trip", &names), Pick::Several(vec![2, 3]));
-        assert_eq!(pick("müller co", &names), Pick::One(4));
-        assert_eq!(pick("shoping list", &names), Pick::None);
-        assert_eq!(pick("&", &names), Pick::None);
     }
 }

@@ -40,8 +40,15 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
             let Some(text) = open_text(m, fx) else { return };
             commit(m, fx, retitled(&text, &title.replace(['\r', '\n'], " ")));
         }
-        Act::Append(addition) => {
+        Act::Append { text: addition, title } => {
             let Some(text) = open_text(m, fx) else { return };
+            // A caller that names its note is never let write to another: the open note may have
+            // changed since it opened the one it meant.
+            if let (Some(meant), Some(open)) = (title, m.current().map(|c| c.title())) {
+                if !same_words(&meant, &open) {
+                    return refuse(m, fx, format!("The open note is \u{201c}{open}\u{201d}, not \u{201c}{meant}\u{201d}, so nothing was added."));
+                }
+            }
             commit(m, fx, appended(text, &addition));
         }
         Act::SetContent(text) => {
@@ -268,6 +275,12 @@ fn save_then(m: &mut Model, fx: &mut Effects<Notes>, step: Step) {
 
 /// The open note's text, or a refusal that says what to do about it: one sentence each for
 /// "no note is open" and "that note is in the Trash", for every editing call.
+/// Two titles as the library tells them apart: the same words, whatever the case or punctuation.
+fn same_words(a: &str, b: &str) -> bool {
+    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    words(a) == words(b)
+}
+
 fn open_text(m: &mut Model, fx: &mut Effects<Notes>) -> Option<String> {
     let refusal = match m.current() {
         None => said::NO_NOTE,

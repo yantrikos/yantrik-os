@@ -53,10 +53,6 @@ impl World for Machine {
         let names = ["Notes", "Calendar", "Email", "Files", "Terminal", "Editor", "Browser", "Weather", "Settings"];
         Some(names.iter().map(|n| (n.to_lowercase(), n.to_string())).collect())
     }
-    fn windows(&self) -> Option<Vec<String>> {
-        let shell = self.shell()?;
-        Some(shell["windows"].as_array()?.iter().filter_map(|w| w["title"].as_str().map(String::from)).collect())
-    }
     fn notes(&self) -> Option<Vec<String>> {
         let d = call("notes", "app.describe", json!({})).ok()?;
         // `describe` lists the first hundred: past that it is not the whole library.

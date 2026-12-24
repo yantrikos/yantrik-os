@@ -240,7 +240,7 @@ pub fn refused(m: &mut Model, fx: &mut Effects<Notes>, command: &Command) -> boo
         Command::Surface(act) => matches!(
             act,
             Act::SetTitle(_)
-                | Act::Append(_)
+                | Act::Append { .. }
                 | Act::SetContent(_)
                 | Act::Tick { .. }
                 | Act::Notebook(_)

@@ -327,14 +327,27 @@ fn set_role(model: &VecModel<MessageData>, row: usize, role: &str, text: Option<
 
 /// Put `text` in the queue for the active mind, as a queued bubble at the end of the conversation.
 pub fn hold(ui: &App, text: &str, composer: &Composer) {
+    hold_at(ui, text, composer, None);
+}
+
+/// `hold`, for words whose bubble is already in the conversation at `shown` (the direct lane put
+/// it there at once, and then found the sentence was the mind's): that bubble waits, and no second
+/// is made.
+pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) {
     let Some(agent) = composer.agent.clone() else { return };
     let transcript = crate::streaming::transcript();
     let replaced = QUEUE.with(|q| {
         let mut q = q.borrow_mut();
         let replaced = q.hold(text, &agent, &composer.mind, transcript, crate::turn_source::typed(), || {
-            with_model(ui, |model| {
-                model.push(MessageData { role: QUEUED_ROLE.into(), content: text.into(), ..Default::default() });
-                model.row_count() - 1
+            with_model(ui, |model| match shown {
+                Some(row) => {
+                    set_role(model, row, QUEUED_ROLE, None);
+                    row
+                }
+                None => {
+                    model.push(MessageData { role: QUEUED_ROLE.into(), content: text.into(), ..Default::default() });
+                    model.row_count() - 1
+                }
             })
             .unwrap_or(0)
         });

@@ -84,25 +84,18 @@ fn weekday(word: &str) -> Option<Weekday> {
     })
 }
 
-/// One time of day. A bare hour is read only where people mean one thing by it: 8 to 11 in the
-/// morning, 12 at noon, 1 to 6 in the afternoon. "at 7" is breakfast or dinner, so it is not read.
+/// One time of day, said so that it has one reading: with am or pm (1 to 11: "at 12" is noon to
+/// some and midnight to others), or on the 24-hour clock with minutes and two digits for the hour
+/// ("17:00", "09:30"; "10:30" and "12:00" could be either, so they are not read). "At 6", "at
+/// noon", "at 4.30" and "in the evening" are not read.
 fn time(words: &[&str]) -> Option<NaiveTime> {
     let words = match words {
         ["at", rest @ ..] => rest,
         all => all,
     };
-    let hm = NaiveTime::from_hms_opt;
-    match words {
-        ["noon"] => return hm(12, 0, 0),
-        ["midnight"] => return None, // the start of the day said, or its end?
-        _ => {}
-    }
     let (clock, half) = match words {
         [clock, "am" | "a.m"] => (*clock, Some(false)),
         [clock, "pm" | "p.m"] => (*clock, Some(true)),
-        [clock, "o'clock"] => (*clock, None),
-        [clock, "in", "the", "morning"] => (*clock, Some(false)),
-        [clock, "in", "the", "afternoon" | "evening"] => (*clock, Some(true)),
         [clock] => match (clock.strip_suffix("am"), clock.strip_suffix("pm")) {
             (Some(c), _) => (c, Some(false)),
             (_, Some(c)) => (c, Some(true)),
@@ -110,24 +103,39 @@ fn time(words: &[&str]) -> Option<NaiveTime> {
         },
         _ => return None,
     };
-    let (h, m, exact) = match clock.split_once([':', '.']) {
-        Some((h, m)) if m.len() == 2 => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?, true),
+    let (hour_said, m, exact) = match clock.split_once(':') {
+        Some((h, m)) if m.len() == 2 && m.bytes().all(|b| b.is_ascii_digit()) => (h, m.parse::<u32>().ok()?, true),
         Some(_) => return None,
-        None => (crate::words::number(clock)?.try_into().ok()?, 0, false),
+        None if clock.contains('.') => return None,
+        None => (clock, 0, false),
     };
+    let h: u32 = if half.is_some() && !exact { crate::words::number(hour_said)?.try_into().ok()? } else if hour_said.bytes().all(|b| b.is_ascii_digit()) && !hour_said.is_empty() && hour_said.len() <= 2 { hour_said.parse().ok()? } else { return None };
     let hour = match half {
-        Some(_) if !(1..=12).contains(&h) => return None,
-        Some(false) => h % 12,
-        Some(true) => h % 12 + 12,
-        None if exact && (h >= 13 || clock.starts_with('0')) => h,
-        None => match h {
-            1..=6 => h + 12,
-            8..=12 => h,
-            13..=23 => h,
-            _ => return None,
-        },
+        Some(pm) => {
+            if !(1..=11).contains(&h) {
+                return None;
+            }
+            h + if pm { 12 } else { 0 }
+        }
+        None => {
+            // Only minutes said, on the 24-hour clock, with an hour that cannot be read otherwise.
+            if !exact || hour_said.len() != 2 || !(h >= 13 || hour_said.starts_with('0')) || h > 23 {
+                return None;
+            }
+            h
+        }
     };
-    hm(hour, m, 0)
+    NaiveTime::from_hms_opt(hour, m, 0)
+}
+
+/// A day alone, for reading what is on it: today, tomorrow, or a weekday (not today's weekday, which
+/// is this week's or next week's to different people).
+pub fn day_only(words: &[&str], now: NaiveDateTime) -> Option<NaiveDate> {
+    match words {
+        ["today"] | ["tomorrow"] => day(words, now.date()),
+        ["on", d] | [d] if weekday(d).is_some() => day(&[d], now.date()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -150,21 +158,20 @@ mod tests {
     #[test]
     fn days_and_times_as_people_say_them() {
         for (s, want) in [
-            ("friday at 3", "2026-12-25 15:00"),
-            ("at 3 on friday", "2026-12-25 15:00"),
+            ("friday at 3 pm", "2026-12-25 15:00"),
+            ("at 3 pm on friday", "2026-12-25 15:00"),
             ("tomorrow", "2026-12-25 -"),
             ("today at 16:30", "2026-12-24 16:30"),
-            ("monday at 9", "2026-12-28 09:00"),
-            ("on 30 december at 11", "2026-12-30 11:00"),
+            ("monday at 9 am", "2026-12-28 09:00"),
+            ("on 30 december at 11 am", "2026-12-30 11:00"),
             ("january 3rd", "2027-01-03 -"),
             ("the 3rd of january at 7 pm", "2027-01-03 19:00"),
-            ("at noon", "- 12:00"),
             ("at 7am", "- 07:00"),
-            ("at 12 am", "- 00:00"),
-            ("at 12 pm", "- 12:00"),
             ("at 07:15", "- 07:15"),
-            ("friday at three", "2026-12-25 15:00"),
-            ("saturday at 9 in the evening", "2026-12-26 21:00"),
+            ("at 5:30 pm", "- 17:30"),
+            ("at 17:00", "- 17:00"),
+            ("friday at three pm", "2026-12-25 15:00"),
+            ("tomorrow at 00:30", "2026-12-25 00:30"),
         ] {
             assert_eq!(said(s).as_deref(), Some(want), "{s}");
         }
@@ -173,11 +180,24 @@ mod tests {
     #[test]
     fn what_has_two_readings_or_none_is_not_read() {
         for s in [
-            "at 7", "thursday", "next friday", "friday next week", "soon", "31 february", "at 25", "at 3:5",
-            "at 13 pm", "midnight", "friday at 3 or 4", "in the morning", "friday friday", "the weekend", "at 0",
-            "to friday at 3",
+            "at 7", "at 6", "at 3", "friday at 3", "friday at three", "thursday", "next friday", "friday next week", "soon", "31 february",
+            "at 25", "at 3:5", "at 13 pm", "midnight", "at noon", "at 12 am", "at 12 pm", "at 0 am", "friday at 3 or 4", "in the morning",
+            "at 9 in the evening", "friday friday", "the weekend", "at 0", "to friday at 3", "at 10:30", "at 12:00", "at 5:00", "at 9:00", "at 4.30",
+            "at 4.30 pm", "at 24:00", "at 7 o'clock", "at 17:61",
         ] {
             assert_eq!(said(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_day_alone_is_today_tomorrow_or_a_weekday_that_is_not_today() {
+        let day = |s: &str| day_only(&s.split(' ').collect::<Vec<_>>(), now()).map(|d| d.to_string());
+        assert_eq!(day("today").as_deref(), Some("2026-12-24"));
+        assert_eq!(day("tomorrow").as_deref(), Some("2026-12-25"));
+        assert_eq!(day("friday").as_deref(), Some("2026-12-25"));
+        assert_eq!(day("on friday").as_deref(), Some("2026-12-25"));
+        for no in ["thursday", "on thursday", "next friday", "30 december", "tomorrow at 3 pm", "christmas", "monday friday", "on"] {
+            assert_eq!(day(no), None, "{no}");
         }
     }
 }

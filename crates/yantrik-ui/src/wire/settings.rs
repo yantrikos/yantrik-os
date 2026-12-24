@@ -254,6 +254,14 @@ pub fn dnd_mode() -> bool {
     }
 }
 
+/// Whether the dark style is on.
+pub fn dark_mode() -> bool {
+    match LIVE.get().and_then(|s| s.lock().ok()) {
+        Some(settings) => settings.dark_mode,
+        None => load().dark_mode,
+    }
+}
+
 /// Whether plain commands typed in the Lens are done with no AI (Settings: "Plain commands without AI").
 pub fn plain_commands() -> bool {
     match LIVE.get().and_then(|s| s.lock().ok()) {

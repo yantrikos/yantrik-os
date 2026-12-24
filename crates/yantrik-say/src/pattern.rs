@@ -10,6 +10,7 @@ use chrono::NaiveDateTime;
 pub enum Held {
     Number(i64),
     When(When),
+    Day(chrono::NaiveDate),
     /// Free words, as typed.
     Text(String),
 }
@@ -31,6 +32,12 @@ impl Fit {
     pub fn number(&self, slot: &str) -> Option<i64> {
         match self.get(slot) {
             Some(Held::Number(n)) => Some(*n),
+            _ => None,
+        }
+    }
+    pub fn day(&self, slot: &str) -> Option<chrono::NaiveDate> {
+        match self.get(slot) {
+            Some(Held::Day(d)) => Some(*d),
             _ => None,
         }
     }
@@ -95,6 +102,10 @@ fn hold(slot: &str, words: &[Word], now: NaiveDateTime) -> Option<Held> {
             [a, b] => words::number(&format!("{}-{}", a.low, b.low)).map(Held::Number),
             _ => None,
         },
+        "day" => {
+            let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
+            when::day_only(&low, now).map(Held::Day)
+        }
         "when" => {
             let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
             when::read(&low, now).map(Held::When)

@@ -241,7 +241,9 @@ pub enum Act {
     NewNote { title: String, body: String },
     OpenNote { wanted: String },
     SetTitle(String),
-    Append(String),
+    /// `title`: the note the caller means, when it names one (the shell's plain commands do): a
+    /// different note open is a refusal, never a write to the wrong note (#1931).
+    Append { text: String, title: Option<String> },
     SetContent(String),
     Search(String),
     ReadNotes { query: String, skip: usize },
@@ -282,7 +284,7 @@ impl Act {
             self,
             Act::NewNote { .. }
                 | Act::SetTitle(_)
-                | Act::Append(_)
+                | Act::Append { .. }
                 | Act::SetContent(_)
                 | Act::Tick { .. }
                 | Act::Notebook(_)
