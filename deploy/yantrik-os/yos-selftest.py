@@ -2023,6 +2023,8 @@ def main():
                 check("a commitment is marked, and the page is fenced as the site's",
                       "⚠ commitment (order): commit asks the person" in out
                       and "--- page begins" in out and "--- page ends ---" in out, out)
+                check("a reading says it is not the page's text, after the fence, and names what reads that",
+                      "what the page says is not listed here: web_text reads it" in out.split("--- page ends ---")[-1], out)
                 out, err, code = run(lambda: yos.cmd_web(["click", "12"]))
                 check("yos web click 12 presses ref e12, and says what it did and what appeared",
                       asked_browser[-1] == {"action": "click", "args": {"ref": "e12"}}
