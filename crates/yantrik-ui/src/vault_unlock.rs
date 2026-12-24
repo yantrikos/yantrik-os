@@ -228,6 +228,16 @@ impl Outcome {
     }
 }
 
+/// Whether the vault is protected, or why that cannot be said. The engine reads "could not look" as "no", and
+/// `set_passphrase` would then wrap a new key in the place of the one everything is sealed with.
+fn protected_for_sure(conn: &Connection) -> Result<bool, Outcome> {
+    use yantrik_companion::tools::vault_key::{kept, Kept};
+    match kept(conn) {
+        Ok(has) => Ok(matches!(has, Kept::Wrapped)),
+        Err(e) => Err(Outcome::Unusable(e.to_string())),
+    }
+}
+
 /// Offer a passphrase to the vault: protect it the first time, open it every time after.
 ///
 /// This is the whole state machine and both tiers use it — a verified login password on one, a
@@ -241,7 +251,10 @@ pub fn adopt(conn: &Connection, passphrase: &str) -> Outcome {
         return Outcome::Unusable("a vault passphrase cannot be empty".into());
     }
 
-    let protected = vault::is_protected(conn);
+    let protected = match protected_for_sure(conn) {
+        Ok(p) => p,
+        Err(unreadable) => return unreadable,
+    };
     remember_protection(protected);
 
     let outcome = if protected {
@@ -283,7 +296,11 @@ pub fn rewrap(conn: &Connection, old: &str, new: &str) -> Outcome {
     if new.is_empty() {
         return Outcome::Unusable("a vault passphrase cannot be empty".into());
     }
-    if vault::is_protected(conn) {
+    let protected = match protected_for_sure(conn) {
+        Ok(p) => p,
+        Err(unreadable) => return unreadable,
+    };
+    if protected {
         match vault::unlock(conn, old) {
             Ok(_) => {}
             Err(e) => return classify(e, old),
@@ -620,6 +637,27 @@ mod vault_unlock_tests {
             Ok("s3cret"),
             "protecting the vault must not cost the person what was already in it"
         );
+    }
+
+    /// A key row that cannot be read is not "no key": a passphrase would have wrapped a new key and dropped
+    /// the old one, and every credential with it.
+    #[test]
+    fn a_key_that_cannot_be_read_is_not_wrapped_over() {
+        let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        let v = TempVault::new("unreadable");
+        v.store("github.com", "s3cret");
+        let key: String = v.conn.query_row("SELECT value FROM vault_security WHERE key = 'vault_dek'", [], |r| r.get(0)).unwrap();
+        v.conn.execute("UPDATE vault_security SET value = x'00ff' WHERE key = 'vault_dek'", []).unwrap();
+
+        assert!(matches!(adopt(&v.conn, "correct horse battery"), Outcome::Unusable(_)));
+        assert!(matches!(rewrap(&v.conn, "", "correct horse battery"), Outcome::Unusable(_)));
+        assert!(!vault::is_protected(&v.conn));
+
+        // The trouble passes, and nothing was lost.
+        v.conn.execute("UPDATE vault_security SET value = ?1 WHERE key = 'vault_dek'", [key]).unwrap();
+        assert_eq!(adopt(&v.conn, "correct horse battery"), Outcome::Protected);
+        assert_eq!(v.read("github.com").as_deref(), Ok("s3cret"));
     }
 
     /// The second sign-in opens it rather than re-protecting it.
