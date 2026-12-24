@@ -14,9 +14,10 @@
 //! SQLite runs the statement under the write lock, so it cannot interleave with `set_passphrase`
 //! when that runs in a transaction (`vault_lane` does).
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::Connection;
 use yantrikdb_core::encryption::EncryptionProvider;
+use yantrikdb_core::YantrikDbError;
 
 /// Make sure the vault has a data key to read, atomically.
 pub fn ensure(conn: &Connection) {
@@ -26,7 +27,7 @@ pub fn ensure(conn: &Connection) {
 }
 
 fn make(conn: &Connection) -> rusqlite::Result<usize> {
-    let fresh = B64.encode(yantrikdb_core::encryption::generate_key());
+    let fresh = STANDARD.encode(yantrikdb_core::encryption::generate_key());
     conn.execute(
         "INSERT OR IGNORE INTO vault_security (key, value) \
          SELECT 'vault_dek', ?1 \
@@ -35,18 +36,53 @@ fn make(conn: &Connection) -> rusqlite::Result<usize> {
     )
 }
 
-/// The vault's encryption, with the key made first if there is none. Use this, not the engine's
-/// `vault_encryption`, everywhere in the OS.
-///
-/// The engine takes a key row it could not READ (a busy store, a full disk) for one that is not there, and
-/// writes a new key over the old: everything sealed until then could never be read again. So the row has to
-/// be read here first, and any failure ends here, with the key as it was.
-pub fn encryption(conn: &Connection) -> Result<EncryptionProvider, yantrikdb_core::YantrikDbError> {
-    let unreadable = |e: rusqlite::Error| yantrikdb_core::YantrikDbError::Encryption(format!("the vault's key could not be read: {e}"));
-    make(conn).map_err(unreadable)?;
-    conn.query_row("SELECT value FROM vault_security WHERE key IN ('vault_dek', 'dek_wrapped') LIMIT 1", [], |r| r.get::<_, String>(0))
-        .map_err(unreadable)?;
-    yantrikdb_core::vault::vault_encryption(conn)
+/// The key row as it was read. No `Debug`: it may hold the key.
+pub enum Kept {
+    /// In the clear: a vault without a passphrase.
+    Clear([u8; 32]),
+    /// Wrapped under a passphrase.
+    Wrapped,
+    /// Surely none yet.
+    None,
+}
+
+fn broken(why: impl std::fmt::Display) -> YantrikDbError {
+    YantrikDbError::Encryption(format!("the vault's key could not be read: {why}"))
+}
+
+/// Which key the vault has. The engine takes a key row it could not READ (a busy store, a bad disk) for one
+/// that is not there, makes a new key and lets it take the old one's place: everything sealed until then
+/// could never be read again. So whoever may make or wrap a key asks here first, and an error ends it.
+pub fn kept(conn: &Connection) -> Result<Kept, YantrikDbError> {
+    let mut st = conn.prepare("SELECT key, value FROM vault_security WHERE key IN ('vault_dek', 'dek_wrapped')").map_err(broken)?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(broken)?;
+    let mut found = Kept::None;
+    for row in rows {
+        let (name, value) = row.map_err(broken)?;
+        if name == "dek_wrapped" {
+            return Ok(Kept::Wrapped);
+        }
+        let bytes = STANDARD.decode(&value).map_err(|_| broken("it is not text of a key"))?;
+        found = Kept::Clear(bytes.try_into().map_err(|_| broken("it has the wrong length"))?);
+    }
+    Ok(found)
+}
+
+/// The vault's encryption, with the key made first if there is surely none. Use this, not the engine's
+/// `vault_encryption`, everywhere in the OS. A vault that has its key is only read.
+pub fn encryption(conn: &Connection) -> Result<EncryptionProvider, YantrikDbError> {
+    let mut has = kept(conn)?;
+    if matches!(has, Kept::None) {
+        make(conn).map_err(broken)?;
+        has = kept(conn)?;
+    }
+    match has {
+        Kept::Clear(key) => Ok(EncryptionProvider::from_dek(&key)),
+        // The engine holds the key of an unlocked vault, and is asked only then.
+        Kept::Wrapped if yantrikdb_core::vault::is_unlocked() => yantrikdb_core::vault::vault_encryption(conn),
+        Kept::Wrapped => Err(YantrikDbError::Encryption("the vault is locked; unlock it with its passphrase".into())),
+        Kept::None => Err(broken("none could be made")),
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +158,32 @@ mod tests {
         let key = key_of(&conn);
         encryption(&other).unwrap();
         assert_eq!(key_of(&other), key);
+        remove(&path);
+    }
+
+    /// Review of #1939: the first form of this fix asked for the right to write before every read.
+    #[test]
+    fn a_vault_that_has_its_key_opens_while_another_writes_and_from_a_read_only_store() {
+        let path = store_file("reads", 0);
+        let mine = Connection::open(&path).unwrap();
+        let sealed = encryption(&mine).unwrap().encrypt_string("fake").unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO vault_security (key, value) VALUES ('x', 'y');").unwrap();
+        mine.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
+        assert_eq!(encryption(&mine).unwrap().decrypt_string(&sealed).unwrap(), "fake");
+        other.execute_batch("COMMIT").unwrap();
+        let reader = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(encryption(&reader).unwrap().decrypt_string(&sealed).unwrap(), "fake");
+        remove(&path);
+    }
+
+    #[test]
+    fn a_wrapped_key_wins_over_a_clear_one_and_a_locked_vault_says_so() {
+        let path = store_file("locked", 0);
+        let conn = Connection::open(&path).unwrap();
+        ensure(&conn);
+        conn.execute("INSERT INTO vault_security (key, value) VALUES ('dek_wrapped', 'x')", []).unwrap();
+        assert!(matches!(kept(&conn).unwrap(), Kept::Wrapped));
         remove(&path);
     }
 
