@@ -18,6 +18,9 @@ export component YSwitch inherits Rectangle {
     in property <string> label;
     in property <bool> on: false;
     in property <bool> enabled: true;
+    // A consent: only a pointer press flips it. No keyboard focus, no Space or Enter, and the accessibility
+    // default action (which any process in the session can send) does nothing, as YButton's `pointer-only`.
+    in property <bool> pointer-only: false;
     callback toggled();
 
     property <bool> hovered: ta.has-hover && root.enabled;
@@ -33,13 +36,13 @@ export component YSwitch inherits Rectangle {
     function flip() { if (root.enabled) { root.toggled(); } }
 
     keys := FocusScope {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.pointer-only;
         accessible-role: switch;
         accessible-label: root.label;
         accessible-checkable: true;
         accessible-checked: root.on;
-        accessible-enabled: root.enabled;
-        accessible-action-default => { root.flip(); }
+        accessible-enabled: root.enabled && !root.pointer-only;
+        accessible-action-default => { if (!root.pointer-only) { root.flip(); } }
         key-pressed(event) => {
             if ((event.text == " " || event.text == "\n") && !event.repeat) { root.flip(); return accept; }
             reject
