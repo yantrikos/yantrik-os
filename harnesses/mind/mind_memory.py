@@ -22,8 +22,10 @@ import calendar
 import http.client
 import json
 import os
+import re
 import subprocess
 import time
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 HOST = "127.0.0.1"
@@ -148,12 +150,58 @@ def _said(stamp: Any, now: float) -> str:
     return "%s (%s)" % (words, ago) if ago else words
 
 
+# ── what a memory is ────────────────────────────────────────────────────
+#
+# The Mind's own note, and shown as that: never "the person said". Guessing whose word it was let a
+# page's text pass as theirs, and keeping their sentence beside it kept private things nobody asked to
+# keep and still backed what they had taken back (23 December). What this front can know for certain is
+# whether anything had been read in that chat before the note was made, so that is what it says.
+
+PLAIN = "you noted it"
+KINDS = ("semantic", "episodic", "procedural")
+# What the model may give a `remember`. Only the text can hold a sentence: a recall shows nothing else.
+SAVED = {
+    "text": lambda v: True,
+    "importance": lambda v: isinstance(v, (int, float)),
+    "domain": lambda v: isinstance(v, str) and re.match(r"^[a-z]{2,16}\Z", v),
+    "memory_type": lambda v: v in KINDS,
+}
+NOTED, AFTER_READING = "mind", "read"       # the `source` of a memory, set here and never by the model
+
+
+def _noted(row: Dict[str, Any]) -> str:
+    """How a memory came to be, for its line. The `source` is believed only where the server itself
+    says that the Mind wrote it: any mind may send any."""
+    by = row.get("written_by")
+    mind = by.get("mind") if isinstance(by, dict) and by.get("via") == "mcp" else None
+    if mind != "mind":
+        named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
+        return "noted by %s" % mind if named else "kept"
+    source = row.get("source")
+    return {NOTED: PLAIN, AFTER_READING: "you noted it, after something was read,"}.get(
+        source if isinstance(source, str) else "", "kept")
+
+
+ROW_CHARS = 400
+NOTHING = "Nothing about this in memory."
+
+
+def _shown(words: str) -> str:
+    """A memory's words on one line, unable to look like the lines around it: no line break, no control
+    or direction character, no square bracket (what follows in brackets is this front's), and short."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in words).split())
+    line = "".join({"[": "(", "]": ")"}.get(unicodedata.normalize("NFKC", c), c) for c in line)
+    line = line.translate(dict(zip(map(ord, "【】〔〕⟦⟧〚〛⁅⁆"), "()" * 5)))
+    return line if len(line) <= ROW_CHARS else line[:ROW_CHARS].rstrip() + " (cut)"
+
+
 def recalled(text: str, now: Optional[float] = None) -> str:
-    """A `recall` answer as lines a model cannot misread: the words, when they were said, newest first.
-    Anything that is not the server's own shape is given as it came."""
+    """A `recall` answer as lines a model cannot misread: the words, whose they are, when they were kept,
+    the best matches only and the newest of them first. Anything that is not the server's own shape is
+    given as it came."""
     try:
         rows = json.loads(text)["results"]
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, RecursionError):
         return text
     if not isinstance(rows, list):
         return text
@@ -161,11 +209,11 @@ def recalled(text: str, now: Optional[float] = None) -> str:
     found = []
     for row in rows:
         words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
-        if not isinstance(words, str) or not words.strip():
+        if not isinstance(words, str) or not _shown(words):
             continue
         stamp = row.get("created_at") or row.get("updated_ms")
         try:
-            when, order = "said " + _said(stamp, now), float(stamp)
+            when, order = _said(stamp, now), float(stamp)
             order = order / 1000 if order > 1e11 else order
         except (TypeError, ValueError, OverflowError, OSError):
             when, order = "no date kept", 0.0
@@ -173,10 +221,18 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         unsure = ", less sure" if isinstance(sure, (int, float)) and sure < UNSURE_BELOW else ""
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
-        key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % (row.get("rid") or row.get("id") or "?")
-        found.append((order, "- %s [%s%s; %s]" % (" ".join(words.split()), when, unsure, key)))
+        key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
+        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), _noted(row), when, unsure, key)))
+        if len(found) == RECALL_ROWS:
+            break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
-    return "\n".join(line for _, line in found[:RECALL_ROWS]) or "Nothing about this in memory."
+    return "\n".join(line for _, line in found) or NOTHING
+
+
+def only_plain_notes(shown: str) -> bool:
+    """Whether a recall, as `recalled` shows it, holds nothing but the Mind's own notes made before
+    anything was read. The first square bracket of a line is always `recalled`'s own."""
+    return shown == NOTHING or all(line.partition("[")[2].startswith(PLAIN + " ") for line in shown.split("\n"))
 
 
 class MemoryDoor:
@@ -254,9 +310,11 @@ class MemoryDoor:
             marked = True
         arguments = dict(arguments or {})
         if tool == "remember":
-            # The front, not the model, says whose word this is: a page that talked the model into
-            # saving "the person said ..." is still stored as read.
-            arguments["source"] = "read" if self.read else "user"
+            # The front, not the model, says how this came to be: a page that talked the model into
+            # saving "the person said ..." is still stored as noted after reading.
+            # And only what a recall shows again: no second place to write what nobody would see.
+            arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
+            arguments["source"] = AFTER_READING if self.read else NOTED
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -276,6 +334,9 @@ class MemoryDoor:
             return (WITHHELD, False)
         if tool == "recall" and not failed:
             text = recalled(text)
+        # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
+        # it saves, and a decision told to it would be filed as read (541, 23 December).
+        self.read = self.read or (tool in READS and not only_plain_notes(text))
         return (text or "(the tool returned nothing)", failed)
 
     def close(self) -> None:
@@ -418,12 +479,17 @@ class MindTools:
         self._conversation = MAIN_CHAT
         self._read = False
 
+    def new_chat(self) -> None:
+        """The chat starts over: what was read in the last one is out of the model's sight."""
+        self._read = False
+
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False) -> None:
-        """A turn starts. `read`: the desktop already put something it read in front of the model."""
+        """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
+        so: a page may ask for its words to be saved in a later answer."""
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
-        self._read = read
+        self._read = self._read or read
         self._door = None
 
     def end_turn(self) -> None:
@@ -447,7 +513,9 @@ class MindTools:
         if name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS:
             if self._door is None:
                 return ("%s is not a tool of this conversation" % name, True)
-            return self._door.call(name, arguments)
+            result = self._door.call(name, arguments)
+            self._read = self._read or self._door.read
+            return result
         if name not in self.NOT_READING:
             # From here on a remember in this turn may be of what was read, not of what was said.
             self._read = True

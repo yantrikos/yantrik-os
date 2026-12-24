@@ -283,6 +283,7 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(announced["detail"], "a fake")
         self.assertTrue(announced["tools"])
         self.assertFalse(announced["memory"])
+        self.assertNotIn("handover_context", announced)
 
         turn = self.desktop.ask("what is open?")
         self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
