@@ -30,6 +30,8 @@ sha2 = { workspace = true }
 [dev-dependencies]
 # `activate`: the window manager giving the window the keyboard, as the runner hears it.
 yantrik-testing = { workspace = true, features = ["testing"] }
+# The plain-command lane's own steps for a reminder or an entry, put through the real dispatch (#1971).
+yantrik-say = { workspace = true }
 
 [build-dependencies]
 yantrik-app-build = { workspace = true }

@@ -11255,6 +11255,7 @@ dependencies = [
  "yantrik-design-tokens",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
+ "yantrik-say",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]

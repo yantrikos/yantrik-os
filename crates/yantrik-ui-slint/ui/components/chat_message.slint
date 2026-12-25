@@ -256,6 +256,23 @@ export component ChatMessage inherits Rectangle {
                     }
                 }
 
+                // A reminder or a calendar entry shown first (#1971): nothing is written until Add, and only a press on
+                // this row's own buttons is Add. Gone the moment anything is put after it.
+                if root.data.run == "say:confirm" && !root.data.is-streaming && root.is-last : HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.sp-2;
+                    padding-top: Theme.sp-1;
+                    ChatPill {
+                        label: "Add";
+                        primary: true;
+                        clicked => { root.open-run("say:add"); }
+                    }
+                    ChatPill {
+                        label: "Ask the Mind instead";
+                        clicked => { root.open-run("say:ask"); }
+                    }
+                }
+
                 for block[i] in root.data.blocks : VerticalLayout {
                     // A line of the reply's timeline: thinking, a step, a question, or a call its
                     // own text told ("tool", in a reply from before the timeline).
