@@ -211,18 +211,21 @@ fn url_short(url: &str) -> &str {
     }
 }
 
-/// Which of `tabs` to close so at most `max` stay, when the caller named `keep`: a tab whose URL
-/// matches it stays, a blank tab stays, and the rest go in URL order — a key the caller has, unlike
-/// CDP's order, so the same tabs asked about twice answer the same way, which "whatever CDP listed
-/// first" never promised. Never closes more than `tabs.len() - max`, so a tab always stays.
+/// Which of `tabs` to close so at most `max` stay (and at least one does), when the caller named
+/// `keep`: a tab whose URL matches it is the tab in use and is never closed. Blank tabs go first,
+/// then pages in URL order — a key the caller has, unlike CDP's order, so the same tabs asked about
+/// twice answer the same way, which "whatever CDP listed first" never promised.
 fn tabs_to_close(tabs: &[TabSession], keep: &str, max: usize) -> Vec<TabSession> {
     let mut rest: Vec<&TabSession> = tabs
         .iter()
-        .filter(|t| !(t.url == "about:blank" || (!keep.is_empty() && t.url.contains(keep))))
+        .filter(|t| keep.is_empty() || !t.url.contains(keep))
         .collect();
-    rest.sort_by(|a, b| (a.url.as_str(), a.tab_id.as_str()).cmp(&(b.url.as_str(), b.tab_id.as_str())));
+    rest.sort_by(|a, b| {
+        let blank = |t: &TabSession| t.url != "about:blank";
+        (blank(a), a.url.as_str(), a.tab_id.as_str()).cmp(&(blank(b), b.url.as_str(), b.tab_id.as_str()))
+    });
     rest.into_iter()
-        .take(tabs.len().saturating_sub(max))
+        .take(tabs.len().saturating_sub(max.max(1)))
         .cloned()
         .collect()
 }
@@ -406,8 +409,8 @@ impl Tool for BrowserCleanupTool {
 
         let mut report = Vec::new();
 
-        // 1. Close the tabs over the limit: what the caller named and the blank ones stay, the rest
-        //    go. Which ones is not an age order — see NO_OLDEST — so they are reported by URL.
+        // 1. Close the tabs over the limit: blank ones go first and what the caller named stays.
+        //    Which ones is not an age order — see NO_OLDEST — so they are reported by URL.
         match get_cdp_tabs() {
             Ok(tabs) => {
                 let tab_count = tabs.len();
@@ -610,19 +613,41 @@ mod tests {
     /// reading — and the one listed first used to be the first closed (#1093).
     #[test]
     fn no_tab_is_closed_for_being_first_on_the_list() {
-        // What CDP lists first here is the tab the caller named, and the blank one after it.
+        // What CDP lists first here is the tab the caller named, and the blank one after it: the
+        // blank one goes first, then pages in URL order, and the named one stays.
         let tabs = [
             tab("named", "http://127.0.0.1:8899/report"),
             tab("blank", "about:blank"),
             tab("b", "https://b.example"),
             tab("a", "https://a.example"),
         ];
-        assert_eq!(closed_ids(&tabs, "8899", 1), ["a", "b"]);
+        assert_eq!(closed_ids(&tabs, "8899", 1), ["blank", "a", "b"]);
         // Which tabs go is a fact about the tabs, not about where CDP happened to list them.
         let rotated = [tabs[2].clone(), tabs[3].clone(), tabs[0].clone(), tabs[1].clone()];
-        assert_eq!(closed_ids(&rotated, "8899", 1), ["a", "b"]);
+        assert_eq!(closed_ids(&rotated, "8899", 1), ["blank", "a", "b"]);
         // Nothing is closed when the limit holds, whoever is named or not.
         assert!(closed_ids(&tabs, "", usize::MAX).is_empty());
+    }
+
+    /// A blank tab goes before any page, and the tab in use is never closed (review of #1981): with
+    /// three blank tabs and one page, a limit of 3 closed the page and a limit of 1 kept blanks.
+    #[test]
+    fn blank_tabs_go_first_and_the_tab_in_use_stays() {
+        let tabs = [
+            tab("b1", "about:blank"),
+            tab("page", "https://page.example"),
+            tab("b2", "about:blank"),
+            tab("b3", "about:blank"),
+        ];
+        assert_eq!(closed_ids(&tabs, "", 3), ["b1"], "one over the limit: a blank one goes, not the page");
+        assert_eq!(closed_ids(&tabs, "", 1), ["b1", "b2", "b3"], "the page is what stays");
+        assert_eq!(closed_ids(&tabs, "page.example", 1), ["b1", "b2", "b3"]);
+        // The tab in use stays even when it sorts last and the limit would take pages first.
+        let two = [tab("a", "https://a.example"), tab("z", "https://z.example"), tab("b", "about:blank")];
+        assert_eq!(closed_ids(&two, "z.example", 1), ["b", "a"]);
+        assert_eq!(closed_ids(&two, "", 2), ["b"]);
+        // Never the last tab, whatever the limit says.
+        assert_eq!(closed_ids(&tabs, "", 0).len(), 3);
     }
 
     /// Both of this module's tab reports name the tabs they closed and say no oldest was known,
