@@ -42,6 +42,8 @@ GLYPHS = {
     "downloads": "download-simple",
     "browser": "globe",
     "weather": "cloud-sun",
+    # Resident (#1946): light, the same spark as Studio's in its own hue (teal).
+    "resident": "sparkle",
     # The companion
     "memory": "brain",
     "agents": "users-three",

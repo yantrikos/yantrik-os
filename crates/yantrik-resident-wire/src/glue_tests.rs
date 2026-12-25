@@ -1,0 +1,109 @@
+//! The shell's side of Resident lives in `crates/yantrik-ui`, which does not build where this was written. These
+//! tests read its source as text (as the repo's other guards do) so that the rules tested in this crate cannot be
+//! left out of the glue, or the glue reach for a door it was told not to use, without a test here failing.
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn code(text: &str) -> String {
+    text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn the_launch_asks_the_rules_of_the_resolved_program_and_the_requester_and_gives_the_pipe_only_when_they_say_so() {
+    let dock = read("crates/yantrik-ui/src/wire/dock.rs");
+    // The requester is read where the launch is asked, and a mind's launch in Mind View is never the person's.
+    let asked = &dock[dock.find("fn spawn_launch(").expect("spawn_launch")..];
+    let asked = &asked[..asked.find("\n/// The command that starts one app").expect("its end")];
+    assert!(!asked.contains("requester_now"), "spawn_launch never asks: it may be on a worker where nobody is the caller");
+    assert!(asked.contains("by_person: bool"), "it is told who asked, as a value");
+    assert!(asked.contains("persons_browser, by_person)"), "handed on to the launch");
+    // Read by the road that took the request, before `focus_or_start` hops to the `yos-launch` thread.
+    let wire = &dock[dock.find("ui.on_launch_app(").expect("on_launch_app")..];
+    let read = wire.find("let by_person = asked_by_person();").expect("read in on_launch_app");
+    assert!(read < wire.find("focus_or_start(").expect("focus_or_start"), "before the hop");
+    assert!(wire.contains("spawn_launch(&id, &bin, &args, None, adapter, false, by_person)"), "carried into the closure as a value");
+    assert!(asked.contains("Some((&seat, key.as_deref())), false, false, false)"), "a mind's seat: not the person, no pipe");
+    let launch = &dock[dock.find("pub(super) fn launch(").expect("launch")..];
+    let launch = &launch[..launch.find("let channel = match").expect("its middle")];
+    assert!(launch.contains("by_person: bool"));
+    assert!(launch.contains("crate::resident_host::refuses(app_id, bin, &path)"));
+    assert!(launch.contains("let day_program = crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none());"));
+    assert!(launch.contains("let gives_the_day = day_program.is_some();"));
+    // What is started is the resolved program and nothing is passed to it: a desktop entry's arguments do not reach it.
+    assert!(launch.contains("yantrik_resident_wire::shell::start_for(day_program, path, args)"));
+    assert!(dock.contains("if gives_the_day { std::process::Stdio::piped() } else { std::process::Stdio::null() }"), "no other app gets a pipe");
+    assert!(dock.contains("shell::listed(&entry.app_id, crate::wire::settings::resident_on())"), "off: not listed anywhere the catalogue reaches");
+    // The reaper tells the host the child is gone, so a number that is no longer ours is never signalled.
+    assert!(dock.contains("crate::resident_host::exited(pid);"));
+}
+
+#[test]
+fn the_resolved_program_is_compared_not_the_text_of_exec() {
+    let host = code(&read("crates/yantrik-ui/src/resident_host.rs"));
+    assert!(host.contains("std::fs::canonicalize(&shell::INSTALLED)") || host.contains("std::fs::canonicalize(shell::INSTALLED)"));
+    assert!(host.contains("std::fs::canonicalize(path)"));
+    assert!(host.contains("shell::no_pipe_because(") && host.contains("shell::refusal("));
+    assert!(host.contains("tracing::warn!"), "a launch with no pipe says why");
+}
+
+#[test]
+fn a_listing_of_what_can_be_opened_asks_the_switch() {
+    let dock = read("crates/yantrik-ui/src/wire/dock.rs");
+    let listing = &dock[dock.find("pub fn openable_with(").expect("openable_with")..];
+    let listing = &listing[..listing.find("/// Blender's declaration").expect("its end")];
+    assert!(listing.contains("yantrik_resident_wire::shell::listed(&surface.id, crate::wire::settings::resident_on())"));
+}
+
+#[test]
+fn resident_is_among_the_apps_that_are_private_to_the_person() {
+    let rc = read("config/labwc/rc.xml");
+    let private = rc.lines().find(|l| l.contains("private=\"")).expect("the private list");
+    let names: Vec<&str> = private.split("private=\"").nth(1).unwrap().split('"').next().unwrap().split(' ').collect();
+    assert!(names.contains(&"yantrik-email") && names.contains(&"yantrik-resident"), "{names:?}");
+}
+
+#[test]
+fn the_switch_is_off_by_default_is_saved_with_the_settings_and_sits_beside_the_lens_row() {
+    let s = read("crates/yantrik-ui/src/wire/settings.rs");
+    assert!(s.contains("resident_on: false,"));
+    let slint = read("crates/yantrik-ui-slint/ui/settings.slint");
+    let plain = slint.find("Plain commands without AI").expect("the row beside which it sits");
+    let resident = slint.find("Resident (experimental)").expect("the row");
+    assert!(resident > plain && resident - plain < 1200, "next to the Lens row");
+    assert!(slint.contains("in-out property <bool> resident-on: false;"));
+    assert!(read("crates/yantrik-ui-slint/ui/app.slint").contains("toggle-resident => { root.toggle-resident(); }"));
+    assert!(read("crates/yantrik-ui/src/app_context.rs").contains("ui.set_resident_on(user_settings.resident_on);"));
+}
+
+#[test]
+fn the_host_reads_records_only_while_the_day_may_be_shown_and_never_through_the_describe_door() {
+    let host = code(&read("crates/yantrik-ui/src/resident_host.rs"));
+    let open = host.find("Guard::Open => build(&records(").expect("records are read in the open arm");
+    let other = host.find("_ => build(&Records {").expect("the other arms read nothing");
+    assert!(open < other);
+    assert_eq!(host.matches("records(&now)").count(), 1, "read in one place only");
+    for door in ["receipts_today", "left_today", "describe shell", "control::"] {
+        assert!(!host.contains(door), "{door}");
+    }
+    assert!(host.contains("shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())"));
+    assert!(host.contains("h.offer_checked("), "what is written and when is the wire crate's rule, with the second look");
+    assert!(host.contains("shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())"), "the same look, asked again");
+    assert_eq!(host.matches("shell::guard(yantrik_ipc_transport::privacy::is_private()").count(), 2, "once to decide what to read, once right before the write");
+    assert!(!host.contains("drop(h)"), "the write is made under the hold the second look was made under");
+    assert!(host.contains("crate::receipts::checked_since("), "receipts through the checked read, so a file that cannot be read is said");
+    assert!(!host.contains("receipts::since("));
+    assert!(host.contains("\"inferred\""), "a promise only inferred is left out");
+    assert!(host.contains("RUNNING.take()") && host.contains("RUNNING.clear(pid)"));
+    assert!(!host.contains("libc::kill(pid") || host.contains("RUNNING.take()"));
+    assert!(host.contains(".resolve(&line)"), "an index the shell did not hand out does nothing");
+}
+
+#[test]
+fn nothing_else_in_the_shell_is_handed_the_day() {
+    let dock = read("crates/yantrik-ui/src/wire/dock.rs");
+    assert_eq!(dock.matches("crate::resident_host::attach").count(), 1);
+    let src = code(&read("crates/yantrik-ui/src/resident_host.rs"));
+    assert!(src.contains("const LOOK_EVERY"), "the shell looks on a timer; the host decides whether to write");
+}

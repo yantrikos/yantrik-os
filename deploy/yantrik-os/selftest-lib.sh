@@ -14,5 +14,5 @@ yes() { if "${@:2}" >/dev/null 2>&1; then printf '  ok   %s\n' "$1"; else printf
 no() { if "${@:2}" >/dev/null 2>&1; then printf '  FAIL %s\n' "$1"; fails=$((fails + 1)); else printf '  ok   %s\n' "$1"; fi; }
 # shellcheck disable=SC2154  # $here is the sourcing selftest's own directory
 scope_supported() { # does this kernel have Landlock ABI 6, which the abstract-socket scope needs?
-  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import yantrik_landlock as l; sys.exit(0 if l.abi() >= l.MIN_ABI else 1)' "$here" 2>/dev/null
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import yantrik_landlock as l; sys.exit(0 if l.abi() >= l.MIN_ABI else 1)' "$here" 2>/dev/null
 }
