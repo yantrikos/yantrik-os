@@ -21,6 +21,7 @@ pub const PART_LIST: &str = "list";
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Result<(), Refused> {
     let tick = matches!(command, Command::Tick);
+    let chosen = m.selected();
     match command {
         Command::Heard(h) => {
             let day = matches!(h, Heard::Day(_) | Heard::Private | Heard::Live | Heard::Closed);
@@ -72,6 +73,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
             m.last_tick = Some(now);
             m.advance(dt);
         }
+    }
+    if m.selected() != chosen {
+        fx.changed(PART_LIST);
     }
     // A picture is drawn on the timer while it moves, and at once for the person's touch while it is still.
     if (tick || m.pace() == Pace::Still || m.needs_first_picture()) && m.draw() {

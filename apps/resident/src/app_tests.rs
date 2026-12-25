@@ -364,6 +364,16 @@ fn escape_leaves_wherever_tab_and_shift_tab_have_put_the_keyboard() {
 }
 
 #[test]
+fn a_row_is_not_marked_chosen_after_the_eye_has_travelled_on() {
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Choose(0));
+    assert!(app.ui(|ui| ui.get_rows().row_data(0).unwrap().chosen));
+    app.run(Command::Wheel(-60.0));
+    assert!(!app.ui(|ui| ui.get_rows().row_data(0).unwrap().chosen));
+}
+
+#[test]
 fn when_the_open_button_or_the_rows_go_away_the_keyboard_is_not_lost() {
     use slint::platform::Key;
     // Chosen, Tab to the button, and travel on: the button is gone.
