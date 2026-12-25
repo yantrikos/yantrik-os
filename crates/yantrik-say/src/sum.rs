@@ -46,7 +46,7 @@ impl Dec {
         10i128.checked_pow(n)
     }
 
-    pub fn add(self, o: Dec) -> Option<Dec> {
+    pub fn plus(self, o: Dec) -> Option<Dec> {
         let s = self.s.max(o.s);
         let a = self.m.checked_mul(Dec::pow(s - self.s)?)?;
         let b = o.m.checked_mul(Dec::pow(s - o.s)?)?;
@@ -56,7 +56,7 @@ impl Dec {
         })
     }
 
-    pub fn mul(self, o: Dec) -> Option<Dec> {
+    pub fn times(self, o: Dec) -> Option<Dec> {
         Some(Dec {
             m: self.m.checked_mul(o.m)?,
             s: self.s.checked_add(o.s)?,
@@ -64,7 +64,7 @@ impl Dec {
     }
 
     /// Only when the quotient has at most 12 decimals exactly. Never by zero.
-    pub fn div(self, o: Dec) -> Option<Dec> {
+    pub fn over(self, o: Dec) -> Option<Dec> {
         if o.m == 0 {
             return None;
         }
@@ -78,7 +78,7 @@ impl Dec {
 
     /// `p` percent of `self`.
     pub fn percent_of(self, p: Dec) -> Option<Dec> {
-        p.mul(self)?.div(Dec { m: 100, s: 0 })
+        p.times(self)?.over(Dec { m: 100, s: 0 })
     }
 }
 
@@ -109,9 +109,9 @@ mod tests {
 
     #[test]
     fn decimals_are_exact() {
-        assert_eq!(d("0.1").add(d("0.2")).unwrap().to_string(), "0.3");
-        assert_eq!(d("3").mul(d("0.1")).unwrap().to_string(), "0.3");
-        assert_eq!(d("7").div(d("2")).unwrap().to_string(), "3.5");
+        assert_eq!(d("0.1").plus(d("0.2")).unwrap().to_string(), "0.3");
+        assert_eq!(d("3").times(d("0.1")).unwrap().to_string(), "0.3");
+        assert_eq!(d("7").over(d("2")).unwrap().to_string(), "3.5");
         assert_eq!(
             d("240")
                 .percent_of(Dec::parse_percent("18%").unwrap())
@@ -119,14 +119,14 @@ mod tests {
                 .to_string(),
             "43.2"
         );
-        assert_eq!(d("2.5").mul(d("2")).unwrap().to_string(), "5");
+        assert_eq!(d("2.5").times(d("2")).unwrap().to_string(), "5");
         assert_eq!(d("0.05").to_string(), "0.05");
     }
 
     #[test]
     fn what_is_not_exact_is_no_answer() {
-        assert_eq!(d("10").div(d("3")), None);
-        assert_eq!(d("10").div(d("0")), None);
+        assert_eq!(d("10").over(d("3")), None);
+        assert_eq!(d("10").over(d("0")), None);
         for no in [
             "1,200",
             "1e3",

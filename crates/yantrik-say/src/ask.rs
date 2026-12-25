@@ -228,8 +228,8 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
         }
         sum => {
             let result = match sum {
-                Ask::Times => fit.dec("a")?.mul(fit.dec("b")?)?,
-                Ask::Plus => fit.dec("a")?.add(fit.dec("b")?)?,
+                Ask::Times => fit.dec("a")?.times(fit.dec("b")?)?,
+                Ask::Plus => fit.dec("a")?.plus(fit.dec("b")?)?,
                 Ask::Over => {
                     let (a, b) = (fit.dec("a")?, fit.dec("b")?);
                     // "12 / 25" is a date as often as a sum: two small whole numbers are not divided here.
@@ -237,12 +237,12 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
                     if small(a) && small(b) {
                         return None;
                     }
-                    a.div(b)?
+                    a.over(b)?
                 }
                 Ask::Percent => fit.dec("a")?.percent_of(fit.dec("p")?)?,
                 Ask::PlusPercent => {
                     let a = fit.dec("a")?;
-                    a.add(a.percent_of(fit.dec("p")?)?)?
+                    a.plus(a.percent_of(fit.dec("p")?)?)?
                 }
                 _ => return None,
             };
