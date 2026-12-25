@@ -124,6 +124,21 @@ fn no_argument_or_target_can_draw_a_line_or_reorder_the_rest() {
     // A `\n` the caller typed is not the newline it might have sent.
     assert_ne!(visible("a\\nb"), visible("a\nb"));
     assert_eq!(visible("a\\nb"), "a\\\\nb");
+    // #1071: a blank that is not a plain space draws as one and can make two words read as one, or two arguments as
+    // one: the en, em and thin spaces, the Ogham space mark, the medium mathematical space, the narrow no-break space
+    // and the ideographic space. The card shows each as an escape. A plain space and U+00A0 (an ordinary visible blank,
+    // common in pasted text) stay as they are. The invisible ones (the Hangul fillers, the variation selectors) are on
+    // the shared list since #1449.
+    for c in ['\u{1680}', '\u{2000}', '\u{2003}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}', '\u{3000}'] {
+        assert_eq!(visible(&format!("a{c}b")), format!("a<U+{:04X}>b", c as u32), "{c:?}");
+    }
+    for c in ['\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{FE00}', '\u{FE0F}', '\u{E0100}', '\u{E01EF}'] {
+        assert_eq!(visible(&format!("a{c}b")), format!("a<U+{:04X}>b", c as u32), "{c:?}");
+    }
+    assert_eq!(visible("a b\u{00A0}c"), "a b\u{00A0}c", "a plain space and a no-break space are shown as they are");
+    let blanks = "note: a\u{2003}b".to_string();
+    let c = consequences("kill_process", app("End a running process by pid"), "", "", &[blanks]);
+    assert!(c.what.contains("a<U+2003>b") && c.exactly.contains("a<U+2003>b"), "{} / {}", c.what, c.exactly);
     // The shared Cf list reaches the rest of the category (review of #639).
     for c in ['\u{0600}', '\u{06DD}', '\u{070F}', '\u{0890}', '\u{08E2}', '\u{110BD}', '\u{13430}', '\u{1BCA0}', '\u{1D173}'] {
         assert!(approvals::is_format_char(c), "{c:?}");

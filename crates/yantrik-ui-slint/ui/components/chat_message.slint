@@ -23,7 +23,7 @@ import { QuestionRequest } from "question_card.slint";
 import { YReceiptRow } from "y_receipt_row.slint";
 import { ReplyActions } from "reply_actions.slint";
 import { TimelineLine } from "reply_timeline.slint";
-import { ReplyText, ReplyItem, ReplyQuote, ReplyRule, ReplyHeading, ReplyCode, ReplyTable } from "reply_blocks.slint";
+import { ReplyText, ReplyItem, ReplyQuote, ReplyRule, ReplyHeading, ReplyCode, ReplyCopy, ReplyTable } from "reply_blocks.slint";
 
 export component ChatMessage inherits Rectangle {
     in property <MessageData> data;
@@ -229,6 +229,12 @@ export component ChatMessage inherits Rectangle {
                             answered(agent, request, answer, pressed) => { root.question-answer(agent, request, answer, pressed); }
                         }
                     }
+                }
+
+                // The reply's words, copied whole: a reply that has ended, said by the mind, with words to take. (The desktop's
+                // own lines, and a reply that is only an offer, have none worth a button.)
+                if !root.data.is-streaming && !root.is-desktop && root.data.content != "" && root.data.run != "private:leave" && root.data.run != "say:undo" : ReplyCopy {
+                    text: root.data.content;
                 }
 
                 if root.data.run == "private:leave" && !root.data.is-streaming : HorizontalLayout {

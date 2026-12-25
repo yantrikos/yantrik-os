@@ -98,6 +98,13 @@ impl<'a> Published<'a> {
     }
 }
 
+/// A blank that is not a plain space (#1071): the en, em and thin spaces, U+1680, U+202F, U+205F and U+3000. It draws as a
+/// space and can make two words, or two arguments, read as one, so the card shows it as an escape. A plain space and
+/// U+00A0 stay as they are.
+fn is_odd_blank(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, ' ' | '\u{00A0}')
+}
+
 /// `text` with every control, bidi and format character drawn as a visible escape: `\n`, `\r`,
 /// `\t`, and `<U+XXXX>` for the rest — and a backslash as `\\`, so a `\n` the caller typed reads
 /// `\\n` and cannot pass for a newline it sent. Nothing else changes, so what is shown is what was
@@ -113,6 +120,7 @@ pub fn visible(text: &str) -> String {
             c if c.is_control()
                 || is_bidi_control(c)
                 || approvals::is_format_char(c)
+                || is_odd_blank(c)
                 || matches!(c, '\u{2028}' | '\u{2029}') =>
             {
                 out.push_str(&format!("<U+{:04X}>", c as u32));

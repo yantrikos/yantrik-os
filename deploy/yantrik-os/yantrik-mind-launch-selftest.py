@@ -347,6 +347,85 @@ def alive(pid):
     return True
 
 
+def describe_process(pid):
+    """What a process is doing, for a failure message: its state, its parent and what it waits on."""
+    try:
+        with open("/proc/%d/status" % pid) as f:
+            fields = dict(line.split(":", 1) for line in f if ":" in line)
+        try:
+            with open("/proc/%d/wchan" % pid) as f:
+                wchan = f.read().strip() or "-"
+        except OSError as exc:
+            wchan = "unreadable (%s)" % (exc.strerror or exc)
+        return "pid %d: State:%s PPid:%s wchan:%s" % (
+            pid, fields.get("State", "?").strip(), fields.get("PPid", "?").strip(), wchan)
+    except OSError:
+        return "pid %d: gone" % pid
+
+
+class DieWithTheLauncher(unittest.TestCase):
+    """The step each child takes before it starts (#1955): it says when it cannot be tied to the
+    launcher, and it ends itself when the launcher is already gone."""
+
+    def run_step(self, prctl_result, ppid, launcher=1234):
+        said, killed = [], []
+        launch._die_with_the_launcher(
+            launcher,
+            prctl=lambda: prctl_result,
+            getppid=lambda: ppid,
+            kill_self=lambda: killed.append(True),
+            say=said.append,
+        )
+        return said, killed
+
+    def test_a_working_prctl_and_a_present_launcher_say_nothing_and_end_nothing(self):
+        self.assertEqual(self.run_step(0, 1234), ([], []))
+
+    def test_a_failing_prctl_is_said_on_stderr(self):
+        said, killed = self.run_step(OSError(22, "Invalid argument"), 1234)
+        self.assertEqual(len(said), 1)
+        self.assertIn("Invalid argument", said[0])
+        self.assertIn("PR_SET_PDEATHSIG", said[0])
+        self.assertEqual(killed, [], "the launcher is there, so the child goes on")
+
+    def test_a_launcher_already_gone_ends_the_child(self):
+        said, killed = self.run_step(0, 1)       # re-parented to init: the launcher died first
+        self.assertEqual(killed, [True])
+
+    def test_a_failing_prctl_and_a_gone_launcher_say_it_and_end_the_child(self):
+        said, killed = self.run_step(OSError(22, "Invalid argument"), 1)
+        self.assertEqual((len(said), killed), (2, [True]), "both are said: the failed call and the gone launcher")
+
+    def test_the_real_step_ties_a_real_child_to_its_parent(self):
+        # A real fork: the child asks the kernel, and says what the kernel answered.
+        launch_pid = os.getpid()
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(r)
+            try:
+                launch._die_with_the_launcher(launch_pid)
+                os.write(w, b"ok")
+            finally:
+                os._exit(0)
+        os.close(w)
+        self.assertEqual(os.read(r, 8), b"ok")
+        os.waitpid(pid, 0)
+
+    def test_a_dead_launcher_says_what_still_runs(self):
+        text = None
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            text = describe_process(proc.pid)
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertIn("State:", text)
+        self.assertIn("PPid:", text)
+        self.assertIn("wchan", text)
+        self.assertIn("gone", describe_process(proc.pid))
+
+
 class Supervisor(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="mind-launch-")
@@ -358,7 +437,10 @@ class Supervisor(unittest.TestCase):
         for name in ("engine", "front"):
             pid = self.pid(name)
             if pid and alive(pid):
-                os.kill(pid, signal.SIGKILL)
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass        # it ended by itself between the look and the kill, as it should
         if self.driver and self.driver.poll() is None:
             self.driver.kill()
 
@@ -413,7 +495,9 @@ class Supervisor(unittest.TestCase):
         self.start(engine_life=60, front_life=60)
         self.driver.kill()
         self.driver.wait(timeout=5)
-        self.assertEqual(self.gone("engine", "front"), [])
+        left = self.gone("engine", "front")
+        self.assertEqual(left, [], "still running after the launcher was killed: " +
+                         "; ".join(describe_process(self.pid(n)) for n in left))
 
     def test_a_process_that_cannot_start_ends_the_other_and_fails(self):
         real = launch.subprocess.Popen
