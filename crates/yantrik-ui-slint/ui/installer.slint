@@ -511,7 +511,7 @@ export component InstallerScreen inherits Rectangle {
                     spacing: Theme.sp-4;
 
                     Text {
-                        text: "Installs in about five minutes.";
+                        text: "Installs in a few minutes.";
                         color: Theme.text-secondary;
                         font-size: Theme.fs-body;
                         horizontal-alignment: center;
@@ -1443,7 +1443,7 @@ export component InstallerScreen inherits Rectangle {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Text {
-                            text: Math.floor(root.elapsed-s / 60) + ":" + (Math.mod(root.elapsed-s, 60) < 10 ? "0" : "") + Math.mod(root.elapsed-s, 60) + " elapsed · usually about 5 minutes";
+                            text: Math.floor(root.elapsed-s / 60) + ":" + (Math.mod(root.elapsed-s, 60) < 10 ? "0" : "") + Math.mod(root.elapsed-s, 60) + " elapsed · usually a few minutes";
                             color: Theme.text-dim;
                             font-size: Theme.fs-caption;
                             vertical-alignment: center;
