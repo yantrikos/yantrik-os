@@ -4,7 +4,7 @@
 use std::time::Duration;
 use yantrik_resident_wire::reader::{Frame, Heard};
 use yantrik_river::{Day, Kind, Moment};
-use slint::Model as _;
+use slint::{ComponentHandle as _, Model as _};
 use yantrik_testing::TestApp;
 
 use crate::{Command, Resident};
@@ -214,6 +214,7 @@ fn the_picture_is_the_page_names_on_the_water_the_list_on_demand_and_a_clock() {
     assert!(shown.contains("edge.has-hover") && shown.contains("rows-focused"), "at the right edge, or when Tab reaches it: {shown}");
     assert!(ui.contains("font-weight: 200") && ui.contains("root.at-now ? Theme.amber-light"), "big and light, gold at now");
     assert!(ui.contains("interactive: root.list-shown") && ui.contains("enabled: root.list-shown"), "unseen, it takes no click from the river");
+    assert!(ui.contains("focus-on-click: root.list-shown;"), "nor does a row's scope take the click");
 }
 
 #[test]
@@ -253,4 +254,72 @@ fn it_has_no_action_at_all_which_is_why_it_has_no_kinds_to_declare() {
     let d = TestApp::<Resident>::start().describe();
     let none = d["actions"].as_array().map_or(true, |a| a.iter().all(|x| matches!(x["name"].as_str(), Some("present" | "launch")) || x["shell_only"] == true));
     assert!(none, "an action would need a kind (and Resident off NOT_YET_DECLARED): {}", d["actions"]);
+}
+
+/// Round 4, A1: the list, unseen, is not there for the hand. A wheel or a click over it reaches the river.
+fn over_the_list() -> (TestApp<Resident>, slint::LogicalPosition) {
+    let (app, _) = started();
+    app.run(Command::Size(640, 400));
+    app.ui(|ui| ui.window().set_size(slint::PhysicalSize::new(640, 400)));
+    // More knots than the list's height holds, so that the list could scroll.
+    let mut f = day();
+    let n = 12;
+    f.day.moments = (0..n).map(|i| Moment { at: 100.0 + 60.0 * i as f32, kind: Kind::Made, waits: false }).collect();
+    f.lines = (0..n).map(|i| format!("Thing {i} was made.")).collect();
+    f.names = (0..n).map(|i| format!("Thing {i}")).collect();
+    f.ends = vec![None; n];
+    f.carried = vec![false; n];
+    f.more = vec![String::new(); n];
+    f.opens = (0..n as u32).collect();
+    f.openable = vec![true; n];
+    app.run(Command::Heard(Heard::Day(f)));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), n);
+    // Inside the list's rectangle (x from 640 - 320 - 16, y from 16, rows 34 high), clear of the right edge's strip.
+    (app, slint::LogicalPosition::new(640.0 - 160.0, 16.0 + 17.0))
+}
+
+#[test]
+fn a_wheel_over_the_unseen_list_moves_the_eye() {
+    let (app, at) = over_the_list();
+    assert!(!app.ui(|ui| ui.get_list_shown()));
+    let before = app.ui(|ui| ui.get_time().to_string());
+    app.ui(move |ui| {
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -60.0 });
+    });
+    assert_ne!(app.ui(|ui| ui.get_time().to_string()), before, "the wheel reached the river");
+}
+
+#[test]
+fn a_click_over_the_unseen_list_reaches_the_river_and_does_not_take_the_keyboard() {
+    let (app, at) = over_the_list();
+    assert!(!app.ui(|ui| ui.get_list_shown()));
+    app.ui(move |ui| {
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+    });
+    assert_eq!(app.ui(|ui| ui.get_rows_focused()), 0, "a row did not take the keyboard from a click on what is unseen");
+    assert!(!app.ui(|ui| ui.get_list_shown()), "and the list did not come up");
+}
+
+#[test]
+fn a_row_that_disappears_while_held_or_hovered_does_not_keep_the_list_open() {
+    let (app, _) = over_the_list();
+    let point = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+    // The pointer comes in at the right edge (the list is brought) and rests on a row.
+    app.ui(move |ui| {
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(620.0, 33.0) });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(480.0, 33.0) });
+    });
+    assert!(app.ui(|ui| ui.get_list_shown()) && app.ui(|ui| ui.get_rows_hovered()) == 1, "a row is under the pointer");
+    // Private mode takes every row away at once; the pointer moves off to the river.
+    app.run(Command::Heard(Heard::Private));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 0);
+    app.ui(move |ui| ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(100.0, 200.0) }));
+    assert_eq!((app.ui(|ui| ui.get_rows_focused()), app.ui(|ui| ui.get_rows_hovered())), (0, 0), "nothing is counted that is gone");
+    app.run(Command::Heard(Heard::Live));
+    app.run(Command::Heard(Heard::Day(day())));
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 1);
+    assert!(!app.ui(|ui| ui.get_list_shown()), "the list is not open when the day comes back");
 }

@@ -59,6 +59,11 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
             .enumerate()
             .map(|(i, (time, line))| ResidentRow { time: time.into(), line: line.into(), chosen: chosen == Some(i) })
             .collect();
-        rows::set(ui.get_rows(), list, |l| ui.set_rows(l));
+        // A new model is new rows: whatever held the keyboard or the pointer in the old ones is gone, and said nothing.
+        rows::set(ui.get_rows(), list, |l| {
+            ui.set_rows(l);
+            ui.set_rows_focused(0);
+            ui.set_rows_hovered(0);
+        });
     }
 }

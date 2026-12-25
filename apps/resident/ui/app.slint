@@ -25,7 +25,7 @@ export component ResidentApp inherits Window {
     // How many rows hold the keyboard or the pointer: the list is seen then, and while the pointer rests at the right edge.
     in-out property <int> rows-focused: 0;
     in-out property <int> rows-hovered: 0;
-    property <bool> list-shown: edge.has-hover || root.rows-focused > 0 || root.rows-hovered > 0;
+    out property <bool> list-shown: edge.has-hover || root.rows-focused > 0 || root.rows-hovered > 0;
     // The window's size in physical pixels, for the model to choose the size to draw at.
     out property <int> pixels-wide: Math.round(root.width / 1px * 1);
     out property <int> pixels-high: Math.round(root.height / 1px * 1);
@@ -107,15 +107,21 @@ export component ResidentApp inherits Window {
         animate opacity { duration: Theme.dur-pop; }
         accessible-role: list;
         accessible-label: "Knots of today";
+        // Unseen, it has no height: a wheel over it is the river's (`interactive: false` does not stop the wheel).
+        // It keeps its height for as long as the fade takes.
         Flickable {
+            height: root.list-shown ? parent.height : 0px;
+            animate height { duration: 1ms; delay: root.list-shown ? 0ms : Theme.dur-pop; }
             interactive: root.list-shown;
             viewport-height: list-col.preferred-height;
             list-col := VerticalLayout {
                 for row[i] in root.rows: item := FocusScope {
+                    // A click on a list that is not seen is the river's.
+                    focus-on-click: root.list-shown;
                     accessible-role: button;
                     accessible-label: row.time + ". " + row.line;
                     accessible-action-default => { root.choose(i); }
-                    changed has-focus => { root.rows-focused += self.has-focus ? 1 : -1; root.focus-changed(self.has-focus); }
+                    changed has-focus => { root.rows-focused = Math.max(0, root.rows-focused + (self.has-focus ? 1 : -1)); root.focus-changed(self.has-focus); }
                     key-pressed(e) => {
                         if (e.text == Key.Return || e.text == " ") { root.choose(i); return accept; }
                         return reject;
@@ -132,7 +138,7 @@ export component ResidentApp inherits Window {
                         }
                         TouchArea {
                             enabled: root.list-shown;
-                            changed has-hover => { root.rows-hovered += self.has-hover ? 1 : -1; }
+                            changed has-hover => { root.rows-hovered = Math.max(0, root.rows-hovered + (self.has-hover ? 1 : -1)); }
                             clicked => { root.choose(i); }
                         }
                     }
