@@ -267,11 +267,15 @@ fn rename(args: &Value) -> Result<Value, String> {
     let home = home();
     mind::rename_verdict(&parent, &name, &new, &home)?;
     deferred(move || {
-        // Again on the worker, on what the folder is now.
-        mind::rename_verdict(&parent, &name, &new, &home)?;
+        // The folder is opened once, with no link on the way, and the verdict is asked about where
+        // that open folder really is, not about the path that named it; the rename is then of that
+        // one entry, and nothing is walked from the root a second time (#1078).
         let dir = crate::filebrowser::expand_home(&parent);
-        crate::fileops::rename_no_replace(&dir.join(&name), &dir.join(&new))?;
-        Ok(json!({ "renamed": dir.join(&name).display().to_string(), "to": dir.join(&new).display().to_string() }))
+        let entry = crate::fileops::Held::open(&home, &dir, &name)?;
+        let here = entry.folder().display().to_string();
+        mind::rename_verdict(&here, &name, &new, &home)?;
+        entry.rename_in(&new)?;
+        Ok(json!({ "renamed": entry.leaf().display().to_string(), "to": entry.folder().join(&new).display().to_string() }))
     })
 }
 
@@ -281,9 +285,13 @@ fn delete(args: &Value) -> Result<Value, String> {
     let home = home();
     mind::entry_verdict(&parent, &name, &home)?;
     deferred(move || {
-        mind::entry_verdict(&parent, &name, &home)?;
-        let path: PathBuf = crate::filebrowser::expand_home(&parent).join(&name);
-        crate::fileops::trash(&path, &crate::fileops::trash_root())?;
+        // Held from here on: the verdict is asked about where the open folder really is, and the
+        // move to Trash is of the entry that folder holds; the folder is not walked again (#1078).
+        let dir = crate::filebrowser::expand_home(&parent);
+        let entry = crate::fileops::Held::open(&home, &dir, &name)?;
+        mind::entry_verdict(&entry.folder().display().to_string(), &name, &home)?;
+        let path = entry.leaf();
+        crate::fileops::trash_held(&entry, &crate::fileops::trash_root())?;
         Ok(json!({ "requested_trash": name, "trashed": path.display().to_string() }))
     })
 }
