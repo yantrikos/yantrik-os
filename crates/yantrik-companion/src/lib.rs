@@ -120,6 +120,8 @@ pub mod structured_output;
 pub use companion::CompanionService;
 pub use yantrik_companion_core::background_research;
 pub use yantrik_companion_tools::research_offer;
+/// An app that is not running is started with no window (the shell's `start_app`), as the companion does before it acts on one.
+pub use yantrik_companion_tools::app_start;
 pub use config::CompanionConfig;
 pub use types::{
     AgentResponse, CompanionState, InstinctCategory, ProactiveMessage,

@@ -61,6 +61,10 @@ fn plan(said: &str, world: &Desk) -> String {
             format!("{} | says {done}{undo}", steps.join("; "))
         }
         Answer::Day(date) => format!("Day {date} | says {}", day_words(date, world.now(), &world.events().unwrap())),
+        Answer::Confirm { shown, steps, .. } => {
+            let steps: Vec<String> = steps.iter().map(|s| format!("{}.{} {}", s.app, s.action, s.args)).collect();
+            format!("Confirm {shown} | {}", steps.join("; "))
+        }
         Answer::Ask(q) => format!("Ask {q}"),
         Answer::NotMine => "NotMine".into(),
     }
@@ -181,6 +185,20 @@ const SAID_SO: &[(&str, &str)] = &[
     ("what's on my calendar on Tuesday", "Day 2026-12-29 | says Tuesday 29 December:\n09:00 Dentist"),
 ];
 
+/// `remind_changed.txt`: the sentences of the files that are now a line to confirm, with the line.
+fn changed() -> Vec<(String, String)> {
+    include_str!("remind_changed.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split_once(" => ").map(|(a, b)| (a.to_string(), b.to_string())).expect("sentence => line"))
+        .collect()
+}
+
+fn taken_on_purpose(said: &str) -> Option<String> {
+    changed().into_iter().find(|(s, _)| s == said).map(|(_, shown)| shown)
+}
+
 /// Questions: understood, one thing open, nothing done.
 const ASKS: &[(&str, &str, &str)] = &[];
 
@@ -189,6 +207,7 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
     let mut wrong = Vec::new();
     let mut seen_acts = vec![false; ACTS.len()];
     let mut seen_asks = vec![false; ASKS.len()];
+    let mut seen_confirms = std::collections::HashSet::new();
     let mut count = 0;
     for (notes, said) in sentences() {
         count += 1;
@@ -210,6 +229,10 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
                     wrong.push(format!("[{key}] {said}\n    wanted an ask holding {:?}\n    got {got}", ASKS[i].2));
                 }
             }
+            // Taken on purpose by #1971: shown first and written on Add, listed in `remind_changed.txt` with the line.
+            _ if got.starts_with("Confirm ") && taken_on_purpose(&said).is_some_and(|shown| got.starts_with(&format!("Confirm {shown} | "))) => {
+                seen_confirms.insert(said.clone());
+            }
             _ if got != "NotMine" => wrong.push(format!("[{key}] {said}\n    wanted NotMine\n    got    {got}")),
             _ => {}
         }
@@ -220,6 +243,9 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
     }
     for (i, (n, s, _)) in ASKS.iter().enumerate() {
         assert!(seen_asks[i], "listed as an ask but not a line of the files: [{n}] {s}");
+    }
+    for (said, _) in changed() {
+        assert!(seen_confirms.contains(&said), "listed as taken on purpose but not a line of the files: {said}");
     }
     assert!(wrong.is_empty(), "{} wrong of {count}:\n{}", wrong.len(), wrong.join("\n"));
 }
@@ -240,17 +266,18 @@ fn what_is_said_so_is_done_exactly() {
     }
 }
 
-/// Round 3: a new note, a reminder and a calendar event are not done here at all. They come back later as a line the
-/// person confirms; until then every way of saying them is the mind's, and nothing is ever asked.
+/// Round 3: a new note, a reminder and a calendar event are not done here at all. A reminder or an entry said in one of
+/// the shapes of #1971 is a line the person confirms (and nothing is written before Add); every other way of saying them
+/// is the mind's, and nothing is ever asked.
 #[test]
 fn new_notes_reminders_and_events_are_the_minds_and_nothing_is_asked() {
     let desk = desk(&DEFAULT_NOTES.join(" | "));
     for said in [
         "new note called Porto plans", "new note called trip", "new note called Shopping list",
-        "remind me at 5 pm to call Dana", "remind me tomorrow at 17:00 to call Dana", "remind me at 9 am to call Dana",
-        "remind me on 30 december at 9 am to pay rent",
+        // Said in the shapes of #1971 these are a line to confirm (`remind_changed.txt`); with a time already gone,
+        // or with somebody in it, they are still the mind's.
         "add lunch with Ravi to my calendar tomorrow at 3 pm", "add lunch to my calendar today at 9 am",
-        "add dentist to my calendar tomorrow at 9 am",
+        "remind me today at 9 am to call Dana", "remind me on 24 december at 9 am to pay rent",
     ] {
         assert_eq!(plan(said, &desk), "NotMine", "{said}");
     }
@@ -284,10 +311,10 @@ fn the_not_column_is_the_minds() {
         // a day without the calendar, or without the day
         "what's on tomorrow", "what's on", "what's on my calendar", "what's on my calendar on Thursday",
         // a reminder, time last or unsaid, or denied
-        "remind me to book the table for Friday at 8", "remind me at 5 to call Dana", "remind me at 6 to call Dana",
-        "remind me at 5 pm to not forget", "remind me at 5 pm to never forget", "remind me to call Dana at 5 pm",
+        "remind me to book the table for Friday at 8",
+        "remind me at 5 pm to not forget", "remind me at 5 pm to never forget",
         // an event without the calendar, or one that is another app's
-        "add lunch tomorrow at 3 pm", "add lunch to my calendar tomorrow at 3",
+        "add lunch tomorrow at 3 pm",
         "add reminder to my calendar tomorrow at 3 pm", "add email Ravi to my calendar tomorrow at 3 pm",
         "add mail to my calendar tomorrow at 3 pm", "add message Dana to my calendar tomorrow at 3 pm",
         "add call Dana to my calendar tomorrow at 3 pm", "add alarm to my calendar tomorrow at 3 pm",
@@ -297,6 +324,20 @@ fn the_not_column_is_the_minds() {
         "reschedule the dentist to 30 december",
     ] {
         assert_eq!(plan(said, &desk), "NotMine", "{said}");
+    }
+}
+
+/// Sentences of the "Not" column that are one of the shapes of #1971 and so are now a line to confirm, with the line.
+#[test]
+fn the_not_column_sentences_that_are_now_a_line_to_confirm() {
+    let desk = desk(&DEFAULT_NOTES.join(" | "));
+    for (said, shown) in [
+        ("remind me at 5 to call Dana", "Call Dana \u{b7} Today, Thu 24 December, 17:00 \u{b7} Reminder"),
+        ("remind me at 6 to call Dana", "Call Dana \u{b7} Today, Thu 24 December, 18:00 \u{b7} Reminder"),
+        ("remind me to call Dana at 5 pm", "Call Dana \u{b7} Today, Thu 24 December, 17:00 \u{b7} Reminder"),
+        ("add lunch to my calendar tomorrow at 3", "Lunch \u{b7} Tomorrow, Fri 25 December, 15:00\u{2013}16:00 \u{b7} Event"),
+    ] {
+        assert!(plan(said, &desk).starts_with(&format!("Confirm {shown} | calendar.add_event ")), "{said}");
     }
 }
 

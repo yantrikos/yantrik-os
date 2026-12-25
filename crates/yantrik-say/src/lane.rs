@@ -137,7 +137,7 @@ impl Running {
 /// `true` is only "worth reading the machine for".
 pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(words) = crate::words::split(said) else { return false };
-    crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
+    crate::remind::shape(&words) || crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
 }
 
 /// What a person calls an app whose id is `notes` or `system-monitor`.
@@ -183,8 +183,18 @@ pub enum Verdict {
     Ask(String),
     /// A reading (a day of the calendar), and nothing was done.
     Say(String),
+    /// Show this line first, with Add; nothing is written until the person presses it (#1971).
+    Confirm(Offer),
     /// Do this.
     Do(Plan),
+}
+
+/// A line shown first and written on Add (#1971): what it shows, what it will do, and the plan Add does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub shown: String,
+    pub detail: String,
+    pub plan: Plan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,11 +208,31 @@ pub struct Plan {
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
 /// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
 pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
+    read_with(said, world, budget, false)
+}
+
+/// [`read`], for words that came from `origin`: a line to confirm (#1971) is for what was **typed** only. Spoken
+/// words, a tapped card, a program and the queue never get one: those sentences are the mind's, as they were.
+pub fn read_for(origin: Origin, said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
+    read_with(said, world, budget, matches!(origin, Origin::Typed))
+}
+
+fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool) -> Verdict {
     let (tx, rx) = mpsc::channel();
     let said = said.to_string();
     let spawned = std::thread::Builder::new().name("say-read".into()).spawn(move || {
         let verdict = match answer(&said, world.as_ref()) {
             Answer::NotMine => Verdict::ToMind,
+            // Shown first, for typed words only; nothing is done until the person presses Add.
+            Answer::Confirm { .. } if !may_confirm => Verdict::ToMind,
+            Answer::Confirm { shown, detail, steps, done, undo } => {
+                if steps.iter().any(|s| route(s) == Road::None) {
+                    Verdict::ToMind
+                } else {
+                    let undo = if undo.iter().any(|u| route(u) == Road::None) { Vec::new() } else { undo };
+                    Verdict::Confirm(Offer { shown, detail, plan: Plan { steps, done, undo } })
+                }
+            }
             Answer::Ask(q) => Verdict::Ask(q),
             Answer::Do { steps, done, undo } => {
                 // One step with no road and nothing is started: the whole sentence is the mind's. An undo
@@ -257,6 +287,9 @@ pub trait Doer {
 /// one, and only the press `take_back_line` with the note's file name, the key Notes made and exactly the text
 /// it added. Anything else the app says is not a take-back this lane presses.
 pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_json::Value> {
+    if step.app == "calendar" {
+        return crate::confirm::made_event(step, reply);
+    }
     // `app.act` answers `{ accepted, settled, result: <the action's own answer> }`; the action's own answer
     // is read as it is when there is no `result`, as the shell's receipts read it.
     let answer = reply.get("result").filter(|r| r.get("take_back").is_some()).unwrap_or(reply);
@@ -374,6 +407,11 @@ pub enum Road {
     /// The app's own take-back of the line it added, pressed as the shell's own press is (never `app.act`,
     /// which refuses it to every caller). Only the undo of an added line has it.
     TakeBackLine,
+    /// The calendar's `add_event`, as the person's own press on Add does it (#1971): `app.act` to the calendar, as
+    /// the shell. (That is `AppAct`; the Undo of it is this.)
+    /// Delete the one event the line made, if it is still as it was made (`confirm::check_undo`), pressed as the
+    /// shell's own press and never `app.act`.
+    DeleteMadeEvent,
     /// Not a road: the step is refused, and a sentence that holds one is the mind's, whole.
     None,
 }
@@ -388,6 +426,9 @@ pub fn route(step: &Step) -> Road {
         ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
         ("notes", "open_note" | "append") => Road::AppAct,
         ("notes", "take_back_line") => Road::TakeBackLine,
+        // Only a new event, and only taking back the one that was made. No change to an event, no other delete.
+        ("calendar", "add_event") => Road::AppAct,
+        ("calendar", "delete_made_event") => Road::DeleteMadeEvent,
         _ => Road::None,
     }
 }

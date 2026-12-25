@@ -27,6 +27,7 @@ mod kinds;
 mod ending;
 mod parity;
 mod reading;
+mod say_lane;
 mod rest;
 mod store;
 mod window;
