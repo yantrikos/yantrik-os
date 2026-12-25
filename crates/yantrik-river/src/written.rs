@@ -25,7 +25,7 @@ pub const DUST: f32 = 1.2;
 /// Where the name stands and the water begins, as a part of the picture's height.
 const BASE: f32 = 0.37;
 /// What one grain carries, so that the name is as bright as the sketch's for the grains there are to a pixel.
-const LIGHT: f32 = 0.085;
+const LIGHT: f32 = 0.24;
 
 const BLUE: [f32; 3] = [92.0 / 255.0, 150.0 / 255.0, 214.0 / 255.0];
 const PALE: [f32; 3] = [190.0 / 255.0, 222.0 / 255.0, 246.0 / 255.0];
@@ -232,8 +232,8 @@ impl Written {
             let rest = WARM[k] * (0.55 + 0.45 * t) * 0.8 + GOLD[k] * 0.2;
             colour[k] = loose * (1.0 - s.settled) + rest * s.settled + GOLD[k] * s.fresh * 0.7;
         }
-        let amp = (0.20 + 0.32 * t) * (1.0 - s.settled) + (0.42 + 0.30 * t) * s.settled + s.fresh * 0.5;
-        Want { at: f.world(s.x, s.y, 0.0), colour, light: amp * LIGHT * f.share * s.shown, halo: 0.0 }
+        let amp = (0.20 + 0.32 * t) * 1.4 * (1.0 - s.settled) + (0.42 + 0.30 * t) * 1.1 * s.settled + s.fresh * 0.3;
+        Want { at: f.world(s.x, s.y, 0.0), colour, light: amp * LIGHT * f.share * s.shown, halo: 0.035 * s.settled + 0.05 * s.fresh }
     }
 }
 
