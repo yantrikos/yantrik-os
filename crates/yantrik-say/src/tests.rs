@@ -74,7 +74,7 @@ fn a_day_is_told_in_order() {
     assert_eq!(day_words(d(25), now, &e, true).unwrap(), "Tomorrow: nothing in your calendar.");
 }
 
-/// A day with nothing listed is "nothing" only of a calendar that is whole; a day with something on it is told either way.
+/// A day with nothing listed is "nothing" only of a calendar that is whole; a day with something on it is told either way, with a line that it may be short.
 #[test]
 fn nothing_is_said_of_a_whole_calendar_only() {
     let now = Desk.now();
