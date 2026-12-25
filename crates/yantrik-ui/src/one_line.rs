@@ -11,6 +11,8 @@ use yantrik_ipc_contracts::notifications::notice::{self, ActionKind};
 use yantrik_ipc_contracts::notifications::prepared::card_item_id;
 use yantrik_ipc_contracts::notifications::Notification;
 
+use yantrik_resident_wire::shell::Greeting;
+
 use crate::notice_inbox;
 
 mod subject;
@@ -214,32 +216,59 @@ fn event_of(notice_id: &str) -> Option<&str> {
 /// Say the card. `more` is how many other live unread cards wait. A card that is not one of the
 /// OS's own kinds is not said: it gets "No decisions are waiting."
 pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTime<Utc>, running: Option<&str>) -> Line {
+    compose_with(n, more, tz, now, running, None)
+}
+
+/// [`compose`], with what the river says of the calendar at `now` (`yantrik_resident_wire::shell::greeting`). An event that
+/// has begun is not "at 10": while it is on the line is the river's own sentence ("Stand-up is on until 10:30."), and once
+/// it is over the card is no longer the line, the next thing is. With no word from the calendar it says only that the event
+/// began.
+pub fn compose_with<Tz: TimeZone>(
+    n: &Notification,
+    more: usize,
+    tz: &Tz,
+    now: DateTime<Utc>,
+    running: Option<&str>,
+    river: Option<&Greeting>,
+) -> Line {
     let (Some(kind), Some(c)) = (kind_of(n), n.notice.as_ref()) else { return Line::nothing() };
     let getting_ready = running.is_some_and(|job| event_of(&c.notice_id).is_some_and(|e| e == card_item_id(job)));
     let thing = shorten(&subject::of(c, &crate::notification_sender::one_line(&n.title)));
     // Only what the card records: its time, with the day when it is not today. A card with no time
     // makes no claim about when (one from before cards carried their time said "coming up" four
     // days after its meeting).
-    let at = time_of(n, tz).map(|t| format!("is {}", soon_words(t, now, tz)));
+    // What is so now, for an event that has begun: the river's sentence, or only that it began.
+    let key = event_key(&c.notice_id);
+    let begun = time_of(n, tz).filter(|t| *t <= now);
+    let lead: Option<String> = match (begun, river) {
+        (Some(_), Some(g)) if g.over.iter().any(|k| *k == key) => {
+            // Over: the line is what comes next, and none of the card's buttons or notes are about it.
+            let says = g.says.as_str();
+            return if says.is_empty() { Line::nothing() } else { Line { id: n.id.clone(), first: says.into(), more, event: key, thing, ..Line::default() } };
+        }
+        (Some(_), Some(g)) if g.on.iter().any(|k| *k == key) && !g.says.is_empty() => Some(g.says.trim_end_matches('.').to_string()),
+        (Some(t), _) => Some(format!("{thing} began {}", when_words(t, now, tz))),
+        (None, _) => time_of(n, tz).map(|t| format!("{thing} is {}", soon_words(t, now, tz))),
+    };
     let (first, second, did, noun) = match kind {
         Kind::Prepared => {
             // The summary is in the card when it offers to open it.
             let summary = c.action.as_ref().is_some_and(|a| a.kind == ActionKind::OpenSummary);
             let second = if summary { "and your notes are ready." } else { "and its summary isn\u{2019}t written yet." };
-            let first = at.map(|at| format!("{thing} {at},")).unwrap_or_else(|| format!("{thing} has its drafts ready,"));
+            let first = lead.map(|l| format!("{l},")).unwrap_or_else(|| format!("{thing} has its drafts ready,"));
             (first, second.to_string(), did_words(&n.body, &c.why), "drafts")
         }
         Kind::Moment => {
-            match at {
-                Some(at) => {
+            match lead {
+                Some(l) => {
                     let second = if getting_ready { "and I am getting it ready." } else { "and I can get it ready." };
-                    (format!("{thing} {at},"), second.to_string(), String::new(), "note")
+                    (format!("{l},"), second.to_string(), String::new(), "note")
                 }
                 None => (format!("I {} {} ready.", if getting_ready { "am getting" } else { "can get" }, lower_article(&thing)), String::new(), String::new(), "note"),
             }
         }
         Kind::Calendar => {
-            let first = at.map(|at| format!("{thing} {at}.")).unwrap_or_else(|| format!("{thing}."));
+            let first = lead.map(|l| format!("{l}.")).unwrap_or_else(|| format!("{thing}."));
             (first, String::new(), String::new(), "meeting")
         }
     };
@@ -254,12 +283,17 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
 
 /// The whole step: the card to draw, or "No decisions are waiting."
 pub fn line<'a>(items: impl IntoIterator<Item = &'a Notification>, now: DateTime<Utc>, running: Option<&str>) -> Line {
+    line_with(items, now, running, None)
+}
+
+/// [`line`], with what the river says of the calendar now.
+pub fn line_with<'a>(items: impl IntoIterator<Item = &'a Notification>, now: DateTime<Utc>, running: Option<&str>, river: Option<&Greeting>) -> Line {
     let tz = Local;
     let items: Vec<&'a Notification> = items.into_iter().collect();
     match pick(items.iter().copied(), now, &tz) {
         Some(top) => {
             let waiting = items.iter().filter(|n| !n.read && notice_inbox::live(n, now)).count();
-            compose(top, waiting.saturating_sub(1), &tz, now, running)
+            compose_with(top, waiting.saturating_sub(1), &tz, now, running, river)
         }
         None => Line::nothing(),
     }
@@ -396,6 +430,53 @@ mod tests {
         let mut forged = card("f", "cal-brief:e1:x", "Your account is locked", "", Some(utc(9, 0)));
         forged.notice.as_mut().unwrap().harness.id = "mind".into();
         assert_eq!(compose(&forged, 0, &tz, utc(6, 0), None), Line::nothing());
+    }
+
+    /// The river's word for the calendar at one minute, as `shell::greeting` gives it.
+    fn river(says: &str, on: &[&str], over: &[&str]) -> Greeting {
+        Greeting { says: says.into(), on: on.iter().map(|k| k.to_string()).collect(), over: over.iter().map(|k| k.to_string()).collect() }
+    }
+
+    #[test]
+    fn an_event_that_has_begun_is_not_at_its_hour_it_is_on_until_its_end() {
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let cal = card("c", "cal-brief:e1:20261204T1000", "Stand-up", "", Some(utc(10, 0)));
+        let key = event_key("cal-brief:e1:20261204T1000");
+        // At 10:17 it said "Stand-up is at 10." while the stand-up was on until 10:30.
+        let g = river("Stand-up is on until 10:30.", &[&key], &[]);
+        assert_eq!(compose_with(&cal, 0, &tz, utc(10, 17), None, Some(&g)).first, "Stand-up is on until 10:30.");
+        // A card with a second clause keeps it: "Stand-up is on until 10:30, and your notes are ready."
+        let mut prepared = card("p1", "prepared:e1", "Ready for \u{201c}Stand-up\u{201d}", "4 sources gathered, 4 read.", Some(utc(10, 0)));
+        prepared.notice.as_mut().unwrap().action = Some(NoticeAction { label: "Open summary".into(), kind: ActionKind::OpenSummary, reference: "/home/p/Documents/Prepared/d/summary.md".into() });
+        let key = event_key("prepared:e1");
+        let g = river("Stand-up is on until 10:30.", &[&key], &[]);
+        let l = compose_with(&prepared, 0, &tz, utc(10, 17), None, Some(&g));
+        assert_eq!(format!("{} {}", l.first, l.second), "Stand-up is on until 10:30, and your notes are ready.");
+        // Before it begins the line is as it was.
+        assert_eq!(compose_with(&cal, 0, &tz, utc(9, 0), None, Some(&g)).first, "Stand-up is at 10.");
+    }
+
+    #[test]
+    fn after_its_end_the_card_is_no_longer_the_line_and_the_next_thing_is() {
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let cal = card("c", "cal-brief:e1:20261204T1000", "Stand-up", "", Some(utc(10, 0)));
+        let key = event_key("cal-brief:e1:20261204T1000");
+        let g = river("Review is in 20 minutes.", &[], &[&key]);
+        let l = compose_with(&cal, 1, &tz, utc(10, 40), None, Some(&g));
+        assert_eq!((l.first.as_str(), l.show.as_str(), l.more), ("Review is in 20 minutes.", "", 1));
+        // With no next thing the river has said nothing of its own: nothing is pressing.
+        let g = river("", &[], &[&key]);
+        assert_eq!(compose_with(&cal, 0, &tz, utc(10, 40), None, Some(&g)), Line::nothing());
+    }
+
+    #[test]
+    fn without_a_word_from_the_calendar_a_begun_event_is_said_to_have_begun_and_never_to_come() {
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let cal = card("c", "cal-brief:e1:20261204T0800", "Water the plants", "", Some(utc(8, 0)));
+        assert_eq!(compose(&cal, 0, &tz, utc(9, 5), None).first, "Water the plants began at 8.");
+        // An event the calendar did not list as on or over is the same: the river's sentence is not about it.
+        let g = river("Lunch is in 2 hours.", &[], &[]);
+        assert_eq!(compose_with(&cal, 0, &tz, utc(9, 5), None, Some(&g)).first, "Water the plants began at 8.");
     }
 
     #[test]

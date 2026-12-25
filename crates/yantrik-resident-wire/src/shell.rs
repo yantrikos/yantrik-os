@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use yantrik_river::record::{EventRec, Guard, MadeRec, Origin, PromiseRec, Source};
+use yantrik_river::record::{EventRec, Guard, MadeRec, Origin, PromiseRec, Records, Source, Span};
 
 /// Whether `app` (an id, a program, or a path to one) is Resident.
 pub fn is_resident(app: &str) -> bool {
@@ -226,4 +226,56 @@ pub fn made_rec(act: &crate::said::Act, unix: u64, midnight: u64) -> Option<Made
     }
     let said = crate::said::say(act);
     Some(MadeRec { what: said.what, at: (into / 60) as f32, group: said.group, many: said.many, changes: said.changes, label: act.label.trim().to_string(), id: act.id.trim().to_string() })
+}
+
+/// One calendar event as the greeting reads it: `key` is whatever the caller matches its cards by.
+pub struct GreetEvent<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub start: &'a str,
+    pub end: &'a str,
+    pub all_day: bool,
+}
+
+/// What the desktop's one line says about the day's events at a minute: the river's own sentence (`Built::says_at`, the
+/// one rule), and which events are over.
+pub struct Greeting {
+    /// What the river says at `minute`: "Stand-up is on until 10:30.", then the next thing. Empty when it has nothing to
+    /// say of the calendar alone (the greeting has read no promises or receipts, so it never says "Nothing more today.").
+    pub says: String,
+    /// The `key` of every timed event that has ended by `minute`.
+    pub over: Vec<String>,
+    /// The `key` of every timed event that is on at `minute`.
+    pub on: Vec<String>,
+}
+
+pub fn greeting(events: &[GreetEvent], today: &str, minute: f32) -> Greeting {
+    let mut recs = Vec::new();
+    let mut unread = 0;
+    let mut over = Vec::new();
+    let mut on = Vec::new();
+    for e in events {
+        match event_read(e.title, e.start, e.end, e.all_day, today) {
+            EventRead::Rec(rec) => {
+                let ended = match rec.span {
+                    Span::Timed => rec.start <= minute && minute >= rec.end.max(rec.start + 1.0) && rec.end < 1439.0,
+                    Span::Carried => minute >= rec.end && rec.end < 1439.0,
+                    Span::AllDay => false,
+                };
+                if ended {
+                    over.push(e.key.to_string());
+                } else if rec.span != Span::AllDay && rec.start <= minute {
+                    on.push(e.key.to_string());
+                }
+                recs.push(rec);
+            }
+            EventRead::NotToday => {}
+            EventRead::Unreadable => unread += 1,
+        }
+    }
+    let built = yantrik_river::record::build(&Records { events: Source::Read(recs), unread_events: unread, promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }, minute, Guard::Open);
+    let says = built.says_at(minute);
+    // Without the promises and receipts it cannot say that nothing else is left.
+    let says = if says.starts_with("Nothing") { String::new() } else { says };
+    Greeting { says, over, on }
 }
