@@ -7,7 +7,7 @@
 //! last line of the conversation was a volume line; `extra_event: Title` one more event (Saturday 26 December,
 //! 08:00); `multi: yes|no` the events of several days (see `Desk::events`); `whole: yes|no` whether the calendar is
 //! the whole one (it is, unless said); `today: N` the day of December (past 31, of January) it is, at 10:00 (24, unless said); `mind: yes|no` whether a mind has spoken in the conversation (no, unless
-//! said); `reset:` back to the default world.
+//! said); `pulled: all|none|A..B` the days of December (past 31, of January) pulled from Google in the last 30 minutes (all, unless said); `reset:` back to the default world.
 //!
 //! Codes: `vol N` `bri N` (from 55 and 50), `mute` `unmute` `lock` `dnd on|off` `dark on|off`, `open id Label`,
 //! `tell text` (a reading, `¶` for a new line).
@@ -27,11 +27,13 @@ struct Desk {
     whole: bool,
     mind: bool,
     today: u32,
+    /// The days of December (past 31, of January) that were pulled from Google in the last 30 minutes, first and last; all of them unless said.
+    pulled: (u32, u32),
 }
 
 impl Desk {
     fn new() -> Desk {
-        Desk { notes: DEFAULT_NOTES.map(String::from).into(), volume_line: false, extra_event: None, multi: false, whole: true, mind: false, today: 24 }
+        Desk { notes: DEFAULT_NOTES.map(String::from).into(), volume_line: false, extra_event: None, multi: false, whole: true, mind: false, today: 24, pulled: (1, 99) }
     }
 }
 
@@ -128,6 +130,10 @@ impl World for Desk {
     fn mind_has_spoken(&self) -> bool {
         self.mind
     }
+    fn days_pulled(&self, from: NaiveDate, to: NaiveDate) -> bool {
+        let n = |date: NaiveDate| (date - d(1)).num_days() + 1;
+        n(from) >= i64::from(self.pulled.0) && n(to) <= i64::from(self.pulled.1)
+    }
 }
 
 fn plan(said: &str, world: &Desk) -> String {
@@ -189,6 +195,12 @@ fn run(file: &str) -> (usize, usize, Vec<String>) {
             desk.whole = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("today:") {
             desk.today = v.trim().parse().unwrap();
+        } else if let Some(v) = line.strip_prefix("pulled:") {
+            desk.pulled = match v.trim() {
+                "all" => (1, 99),
+                "none" => (100, 100),
+                days => days.split_once("..").map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).expect("all, none or A..B"),
+            };
         } else if let Some(v) = line.strip_prefix("mind:") {
             desk.mind = v.trim() == "yes";
         } else if line == "reset:" {
@@ -312,4 +324,71 @@ fn an_event_that_is_at_hand_still_makes_a_title() {
     let mut desk = Desk::new();
     desk.extra_event = Some("Mute".into());
     assert_eq!(answer("mute", &desk), Answer::NotMine);
+}
+
+/// A calendar that is up but slow (1.5 s was seen) does not hold "mute", "louder", "lock" or "what time is it": the check of titles
+/// has about 50 ms of its own (`budget::within`, as the shell reads `events_at_hand`), and not back by then is no title.
+#[test]
+fn acts_do_not_wait_for_a_calendar_that_is_up_and_slow() {
+    use std::time::{Duration, Instant};
+    use yantrik_say::budget;
+    struct UpButSlow(Desk, Duration);
+    impl World for UpButSlow {
+        fn now(&self) -> NaiveDateTime {
+            self.0.now()
+        }
+        fn apps(&self) -> Option<Vec<(String, String)>> {
+            self.0.apps()
+        }
+        fn notes(&self) -> Option<Vec<String>> {
+            self.0.notes()
+        }
+        fn note_text(&self, t: &str) -> Option<String> {
+            self.0.note_text(t)
+        }
+        fn events(&self) -> Option<Vec<Event>> {
+            self.events_at_hand()
+        }
+        fn events_at_hand(&self) -> Option<Vec<Event>> {
+            let (events, wait) = (self.0.events(), self.1);
+            budget::within(budget::AT_HAND, move || {
+                std::thread::sleep(wait);
+                events
+            })
+        }
+        fn calendar_whole(&self) -> bool {
+            true
+        }
+        fn volume(&self) -> Option<i64> {
+            self.0.volume()
+        }
+        fn muted(&self) -> Option<bool> {
+            self.0.muted()
+        }
+    }
+    let slow = UpButSlow(Desk::new(), Duration::from_millis(1500));
+    for said in ["mute", "louder", "lock", "what time is it"] {
+        let t = Instant::now();
+        let got = answer(said, &slow);
+        assert!(t.elapsed() < Duration::from_millis(400), "{said} waited {:?}", t.elapsed());
+        assert!(matches!(got, Answer::Do { .. } | Answer::Tell(_)), "{said}: {got:?}");
+    }
+    // A calendar that answers inside the 50 ms is still looked at: an event called Mute is the mind's.
+    let mut desk = Desk::new();
+    desk.extra_event = Some("Mute".into());
+    assert_eq!(answer("mute", &UpButSlow(desk, Duration::from_millis(5))), Answer::NotMine);
+}
+
+#[test]
+fn a_read_that_is_late_is_no_read_and_one_in_time_is() {
+    use std::time::{Duration, Instant};
+    use yantrik_say::budget::within;
+    let t = Instant::now();
+    assert_eq!(within(Duration::from_millis(50), || { std::thread::sleep(Duration::from_millis(1500)); Some(1) }), None);
+    assert!(t.elapsed() < Duration::from_millis(300), "{:?}", t.elapsed());
+    assert_eq!(within(Duration::from_millis(500), || Some(7)), Some(7));
+    // A read that has nothing is nothing, in time or not.
+    assert_eq!(within::<u8>(Duration::from_millis(500), || None), None);
+    // A read that panics is no read, and the caller goes on.
+    assert_eq!(within::<u8>(Duration::from_millis(500), || panic!("the service fell over")), None);
 }

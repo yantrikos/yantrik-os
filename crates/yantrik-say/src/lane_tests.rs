@@ -563,3 +563,29 @@ fn the_older_day_question_reads_the_same_way() {
     assert_eq!(said(false, "what's on my calendar monday"), Verdict::ToMind);
     assert!(matches!(said(false, "what's on my calendar sunday"), Verdict::Say(_)));
 }
+
+/// "turn it up" is the volume only straight after a volume line of this conversation (#1987, round 3): "volume 30", New chat,
+/// "hi" and an answer leave a row at the same number, and it is not the line.
+#[test]
+fn the_kept_volume_line_is_the_last_row_of_this_conversation_and_no_other() {
+    let row = |role: &'static str, content: &'static str| Row { role, content, streaming: false };
+    let kept = KeptLine { row: 1, text: "Volume is 30. \u{b7} Done on this computer".into() };
+    let line = || row("desktop", "Volume is 30. \u{b7} Done on this computer");
+    // Straight after it.
+    assert!(volume_line_is_last(Some(&kept), &[row("user", "volume 30"), line()]));
+    // Something after it, by anyone.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "volume 30"), line(), row("user", "hi")]));
+    // New chat, "hi", an answer: the same row number, another conversation.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "hi"), row("assistant", "Hello.")]));
+    // New chat, "hi", and a line of the desktop's of another kind at that row.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "mute"), row("desktop", "Muted.")]));
+    // A person's own words that happen to be the line's words are not a line of the desktop's.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "volume 30"), row("user", "Volume is 30. \u{b7} Done on this computer")]));
+    // The conversation emptied, or shorter than the line was.
+    assert!(!volume_line_is_last(Some(&kept), &[]));
+    assert!(!volume_line_is_last(Some(&kept), &[line()]));
+    // Nothing kept.
+    assert!(!volume_line_is_last(None, &[row("user", "volume 30"), line()]));
+    // A row of the desktop's still being written is not the kept one.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "x"), Row { streaming: true, ..line() }]));
+}

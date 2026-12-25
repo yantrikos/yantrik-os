@@ -23,6 +23,7 @@ pub mod sum;
 pub mod text;
 pub mod failure;
 pub mod capture;
+pub mod budget;
 pub mod clock;
 pub mod confirm;
 pub mod heard;
@@ -163,6 +164,12 @@ pub trait World {
     fn calendar_whole(&self) -> bool {
         false
     }
+    /// Whether, where a Google account is set up, the days `from..=to` were pulled into the store in the last 30 minutes
+    /// (Google's events reach the store only when a calendar tool pulls them, a window at a time). Without an account there is
+    /// nothing to pull and this is yes. "Yes", "nothing" and "next" are said only of days that were read; a "No" needs nothing more.
+    fn days_pulled(&self, _from: NaiveDate, _to: NaiveDate) -> bool {
+        true
+    }
     /// Whether a mind has spoken in this conversation. "what's next" is a step of the mind's list there, and only
     /// without one the calendar's. The default is yes: silence.
     fn mind_has_spoken(&self) -> bool {
@@ -271,6 +278,12 @@ fn clash(words: &[words::Word], world: &dyn World) -> bool {
     // such as "mute" does not wait for a service to start.
     let Some(notes) = world.notes() else { return true };
     notes.iter().any(|t| words::key(t) == said) || world.events_at_hand().is_some_and(|events| events.iter().any(|e| words::key(&e.title) == said))
+}
+
+/// Whether what the calendar lists for `from..=to` is all there is: nothing in the store that could not be read, no event that
+/// repeats, and, with a Google account, those days pulled lately. "Yes", "nothing" and "next" are said of this only.
+pub(crate) fn whole_over(world: &dyn World, from: NaiveDate, to: NaiveDate) -> bool {
+    world.calendar_whole() && world.days_pulled(from, to)
 }
 
 /// Every way a sentence may be said, for the shell's quick look at whether a sentence has the shape of any command.
@@ -622,6 +635,10 @@ fn item_of(e: &Event, day: NaiveDate) -> String {
     }
 }
 
+/// Said after a listing that may leave something out: an entry that could not be read, an event that repeats, a day that Google
+/// was not asked about lately. What is listed is true; it may not be all.
+pub(crate) const NOT_WHOLE: &str = "Some entries could not be read.";
+
 /// What to say of a day, once its events are read. An event is on every day from its first to its last. `None` for a day
 /// with nothing listed when the calendar is not whole: "nothing" is said of a whole one only.
 pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: bool) -> Option<String> {
@@ -642,7 +659,10 @@ pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: b
     if on.is_empty() {
         return whole.then(|| format!("{day}: nothing in your calendar."));
     }
-    let lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
+    let mut lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
+    if !whole {
+        lines.push(NOT_WHOLE.into());
+    }
     Some(format!("{day}:\n{}", lines.join("\n")))
 }
 

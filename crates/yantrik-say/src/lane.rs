@@ -110,6 +110,22 @@ pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
     question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
 }
 
+/// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
+/// not a line: New chat empties the conversation and the next rows count from none again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptLine {
+    pub row: u64,
+    pub text: String,
+}
+
+/// Whether the last row of the conversation is the volume line that was kept.
+pub fn volume_line_is_last(kept: Option<&KeptLine>, rows: &[Row<'_>]) -> bool {
+    let (Some(kept), Some(last)) = (kept, rows.last()) else { return false };
+    // The row number says where; the role and the words say that it is the same line (New chat, "hi" and an answer land on the
+    // same number), and one still being written is not a line of the desktop's.
+    kept.row + 1 == rows.len() as u64 && last.role == "desktop" && !last.streaming && last.content == kept.text
+}
+
 /// The same words typed again while the first are still being done.
 #[derive(Default)]
 pub struct Running(Vec<String>);
@@ -251,7 +267,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Day(date) => match world.events() {
-                Some(events) => day_words(date, world.now(), &events, world.calendar_whole()).map_or(Verdict::ToMind, Verdict::Say),
+                Some(events) => day_words(date, world.now(), &events, crate::whole_over(&*world, date, date)).map_or(Verdict::ToMind, Verdict::Say),
                 None => Verdict::ToMind,
             },
         };
