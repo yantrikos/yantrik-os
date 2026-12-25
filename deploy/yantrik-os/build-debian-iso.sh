@@ -170,6 +170,10 @@ step "[1/10] Bootstrapping Debian ${DEBIAN_SUITE} rootfs..."
 
 sudo rm -rf "$WORK_DIR"
 mkdir -p "$ROOTFS" "$ISO_DIR/boot/grub" "$ISO_DIR/live" "$ISO_DIR/install"
+# The image's own "/" is root's. Made by whoever runs this script, it went into the image as the
+# build account's (1001 on the CI runner); the live system's overlay hid that, and an unpacked
+# image would not (25 Dec 2026).
+sudo chown root:root "$ROOTFS"
 
 sudo debootstrap \
     --arch="$ARCH" \
@@ -354,7 +358,7 @@ systemctl --global disable podman.socket 2>/dev/null || true
 
 # ── Utilities (installer essentials) ──
 apt-get install -y -qq \
-    jq parted rsync openssh-server openssl \
+    jq parted rsync squashfs-tools openssh-server openssl \
     dosfstools e2fsprogs grub-efi-amd64-bin grub-pc-bin \
     efibootmgr \
     libpam-modules initramfs-tools || true
@@ -1528,6 +1532,12 @@ HOME_URL="https://yantrikos.com"
 '     "$INSTALLED_VERSION" | sudo tee "$ROOTFS/etc/os-release" > /dev/null
 [ -z "$DEBIAN_CODENAME" ] || echo "VERSION_CODENAME=$DEBIAN_CODENAME" | sudo tee -a "$ROOTFS/etc/os-release" > /dev/null
 
+# This image's /etc and /var are up to date with its /usr. Without the two stamps systemd rebuilds
+# the linker's cache at every start of the live system: 6.7 s of a 20 s start (25 Dec 2026).
+sudo chroot "$ROOTFS" ldconfig || true
+sudo chroot "$ROOTFS" /usr/lib/systemd/systemd-update-done || true
+sudo test -f "$ROOTFS/etc/.updated" || echo "WARNING: no /etc/.updated in the image: the live system will start about 7 s slower" >&2
+
 # Unmount chroot filesystems
 sudo umount "$ROOTFS/dev/pts" 2>/dev/null || true
 sudo umount "$ROOTFS/dev" 2>/dev/null || true
@@ -1548,8 +1558,10 @@ sudo cp "$INITRD" "$ISO_DIR/live/initrd"
 
 # ── Create squashfs ──
 info "Compressing rootfs (this takes a while)..."
+# zstd, not xz: 8% larger, and unpacked almost three times as fast on one core (4761's image: 31 s
+# against 84 s). Everything the live system reads and all of the install comes through this.
 sudo mksquashfs "$ROOTFS" "$ISO_DIR/live/filesystem.squashfs" \
-    -comp xz -Xbcj x86 -noappend -quiet -xattrs \
+    -comp zstd -Xcompression-level 19 -noappend -quiet -xattrs \
     -e "$ROOTFS/boot/vmlinuz-*" \
     -e "$ROOTFS/boot/initrd.img-*"
 
@@ -1639,6 +1651,29 @@ set menu_color_highlight=white/blue
 # it, and `live-config.nottyautologin` stops live-config's own tty autologin, whose drop-in sorts
 # after the image's and would put back the banner and "login: yantrik (automatic login)". The
 # image's own session unit on tty1 is what starts the desktop.
+#
+# A Yantrik OS that is already on this computer comes first. The installer says "you can leave the
+# disc in", and a virtual machine closes the tray again by itself at the reset: the machine that
+# had just been installed started the installer again (25 Dec 2026). Whoever does want to install
+# again takes the next line; nothing is erased by waiting. The installer writes the name into the
+# installed /boot (installer_unpack.rs), which is a partition of its own on an encrypted disk and a
+# folder otherwise. That system's own menu is read with this disc's GRUB.
+insmod part_gpt
+insmod part_msdos
+insmod ext2
+insmod search_fs_file
+set on_disk=""
+if search --no-floppy --file --set=on_disk /yantrik-on-this-disk; then
+    set on_disk_menu=/grub/grub.cfg
+elif search --no-floppy --file --set=on_disk /boot/yantrik-on-this-disk; then
+    set on_disk_menu=/boot/grub/grub.cfg
+fi
+if [ -n "$on_disk" ]; then
+    menuentry "Start Yantrik OS from this computer" {
+        configfile ($on_disk)$on_disk_menu
+    }
+fi
+
 menuentry "Install Yantrik OS" {
     set gfxpayload=keep
     linux /live/vmlinuz boot=live yantrik.install=true live-config.username=yantrik live-config.user-fullname=yantrik live-config.nottyautologin console=tty1 console=ttyS0,115200 quiet splash loglevel=3 plymouth.use-simpledrm plymouth.ignore-serial-consoles vt.global_cursor_default=0 vt.default_red=0x0e vt.default_grn=0x11 vt.default_blu=0x17
