@@ -1,13 +1,14 @@
 #!/bin/bash
 # The voice key's down and up (#1952), as the startup client sees them. Run as a normal user
-# with the packaged labwc, wtype, gcc and the Wayland client headers; optionally swaylock.
+# with the packaged labwc, gcc, the Wayland and xkbcommon headers; optionally swaylock.
 #
-# Two compositors in a private session. The OUTER one is headless, and wtype types into it
-# through the virtual-keyboard protocol. The INNER one runs as a window of the outer one
+# Two compositors in a private session. The OUTER one is headless, and voice-keys.c types into it
+# through the virtual-keyboard protocol, with real evdev codes and the us keymap (wtype makes its
+# own keymap and codes, which a nested labwc reads with its own keymap and gets wrong). The INNER one runs as a window of the outer one
 # (WLR_BACKENDS=wayland), and what the outer compositor delivers to that window arrives at the
 # inner one as a keyboard of the wayland backend: a physical keyboard to the inner labwc, which
 # is what labwc's push-to-talk requires. The probe is the inner labwc's startup client (-s).
-# Typing at the INNER compositor directly (wtype there) is a virtual keyboard, and must do nothing.
+# Typing at the INNER compositor directly (voice-keys there) is a virtual keyboard, and must do nothing.
 #
 # What this does not show: a keyboard device that libinput owns (there is no /dev/uinput in a
 # build container), a VT switch (session inactive), and a keyboard unplugged mid-hold. Those
@@ -24,14 +25,15 @@ mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$work/inner"
 log="$work/probe.log"
 outer=
 inner=
+keeper=
 cleanup() {
     status=$?
     if [[ $status -ne 0 ]]; then
         echo "--- probe"; cat "$log" 2>/dev/null || true
-        echo "--- inner"; tail -n 25 "$work/inner.log" 2>/dev/null || true
+        echo "--- inner"; tail -n "${VOICE_KEY_DEBUG:+400}" "$work/inner.log" 2>/dev/null || true
         echo "--- outer"; tail -n 8 "$work/outer.log" 2>/dev/null || true
     fi
-    for pid in "$inner" "$outer"; do
+    for pid in "$keeper" "$inner" "$outer"; do
         if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
     done
     rm -rf -- "$work"
@@ -51,8 +53,12 @@ wait_socket() {
 scanner=$(command -v wayland-scanner)
 "$scanner" client-header "$root/packaging/labwc/yantrik-launch-origin-unstable-v1.xml" "$work/yantrik-launch-origin-unstable-v1-client-protocol.h"
 "$scanner" private-code "$root/packaging/labwc/yantrik-launch-origin-unstable-v1.xml" "$work/origin-protocol.c"
-gcc -Wall -Wextra -Werror -I"$work" -o "$work/voice-probe" "$here/voice-probe.c" "$work/origin-protocol.c" \
+gcc -Wall -Wextra -Wno-unused-parameter -Werror -I"$work" -o "$work/voice-probe" "$here/voice-probe.c" "$work/origin-protocol.c" \
     $(pkg-config --cflags --libs wayland-client)
+# The keyboard that types: a virtual keyboard of the outer compositor
+"$scanner" client-header "$here/virtual-keyboard-unstable-v1.xml" "$work/virtual-keyboard-unstable-v1-client-protocol.h"
+"$scanner" private-code "$here/virtual-keyboard-unstable-v1.xml" "$work/vk-protocol.c"
+gcc -Wall -Wextra -Wno-unused-parameter -Werror -I"$work" -o "$work/voice-keys" "$here/voice-keys.c" "$work/vk-protocol.c"     $(pkg-config --cflags --libs wayland-client xkbcommon)
 
 # Outer compositor: no bindings of its own, a headless output
 cat > "$XDG_CONFIG_HOME/rc.xml" <<'XML'
@@ -61,17 +67,22 @@ cat > "$XDG_CONFIG_HOME/rc.xml" <<'XML'
   <keyboard><default /></keyboard>
 </labwc_config>
 XML
-WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 labwc -C "$XDG_CONFIG_HOME" >"$work/outer.log" 2>&1 &
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 labwc ${VOICE_KEY_DEBUG:+-d} -C "$XDG_CONFIG_HOME" >"$work/outer.log" 2>&1 &
 outer=$!
 wait_socket wayland-0
 outer_display=wayland-0
+# A keyboard that stays for the whole run: the outer seat has one from the start, so the inner
+# window is given the keyboard focus when it opens
+WAYLAND_DISPLAY=$outer_display "$work/voice-keys" sleep 3600000 &
+keeper=$!
+sleep 0.5
 
 # Inner compositor: the shipped rc.xml, so the voice binding is the one the OS has.
 start_inner() {
     : > "$log"
     rm -f "$XDG_RUNTIME_DIR"/wayland-1*
     WAYLAND_DISPLAY=$outer_display WLR_BACKENDS=wayland VOICE_PROBE_LOG="$log" VOICE_PROBE_VERSION=$1 \
-        labwc -C "$work/inner" -s "$work/voice-probe" >"$work/inner.log" 2>&1 &
+        labwc ${VOICE_KEY_DEBUG:+-d} -C "$work/inner" -s "$work/voice-probe" >"$work/inner.log" 2>&1 &
     inner=$!
     wait_socket wayland-1
     for _ in {1..100}; do grep -q '^bound' "$log" && break; sleep 0.05; done
@@ -81,8 +92,20 @@ start_inner() {
 }
 cp "$root/config/labwc/rc.xml" "$work/inner/rc.xml"
 
-type_outer() { WAYLAND_DISPLAY=$outer_display wtype "$@"; }
-type_inner() { WAYLAND_DISPLAY=wayland-1 wtype "$@"; }
+# The cases below are written as wtype is: -M/-P press, -m/-p release (a modifier or a key), -s MS wait
+to_keys() {
+    while (( $# )); do
+        case $1 in
+            -M|-P) echo down "$2" ;;
+            -m|-p) echo up "$2" ;;
+            -s) echo sleep "$2" ;;
+            *) fail "to_keys: $1" ;;
+        esac
+        shift 2
+    done
+}
+type_outer() { WAYLAND_DISPLAY=$outer_display "$work/voice-keys" $(to_keys "$@"); }
+type_inner() { WAYLAND_DISPLAY=wayland-1 "$work/voice-keys" $(to_keys "$@"); }
 events() { sed -n "$((mark + 1)),\$p" "$log" | grep -v '^bound' || true; }
 mark_now() { mark=$(wc -l < "$log"); }
 ms_of() { echo "$1" | awk '{print $2}'; }
@@ -92,6 +115,7 @@ count() { events | grep -c "^$1 " || true; }
 expect_names() {
     local want="$1" got
     got=$(events | awk '{print $1}' | tr '\n' ' ' | sed 's/ $//')
+    if [[ -n "${VOICE_KEY_VERBOSE:-}" ]]; then events | sed 's/^/    /'; fi
     [[ "$got" == "$want" ]] || fail "$case_name: wanted '$want', got '$got' ($(events | tr '\n' ';'))"
 }
 # held time between the first down and the first up, in ms
