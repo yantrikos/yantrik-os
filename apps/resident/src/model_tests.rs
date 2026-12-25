@@ -283,6 +283,40 @@ fn a_new_day_never_puts_another_knot_under_the_open_button() {
 }
 
 #[test]
+fn a_chosen_promise_never_becomes_the_event_of_the_same_name_and_time() {
+    let event = (800.0, Kind::Meeting, false, "Call mum, 13:20 to 13:30.");
+    let promise = (800.0, Kind::Promise, false, "Call mum, due 13:20, not yet due.");
+    let (mut m, _) = model();
+    m.heard(Heard::Day(frame(1, 600.0, &[event, promise])));
+    m.select(1);
+    m.heard(Heard::Day(frame(2, 601.0, &[event, promise])));
+    assert_eq!(m.selected(), Some(1));
+    m.heard(Heard::Day(frame(3, 602.0, &[event])));
+    assert_eq!(m.selected(), None);
+    // Two events of one name and time: only the same line is the same event.
+    let longer = (800.0, Kind::Meeting, false, "Call mum, 13:20 to 14:00.");
+    m.heard(Heard::Day(frame(4, 603.0, &[event, longer])));
+    m.select(1);
+    m.heard(Heard::Day(frame(5, 604.0, &[event, longer])));
+    assert_eq!(m.selected(), Some(1));
+}
+
+#[test]
+fn a_mind_is_told_no_hour_under_private_mode_not_even_that_of_a_chosen_event() {
+    for own_signal in [false, true] {
+        let (mut m, _) = model();
+        m.heard(Heard::Day(frame(1, 600.0, &[(900.0, Kind::Meeting, false, "Clinic, 15:00 to 15:30.")])));
+        m.select(0);
+        if own_signal {
+            m.privacy(true);
+        } else {
+            m.heard(Heard::Private);
+        }
+        assert_eq!(m.hour_for_mind(), "");
+    }
+}
+
+#[test]
 fn under_private_mode_no_hour_is_said() {
     let (mut m, _) = model();
     m.heard(Heard::Private);

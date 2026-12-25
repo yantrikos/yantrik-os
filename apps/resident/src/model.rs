@@ -262,10 +262,16 @@ impl Model {
 
     /// Where the chosen knot is in a new day: a knot added before it must not put another under the Open button.
     fn same_knot(&self, i: usize, new: &Frame) -> Option<usize> {
-        let at = self.day.moments.get(i)?.at;
-        let name = self.frame.as_ref()?.names.get(i)?;
-        let same = |j: usize| new.day.moments[j].at == at && new.names.get(j) == Some(name);
-        (0..new.day.moments.len()).find(|j| same(*j))
+        let old = self.day.moments.get(i)?;
+        let (name, line) = (self.frame.as_ref()?.names.get(i)?, self.frame.as_ref()?.lines.get(i)?);
+        let same: Vec<usize> = (0..new.day.moments.len())
+            .filter(|j| new.day.moments[*j].at == old.at && new.day.moments[*j].kind == old.kind && new.names.get(*j) == Some(name))
+            .collect();
+        // Its line may have changed ("not yet due" is now "still waiting"), but two of one name are told apart by it.
+        same.iter().copied().find(|j| new.lines.get(*j) == Some(line)).or(match same.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        })
     }
 
     /// The app's own signal that Private mode began (`true`) or ended. While it is on no day is taken. When it ends and the
@@ -293,6 +299,7 @@ impl Model {
         self.day = Day { now, flow: [0.0; 96], moments: Vec::new() };
         self.selected = None;
         self.follows = true;
+        self.eye_at = now;
         self.notice.clear();
         self.link = Link::Private;
         self.dirty = true;
@@ -610,7 +617,8 @@ impl Model {
     /// The hour a mind is told the eye is at: the hour only, never a minute, and none at all when a knot is in that hour
     /// (or chosen): an event's own time is the person's.
     pub fn hour_for_mind(&self) -> String {
-        if self.selected.is_some() {
+        // Without a day there is no knot to look for, so no hour either: under Private mode it would be a chosen event's.
+        if self.selected.is_some() || self.frame.is_none() {
             return String::new();
         }
         let hour = (self.eye_at / 60.0).floor();

@@ -99,7 +99,7 @@ fn covering(knots: &[Seen], unread: Unread) -> Option<String> {
 
 fn at_now(knots: &[Seen], now: f32, unread: Unread) -> String {
     // An event with no length is on for its minute, and one that runs past midnight until the day is over.
-    let on: Vec<&Seen> = knots.iter().filter(|k| k.end.is_some_and(|end| k.at <= now && now < end.max(k.at + 1.0) || k.at <= now && end >= LAST_MINUTE)).collect();
+    let on: Vec<&Seen> = knots.iter().filter(|k| k.end.is_some_and(|end| k.at <= now && (now < end || !k.carried && now < k.at + 1.0) || k.at <= now && end >= LAST_MINUTE)).collect();
     match on.as_slice() {
         [] => {}
         [one] => {
@@ -192,6 +192,7 @@ mod tests {
         let k = [event("Call", "Call, 10:00 to 10:00.", 600.0, 600.0)];
         assert_eq!(eye_sentence(&k, 600.0, 600.0, Unread::No), "Call is now.");
         assert_eq!(eye_sentence(&k, 602.0, 602.0, Unread::No), "Nothing more today.");
+        assert_eq!(eye_sentence(&[carried("Night shift", 0.0)], 0.0, 0.0, Unread::No), "Nothing more today.", "it ended as the day began");
         let k = [event("Party", "Party, 23:00 to 23:59.", 1380.0, 1439.0)];
         assert_eq!(eye_sentence(&k, 1439.0, 1439.0, Unread::No), "Party is on until midnight.");
     }

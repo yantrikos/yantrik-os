@@ -25,7 +25,7 @@ export component ResidentApp inherits Window {
     in property <[ResidentLabel]> labels;
     // The row the list starts at when the keyboard comes to it.
     in property <int> list-start: 0;
-    out property <int> list-current <=> knots.current;
+    in-out property <int> list-current <=> knots.current;
     out property <bool> list-focused: knots.has-focus;
     // The list is seen while it holds the keyboard or the pointer, and while the pointer rests at the right edge.
     out property <bool> list-shown: root.rows.length > 0 && (edge.has-hover || knots.has-focus || hand.has-hover);
@@ -33,9 +33,10 @@ export component ResidentApp inherits Window {
     property <bool> button-focused: false;
     property <bool> has-keyboard: keys.has-focus || knots.has-focus || root.button-focused;
     changed has-keyboard => { root.focus-changed(self.has-keyboard); }
-    // The button goes away with the knot it was for: the keyboard goes back to the river, never nowhere.
+    // The button goes away with the knot it was for: the keyboard goes back to the river, never nowhere. Whether the
+    // button had it is not asked: behind another window (Calendar, just opened) nothing says that it has.
     changed can-open => {
-        if (!root.can-open && root.button-focused) { root.button-focused = false; keys.focus(); }
+        if (!root.can-open && !knots.has-focus) { root.button-focused = false; keys.focus(); }
     }
     property <int> row-count: root.rows.length;
     changed row-count => { knots.current = Math.max(0, Math.min(knots.current, root.row-count - 1)); }

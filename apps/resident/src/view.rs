@@ -60,6 +60,12 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
             .enumerate()
             .map(|(i, (time, line))| ResidentRow { time: time.into(), line: line.into(), chosen: chosen == Some(i) })
             .collect();
+        // The marked row stays on its knot when another is added above it.
+        let marked = slint::Model::row_data(&ui.get_rows(), ui.get_list_current().max(0) as usize);
+        let now_at = marked.and_then(|old| list.iter().position(|r| r.time == old.time && r.line == old.line));
         rows::set(ui.get_rows(), list, |l| ui.set_rows(l));
+        if let Some(i) = now_at {
+            ui.set_list_current(i as i32);
+        }
     }
 }

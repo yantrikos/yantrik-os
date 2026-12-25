@@ -364,6 +364,51 @@ fn escape_leaves_wherever_tab_and_shift_tab_have_put_the_keyboard() {
 }
 
 #[test]
+fn the_keyboard_is_not_lost_when_open_goes_away_behind_another_window() {
+    use slint::platform::Key;
+    let app = with_keyboard();
+    let settle = |on: Option<bool>| {
+        app.ui(move |ui| {
+            if let Some(on) = on {
+                ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(on));
+            }
+            slint::platform::update_timers_and_animations();
+        })
+    };
+    app.run(Command::Choose(3));
+    press(&app, Key::Tab);
+    press(&app, Key::Tab);
+    assert!(app.ui(|ui| ui.get_can_open() && !ui.get_list_focused()), "on the button");
+    settle(Some(false));
+    app.run(Command::Heard(Heard::Private));
+    settle(None);
+    settle(Some(true));
+    press(&app, Key::Escape);
+    assert!(app.exit_reason().is_some());
+}
+
+#[test]
+fn the_marked_row_stays_on_its_knot_when_one_is_added_above() {
+    use slint::platform::Key;
+    let app = with_keyboard();
+    press(&app, Key::Tab);
+    let at = app.ui(|ui| ui.get_list_current());
+    let mut f = day();
+    let n = 13;
+    f.seq = 2;
+    f.day.moments = (0..n).map(|i| Moment { at: 40.0 + 60.0 * i as f32, kind: Kind::Made, waits: false }).collect();
+    f.lines = std::iter::once("New.".to_string()).chain((0..n - 1).map(|i| format!("Thing {i} was made."))).collect();
+    f.names = f.lines.clone();
+    f.ends = vec![None; n];
+    f.carried = vec![false; n];
+    f.more = vec![String::new(); n];
+    f.opens = (0..n as u32).collect();
+    f.openable = vec![true; n];
+    app.run(Command::Heard(Heard::Day(f)));
+    assert_eq!(app.ui(|ui| ui.get_list_current()), at + 1);
+}
+
+#[test]
 fn a_row_is_not_marked_chosen_after_the_eye_has_travelled_on() {
     let (app, _) = started();
     app.run(Command::Heard(Heard::Day(day())));
