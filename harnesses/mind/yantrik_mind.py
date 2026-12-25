@@ -95,7 +95,11 @@ DESKTOP_RULES = """- A result whose first word is REFUSED is an answer, not an e
 
 # Work with files and commands (#1956). Of 19 such tries that failed, some never ran what they had written because a
 # program was missing, some read the same file over and over, and some went on with a way that had failed.
+# The bridge offers read_file and change_file (#1956) to a front that sets this, and to no other.
+FILE_TOOLS_ENV = "YOS_MCP_FILE_TOOLS"
+
 WORK_RULES = """When the work is with files and commands:
+- Read and change files with read_file and change_file, not with sed, cat or a program you write; use a command for the rest.
 - Look first: what they named, its tests or examples, and which programs are there. One command can look at several things.
 - Try the shortest way to a first whole result early, run it, and make it better from there. Do not work it all out in your head before the first try.
 - It is done when you have run it the way they will, and seen it work: the program, its tests, the check they gave. If a program for that is missing, get it, in a temporary place when they did not ask for it. Only when that cannot be done, say that you have not run it.
@@ -326,7 +330,7 @@ def handler(config: FrontConfig, make_tools: Optional[Any] = None, log: Optional
     def tools_for(token: str) -> Any:
         if make_tools is not None:
             return make_tools(token)
-        desktop = McpTools("Yantrik Mind", VERSION, env={AGENT_TOKEN_ENV: token} if token else None)
+        desktop = McpTools("Yantrik Mind", VERSION, env={AGENT_TOKEN_ENV: token, FILE_TOOLS_ENV: "1"} if token else None)
         return mind_memory.MindTools(desktop, door or make_door)
 
     def make(conversation: str, token: str) -> MindFront:

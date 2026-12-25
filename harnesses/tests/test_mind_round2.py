@@ -118,6 +118,41 @@ def paired(messages):
     return sorted(asked) == sorted(answered) and not (answered and messages[0].get("role") == "tool")
 
 
+class FileTools(unittest.TestCase):
+    """read_file and change_file (#1956, step 4): the loop keeps the beginning of a cut read, the Mind's rules name them,
+    and only the Mind's front asks for them."""
+
+    def test_a_cut_read_keeps_its_beginning_not_its_end(self):
+        text = "".join("%4d\tline %d\n" % (i, i) for i in range(1, 2000))
+        for name in ("read_file", "change_file"):
+            kept = capped(name, text)
+            self.assertTrue(kept.startswith(text[:TOOL_RESULT_CAP]), name)
+            self.assertNotIn("line 1999", kept)
+        self.assertNotIn("read_file", plain_loop.COMMAND_TOOLS)
+        self.assertNotIn("change_file", plain_loop.COMMAND_TOOLS)
+        self.assertIn("line 1999", capped("run_command", text), "a command still keeps its end")
+
+    def test_the_work_rules_name_them_in_one_line(self):
+        rules = yantrik_mind.WORK_RULES
+        line = [l for l in rules.splitlines() if "read_file" in l]
+        self.assertEqual(len(line), 1)
+        self.assertIn("change_file", line[0])
+        self.assertIn("command", line[0])
+
+    def test_only_the_mind_asks_for_them(self):
+        import yantrik_harness
+        self.assertEqual(yantrik_mind.FILE_TOOLS_ENV, "YOS_MCP_FILE_TOOLS")
+        for path in ("deepseek/yantrik_deepseek.py", "openclaw/yantrik_openclaw.py", "pi/yantrik_pi.py",
+                     "lib/yantrik_harness.py", "lib/plain_loop.py"):
+            with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), path)) as fh:
+                self.assertNotIn("YOS_MCP_FILE_TOOLS", fh.read(), path)
+
+    def test_they_wait_for_the_command_they_are_as_run_command_does(self):
+        import yantrik_harness
+        for name in ("read_file", "change_file"):
+            self.assertEqual(yantrik_harness.mcp_timeout(name, {"path": "x"}), yantrik_harness.mcp_timeout("run_command", {"command": "x"}))
+
+
 class CappedResults(unittest.TestCase):
     def test_of_a_command_the_end_is_kept_with_a_little_of_the_beginning(self):
         text = "exit code 1 after 3 s, in /app.\n" + "x" * 20_000 + "\nFAILED test_last: 3 != 4"
@@ -803,7 +838,8 @@ class Wiring(Rig):
             self.ask(mind, "c-1", "token-one-1234", c1)
         self.assertEqual(len(bridges), 2, "one bridge a chat")
         self.assertEqual([b.env for b in bridges],
-                         [{yantrik_mind.AGENT_TOKEN_ENV: "token-one-1234"}, {yantrik_mind.AGENT_TOKEN_ENV: "token-two-5678"}])
+                         [{yantrik_mind.AGENT_TOKEN_ENV: "token-one-1234", "YOS_MCP_FILE_TOOLS": "1"},
+                          {yantrik_mind.AGENT_TOKEN_ENV: "token-two-5678", "YOS_MCP_FILE_TOOLS": "1"}])
         self.assertEqual(doors, [(c1, "token-one-1234"), (c2, "token-two-5678"), (c1, "token-one-1234")],
                          "a memory connection a turn, with that chat's credential and token")
         mind.close()
@@ -819,7 +855,8 @@ class Wiring(Rig):
         mind = self.handler()
         with mock.patch.object(yantrik_mind, "McpTools", Bridge):
             self.ask(mind, "main", AGENT_TOKEN, CREDENTIAL)
-        self.assertEqual(seen, [{yantrik_mind.AGENT_TOKEN_ENV: AGENT_TOKEN}])
+        self.assertEqual(seen, [{yantrik_mind.AGENT_TOKEN_ENV: AGENT_TOKEN, "YOS_MCP_FILE_TOOLS": "1"}],
+                         "the Mind's plain front asks the bridge for the two file tools (#1956)")
         mind.close()
 
     def test_the_mark_is_made_with_the_chats_token_by_the_real_handler(self):

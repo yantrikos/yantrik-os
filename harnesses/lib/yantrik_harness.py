@@ -1700,7 +1700,8 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 # top of everything an os_act can wait for. A client that allowed only MCP_TIMEOUT would cut off
 # the command it asked to wait for. `hand_off` waits for a catalog role's answer the same way,
 # and not at all when it is not told to.
-MCP_WAITING_TOOLS = {"run_command": 120.0, "command_status": 120.0, "hand_off": 0.0}
+# read_file and change_file are run_command's own road (#1956): they wait as it does, for the person's card.
+MCP_WAITING_TOOLS = {"run_command": 120.0, "command_status": 120.0, "hand_off": 0.0, "read_file": 120.0, "change_file": 120.0}
 MCP_WAIT_MOST = 600.0
 
 
