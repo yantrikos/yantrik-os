@@ -176,6 +176,16 @@ pub trait World {
     fn dark(&self) -> Option<bool> {
         None
     }
+    /// The names of the person's own folders at the top of their home, hidden ones left out: whole or `None`. Files is
+    /// opened at one of these by its exact name (#1989), and never at another.
+    fn folders(&self) -> Option<Vec<String>> {
+        None
+    }
+    /// Whether a mind is set up and can think on this machine. The default is yes: silence, so that a sentence that is not
+    /// plain is never answered as if there were none.
+    fn a_mind_can_think(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

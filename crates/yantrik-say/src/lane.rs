@@ -408,6 +408,12 @@ pub enum Road {
     /// The app's own take-back of the line it added, pressed as the shell's own press is (never `app.act`,
     /// which refuses it to every caller). Only the undo of an added line has it.
     TakeBackLine,
+    /// The app's own take-back of the note this lane made (#1989): Notes' `take_back_note`, with the note's file name and
+    /// the key Notes made for exactly that note, pressed as the shell's own press is (never `app.act`). Only the undo of a
+    /// note made has it.
+    TakeBackNote,
+    /// Files, opened at one of the person's own folders (#1989): the shell's own screen, as a press on the folder does it.
+    FilesGo,
     /// The calendar's `add_event`, as the person's own press on Add does it (#1971): `app.act` to the calendar, as
     /// the shell. (That is `AppAct`; the Undo of it is this.)
     /// Delete the one event the line made, if it is still as it was made (`confirm::check_undo`), pressed as the
