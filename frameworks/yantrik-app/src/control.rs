@@ -697,6 +697,7 @@ impl ControlRpc {
                 let mut answer = on_ui_thread(who, move |reg| reg.describe_in(private)).map_err(unanswered)?;
                 let to = ReplyTo { pid: who.map(|c| c.pid), surface: &self.app_id };
                 recheck_private(private, to, &mut answer, || on_ui_thread(who, |reg| reg.published(true)).ok());
+                crate::where_shown::stamp_for(&self.app_id, &mut answer);
                 Ok(answer)
             }
 
@@ -747,6 +748,8 @@ impl ControlRpc {
                 let private = privacy::is_private();
                 let to = ReplyTo { pid: who.map(|c| c.pid), surface: &self.app_id };
                 let hold = Hold::for_caller(private, to);
+                let says_where = crate::where_shown::stamps_for(&self.app_id, &action);
+                let app_id_for_stamp = self.app_id.clone();
                 on_ui_thread(who, move |reg| {
                     let _agent = AgentTokenScope::enter(agent_token);
                     // So a handler can tell the act a person just allowed from any other: see
@@ -771,6 +774,11 @@ impl ControlRpc {
                 .map_err(|why| refusal(recheck_refusal(private, to, why)))
                 .map(|mut reply| {
                     recheck_private(private, to, &mut reply, || on_ui_thread(who, |reg| reg.published(true)).ok());
+                    // Where the window is, said by the framework after the handler has run, so a
+                    // Mind is not left to read "Done" as "visible" (#1129).
+                    if says_where {
+                        crate::where_shown::stamp_for(&app_id_for_stamp, &mut reply);
+                    }
                     reply
                 })
             }

@@ -437,7 +437,10 @@ class Supervisor(unittest.TestCase):
         for name in ("engine", "front"):
             pid = self.pid(name)
             if pid and alive(pid):
-                os.kill(pid, signal.SIGKILL)
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass        # it ended by itself between the look and the kill, as it should
         if self.driver and self.driver.poll() is None:
             self.driver.kill()
 
