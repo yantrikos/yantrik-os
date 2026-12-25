@@ -580,6 +580,7 @@ calls `a11y.act`.
 | calendar | `calendar.events` | read | — | the Calendar app's model; it reads these three |
 | calendar | `calendar.get_event` | read | — | |
 | calendar | `calendar.revision` | read | — | |
+| calendar | `calendar.gaps` | read | — | counts what a listing leaves out (files it could not read, events that repeat); the direct lane says "nothing" and "free" of a whole calendar only |
 | calendar | `calendar.create_event` | change | `add_event` (app) — standard | writes an event file |
 | calendar | `calendar.update_event` | change | `update_event` (app) — sensitive, `update_own_event` (app) — standard | rewrites an event file; the app's split of #332/#201 decides which of the two a caller gets |
 | calendar | `calendar.delete_event` | change | `delete_event` (app) — sensitive | removes the file the event lives in; no trash |
