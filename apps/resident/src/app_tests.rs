@@ -243,12 +243,8 @@ fn it_has_no_action_at_all_which_is_why_it_has_no_kinds_to_declare() {
     assert!(none, "an action would need a kind (and Resident off NOT_YET_DECLARED): {}", d["actions"]);
 }
 
-/// Round 4, A1: the list, unseen, is not there for the hand. A wheel or a click over it reaches the river.
-fn over_the_list() -> (TestApp<Resident>, slint::LogicalPosition) {
-    let (app, _) = started();
-    app.run(Command::Size(640, 400));
-    app.ui(|ui| ui.window().set_size(slint::PhysicalSize::new(640, 400)));
-    // More knots than the list's height holds, so that the list could scroll.
+/// More knots than the list's height holds, so that the list could scroll.
+fn day_of_twelve() -> Frame {
     let mut f = day();
     let n = 12;
     f.day.moments = (0..n).map(|i| Moment { at: 100.0 + 60.0 * i as f32, kind: Kind::Made, waits: false }).collect();
@@ -259,8 +255,18 @@ fn over_the_list() -> (TestApp<Resident>, slint::LogicalPosition) {
     f.more = vec![String::new(); n];
     f.opens = (0..n as u32).collect();
     f.openable = vec![true; n];
+    f
+}
+
+/// Round 4, A1: the list, unseen, is not there for the hand. A wheel or a click over it reaches the river.
+fn over_the_list() -> (TestApp<Resident>, slint::LogicalPosition) {
+    let (app, _) = started();
+    app.run(Command::Size(640, 400));
+    app.ui(|ui| ui.window().set_size(slint::PhysicalSize::new(640, 400)));
+    // More knots than the list's height holds, so that the list could scroll.
+    let f = day_of_twelve();
     app.run(Command::Heard(Heard::Day(f)));
-    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), n);
+    assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 12);
     // Inside the list's rectangle (x from 640 - 320 - 16, y from 16, rows 34 high), clear of the right edge's strip.
     (app, slint::LogicalPosition::new(640.0 - 160.0, 16.0 + 17.0))
 }
@@ -489,4 +495,32 @@ fn the_list_scrolls_with_the_marked_row_when_a_knot_is_added_above_it() {
     let (y, height) = app.ui(|ui| (ui.get_list_viewport_y(), ui.get_list_view_height()));
     let (top, bottom) = (current as f32 * 34.0 + y, (current as f32 + 1.0) * 34.0 + y);
     assert!(top >= 0.0 && bottom <= height, "the marked row is in view: {top}..{bottom} of {height}");
+}
+
+#[test]
+fn the_list_stays_where_the_person_scrolled_it_when_the_same_day_comes_again() {
+    use slint::platform::Key;
+    let (app, at) = over_the_list();
+    app.ui(|ui| ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true)));
+    press(&app, Key::Tab);
+    assert!(app.ui(|ui| ui.get_list_focused()), "the list has the keyboard");
+    // The mark goes to the first row, then the wheel scrolls the list: the marked row is above the view.
+    for _ in 0..12 {
+        press(&app, Key::UpArrow);
+    }
+    assert_eq!(app.ui(|ui| ui.get_list_current()), 0);
+    app.ui(move |ui| {
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -100.0 });
+    });
+    let scrolled = app.ui(|ui| ui.get_list_viewport_y());
+    assert!(scrolled < 0.0, "the wheel scrolled the list: {scrolled}");
+    // The day comes again every 30 s, the same: the place is kept, the marked row is not dragged back.
+    for seq in 2..5 {
+        let mut again = day_of_twelve();
+        again.seq = seq;
+        again.day.now = 600.0 + seq as f32;
+        app.run(Command::Heard(Heard::Day(again)));
+        assert_eq!(app.ui(|ui| ui.get_list_viewport_y()), scrolled, "the same day sent again (seq {seq}) kept the place");
+    }
 }
