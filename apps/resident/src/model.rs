@@ -242,7 +242,13 @@ impl Model {
                 }
                 self.notice = f.unreadable.join(" ");
                 self.set_reduce_motion(f.reduce_motion);
-                self.selected = self.selected.and_then(|i| self.same_knot(i, &f));
+                let chosen = self.selected;
+                self.selected = chosen.and_then(|i| self.same_knot(i, &f));
+                if chosen.is_some() && self.selected.is_none() {
+                    // The knot is no longer in the day: the eye does not stay at its time, with nothing there.
+                    self.follows = true;
+                    self.eye_at = f.day.now;
+                }
                 self.day = f.day.clone();
                 self.frame = Some(f);
                 self.link = Link::Live;

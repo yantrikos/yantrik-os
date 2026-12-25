@@ -66,6 +66,7 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
         rows::set(ui.get_rows(), list, |l| ui.set_rows(l));
         if let Some(i) = now_at {
             ui.set_list_current(i as i32);
+            ui.invoke_show_current();
         }
     }
 }

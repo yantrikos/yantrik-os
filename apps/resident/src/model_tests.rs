@@ -688,3 +688,22 @@ fn private_on_and_off_after_the_pipe_closed_is_still_a_closed_pipe_not_a_wait() 
     m.heard(Heard::Live);
     assert_eq!(m.link(), Link::Closed);
 }
+
+#[test]
+fn a_chosen_knot_that_is_no_longer_in_the_day_sends_the_eye_back_to_now_and_a_mind_gets_no_hour_of_it() {
+    let (mut m, _) = model();
+    m.heard(Heard::Day(frame(1, 600.0, &[(900.0, Kind::Meeting, false, "Lunch, 15:00 to 15:30.")])));
+    m.select(0);
+    assert_eq!(m.eye_at(), 900.0);
+    m.heard(Heard::Day(frame(2, 601.0, &[(700.0, Kind::Meeting, false, "Dentist, 11:40 to 11:50.")])));
+    assert_eq!(m.selected(), None);
+    assert_eq!(m.eye_at(), 601.0, "the eye is at now, not at the time of a knot that is gone");
+    assert_eq!(m.hour_for_mind(), "10:00", "and a mind is told the hour of now, never the person's 15:00");
+    // It follows now again.
+    m.heard(Heard::Day(frame(3, 610.0, &[(700.0, Kind::Meeting, false, "Dentist, 11:40 to 11:50.")])));
+    assert_eq!(m.eye_at(), 610.0);
+    // A knot that is still there keeps the eye where the person put it.
+    m.select(0);
+    m.heard(Heard::Day(frame(4, 611.0, &[(700.0, Kind::Meeting, false, "Dentist, 11:40 to 11:50.")])));
+    assert_eq!(m.eye_at(), 700.0);
+}

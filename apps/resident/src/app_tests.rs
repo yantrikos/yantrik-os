@@ -441,3 +441,52 @@ fn when_the_open_button_or_the_rows_go_away_the_keyboard_is_not_lost() {
     press(&app, Key::Escape);
     assert!(app.exit_reason().is_some());
 }
+
+#[test]
+fn the_keyboard_is_counted_only_while_the_window_is_active() {
+    // Behind another window the button goes away and the app gives the keyboard to the river (`keys.focus()`): Slint
+    // then says the river has it. The window is not the active one, so the app does not have it, and does not draw.
+    let (app, _) = over_the_list();
+    let base = app.timers_armed();
+    assert_ne!(app.model(|m| m.pace()), crate::model::Pace::Still, "active and open: it flows");
+    app.ui(|ui| ui.global::<crate::WindowChrome>().set_active(false));
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still, "not the active window: covered");
+    app.run(Command::Choose(3));
+    app.run(Command::Wheel(-60.0));
+    app.ui(|_| slint::platform::update_timers_and_animations());
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still, "the button came and went behind another window: still covered");
+    app.ui(|ui| ui.global::<crate::WindowChrome>().set_active(true));
+    assert_ne!(app.model(|m| m.pace()), crate::model::Pace::Still, "active again: it flows");
+    assert_eq!(app.timers_armed(), base, "and the timer is the one it had");
+}
+
+#[test]
+fn the_list_scrolls_with_the_marked_row_when_a_knot_is_added_above_it() {
+    use slint::platform::Key;
+    let (app, _) = over_the_list();
+    app.ui(|ui| ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true)));
+    press(&app, Key::Tab);
+    for _ in 0..20 {
+        press(&app, Key::DownArrow);
+    }
+    let last = app.ui(|ui| ui.get_rows().row_count()) as i32 - 1;
+    assert_eq!(app.ui(|ui| ui.get_list_current()), last, "at the bottom");
+    // A knot is added above it: every row moves down by one, and the marked row stays on its own knot.
+    let mut f = day();
+    let n = 13;
+    f.day.moments = (0..n).map(|i| Moment { at: 40.0 + 60.0 * i as f32, kind: Kind::Made, waits: false }).collect();
+    f.lines = (0..n).map(|i| if i == 0 { "A new thing was made.".to_string() } else { format!("Thing {} was made.", i - 1) }).collect();
+    f.names = (0..n).map(|i| if i == 0 { "A new thing".to_string() } else { format!("Thing {}", i - 1) }).collect();
+    f.ends = vec![None; n];
+    f.carried = vec![false; n];
+    f.more = vec![String::new(); n];
+    f.opens = (0..n as u32).collect();
+    f.openable = vec![true; n];
+    f.seq = 2;
+    app.run(Command::Heard(Heard::Day(f)));
+    let current = app.ui(|ui| ui.get_list_current());
+    assert_eq!(current, last + 1, "the mark went with its knot");
+    let (y, height) = app.ui(|ui| (ui.get_list_viewport_y(), ui.get_list_view_height()));
+    let (top, bottom) = (current as f32 * 34.0 + y, (current as f32 + 1.0) * 34.0 + y);
+    assert!(top >= 0.0 && bottom <= height, "the marked row is in view: {top}..{bottom} of {height}");
+}
