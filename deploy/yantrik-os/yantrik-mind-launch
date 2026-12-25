@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IB
 """Start Yantrik Mind with its settings, read by the mind itself (#411).
 
 The Mind takes its model settings (YM_PRIMARY_BRAIN, the provider keys, ...) from its process
