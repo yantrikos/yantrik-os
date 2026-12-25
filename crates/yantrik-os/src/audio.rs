@@ -69,6 +69,36 @@ pub fn parse_output_name(inspect: &str) -> Option<String> {
     })
 }
 
+/// Whether anything is playing, out of `pactl list sink-inputs`: a stream that is not corked is playing. The
+/// list is empty when nothing plays; a line this does not know leaves the answer where it was. `None` when the
+/// text is not a list of streams at all (so "could not ask" is never read as "silent").
+pub fn parse_sink_inputs(list: &str) -> Option<bool> {
+    let (mut streams, mut playing) = (0, false);
+    for line in list.lines() {
+        let line = line.trim();
+        if line.starts_with("Sink Input #") {
+            streams += 1;
+        } else if let Some(v) = line.strip_prefix("Corked:") {
+            playing |= v.trim().eq_ignore_ascii_case("no");
+        }
+    }
+    if streams == 0 && !list.trim().is_empty() {
+        None
+    } else {
+        Some(playing)
+    }
+}
+
+/// Whether this machine is playing any sound right now (a video, a page, our own speech), or `None` when the
+/// audio server cannot be asked. The voice lane takes no command spoken while this is `Some(true)` or `None`.
+pub fn sound_playing() -> Option<bool> {
+    let out = Command::new("pactl").args(["list", "sink-inputs"]).env("LC_ALL", "C").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_sink_inputs(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// The default output's name, or `None` when there is no audio server to ask or it names none.
 pub fn read_output_name() -> Option<String> {
     let out = Command::new("wpctl")
@@ -299,6 +329,19 @@ mod tests {
     fn a_microphone_reading_is_the_same_line_as_a_speakers() {
         assert_eq!(parse_get_volume("Volume: 1.00 [MUTED]\n").map(|s| s.muted), Some(true));
         assert_eq!(parse_get_volume("Volume: 1.00\n").map(|s| s.muted), Some(false));
+    }
+
+    #[test]
+    fn a_stream_that_is_not_corked_is_a_sound_and_no_streams_is_silence() {
+        let playing = "Sink Input #120\n\tDriver: PipeWire\n\tCorked: no\n\tMute: no\n";
+        let paused = "Sink Input #121\n\tCorked: yes\n";
+        assert_eq!(parse_sink_inputs(playing), Some(true));
+        assert_eq!(parse_sink_inputs(paused), Some(false));
+        assert_eq!(parse_sink_inputs(&format!("{paused}\n{playing}")), Some(true), "one of two is enough");
+        assert_eq!(parse_sink_inputs(""), Some(false), "an empty list: nothing plays");
+        assert_eq!(parse_sink_inputs("\n"), Some(false));
+        // Text that is not a list of streams is not an answer, and not silence.
+        assert_eq!(parse_sink_inputs("Connection failure: Connection refused"), None);
     }
 
     #[test]

@@ -21,6 +21,7 @@ yantrik-brain = { workspace = true }
 # The mail sense's door (`mail_sense`): the adapter and the pump. Nothing of its types leaves that file.
 yantrik-kernel = { workspace = true }
 yantrik-ml = { workspace = true, features = ["api-llm", "claude-cli"] }
+yantrik-say = { workspace = true }
 # The Home Assistant address is logged only as it may be drawn (#856).
 yantrik-shown-address = { workspace = true }
 yantrik-os = { workspace = true }

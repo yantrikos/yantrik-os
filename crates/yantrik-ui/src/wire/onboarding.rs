@@ -1540,7 +1540,7 @@ fn set_row(weak: &slint::Weak<App>, state: &Arc<Mutex<State>>, mind: &str, kind:
 
 /// Read this to me: the screen's words through the same voices the voice runtime uses (Piper,
 /// else the system's), on a thread of its own so the screen never waits on it.
-fn speak(text: String) {
+pub(crate) fn speak(text: String) {
     std::thread::spawn(move || {
         let piper = yantrik_ml::PiperTTS::from_dir(Path::new("/opt/yantrik/models/tts"));
         let result = match piper {
