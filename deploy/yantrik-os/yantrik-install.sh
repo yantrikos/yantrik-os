@@ -463,6 +463,8 @@ step "Installing bootloader..."
 # first frame to the shell's, and no prompt in it. GRUB's graphics carry into the kernel, and the
 # console before plymouth is the splash's ground with no cursor (installer.rs, grub_defaults).
 printf 'GRUB_DEFAULT=0\nGRUB_TIMEOUT=3\nGRUB_DISTRIBUTOR="Yantrik OS"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 plymouth.use-simpledrm plymouth.ignore-serial-consoles vt.global_cursor_default=0 vt.default_red=0x0e vt.default_grn=0x11 vt.default_blu=0x17"\nGRUB_CMDLINE_LINUX=""\nGRUB_TERMINAL_OUTPUT="gfxterm"\nGRUB_GFXMODE=auto\nGRUB_GFXPAYLOAD_LINUX=keep\n' > "$M/etc/default/grub"
+# What the installer's own disc looks for, to start this system instead of itself again (build-debian-iso.sh).
+echo "Yantrik OS" > "$M/boot/yantrik-on-this-disk"
 # The boot menu's theme, as the desktop installer copies it (installer.rs, install_grub_theme), and
 # like it on UEFI only: SeaBIOS stopped at "unaligned pointer" in the themed menu (#819, 15 Oct
 # 2026), and without GRUB_THEME grub-ground writes nothing either (review of #820 at a6c728c5).
