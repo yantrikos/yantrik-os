@@ -76,8 +76,8 @@ class Opener:
 
 
 class Tools:
-    def __init__(self, size=7000, on_call=None):
-        self.size, self.calls, self.on_call = size, [], on_call
+    def __init__(self, size=7000, on_call=None, text=None):
+        self.size, self.calls, self.on_call, self.text = size, [], on_call, text
 
     def as_openai_tools(self):
         return [{"type": "function", "function": {"name": n, "description": n,
@@ -90,7 +90,7 @@ class Tools:
             self.on_call(name, arguments)
         if name == "os_apps":
             return ("open: notes", False)
-        return ("page text " + "x" * self.size, False)
+        return (self.text or "page text " + "x" * self.size, False)
 
     def close(self):
         pass
@@ -237,6 +237,66 @@ class LoopCases:
         _, opener, _, _ = self.run_turn(script)
         self.assertEqual(len(opener.requests), 3)
         self.assertEqual(self.users(opener.requests[2])[-1], plain_loop.SAID_NOT_DONE)
+
+    def test_a_no_from_the_person_is_the_last_word_and_never_pushed_against(self):
+        no = "REFUSED — not done. the person at the machine was asked to allow calendar.delete_event and said no."
+        for last in ("You said no. I will not delete it.", "They declined. Now I'll run it another way."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)], tools=Tools(text=no))
+            self.assertEqual(len(opener.requests), 2, last)
+
+    def test_a_question_a_wait_or_a_promise_is_not_pushed(self):
+        for last in ("Which should I move? I'll wait for your answer.", "Okay. I'll leave it as it is.",
+                     "It is set for 9:00. I'll remind you then.", "I've added it. I'll let you know when it is done.",
+                     "Done. Let's go!", "Shall I run it? If you say yes, I'll run the tests."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)])
+            self.assertEqual(len(opener.requests), 2, last)
+
+    def test_when_it_runs_out_of_room_for_good_the_person_is_told(self):
+        for frames in ([frame({"reasoning_content": "hmm"})], [frame({"content": "I'll write the file now."})]):
+            _, opener, _, recorder = self.run_turn([frames + [self.LENGTH, DONE]] * 9)
+            self.assertIn(plain_loop.OUT_OF_ROOM, said(recorder))
+            for request in opener.requests:
+                self.assertTrue(all(m.get("content") or m.get("tool_calls") for m in request["messages"]), "no empty message")
+
+    def test_a_refusal_stays_known_however_long_the_turn_becomes(self):
+        no = "REFUSED — not done. the person at the machine was asked to allow calendar.delete_event and said no. " + "x" * 400
+
+        class Declining(Tools):
+            def call(self, name, args):
+                answer = super().call(name, args)
+                return (no, False) if args.get("n") == 0 else answer
+
+        big = [one_call(json.dumps({"n": i, "q": "q" * 9000}), "b%d" % i) + [DONE] for i in range(14)]
+        loop, opener, _, _ = self.run_turn(big + [text_frames("done")], tools=Declining())
+        for n, request in enumerate(opener.requests[1:]):
+            sent = request["messages"][1:]
+            self.assertIn("said no", json.dumps(sent), "request %d no longer knows it" % (n + 2))
+            self.assertTrue(paired(sent))
+        self.assertTrue(any(str(m["content"]).startswith(plain_loop.STILL_NO) for m in loop.messages))
+        # The next request is a new one: what was refused then does not follow it once that turn is cut away.
+        self.assertEqual(len([m for m in loop.messages if str(m["content"]).startswith(plain_loop.STILL_NO)]), 1)
+
+    def test_a_model_too_small_for_the_tools_does_not_cost_the_chat_its_memory(self):
+        opener, ask = self.refusing([text_frames("never")], 10)
+        loop = self.make(ask, Tools())
+        for _ in range(3):
+            with self.assertRaises(ProviderError):
+                loop.answer(recording_turn("hello")[0])
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+
+    def test_the_budget_is_whole_again_in_a_new_chat_and_with_another_model(self):
+        opener, ask = self.refusing(calls_frames(12) + [text_frames("done")], 30_000)
+        loop = self.make(ask, Tools())
+        loop.answer(recording_turn("please read the page and tell me")[0])
+        self.assertLess(loop.budget, HISTORY_BUDGET_CHARS)
+        self.assertGreaterEqual(loop.budget, plain_loop.LEAST_BUDGET_CHARS)
+        small = loop.budget
+        opener.script.append(['data: {"model":"a-larger-one","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', DONE])
+        loop.answer(recording_turn("hello")[0])
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+        loop.budget = small
+        loop.reset()
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
 
     def test_a_finished_answer_is_not_pushed(self):
         for last in ("Done. Let me know if you want more.", "I wrote it to a.txt.", "I'll keep that in mind. It is saved.", "It says: we will see."):
