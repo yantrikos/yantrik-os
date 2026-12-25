@@ -585,9 +585,10 @@ mod tests {
             &mut Instant::now(),
             || if frame.get() >= 30 { Key::Up { held_ms: 3000 } } else { Key::Down },
             || {
-                let chunk = vec![level(frame.get()); 10];
-                frame.set(frame.get() + 1);
-                MicRead::Audio(chunk)
+                let i = frame.get();
+                frame.set(i + 1);
+                // A frame that was on its way at the release, and then the device is empty.
+                if i > 30 { MicRead::Pending } else { MicRead::Audio(vec![level(i); 10]) }
             },
         );
         assert!(matches!(stop, Stop::Released), "the pause did not end it");
