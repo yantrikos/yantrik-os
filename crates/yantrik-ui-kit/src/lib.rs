@@ -25,6 +25,8 @@ mod app_labels;
 #[cfg(test)]
 mod colour_roles;
 #[cfg(test)]
+mod reply_copy;
+#[cfg(test)]
 mod menu_slider;
 #[cfg(test)]
 mod menu_cap;

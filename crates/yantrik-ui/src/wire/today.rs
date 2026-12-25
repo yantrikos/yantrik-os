@@ -212,6 +212,22 @@ pub(super) fn parse_start(iso: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S").or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M")).ok()
 }
 
+/// What the river says of the calendar now, for the desktop's one line (`one_line::compose_with`). `None` is no calendar.
+/// The rule is `yantrik_river`'s, through `yantrik_resident_wire::shell::greeting`; nothing is decided here.
+pub(crate) fn greeting_now() -> Option<yantrik_resident_wire::shell::Greeting> {
+    use yantrik_resident_wire::shell::{greeting, GreetEvent};
+    let guard = DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let events = guard.as_ref()?;
+    let now = Local::now();
+    let keys: Vec<String> = events.iter().map(|e| yantrik_ipc_contracts::notifications::prepared::card_item_id(&e.id)).collect();
+    let read: Vec<GreetEvent> = events
+        .iter()
+        .zip(&keys)
+        .map(|(e, key)| GreetEvent { key, title: &e.title, start: &e.start, end: &e.end, all_day: e.is_all_day })
+        .collect();
+    Some(greeting(&read, &now.format("%Y-%m-%d").to_string(), (now.hour() * 60 + now.minute()) as f32))
+}
+
 /// Read today's events through a week on, off the UI thread, then draw. At most one read at a time.
 pub(super) fn refresh_desk(ui: &App) {
     // The clock tick moves the marker even if the previous calendar read is still in flight.
@@ -227,7 +243,8 @@ pub(super) fn refresh_desk(ui: &App) {
             DESK_READING.store(false, Ordering::SeqCst);
             // A calendar that does not answer is no calendar: no rows and no empty box.
             *DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = answer.ok();
-            repaint_desk(&ui);
+            // The one line says what is so now ("Stand-up is on until 10:30."): it moves with the minute, as the rows do.
+            super::for_you::repaint_line(&ui);
         });
     });
     if spawned.is_err() {

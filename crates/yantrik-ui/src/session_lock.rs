@@ -288,6 +288,16 @@ pub fn lock_and_confirm(budget: std::time::Duration) -> bool {
 /// supervised so the watcher is restarted if it ends or panics. See `yantrik_os::sleep_lock`.
 pub fn start_sleep_watch(ui: &App) {
     install_lock_hook(ui);
+    // logind's `Lock` for this session locks like Super+L; `Unlock` is never acted on (#1958).
+    // The decision is `yantrik_os::lock_signal::decide`; this only hands it the shell's one hook.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = std::thread::Builder::new().name("lock-signal".into()).spawn(|| {
+        yantrik_os::lock_signal::supervise(Box::new(|| {
+            request_lock();
+        }));
+    }) {
+        tracing::error!(%e, "Could not start the logind lock-signal watcher");
+    }
     let spawned = std::thread::Builder::new().name("sleep-lock".into()).spawn(|| {
         note_secret(crate::lock::secret_for_this_account());
         yantrik_os::sleep_lock::supervise(yantrik_os::sleep_lock::Hooks {
