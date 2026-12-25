@@ -104,7 +104,7 @@ export component ResidentApp inherits Window {
         background: Theme.bg-surface.with-alpha(0.72);
         border-radius: 8px;
         opacity: root.list-shown ? 1 : 0;
-        animate opacity { duration: 150ms; }
+        animate opacity { duration: Theme.dur-pop; }
         accessible-role: list;
         accessible-label: "Knots of today";
         Flickable {
@@ -154,10 +154,10 @@ export component ResidentApp inherits Window {
                 Text {
                     text: root.time;
                     color: root.at-now ? Theme.amber-light : Theme.text-secondary;
-                    font-size: 64px; font-weight: 200;
+                    font-size: Theme.fs-hero * 1.5; font-weight: 200;
                     vertical-alignment: bottom;
                     accessible-role: text; accessible-label: root.time;
-                    animate color { duration: 200ms; }
+                    animate color { duration: Theme.dur-normal; }
                 }
                 Text {
                     text: root.sentence;
