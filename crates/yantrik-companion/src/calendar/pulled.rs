@@ -248,9 +248,9 @@ mod tests {
         let (events, whole) = follow_pages(pages(&[Some("b"), None], 3), MAX_PAGES).unwrap();
         assert_eq!((events, whole), (vec![0, 1, 2, 3, 4, 5], true), "two pages, followed");
         let (events, whole) = follow_pages(pages(&[Some("b"), Some("c"), None], 1), MAX_PAGES).unwrap();
+        assert_eq!((events.len(), whole), (3, true));
         let (events, whole) = follow_pages(pages(&[Some("b"), None], 3), 1).unwrap();
         assert_eq!((events.len(), whole), (3, false), "the first page had a token and no more were asked for");
-        assert_eq!((events.len(), whole), (3, true));
     }
 
     /// Ten pages and still a token: the window is not whole, and nothing more is asked for.
