@@ -1938,7 +1938,7 @@ mod tests {
         assert!(gate < first_launch, "the no-spawn gate must come before any launch");
         // And no launch for a mind goes without a seat.
         assert!(!f.contains("None, true)") && !f.contains("None, false)"), "{f}");
-        assert!(f.contains("Some((&seat, key.as_deref())), false, false)"), "a mind's launch: its seat, no raise on hand-over, no pipe");
+        assert!(f.contains("Some((&seat, key.as_deref())), false, false, false)"), "a mind's launch: its seat, no raise on hand-over, no pipe");
     }
 
     #[test]
