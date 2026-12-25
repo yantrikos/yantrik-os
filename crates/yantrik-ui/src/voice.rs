@@ -97,6 +97,15 @@ impl Voice {
         let weak = ui.as_weak();
         ui.set_lens_chat_mode(true);
         ui.set_lens_open(true);
+        if via == yantrik_say::heard::Via::Shortcut {
+            // The key works from inside any app, and the sign that the microphone is on is in the Lens: behind
+            // that app nobody saw it (541, 25 December). As Super+K comes forward. Off this thread: a process.
+            std::thread::spawn(|| {
+                if let Err(why) = crate::windows::raise_shell() {
+                    tracing::warn!(reason = %why, "listening, but the Lens could not come in front");
+                }
+            });
+        }
         if crate::private_mode::is_on() {
             crate::streaming::say(&weak, None, "desktop", "Voice is off in Private mode.");
             return;
@@ -692,6 +701,18 @@ mod tests {
         assert_eq!(src.matches("progress(ui, ticket, LISTENING").count(), 1);
         assert!(src.contains("ui.set_voice_state(PREPARING);"), "the press itself shows only that it prepares");
         assert!(!src.contains("ui.set_voice_state(LISTENING)"));
+    }
+
+    /// The key works over any app, so the Lens, where the sign is, comes in front before the microphone is asked for.
+    #[test]
+    fn the_key_brings_the_sign_that_it_listens_in_front() {
+        let src = include_str!("voice.rs").split("
+mod tests {").next().unwrap();
+        let press = &src[src.find("pub fn press(").unwrap()..];
+        let raise = press.find("crate::windows::raise_shell()").expect("the shell comes forward");
+        assert!(press[..raise].contains("if via == yantrik_say::heard::Via::Shortcut {"));
+        assert!(raise < press.find("private_mode::is_on()").unwrap(), "what is said in Private mode is seen too");
+        assert!(raise < press.find("recognize(").unwrap());
     }
 
     /// Only the shortcut's path says the key was pressed; the Lens's microphone button never does.
