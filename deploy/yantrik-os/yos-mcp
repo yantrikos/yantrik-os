@@ -42,6 +42,7 @@ import time
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY  # noqa: E402
 from yos_mcp_brief import brief  # noqa: E402
+from yos_file_tool import shell_line  # noqa: E402
 from yos_mcp_kind import facts, by_kind  # noqa: E402
 from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, web_ref  # noqa: E402
 
@@ -522,6 +523,7 @@ def os_describe_text(dirs=None):
 # `os_act`'s description and at the end of the refusal of a command from a conversation that has read
 # private state, from this one place. The names are the shell's own `files_*` actions; a test in
 # yantrik-ui fails when one is renamed. Not said for a web address or a hand-off: they are not files.
+NO_COMMAND_NEEDED = "For files you need no command. "
 FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
               "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
               "files_list, files_go. A command is for what these cannot do.")
@@ -1072,6 +1074,75 @@ AGENT_TOOLS += [
 
 AGENT_BY_NAME = {t["name"]: t for t in AGENT_TOOLS}
 
+# read_file and change_file (#1956): the Mind's plain front asks for them (YOS_MCP_FILE_TOOLS=1) and no other
+# client is offered them until they are measured. They are not a door of their own: each call becomes ONE
+# command line that runs `yos_file_tool.py` (beside this file, in the sandbox), and that line is sent through
+# `run_command` itself: the same card, grade, mode, taint, sandbox, folders and records, the same refusals.
+FILE_TOOLS_ENV = "YOS_MCP_FILE_TOOLS"
+FILE_TOOL_HELPER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "yos_file_tool.py")
+_FILE_PATH = {"type": "string", "description": "The file or folder: absolute, relative to where your last command "
+                                               "ended, or starting with ~ for the person's home."}
+_FILE_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
+FILE_TOOLS = [
+    {
+        "name": "read_file",
+        "annotations": _FILE_ANNOTATIONS,
+        "file_tool": True,
+        "description": "Read a text file by line numbers, instead of `sed -n`. Answers with numbered lines, how many "
+                       "lines the file has and which are left; a folder is listed; a file that is not text says what it "
+                       "is. At most 16 KiB. It is run as a command is, by run_command's road: the same places, the "
+                       "same card, the same answers to the person; what a command cannot read, this cannot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": _FILE_PATH,
+                "from_line": {"type": "integer", "description": "The first line to read. Default 1."},
+                "lines": {"type": "integer", "description": "How many lines. Default 200, at most 400."},
+                "cwd": {"type": "string", "description": "Where relative paths begin. Left out: where your last "
+                                                         "command ended."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "change_file",
+        "annotations": _FILE_ANNOTATIONS,
+        "file_tool": True,
+        "description": "Change a text file, or make one, instead of writing a program for it. Either `old` and `new`: "
+                       "`old` must be in the file exactly once (else it says how many matches and where; `all` changes "
+                       "every one); or `content`: the whole file, new or replaced. Missing folders are made. Line "
+                       "endings and the file's mode stay. Answers with the changed lines and three around them. It is "
+                       "run as a command is, by run_command's road: the person is asked as for a command and sees the "
+                       "path and the change; what a command cannot write, this cannot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": _FILE_PATH,
+                "old": {"type": "string", "description": "The text to replace, exactly as it is in the file."},
+                "new": {"type": "string", "description": "What takes its place (may be empty to delete)."},
+                "content": {"type": "string", "description": "The whole new file, instead of old and new."},
+                "all": {"type": "boolean", "description": "Replace every match of old, not only a single one."},
+                "cwd": {"type": "string", "description": "Where relative paths begin. Left out: where your last "
+                                                         "command ended."},
+            },
+            "required": ["path"],
+        },
+    },
+]
+FILE_TOOL_ARGS = {"read_file": ("path", "from_line", "lines"), "change_file": ("path", "old", "new", "content", "all")}
+
+
+def run_file_tool(tool, args):
+    """A file tool, as the one command it is, through `run_command`'s own road. Returns what that returns."""
+    if args.get("path") in (None, ""):
+        return policy_answer("%s needs 'path'." % tool["name"]), False, None
+    request = {k: args[k] for k in FILE_TOOL_ARGS[tool["name"]] if k in args}
+    call = {"command": shell_line(FILE_TOOL_HELPER, tool["name"], request)}
+    if args.get("cwd") not in (None, ""):
+        call["cwd"] = args["cwd"]
+    return run_agent_tool(AGENT_BY_NAME["run_command"], call)
+
+
 # What `os_act` adds when this bridge has a token, so a mind is not surprised by where its command went.
 OS_ACT_WITH_AGENT = (" As one of the person's agents, `terminal`'s `run` runs your command in a "
                      "terminal of your own in your pane (the same as run_command), not in the "
@@ -1089,7 +1160,8 @@ AGENT_WAITING = {"agent_run", "agent_run_reach", "agent_run_sealed", "agent_job"
 def offered():
     """The tools this bridge offers: the desktop's, and an agent's own when it runs as one."""
     refresh_agent_token()
-    return TOOLS + (AGENT_TOOLS if AGENT_TOKEN else [])
+    files = FILE_TOOLS if AGENT_TOKEN and os.environ.get(FILE_TOOLS_ENV) == "1" else []
+    return TOOLS + (AGENT_TOOLS + files if AGENT_TOKEN else [])
 
 
 def listing(tool):
@@ -1439,6 +1511,8 @@ def call_tool(tool, args):
     refresh_agent_token()
     if tool["name"] in AGENT_BY_NAME:
         return run_agent_tool(tool, args)
+    if tool.get("file_tool"):
+        return run_file_tool(tool, args)
     if "browser_action" in tool:
         text, is_error = run_browser_tool(tool, args)
         return text, is_error, None
@@ -2389,7 +2463,7 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
             "asked about every time, whatever the mode and whatever this conversation was allowed "
             "before: not a fault. If the person says no, do not look for another route to the "
             "same address or the same data — another command, a script, a sub-agent or the "
-            "browser is the same route. For files you need no command. %s" % (saw, app, action, FILES_DOOR))
+            "browser is the same route. %s%s" % (saw, app, action, NO_COMMAND_NEEDED, FILES_DOOR))
 
 
 def private_card_line(app, action, args=None, purpose=""):
@@ -3083,7 +3157,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             "the person could not be asked about %s.%s, and from a conversation that has read "
             "private state it is never run unasked, so nothing was run: %s. Do not look for "
             "another route to the same effect: tell them what you wanted to do and let them decide.%s"
-            % (app, action, err, " For files you need no command. " + FILES_DOOR if (app, action) in COMMANDS else "")), None
+            % (app, action, err, " " + NO_COMMAND_NEEDED + FILES_DOOR if (app, action) in COMMANDS else "")), None
     if request is None:
         return False, (
             "%s.%s is graded %s, above this session's %s ceiling, so it needs the person at the "
@@ -3422,7 +3496,12 @@ def _guard_act(args, wire=None):
         _LOCAL.go_approved = go_url(args)
     if allowed:
         return None, join(unreadable, join(asked_anyway, message)), None, grant
-    return join(unreadable, join(asked_anyway, message)), None, None, None
+    # What the person answered comes first, why they were asked after it: the Mind's loop knows a no of the person by
+    # these first words and keeps it for the whole request (`no_of` in harnesses/lib/plain_loop.py; #1956).
+    if " and said no. " in message:
+        # After a no, no word about another way to the same end.
+        asked_anyway = asked_anyway.split(NO_COMMAND_NEEDED)[0].rstrip()
+    return join(message, join(asked_anyway, unreadable)), None, None, None
 
 
 def join(prefix, text):

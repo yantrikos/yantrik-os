@@ -369,6 +369,7 @@ jobs:
           python3 deploy/yantrik-os/yos-mcp-selftest-describe-budget.py
           python3 deploy/yantrik-os/yos-mcp-selftest-fast.py
           python3 deploy/yantrik-os/yos-mcp-selftest-fast-guard.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-file-tools.py
 
       - name: The MCP bridge hands a mind its screenshot as a picture
         run: python3 deploy/yantrik-os/yos-mcp-web-selftest.py

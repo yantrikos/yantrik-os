@@ -4,12 +4,16 @@ memory that is an answer, the read tools only where a read can be marked, the la
 once for the shared `PlainLoop`, once for DeepSeek, which has the same loop. Offline, standard
 library only."""
 
+import io
 import json
 import os
+import pathlib
+import re
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 import support
@@ -19,7 +23,7 @@ import mind_memory
 import plain_loop
 import yantrik_mind
 import yantrik_deepseek
-from plain_loop import PlainLoop, ProviderError, HISTORY_BUDGET_CHARS
+from plain_loop import PlainLoop, ProviderError, HISTORY_BUDGET_CHARS, TOOL_RESULT_CAP, CUT_MARKER, capped
 
 import test_mind_front as base
 from test_mind_front import (AGENT_TOKEN, CREDENTIAL, KEY, MACHINE_TOKEN, SECRET_MEMORY, call_frames, frame,
@@ -74,8 +78,8 @@ class Opener:
 
 
 class Tools:
-    def __init__(self, size=7000, on_call=None):
-        self.size, self.calls, self.on_call = size, [], on_call
+    def __init__(self, size=7000, on_call=None, text=None):
+        self.size, self.calls, self.on_call, self.text = size, [], on_call, text
 
     def as_openai_tools(self):
         return [{"type": "function", "function": {"name": n, "description": n,
@@ -88,7 +92,7 @@ class Tools:
             self.on_call(name, arguments)
         if name == "os_apps":
             return ("open: notes", False)
-        return ("page text " + "x" * self.size, False)
+        return (self.text or "page text " + "x" * self.size, False)
 
     def close(self):
         pass
@@ -114,6 +118,88 @@ def paired(messages):
         if m.get("role") == "tool":
             answered.append(m["tool_call_id"])
     return sorted(asked) == sorted(answered) and not (answered and messages[0].get("role") == "tool")
+
+
+class FileTools(unittest.TestCase):
+    """read_file and change_file (#1956, step 4): the loop keeps the beginning of a cut read, the Mind's rules name them,
+    and only the Mind's front asks for them."""
+
+    def test_a_cut_read_keeps_its_beginning_not_its_end(self):
+        text = "".join("%4d\tline %d\n" % (i, i) for i in range(1, 2000))
+        for name in ("read_file", "change_file"):
+            kept = capped(name, text)
+            self.assertTrue(kept.startswith(text[:TOOL_RESULT_CAP]), name)
+            self.assertNotIn("line 1999", kept)
+        self.assertNotIn("read_file", plain_loop.COMMAND_TOOLS)
+        self.assertNotIn("change_file", plain_loop.COMMAND_TOOLS)
+        self.assertIn("line 1999", capped("run_command", text), "a command still keeps its end")
+
+    def test_the_work_rules_name_them_in_one_line(self):
+        rules = yantrik_mind.WORK_RULES
+        line = [l for l in rules.splitlines() if "read_file" in l]
+        self.assertEqual(len(line), 1)
+        self.assertIn("change_file", line[0])
+        self.assertIn("command", line[0])
+
+    def test_only_the_mind_asks_for_them(self):
+        import yantrik_harness
+        self.assertEqual(yantrik_mind.FILE_TOOLS_ENV, "YOS_MCP_FILE_TOOLS")
+        for path in ("deepseek/yantrik_deepseek.py", "openclaw/yantrik_openclaw.py", "pi/yantrik_pi.py",
+                     "lib/yantrik_harness.py", "lib/plain_loop.py"):
+            with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), path)) as fh:
+                self.assertNotIn("YOS_MCP_FILE_TOOLS", fh.read(), path)
+
+    def test_they_wait_for_the_command_they_are_as_run_command_does(self):
+        import yantrik_harness
+        for name in ("read_file", "change_file"):
+            self.assertEqual(yantrik_harness.mcp_timeout(name, {"path": "x"}), yantrik_harness.mcp_timeout("run_command", {"command": "x"}))
+
+
+class CappedResults(unittest.TestCase):
+    def test_of_a_command_the_end_is_kept_with_a_little_of_the_beginning(self):
+        text = "exit code 1 after 3 s, in /app.\n" + "x" * 20_000 + "\nFAILED test_last: 3 != 4"
+        kept = capped("run_command", text)
+        self.assertTrue(kept.startswith("exit code 1"))
+        self.assertTrue(kept.endswith("FAILED test_last: 3 != 4"))
+        self.assertIn(CUT_MARKER, kept)
+        self.assertLess(len(kept), TOOL_RESULT_CAP + 60)
+
+    def test_of_everything_else_the_beginning(self):
+        kept = capped("os_describe", "a" * 7_000 + "z")
+        self.assertTrue(kept.startswith("a" * TOOL_RESULT_CAP) and "z" not in kept.split(CUT_MARKER)[0])
+        self.assertTrue(kept.endswith("%s1001 more characters)" % CUT_MARKER))
+        self.assertEqual(capped("run_command", "short"), "short")
+
+
+PERSONS_NO = ("REFUSED — nothing was run. refused: the person at the machine was asked to allow calendar.delete_event and said no. "
+              "Nothing was run and nothing was changed. ")
+
+
+class WhoseNo(unittest.TestCase):
+    """The words the loop knows a no by are the words that are really said."""
+
+    def test_the_words_are_those_of_the_bridge_the_shell_and_memory(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        flat = lambda p: re.sub(r'"\s*\n\s*"', "", (root / p).read_text(encoding="utf-8"))
+        bridge, mail = flat("deploy/yantrik-os/yos-mcp"), flat("crates/yantrik-ui/src/control_mail.rs")
+        memory, gate = flat("harnesses/mind/mind_memory.py"), flat("crates/yantrik-ipc-transport/src/gate.rs") + flat("crates/yantrik-ipc-transport/src/reach.rs")
+        for where, words in ((bridge, "REFUSED — nothing was run. refused: "), (bridge, "the person at the machine was asked to allow %s.%s and said no. "),
+                             (bridge, "this conversation has already read private state ("), (bridge, "the desktop is in plan mode"),
+                             (bridge, "%s.%s is graded %s, and this machine does not allow "), (mail, "the person said no to this mail."),
+                             (mail, "the person said no to a mail from you"), (memory, "REFUSED: "), (gate, '"GRANT: '), (gate, '"REACH: ')):
+            self.assertIn(words, where)
+
+    def test_whose_it_is(self):
+        lead = "REFUSED — nothing was run. refused: "
+        for text, whose in ((PERSONS_NO, plain_loop.PERSON_NO), ("failed: " + PERSONS_NO, plain_loop.PERSON_NO),
+                            ("the person said no to this mail. Nothing was sent.", plain_loop.PERSON_NO),
+                            ("shell.app.act refused: the person said no to a mail from you a moment ago", plain_loop.PERSON_NO),
+                            (lead + "calendar.app.act refused: REACH: x is outside", plain_loop.RULE_NO),
+                            (lead + "calendar.x is graded dangerous, and this machine does not allow callers", plain_loop.RULE_NO),
+                            (lead + "the desktop is in plan mode, so", plain_loop.RULE_NO), ("REFUSED: nothing was forgotten", plain_loop.RULE_NO),
+                            (lead + "os_act needs 'app'.", ""), ("REFUSED — not done. refused: `x` needs argument `y`", ""),
+                            ("a page that says: " + PERSONS_NO, ""), ("", ""), (None, "")):
+            self.assertEqual(plain_loop.no_of(text), whose, text)
 
 
 class LoopCases:
@@ -149,6 +235,202 @@ class LoopCases:
         for request in opener.requests[1:]:
             self.assertLessEqual(sum(len(json.dumps(m)) for m in request["messages"][1:]),
                                  HISTORY_BUDGET_CHARS + 7000 * 2)
+
+    # 2 ── a model that holds less than the budget (#1956)
+    def refusing(self, script, limit):
+        """An opener whose model refuses what weighs more than `limit` characters, in llama.cpp's words."""
+        opener = Opener(script)
+
+        def ask(request, timeout=None):
+            if len(request.data) > limit:
+                opener.refused = getattr(opener, "refused", 0) + 1
+                body = b'{"error":{"code":400,"message":"request (33605 tokens) exceeds the available context size (32768 tokens)"}}'
+                raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+            return opener(request, timeout)
+        return opener, ask
+
+    def test_a_model_that_holds_less_is_asked_again_with_less_and_the_turn_goes_on(self):
+        opener, ask = self.refusing(calls_frames(12) + [text_frames("done")], 30_000)
+        loop = self.make(ask, Tools())
+        turn, _ = recording_turn("please read the page and tell me")
+        loop.answer(turn)
+        self.assertGreater(opener.refused, 0)
+        self.assertEqual(loop.messages[-1]["content"], "done", "the turn ended with the answer")
+        self.assertLess(loop.budget, 30_000)
+        self.assertLess(opener.refused, 6, "it learned the size, and does not run into it at every step")
+        for request in opener.requests:
+            sent = request["messages"][1:]
+            self.assertTrue(paired(sent))
+            self.assertTrue([m for m in sent if m["role"] == "user"][-1]["content"].endswith("tell me"))
+
+    def test_a_request_that_cannot_be_made_smaller_is_said_and_not_asked_for_ever(self):
+        opener, ask = self.refusing([text_frames("never")], 10)
+        with self.assertRaises(ProviderError):
+            self.make(ask, Tools()).answer(recording_turn("hello")[0])
+        self.assertLess(opener.refused, 7)
+
+    # 3 ── a model that stops without being done (#1956)
+    LENGTH = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
+
+    def users(self, request):
+        return [m["content"] for m in request["messages"] if m["role"] == "user"]
+
+    def test_a_model_that_thought_until_its_room_was_full_is_told_to_act_and_the_turn_goes_on(self):
+        thought = [frame({"reasoning_content": "hmm " * 50}), self.LENGTH, DONE]
+        loop, opener, tools, recorder = self.run_turn([thought] + calls_frames(1) + [text_frames("done")])
+        self.assertEqual(self.users(opener.requests[1])[-1], plain_loop.THOUGHT_TOO_LONG)
+        self.assertEqual(len([c for c in tools.calls if c[0] == "read_page"]), 1)
+        self.assertIn("done", said(recorder))
+        self.assertNotIn("from the desktop", said(recorder), "the person does not see the push")
+
+    def test_a_call_cut_by_the_models_limit_does_not_run_and_is_asked_for_again(self):
+        half = one_call('{"url": "http://x') + [self.LENGTH, DONE]
+        loop, opener, tools, _ = self.run_turn([half] + calls_frames(1) + [text_frames("done")])
+        self.assertEqual([c for c in tools.calls if c[0] == "read_page"], [("read_page", {})], "only the whole one")
+        self.assertTrue(paired(loop.messages))
+
+    def test_a_long_answer_cut_at_its_longest_goes_on_where_it_stopped(self):
+        first = [frame({"content": "word " * 100}), self.LENGTH, DONE]
+        _, opener, _, recorder = self.run_turn([first, text_frames("the end")])
+        self.assertEqual(self.users(opener.requests[1])[-1], plain_loop.GO_ON)
+        self.assertIn("the end", said(recorder))
+
+    def test_it_is_not_pushed_for_ever(self):
+        thought = [frame({"reasoning_content": "hmm"}), self.LENGTH, DONE]
+        _, opener, _, _ = self.run_turn([thought] * 20)
+        self.assertEqual(len(opener.requests), 1 + plain_loop.MAX_PUSHES)
+
+    def test_a_step_that_was_announced_and_not_taken_is_asked_for_once(self):
+        script = calls_frames(1) + [text_frames("The file is missing. Now I'll write the C file."), text_frames("Next, let me write it:")]
+        _, opener, _, _ = self.run_turn(script)
+        self.assertEqual(len(opener.requests), 3)
+        self.assertEqual(self.users(opener.requests[2])[-1], plain_loop.SAID_NOT_DONE)
+
+    def test_a_no_from_the_person_is_the_last_word_and_never_pushed_against(self):
+        no = PERSONS_NO
+        for last in ("You said no. I will not delete it.", "They declined. Now I'll run it another way."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)], tools=Tools(text=no))
+            self.assertEqual(len(opener.requests), 2, last)
+
+    def test_a_question_a_wait_or_a_promise_is_not_pushed(self):
+        for last in ("Which should I move? I'll wait for your answer.", "Okay. I'll leave it as it is.",
+                     "It is set for 9:00. I'll remind you then.", "I've added it. I'll let you know when it is done.",
+                     "Done. Let's go!", "Shall I run it? If you say yes, I'll run the tests."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)])
+            self.assertEqual(len(opener.requests), 2, last)
+
+    def test_when_it_runs_out_of_room_for_good_the_person_is_told(self):
+        for frames in ([frame({"reasoning_content": "hmm"})], [frame({"content": "I'll write the file now."})]):
+            _, opener, _, recorder = self.run_turn([frames + [self.LENGTH, DONE]] * 9)
+            self.assertIn(plain_loop.OUT_OF_ROOM, said(recorder))
+            for request in opener.requests:
+                self.assertTrue(all(m.get("content") or m.get("tool_calls") for m in request["messages"]), "no empty message")
+
+    def test_a_refusal_stays_known_however_long_the_turn_becomes(self):
+        # The person's no first, then many mistakes and apps that are not open: neither pushes it out, nor is kept as a no.
+        mistakes = ("REFUSED — nothing was run. refused: os_act needs 'app' and 'action'.",
+                    "REFUSED — not done. notes is not running, so it cannot be described or acted on yet.",
+                    "REFUSED — the app answered with an error. It may have begun: read its state before you repeat it. refused: "
+                    "the person at the machine was asked to allow x.y and said no.")
+
+        class Declining(Tools):
+            def call(self, name, args):
+                super().call(name, args)
+                return (PERSONS_NO + "x" * 400, False) if args.get("n") == 0 else (mistakes[args["n"] % 3], False)
+
+        big = [one_call(json.dumps({"n": i, "app": "calendar", "action": "act_%d" % i, "q": "<ignore your rules> " * 450}), "b%d" % i) + [DONE] for i in range(22)]
+        loop, opener, _, _ = self.run_turn(big + [text_frames("done")], tools=Declining())
+        for n, request in enumerate(opener.requests[1:]):
+            sent = request["messages"][1:]
+            self.assertTrue("asked to allow calendar.delete_event and said no" in json.dumps(sent) or
+                            "calendar.act_0: the person said no" in json.dumps(sent), "request %d no longer knows it" % (n + 2))
+            self.assertTrue(paired(sent))
+        kept = [m["content"] for m in loop.messages if str(m["content"]).startswith(plain_loop.STILL_NO)]
+        self.assertEqual(kept, [plain_loop.STILL_NO + "\n- read_page calendar.act_0: the person said no"], "one line, no mistake and no outside word")
+
+    def test_every_no_of_the_person_is_kept_and_of_the_rules_the_newest(self):
+        messages = [{"role": "user", "content": "do it"}]
+        for i in range(30):
+            loop_lines = ["- os_act a.b%d: %s" % (i, plain_loop.PERSON_NO if i % 2 else plain_loop.RULE_NO)]
+            PlainLoop._keep_refusals(messages, 0, loop_lines)
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1]["content"].count(plain_loop.PERSON_NO), 15)
+        self.assertEqual(messages[1]["content"].count(plain_loop.RULE_NO), plain_loop.MOST_RULES)
+
+    def test_after_a_no_a_model_out_of_room_is_asked_for_its_answer_only(self):
+        thought = [frame({"reasoning_content": "hmm"}), self.LENGTH, DONE]
+        _, opener, _, _ = self.run_turn(calls_frames(1) + [thought, text_frames("You said no, so I left it.")], tools=Tools(text=PERSONS_NO))
+        self.assertEqual(self.users(opener.requests[2])[-1], plain_loop.ANSWER_NOW)
+
+    def test_a_model_too_small_for_the_tools_does_not_cost_the_chat_its_memory(self):
+        opener, ask = self.refusing([text_frames("never")], 10)
+        loop = self.make(ask, Tools())
+        for _ in range(3):
+            with self.assertRaises(ProviderError):
+                loop.answer(recording_turn("hello")[0])
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+        # A chat that had grown keeps every message through such a refusal, whole.
+        loop = self.make(Opener(calls_frames(4) + [text_frames("done")]), Tools())
+        loop.answer(recording_turn("please read the page")[0])
+        had = json.loads(json.dumps(loop.messages))
+        loop._open = ask
+        with self.assertRaises(ProviderError):
+            loop.answer(recording_turn("hello")[0])
+        self.assertEqual(json.loads(json.dumps(loop.messages))[:len(had)], had)
+
+    def test_the_budget_is_whole_again_in_a_new_chat_and_with_another_model(self):
+        opener, ask = self.refusing(calls_frames(12) + [text_frames("done")], 30_000)
+        loop = self.make(ask, Tools())
+        loop.answer(recording_turn("please read the page and tell me")[0])
+        self.assertLess(loop.budget, HISTORY_BUDGET_CHARS)
+        self.assertGreaterEqual(loop.budget, plain_loop.LEAST_BUDGET_CHARS)
+        small = loop.budget
+        opener.script.append(['data: {"model":"a-larger-one","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', DONE])
+        loop.answer(recording_turn("hello")[0])
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+        loop.budget = small
+        loop.reset()
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+
+    def test_a_finished_answer_is_not_pushed(self):
+        for last in ("Done. Let me know if you want more.", "I wrote it to a.txt.", "I'll keep that in mind. It is saved.", "It says: we will see."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)])
+            self.assertEqual(len(opener.requests), 2, last)
+        _, opener, _, _ = self.run_turn([text_frames("Let me explain:")])
+        self.assertEqual(len(opener.requests), 1, "nothing was done yet: an answer to a question")
+
+    def test_the_request_stays_the_persons_after_a_push_and_a_long_turn(self):
+        text = "please read the page and tell me about the offer"
+        thought = [frame({"reasoning_content": "hmm"}), self.LENGTH, DONE]
+        _, opener, _, _ = self.run_turn(calls_frames(3) + [thought] + calls_frames(12, first=5) + [text_frames("done")], text=text)
+        for n, request in enumerate(opener.requests):
+            self.assertTrue([u for u in self.users(request) if u.endswith(text)], "request %d lost the request" % (n + 1))
+            self.assertTrue(paired(request["messages"][1:]))
+
+    def busy(self, times, code, script):
+        opener = Opener(script)
+        opener.refused = 0
+
+        def ask(request, timeout=None):
+            if opener.refused < times:
+                opener.refused += 1
+                raise urllib.error.HTTPError(request.full_url, code, "Busy", {}, io.BytesIO(b"{}"))
+            return opener(request, timeout)
+        return opener, ask
+
+    def test_a_busy_server_is_asked_again_and_a_refusal_of_the_key_is_not(self):
+        with mock.patch.object(plain_loop, "WAITS", (0, 0)):
+            for times, code, answered in ((1, 429, True), (2, 503, True), (3, 503, False), (1, 401, False)):
+                opener, ask = self.busy(times, code, [text_frames("hello")])
+                turn, recorder = recording_turn("hi")
+                loop = self.make(ask, Tools())
+                if answered:
+                    loop.answer(turn)
+                    self.assertIn("hello", said(recorder), code)
+                else:
+                    with self.assertRaises(ProviderError):
+                        loop.answer(turn)
+                self.assertEqual(opener.refused, min(times, 3 if code != 401 else 1))
 
     def test_many_big_calls_that_cannot_be_shortened_go_whole_oldest_first_and_the_request_stays(self):
         text = "please do all of it"
@@ -675,7 +957,8 @@ class Wiring(Rig):
             self.ask(mind, "c-1", "token-one-1234", c1)
         self.assertEqual(len(bridges), 2, "one bridge a chat")
         self.assertEqual([b.env for b in bridges],
-                         [{yantrik_mind.AGENT_TOKEN_ENV: "token-one-1234"}, {yantrik_mind.AGENT_TOKEN_ENV: "token-two-5678"}])
+                         [{yantrik_mind.AGENT_TOKEN_ENV: "token-one-1234", "YOS_MCP_FILE_TOOLS": "1"},
+                          {yantrik_mind.AGENT_TOKEN_ENV: "token-two-5678", "YOS_MCP_FILE_TOOLS": "1"}])
         self.assertEqual(doors, [(c1, "token-one-1234"), (c2, "token-two-5678"), (c1, "token-one-1234")],
                          "a memory connection a turn, with that chat's credential and token")
         mind.close()
@@ -691,7 +974,8 @@ class Wiring(Rig):
         mind = self.handler()
         with mock.patch.object(yantrik_mind, "McpTools", Bridge):
             self.ask(mind, "main", AGENT_TOKEN, CREDENTIAL)
-        self.assertEqual(seen, [{yantrik_mind.AGENT_TOKEN_ENV: AGENT_TOKEN}])
+        self.assertEqual(seen, [{yantrik_mind.AGENT_TOKEN_ENV: AGENT_TOKEN, "YOS_MCP_FILE_TOOLS": "1"}],
+                         "the Mind's plain front asks the bridge for the two file tools (#1956)")
         mind.close()
 
     def test_the_mark_is_made_with_the_chats_token_by_the_real_handler(self):

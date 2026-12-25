@@ -64,3 +64,14 @@ and reminders down or runs the unit into systemd's start limit. Going back is re
   journal (never the credential).
 - **Reminders** are not the Mind's to deliver: "remind me" is a calendar event with
   `reminder_minutes` 0, which the OS delivers for every mind, also after a restart.
+
+## Reading and changing files (#1956)
+
+The Mind's plain front is offered two more tools, `read_file` and `change_file`, and no other harness is
+(the front sets `YOS_MCP_FILE_TOOLS=1` for its bridge; `yos-mcp` offers them only then). They are not a door
+of their own: each call becomes one command line that runs `yos_file_tool.py` and goes through `run_command`'s
+own road, so the same sandbox, folders, card, grade, taint and records apply, and a place a command cannot
+read or write cannot be read or written by them. The request is data in a quoted here-document, never part
+of a shell line, and the card shows the tool, the path and the change as they are. The text functions
+(`read_window`, `replace_text`, `excerpt`, `read_file`, `change_file`) are in
+`deploy/yantrik-os/yos_file_tool.py`, standard library only, importable outside the desktop.
