@@ -12,6 +12,10 @@
 //!   handed over, and not in answer to a mind that asked something.
 //! * The person's words are in the conversation at once; the same words pressed again while they are
 //!   being done are done once.
+//! * A reminder or a calendar entry in one of a few exact sentences (#1971) is shown first, with Add: nothing is
+//!   written until the person's own press on that line (its button, or Enter with the composer empty). The
+//!   crate's `confirm::Pending` decides who may press, which line, and until when; this file only shows it,
+//!   puts it away (a new message, a lock, Private mode starting or ending, five minutes) and does the steps on Add.
 //! * It works in Private mode: no mind is asked. Nothing of a line is written anywhere but the Lens
 //!   transcript (never `now_line`, the hand-over or memory), in either mode.
 //! * Reading is off the UI thread and over `READING_BUDGET`, the sentence goes to the mind. The
@@ -19,7 +23,7 @@
 //! * Do Not Disturb and dark mode are the Settings toggles' own presses, never `app.act`, so no card
 //!   is raised and no grade is touched. No window, no file and no move of an event is here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -29,7 +33,8 @@ use slint::{ComponentHandle, Model, VecModel};
 use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
 use yantrik_ipc_contracts::calendar::EventsParams;
 use yantrik_say::heard;
-use yantrik_say::lane::{self, Claim, Doer, LastLine, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
+use yantrik_say::confirm::{self, Pending, Press};
+use yantrik_say::lane::{self, Claim, Doer, LastLine, Offer, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
 use yantrik_say::{library, Event, Step, World};
 
 use crate::{streaming, App, MessageData};
@@ -37,6 +42,10 @@ use crate::{streaming, App, MessageData};
 /// What a line's "Undo" carries as the message's `run`: a reserved value, never a run id (a mind's
 /// stream cannot set it: `streaming`).
 pub const UNDO_LINK: &str = "say:undo";
+
+/// What the line of a reminder or an entry shown first carries as the message's `run`: the two buttons on it
+/// (#1971). Reserved like [`UNDO_LINK`]: a mind's stream cannot set it.
+pub const CONFIRM_LINK: &str = "say:confirm";
 
 /// How long after the reading budget the shell waits for the worker before it gives the sentence to
 /// the mind itself. Only a worker that is stuck gets here: the reading gives up at the budget.
@@ -50,6 +59,15 @@ thread_local! {
     static LAST: RefCell<LastLine> = RefCell::new(LastLine::default());
     /// The words being done now: Enter again on them does nothing.
     static RUNNING: RefCell<Running> = RefCell::new(Running::default());
+    /// The one reminder or entry that is shown and not yet added (#1971). Nothing is written until the person's
+    /// own press on it.
+    static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
+    /// The words sent on by "Ask the Mind instead": they go to the mind once, and are not read as a command again.
+    static SKIP: RefCell<Option<String>> = RefCell::new(None);
+    /// Whether Private mode was on when the line was shown: a start or an end puts the line away.
+    static PRIVATE_WAS: Cell<bool> = Cell::new(false);
+    /// Looks at the open line while there is one: a lock, Private mode, or five minutes put it away. Stopped when none is open.
+    static WATCH: slint::Timer = slint::Timer::default();
 }
 
 /// What the worker tells the UI thread.
@@ -58,6 +76,8 @@ enum Msg {
     ToMind,
     /// The line to show under the person's words, and what undoes it (in order; none when nothing can).
     Line { text: String, undo: Vec<Step> },
+    /// A reminder or an entry, shown first with Add; nothing is written yet.
+    Offer { offer: Offer, said: String },
 }
 
 /// Whether a mind's last message in the conversation asks something, looking back past the desktop's own
@@ -86,6 +106,12 @@ pub fn take(
     question_open: bool,
     hand_over: impl FnOnce(Option<usize>) + 'static,
 ) -> bool {
+    // Words sent on by "Ask the Mind instead" go to the mind, once, as they were typed.
+    if SKIP.with(|s| s.borrow_mut().take_if(|words| words.as_str() == text).is_some()) {
+        return false;
+    }
+    // A new message puts away a line that was only shown.
+    put_away(ui_weak);
     let source = Source {
         origin,
         switch_on: crate::wire::settings::plain_commands(),
@@ -147,6 +173,7 @@ pub fn take(
                     line_to_mind();
                 }
                 Msg::Line { text, undo } => show(&ui, &text, undo),
+                Msg::Offer { offer, said } => show_offer(&ui, offer, &said),
             }
             line_ended();
             true
@@ -176,7 +203,7 @@ pub fn take(
 fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>) {
     // Said aloud only because the person spoke, and only by `yantrik_say::heard::aloud`'s rules.
     let by_voice = matches!(origin, Origin::Pressed(_));
-    match lane::read(said, Arc::new(ShellWorld), READING_BUDGET) {
+    match lane::read_for(origin, said, Arc::new(ShellWorld), READING_BUDGET) {
         Verdict::ToMind => {
             let _ = tx.send(Msg::ToMind);
         }
@@ -192,6 +219,12 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                 }
                 let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
                 let _ = tx.send(Msg::Line { text, undo: Vec::new() });
+            }
+        }
+        // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
+        Verdict::Confirm(offer) => {
+            if claim.act() {
+                let _ = tx.send(Msg::Offer { offer, said: own_words.to_string() });
             }
         }
         Verdict::Do(plan) => {
@@ -245,12 +278,17 @@ fn show(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>) {
 
 /// An "Undo" is for the last line only: the one before it loses its button.
 fn strip_stale_undo(ui_weak: &slint::Weak<App>) {
+    strip_link(ui_weak, UNDO_LINK);
+}
+
+/// The buttons of a line that was shown and is not open any more come off it.
+fn strip_link(ui_weak: &slint::Weak<App>, link: &str) {
     let Some(ui) = ui_weak.upgrade() else { return };
     let messages = ui.get_messages();
     let Some(model) = messages.as_any().downcast_ref::<VecModel<MessageData>>() else { return };
     for i in 0..model.row_count() {
         if let Some(mut row) = model.row_data(i) {
-            if row.run == UNDO_LINK {
+            if row.run == link {
                 row.run = "".into();
                 model.set_row_data(i, row);
             }
@@ -258,8 +296,103 @@ fn strip_stale_undo(ui_weak: &slint::Weak<App>) {
     }
 }
 
-/// The "Undo" press on a line.
+/// A reminder or an entry, shown first (#1971): the line with Add and "Ask the Mind instead". Nothing is written
+/// here or before the person's own press; the crate's `Pending` decides who may press and until when.
+fn show_offer(ui_weak: &slint::Weak<App>, offer: Offer, said: &str) {
+    strip_stale_undo(ui_weak);
+    strip_link(ui_weak, CONFIRM_LINK);
+    streaming::offer(ui_weak, None, &offer.shown, CONFIRM_LINK);
+    let Some(ui) = ui_weak.upgrade() else { return };
+    let row = ui.get_messages().row_count().saturating_sub(1) as u64;
+    // A line that was only shown has nothing to undo.
+    LAST.with(|l| l.borrow_mut().line_added(row, Vec::new()));
+    PENDING.with(|p| p.borrow_mut().open(row, said, offer, Instant::now()));
+    PRIVATE_WAS.with(|w| w.set(crate::private_mode::is_on()));
+    let weak = ui_weak.clone();
+    WATCH.with(|t| t.start(slint::TimerMode::Repeated, Duration::from_secs(2), move || {
+        watch(&weak);
+    }));
+}
+
+/// Put the open line away when the screen is locked, Private mode started or ended since it was shown, or five
+/// minutes have passed. Returns whether a line is still open.
+fn watch(ui_weak: &slint::Weak<App>) -> bool {
+    let private = crate::private_mode::is_on();
+    let changed = PRIVATE_WAS.with(|w| w.replace(private) != private);
+    let gone = PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        if crate::session_lock::lock_asked_or_up() || changed {
+            p.close();
+            true
+        } else {
+            p.expire(Instant::now())
+        }
+    });
+    if gone {
+        strip_link(ui_weak, CONFIRM_LINK);
+    }
+    let open = PENDING.with(|p| p.borrow().is_open());
+    if !open {
+        WATCH.with(|t| t.stop());
+    }
+    open
+}
+
+/// A new message was sent: a line that was only shown is put away, and nothing was written.
+fn put_away(ui_weak: &slint::Weak<App>) {
+    if PENDING.with(|p| p.borrow().is_open()) {
+        PENDING.with(|p| p.borrow_mut().close());
+        strip_link(ui_weak, CONFIRM_LINK);
+    }
+}
+
+/// Add: the person's own press on the line (its button, or Enter with the composer empty). Only these two
+/// callbacks come here; a program, a mind or a tapped card has no way to them, and `Pending` refuses anything
+/// that is not `Button` or `Enter`.
+fn add(ui_weak: &slint::Weak<App>, press: Press) {
+    let Some(ui) = ui_weak.upgrade() else { return };
+    // A lock or a change of Private mode since the line was shown has put it away.
+    if !watch(ui_weak) {
+        return;
+    }
+    let rows = ui.get_messages().row_count() as u64;
+    let got = PENDING.with(|p| p.borrow_mut().add(press, rows, Instant::now()));
+    strip_link(ui_weak, CONFIRM_LINK);
+    let Ok(offer) = got else { return };
+    let weak = ui_weak.clone();
+    let _ = std::thread::Builder::new().name("yos-say-add".into()).spawn(move || {
+        let plan = offer.plan;
+        let outcome = lane::run(&plan, &ShellDoer { ui: weak.clone() });
+        let undo = lane::undo_for(&plan, &outcome);
+        tracing::info!(steps = plan.steps.len(), done = matches!(outcome, lane::Outcome::Done { .. }), "entry added on Add, with no AI");
+        let text = lane::line(&outcome);
+        let _ = weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), &text, undo));
+    });
+}
+
+/// "Ask the Mind instead": nothing was written, and the person's words go to the mind as they were typed.
+fn ask_the_mind(ui_weak: &slint::Weak<App>) {
+    let Some(ui) = ui_weak.upgrade() else { return };
+    if !watch(ui_weak) {
+        return;
+    }
+    let rows = ui.get_messages().row_count() as u64;
+    let got = PENDING.with(|p| p.borrow_mut().ask_the_mind(Press::Button, rows, Instant::now()));
+    strip_link(ui_weak, CONFIRM_LINK);
+    let Ok(said) = got else { return };
+    SKIP.with(|s| *s.borrow_mut() = Some(said.clone()));
+    crate::turn_source::from_the_composer(|| ui.invoke_send_message(said.as_str().into()));
+    SKIP.with(|s| *s.borrow_mut() = None);
+}
+
+/// The "Undo" press on a line, and the presses on a line shown first.
 pub fn wire(ui: &App) {
+    let weak = ui.as_weak();
+    ui.on_say_add(move || add(&weak, Press::Button));
+    let weak = ui.as_weak();
+    ui.on_say_add_enter(move || add(&weak, Press::Enter { composer_empty: true }));
+    let weak = ui.as_weak();
+    ui.on_say_ask_mind(move || ask_the_mind(&weak));
     let weak = ui.as_weak();
     ui.on_say_undo(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -405,7 +538,25 @@ impl ShellDoer {
             // The Undo of an added line: Notes' own `take_back_line`, pressed as the shell's own press is
             // (`control_receipts`), never `app.act`, which refuses it to every caller.
             Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args).map(|_| Settled::default()),
+            // The Undo of an added entry: the one event that was made, and only if it is still as it was made.
+            Road::DeleteMadeEvent => shown(self.delete_made(step)),
             Road::None => Err("that is not something I do without the mind".to_string()),
+        }
+    }
+
+    /// Delete the event Add made, by the id the calendar answered with, if the calendar still holds it as it was
+    /// made (`confirm::check_undo`). One changed since is left, and the line says so.
+    fn delete_made(&self, step: &Step) -> Result<String, String> {
+        let id = step.args["id"].as_str().ok_or_else(|| "the event's id is missing".to_string())?.to_string();
+        let stored = match ServiceCalendar.get(&id) {
+            Ok(event) => Some(serde_json::to_value(event).map_err(|e| e.to_string())?),
+            Err(why) if why.to_lowercase().contains("not found") => None,
+            Err(why) => return Err(why),
+        };
+        match confirm::check_undo(&step.args, stored.as_ref()) {
+            confirm::UndoCheck::Delete(id) => ServiceCalendar.delete(&id).map(|_| String::new()),
+            confirm::UndoCheck::Changed => Err(confirm::CHANGED_SINCE.to_string()),
+            confirm::UndoCheck::Gone => Ok(String::new()),
         }
     }
 
@@ -585,7 +736,7 @@ mod tests {
     fn every_road_the_crate_names_is_done_here() {
         let code = code();
         let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
-        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::None"] {
+        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::DeleteMadeEvent", "Road::None"] {
             assert!(doer.contains(road), "{road}");
         }
     }
@@ -654,6 +805,57 @@ mod tests {
         let saved = app.find("lane::saved(step, &v)").expect("the append's answer is read");
         let accepted = app.find("Ok(v) if v[\"accepted\"].as_bool().unwrap_or(true) => Ok(v)").expect("and then it is accepted");
         assert!(saved < accepted && app.contains("failure::NOT_SAVED"));
+    }
+
+    #[test]
+    fn nothing_is_written_before_the_persons_own_press_on_the_line_and_no_one_else_can_press_it() {
+        let code = code();
+        // Showing it runs nothing: the offer arm of the worker only sends the line to the UI thread.
+        let work = code.split_once("fn work(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let offer = work.split_once("Verdict::Confirm(").unwrap().1.split_once("Verdict::Do(").unwrap().0;
+        assert!(!offer.contains("lane::run") && !offer.contains("ShellDoer") && offer.contains("Msg::Offer"));
+        let show = code.split_once("fn show_offer(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(!show.contains("lane::run") && !show.contains("ShellDoer"));
+        // The steps of an offer are run in `add` alone, after the crate's `Pending` has let the press through.
+        let add = code.split_once("fn add(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(add.contains("p.borrow_mut().add(press, rows, Instant::now())") && add.contains("let Ok(offer) = got else { return };"));
+        assert!(add.find("let Ok(offer) = got").unwrap() < add.find("lane::run(&plan").unwrap());
+        assert_eq!(code.matches("lane::run(&plan").count(), 2, "the worker's own plans, and Add");
+        // `add` is private and has two ways in, both the person's: the line's button and Enter on an empty composer.
+        // Nothing here makes `Press::Outside`, the press the crate refuses.
+        assert!(!code.contains("pub fn add(") && !code.contains("pub fn ask_the_mind("));
+        assert_eq!(code.matches("add(&weak, Press::").count(), 2);
+        assert!(code.contains("ui.on_say_add(move || add(&weak, Press::Button))"));
+        assert!(code.contains("ui.on_say_add_enter(move || add(&weak, Press::Enter { composer_empty: true }))"));
+        assert!(!code.contains("Press::Outside"));
+        // A mind's stream cannot put the buttons on its own bubble.
+        assert!(include_str!("streaming.rs").contains("r == crate::say_lane::CONFIRM_LINK"));
+    }
+
+    #[test]
+    fn a_line_shown_first_is_put_away_by_a_new_message_a_lock_private_mode_and_five_minutes() {
+        let code = code();
+        let take = code.split_once("pub fn take(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(take.contains("put_away(ui_weak)"), "a new message");
+        let watch = code.split_once("fn watch(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(watch.contains("session_lock::lock_asked_or_up()") && watch.contains("private_mode::is_on()") && watch.contains(".expire(Instant::now())"));
+        // Pressing looks first, so a line a lock or Private mode should have put away is gone before it is used.
+        for press in ["fn add(", "fn ask_the_mind("] {
+            let body = code.split_once(press).unwrap().1.split_once("\n}\n").unwrap().0;
+            assert!(body.contains("if !watch(ui_weak)"), "{press}");
+        }
+        // "Ask the Mind instead" writes nothing and sends no step.
+        let ask = code.split_once("fn ask_the_mind(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(!ask.contains("lane::run") && !ask.contains("ShellDoer"));
+    }
+
+    #[test]
+    fn the_undo_of_an_entry_deletes_only_the_unchanged_event_that_was_made() {
+        let code = code();
+        let delete = code.split_once("fn delete_made(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(delete.contains("confirm::check_undo(&step.args, stored.as_ref())"));
+        assert_eq!(code.matches(".delete(").count(), 1, "one delete, in that function");
+        assert!(delete.contains("confirm::UndoCheck::Changed => Err(confirm::CHANGED_SINCE.to_string())"));
     }
 
     #[test]

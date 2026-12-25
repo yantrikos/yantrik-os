@@ -224,6 +224,7 @@ export component DesktopScreen inherits Rectangle {
     // Callbacks
     callback send-message(string);
     callback typed-message(string);
+    callback say-add-enter();
     in property <bool> voice-active;
     in property <int> voice-state;
     in property <string> voice-transcribed;
@@ -729,6 +730,7 @@ export component DesktopScreen inherits Rectangle {
         }
         send-message(text) => { root.send-message(text); }
         typed-message(text) => { root.typed-message(text); }
+        say-add-enter => { root.say-add-enter(); }
         voice-active: root.voice-active;
         voice-state: root.voice-state;
         voice-transcribed: root.voice-transcribed;

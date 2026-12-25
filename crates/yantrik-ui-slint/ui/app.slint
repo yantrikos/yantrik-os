@@ -759,6 +759,9 @@ export component App inherits Window {
     callback toggle-resident();
     // "Undo" under a plain command's line (#1931)
     callback say-undo();
+    // "Add" and "Ask the Mind instead" on a reminder or an entry shown first (#1971). Only the person's own press.
+    callback say-add();
+    callback say-ask-mind();
 
     // Focus mode (Workspace Morph)
     in-out property <bool> focus-mode: false;
@@ -1522,6 +1525,8 @@ export component App inherits Window {
     callback send-message(string);
     // The composer's own Enter (#1931).
     callback typed-message(string);
+    // Enter with nothing typed: "Add" on the open line for a reminder or an entry (#1971).
+    callback say-add-enter();
     callback mic-pressed();
     callback navigate(int);
     // A screen's × was pressed: it leaves the dock (#1591). Going home does not.
@@ -1900,6 +1905,10 @@ export component App inherits Window {
                     root.mind-private-chosen(false);
                 } else if run == "say:undo" {
                     root.say-undo();
+                } else if run == "say:add" {
+                    root.say-add();
+                } else if run == "say:ask" {
+                    root.say-ask-mind();
                 } else {
                     AgentsState.show-agent(run);
                 }
@@ -1972,6 +1981,7 @@ export component App inherits Window {
             // Callbacks
             send-message(text) => { root.send-message(text); }
             typed-message(text) => { root.typed-message(text); }
+            say-add-enter => { root.say-add-enter(); }
             voice-active: root.voice-active;
             voice-state: root.voice-state;
             voice-transcribed: root.voice-transcribed;

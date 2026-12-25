@@ -34,6 +34,8 @@ export component ComposerField inherits Rectangle {
     out property <length> visible-height: flick.height;
 
     callback send(string);
+    // Enter with nothing typed: not a message. The desktop's own line may take it as "Add" (#1971).
+    callback empty-enter();
     callback escape();
 
     public function focus-input() { input.focus(); }
@@ -93,6 +95,8 @@ export component ComposerField inherits Rectangle {
                 if (event.text == Key.Return && !event.modifiers.shift) {
                     if (self.text != "") {
                         root.send(self.text);
+                    } else {
+                        root.empty-enter();
                     }
                     return accept;
                 }

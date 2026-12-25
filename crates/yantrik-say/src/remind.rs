@@ -410,15 +410,11 @@ fn day_short(date: NaiveDate, now: NaiveDate) -> String {
     }
 }
 
-/// Whether the words have the shape of one of the sentences at all, found without reading the machine: the shell
-/// asks this on the UI thread. `true` is only "worth reading the machine for".
+/// Whether the words are one of the sentences, found without reading the machine: the shell asks this on the UI
+/// thread, so an ordinary message to a mind is not delayed by a hop. `true` is only "worth reading the machine for"
+/// (the day may still turn out to be one that is not taken).
 pub fn shape(words: &[Word]) -> bool {
-    let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
-    match low.as_slice() {
-        ["remind", "me", _, ..] => true,
-        [first @ ("add" | "put"), rest @ ..] => rest.windows(3).any(|w| w[1] == "my" && w[2] == "calendar" && w[0] == if *first == "add" { "to" } else { "in" }),
-        _ => false,
-    }
+    sentence(words).is_some()
 }
 
 /// What the sentence comes to: a line to confirm, or `None` when it is not one of these sentences.
