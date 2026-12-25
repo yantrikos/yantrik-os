@@ -258,17 +258,18 @@ fn city_field(
     let before = shots.draw();
     shots.type_text("tok");
     let after = shots.draw();
-    let lowest = before
-        .as_slice()
-        .iter()
-        .zip(after.as_slice())
-        .enumerate()
-        .filter(|(_, (a, b))| a != b)
-        .map(|(i, _)| i as u32 / width)
-        .max()
-        .expect("typing drew a list");
-    // The list's one row ends 4px above its frame's bottom edge; its middle is 17px higher.
-    click(window, width as f32 / 2.0, lowest as f32 - 21.0);
+    // The picked row is drawn in the accent glow: a run of that colour down a column between the
+    // row's name and its "Enter" is the row, and a click on its middle takes it. (The card is
+    // centred, so everything moved when the list opened; the picture is the only fixed point.)
+    let _ = before;
+    let column = (width / 2 + 60) as usize;
+    let glow = |y: usize| {
+        let p = after.as_slice()[y * width as usize + column];
+        (30..=70).contains(&p.r) && (70..=130).contains(&p.b) && p.b as i32 - p.r as i32 >= 30
+    };
+    let start = (0..height as usize).find(|&y| glow(y) && glow(y + 8)).expect("the picked row is drawn");
+    let end = (start..height as usize).find(|&y| !glow(y)).unwrap();
+    click(window, width as f32 / 2.0, (start + end) as f32 / 2.0);
     shots.draw();
     assert_eq!(ui.get_timezone(), "Asia/Tokyo", "{at}: a click on the match takes it");
     assert!(!ui.get_timezone_editing());
