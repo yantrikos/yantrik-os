@@ -3797,6 +3797,29 @@ export component App inherits Window {
             cells: root.alt-tab-cells;
             selected: root.alt-tab-selected;
             status: root.alt-tab-status;
+            clock: root.clock-text;
+            date: root.date-text;
+            private-mode: root.private-mode;
+            // Open through the same hooks as the dock. The overlay coordinator
+            // retires the switcher without restoring the previous window on top.
+            shortcut(id) => {
+                if (id == "apps" || id == "lens") {
+                    if (root.current-screen != 1) {
+                        root.current-screen = 1;
+                        root.navigate(1);
+                    }
+                    if (id == "apps") {
+                        root.app-grid-open = true;
+                    } else {
+                        root.lens-open = true;
+                        root.open-lens();
+                    }
+                } else if (id == "changes") {
+                    root.changes-open = true;
+                } else if (id == "keys") {
+                    root.cheat-sheet-open = true;
+                }
+            }
             page: root.alt-tab-page;
             pages: root.alt-tab-pages;
             navigate(direction, columns) => { root.alt-tab-navigate(direction, columns); }

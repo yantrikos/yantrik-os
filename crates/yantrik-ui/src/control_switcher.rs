@@ -727,7 +727,10 @@ mod tests {
         let card = include_str!("../../yantrik-ui-slint/ui/components/alt_tab.slint");
         let code: String = card.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
         assert!(!code.contains("Preview unavailable") && !code.contains("plate"), "no preview text and no plate");
-        assert!(code.contains("AppTile {") && code.contains("size: Theme.sw-tile;"), "the kit's tile, not a copy of it");
+        assert!(
+            code.contains("AppTile {") && code.contains("size: root.compact ? Theme.h-compact : Theme.sw-tile;"),
+            "the kit's tile at the compact height on short screens and full size elsewhere"
+        );
         assert!(code.contains("root.selected ? Theme.accent"), "the selected cell is ringed in the accent");
         let theme = include_str!("../../yantrik-design-tokens/slint/theme.slint");
         let token = |name: &str| -> f32 {

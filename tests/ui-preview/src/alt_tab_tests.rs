@@ -86,18 +86,20 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32) -> 
     let behind = draw();
 
     // The card as alt_tab.slint lays it out: at most 640 wide (Theme.sw-card-max-w), cells at most
-    // 144 wide and 116 tall (sw-cell-w, sw-cell-h) and 12 apart, the 48px tile 12 below a cell's
-    // top, and a pager row a compact icon button high (Theme.h-compact, 28). No plate under it.
+    // 144 wide and 116 tall, 12 apart. Reserve both 32px bars and leave a margin
+    // on short screens. A compact row can omit the icon but must keep its hit target.
     let cols = if width < 560 { 2 } else if width < 760 { 3 } else { 4 };
     let card_w = (width as f32 - 64.0).min(640.0);
     let card_x = (width as f32 - card_w) / 2.0;
     let cell_w = 144f32.min((card_w - 32.0 - (cols as f32 - 1.0) * 12.0) / cols as f32);
-    let cell_h = 116.0;
     let grid_w = cols as f32 * cell_w + (cols as f32 - 1.0) * 12.0;
     let x0 = card_x + (card_w - grid_w) / 2.0;
     let rows = (8 + cols - 1) / cols;
-    let card_h = 16.0 + rows as f32 * cell_h + (rows as f32 - 1.0) * 12.0 + 12.0 + 28.0 + 16.0;
-    let y0 = (height as f32 - card_h) / 2.0 + 16.0;
+    let chrome = 2.0 * (16.0 + 32.0 + 12.0) + (rows as f32 - 1.0) * 12.0;
+    let cell_h = ((height as f32 - 16.0 - chrome) / rows as f32).floor().min(116.0);
+    let card_h = chrome + rows as f32 * cell_h;
+    let top = ((height as f32 - card_h) / 2.0).round();
+    let y0 = top + 60.0;
     let at = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>, x: f32, y: f32| img.as_slice()[y as usize * width as usize + x as usize];
 
     // ── 8 windows: one page, the previous window (index 1) selected ───────────────────────────
@@ -111,9 +113,11 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32) -> 
     assert_eq!(at(&behind, card_x - 3.0, mid), at(&one_page, card_x - 3.0, mid), "the card is no wider than 640");
     // Cell 0 is Terminal: its tile is Terminal's green (AppColor.tile-green, lit from above in the
     // pre-rendered art, so a strong green rather than one exact value), above the glyph.
-    let tile = at(&one_page, x0 + cell_w / 2.0, y0 + 12.0 + 5.0);
-    let low = tile.r.min(tile.b);
-    assert!(tile.g > tile.r && tile.g > tile.b && tile.g - low > 60, "cell 0 wears Terminal's green tile, not a grey box: {tile:?}");
+    if cell_h == 116.0 {
+        let tile = at(&one_page, x0 + cell_w / 2.0, y0 + 12.0 + 5.0);
+        let low = tile.r.min(tile.b);
+        assert!(tile.g > tile.r && tile.g > tile.b && tile.g - low > 60, "cell 0 wears Terminal's green tile, not a grey box: {tile:?}");
+    }
     // Cell 1 is selected: ringed (its edge is not cell 0's hairline) and raised (its fill is not).
     let x1 = x0 + cell_w + 12.0;
     assert_ne!(at(&one_page, x1 + 0.5, mid), at(&one_page, x0 + 0.5, mid), "the selected cell has the accent ring");
@@ -164,7 +168,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32) -> 
     // The page arrows are the kit's icon buttons, which take the keyboard focus when clicked. The
     // card's keys must still work afterwards, or a click on "next page" would leave Escape dead.
     log.borrow_mut().clear();
-    let (px, py) = (card_x + card_w - 16.0 - 14.0, y0 - 16.0 + card_h - 16.0 - 14.0); // the "next page" button's centre
+    let (px, py) = (card_x + card_w - 16.0 - 40.0 - 16.0, top + 32.0); // the "next page" button's centre
     click(w, px, py);
     draw();
     assert!(log.borrow().iter().any(|e| e == &format!("navigate:page-next:{cols}")), "the next-page arrow pages: {:?}", log.borrow());
@@ -172,5 +176,30 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32) -> 
     key(w, Key::Escape.into());
     draw();
     assert_eq!(*log.borrow(), ["cancel"], "Escape still reaches the card after a click on a page arrow");
+    log.borrow_mut().clear();
+    click(w, px + 40.0, py);
+    draw();
+    assert_eq!(*log.borrow(), ["cancel"], "the header closes without activating");
+
+    // The bottom row, including its final window and shortcuts, stays reachable
+    // even on the four-row layout. Production overlay coordination lives in Rust.
+    log.borrow_mut().clear();
+    let last_x = cx + (7 % cols) as f32 * (cell_w + 12.0);
+    let last_y = cy + (rows - 1) as f32 * (cell_h + 12.0);
+    click(w, last_x, last_y);
+    draw();
+    assert!(log.borrow().iter().any(|e| e == "activate:7"), "last window is reachable");
+    let action_w = (card_w - 32.0 - 3.0 * 8.0) / 4.0;
+    for i in 0..4 {
+        click(w, card_x + 16.0 + action_w / 2.0 + i as f32 * (action_w + 8.0), top + card_h - 32.0);
+        draw();
+        let open = [ui.get_app_grid_open(), ui.get_lens_open(), ui.get_changes_open(), ui.get_cheat_sheet_open()];
+        assert!(open[i] && open.iter().filter(|&&v| v).count() == 1, "overview action {i} opens its own surface");
+        ui.set_app_grid_open(false);
+        ui.set_lens_open(false);
+        ui.set_changes_open(false);
+        ui.set_cheat_sheet_open(false);
+        draw();
+    }
     Ok(())
 }
