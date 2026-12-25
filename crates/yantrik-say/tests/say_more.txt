@@ -1,0 +1,428 @@
+# #1987: the sentences of `say_more.rs`. `= sentence => code` is taken, `- sentence` is not (see the file for the codes).
+# Fixed world: Thursday 24 December 2026, 10:00; volume 55, brightness 50, nothing muted, quiet or dark.
+# Taken, then the near misses; then the sentences that depend on what else the machine holds.
+# ---- taken
+= turn up the volume => vol 65
+= turn down the volume => vol 45
+= louder => vol 65
+= quieter => vol 45
+= raise the volume => vol 65
+= lower the volume => vol 45
+= volume to 30 => vol 30
+= set volume to 30 => vol 30
+= turn the volume to 30 => vol 30
+= set volume to thirty percent => vol 30
+= volume to 40% => vol 40
+= set the volume to 40 percent => vol 40
+= turn the volume to forty five => vol 45
+= max volume => vol 100
+= mute => mute
+= unmute => unmute
+= mute sound => mute
+= please turn up the volume => vol 65
+= can you mute => mute
+= could you please lower the volume => vol 45
+= Mute. => mute
+= TURN UP THE VOLUME => vol 65
+= hey yantrik, unmute => unmute
+= Louder! => vol 65
+= set volume to 100 => vol 100
+= volume to 5 => vol 5
+= raise the volume please => vol 65
+= turn the volume to 100 percent => vol 100
+= turn up the brightness => bri 60
+= turn down the brightness => bri 40
+= make the screen brighter => bri 60
+= make the screen darker => bri 40
+= dim the screen => bri 40
+= brightness to 70 => bri 70
+= set brightness to 70 => bri 70
+= set brightness to 70% => bri 70
+= set brightness to seventy percent => bri 70
+= brightness to 100 => bri 100
+= please dim the screen => bri 40
+= Make the screen brighter. => bri 60
+= brightness to forty => bri 40
+= turn the brightness up => bri 60
+= turn the brightness down => bri 40
+= set brightness to 11 => bri 11
+= lock => lock
+= lock screen => lock
+= lock it => lock
+= Lock. => lock
+= please lock => lock
+= could you lock screen => lock
+= do not disturb => dnd on
+= do not disturb on => dnd on
+= do not disturb off => dnd off
+= dnd on => dnd on
+= dnd off => dnd off
+= enable do not disturb => dnd on
+= disable do not disturb => dnd off
+= enable dnd => dnd on
+= disable dnd => dnd off
+= Do Not Disturb => dnd on
+= please do not disturb off => dnd off
+= dark mode => dark on
+= light mode => dark off
+= dark mode on => dark on
+= dark mode off => dark off
+= enable dark mode => dark on
+= disable dark mode => dark off
+= Dark Mode! => dark on
+= please dark mode => dark on
+= open my notes => open notes Notes
+= open the notes app => open notes Notes
+= open notes app => open notes Notes
+= launch notes => open notes Notes
+= start calendar => open calendar Calendar
+= show files => open files Files
+= show me my calendar => open calendar Calendar
+= open my music player => open music Music Player
+= launch music player => open music Music Player
+= open the music player app => open music Music Player
+= show me my weather => open weather Weather
+= Open My Terminal => open terminal Terminal
+= please launch editor => open editor Editor
+= start terminal => open terminal Terminal
+= show weather => open weather Weather
+= open editor app => open editor Editor
+= what's on friday => tell Tomorrow:¶13:00 Lunch with Ravi¶From your calendar
+= whats on friday => tell Tomorrow:¶13:00 Lunch with Ravi¶From your calendar
+= what's on tomorrow => tell Tomorrow:¶13:00 Lunch with Ravi¶From your calendar
+= what do i have friday => tell Tomorrow:¶13:00 Lunch with Ravi¶From your calendar
+= what do i have tomorrow => tell Tomorrow:¶13:00 Lunch with Ravi¶From your calendar
+= what do i have on friday => tell Tomorrow:¶13:00 Lunch with Ravi¶From your calendar
+= what's on today => tell Today:¶09:00 Standup¶15:00 Planning¶From your calendar
+= what's on monday => tell Monday 28 December:¶10:00 Team sync¶14:00 Team sync¶From your calendar
+= what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶From your calendar
+= what's on saturday => tell Saturday 26 December: nothing in your calendar.¶From your calendar
+= what's on wednesday => tell Wednesday 30 December:¶All day: Market day¶From your calendar
+= what's on this week => tell This week:¶Today: 09:00 Standup, 15:00 Planning¶Tomorrow: 13:00 Lunch with Ravi¶From your calendar
+= what's next => tell Next: Today 15:00 Planning¶From your calendar
+= whats next => tell Next: Today 15:00 Planning¶From your calendar
+= am i free saturday at 3 pm => tell Yes: nothing in your calendar on Saturday 26 December.¶From your calendar
+= am i free sunday at 9:30 am => tell Yes: nothing in your calendar on Sunday 27 December.¶From your calendar
+= am i free saturday at 15:00 => tell Yes: nothing in your calendar on Saturday 26 December.¶From your calendar
+= am i free friday at 1 pm => tell No: 13:00 Lunch with Ravi¶From your calendar
+= am i free monday at 10 am => tell No: 10:00 Team sync¶From your calendar
+= am i free friday at 13:00 => tell No: 13:00 Lunch with Ravi¶From your calendar
+= when is dentist => tell Dentist: Tuesday 29 December 09:00¶From your calendar
+= when is Lunch with Ravi => tell Lunch with Ravi: Tomorrow 13:00¶From your calendar
+= when is market day => tell Market day: Wednesday 30 December, all day¶From your calendar
+= when is team sync => tell Team sync: Monday 28 December 10:00¶Team sync: Monday 28 December 14:00¶From your calendar
+= when is planning => tell Planning: Today 15:00¶From your calendar
+= what time is it => tell It's 10:00 on Thursday 24 December · This computer's clock
+= what time is it! => tell It's 10:00 on Thursday 24 December · This computer's clock
+= what's the date => tell Thursday 24 December 2026 · This computer's clock
+= whats the date => tell Thursday 24 December 2026 · This computer's clock
+= what day is 25 december => tell Friday 25 December 2026 · This computer's clock
+= what day is december 25 => tell Friday 25 December 2026 · This computer's clock
+= what day is 1 january 2027 => tell Friday 1 January 2027 · This computer's clock
+= what day is 2027-01-01 => tell Friday 1 January 2027 · This computer's clock
+= what day is 4 july 2026 => tell Saturday 4 July 2026 · This computer's clock
+= how many days until 1 january => tell 8 days until Friday 1 January 2027 · This computer's clock
+= how many days until 25 december => tell 1 day until Friday 25 December 2026 · This computer's clock
+= how many days until 24 december => tell That is today, Thursday 24 December 2026 · This computer's clock
+= how many days until 1 march 2027 => tell 67 days until Monday 1 March 2027 · This computer's clock
+= 12 * 7 => tell 12 * 7 = 84 · Worked out on this computer
+= 18% of 240 => tell 18% of 240 = 43.2 · Worked out on this computer
+= 240 + 18% => tell 240 + 18% = 283.2 · Worked out on this computer
+= 1200 / 4 => tell 1200 / 4 = 300 · Worked out on this computer
+= 0.5 * 4 => tell 0.5 * 4 = 2 · Worked out on this computer
+= 1.5 + 2.5 => tell 1.5 + 2.5 = 4 · Worked out on this computer
+= 7 / 2 => tell 7 / 2 = 3.5 · Worked out on this computer
+= 100 + 5% => tell 100 + 5% = 105 · Worked out on this computer
+= 2.5% of 80 => tell 2.5% of 80 = 2 · Worked out on this computer
+= 240 + 18 => tell 240 + 18 = 258 · Worked out on this computer
+= 1200 / 8 => tell 1200 / 8 = 150 · Worked out on this computer
+= 3 * 0.1 => tell 3 * 0.1 = 0.3 · Worked out on this computer
+= 0.1 + 0.2 => tell 0.1 + 0.2 = 0.3 · Worked out on this computer
+= 50% of 50 => tell 50% of 50 = 25 · Worked out on this computer
+= 12 * 7. => tell 12 * 7 = 84 · Worked out on this computer
+# ---- near misses
+- turn up the volume a bit
+- turn up the volume in five minutes
+- turn up the volume for Ravi
+- turn up the volume and mute
+- louder and quieter
+- much louder
+- a bit louder
+- louder later
+- louder until 5
+- mute until 5
+- mute for an hour
+- mute the mic
+- mute microphone
+- mute Ravi
+- mute and lock
+- mute notifications
+- mute tomorrow
+- mute in five minutes
+- unmute the mic
+- unmute later
+- turn it up
+- turn it down
+- turn it off
+- how do i mute
+- how do i lock the screen
+- how do i turn up the volume
+- what does dnd do
+- what is dark mode
+- is dark mode on
+- can you mute?
+- why is it so loud
+- don't lock
+- do not lock
+- don't mute
+- do not mute
+- never mute
+- dont mute
+- unlock
+- unlock screen
+- lock my phone
+- lock the door
+- lock screen in five minutes
+- lock it and go
+- lock it down
+- lock it for Ravi
+- lock the screen at 5 pm
+- do not disturb me
+- do not disturb until 5
+- do not disturb for an hour
+- dnd
+- dnd until noon
+- dnd for Ravi
+- dark mode for the editor
+- dark mode at 8
+- dark mode tomorrow
+- light mode tomorrow
+- enable dark mode at night
+- disable
+- enable
+- enable lock
+- disable mute
+- turn on dark
+- make it dark
+- make the screen dark
+- dim the lights
+- dim the screen a bit
+- dim the screen for an hour
+- set volume to 101
+- volume to 3
+- volume to
+- set volume
+- volume to 30 and mute
+- turn the volume to 30 and 40
+- turn the volume to 200
+- set volume to -5
+- set volume to 3.5
+- max volume please now
+- max volume for the party
+- maximum volume
+- volume max
+- brightness to 5
+- brightness to 10
+- brightness to 0
+- set brightness to 101
+- brightness to
+- turn up the brightness a lot
+- make the screen brighter tomorrow
+- make the screen red
+- make the screen brighter and lock
+- "mute"
+- say "mute"
+- mute "sound"
+- he said "lock"
+- “lock screen”
+- silenciar
+- bloquear
+- monter le volume
+- lautstärke erhöhen
+- stumm
+- ミュート
+- mach lauter
+- sperren
+- bloquear la pantalla
+- activar no molestar
+- baja el volumen
+- 音量を上げて
+- open my notes and files
+- open my note
+- open my notes in a new window
+- open the notes app and add milk
+- launch rockets
+- start the engine
+- show me my photos
+- launch photos
+- show weather tomorrow
+- open my calendar tomorrow
+- open my notes for Ravi
+- start notes later
+- open my
+- open files and terminal
+- launch notes and calendar
+- show files then terminal
+- open the app notes
+- start calendar in five minutes
+- show me
+- show me my notes and calendar
+- open my notes app please now
+- start
+- launch
+- show
+- open the notes app now
+- open my notes app tomorrow
+- show me my notes app and files
+- what's on
+- what's on thursday
+- what's on next friday
+- what's on friday at 3
+- what's on friday and saturday
+- what's on friday for Ravi
+- what's on friday?
+- what's on my calendar?
+- what's on the 25th
+- what's on christmas
+- what do i have
+- what do i have to do
+- what do i have on my plate
+- what do i have in my notes
+- what do i have today and tomorrow
+- what's on this month
+- what's on next week
+- what's on this weekend
+- what's next week
+- what's next on my list
+- what's next for the project
+- what's next?
+- what's next and then lock
+- am i free friday
+- am i free friday at 3 pm
+- am i free friday at 3
+- am i free tonight
+- am i free at 3 pm
+- am i free monday at 11 am
+- am i free friday at 25:00
+- am i free friday at 3 pm for lunch
+- am i free friday at 1
+- am i free next friday at 3 pm
+- am i free thursday at 3 pm
+- when is the dentist
+- when is dentis
+- when is lunch
+- when is market
+- when is christmas
+- when is my flight
+- when is team
+- when is dentist and lunch
+- when is dentist?
+- when is dentist tomorrow
+- what time is it in tokyo
+- what time is it there
+- what time is it in five minutes
+- what time is it now
+- what time is it?
+- what's the date tomorrow
+- what's the date of easter
+- what's the date today
+- what day is it
+- what day is it today
+- what day is 30 february
+- what day is 25
+- what day is friday
+- what day is 25 12
+- what day is christmas
+- what day is 25 december and 26 december
+- how many days until christmas
+- how many days until friday
+- how many days until 1 january 2026
+- how many days until 30 february
+- how many days until
+- how many days until 25 december in five years
+- 12*7
+- 12 x 7
+- 12 * seven
+- 12 * 7 * 2
+- sqrt 16
+- 2 ^ 3
+- 10 / 3
+- 10 / 0
+- 5 / 0
+- 12/25
+- 12 / 25
+- 2026-12-25
+- 555 - 1234
+- 555-1234
+- +1 555 1234
+- $12 * 7
+- 12 usd * 7
+- 5 km * 3
+- 12 * 7 =
+- 12 * 7?
+- 1,200 / 4
+- 1e3 * 2
+- 0x10 * 2
+- 18% off 240
+- 18% of
+- of 240
+- 18% of 240 dollars
+- 3.14.15 * 2
+- 99999999999999999999 * 99999999999999999999
+- 1 + 1 and then lock
+- 12 * 7 and 12 * 8
+- what is 12 * 7
+- calculate 12 * 7
+- 12 * 7 please do
+- 12 + + 7
+- - 5 + 3
+- 5 - 3
+- 12 - 25
+- 25 / 12
+- 1 / 12
+# ---- the conversation: `turn it up` only right after a volume line
+volume_line: yes
+= turn it up => vol 65
+= turn it down => vol 45
+= Turn it up! => vol 65
+- turn it up a bit
+- turn it up and lock
+- turn it off
+- turn it on
+- turn it
+volume_line: no
+- turn it up
+- turn it down
+# ---- a note or an event with the name of a command: the mind is asked
+notes: Dark mode | Trip
+- dark mode
+= light mode => dark off
+= lock => lock
+notes: Lock | Trip
+- lock
+= dark mode => dark on
+notes: Mute | Louder
+- mute
+- louder
+= quieter => vol 45
+notes: do not disturb | Trip
+- do not disturb
+= dnd on => dnd on
+notes: 12 * 7 | Trip
+- 12 * 7
+= 18% of 240 => tell 18% of 240 = 43.2 · Worked out on this computer
+notes: Lock screen
+- lock screen
+= lock => lock
+notes: Open my notes
+= open my notes => open notes Notes
+reset:
+extra_event: Dark mode
+- dark mode
+extra_event: Lock
+- lock
+= light mode => dark off
+extra_event: Do not disturb
+- do not disturb
+= dnd off => dnd off
+reset:

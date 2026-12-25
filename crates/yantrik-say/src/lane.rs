@@ -234,6 +234,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Ask(q) => Verdict::Ask(q),
+            Answer::Tell(text) => Verdict::Say(text),
             Answer::Do { steps, done, undo } => {
                 // One step with no road and nothing is started: the whole sentence is the mind's. An undo
                 // with a step that has no road is no undo at all: a half of one would put back half.

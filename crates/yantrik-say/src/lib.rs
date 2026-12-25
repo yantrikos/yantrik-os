@@ -59,6 +59,9 @@ pub enum Answer {
     /// said after, and `undo` what takes back exactly the event that was made (by the id the calendar answered
     /// with, see [`MADE`]).
     Confirm { shown: String, detail: String, steps: Vec<Step>, done: String, undo: Vec<Step> },
+    /// A reading from this computer, said at once (#1987): nothing is changed, so there is no Undo. The text
+    /// says where it is from.
+    Tell(String),
     /// For the mind.
     NotMine,
 }
@@ -118,6 +121,10 @@ pub trait World {
     /// The screen's brightness now, 0 to 100.
     fn brightness(&self) -> Option<i64> {
         None
+    }
+    /// Whether the last line of this conversation was a volume line of this lane ("turn it up" is only that).
+    fn volume_line_before(&self) -> bool {
+        false
     }
     /// Whether Do Not Disturb is on now.
     fn quiet(&self) -> Option<bool> {
