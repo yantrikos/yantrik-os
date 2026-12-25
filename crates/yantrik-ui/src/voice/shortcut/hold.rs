@@ -26,8 +26,9 @@ pub enum Input {
     /// The wait after the down of `since` ran out with the key still down as far as this thread knows.
     /// Without `may_start` it ran out far too late (this thread stood still) and the hold is over.
     Waited { since: u32, may_start: bool },
-    /// The hold cannot go on (the session locked, privacy came on): nothing more of it counts.
-    Lost,
+    /// The hold that went down at `since` cannot go on (the session locked, privacy came on, or another listening
+    /// began): nothing more of it counts.
+    Lost { since: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,10 +36,11 @@ pub enum Do {
     Nothing,
     /// Wait [`TAP_MS`], then say `Waited` for this down.
     Wait,
-    Start,
-    End,
-    /// The up showed a hold of [`TAP_MS`] or more before the wait said so: start, then end.
-    StartThenEnd,
+    /// Listen: `held`, until the key comes up; else until quiet.
+    Start { held: bool },
+    /// The key came up after a listening began with it down. Under [`TAP_MS`] (the wait ran out a little before the
+    /// compositor's clock did) it was a tap, and `heard::step` lets it go on until quiet.
+    End { held_ms: u32 },
 }
 
 pub fn step(hold: Hold, input: Input) -> (Hold, Do) {
@@ -48,30 +50,19 @@ pub fn step(hold: Hold, input: Input) -> (Hold, Do) {
         (Hold::Down { .. }, Input::Down { .. }) => (hold, Do::Nothing),
         (Hold::Down { since, listening: false }, Input::Waited { since: waited, may_start }) if waited == since => {
             if may_start {
-                (Hold::Down { since, listening: true }, Do::Start)
+                (Hold::Down { since, listening: true }, Do::Start { held: true })
             } else {
                 (Hold::Idle, Do::Nothing)
             }
         }
         (Hold::Down { listening: false, .. }, Input::Up { may_start: false, .. }) => (Hold::Idle, Do::Nothing),
-        (Hold::Down { since, listening: false }, Input::Up { at, .. }) => {
-            if at.wrapping_sub(since) < TAP_MS {
-                (Hold::Idle, Do::Start)
-            } else {
-                (Hold::Idle, Do::StartThenEnd)
-            }
-        }
-        (Hold::Down { since, listening: true }, Input::Up { at, .. }) => {
-            if at.wrapping_sub(since) >= TAP_MS {
-                (Hold::Idle, Do::End)
-            } else {
-                // The wait ran out a little before the compositor's clock did: a press, which listens until it hears quiet.
-                (Hold::Idle, Do::Nothing)
-            }
-        }
-        (Hold::Down { listening, .. }, Input::Lost) => (Hold::Idle, if listening { Do::End } else { Do::Nothing }),
+        // A tap; or a hold whose up came before its wait did. It is over, so there is no key to wait for: until quiet.
+        (Hold::Down { listening: false, .. }, Input::Up { .. }) => (Hold::Idle, Do::Start { held: false }),
+        (Hold::Down { since, listening: true }, Input::Up { at, .. }) => (Hold::Idle, Do::End { held_ms: at.wrapping_sub(since) }),
+        // Another down's loss says nothing of this one. A listening that began ends through its own ticket.
+        (Hold::Down { since, .. }, Input::Lost { since: lost }) if lost == since => (Hold::Idle, Do::Nothing),
         (Hold::Idle, _) => (Hold::Idle, Do::Nothing),
-        (Hold::Down { .. }, Input::Waited { .. }) => (hold, Do::Nothing),
+        (Hold::Down { .. }, Input::Waited { .. } | Input::Lost { .. }) => (hold, Do::Nothing),
     }
 }
 
@@ -87,6 +78,9 @@ mod tests {
         Input::Waited { since, may_start: true }
     }
 
+    const TAP: Do = Do::Start { held: false };
+    const HELD: Do = Do::Start { held: true };
+
     fn run(inputs: &[Input]) -> (Hold, Vec<Do>) {
         let mut hold = Hold::Idle;
         let mut done = Vec::new();
@@ -101,40 +95,41 @@ mod tests {
     #[test]
     fn a_tap_starts_at_the_up() {
         let (hold, done) = run(&[Input::Down { at: 1000 }, up(1200)]);
-        assert_eq!(done, [Do::Wait, Do::Start]);
+        assert_eq!(done, [Do::Wait, TAP]);
         assert_eq!(hold, Hold::Idle);
-        // The edge: 299 ms is a tap, 300 ms is a hold.
-        assert_eq!(run(&[Input::Down { at: 0 }, up(299)]).1[1], Do::Start);
-        assert_eq!(run(&[Input::Down { at: 0 }, up(300)]).1[1], Do::StartThenEnd);
     }
 
     #[test]
     fn a_hold_starts_at_the_down_and_ends_at_the_up() {
         let (hold, done) = run(&[Input::Down { at: 1000 }, waited(1000), up(3000)]);
-        assert_eq!(done, [Do::Wait, Do::Start, Do::End]);
+        assert_eq!(done, [Do::Wait, HELD, Do::End { held_ms: 2000 }]);
         assert_eq!(hold, Hold::Idle);
     }
 
     #[test]
-    fn an_up_that_comes_before_the_wait_reports_still_ends_a_long_hold() {
+    fn an_up_that_comes_before_the_wait_leaves_no_key_to_wait_for() {
         let (hold, done) = run(&[Input::Down { at: 1000 }, up(1400), waited(1000)]);
-        assert_eq!(done, [Do::Wait, Do::StartThenEnd, Do::Nothing]);
+        assert_eq!(done, [Do::Wait, TAP, Do::Nothing]);
         assert_eq!(hold, Hold::Idle);
     }
 
     #[test]
     fn a_wait_that_ran_a_little_early_does_not_make_a_tap_a_hold() {
         let (_, done) = run(&[Input::Down { at: 0 }, waited(0), up(290)]);
-        assert_eq!(done, [Do::Wait, Do::Start, Do::Nothing]);
+        assert_eq!(done, [Do::Wait, HELD, Do::End { held_ms: 290 }]);
+        // Under the length `heard` calls a hold, so the listening goes on until quiet.
+        use yantrik_say::heard::{step as listen, Key, Listen};
+        assert_eq!(listen(Listen::Held, Key::Up { held_ms: 290 }, false), (Listen::UntilQuiet, None));
+        assert_eq!(TAP_MS, yantrik_say::heard::SHORT_PRESS_MS);
     }
 
     #[test]
     fn two_downs_never_start_twice() {
         let (hold, done) = run(&[Input::Down { at: 0 }, Input::Down { at: 50 }, waited(0)]);
-        assert_eq!(done, [Do::Wait, Do::Nothing, Do::Start]);
+        assert_eq!(done, [Do::Wait, Do::Nothing, HELD]);
         assert_eq!(hold, Hold::Down { since: 0, listening: true });
         let (_, done) = run(&[Input::Down { at: 0 }, waited(0), waited(0)]);
-        assert_eq!(done, [Do::Wait, Do::Start, Do::Nothing]);
+        assert_eq!(done, [Do::Wait, HELD, Do::Nothing]);
     }
 
     #[test]
@@ -145,7 +140,7 @@ mod tests {
             Input::Down { at: 5000 },
             waited(0),
         ]);
-        assert_eq!(done, [Do::Wait, Do::Start, Do::Wait, Do::Nothing]);
+        assert_eq!(done, [Do::Wait, TAP, Do::Wait, Do::Nothing]);
         assert_eq!(hold, Hold::Down { since: 5000, listening: false });
     }
 
@@ -158,10 +153,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_hold_ends_only_what_began() {
-        assert_eq!(run(&[Input::Down { at: 0 }, Input::Lost]), (Hold::Idle, vec![Do::Wait, Do::Nothing]));
-        let (hold, done) = run(&[Input::Down { at: 0 }, waited(0), Input::Lost, up(4000)]);
-        assert_eq!(done, [Do::Wait, Do::Start, Do::End, Do::Nothing]);
+    fn a_lost_hold_starts_nothing_and_leaves_a_later_one_alone() {
+        assert_eq!(run(&[Input::Down { at: 0 }, Input::Lost { since: 0 }, up(4000)]).1, [Do::Wait, Do::Nothing, Do::Nothing]);
+        // Two quick taps: the first one's wait reports its loss while the second is down.
+        let (hold, done) = run(&[Input::Down { at: 0 }, up(100), Input::Down { at: 200 }, Input::Lost { since: 0 }, waited(200), up(900)]);
+        assert_eq!(done, [Do::Wait, TAP, Do::Wait, Do::Nothing, HELD, Do::End { held_ms: 700 }]);
         assert_eq!(hold, Hold::Idle);
     }
 
@@ -179,14 +175,14 @@ mod tests {
     #[test]
     fn a_late_up_still_ends_what_began() {
         let (hold, done) = run(&[Input::Down { at: 0 }, waited(0), Input::Up { at: 3000, may_start: false }]);
-        assert_eq!(done, [Do::Wait, Do::Start, Do::End]);
+        assert_eq!(done, [Do::Wait, HELD, Do::End { held_ms: 3000 }]);
         assert_eq!(hold, Hold::Idle);
     }
 
     #[test]
     fn the_clock_may_wrap() {
         let near = u32::MAX - 100;
-        assert_eq!(run(&[Input::Down { at: near }, up(50)]).1[1], Do::Start);
-        assert_eq!(run(&[Input::Down { at: near }, up(500)]).1[1], Do::StartThenEnd);
+        assert_eq!(run(&[Input::Down { at: near }, up(50)]).1[1], TAP);
+        assert_eq!(run(&[Input::Down { at: near }, waited(near), up(500)]).1[2], Do::End { held_ms: 601 });
     }
 }

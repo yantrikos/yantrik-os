@@ -19,6 +19,9 @@
 mod pattern;
 pub mod text;
 pub mod failure;
+pub mod capture;
+pub mod heard;
+pub mod lookout;
 pub mod lane;
 pub mod library;
 pub mod when;

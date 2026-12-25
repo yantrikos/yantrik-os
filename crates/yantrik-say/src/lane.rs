@@ -26,8 +26,12 @@ pub const READING_BUDGET: Duration = Duration::from_millis(300);
 pub enum Origin {
     /// The person typed them in the Lens's composer and pressed Enter.
     Typed,
-    /// Speech, however well heard.
+    /// Speech that is not a sure, whole utterance from a press of the push-to-talk key: follow mode, barge-in,
+    /// a wake word, a phone, sound played into the microphone, or a transcript the engine is unsure of.
     Spoken,
+    /// Speech from a press of the push-to-talk key: one whole utterance the engine is sure of. The proof
+    /// can be made only by [`crate::heard::judge`].
+    Pressed(crate::heard::Sure),
     /// A suggestion card, the empty chat's starters, the launcher's ask, Retry, and anything else the
     /// desktop sent in the person's name.
     Tapped,
@@ -54,13 +58,32 @@ pub struct Source {
 /// Whether the crate is asked about this sentence at all. Private mode is not a reason: no mind is
 /// asked. (What a mind is told afterwards is nothing: the line is shown, and told to nobody.)
 pub fn may_ask(s: &Source, said: &str) -> bool {
-    s.origin == Origin::Typed
+    matches!(s.origin, Origin::Typed | Origin::Pressed(_))
         && s.switch_on
         && !s.attachments
         && !s.picked_window
         && !s.mind_asked
         // Pasted text of more than one line is a message, not a command.
         && !said.contains(['\n', '\r'])
+}
+
+/// The words the lane reads: what was typed, or the transcript of a sure press of the key made into the typed
+/// shape. `None` for every other origin, and for a transcript that is not one sentence.
+pub fn reads(origin: Origin, said: &str) -> Option<String> {
+    match origin {
+        Origin::Typed => Some(said.to_string()),
+        Origin::Pressed(_) => crate::heard::clean(said),
+        _ => None,
+    }
+}
+
+/// The plan for a transcript: an added line says what was heard (the words may be misheard, and the person
+/// reads them to see so), with its Undo; any other plan has one fixed meaning and says what it says.
+pub fn spoken_plan(mut plan: Plan, transcript: &str) -> Plan {
+    if plan.steps.iter().any(|s| (s.app, s.action) == ("notes", "append")) {
+        plan.done = crate::heard::heard_line(transcript, &plan.done);
+    }
+    plan
 }
 
 /// Whether the words may be the answer to a mind: the last message in the conversation is a mind's

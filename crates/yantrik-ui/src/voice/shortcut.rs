@@ -24,6 +24,7 @@ mod protocol {
 }
 
 use protocol::zyantrik_launch_origin_v1::{Event, ZyantrikLaunchOriginV1};
+use yantrik_say::heard::Key;
 
 struct Shortcut(slint::Weak<App>);
 
@@ -59,10 +60,13 @@ fn younger_than(sent: u32, limit: u32) -> bool {
 }
 
 /// A press of the key becomes listening, as the microphone button does. One place, for the one event of version 2
-/// and for the start of a hold or a tap of version 3.
-fn press(weak: &slint::Weak<App>) {
+/// and for the start of a hold or a tap of version 3. `key` is what the shell knows of the key as this listening
+/// begins: `Down` for a hold, `Unseen` for anything that listens until it hears quiet.
+fn press(weak: &slint::Weak<App>, key: Key) {
     if let Some(ui) = weak.upgrade() {
         if !ui.get_voice_active() {
+            // Only this path says the key was pressed: the Lens's button never does.
+            super::from_shortcut(key);
             ui.invoke_voice_hotkey_pressed();
         }
     }
@@ -88,12 +92,9 @@ fn apply(weak: &slint::Weak<App>, ticket: super::Ticket, input: hold::Input) {
                 wait_for_hold(weak.clone(), ticket, at);
             }
         }
-        hold::Do::Start => press(weak),
-        hold::Do::End => end_listening(),
-        hold::Do::StartThenEnd => {
-            press(weak);
-            end_listening();
-        }
+        hold::Do::Start { held: true } => press(weak, Key::Down),
+        hold::Do::Start { held: false } => press(weak, Key::Unseen),
+        hold::Do::End { held_ms } => super::key_released(held_ms),
     }
 }
 
@@ -106,18 +107,11 @@ fn wait_for_hold(weak: slint::Weak<App>, ticket: super::Ticket, since: u32) {
             let input = if ticket.valid() {
                 hold::Input::Waited { since, may_start: younger_than(since, hold::TAP_MS + LATE_MS) }
             } else {
-                hold::Input::Lost
+                hold::Input::Lost { since }
             };
             apply(&weak, ticket, input);
         });
     });
-}
-
-/// The key was let go after a hold, or the hold was lost. `voice::cancel` throws the listening away, which is not
-/// what the release means (stop, and use what was said), and this build has no call that stops and keeps it:
-/// so it says so and leaves the listening as it was, which ends when speech ends, as a press always did.
-fn end_listening() {
-    tracing::info!("voice key released after a hold: no call ends a listening at the release in this build; left to end on its own");
 }
 
 impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
@@ -139,7 +133,7 @@ impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
                 let weak = state.0.clone();
                 let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if ticket.valid() && recent(monotonic_ms) {
-                        press(&weak);
+                        press(&weak, Key::Unseen);
                     }
                 });
             }
