@@ -16,9 +16,14 @@ fn the_launch_asks_the_rules_of_the_resolved_program_and_the_requester_and_gives
     // The requester is read where the launch is asked, and a mind's launch in Mind View is never the person's.
     let asked = &dock[dock.find("fn spawn_launch(").expect("spawn_launch")..];
     let asked = &asked[..asked.find("\n/// The command that starts one app").expect("its end")];
-    let requester = asked.find("requester_now()").expect("read where the launch is asked");
-    assert!(requester < asked.find("route_now(").expect("route"), "before anything else about the launch");
+    assert!(!asked.contains("requester_now"), "spawn_launch never asks: it may be on a worker where nobody is the caller");
+    assert!(asked.contains("by_person: bool"), "it is told who asked, as a value");
     assert!(asked.contains("persons_browser, by_person)"), "handed on to the launch");
+    // Read by the road that took the request, before `focus_or_start` hops to the `yos-launch` thread.
+    let wire = &dock[dock.find("ui.on_launch_app(").expect("on_launch_app")..];
+    let read = wire.find("let by_person = asked_by_person();").expect("read in on_launch_app");
+    assert!(read < wire.find("focus_or_start(").expect("focus_or_start"), "before the hop");
+    assert!(wire.contains("spawn_launch(&id, &bin, &args, None, adapter, false, by_person)"), "carried into the closure as a value");
     assert!(asked.contains("Some((&seat, key.as_deref())), false, false, false)"), "a mind's seat: not the person, no pipe");
     let launch = &dock[dock.find("pub(super) fn launch(").expect("launch")..];
     let launch = &launch[..launch.find("let channel = match").expect("its middle")];
