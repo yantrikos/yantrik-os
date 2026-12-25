@@ -52,7 +52,7 @@ pub const ASKS: &[(Ask, &[&str])] = &[
             "what do i have {day}",
         ],
     ),
-    (Ask::Week, &["what's on this week", "what is on this week"]),
+    (Ask::Week, &["what's on this week", "what is on this week", "what's on my calendar this week", "what is on my calendar this week"]),
     (Ask::Free, &["am i free {day} at {time}"]),
     (Ask::Next, &["what's next", "what is next"]),
     (Ask::When, &["when is {ev}"]),

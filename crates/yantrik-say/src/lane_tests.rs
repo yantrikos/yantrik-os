@@ -91,11 +91,11 @@ fn a_done_an_ask_and_a_not_mine_sentence_through_the_lane() {
     assert_eq!(read("open photoshop", w, READING_BUDGET), Verdict::ToMind);
 }
 
-/// Round 3: nothing is asked any more ("Which day did you mean?" is gone), and a new note, a reminder and an event
-/// are not the lane's at all.
+/// Round 3: nothing is asked any more ("Which day did you mean?" is gone), and a reminder and an event are not the lane's at
+/// all. (A new note said in the one plain way is, since #1989: `tests/hello.txt`.)
 #[test]
 fn nothing_is_asked_and_what_comes_back_later_is_the_minds() {
-    for said in ["new note called Plans", "new note called Shopping list", "remind me at 5 pm to call Dana", "add lunch to my calendar today at 9 am", "remind me at 9 am to call Dana"] {
+    for said in ["new note", "new note about Plans", "remind me at 5 pm to call Dana", "add lunch to my calendar today at 9 am", "remind me at 9 am to call Dana"] {
         assert_eq!(read(said, Arc::new(Lists), READING_BUDGET), Verdict::ToMind, "{said}");
     }
 }
@@ -322,11 +322,11 @@ fn every_step_the_crate_can_make_has_a_road_in_the_shell() {
 /// a reminder or an entry is the mind's there; only typed words get a line to confirm, `read_for`, #1971.)
 #[test]
 fn a_step_with_no_road_sends_the_whole_sentence_to_the_mind() {
-    for said in ["close the calendar", "find files about the lighthouse trip", "make a folder called Receipts", "move the dentist to 30 december", "new note called Porto plans", "remind me at 5 pm to call Dana", "add lunch to my calendar tomorrow at 3 pm"] {
+    for said in ["close the calendar", "find files about the lighthouse trip", "make a folder called Receipts", "move the dentist to 30 december", "new note about Porto plans", "remind me at 5 pm to call Dana", "add lunch to my calendar tomorrow at 3 pm"] {
         assert_eq!(read(said, Arc::new(Wide), READING_BUDGET), Verdict::ToMind, "{said}");
     }
     let s = |app, action| Step { app, action, args: serde_json::json!({}) };
-    for (app, action) in [("shell", "close_window"), ("shell", "focus_window"), ("shell", "files_find"), ("shell", "files_new_folder"), ("calendar", "update_event"), ("calendar", "delete_event"), ("calendar", "delete_own_event"), ("notes", "new_note"), ("shell", "power_off"), ("email", "send"), ("notes", "set_content"), ("notes", "trash")] {
+    for (app, action) in [("shell", "close_window"), ("shell", "focus_window"), ("shell", "files_find"), ("shell", "files_new_folder"), ("calendar", "update_event"), ("calendar", "delete_event"), ("calendar", "delete_own_event"), ("notes", "make_note"), ("shell", "power_off"), ("email", "send"), ("notes", "set_content"), ("notes", "trash")] {
         assert_eq!(route(&s(app, action)), Road::None, "{app}.{action}");
     }
 }
@@ -341,14 +341,17 @@ fn the_roads() {
     assert_eq!(route(&s("shell", "lock")), Road::Shell);
     assert_eq!(route(&s("notes", "append")), Road::AppAct);
     assert_eq!(route(&s("notes", "take_back_line")), Road::TakeBackLine, "the app's own take-back, pressed and never app.act");
+    assert_eq!(route(&s("notes", "new_note")), Road::AppAct, "a note made is the ordinary call, graded by the gate");
+    assert_eq!(route(&s("notes", "take_back_note")), Road::TakeBackNote, "the app's own take-back of it, pressed and never app.act");
+    assert_eq!(route(&s("files", "go")), Road::FilesGo);
 }
 
 #[test]
 fn most_sentences_are_seen_not_to_be_commands_without_reading_the_machine() {
-    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana", "mute", "louder", "what time is it", "12 * 7"] {
+    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana", "mute", "louder", "what time is it", "12 * 7", "new note called Plans", "What's on my calendar this week?", "open documents"] {
         assert!(could_be(said, Fast.now()), "{said}");
     }
-    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "new note called Plans"] {
+    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "new note about Plans"] {
         assert!(!could_be(said, Fast.now()), "{said}");
     }
 }

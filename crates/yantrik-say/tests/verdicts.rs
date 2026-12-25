@@ -303,7 +303,8 @@ fn what_is_said_so_is_done_exactly() {
 fn new_notes_reminders_and_events_are_the_minds_and_nothing_is_asked() {
     let desk = desk(&DEFAULT_NOTES.join(" | "));
     for said in [
-        "new note called Porto plans", "new note called trip", "new note called Shopping list",
+        // (A note of a title nobody has is made since #1989: `hello.txt`.)
+        "new note called trip", "new note called Shopping list",
         // Said in the shapes of #1971 these are a line to confirm (`remind_changed.txt`); with a time already gone,
         // or with somebody in it, they are still the mind's.
         "add lunch with Ravi to my calendar tomorrow at 3 pm", "add lunch to my calendar today at 9 am",

@@ -88,6 +88,72 @@ pub fn list_item(text: &str) -> bool {
     })
 }
 
+/// The most things a note made in one sentence is given.
+pub const MAX_NOTE_ITEMS: usize = 12;
+
+/// Words a title has none of: what points, what joins (but "and"), a time, and the words that begin the list.
+const NOT_IN_A_TITLE: &[&str] = &[
+    "with", "from", "today", "tomorrow", "tonight", "yesterday", "am", "pm", "at", "in", "on", "by", "under", "about", "containing",
+    "saying", "tagged", "titled", "called", "named", "untitled", "note", "notes",
+];
+
+/// A title for a note made in one sentence: one to eight plain words (letters, digits, hyphens and apostrophes), the first of them
+/// a letter or a digit. It is kept as it was typed, capitals and all; it says nothing of a time, of another person's mail, of a
+/// list to come, and does not point at something said before. No "and" (a second thing), no preposition that puts the note somewhere
+/// ("in", "under", "on") and no number by itself (a time, a year, an amount). (A title is a name, not a list item: "Trip to Paris" is one.)
+pub fn note_title(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = |w: &str| w.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '\'' | '\u{2019}')) && w.chars().any(char::is_alphanumeric);
+    if words.is_empty() || words.len() > 8 || !words.iter().all(|w| plain(w)) || !words[0].chars().next().is_some_and(char::is_alphanumeric) {
+        return false;
+    }
+    !words.iter().map(|w| low(w)).any(|w| {
+        let w = w.as_str();
+        NOT_IN_A_TITLE.contains(&w) || POINTING.contains(&w) || JOINING.contains(&w) || clock_like(w) || w.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// The lines of a note made in one sentence from what was said after "with": things split at commas, and at the last "and" only when
+/// there was a comma ("milk, eggs and bread" is three; "salt and pepper" is one). Each is a plain item ([`list_item`]: lower case, no
+/// name, no time, nothing pointed at); a single "and" inside one item is allowed when no comma was said. `None` when anything is not.
+pub fn note_items(text: &str) -> Option<Vec<String>> {
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let mut items: Vec<String> = Vec::new();
+    if parts.len() == 1 {
+        // No comma: one thing, which may have one "and" in it ("salt and pepper").
+        let words: Vec<&str> = parts[0].split_whitespace().collect();
+        let ands: Vec<usize> = (0..words.len()).filter(|i| words[*i].eq_ignore_ascii_case("and")).collect();
+        match ands[..] {
+            [] => {}
+            [at] if at > 0 && at + 1 < words.len() && list_item(&words[..at].join(" ")) && list_item(&words[at + 1..].join(" ")) => {
+                return (words.len() <= 8).then(|| vec![parts[0].to_string()]);
+            }
+            _ => return None,
+        }
+        return list_item(parts[0]).then(|| vec![parts[0].to_string()]);
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if i + 1 < parts.len() {
+            items.push((*part).to_string());
+            continue;
+        }
+        // The last of a list said with commas: "and bread", or "eggs and bread".
+        let words: Vec<&str> = part.split_whitespace().collect();
+        match words.iter().rposition(|w| w.eq_ignore_ascii_case("and")) {
+            Some(0) => items.push(words[1..].join(" ")),
+            Some(at) => {
+                items.push(words[..at].join(" "));
+                items.push(words[at + 1..].join(" "));
+            }
+            None => items.push((*part).to_string()),
+        }
+    }
+    (items.len() <= MAX_NOTE_ITEMS && items.iter().all(|i| list_item(i))).then_some(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +171,29 @@ mod tests {
         ] {
             assert!(!list_item(no), "{no}");
         }
+    }
+
+    #[test]
+    fn a_title_is_plain_words_and_may_be_a_name() {
+        for ok in ["Groceries", "Trip to Paris", "Dana's birthday", "call the plumber", "Weekend plans", "Plans", "Porto plans"] {
+            assert!(note_title(ok), "{ok}");
+        }
+        for no in ["", "it", "this", "Groceries tomorrow", "Call Ravi at 5 pm", "Groceries with milk", "milk, eggs", "Plans or ideas", "Salt and pepper", "Top 10", "Porto 2027", "foo tagged bar", "groceries in work", "what?", "a b c d e f g h i", "\"x\"", "-", "5pm"] {
+            assert!(!note_title(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn things_are_split_at_commas_and_at_the_last_and_only_after_a_comma() {
+        let items = |s: &str| note_items(s);
+        assert_eq!(items("milk, eggs and bread"), Some(vec!["milk".into(), "eggs".into(), "bread".into()]));
+        assert_eq!(items("milk, eggs, and bread"), Some(vec!["milk".into(), "eggs".into(), "bread".into()]));
+        assert_eq!(items("salt and pepper"), Some(vec!["salt and pepper".into()]));
+        assert_eq!(items("milk"), Some(vec!["milk".into()]));
+        assert_eq!(items("salt, pepper and cumin").map(|v| v.len()), Some(3));
+        for no in ["", "milk,", ", milk", "milk,, eggs", "Milk", "milk, Eggs", "the milk", "salt and pepper and cumin", "and milk", "milk and", "milk, eggs and bread and ham", "milk and eggs, bread and ham"] {
+            assert_eq!(items(no), None, "{no}");
+        }
+        assert!(items(&vec!["x"; 13].join(", ")).is_none());
     }
 }

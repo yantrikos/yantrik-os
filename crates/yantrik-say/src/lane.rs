@@ -137,7 +137,12 @@ impl Running {
 /// `true` is only "worth reading the machine for".
 pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(words) = crate::words::split(said) else { return false };
-    crate::remind::shape(&words) || crate::every_pattern().any(|p| !crate::pattern::fits(p, &words, now).is_empty())
+    // A question mark ends a question about the week (and a folder), and is looked past for those alone.
+    let plain = crate::words::without_question(&words);
+    crate::remind::shape(&words)
+        || crate::jot::shape(&words, now)
+        || crate::folder::shape(&words, now)
+        || crate::every_pattern().any(|p| !crate::pattern::fits(p, &words, now).is_empty() || plain.as_ref().is_some_and(|w| !crate::pattern::fits(p, w, now).is_empty()))
 }
 
 /// What a person calls an app whose id is `notes` or `system-monitor`.
@@ -294,6 +299,9 @@ pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_js
     // `app.act` answers `{ accepted, settled, result: <the action's own answer> }`; the action's own answer
     // is read as it is when there is no `result`, as the shell's receipts read it.
     let answer = reply.get("result").filter(|r| r.get("take_back").is_some()).unwrap_or(reply);
+    if step.app == "notes" && step.action == "new_note" {
+        return made_note(answer);
+    }
     if (step.app, step.action) != ("notes", "append") || answer["take_back"]["action"] != "take_back_line" {
         return None;
     }
@@ -304,6 +312,19 @@ pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_js
     let sent = step.args["text"].as_str()?;
     (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && added.ends_with(sent))
         .then(|| serde_json::json!({ "id": id, "key": key, "added": added }))
+}
+
+/// What Notes answered `new_note` with that takes back exactly that note: its file name (a name, never a path) and the key
+/// Notes made, which is hex and 64 long. Nothing else is ever sent back as one.
+fn made_note(answer: &serde_json::Value) -> Option<serde_json::Value> {
+    if answer["take_back"]["action"] != "take_back_note" {
+        return None;
+    }
+    let args = answer["take_back"]["args"].as_object()?;
+    let text = |k: &str| args.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+    let (id, key) = (text("id")?, text("key")?);
+    let a_name = id.len() <= 200 && !id.contains(['/', '\\']) && !id.starts_with('.');
+    (a_name && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| serde_json::json!({ "id": id, "key": key }))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -433,6 +454,11 @@ pub fn route(step: &Step) -> Road {
         ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
         ("notes", "open_note" | "append") => Road::AppAct,
         ("notes", "take_back_line") => Road::TakeBackLine,
+        // A note made, and only taking back the one that was made (#1989). No other new note, no other trash.
+        ("notes", "new_note") => Road::AppAct,
+        ("notes", "take_back_note") => Road::TakeBackNote,
+        // Files, at one of the person's own folders: the shell's screen, as a press on the folder does it.
+        ("files", "go") => Road::FilesGo,
         // Only a new event, and only taking back the one that was made. No change to an event, no other delete.
         ("calendar", "add_event") => Road::AppAct,
         ("calendar", "delete_made_event") => Road::DeleteMadeEvent,

@@ -13,6 +13,11 @@
 = could you please make a note called Groceries with milk => note Groceries | milk
 = new note called Packing with socks, shirts, charger => note Packing | socks; shirts; charger
 = new note called Ideas => note Ideas |
+= new note called Plans => note Plans |
+= new note named Plans => note Plans |
+= make a new note called Plans => note Plans |
+= new note called Porto plans => note Porto plans |
+= new note called groceries with milk and eggs => note groceries | milk and eggs
 = make a note called Plumber => note Plumber |
 = make a new note called Hello => note Hello |
 = create a note called Party with cake, candles, balloons => note Party | cake; candles; balloons
@@ -100,6 +105,16 @@ thinks: yes
 - note: milk, eggs
 - make a note called Groceries with milk, eggs, bread, butter, cheese, ham, jam, rice, tea, salt, oil, figs, nuts
 - make a note called Groceries with a gift
+- new note called Plans for tomorrow and share them
+- new note called Porto 2027
+- new note called groceries containing milk
+- new note called trip in my travel notebook
+- new note called groceries saying buy milk
+- new note called groceries and archive trip
+- new note called foo tagged bar
+- new note called untitled
+- new note called A and new note called B
+- new notes called Plans
 - make a note called Call Ravi at 5 pm
 
 # ── near misses: a folder
