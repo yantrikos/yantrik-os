@@ -22,11 +22,12 @@ pub enum Action {
 }
 
 /// The object path logind gives a session id. logind escapes every byte that is not a letter or
-/// a digit as `_` and two lower-case hex digits (`sd_bus_path_encode`).
+/// a digit as `_` and two lower-case hex digits, and a digit too when it comes first
+/// (`sd_bus_path_encode`): session `2` is `_32`.
 pub fn session_path(id: &str) -> String {
     let mut path = String::from(SESSION_PREFIX);
-    for b in id.bytes() {
-        if b.is_ascii_alphanumeric() {
+    for (i, b) in id.bytes().enumerate() {
+        if b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()) {
             path.push(b as char);
         } else {
             path.push_str(&format!("_{b:02x}"));
@@ -166,7 +167,8 @@ mod tests {
 
     #[test]
     fn session_ids_become_logind_paths() {
-        assert_eq!(session_path("2"), "/org/freedesktop/login1/session/2");
+        assert_eq!(session_path("2"), OWN);
+        assert_eq!(session_path("12"), "/org/freedesktop/login1/session/_312");
         assert_eq!(session_path("c1"), "/org/freedesktop/login1/session/c1");
         assert_eq!(session_path("a-b"), "/org/freedesktop/login1/session/a_2db");
     }
