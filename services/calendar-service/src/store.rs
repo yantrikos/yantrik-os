@@ -79,6 +79,10 @@ fn modified_nanos(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// The most files of the store that are read, and the most bytes of one.
+const MAX_EVENT_FILES: usize = 20_000;
+const MAX_EVENT_BYTES: u64 = 1024 * 1024;
+
 /// The events on disk.
 pub struct EventStore {
     dir: PathBuf,
@@ -466,5 +470,112 @@ impl EventStore {
             }
             Err(e) => Err(failed(format!("Failed to delete event: {e}"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    //! What the store reads is bounded (#1987, round 3): regular files, 1 MB each, 20,000 of them. The rest count as not read.
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("yantrik-cal-bounds-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const EVENT: &str = r#"{"id":"e","title":"Dentist","description":"","start":"2026-12-29T09:00:00","end":"2026-12-29T10:00:00","is_all_day":false,"location":null,"attendees":[],"recurrence":null,"calendar_id":"default","remote_id":null}"#;
+
+    fn range() -> EventsParams {
+        EventsParams { start_date: "2026-12-01".into(), end_date: "2026-12-31".into() }
+    }
+
+    /// Run `f` where a hang is a failure that says so, not a test run that never ends.
+    fn within_five_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(5)).expect("it hung")
+    }
+
+    #[test]
+    fn a_whole_store_is_listed_and_counted_whole() {
+        let d = dir("whole");
+        std::fs::write(d.join("e.json"), EVENT).unwrap();
+        let store = EventStore::new(d.clone());
+        assert_eq!(store.list(&range()).unwrap().len(), 1);
+        assert_eq!(store.gaps().unwrap(), CalendarGaps::default());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A named pipe called x.json blocks whoever opens it for reading, so listing and counting hung on it.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_not_opened_and_counts_as_not_read() {
+        let d = dir("fifo");
+        std::fs::write(d.join("e.json"), EVENT).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(d.join("x.json")).status().unwrap().success());
+        let store = EventStore::new(d.clone());
+        let listed = within_five_seconds({ let s = EventStore::new(d.clone()); move || s.list(&range()).unwrap().len() });
+        assert_eq!(listed, 1, "the event is listed, the pipe is not waited for");
+        let gaps = within_five_seconds(move || store.gaps().unwrap());
+        assert_eq!(gaps, CalendarGaps { unreadable: 1, repeating: 0 });
+        let found = within_five_seconds({ let s = EventStore::new(d.clone()); move || s.find_by_remote_id("nobody").is_none() });
+        assert!(found);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An event is a few hundred bytes. One of 5 MB is read by nobody, and is not an event of this calendar.
+    #[test]
+    fn a_file_over_a_megabyte_is_not_read() {
+        let d = dir("big");
+        std::fs::write(d.join("e.json"), EVENT).unwrap();
+        // Valid JSON of an event, padded in its description past the limit.
+        let big = EVENT.replace(r#""description":"""#, &format!(r#""description":"{}""#, "x".repeat(5 * 1024 * 1024)));
+        std::fs::write(d.join("big.json"), big).unwrap();
+        let store = EventStore::new(d.clone());
+        assert_eq!(store.list(&range()).unwrap().len(), 1);
+        assert_eq!(store.gaps().unwrap(), CalendarGaps { unreadable: 1, repeating: 0 });
+        assert!(store.get("big").is_none());
+        // Just under the limit is read.
+        let fits = EVENT.replace(r#""id":"e""#, r#""id":"fits""#).replace(r#""description":"""#, &format!(r#""description":"{}""#, "x".repeat(900 * 1024)));
+        std::fs::write(d.join("fits.json"), fits).unwrap();
+        assert_eq!(store.list(&range()).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A folder called x.json, and a link to a pipe, are not files of the store either.
+    #[test]
+    fn a_folder_or_a_link_to_something_that_is_not_a_file_is_not_read() {
+        let d = dir("folder");
+        std::fs::write(d.join("e.json"), EVENT).unwrap();
+        std::fs::create_dir(d.join("sub.json")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/dev/zero", d.join("zero.json")).unwrap();
+        }
+        let store = EventStore::new(d.clone());
+        let listed = within_five_seconds({ let s = EventStore::new(d.clone()); move || s.list(&range()).unwrap().len() });
+        assert_eq!(listed, 1);
+        let want = if cfg!(unix) { 2 } else { 1 };
+        assert_eq!(within_five_seconds(move || store.gaps().unwrap()).unreadable, want);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 20,000 files are read; the 20,001st and the rest are counted as not read, so the calendar is not whole.
+    #[test]
+    fn past_twenty_thousand_files_the_rest_count_as_not_read() {
+        let d = dir("many");
+        for i in 0..(MAX_EVENT_FILES + 5) {
+            std::fs::write(d.join(format!("e{i}.json")), EVENT).unwrap();
+        }
+        let store = EventStore::new(d.clone());
+        assert_eq!(store.list(&range()).unwrap().len(), MAX_EVENT_FILES);
+        assert_eq!(store.gaps().unwrap(), CalendarGaps { unreadable: 5, repeating: 0 });
+        let _ = std::fs::remove_dir_all(d);
     }
 }
