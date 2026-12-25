@@ -22,6 +22,8 @@ pub mod power_profile;
 /// What logind offers on this machine (Hibernate), for the power menu.
 pub mod login1;
 pub mod sleep_lock;
+/// logind's `Lock` for this session: the shell locks, as Super+L does (#1958).
+pub mod lock_signal;
 mod files;
 #[cfg(target_os = "linux")]
 mod idle;
