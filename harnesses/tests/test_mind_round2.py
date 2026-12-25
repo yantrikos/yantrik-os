@@ -4,12 +4,14 @@ memory that is an answer, the read tools only where a read can be marked, the la
 once for the shared `PlainLoop`, once for DeepSeek, which has the same loop. Offline, standard
 library only."""
 
+import io
 import json
 import os
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 import support
@@ -19,7 +21,7 @@ import mind_memory
 import plain_loop
 import yantrik_mind
 import yantrik_deepseek
-from plain_loop import PlainLoop, ProviderError, HISTORY_BUDGET_CHARS
+from plain_loop import PlainLoop, ProviderError, HISTORY_BUDGET_CHARS, TOOL_RESULT_CAP, CUT_MARKER, capped
 
 import test_mind_front as base
 from test_mind_front import (AGENT_TOKEN, CREDENTIAL, KEY, MACHINE_TOKEN, SECRET_MEMORY, call_frames, frame,
@@ -116,6 +118,22 @@ def paired(messages):
     return sorted(asked) == sorted(answered) and not (answered and messages[0].get("role") == "tool")
 
 
+class CappedResults(unittest.TestCase):
+    def test_of_a_command_the_end_is_kept_with_a_little_of_the_beginning(self):
+        text = "exit code 1 after 3 s, in /app.\n" + "x" * 20_000 + "\nFAILED test_last: 3 != 4"
+        kept = capped("run_command", text)
+        self.assertTrue(kept.startswith("exit code 1"))
+        self.assertTrue(kept.endswith("FAILED test_last: 3 != 4"))
+        self.assertIn(CUT_MARKER, kept)
+        self.assertLess(len(kept), TOOL_RESULT_CAP + 60)
+
+    def test_of_everything_else_the_beginning(self):
+        kept = capped("os_describe", "a" * 7_000 + "z")
+        self.assertTrue(kept.startswith("a" * TOOL_RESULT_CAP) and "z" not in kept.split(CUT_MARKER)[0])
+        self.assertTrue(kept.endswith("%s1001 more characters)" % CUT_MARKER))
+        self.assertEqual(capped("run_command", "short"), "short")
+
+
 class LoopCases:
     """The shared loop's behaviour, run against each harness that has it."""
 
@@ -149,6 +167,39 @@ class LoopCases:
         for request in opener.requests[1:]:
             self.assertLessEqual(sum(len(json.dumps(m)) for m in request["messages"][1:]),
                                  HISTORY_BUDGET_CHARS + 7000 * 2)
+
+    # 2 ── a model that holds less than the budget (#1956)
+    def refusing(self, script, limit):
+        """An opener whose model refuses what weighs more than `limit` characters, in llama.cpp's words."""
+        opener = Opener(script)
+
+        def ask(request, timeout=None):
+            if len(request.data) > limit:
+                opener.refused = getattr(opener, "refused", 0) + 1
+                body = b'{"error":{"code":400,"message":"request (33605 tokens) exceeds the available context size (32768 tokens)"}}'
+                raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+            return opener(request, timeout)
+        return opener, ask
+
+    def test_a_model_that_holds_less_is_asked_again_with_less_and_the_turn_goes_on(self):
+        opener, ask = self.refusing(calls_frames(12) + [text_frames("done")], 30_000)
+        loop = self.make(ask, Tools())
+        turn, _ = recording_turn("please read the page and tell me")
+        loop.answer(turn)
+        self.assertGreater(opener.refused, 0)
+        self.assertEqual(loop.messages[-1]["content"], "done", "the turn ended with the answer")
+        self.assertLess(loop.budget, 30_000)
+        self.assertLess(opener.refused, 6, "it learned the size, and does not run into it at every step")
+        for request in opener.requests:
+            sent = request["messages"][1:]
+            self.assertTrue(paired(sent))
+            self.assertTrue([m for m in sent if m["role"] == "user"][-1]["content"].endswith("tell me"))
+
+    def test_a_request_that_cannot_be_made_smaller_is_said_and_not_asked_for_ever(self):
+        opener, ask = self.refusing([text_frames("never")], 10)
+        with self.assertRaises(ProviderError):
+            self.make(ask, Tools()).answer(recording_turn("hello")[0])
+        self.assertLess(opener.refused, 7)
 
     def test_many_big_calls_that_cannot_be_shortened_go_whole_oldest_first_and_the_request_stays(self):
         text = "please do all of it"

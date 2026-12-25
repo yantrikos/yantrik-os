@@ -50,7 +50,9 @@ GATEWAY_PROVIDER = "yantrik-gateway"
 # it asks this desktop's gateway and nothing else.
 DETAIL = GATEWAY_PROVIDER + ":picked"
 KEY_SHAPE = re.compile(r"ygw-[0-9a-f]{64}\Z")
-MAX_STEPS = 40
+# Work with files and commands takes more steps than a question does: 40 ended a third of such tries in the middle
+# (#1956). The person can stop it at any step.
+MAX_STEPS = 200
 REQUEST_TIMEOUT = 180.0
 MAX_CONVERSATIONS = 8
 # What the desktop says about the machine, as far as the message carries it.

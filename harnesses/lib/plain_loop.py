@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import socket as _socket
 import sys
 import threading
@@ -33,6 +34,13 @@ HISTORY_BUDGET_CHARS = 60_000
 # One tool result is capped before it is stored: a page of text read by `os_perception` can be
 # tens of thousands of characters and would otherwise eat the whole budget by itself.
 TOOL_RESULT_CAP = 6_000
+# Of a command's output the end says how it went: that is what is kept of a long one, with this much of its beginning.
+COMMAND_HEAD = 1_200
+COMMAND_TOOLS = ("run_command", "run_command_with_reach", "run_sealed_command", "command_status", "command_input")
+# A model at home may hold less than the history's budget (#1956). It says so by refusing the request; the budget
+# then shrinks to this share of what was sent, and the request is made again, this many times at most.
+SHRINK, SHRINKS = 0.7, 5
+_TOO_LONG = re.compile(r"context (size|length|window)|exceed_context|maximum context|too many tokens|prompt is too long", re.I)
 # How a capped result says it was capped. Read as well as written: a truncated `os_describe` is
 # an incomplete list of actions, and the decider must not choose from a list it cannot see all of.
 CUT_MARKER = "… (cut: "
@@ -72,6 +80,20 @@ def shown_host(host: str, gateway_hosts: Tuple[str, ...]) -> str:
 
 class ProviderError(Exception):
     """The API refused or could not be reached. The message is already redacted."""
+
+
+class TooLong(ProviderError):
+    """The model holds less than it was sent."""
+
+
+def capped(name: str, text: str, cap: int = TOOL_RESULT_CAP) -> str:
+    """One tool result within `cap`: its beginning, or for a command a little of that and its end."""
+    if len(text) <= cap:
+        return text
+    head = COMMAND_HEAD if name in COMMAND_TOOLS else cap
+    tail = cap - head
+    said = "\n%s%d more characters)" % (CUT_MARKER, len(text) - cap)
+    return text[:head] + said + ("\n" + text[-tail:] if tail else "")
 
 
 def redact(text: Any, secrets: Any = ()) -> str:
@@ -155,6 +177,8 @@ class PlainLoop(Handler):
         self._log = log or (lambda m: print("[%s] %s" % (self.label, m), file=sys.stderr))
         self._open = opener or urllib.request.urlopen
         self.messages: List[Dict[str, Any]] = []
+        # What the history may weigh, in characters: less once the model said that it holds less.
+        self.budget = HISTORY_BUDGET_CHARS
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
         # `self.messages`, and an answer that ends afterwards must land in the list it began with,
         # not in the new chat's.
@@ -244,7 +268,7 @@ class PlainLoop(Handler):
                 turn.emit(("\n\n" if turn.said_anything else "") + "(stopped.)")
                 return
             decision, step_schemas, tool_choice = self.pick(step, schemas)
-            content, calls = self._stream(turn, step_schemas, tool_choice)
+            content, calls = self._stream_that_fits(turn, step_schemas, tool_choice)
             self.stepped(step, decision, calls)
             message: Dict[str, Any] = {"role": "assistant", "content": content}
             if calls:
@@ -316,9 +340,7 @@ class PlainLoop(Handler):
     def _result(self, call_id: str, name: str, text: str, is_error: bool) -> Dict[str, Any]:
         """One tool result as the conversation stores it: redacted, capped, marked if it failed."""
         text = redact(text, self.config.secrets)
-        if len(text) > TOOL_RESULT_CAP:
-            text = text[:TOOL_RESULT_CAP] + "\n%s%d more characters)" % (
-                CUT_MARKER, len(text) - TOOL_RESULT_CAP)
+        text = capped(name, text)
         return {"role": "tool", "tool_call_id": call_id, "name": name,
                 "content": ("failed: " + text) if is_error else text}
 
@@ -344,6 +366,22 @@ class PlainLoop(Handler):
             body["temperature"] = self.config.temperature
         return body
 
+    def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
+                          tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
+        """`_stream`, and when the model says that it holds less than this, again with less of the history."""
+        for left in range(SHRINKS, -1, -1):
+            try:
+                return self._stream(turn, schemas, tool_choice)
+            except TooLong:
+                messages = self.history
+                weighed = sum(len(json.dumps(m)) for m in messages)
+                self.budget = int(min(self.budget, weighed) * SHRINK)
+                self.log("the model holds less than it was sent; the history is kept under %d characters now" % self.budget)
+                self._trim(messages)
+                if not left or sum(len(json.dumps(m)) for m in messages) >= weighed:
+                    raise
+        raise AssertionError("unreachable")
+
     def _stream(self, turn: Turn, schemas: List[Dict[str, Any]],
                 tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """One model turn. Returns (text said, tool calls asked for)."""
@@ -359,7 +397,10 @@ class PlainLoop(Handler):
         try:
             response = self._open(request, timeout=self.config.request_timeout)
         except urllib.error.HTTPError as exc:
-            raise ProviderError(self._http_sentence(exc)) from None
+            sentence = self._http_sentence(exc)
+            if exc.code in (400, 413) and _TOO_LONG.search(sentence):
+                raise TooLong(sentence) from None
+            raise ProviderError(sentence) from None
         except urllib.error.URLError as exc:
             raise ProviderError(redact(
                 "could not reach %s: %s. Check the machine is online and that base_url in %s is "
@@ -558,7 +599,7 @@ class PlainLoop(Handler):
             return 0
 
         # 1. Earlier turns, whole.
-        while size() > HISTORY_BUDGET_CHARS:
+        while size() > self.budget:
             start = current()
             if start == 0:
                 break
@@ -566,17 +607,17 @@ class PlainLoop(Handler):
             del messages[:end]
 
         # 2. This turn's old tool results, shortened in place.
-        if size() > HISTORY_BUDGET_CHARS:
+        if size() > self.budget:
             exchanges = self._exchanges(messages, current())
             for first, last in exchanges[:-1]:
                 for m in messages[first + 1:last]:
                     if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK:
                         m["content"] = "(cut to make room: %d characters of an earlier result)" % len(m["content"])
-                if size() <= HISTORY_BUDGET_CHARS:
+                if size() <= self.budget:
                     return
 
         # 3. This turn's old exchanges, whole, but the last.
-        while size() > HISTORY_BUDGET_CHARS:
+        while size() > self.budget:
             exchanges = self._exchanges(messages, current())
             if len(exchanges) < 2:
                 break
