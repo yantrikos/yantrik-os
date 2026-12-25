@@ -377,6 +377,8 @@ fn main() {
     // Load config
     let config_path = std::env::args().nth(1).map(PathBuf::from);
     let config = load_config(config_path.clone());
+    // Whether the calendar tools pull from Google: the plain commands say "free" over Google days only if a pull covered them.
+    crate::say_lane::google_is_set_up(config.calendar.enabled && yantrik_companion::calendar::sync::configured(&config.email.accounts));
     yantrik_companion::background_research::init(yantrik_companion::background_research::consent_is_current(config.background_research, config.background_research_offer), config_path.clone());
 
     // Propagate OAuth credentials from config to env vars (if not already set)

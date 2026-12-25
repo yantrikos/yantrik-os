@@ -25,16 +25,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::{Days, Local, NaiveDateTime};
+use chrono::{Days, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle, Model, VecModel};
 use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
+use yantrik_companion::calendar::pulled;
 use yantrik_ipc_contracts::calendar::EventsParams;
-use yantrik_say::heard;
+use yantrik_say::{budget, heard};
 use yantrik_say::confirm::{self, Pending, Press};
-use yantrik_say::lane::{self, Claim, Doer, LastLine, Offer, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
+use yantrik_say::lane::{self, Claim, Doer, KeptLine, LastLine, Offer, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
 use yantrik_say::{library, Event, Step, World};
 
 use crate::{streaming, App, MessageData};
@@ -58,6 +59,15 @@ const GRACE: Duration = Duration::from_millis(400);
 /// How long an app has to show its window once it is asked to open.
 const WINDOW_WITHIN: Duration = Duration::from_secs(8);
 
+/// Whether a Google account is set up for the calendar (the shell sets it from the config it started with, the same one the
+/// calendar tools were registered from). Unset is the same as yes: days are then said "free" only if a pull covered them.
+static GOOGLE: OnceLock<bool> = OnceLock::new();
+
+/// Told once at start, by `main`.
+pub fn google_is_set_up(on: bool) {
+    let _ = GOOGLE.set(on);
+}
+
 thread_local! {
     /// Which line may be undone: by its row, on the UI thread, which owns the transcript.
     static LAST: RefCell<LastLine> = RefCell::new(LastLine::default());
@@ -68,8 +78,10 @@ thread_local! {
     static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
     /// The words sent on by "Ask the Mind instead": they go to the mind once, and are not read as a command again.
     static SKIP: RefCell<Option<String>> = RefCell::new(None);
-    /// The row of the last volume line this lane put in the conversation: "turn it up" is the volume only straight after it.
-    static VOLUME_ROW: Cell<Option<u64>> = Cell::new(None);
+    /// The last volume line this lane put in the conversation, by its row and its words: "turn it up" is the volume only straight
+    /// after it. A row number alone is not a line (New chat empties the conversation and the rows count again), so the words are
+    /// kept with it and `lane::volume_line_is_last` asks for both.
+    static KEPT: RefCell<Option<KeptLine>> = RefCell::new(None);
     /// How many times Private mode had been changed when the line was shown: any change since, on and off within two
     /// seconds too, puts the line away.
     static PRIVATE_WAS: Cell<u64> = Cell::new(0);
@@ -100,10 +112,16 @@ struct Talk {
 fn conversation(ui_weak: &slint::Weak<App>) -> Talk {
     let Some(ui) = ui_weak.upgrade() else { return Talk { volume_line: false, mind_spoke: true } };
     let messages = ui.get_messages();
-    let rows = messages.row_count() as u64;
-    let volume_line = rows > 0 && VOLUME_ROW.with(|v| v.get()) == Some(rows - 1);
-    let mind_spoke = (0..messages.row_count()).filter_map(|i| messages.row_data(i)).any(|r| r.role.as_str() == "assistant");
+    let rows: Vec<(String, String, bool)> = (0..messages.row_count()).filter_map(|i| messages.row_data(i)).map(|r| (r.role.to_string(), r.content.to_string(), r.is_streaming)).collect();
+    let rows: Vec<lane::Row<'_>> = rows.iter().map(|(role, content, streaming)| lane::Row { role, content, streaming: *streaming }).collect();
+    let volume_line = KEPT.with(|k| lane::volume_line_is_last(k.borrow().as_ref(), &rows));
+    let mind_spoke = rows.iter().any(|r| r.role == "assistant");
     Talk { volume_line, mind_spoke }
+}
+
+/// A new conversation was begun (New chat): the volume line of the one before is not in it.
+pub fn forget_volume_line() {
+    KEPT.with(|k| *k.borrow_mut() = None);
 }
 
 /// Whether a mind's last message in the conversation asks something, looking back past the desktop's own
@@ -308,7 +326,7 @@ fn show_line(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>, volume: bo
     streaming::offer(ui_weak, None, text, link);
     let Some(ui) = ui_weak.upgrade() else { return };
     let row = ui.get_messages().row_count().saturating_sub(1) as u64;
-    VOLUME_ROW.with(|v| v.set(volume.then_some(row)));
+    KEPT.with(|k| *k.borrow_mut() = volume.then(|| KeptLine { row, text: text.to_string() }));
     LAST.with(|l| l.borrow_mut().line_added(row, undo));
     if let Some(said) = asked {
         // No step: Add is not for it (`Pending::add` refuses), and the one button asks the mind.
@@ -353,7 +371,7 @@ fn show_offer(ui_weak: &slint::Weak<App>, offer: Offer, said: &str) {
     let row = ui.get_messages().row_count().saturating_sub(1) as u64;
     // A line that was only shown has nothing to undo.
     LAST.with(|l| l.borrow_mut().line_added(row, Vec::new()));
-    VOLUME_ROW.with(|v| v.set(None));
+    forget_volume_line();
     open_line(ui_weak, row, said, offer);
 }
 
@@ -436,6 +454,9 @@ fn ask_the_mind(ui_weak: &slint::Weak<App>) {
     let got = PENDING.with(|p| p.borrow_mut().ask_the_mind(Press::Button, rows, Instant::now()));
     strip_confirm(ui_weak);
     let Ok(said) = got else { return };
+    // The words go as they were said and nothing else with them: a file picked since the answer was shown waits for the next
+    // message, put back when this one is sent.
+    let _aside = crate::picker::set_files_aside();
     SKIP.with(|s| *s.borrow_mut() = Some(said.clone()));
     crate::turn_source::from_the_composer(|| ui.invoke_send_message(said.as_str().into()));
     SKIP.with(|s| *s.borrow_mut() = None);
@@ -523,31 +544,25 @@ impl World for ShellWorld {
         with.remove(0).text()
     }
 
-    /// The calendar service, today to 60 days on, with ids. One entry that cannot be read: `None`.
     fn events(&self) -> Option<Vec<Event>> {
-        let today = Local::now().date_naive();
-        let params = EventsParams { start_date: today.to_string(), end_date: today.checked_add_days(Days::new(60))?.to_string() };
-        let rows: Vec<library::Row> = ServiceCalendar
-            .list(&params)
-            .ok()?
-            .into_iter()
-            .map(|e| library::Row {
-                id: e.id,
-                title: e.title,
-                start: e.start,
-                end: e.end,
-                all_day: e.is_all_day,
-                recurrence: e.recurrence,
-                attendees: e.attendees.len(),
-                remote: e.remote_id.is_some(),
-            })
-            .collect();
-        library::events_from(&rows, &|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Local).naive_local()))
+        calendar_events()
     }
 
-    /// The events only if the calendar service is up already: a check of a title never starts it.
+    /// The events only if the calendar service is up already (a check of a title never starts it) **and** answers in
+    /// `budget::AT_HAND`: a service that is up but slow (1.5 s was seen) is no title, and "mute" is not held up by it.
     fn events_at_hand(&self) -> Option<Vec<Event>> {
-        yantrik_app_runtime::service::is_up("calendar").then(|| self.events()).flatten()
+        yantrik_app_runtime::service::is_up("calendar").then(|| budget::within(budget::AT_HAND, calendar_events)).flatten()
+    }
+
+    /// With a Google account, only days that were pulled in the last 30 minutes (`calendar::pulled`, which the pull writes): the
+    /// store holds Google's events only as far as a pull brought them. Without one, nothing is pulled and every day is read. Not
+    /// knowing whether there is an account is the same as there being one.
+    fn days_pulled(&self, from: NaiveDate, to: NaiveDate) -> bool {
+        if GOOGLE.get() == Some(&false) {
+            return true;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        pulled::days_read(pulled::path().as_deref(), from, to, now)
     }
 
     /// Whether the listing is the whole calendar: the service counts what it leaves out (`calendar.gaps`: files it could not
@@ -586,6 +601,28 @@ impl World for ShellWorld {
     fn dark(&self) -> Option<bool> {
         Some(crate::wire::settings::dark_mode())
     }
+}
+
+/// The calendar service, today to 60 days on, with ids. One entry that cannot be read: `None`.
+fn calendar_events() -> Option<Vec<Event>> {
+    let today = Local::now().date_naive();
+    let params = EventsParams { start_date: today.to_string(), end_date: today.checked_add_days(Days::new(60))?.to_string() };
+    let rows: Vec<library::Row> = ServiceCalendar
+        .list(&params)
+        .ok()?
+        .into_iter()
+        .map(|e| library::Row {
+            id: e.id,
+            title: e.title,
+            start: e.start,
+            end: e.end,
+            all_day: e.is_all_day,
+            recurrence: e.recurrence,
+            attendees: e.attendees.len(),
+            remote: e.remote_id.is_some(),
+        })
+    .collect();
+        library::events_from(&rows, &|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Local).naive_local()))
 }
 
 // ── Doing the steps ─────────────────────────────────────────────────
@@ -993,7 +1030,29 @@ mod tests {
         assert!(hand.contains("service::is_up(\"calendar\")") && !hand.contains("ServiceCalendar"));
         assert!(world.contains("method::GAPS") && world.contains("fn mind_has_spoken(") && world.contains("fn volume_line_before("));
         // "turn it up" is the volume only straight after a volume line of this lane.
-        assert!(code.contains("VOLUME_ROW.with(|v| v.get()) == Some(rows - 1)"));
+        // ... of this conversation: the row and the words are kept (round 3), and New chat forgets them.
+        assert!(code.contains("lane::volume_line_is_last(k.borrow().as_ref(), &rows)") && !code.contains("VOLUME_ROW"));
+        assert!(code.contains("KeptLine { row, text: text.to_string() }"));
+        assert!(include_str!("wire/chat.rs").contains("crate::say_lane::forget_volume_line()"), "New chat forgets the kept line");
+    }
+
+    /// #1987 round 3: "yes", "nothing" and "next" over Google's calendar need days a pull covered; a slow calendar is no title;
+    /// "Ask the Mind instead" sends the words alone.
+    #[test]
+    fn google_days_a_slow_calendar_and_what_was_picked_after_the_answer() {
+        let code = code();
+        let world = code.split_once("impl World for ShellWorld").unwrap().1.split_once("\n}\n").unwrap().0.to_string();
+        let pulled_days = world.split_once("fn days_pulled(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(pulled_days.contains("pulled::days_read(pulled::path().as_deref(), from, to, now)"));
+        // Only "there is no account" says every day is read; not knowing is as good as an account.
+        assert!(pulled_days.contains("GOOGLE.get() == Some(&false)"));
+        let hand = world.split_once("fn events_at_hand(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(hand.contains("budget::within(budget::AT_HAND, calendar_events)"));
+        let main = include_str!("main.rs");
+        assert!(main.contains("say_lane::google_is_set_up("), "the shell tells the lane whether an account is set up");
+        let ask = code.split_once("fn ask_the_mind(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let aside = ask.find("crate::picker::set_files_aside()").expect("files picked since are set aside");
+        assert!(aside < ask.find("invoke_send_message").unwrap(), "before the send");
     }
 
     #[test]
