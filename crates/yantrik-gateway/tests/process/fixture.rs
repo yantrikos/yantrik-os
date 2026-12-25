@@ -212,6 +212,7 @@ fn gateway(accounts: Arc<Shell>) -> Arc<Gateway> {
         params_refused: Default::default(),
         health: Default::default(),
         holds: Default::default(),
+        ahead: Default::default(),
     })
 }
 

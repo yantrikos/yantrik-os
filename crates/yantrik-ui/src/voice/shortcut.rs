@@ -9,6 +9,8 @@ use wayland_client::{
 
 use crate::App;
 
+mod hold;
+
 #[allow(dead_code, unused_imports, non_upper_case_globals, non_camel_case_types, clippy::all)]
 mod protocol {
     use wayland_client;
@@ -22,6 +24,7 @@ mod protocol {
 }
 
 use protocol::zyantrik_launch_origin_v1::{Event, ZyantrikLaunchOriginV1};
+use yantrik_say::heard::Key;
 
 struct Shortcut(slint::Weak<App>);
 
@@ -36,17 +39,83 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Shortcut {
     ) {}
 }
 
-fn fresh(now: u32, sent: u32) -> bool {
-    now.wrapping_sub(sent) <= 750
+/// How late an event may be and still open the microphone.
+const LATE_MS: u32 = 750;
+
+fn within(now: u32, sent: u32, limit: u32) -> bool {
+    now.wrapping_sub(sent) <= limit
 }
 
 fn recent(sent: u32) -> bool {
+    younger_than(sent, LATE_MS)
+}
+
+fn younger_than(sent: u32, limit: u32) -> bool {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: t is writable and CLOCK_MONOTONIC is the clock used in labwc.
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) } != 0 {
         return false;
     }
-    fresh((t.tv_sec * 1000 + t.tv_nsec / 1_000_000) as u32, sent)
+    within((t.tv_sec * 1000 + t.tv_nsec / 1_000_000) as u32, sent, limit)
+}
+
+/// A press of the key becomes listening, as the microphone button does. One place, for the one event of version 2
+/// and for the start of a hold or a tap of version 3. `key` is what the shell knows of the key as this listening
+/// begins: `Down` for a hold, `Unseen` for anything that listens until it hears quiet.
+fn press(weak: &slint::Weak<App>, key: Key) {
+    if let Some(ui) = weak.upgrade() {
+        if !ui.get_voice_active() {
+            // Only this path says the key was pressed: the Lens's button never does.
+            super::from_shortcut(key);
+            ui.invoke_voice_hotkey_pressed();
+        } else if key == Key::Down && ui.get_voice_state() == super::TRANSCRIBING {
+            // They are about to say a sentence nobody hears: tell them, once per hold, where they see it.
+            super::come_forward();
+            crate::streaming::say(weak, None, "desktop", "I’m still writing down the last one. Hold the key again in a moment.");
+        }
+    }
+}
+
+thread_local! {
+    /// What the key is doing now. Only the UI thread touches it: every event is posted there, in the order
+    /// labwc sent them.
+    static HOLD: std::cell::Cell<hold::Hold> = const { std::cell::Cell::new(hold::Hold::Idle) };
+}
+
+/// Runs on the UI thread. The meaning of a sequence is `hold::step`; this only does what it says.
+fn apply(weak: &slint::Weak<App>, ticket: super::Ticket, input: hold::Input) {
+    let act = HOLD.with(|cell| {
+        let (next, act) = hold::step(cell.get(), input);
+        cell.set(next);
+        act
+    });
+    match act {
+        hold::Do::Nothing => {}
+        hold::Do::Wait => {
+            if let hold::Input::Down { at } = input {
+                wait_for_hold(weak.clone(), ticket, at);
+            }
+        }
+        hold::Do::Start { held: true } => press(weak, Key::Down),
+        hold::Do::Start { held: false } => press(weak, Key::Unseen),
+        hold::Do::End { held_ms } => super::key_released(held_ms),
+    }
+}
+
+/// One short-lived thread per hold, only while a key is down (nothing waits at rest): after `TAP_MS` it says
+/// the key is still down as far as it knows, and the decision is made on the UI thread.
+fn wait_for_hold(weak: slint::Weak<App>, ticket: super::Ticket, since: u32) {
+    let _ = std::thread::Builder::new().name("voice-hold".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(hold::TAP_MS.into()));
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+            let input = if ticket.valid() {
+                hold::Input::Waited { since, may_start: younger_than(since, hold::TAP_MS + LATE_MS) }
+            } else {
+                hold::Input::Lost { since }
+            };
+            apply(&weak, ticket, input);
+        });
+    });
 }
 
 impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
@@ -58,21 +127,43 @@ impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let Event::Voice { monotonic_ms } = event {
-            let ticket = super::Ticket::current();
-            if !ticket.valid() || !recent(monotonic_ms) {
-                return;
-            }
-            let weak = state.0.clone();
-            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-                if ticket.valid() && recent(monotonic_ms) {
-                    if let Some(ui) = weak.upgrade() {
-                        if !ui.get_voice_active() {
-                            ui.invoke_voice_hotkey_pressed();
-                        }
-                    }
+        match event {
+            // Version 2: one event, at the release.
+            Event::Voice { monotonic_ms } => {
+                let ticket = super::Ticket::current();
+                if !ticket.valid() || !recent(monotonic_ms) {
+                    return;
                 }
-            });
+                let weak = state.0.clone();
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+                    if ticket.valid() && recent(monotonic_ms) {
+                        press(&weak, Key::Unseen);
+                    }
+                });
+            }
+            // Version 3: the down is dropped when stale or when the shell cannot listen now; the up never is,
+            // because it is what ends a hold. A late one only starts nothing.
+            Event::VoiceDown { monotonic_ms } => {
+                let ticket = super::Ticket::current();
+                if !ticket.valid() || !recent(monotonic_ms) {
+                    return;
+                }
+                let weak = state.0.clone();
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+                    if ticket.valid() && recent(monotonic_ms) {
+                        apply(&weak, ticket, hold::Input::Down { at: monotonic_ms });
+                    }
+                });
+            }
+            Event::VoiceUp { monotonic_ms } => {
+                let ticket = super::Ticket::current();
+                let weak = state.0.clone();
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+                    let may_start = ticket.valid() && recent(monotonic_ms);
+                    apply(&weak, ticket, hold::Input::Up { at: monotonic_ms, may_start });
+                });
+            }
+            _ => {}
         }
     }
 }
@@ -101,7 +192,7 @@ pub fn listen(ui: &App) {
             };
             let conn = Connection::from_backend(backend);
             let Ok((globals, mut queue)) = registry_queue_init::<Shortcut>(&conn) else { return };
-            let Ok(_binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=2, ()) else {
+            let Ok(_binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=3, ()) else {
                 tracing::info!("No trusted voice shortcut on this compositor");
                 return;
             };
@@ -116,10 +207,10 @@ mod tests {
 
     #[test]
     fn stale_events_cannot_start_a_recording() {
-        assert!(fresh(100, 90));
-        assert!(fresh(5, u32::MAX - 5));
-        assert!(!fresh(850, 99));
-        assert!(!fresh(100, 101));
+        assert!(within(100, 90, LATE_MS));
+        assert!(within(5, u32::MAX - 5, LATE_MS));
+        assert!(!within(850, 99, LATE_MS));
+        assert!(!within(100, 101, LATE_MS));
     }
 
     #[test]
@@ -137,5 +228,33 @@ mod tests {
         for method in ["invoke_mic_pressed", "invoke_voice_hotkey_pressed", "voice::Voice"] {
             assert!(!control.contains(method));
         }
+    }
+
+    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 3 so a
+    /// compositor of version 2 still gives it the one event.
+    #[test]
+    fn version_three_carries_the_key_going_down_and_up() {
+        let xml = include_str!("../../../../packaging/labwc/yantrik-launch-origin-unstable-v1.xml");
+        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"3\">"));
+        for event in ["voice_down", "voice_up"] {
+            let body = xml.split_once(&format!("<event name=\"{event}\" since=\"3\">")).unwrap().1
+                .split_once("</event>").unwrap().0;
+            assert!(body.contains("name=\"monotonic_ms\" type=\"uint\""));
+        }
+        assert!(xml.contains("<event name=\"voice\" since=\"2\">"));
+        let src = include_str!("shortcut.rs").split("
+mod tests {").next().unwrap();
+        assert!(src.contains("2..=3, ()"));
+    }
+
+    /// The up always reaches `hold::step`, which ends a hold with it. Its age and the lock only decide whether it
+    /// may start anything (`hold::tests::nothing_starts_late`).
+    #[test]
+    fn an_up_is_never_dropped_for_being_stale() {
+        let src = include_str!("shortcut.rs").split("
+mod tests {").next().unwrap();
+        let up = src.split_once("Event::VoiceUp {").unwrap().1.split_once("_ => {}").unwrap().0;
+        assert!(!up.contains("return") && !up.contains("if "));
+        assert!(up.contains("let may_start = ticket.valid() && recent(monotonic_ms);"));
     }
 }

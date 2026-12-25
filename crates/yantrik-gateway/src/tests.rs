@@ -115,6 +115,7 @@ fn gateway_with(fake: Fake) -> (Arc<Gateway>, Arc<Echo>, String, String) {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     });
     (g, echo, pi, mind)
 }
@@ -569,6 +570,7 @@ fn a_server_that_refuses_the_template_switch_is_asked_again_without_it_and_never
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     let ask = json!({"model": "typed/qwen3.5:27b", "effort": "easy", "messages": [{"role": "user", "content": "hi"}]});
     let (status, _) = answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), ask.clone()));
@@ -609,6 +611,7 @@ fn a_400_for_another_reason_leaves_the_switch_on() {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     let ask = json!({"model": "typed/qwen3.5:27b", "effort": "easy", "messages": [{"role": "user", "content": "hi"}]});
     let (status, _) = answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), ask));
@@ -655,6 +658,7 @@ fn refusing_temperature() -> (Gateway, Arc<RefusesTemperature>, String) {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     (g, upstream, mind)
 }
@@ -730,6 +734,7 @@ fn a_400_that_names_no_refused_parameter_reaches_the_caller_whole_and_keeps_temp
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), mind_body("elsewhere/claude-sonnet-5-5", false)));
     assert_eq!(status, 400);
@@ -769,6 +774,7 @@ fn with_upstream(upstream: Arc<dyn Upstream>) -> (Gateway, String) {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     (g, pi)
 }

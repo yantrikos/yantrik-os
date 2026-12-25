@@ -26,14 +26,17 @@ fn main() -> Result<()> {
     let mut model_dir = PathBuf::from("/opt/yantrik/models/whisper");
     let mut input: Option<PathBuf> = None;
     let mut timestamps = false;
+    let mut scores = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--model" => model_dir = args.next().context("--model needs a path")?.into(),
             "--timestamps" => timestamps = true,
+            // The engine's own scores of each window (#1945): avg_logprob TAB no_speech_prob TAB min_token_logprob TAB text.
+            "--scores" => scores = true,
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: transcribe [--model DIR] [--timestamps] [FILE]\n\
+                    "usage: transcribe [--model DIR] [--timestamps] [--scores] [FILE]\n\
                      \n\
                      FILE is raw 16kHz mono f32le PCM, or stdin if omitted. To make one:\n\
                      \n    ffmpeg -i in.wav -f f32le -ar 16000 -ac 1 - | transcribe\n"
@@ -98,7 +101,9 @@ fn main() -> Result<()> {
             let out = whisper.transcribe(window).context("transcribing window")?;
             let text = out.text.trim();
             if !text.is_empty() {
-                if timestamps {
+                if scores {
+                    println!("{}\t{}\t{}\t{text}", out.avg_logprob, out.no_speech_prob, out.min_token_logprob);
+                } else if timestamps {
                     let at = offset / SAMPLE_RATE;
                     println!("[{:02}:{:02}] {}", at / 60, at % 60, text);
                 } else {

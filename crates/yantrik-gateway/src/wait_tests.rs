@@ -92,6 +92,7 @@ fn rig(steps: Vec<Step>, change: Meanwhile) -> (Gateway, Arc<Scripted>, String) 
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     (g, upstream, pi)
 }
@@ -246,6 +247,7 @@ fn five_two_call_turns_all_answer_in_order() {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     for n in 1..=10 {
         let (status, body) = ask(&g, &pi, false);

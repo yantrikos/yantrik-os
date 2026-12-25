@@ -411,3 +411,51 @@ fn the_question_rule_looks_past_the_desktops_lines_to_the_minds_last_message() {
     let streaming = [Row { role: "assistant", content: "Let me think", streaming: true }];
     assert!(mind_is_asking_in(&streaming, false), "a mind that is still speaking may be about to ask");
 }
+
+// ── Spoken, with the push-to-talk key held (#1945) ──────────────────
+
+fn sure() -> crate::heard::Sure {
+    let bar = crate::heard::Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 };
+    crate::heard::judge(Some(bar), Some(crate::heard::Confidence { avg_logprob: -0.1, no_speech_prob: 0.01, min_token_logprob: -0.3 }), &crate::heard::Listened::of_a_clean_hold(), "Lock my computer.").unwrap()
+}
+
+#[test]
+fn speech_is_asked_only_when_it_came_from_the_held_key_and_is_sure() {
+    let pressed = Source { origin: Origin::Pressed(sure()), ..typed() };
+    assert!(may_ask(&pressed, "volume thirty"));
+    // Every other kind of speech, however well heard, is the mind's as it is today.
+    assert!(!may_ask(&Source { origin: Origin::Spoken, ..typed() }, "volume thirty"));
+    // The rest of the rules hold for it as for typing.
+    assert!(!may_ask(&Source { switch_on: false, ..pressed }, "volume thirty"));
+    assert!(!may_ask(&Source { attachments: true, ..pressed }, "volume thirty"));
+    assert!(!may_ask(&Source { picked_window: true, ..pressed }, "volume thirty"));
+    assert!(!may_ask(&Source { mind_asked: true, ..pressed }, "volume thirty"), "it may be the answer to a mind");
+    assert!(!may_ask(&pressed, "volume thirty\nlock my computer"));
+}
+
+#[test]
+fn what_the_lane_reads_is_the_typed_words_or_the_cleaned_transcript_and_nothing_else() {
+    assert_eq!(reads(Origin::Typed, "volume 30").as_deref(), Some("volume 30"));
+    assert_eq!(reads(Origin::Pressed(sure()), "Volume thirty five.").as_deref(), Some("Volume thirty-five."));
+    assert_eq!(reads(Origin::Pressed(sure()), "One. Two."), None);
+    for origin in [Origin::Spoken, Origin::Tapped, Origin::Program, Origin::Queued] {
+        assert_eq!(reads(origin, "volume 30"), None, "{origin:?}");
+    }
+}
+
+#[test]
+fn a_spoken_add_says_what_was_heard_and_keeps_its_undo() {
+    let undo = vec![Step { app: "notes", action: "take_back_line", args: serde_json::json!({ "from": crate::MADE }) }];
+    let plan = Plan {
+        steps: vec![Step { app: "notes", action: "append", args: serde_json::json!({ "text": "oat milk\n", "title": "Party list" }) }],
+        done: "Added “oat milk” to “Party list”.".into(),
+        undo: undo.clone(),
+    };
+    let said = spoken_plan(plan.clone(), "Add oat milk, to my party list.");
+    assert_eq!(said.done, "I heard “Add oat milk, to my party list”. Added “oat milk” to “Party list”.");
+    assert_eq!(said.steps, plan.steps);
+    assert_eq!(said.undo, undo);
+    // A level or a lock has one fixed meaning: its line is as typed.
+    let level = Plan { steps: vec![Step { app: "shell", action: "set_volume", args: serde_json::json!({ "level": 30 }) }], done: "Volume 30.".into(), undo: vec![] };
+    assert_eq!(spoken_plan(level.clone(), "Volume thirty."), level);
+}

@@ -71,6 +71,7 @@ fn rig(named: Option<u64>) -> Rig {
         params_refused: Default::default(),
         health: Default::default(),
         holds: Arc::new(Holds::with_clock(clock.clone())),
+        ahead: Default::default(),
     };
     Rig { g, up, clock, companion, pi }
 }
