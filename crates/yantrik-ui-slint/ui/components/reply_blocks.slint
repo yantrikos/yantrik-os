@@ -69,3 +69,42 @@ export component ReplyCode inherits Rectangle {
         }
     }
 }
+
+// A finished reply's Copy: the reply's own words, written to the clipboard on the press and never otherwise (#1113).
+// Slint's StyledText, which draws a reply's words, has no selection, so a part of a reply cannot be picked up with the
+// pointer; this takes the whole of it, by the same path as a code block's Copy (`ReplyActions.copy-text`).
+export component ReplyCopy inherits Rectangle {
+    in property <string> text;
+    // 0 nothing pressed, 1 copied, 2 the copy failed; shown for a moment, then back to "Copy".
+    property <int> state: 0;
+    property <int> press-id: 0;
+    property <int> answered: ReplyActions.done-id;
+    changed answered => {
+        if (root.press-id > 0 && root.answered == root.press-id) {
+            root.state = ReplyActions.done-ok ? 1 : 2;
+        }
+    }
+
+    height: row.preferred-height + Theme.sp-1;
+    background: transparent;
+
+    Timer {
+        interval: 1500ms;
+        running: root.state != 0;
+        triggered => { root.state = 0; }
+    }
+
+    row := HorizontalLayout {
+        alignment: start;
+        padding-top: Theme.sp-1;
+        ChatPill {
+            label: root.state == 1 ? "Copied" : root.state == 2 ? "Couldn\u{2019}t copy" : "Copy reply";
+            clicked => {
+                root.state = 0;
+                root.press-id = ReplyActions.next-id;
+                ReplyActions.next-id += 1;
+                ReplyActions.copy-text(root.text, root.press-id);
+            }
+        }
+    }
+}

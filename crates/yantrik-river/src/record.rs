@@ -123,6 +123,30 @@ pub struct Built {
     pub summary: String,
 }
 
+impl Built {
+    /// What the river says with the eye at `eye` (the clock's `day.now` is "now"): the one rule, `words::eye_sentence`,
+    /// over the knots this day has. Empty when there is nothing on record and everything was read.
+    pub fn says_at(&self, eye: f32) -> String {
+        use crate::words::{eye_sentence, Seen};
+        let seen: Vec<Seen> = self
+            .day
+            .moments
+            .iter()
+            .enumerate()
+            .map(|(i, m)| Seen {
+                at: m.at,
+                end: self.notes.get(i).and_then(|n| n.end),
+                kind: m.kind,
+                name: self.notes.get(i).map_or("", |n| n.name.as_str()),
+                line: &self.lines[i],
+                carried: self.notes.get(i).is_some_and(|n| n.carried),
+                waits: m.waits,
+            })
+            .collect();
+        eye_sentence(&seen, self.day.now, eye, unread_of(&self.unreadable))
+    }
+}
+
 /// Said when something made today is stamped later than now: the clock was set back, and it is not drawn as done.
 pub const LATER_THAN_NOW: &str = "Something made today is stamped later than now, so it is left out. Was the clock changed?";
 
@@ -310,6 +334,19 @@ mod tests {
         assert_eq!(b.origins, vec![Origin::Event(0), Origin::Made(1), Origin::Promise(0), Origin::Made(0)]);
         assert_eq!(b.origins.len(), b.day.moments.len());
         assert!(build(&r, 1000.0, Guard::Private).origins.is_empty());
+    }
+
+    #[test]
+    fn the_river_says_what_is_so_now_and_after_its_end_the_next_thing() {
+        let mut r = none();
+        r.events = Source::Read(vec![EventRec::timed("Stand-up", 600.0, 630.0), EventRec::timed("Review", 660.0, 700.0)]);
+        let at = |now: f32| {
+            let b = build(&r, now, Guard::Open);
+            b.says_at(now)
+        };
+        assert_eq!(at(617.0), "Stand-up is on until 10:30.");
+        assert_eq!(at(640.0), "Review is in 20 minutes.");
+        assert_eq!(at(701.0), "Nothing more today.");
     }
 
     fn none() -> Records {

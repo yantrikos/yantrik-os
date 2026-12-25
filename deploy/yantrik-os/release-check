@@ -53,6 +53,9 @@ def account_path(rel):
 
 os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % account()[0])
 os.environ["PATH"] = "/opt/yantrik/bin:" + os.environ.get("PATH", "")
+# The loader can cache yos itself before the first line of yos runs.
+sys.dont_write_bytecode = True
+
 _loader = importlib.machinery.SourceFileLoader("yos", "/opt/yantrik/bin/yos")
 _spec = importlib.util.spec_from_loader("yos", _loader)
 yos = importlib.util.module_from_spec(_spec)
