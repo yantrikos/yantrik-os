@@ -8,7 +8,7 @@ use yantrik_app::rows;
 use crate::command::Command;
 use crate::model::Model;
 use crate::update::{PART_LIST, PART_PICTURE, PART_WORDS};
-use crate::{Resident, ResidentApp, ResidentRow};
+use crate::{Resident, ResidentApp, ResidentLabel, ResidentRow};
 
 pub fn wire(cx: &Cx<Resident>, ui: &ResidentApp) {
     ui.on_key(cx.cmd2(|name: slint::SharedString, shift: bool| Command::Key { name: name.to_string(), shift }));
@@ -43,6 +43,13 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
         ui.set_sentence(words.sentence.into());
         ui.set_notice(m.notice().into());
         ui.set_can_open(m.can_open());
+        ui.set_at_now(words.at_now);
+        let names: Vec<ResidentLabel> = m
+            .labels()
+            .into_iter()
+            .map(|l| ResidentLabel { x: l.x, y: l.y, name: l.name.into(), time: l.time.into(), warm: l.warm })
+            .collect();
+        rows::set(ui.get_labels(), names, |l| ui.set_labels(l));
     }
     if changed.has(PART_LIST) {
         let chosen = m.selected();

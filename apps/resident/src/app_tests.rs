@@ -14,6 +14,9 @@ fn day() -> Frame {
         seq: 1,
         day: Day { now: 600.0, flow: [0.4; 96], moments: vec![Moment { at: 540.0, kind: Kind::Meeting, waits: false }] },
         lines: vec!["Therapy with Dr. Rao, 09:00 to 10:00.".into()],
+        names: vec!["Therapy".into()],
+        ends: vec![Some(600.0)],
+        more: vec![String::new()],
         opens: vec![0],
         unreadable: vec![],
         summary: "1 on record for today.".into(),
@@ -56,7 +59,7 @@ fn a_day_from_the_shell_is_drawn_listed_and_said() {
     app.run(Command::Heard(Heard::Day(day())));
     assert!(app.ui(|ui| ui.get_has_picture()));
     assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 1);
-    assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "1 on record for today.", "the eye is at now, an hour from the knot");
+    assert_eq!(app.ui(|ui| ui.get_sentence().to_string()), "Nothing more today.", "the eye is at now and the knot is behind it; the count is never the sentence");
     assert_eq!(app.ui(|ui| ui.get_time().to_string()), "10:00");
     assert!(!app.ui(|ui| ui.get_can_open()));
     app.run(Command::Choose(0));
@@ -92,12 +95,12 @@ fn private_mode_empties_the_window_and_the_description() {
 fn the_timer_follows_the_pace_and_nothing_runs_when_still() {
     let (app, base) = started();
     app.run(Command::Heard(Heard::Day(day())));
-    assert_eq!(app.timers_armed(), base + 1, "moving: one timer");
+    assert_eq!(app.timers_armed(), base + 1, "drifting: one timer");
     app.advance(Duration::from_secs(25));
-    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Slow);
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Drifting);
     app.advance(Duration::from_secs(120));
     assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still);
-    assert_eq!(app.timers_armed(), base, "after two minutes without a touch: a still picture, no timer");
+    assert_eq!(app.timers_armed(), base, "after a minute without a touch: a still picture, no timer");
     app.run(Command::Key { name: "left".into(), shift: false });
     assert_eq!(app.timers_armed(), base + 1, "a touch wakes it");
     app.run(Command::Focus(false));
@@ -153,7 +156,7 @@ fn the_flow_goes_on_while_the_focus_is_anywhere_inside_the_window_and_tab_is_not
         for on in order {
             app.run(Command::Focus(on));
         }
-        assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Moving, "{order:?}");
+        assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Drifting, "{order:?}");
         assert_eq!(app.timers_armed(), base + 1);
         app.run(Command::Focus(false));
     }
@@ -193,7 +196,35 @@ fn the_key_handler_is_around_everything_so_escape_and_super_leave_from_the_list_
     assert!(row.contains("return reject;"));
     assert!(!row.contains("Key.Escape"));
     // Every scope that can hold the keyboard says so, so that Tab from one to another is never "covered".
-    assert!(ui.matches("changed has-focus => { root.focus-changed(self.has-focus); }").count() >= 2, "the surface and the rows");
+    assert!(ui.matches("root.focus-changed(self.has-focus);").count() >= 2, "the surface and the rows");
+}
+
+/// Round 3, B2 and B3: the picture is the page. No band across the bottom, names at the knots, a list that comes on Tab or at
+/// the right edge, and a big light clock at the left that is gold at now.
+#[test]
+fn the_picture_is_the_page_names_on_the_water_the_list_on_demand_and_a_clock() {
+    let ui = include_str!("../ui/app.slint");
+    assert!(!ui.contains("Theme.bg-deep.with-alpha(0.55)"), "no dark band across the bottom");
+    assert!(ui.contains("@linear-gradient(180deg, transparent 0%"), "the text stands on the water with a soft fade");
+    assert!(ui.contains("for l in root.labels"), "names stand at their knots");
+    assert!(ui.contains("l.warm ? Theme.amber"), "what waits is warm");
+    assert!(ui.contains("opacity: root.list-shown ? 1 : 0;"), "the list is seen only on demand");
+    let shown = ui.lines().find(|l| l.contains("property <bool> list-shown")).expect("list-shown");
+    assert!(shown.contains("edge.has-hover") && shown.contains("rows-focused"), "at the right edge, or when Tab reaches it: {shown}");
+    assert!(ui.contains("font-weight: 200") && ui.contains("root.at-now ? Theme.amber-light"), "big and light, gold at now");
+    assert!(ui.contains("interactive: root.list-shown") && ui.contains("enabled: root.list-shown"), "unseen, it takes no click from the river");
+}
+
+#[test]
+fn names_and_the_gold_clock_reach_the_window() {
+    let (app, _) = started();
+    app.run(Command::Size(640, 400));
+    app.run(Command::Heard(Heard::Day(day())));
+    app.run(Command::Key { name: "left".into(), shift: false });
+    assert_eq!(app.ui(|ui| ui.get_labels().row_count()), 1, "the one knot is within reach of the eye and is named");
+    assert!(!app.ui(|ui| ui.get_at_now()), "the eye was moved off now");
+    app.run(Command::Key { name: "home".into(), shift: false });
+    assert!(app.ui(|ui| ui.get_at_now()), "back at now it is gold");
 }
 
 #[test]

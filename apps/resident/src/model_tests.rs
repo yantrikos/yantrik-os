@@ -8,6 +8,9 @@ fn frame(seq: u64, now: f32, knots: &[(f32, Kind, bool, &str)]) -> Frame {
         seq,
         day: Day { now, flow: [0.3; 96], moments: knots.iter().map(|k| Moment { at: k.0, kind: k.1, waits: k.2 }).collect() },
         lines: knots.iter().map(|k| k.3.to_string()).collect(),
+        names: knots.iter().map(|k| k.3.split(',').next().unwrap_or("").to_string()).collect(),
+        ends: vec![None; knots.len()],
+        more: vec![String::new(); knots.len()],
         opens: (0..knots.len() as u32).collect(),
         unreadable: vec![],
         summary: format!("{} on record for today.", knots.len()),
@@ -143,7 +146,7 @@ fn with_nothing_selected_the_sentence_is_the_nearest_record_or_the_summary() {
     assert_eq!(m.words().sentence, "Standup, 09:00 to 09:15.");
     assert_eq!(m.words().time, "09:05");
     m.eye_to(100.0);
-    assert_eq!(m.words().sentence, "2 on record for today.");
+    assert_eq!(m.words().sentence, "Nothing between midnight and 09:00.", "what lies between, never the count");
 }
 
 #[test]
@@ -243,20 +246,81 @@ fn escape_and_super_leave_at_once_from_any_state() {
 // ── pace ──
 
 #[test]
-fn it_moves_at_24_then_8_after_20_seconds_then_stands_still_after_2_minutes() {
+fn it_drifts_at_ten_moves_at_24_only_while_the_person_travels_and_stands_still_after_a_minute() {
     let (mut m, _) = live();
-    assert_eq!(m.pace(), Pace::Moving);
+    assert_eq!(m.pace(), Pace::Drifting, "opened and left alone: it only drifts");
+    assert_eq!(Pace::Drifting.period_ms(), Some(100));
+    m.key("left", false);
+    assert_eq!(m.pace(), Pace::Moving, "a step is travelling");
     assert_eq!(Pace::Moving.period_ms(), Some(1000 / 24));
-    m.idle_for(19.9);
-    assert_eq!(m.pace(), Pace::Moving);
-    m.idle_for(0.2);
-    assert_eq!(m.pace(), Pace::Slow);
-    assert_eq!(Pace::Slow.period_ms(), Some(125));
-    m.idle_for(99.0);
-    assert_eq!(m.pace(), Pace::Slow);
-    m.idle_for(2.0);
+    m.idle_for(1.1);
+    assert_eq!(m.pace(), Pace::Drifting, "and a moment after the last step it drifts again");
+    m.idle_for(58.0);
+    assert_eq!(m.pace(), Pace::Drifting);
+    m.idle_for(1.0);
     assert_eq!(m.pace(), Pace::Still);
     assert_eq!(Pace::Still.period_ms(), None, "no timer at all");
+}
+
+#[test]
+fn a_knot_coming_closer_is_moving_until_it_arrives() {
+    let (mut m, _) = live();
+    m.select(0);
+    m.idle_for(5.0);
+    assert_eq!(m.pace(), Pace::Moving, "the eye is still easing in");
+    for _ in 0..200 {
+        m.advance(0.05);
+    }
+    assert_eq!(m.pace(), Pace::Drifting, "arrived: it drifts");
+}
+
+#[test]
+fn the_words_follow_the_eye_at_now_what_is_on_else_next_else_nothing_more() {
+    let (mut m, _) = model();
+    let mut f = frame(1, 600.0, &[(840.0, Kind::Meeting, false, "Demo for the team, 14:00 to 15:00.")]);
+    f.ends = vec![Some(900.0)];
+    m.heard(Heard::Day(f));
+    let w = m.words();
+    assert_eq!(w.sentence, "Demo for the team is in 4 hours.");
+    assert!(w.at_now, "back at now the clock is gold");
+    m.eye_to(300.0);
+    let w = m.words();
+    assert_eq!(w.sentence, "Nothing between midnight and 14:00.");
+    assert!(!w.at_now);
+    assert_eq!(w.time, "05:00", "the hour under the eye rolls with it");
+    m.eye_to(1000.0);
+    assert_eq!(m.words().sentence, "Nothing between 15:00 and midnight.");
+    m.home();
+    m.heard(Heard::Day({
+        let mut g = frame(2, 901.0, &[(840.0, Kind::Meeting, false, "Demo for the team, 14:00 to 15:00.")]);
+        g.ends = vec![Some(900.0)];
+        g
+    }));
+    m.home();
+    assert_eq!(m.words().sentence, "Nothing more today.");
+}
+
+#[test]
+fn a_chosen_knot_with_several_names_each_when_chosen() {
+    let (mut m, _) = model();
+    let mut f = frame(1, 600.0, &[(540.0, Kind::Made, false, "Three things were added to your calendar.")]);
+    f.more = vec!["A, B and C.".into()];
+    m.heard(Heard::Day(f));
+    m.eye_to(540.0);
+    assert_eq!(m.words().sentence, "Three things were added to your calendar.", "not chosen: the line only");
+    m.select(0);
+    assert_eq!(m.words().sentence, "Three things were added to your calendar. A, B and C.");
+}
+
+#[test]
+fn names_stand_at_their_knots_and_only_while_the_day_is_live() {
+    let (mut m, _) = live();
+    m.eye_to(540.0);
+    let l = m.labels();
+    assert_eq!(l.len(), 1);
+    assert_eq!((l[0].name.as_str(), l[0].time.as_str()), ("Standup", "09:00"));
+    m.heard(Heard::Private);
+    assert!(m.labels().is_empty(), "nothing of the day on the water under Private mode");
 }
 
 #[test]
@@ -277,7 +341,7 @@ fn nothing_runs_when_it_is_covered_or_the_pipe_is_gone() {
     m.focus(false);
     assert_eq!(m.pace(), Pace::Still, "covered, on another workspace");
     m.focus(true);
-    assert_eq!(m.pace(), Pace::Moving);
+    assert_eq!(m.pace(), Pace::Drifting);
     m.heard(Heard::Closed);
     assert_eq!(m.pace(), Pace::Still, "a closed pipe is a still picture");
     let (mut n, _) = model();
@@ -387,10 +451,10 @@ fn reduce_motion_comes_from_the_shell_with_the_day() {
 
 #[test]
 fn grains_follow_the_picture_so_a_small_window_draws_few() {
-    assert_eq!(grains_for((1280, 800)), 60_000);
+    assert_eq!(grains_for((1280, 800)), 20_000, "20,000 grains at 1280 by 800");
     assert!(grains_for((320, 200)) < 4_000);
     assert_eq!(grains_for((1, 1)), 500);
-    assert_eq!(grains_for((4000, 4000)), 60_000);
+    assert_eq!(grains_for((4000, 4000)), 20_000);
 }
 
 #[test]
@@ -447,11 +511,11 @@ fn the_hour_a_mind_is_told_is_never_an_events_own_time() {
 #[test]
 fn a_part_of_the_window_gaining_or_losing_the_keyboard_counts_inside_and_a_key_proves_it() {
     let (mut m, _) = live();
-    assert_eq!(m.pace(), Pace::Moving, "before any word about focus, it is as it was");
+    assert_eq!(m.pace(), Pace::Drifting, "before any word about focus, it is as it was");
     m.focus(true);
     m.focus(false);
     m.focus(true);
-    assert_eq!(m.pace(), Pace::Moving);
+    assert_eq!(m.pace(), Pace::Drifting);
     m.focus(false);
     assert_eq!(m.pace(), Pace::Still);
     m.key("left", false);

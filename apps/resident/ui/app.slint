@@ -6,6 +6,8 @@ import { YButton } from "@yantrik-kit/y_button.slint";
 export { ThemeMode, AccentPreset, WindowChrome, Reveal }
 
 export struct ResidentRow { time: string, line: string, chosen: bool }
+// A name on the water: where (fractions of the window), the title over the time, and warm for what waits.
+export struct ResidentLabel { x: float, y: float, name: string, time: string, warm: bool }
 
 // The window is a plain `Window`, full screen and without a frame: it is the whole screen, and Esc or Super leave.
 export component ResidentApp inherits Window {
@@ -16,7 +18,14 @@ export component ResidentApp inherits Window {
     in property <string> sentence;
     in property <string> notice;
     in property <bool> can-open: false;
+    // The eye is at now: the clock is gold.
+    in property <bool> at-now: false;
     in property <[ResidentRow]> rows;
+    in property <[ResidentLabel]> labels;
+    // How many rows hold the keyboard or the pointer: the list is seen then, and while the pointer rests at the right edge.
+    in-out property <int> rows-focused: 0;
+    in-out property <int> rows-hovered: 0;
+    property <bool> list-shown: edge.has-hover || root.rows-focused > 0 || root.rows-hovered > 0;
     // The window's size in physical pixels, for the model to choose the size to draw at.
     out property <int> pixels-wide: Math.round(root.width / 1px * 1);
     out property <int> pixels-high: Math.round(root.height / 1px * 1);
@@ -73,23 +82,40 @@ export component ResidentApp inherits Window {
             }
             moved => { root.moved(self.mouse-x / 1px, self.mouse-y / 1px); }
         }
+        // The right edge: a pointer resting here brings the list.
+        edge := TouchArea { x: root.width - 24px; width: 24px; height: root.height; }
 
-    // The knots as a list, reachable with Tab; choosing one comes closer to it, as a click does.
+    // The names stand at their knots, on the water: title over time, in the warm colour for what waits.
+    for l in root.labels: Rectangle {
+        x: l.x * root.width - 90px; y: l.y * root.height; width: 180px; height: 40px;
+        accessible-role: none;
+        VerticalLayout {
+            alignment: start;
+            Text { text: l.name; color: l.warm ? Theme.amber-light : Theme.text-primary; font-size: Theme.fs-caption; horizontal-alignment: center; overflow: elide; accessible-role: none; }
+            Text { text: l.time; color: l.warm ? Theme.amber : Theme.text-dim; font-size: Theme.fs-caption; horizontal-alignment: center; accessible-role: none; }
+        }
+    }
+
+    // The knots as a list: seen when Tab reaches it or the pointer rests at the right edge, and gone again. It is always
+    // there for the screen reader; while it is unseen it takes no click and no scroll from the river.
     if root.rows.length > 0: Rectangle {
         x: root.width - 320px - Theme.sp-4; y: Theme.sp-4;
         width: 320px; height: Math.min(root.height - 220px, 420px);
         background: Theme.bg-surface.with-alpha(0.72);
         border-radius: 8px;
+        opacity: root.list-shown ? 1 : 0;
+        animate opacity { duration: 150ms; }
         accessible-role: list;
         accessible-label: "Knots of today";
         Flickable {
+            interactive: root.list-shown;
             viewport-height: list-col.preferred-height;
             list-col := VerticalLayout {
                 for row[i] in root.rows: item := FocusScope {
                     accessible-role: button;
                     accessible-label: row.time + ". " + row.line;
                     accessible-action-default => { root.choose(i); }
-                    changed has-focus => { root.focus-changed(self.has-focus); }
+                    changed has-focus => { root.rows-focused += self.has-focus ? 1 : -1; root.focus-changed(self.has-focus); }
                     key-pressed(e) => {
                         if (e.text == Key.Return || e.text == " ") { root.choose(i); return accept; }
                         return reject;
@@ -104,31 +130,39 @@ export component ResidentApp inherits Window {
                             Text { text: row.time; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
                             Text { text: row.line; color: Theme.text-primary; font-size: Theme.fs-caption; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                         }
-                        TouchArea { clicked => { root.choose(i); } }
+                        TouchArea {
+                            enabled: root.list-shown;
+                            changed has-hover => { root.rows-hovered += self.has-hover ? 1 : -1; }
+                            clicked => { root.choose(i); }
+                        }
                     }
                 }
             }
         }
     }
 
-    // The words at the bottom: the time under the eye, and one sentence. Real text, for the screen reader too.
+    // The words at the bottom, on the water with a soft fade and no band: the hour under the eye, big and light at the
+    // left (gold at now), and one sentence beside it. Real text, for the screen reader too.
     Rectangle {
-        x: 0px; y: root.height - 150px; width: root.width; height: 150px;
-        background: Theme.bg-deep.with-alpha(0.55);
+        x: 0px; y: root.height - 220px; width: root.width; height: 220px;
+        background: @linear-gradient(180deg, transparent 0%, Theme.bg-deep.with-alpha(0.5) 100%);
         VerticalLayout {
             alignment: end;
             padding: Theme.sp-5; spacing: Theme.sp-2;
-            Text {
-                text: root.time;
-                color: Theme.text-secondary; font-size: Theme.fs-headline;
-                accessible-role: text; accessible-label: root.time;
-            }
             HorizontalLayout {
-                spacing: Theme.sp-4;
+                spacing: Theme.sp-5; alignment: start;
+                Text {
+                    text: root.time;
+                    color: root.at-now ? Theme.amber-light : Theme.text-secondary;
+                    font-size: 64px; font-weight: 200;
+                    vertical-alignment: bottom;
+                    accessible-role: text; accessible-label: root.time;
+                    animate color { duration: 200ms; }
+                }
                 Text {
                     text: root.sentence;
                     color: Theme.text-primary; font-size: Theme.fs-title-2;
-                    wrap: word-wrap; horizontal-stretch: 1;
+                    wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: bottom;
                     accessible-role: text; accessible-label: root.sentence;
                 }
                 if root.can-open: open-button := YButton {

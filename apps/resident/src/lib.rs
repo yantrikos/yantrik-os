@@ -16,7 +16,9 @@ use yantrik_resident_wire::reader::{Heard, Reader};
 
 mod command;
 mod describe;
+pub mod labels;
 pub mod model;
+pub mod pace;
 mod update;
 mod view;
 #[cfg(test)]

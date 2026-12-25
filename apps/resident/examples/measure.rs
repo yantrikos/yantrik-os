@@ -1,5 +1,5 @@
 //! `cargo run --release -p yantrik-resident --example measure`: how much of one core the picture costs while it moves
-//! (24 a second, 1280 x 800) and while it is still. It drives the real model's drawing, with an invented day that
+//! (24 a second while travelling, 10 while it drifts; 1280 x 800) and while it is still. It drives the real model's drawing, with an invented day that
 //! exists only in this measurement and is never in the app.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +22,9 @@ fn main() {
         seq: 1,
         day: Day { now: 900.0, flow: [0.5; 96], moments: (0..12).map(|i| Moment { at: 100.0 + i as f32 * 110.0, kind: Kind::Meeting, waits: i % 4 == 0 }).collect() },
         lines: vec![String::new(); 12],
+        names: (0..12).map(|i| format!("Knot {i}")).collect(),
+        ends: vec![None; 12],
+        more: vec![String::new(); 12],
         opens: (0..12).collect(),
         openable: vec![true; 12],
         unreadable: vec![],
@@ -42,9 +45,11 @@ fn main() {
         let used = (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0;
         println!("{label}: {used:.1}% of one core ({} grains)", m.grains());
     };
-    run("moving, 24 a second", 24, 8, &mut m);
-    m.idle_for(30.0);
-    run("slow, 8 a second", 8, 4, &mut m);
+    // Travelling: the person steps the eye, 24 a second. Then it only drifts, 10 a second, until a minute has passed.
+    m.key("left", false);
+    run("travelling, 24 a second", 24, 8, &mut m);
+    m.idle_for(5.0);
+    run("drifting, 10 a second", 10, 8, &mut m);
     let (c0, t0) = (cpu_seconds(), Instant::now());
     std::thread::sleep(Duration::from_secs(4));
     println!("still: {:.2}% of one core (no timer, no drawing)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0);
