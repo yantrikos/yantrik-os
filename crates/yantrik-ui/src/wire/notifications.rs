@@ -440,6 +440,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
             None => {
                 tracing::warn!(app, action, "the app a notification button belongs to is closed and cannot be opened");
                 tell_button_failed(&ui.as_weak(), ButtonFailure::CannotOpen);
+                return;
             }
         }
     }
@@ -474,9 +475,9 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
                     "a notification button was carried out by the app that raised it"
                 ),
                 Err(e) => {
-                    tracing::warn!(address, action, error = %e.message,
+                    tracing::warn!(address, action, error = %e.message, code = e.code,
                         "the app refused the action a notification button named");
-                    tell_button_failed(&weak, ButtonFailure::Refused);
+                    tell_button_failed(&weak, call_failed(e.code));
                 }
             }
         });
@@ -494,8 +495,21 @@ enum ButtonFailure {
     CannotOpen,
     /// Opened or opening, but its surface never came up in time.
     DidNotOpen,
+    /// The call got no answer, or none that could be read: it may have timed out and still worked.
+    DidNotConfirm,
     /// The app answered: no.
     Refused,
+}
+
+/// What a failed `app.act` call says. `-32000` is the transport's own code (and the surface's
+/// `UNANSWERED`): no answer in time, a closed or unreadable socket. The action may have run
+/// anyway, so it is "did not confirm". Only an error the app itself answered with is "refused".
+fn call_failed(code: i32) -> ButtonFailure {
+    if code == -32000 {
+        ButtonFailure::DidNotConfirm
+    } else {
+        ButtonFailure::Refused
+    }
 }
 
 /// The desktop's own sentence for one of them — fixed words, never the app's or a mind's.
@@ -505,6 +519,7 @@ fn button_failure_said(why: ButtonFailure) -> &'static str {
         ButtonFailure::NotRoutable => "That button's app is not one this desktop can act on.",
         ButtonFailure::CannotOpen => "That button's app is closed and cannot be opened.",
         ButtonFailure::DidNotOpen => "That button's app did not open in time.",
+        ButtonFailure::DidNotConfirm => "That button's app did not confirm the action.",
         ButtonFailure::Refused => "That button's app refused the action.",
     }
 }
@@ -1552,14 +1567,16 @@ mod tests {
     /// dead end has a sentence of the desktop's own, and reaches the toast.
     #[test]
     fn a_button_that_could_do_nothing_says_so() {
-        use super::{button_failure_said, ButtonFailure};
-        use ButtonFailure::{CannotOpen, DidNotOpen, Gone, NotRoutable, Refused};
-        for why in [Gone, NotRoutable, CannotOpen, DidNotOpen, Refused] {
+        use super::{button_failure_said, call_failed, ButtonFailure};
+        use ButtonFailure::{CannotOpen, DidNotConfirm, DidNotOpen, Gone, NotRoutable, Refused};
+        for why in [Gone, NotRoutable, CannotOpen, DidNotOpen, DidNotConfirm, Refused] {
             let said = button_failure_said(why);
             assert!(said.starts_with("That button's") && said.ends_with('.'), "the desktop's own words: {said}");
             assert!(!said.chars().any(char::is_control) && !said.contains('\n'), "one line: {said}");
         }
         assert_ne!(button_failure_said(Gone), button_failure_said(Refused));
+        assert_eq!(button_failure_said(DidNotConfirm), "That button's app did not confirm the action.");
+        assert_eq!(button_failure_said(Refused), "That button's app refused the action.");
 
         // Each dead end, still logged, also says it. Before the fix each of these found the
         // `tracing::warn!` and nothing after it.
@@ -1578,6 +1595,17 @@ mod tests {
         ] {
             says_it_after(logged);
         }
+        // A call that failed is not always a refusal: the transport's own code (-32000: no answer in
+        // time, a closed or unreadable socket) may have timed out and still worked, so it says "did
+        // not confirm". Only an app's own error answer is "refused".
+        assert!(matches!(call_failed(-32000), DidNotConfirm), "no answer in time is not a refusal");
+        assert!(matches!(call_failed(-32602), Refused), "an app's own error is");
+        assert!(matches!(call_failed(-32601), Refused));
+        // "Closed and cannot be opened" ends the press: nothing waits five seconds to say "did not
+        // open in time" after it.
+        let at = code.find("ButtonFailure::CannotOpen);").expect("the cannot-open arm");
+        let next: String = code[at..].chars().take(80).collect();
+        assert!(next.contains("return;"), "a press that cannot open the app stops there: {next}");
         // And the press that found nothing in the mirror to act on. Only that arm: the
         // locked-screen drop at the top of `invoke_action` stays silent on purpose (#203).
         let gone = code.find("} else if !foreign {").unwrap_or_else(|| panic!("invoke_action's dead-end arm is gone"));
