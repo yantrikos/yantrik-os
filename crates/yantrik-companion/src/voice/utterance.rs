@@ -64,7 +64,7 @@ impl Utterance {
         self.capture.quiet_before_ms()
     }
 
-    /// The last frame was speech: the sentence is still going.
+    /// Speech in the last 200 ms: the sentence may still be going.
     pub fn speech_at_end(&self) -> bool {
         self.capture.speech_at_end()
     }
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn speech_at_the_end_is_seen_in_the_last_frame() {
+    fn speech_at_the_end_is_seen_in_the_last_two_frames() {
         let mut u = Utterance::keeping(0.01, 800, Keep::All);
         for _ in 0..4 {
             u.push(&[0.025; 8]);
@@ -350,8 +350,10 @@ mod tests {
         for _ in 0..4 {
             u.push(&[0.12; 8]);
         }
-        assert!(u.speech_at_end());
-        u.push(&[0.025; 8]);
+        for _ in 0..2 {
+            assert!(u.speech_at_end());
+            u.push(&[0.025; 8]);
+        }
         assert!(!u.speech_at_end());
     }
 }
