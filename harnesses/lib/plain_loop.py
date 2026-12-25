@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import copy
 import re
 import socket as _socket
 import sys
@@ -54,10 +55,13 @@ SAID_NOT_DONE = ("[from the desktop, not the person] Your reply ended before the
 OUT_OF_ROOM = "(I ran out of room before I could finish, so the last step was not done. Ask again, in smaller parts.)"
 # A refusal outlives the exchange it came in: when that is cut from a long turn, this stays beside the request.
 STILL_NO = "[from the desktop, not the person] Refused earlier in this request, and still refused; no other way to it either:"
-MOST_REFUSALS, REFUSAL_CHARS = 12, 200
+PERSON_NO, RULE_NO = "the person said no", "a rule of this desktop forbids it"
+MOST_RULES = 12
 # A reply of thinking alone is stored as this: some providers reject an empty message.
 NO_WORDS = "..."
-PUSHES = (THOUGHT_TOO_LONG, GO_ON, SAID_NOT_DONE)
+ANSWER_NOW = ("[from the desktop, not the person] There was no room left for more. Say in a few sentences what was done, what was "
+              "refused and what is left. Call no tool.")
+PUSHES = (THOUGHT_TOO_LONG, GO_ON, SAID_NOT_DONE, ANSWER_NOW)
 MAX_PUSHES = 3
 # The last sentence announces work with files and commands: "Now I'll write the C file." Verbs of such work only, and
 # never beside a question, a "not" or a wait: "You said no. I will not delete it." is an answer, and the last word.
@@ -104,10 +108,20 @@ def shown_host(host: str, gateway_hosts: Tuple[str, ...]) -> str:
     return SERVICE_HERE if host in gateway_hosts else host
 
 
-def is_refusal(content: Any) -> bool:
-    """Whether a stored tool result is the desktop's or the person's no."""
+# The bridge begins every answer that is not a result with REFUSED: also a missing argument, an app that is not open and
+# an app's own error, which the model should put right and try again. A no that stays is one of these, in the bridge's own
+# first words, where no app and no page can write (a test holds each to `yos-mcp`, `control_mail.rs` and `mind_memory.py`).
+_LEAD = "REFUSED — nothing was run. refused: "
+_PERSON_SAID_NO = re.compile(r"(?:%sthe person at the machine was asked to allow \S+ and said no\.|the person said no to (?:this|a) mail\b)" % re.escape(_LEAD))
+_RULE_SAID_NO = re.compile(r"(?:REFUSED: |%s(?:this conversation has already read private state |the desktop is in plan mode|"
+                           r"GRANT: |REACH: |\S+ is graded \S+, and this machine does not allow ))" % re.escape(_LEAD))
+
+
+def no_of(content: Any) -> str:
+    """Whose no a stored tool result is: `PERSON_NO`, `RULE_NO`, or "" for everything else."""
     text = str(content or "").lstrip()
-    return (text[len("failed: "):] if text.startswith("failed: ") else text).lstrip().startswith("REFUSED")
+    text = text[len("failed: "):] if text.startswith("failed: ") else text
+    return PERSON_NO if _PERSON_SAID_NO.match(text) else RULE_NO if _RULE_SAID_NO.match(text) else ""
 
 
 class ProviderError(Exception):
@@ -349,6 +363,8 @@ class PlainLoop(Handler):
         if pushes >= MAX_PUSHES:
             return ""
         if self._ran_out:
+            if self._refused:
+                return ANSWER_NOW
             return GO_ON if len(content.strip()) > 200 else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
@@ -395,7 +411,7 @@ class PlainLoop(Handler):
                 continue
             text, is_error = self.tools.call(call["name"], args)
             messages.append(self._result(call["id"], call["name"], text, is_error))
-            self._refused = self._refused or is_refusal(messages[-1]["content"])
+            self._refused = self._refused or bool(no_of(messages[-1]["content"]))
             self._settle(turn, call["id"], text, is_error)
 
     def _settle(self, turn: Turn, call_id: str, text: str, is_error: bool) -> None:
@@ -441,7 +457,7 @@ class PlainLoop(Handler):
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
-        waits, whole = list(WAITS), self.budget
+        waits, whole, before = list(WAITS), self.budget, None
         for left in range(SHRINKS + len(WAITS), -1, -1):
             try:
                 return self._stream(turn, schemas, tool_choice)
@@ -451,10 +467,11 @@ class PlainLoop(Handler):
             except TooLong:
                 messages = self.history
                 weighed = sum(len(json.dumps(m)) for m in messages)
+                before = copy.deepcopy(messages) if before is None else before
                 self.budget = max(LEAST_BUDGET_CHARS, int(min(self.budget, weighed) * SHRINK))
                 self._trim(messages)
                 if not left or sum(len(json.dumps(m)) for m in messages) >= weighed:
-                    self.budget = whole         # it was not the history: the chat keeps its memory
+                    self.budget, messages[:] = whole, before        # it was not the history: the chat keeps its memory
                     raise
                 self.log("the model holds less than it was sent; the history is kept under %d characters now" % self.budget)
                 if turn.cancelled.is_set():
@@ -701,7 +718,7 @@ class PlainLoop(Handler):
             exchanges = self._exchanges(messages, current())
             for first, last in exchanges[:-1]:
                 for m in messages[first + 1:last]:
-                    if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK and not is_refusal(m["content"]):
+                    if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK and not no_of(m["content"]):
                         m["content"] = "(cut to make room: %d characters of an earlier result)" % len(m["content"])
                 if size() <= self.budget:
                     return
@@ -719,26 +736,34 @@ class PlainLoop(Handler):
 
     @staticmethod
     def _refusals(exchange: List[Dict[str, Any]]) -> List[str]:
-        """What was refused in one exchange, a line each: the call, and the first words of the no."""
+        """The noes of one exchange that stay, a line each: which action, and whose no. Never the arguments or the
+        answer's text, which can hold words of a page or a mail: under the desktop's mark they would count as its own."""
         asked = {c["id"]: c["function"] for c in exchange[0].get("tool_calls") or []}
         found = []
         for m in exchange[1:]:
-            if is_refusal(m.get("content")):
-                call = asked.get(m.get("tool_call_id"), {"name": m.get("name", ""), "arguments": ""})
-                line = "%s %s: %s" % (call["name"], " ".join(call["arguments"].split())[:REFUSAL_CHARS], " ".join(m["content"].split())[:REFUSAL_CHARS])
-                found.append("- " + line)
+            whose = no_of(m.get("content"))
+            if whose:
+                try:
+                    args = json.loads(asked[m.get("tool_call_id")]["arguments"])
+                except (KeyError, ValueError, RecursionError):
+                    args = {}
+                named = [str(args.get(k) or "") for k in ("app", "action")] if isinstance(args, dict) else []
+                act = ".".join(n for n in named if re.fullmatch(r"[A-Za-z0-9_.#-]{1,60}", n))
+                found.append("- %s: %s" % (" ".join(x for x in (str(m.get("name") or "a tool")[:60], act) if x), whose))
         return found
 
     @staticmethod
     def _keep_refusals(messages: List[Dict[str, Any]], request: int, lines: List[str]) -> None:
-        """One message right after the person's request holds them; the newest stay when there are many."""
+        """One message right after the person's request holds them: every no of the person, and the newest of the rules."""
         at = request + 1
         kept: List[str] = []
-        if at < len(messages) and str(messages[at].get("content")).startswith(STILL_NO) and messages[at].get("role") == "user":
+        if at < len(messages) and messages[at].get("role") == "user" and str(messages[at].get("content")).startswith(STILL_NO):
             kept = messages[at]["content"].split("\n")[1:]
             del messages[at]
-        kept = list(dict.fromkeys(kept + lines))[-MOST_REFUSALS:]
-        messages.insert(at, {"role": "user", "content": "\n".join([STILL_NO] + kept)})
+        kept = list(dict.fromkeys(kept + lines))
+        theirs = [k for k in kept if k.endswith(PERSON_NO)]
+        rules = [k for k in kept if not k.endswith(PERSON_NO)][-MOST_RULES:]
+        messages.insert(at, {"role": "user", "content": "\n".join([STILL_NO] + theirs + rules)})
 
     @staticmethod
     def _exchanges(messages: List[Dict[str, Any]], start: int) -> List[Tuple[int, int]]:
