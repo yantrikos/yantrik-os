@@ -230,7 +230,7 @@ fn the_window_asks_for_the_whole_screen_and_leaves_through_one_key_it_names_and_
 
 #[test]
 fn it_reads_no_file_opens_no_socket_and_draws_no_example_day() {
-    let src = [include_str!("lib.rs"), include_str!("model.rs"), include_str!("update.rs"), include_str!("view.rs")].join("\n");
+    let src = [include_str!("lib.rs"), include_str!("model.rs"), include_str!("model/ask.rs"), include_str!("update.rs"), include_str!("view.rs")].join("\n");
     let prod: String = src.split("#[cfg(test)]").next().unwrap().to_string();
     for forbidden in ["std::fs::read", "File::open", "UnixStream", "TcpStream", "service::client", "describe shell", "receipts"] {
         assert!(!prod.contains(forbidden), "{forbidden}");

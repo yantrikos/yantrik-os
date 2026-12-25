@@ -1,7 +1,7 @@
 # Become: the light can change shape (#1985)
 
 `yantrik-river` can draw the day's grains of light in other shapes than the river, and move them from one shape to another.
-What a trip is made of, and who says it, is part 2 and 3: here is only the light.
+What a trip is made of, and who says it, is part 2 (below): part 1 is only the light.
 
 ## Part 1: the machinery
 
@@ -38,11 +38,43 @@ two side by side).
 sketch's made-up trip (in that file only) and the way back, and `out/sheet.ppm`: eight of them on one page. `contact-sheet.png`
 here is that page (converted from the `.ppm`). The stills have no names: the app puts those on.
 
-## In the app
+## Part 2: the trip is the person's own
 
-The scenes are off. `YANTRIK_RESIDENT_SCENES=1` turns on three keys, for tests only: `g` gathers, `t` flies to the trip the model
-was handed with `set_trip` (nothing hands it one yet, so nothing happens), `b` flows back to today. No new words, no new data, no
-new permission, no socket and no file read.
+Typed, not spoken. No mind, no model, no network, no socket. What is not found is said, never filled in.
+
+- **`crates/yantrik-trip`** (pure: records in, a trip out, no clock, no disk): `find(said, records, now)`. From what was typed ("the
+  Bangalore trip", "trip to New Delhi", "our Goa holiday") it takes the name as written; from the calendar events that name it (in
+  title or location) the span (an event of several days is the span, else first to last with no more than 3 days between them;
+  from now on, else the nearest past one within 60 days); the places in order (an event's location down to its town, or a whole-day
+  event whose title is the place; the name itself for days nothing better is known for; at most 7, Home at both ends only with
+  travel on the first and last day); and the things (notes whose title names it or whose text does so twice, files whose name
+  does; at most 12; each at the event or date it names, else the place it names, else the first day). A note or a file never makes
+  a place or a date. The sentence says only what was counted ("Ten days, three places. No notes or files for Coorg yet."), never
+  "booked". No dates: `NoDates`, with the notes and files found. A town that is also a word (Nice, Reading, Bath) is found only
+  as a whole word with a capital, in a location or in a title about travel.
+- **The pipe** (`yantrik-resident-wire`, `docs` in `trip.rs` and `host.rs`): app to shell `{"v":1,"say":"look","text":"..."}` (at
+  most 200 characters, at most one a second); shell to app `looking` at once, then `trip` (places with name, days and dates in
+  words; things with name, kind, moment; an opaque `open` number for each; the sentence) or `nothing` (a line, and the notes and
+  files found, to open). Numbers and short words: no path, no text of a note. The app writes `trip <number> <number>` back, and the
+  shell opens only what it handed out: a place opens the Calendar, a note the Notes app (the road a knot from a note uses), a file
+  by the person's own default for it. Private mode and the lock give nothing: the guard is asked again right before the line is
+  written, under the hold on the host; Private says `private` as the day does, the lock sends one data-free `river` line; both
+  forget the numbers.
+- **The shell** (`crates/yantrik-ui/src/resident_host.rs`, thin): the calendar from 60 days back to 400 ahead by the reader that is
+  there; notes by `yantrik_say::library`; file names (`yantrik_resident_wire::files`) in Documents, Downloads, Desktop and Pictures,
+  3 levels deep, no hidden ones, no links followed, at most 5,000, on the thread that answers a look, never the one that draws.
+  A source that could not be read, or was cut, is said in the sentence. Nothing of the words, names or paths is logged.
+- **In the app**: typing a letter or `/` opens one line at the bottom ("What are you planning?"); while it is open g, t, b, Home and
+  the arrows are the line's; Enter looks, Esc closes it. The light lets go at once and goes to the trip when the answer is there,
+  never before 1.2 s; nothing found flows home and the line says why, with the notes and files found in the list to open. In the
+  trip: the name large, the sentence beside it, names as in part 1b; the list has the places and things in order; Enter (the lantern
+  nearest the eye, else the place under it), a click on a lantern, or a row of the list opens it; Esc, Backspace on an empty line or
+  Home flows back to today. The corner says what the keys do now, and each thing it says is true. `YANTRIK_RESIDENT_SCENES` and the
+  hidden `g`, `t`, `b` are gone.
+
+`cargo run --release -p yantrik-river --example become -- out/ 1280 800 20000 --records trip.json [--say "the Bangalore trip"]`
+draws the trip `yantrik-trip` finds in a records file (`{"today", "events", "notes", "files"}`, see the example's header), so any trip can
+be photographed.
 
 ## Cost
 

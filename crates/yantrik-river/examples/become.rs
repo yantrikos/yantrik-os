@@ -1,6 +1,11 @@
-//! `become <folder> [w h grains]`: a still every 100 ms of the river, the light gathering, a trip, and the way back, and
-//! `sheet.ppm`, eight of them on one page. The trip is made up here and lives in this file only: the library draws only
-//! what it is given.
+//! `become <folder> [w h grains] [--records <file.json> [--say "the Bangalore trip"]]`: a still every 100 ms of the river, the
+//! light gathering, a trip, and the way back, and `sheet.ppm`, eight of them on one page.
+//!
+//! Without `--records` the trip is the sketch's, made up here and living in this file only: the library draws only what it is
+//! given. With `--records` it is the trip `yantrik-trip` finds in those records for what was said, exactly as the desktop
+//! finds it, so any trip can be photographed. The file is one JSON object:
+//! `{"say": "the Bangalore trip", "today": "2027-01-01", "events": [{"title", "location", "start", "end", "all_day"}],
+//!   "notes": [{"title", "text"}], "files": [{"name", "changed"}]}` (start and end as the calendar writes them).
 use std::io::Write;
 use yantrik_river::*;
 
@@ -29,6 +34,31 @@ fn trip() -> Trip {
     Trip::new(vec![1.0, 5.0, 1.6, 2.6, 1.0], vec![thing(0.17, false), thing(0.30, true), thing(0.42, true), thing(0.60, true), thing(0.90, false)])
 }
 
+/// The trip `yantrik-trip` finds in a records file, or why there is none.
+fn from_records(path: &str, say: Option<String>) -> Result<Trip, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let list = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let events: Vec<yantrik_trip::Event> = list("events").iter().map(|e| yantrik_trip::event_from(&s(e, "title"), &s(e, "location"), &s(e, "start"), &s(e, "end"), e.get("all_day").and_then(|b| b.as_bool()).unwrap_or(false))).collect();
+    let notes: Vec<yantrik_trip::Note> = list("notes").iter().map(|n| yantrik_trip::Note { title: s(n, "title"), text: s(n, "text") }).collect();
+    let files: Vec<yantrik_trip::File> = list("files").iter().map(|f| yantrik_trip::File { name: s(f, "name"), changed: f.get("changed").and_then(|c| c.as_i64()).unwrap_or(0) }).collect();
+    let today = yantrik_trip::parse_day(&s(&v, "today")).ok_or("the file needs \"today\": \"YYYY-MM-DD\"")?;
+    let said = say.unwrap_or_else(|| s(&v, "say"));
+    match yantrik_trip::find(&said, &yantrik_trip::Records { events: &events, notes: &notes, files: &files }, today) {
+        yantrik_trip::Found::Trip(t) => {
+            let (days, things) = t.for_picture();
+            eprintln!("{}", t.sentence);
+            for p in &t.places {
+                eprintln!("  {} ({} days)", p.name, p.days);
+            }
+            Ok(Trip::new(days, things.into_iter().map(|(at, note)| Thing { at, note }).collect()))
+        }
+        yantrik_trip::Found::NoDates(w) => Err(w.line),
+        yantrik_trip::Found::NotATrip => Err("that names no trip".into()),
+    }
+}
+
 fn write(path: String, w: usize, h: usize, rgba: &[u8]) {
     let mut f = std::fs::File::create(path).unwrap();
     write!(f, "P6\n{w} {h}\n255\n").unwrap();
@@ -36,7 +66,17 @@ fn write(path: String, w: usize, h: usize, rgba: &[u8]) {
 }
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let mut flag = |name: &str| a.iter().position(|x| x == name).and_then(|i| (i + 1 < a.len()).then(|| { a.remove(i); a.remove(i) }));
+    let (records, say) = (flag("--records"), flag("--say"));
+    let the_trip = match records.map(|r| from_records(&r, say)) {
+        Some(Ok(t)) => t,
+        Some(Err(why)) => {
+            eprintln!("no trip: {why}");
+            std::process::exit(1);
+        }
+        None => trip(),
+    };
     let n = |i: usize, d: usize| a.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
     let folder = a.first().cloned().unwrap_or_else(|| "out".into());
     let (w, h, grains) = (n(1, 1280), n(2, 800), n(3, 20_000));
@@ -62,7 +102,7 @@ fn main() {
             // The eye goes to the first day of the trip, and comes back to today with the river.
             "trip" => {
                 eye = Eye::on(0.0);
-                river.go(&mut stage, Scene::trip(trip()), &day, eye, t, 2)
+                river.go(&mut stage, Scene::trip(the_trip.clone()), &day, eye, t, 2)
             }
             "back" => {
                 eye = Eye::on(900.0);
@@ -101,7 +141,7 @@ fn main() {
     write(format!("{folder}/sheet.ppm"), tw * 4, th * 2, &sheet);
     // How long one picture takes while the light is in flight, and at rest.
     let mut flight = Stage::new(Scene::river());
-    river.go(&mut flight, Scene::trip(trip()), &day, eye, t, 5);
+    river.go(&mut flight, Scene::trip(the_trip.clone()), &day, eye, t, 5);
     let mut time = |stage: &Stage| {
         let mut ms: Vec<f32> = (0..30).map(|i| { let s = std::time::Instant::now(); river.draw_scene(stage, &day, eye, t + i as f32 * 0.04, &mut out); s.elapsed().as_secs_f32() * 1000.0 }).collect();
         ms.sort_by(f32::total_cmp);
