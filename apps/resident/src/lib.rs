@@ -27,6 +27,8 @@ mod model_tests;
 mod app_tests;
 #[cfg(test)]
 mod scene_tests;
+#[cfg(test)]
+mod ask_tests;
 
 pub use command::Command;
 pub use labels::TripNames;
@@ -80,10 +82,7 @@ impl App for Resident {
 
     fn model(_: &Boot<()>) -> Result<Model, Startup> {
         let link = if input_is_a_pipe() { Link::Waiting } else { Link::NoPipe };
-        let mut m = Model::new(link, Arc::new(say));
-        // For tests only (#1985): the scenes are not part of the app until the person has seen them.
-        m.set_scenes(model::scenes_enabled(std::env::var("YANTRIK_RESIDENT_SCENES").ok().as_deref()));
-        Ok(m)
+        Ok(Model::new(link, Arc::new(say)))
     }
 
     fn wire(cx: &Cx<Self>) {

@@ -48,6 +48,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
                 return Ok(());
             }
         }
+        Command::Text(typed) => {
+            m.text(&typed);
+            fx.changed(PART_LIST);
+        }
         Command::Wheel(d) => m.wheel(d),
         Command::Press(x, y) => m.press(x, y),
         Command::Moved(x, y) => m.moved(x, y),
@@ -56,7 +60,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
             fx.changed(PART_LIST);
         }
         Command::Choose(i) => {
-            m.select(i);
+            m.choose(i);
             fx.changed(PART_LIST);
         }
         Command::Open => m.open(),

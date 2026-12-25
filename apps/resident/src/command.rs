@@ -7,6 +7,8 @@ pub enum Command {
     /// The shell said something (or the pipe closed).
     Heard(Heard),
     Key { name: String, shift: bool },
+    /// What the person typed (a letter, a slash, or in the line anything that prints).
+    Text(String),
     Wheel(f32),
     Press(f32, f32),
     Moved(f32, f32),

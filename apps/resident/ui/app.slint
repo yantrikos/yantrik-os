@@ -21,6 +21,13 @@ export component ResidentApp inherits Window {
     in property <bool> can-open: false;
     // The eye is at now: the clock is gold.
     in property <bool> at-now: false;
+    // The line at the bottom (#1985): open while the person types what they are planning.
+    in property <bool> typing: false;
+    in property <string> entry-before;
+    in property <string> entry-after;
+    in property <string> prompt;
+    // The one hint at the corner; each thing it says is true now.
+    in property <string> hint;
     in property <[ResidentRow]> rows;
     in property <[ResidentLabel]> labels;
     // The row the list starts at when the keyboard comes to it.
@@ -52,6 +59,7 @@ export component ResidentApp inherits Window {
     out property <int> pixels-high: Math.round(root.height / 1px * 1);
 
     callback key(string, bool);
+    callback typed(string);
     callback wheel(float);
     callback pressed(float, float);
     callback moved(float, float);
@@ -89,6 +97,13 @@ export component ResidentApp inherits Window {
             if (e.text == Key.RightArrow) { root.key("right", e.modifiers.shift); return accept; }
             if (e.text == Key.Home) { root.key("home", false); return accept; }
             if (e.text == Key.Return) { root.key("enter", false); return accept; }
+            if (e.text == Key.Backspace) { root.key("backspace", false); return accept; }
+            if (e.text == Key.Delete) { root.key("delete", false); return accept; }
+            if (e.text == Key.End) { root.key("end", false); return accept; }
+            if (e.text == Key.UpArrow) { root.key("up", false); return accept; }
+            if (e.text == Key.DownArrow) { root.key("down", false); return accept; }
+            // What prints goes to the line; Tab is the focus's, and a key with Ctrl, Alt or Super is not a letter.
+            if (e.text != "" && e.text != Key.Tab && e.text != Key.Backtab && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) { root.typed(e.text); return accept; }
             return reject;
         }
         TouchArea {
@@ -192,6 +207,8 @@ export component ResidentApp inherits Window {
                 spacing: Theme.sp-5; alignment: start;
                 Text {
                     text: root.time;
+                    max-width: root.width * 0.4;
+                    overflow: elide;
                     color: root.at-now ? Theme.amber-light : Theme.text-secondary;
                     font-size: Theme.fs-hero * 1.5; font-weight: 200;
                     vertical-alignment: bottom;
@@ -221,10 +238,27 @@ export component ResidentApp inherits Window {
             }
         }
     }
-    // The way out, always said: the window has no frame and covers the bar.
+    // The line: one line at the bottom, over the words, while the person types what they are planning.
+    if root.typing: Rectangle {
+        x: (root.width - self.width) / 2; y: root.height - 250px;
+        width: Math.min(680px, root.width - 2 * Theme.sp-5); height: 48px;
+        background: Theme.bg-surface.with-alpha(0.88);
+        border-radius: 24px; border-width: 1px; border-color: Theme.focus-ring;
+        accessible-role: text-input;
+        accessible-label: root.prompt;
+        accessible-value: root.entry-before + root.entry-after;
+        HorizontalLayout {
+            padding-left: Theme.sp-5; padding-right: Theme.sp-5; alignment: start; spacing: 0px;
+            Text { text: root.entry-before; color: Theme.text-primary; font-size: Theme.fs-title-2; vertical-alignment: center; accessible-role: none; }
+            Rectangle { width: 2px; height: 28px; y: 10px; background: Theme.accent; accessible-role: none; }
+            if root.entry-before == "" && root.entry-after == "": Text { text: root.prompt; color: Theme.text-dim; font-size: Theme.fs-title-2; vertical-alignment: center; accessible-role: none; }
+            Text { text: root.entry-after; color: Theme.text-primary; font-size: Theme.fs-title-2; vertical-alignment: center; accessible-role: none; }
+        }
+    }
+    // The way out and what the keys do now, always said: the window has no frame and covers the bar.
     Text {
         x: root.width - self.width - Theme.sp-5; y: root.height - self.height - Theme.sp-5;
-        text: "Esc for the desktop";
+        text: root.hint;
         color: Theme.text-dim; font-size: Theme.fs-caption;
         accessible-role: text; accessible-label: self.text;
     }
