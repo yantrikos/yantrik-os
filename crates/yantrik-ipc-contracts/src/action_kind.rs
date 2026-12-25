@@ -92,9 +92,10 @@ pub fn table_kind(app: &str, actions: &[Value], action: &str) -> Option<ActionKi
 }
 
 /// The apps of the framework that have declared their kinds, by the name the person calls them: the ones the Ask me
-/// first words may promise a card for. Built from `FRAMEWORK_APPS` and `not_declared`, never typed out.
+/// first words may promise a card for. An app with no action has nothing to ask before and is not named. Built from
+/// `FRAMEWORK_APPS` and `not_declared`, never typed out.
 fn declared_names(not_declared: &[&str]) -> String {
-    let names: Vec<&str> = crate::framework_apps::FRAMEWORK_APPS.iter().filter(|a| !not_declared.contains(&a.id)).map(|a| a.name).collect();
+    let names: Vec<&str> = crate::framework_apps::FRAMEWORK_APPS.iter().filter(|a| a.has_actions && !not_declared.contains(&a.id)).map(|a| a.name).collect();
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         Some((last, _)) => last.to_string(),
@@ -159,16 +160,27 @@ mod tests {
         let now = ask_sentence(NOT_YET_DECLARED, true);
         assert_eq!(
             now,
-            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email, Notes and Resident. A new event, note or draft it makes can be taken back."
+            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back."
         );
-        assert_eq!(ask_line(), "Asks before anything sensitive, and before every change, send or delete in Calendar, Email, Notes and Resident.");
+        assert_eq!(ask_line(), "Asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes.");
         assert_eq!(ask_meaning(), now);
         // The list emptied: this change's own sentence, with no app names left to say.
         assert_eq!(ask_sentence(&[], true), "It asks before it changes, sends or deletes anything. A new event, note or draft it makes can be taken back.");
         assert_eq!(ask_sentence(&[], false), "Asks before it changes, sends or deletes anything.");
         // The names follow the apps that declared: one more app off the list is one more name.
         let fewer: Vec<&str> = NOT_YET_DECLARED.iter().copied().filter(|id| *id != "weather").collect();
-        assert!(ask_sentence(&fewer, false).ends_with("in Calendar, Email, Notes, Resident and Weather."), "{}", ask_sentence(&fewer, false));
+        assert!(ask_sentence(&fewer, false).ends_with("in Calendar, Email, Notes and Weather."), "{}", ask_sentence(&fewer, false));
+    }
+
+    #[test]
+    fn an_app_with_no_action_is_not_named_in_the_ask_words() {
+        let resident = crate::framework_apps::by_id("resident").expect("it is an app of the framework");
+        assert!(!resident.has_actions);
+        assert!(!ask_sentence(NOT_YET_DECLARED, true).contains("Resident"), "it has nothing to ask before");
+        assert!(!ask_line().contains("Resident"));
+        for app in crate::framework_apps::FRAMEWORK_APPS.iter().filter(|a| a.has_actions && !NOT_YET_DECLARED.contains(&a.id)) {
+            assert!(ask_line().contains(app.name), "{} has actions and has declared them: it is named", app.name);
+        }
     }
 
     #[test]

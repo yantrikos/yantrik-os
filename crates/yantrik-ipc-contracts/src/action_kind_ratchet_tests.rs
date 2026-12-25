@@ -54,6 +54,9 @@ fn the_list_only_shrinks() {
         // An app with no action has no table whose kinds could be declared: found by its actions (a table of intents),
         // never by its name.
         let has_actions = files.iter().any(|(_, text)| text.contains(INTENTS));
+        // The list of apps says what the app's own table says: an app has actions when it has a table of intents.
+        // (Only for an app off the list: those are the ones the Ask me first words may name.)
+        assert!(on_list || app.has_actions == has_actions, "{}: `has_actions` in framework_apps.rs does not match its source", app.id);
         assert!(
             !(on_list && declares),
             "{} declares kinds but is still on NOT_YET_DECLARED: take it off the list (and give it a tests/kinds.rs)",

@@ -18,15 +18,23 @@ pub struct FrameworkApp {
     /// (`program`) must then be on `private=` of `<yantrik>` in `config/labwc/rc.xml`, so the
     /// window locator names it without a title and never pictures it (the test below).
     pub takes_secret: bool,
+    /// It publishes actions of its own (a table of intents). One with none has nothing to ask before, so the Ask me first
+    /// words do not name it; the ratchet test checks this against the app's source.
+    pub has_actions: bool,
 }
 
 const fn app(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
-    FrameworkApp { program, id, name, viewable: false, takes_secret: false }
+    FrameworkApp { program, id, name, viewable: false, takes_secret: false, has_actions: true }
 }
 
 /// An app whose window can show a secret: see [`FrameworkApp::takes_secret`].
 const fn secret_app(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
-    FrameworkApp { program, id, name, viewable: false, takes_secret: true }
+    FrameworkApp { program, id, name, viewable: false, takes_secret: true, has_actions: true }
+}
+
+/// An app whose window can show a secret and that has no action at all: it only shows what it is given.
+const fn secret_app_without_actions(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
+    FrameworkApp { program, id, name, viewable: false, takes_secret: true, has_actions: false }
 }
 
 /// Every app of the framework. None is viewable under step 1 of design #978.
@@ -44,7 +52,7 @@ pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     app("yantrik-notes", "notes", "Notes"),
     app("yantrik-presentation", "presentation", "yPresent"),
     // Its window draws the person's day: titles of events and promises. Never pictured, never named by title.
-    secret_app("yantrik-resident", "resident", "Resident"),
+    secret_app_without_actions("yantrik-resident", "resident", "Resident"),
     secret_app("yantrik-snippet-manager", "snippets", "Snippets"),
     app("yantrik-spreadsheet", "spreadsheet", "ySheets"),
     app("yantrik-studio", "studio", "Studio"),
