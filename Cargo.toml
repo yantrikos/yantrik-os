@@ -30,6 +30,8 @@ members = [
     # The one client of that reader: the shell and Photos use it.
     "crates/yantrik-ocr-client",
     "crates/yantrik-ml",
+    # Hands in the air: hand landmarks on the machine, named gestures over a private socket (#1781, #1782).
+    "crates/yantrik-gesture",
     "crates/yantrik-os",
     "crates/yantrik-brain",
     # The Yantrik kernel's door: the adapter contract and the pump into the one ingestion (no UI).
