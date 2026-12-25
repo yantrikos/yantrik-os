@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IB
 """yantrik-init [--scope-abstract-unix] COMMAND [ARGS...]: a PID 1 that reaps (#411).
 
 A harness unit has its own PID namespace (PrivatePIDs=yes), so its main process is PID 1 there, and
