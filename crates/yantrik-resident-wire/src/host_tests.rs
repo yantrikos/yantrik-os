@@ -6,6 +6,7 @@ use yantrik_river::record::*;
 fn recs() -> Records {
     Records {
         events: Source::Read(vec![EventRec::timed("Standup", 540.0, 555.0)]),
+        unread_events: 0,
         promises: Source::Read(vec![PromiseRec { text: "Send the plan".into(), due: 500.0, done: false }]),
         mail: Source::Read(vec![]),
         made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 630.0, ..MadeRec::default() }]),

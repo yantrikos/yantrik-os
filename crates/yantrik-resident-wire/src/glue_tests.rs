@@ -29,7 +29,10 @@ fn the_launch_asks_the_rules_of_the_resolved_program_and_the_requester_and_gives
     let launch = &launch[..launch.find("let channel = match").expect("its middle")];
     assert!(launch.contains("by_person: bool"));
     assert!(launch.contains("crate::resident_host::refuses(app_id, bin, &path)"));
-    assert!(launch.contains("crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none())"));
+    assert!(launch.contains("let day_program = crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none());"));
+    assert!(launch.contains("let gives_the_day = day_program.is_some();"));
+    // What is started is the resolved program and nothing is passed to it: a desktop entry's arguments do not reach it.
+    assert!(launch.contains("yantrik_resident_wire::shell::start_for(day_program, path, args)"));
     assert!(dock.contains("if gives_the_day { std::process::Stdio::piped() } else { std::process::Stdio::null() }"), "no other app gets a pipe");
     assert!(dock.contains("shell::listed(&entry.app_id, crate::wire::settings::resident_on())"), "off: not listed anywhere the catalogue reaches");
     // The reaper tells the host the child is gone, so a number that is no longer ours is never signalled.

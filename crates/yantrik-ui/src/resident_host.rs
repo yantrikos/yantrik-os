@@ -41,21 +41,22 @@ pub fn refuses(app_id: &str, bin: &str, path: &Path) -> Option<&'static str> {
 
 /// Whether this launch is given the day on a pipe: the program is the installed Resident, the switch is on, and the
 /// person asked (`by_person` is `mind_view::requester_now()`, read where the launch was asked, and not Mind View).
-/// Otherwise it starts without a pipe, and the shell says why when it was Resident that was meant.
-pub fn gives_the_day(app_id: &str, bin: &str, path: &Path, by_person: bool) -> bool {
+/// Otherwise it starts without a pipe, and the shell says why when it was Resident that was meant. When it is given the
+/// day this is the resolved program, which is what is started (with no arguments); `None` when it is not.
+pub fn gives_the_day(app_id: &str, bin: &str, path: &Path, by_person: bool) -> Option<std::path::PathBuf> {
     let (Ok(program), Ok(installed)) = (std::fs::canonicalize(path), std::fs::canonicalize(shell::INSTALLED)) else {
         if shell::is_resident(app_id) || shell::is_resident(bin) {
             tracing::warn!(app = app_id, "Resident starts without the day: the installed program or the one asked for cannot be found");
         }
-        return false;
+        return None;
     };
     match shell::no_pipe_because(&program, &installed, crate::wire::settings::resident_on(), by_person) {
-        None => true,
+        None => Some(program),
         Some(why) => {
             if shell::is_resident(app_id) || shell::is_resident(bin) || program == installed {
                 tracing::warn!(app = app_id, why, "Resident starts without the day");
             }
-            false
+            None
         }
     }
 }
@@ -92,7 +93,7 @@ pub fn attach(child: &mut Child) {
         // The records are read only while the day may be shown: never under Private mode or over the lock screen.
         let built: Built = match guard {
             Guard::Open => build(&records(&now), minute, guard),
-            _ => build(&Records { events: Source::Read(vec![]), promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }, minute, guard),
+            _ => build(&Records { events: Source::Read(vec![]), unread_events: 0, promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }, minute, guard),
         };
         // Reading the calendar can take seconds, and Private mode may have begun in them: the host looks again right
         // before it hands over a line, and the line is written under the same hold on the host.
@@ -132,8 +133,21 @@ fn records(now: &chrono::DateTime<Local>) -> Records {
     // From yesterday, so that an event that began before today and is still going is read too; `event_rec` decides what
     // touches today (a band and a line for an all-day event or one carried over, a knot for a timed one).
     let first = now.date_naive().pred_opt().unwrap_or(now.date_naive());
+    // An event whose time cannot be read is counted and said, not dropped in silence.
+    let mut unread_events = 0;
     let events = match crate::wire::today::fetch_between(first, now.date_naive()) {
-        Ok(all) => Source::Read(all.iter().filter_map(|e| shell::event_rec(&e.title, &e.start, &e.end, e.is_all_day, &today)).collect()),
+        Ok(all) => Source::Read(
+            all.iter()
+                .filter_map(|e| match shell::event_read(&e.title, &e.start, &e.end, e.is_all_day, &today) {
+                    shell::EventRead::Rec(rec) => Some(rec),
+                    shell::EventRead::NotToday => None,
+                    shell::EventRead::Unreadable => {
+                        unread_events += 1;
+                        None
+                    }
+                })
+                .collect(),
+        ),
         Err(_) => Source::Unreadable,
     };
     // The agenda's open promises read from notes, with a due time today. Until the agenda has run once there is no
@@ -167,5 +181,5 @@ fn records(now: &chrono::DateTime<Local>) -> Records {
         shell::made_rec(&act, r.unix, since)
     });
     // Mail judged worth the person's time (#1828) is not on main: the place is left, and none is drawn.
-    Records { events, promises, mail: Source::Read(vec![]), made }
+    Records { events, unread_events, promises, mail: Source::Read(vec![]), made }
 }

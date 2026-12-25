@@ -154,3 +154,29 @@ fn with_the_switch_off_resident_is_not_started_under_any_name_or_by_its_program(
     assert!(refusal("resident", "yantrik-resident", true, true).is_none());
     assert!(refusal("notes", "yantrik-notes", false, false).is_none(), "no other app is touched");
 }
+
+#[test]
+fn an_event_whose_time_cannot_be_read_is_told_apart_from_one_that_is_not_today() {
+    use crate::shell::{event_read, EventRead};
+    let read = |s: &str, e: &str, all_day| event_read("X", s, e, all_day, "2026-12-24");
+    assert!(matches!(read("2026-12-24T09:00:00", "2026-12-24T10:00:00", false), EventRead::Rec(_)));
+    assert!(matches!(read("2026-12-25T09:00:00", "2026-12-25T10:00:00", false), EventRead::NotToday), "tomorrow's");
+    assert!(matches!(read("2026-12-20T09:00:00", "2026-12-20T10:00:00", false), EventRead::NotToday), "last week's");
+    assert!(matches!(read("sometime", "later", false), EventRead::Unreadable));
+    assert!(matches!(read("", "", false), EventRead::Unreadable));
+    assert!(matches!(read("2026-12-24T25:00:00", "2026-12-24T26:00:00", false), EventRead::Unreadable), "an hour that does not exist");
+    assert!(matches!(read("garbled", "garbled", true), EventRead::Unreadable), "an all-day event with no date");
+    assert!(matches!(read("2026-12-23T22:00:00", "no end", false), EventRead::Unreadable), "began before today and its end cannot be read");
+    assert!(matches!(read("2026-12-24", "2026-12-25", true), EventRead::Rec(_)));
+}
+
+#[test]
+fn the_installed_resident_is_started_by_its_resolved_path_and_without_arguments() {
+    use crate::shell::start_for;
+    use std::path::PathBuf;
+    let (p, a) = start_for(Some(PathBuf::from("/opt/yantrik/bin/yantrik-resident")), PathBuf::from("/usr/local/bin/link-to-it"), &["--evil", "x"]);
+    assert_eq!(p, PathBuf::from("/opt/yantrik/bin/yantrik-resident"), "the resolved path, not the one asked for");
+    assert!(a.is_empty(), "no argument from a desktop entry");
+    let (p, a) = start_for(None, PathBuf::from("/usr/bin/notes"), &["a", "b"]);
+    assert_eq!((p, a), (PathBuf::from("/usr/bin/notes"), &["a", "b"][..]), "every other launch is as it was");
+}

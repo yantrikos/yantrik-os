@@ -85,6 +85,8 @@ pub enum Source<T> { Read(Vec<T>), Unreadable }
 
 pub struct Records {
     pub events: Source<EventRec>,
+    /// How many calendar events had a time that could not be read: counted and said, never dropped in silence.
+    pub unread_events: usize,
     pub promises: Source<PromiseRec>,
     pub mail: Source<MailRec>,
     pub made: Source<MadeRec>,
@@ -214,6 +216,11 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
         }
         Source::Unreadable => unreadable.push("I cannot read your calendar just now.".to_string()),
     }
+    match records.unread_events {
+        0 => {}
+        1 => unreadable.push("One event could not be read.".to_string()),
+        n => unreadable.push(format!("{} events could not be read.", capital(&number(n)))),
+    }
     match &records.promises {
         Source::Read(v) => {
             for (i, p) in v.iter().enumerate().filter(|(_, p)| inside(p.due)) {
@@ -297,7 +304,22 @@ mod tests {
     }
 
     fn none() -> Records {
-        Records { events: Source::Read(vec![]), promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }
+        Records { events: Source::Read(vec![]), unread_events: 0, promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }
+    }
+
+    #[test]
+    fn an_event_whose_time_cannot_be_read_is_counted_and_said() {
+        let mut r = none();
+        r.unread_events = 1;
+        let b = build(&r, 600.0, Guard::Open);
+        assert_eq!(b.unreadable, vec!["One event could not be read."]);
+        assert_ne!(b.summary, "Nothing on record for today yet.", "an unread event is not an empty day");
+        r.unread_events = 3;
+        assert_eq!(build(&r, 600.0, Guard::Open).unreadable, vec!["Three events could not be read."]);
+        r.unread_events = 0;
+        assert!(build(&r, 600.0, Guard::Open).unreadable.is_empty());
+        r.unread_events = 2;
+        assert!(build(&r, 600.0, Guard::Private).unreadable.is_empty(), "nothing is said under Private mode");
     }
 
     #[test]

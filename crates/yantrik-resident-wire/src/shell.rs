@@ -49,6 +49,15 @@ pub fn gets_the_day(resolved: &Path, installed: &Path, switch_on: bool, by_perso
     no_pipe_because(resolved, installed, switch_on, by_person).is_none()
 }
 
+/// What is started: for a launch that is given the day, the program as resolved (`day_program`) and no arguments, whatever a
+/// desktop entry's `Exec=` line says; for any other launch, the path and arguments it had.
+pub fn start_for<'a>(day_program: Option<std::path::PathBuf>, path: std::path::PathBuf, args: &'a [&'a str]) -> (std::path::PathBuf, &'a [&'a str]) {
+    match day_program {
+        Some(resolved) => (resolved, &[]),
+        None => (path, args),
+    }
+}
+
 /// The pids of the Residents the shell started and still has (two starts at once are two), so that switching it off ends
 /// those and no other. Cleared by the one who reaps each, so a number that has been given to another process is never
 /// signalled.
@@ -146,34 +155,56 @@ fn date_of(iso: &str) -> Option<&str> {
     (d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-').then_some(d)
 }
 
-/// A calendar event as a record of today, or `None` when it has nothing to do with today. An all-day event that covers
-/// today, and a timed one that began before today and is still going, are records (a band and a line); the ones
-/// that ended before today or begin after it are not.
+/// What a calendar event is to today.
+#[derive(Debug, PartialEq)]
+pub enum EventRead {
+    /// It touches today.
+    Rec(EventRec),
+    /// It has nothing to do with today.
+    NotToday,
+    /// Its time cannot be read: it is counted and said (`Records::unread_events`).
+    Unreadable,
+}
+
+/// A calendar event as a record of today, or `None` when it has nothing to do with today or cannot be read; see
+/// [`event_read`] for which.
 pub fn event_rec(title: &str, start: &str, end: &str, all_day: bool, today: &str) -> Option<EventRec> {
+    match event_read(title, start, end, all_day, today) {
+        EventRead::Rec(rec) => Some(rec),
+        EventRead::NotToday | EventRead::Unreadable => None,
+    }
+}
+
+/// A calendar event as a record of today. An all-day event that covers today, and a timed one that began before today and
+/// is still going, are records (a band and a line); the ones that ended before today or begin after it are not today's; one
+/// whose time cannot be read is said so, and is not dropped without a word.
+pub fn event_read(title: &str, start: &str, end: &str, all_day: bool, today: &str) -> EventRead {
     if all_day {
         // From the start's day to the end's, both included; an end that is exactly a later midnight is the day before
         // it (the way a calendar writes "until the next day").
-        let first = date_of(start)?;
+        let Some(first) = date_of(start) else { return EventRead::Unreadable };
         let last = date_of(end).unwrap_or(first);
         let exclusive = last > first && end.get(10..).is_some_and(|t| t.starts_with("T00:00"));
         let covers = first <= today && if exclusive { today < last } else { today <= last };
-        return covers.then(|| EventRec::all_day(title));
+        return if covers { EventRead::Rec(EventRec::all_day(title)) } else { EventRead::NotToday };
     }
-    match minute_on(start, today)? {
+    let Some(from) = minute_on(start, today) else { return EventRead::Unreadable };
+    match from {
         Ok(from) => {
             let to = match minute_on(end, today) {
                 Some(Ok(m)) => m,
                 Some(Err(_)) => 1439.0,
                 None => from,
             };
-            Some(EventRec::timed(title, from, to.max(from)))
+            EventRead::Rec(EventRec::timed(title, from, to.max(from)))
         }
         Err(std::cmp::Ordering::Less) => match minute_on(end, today) {
-            Some(Ok(m)) => Some(EventRec::carried(title, m)),
-            Some(Err(std::cmp::Ordering::Greater)) => Some(EventRec::carried(title, 1439.0)),
-            _ => None,
+            Some(Ok(m)) => EventRead::Rec(EventRec::carried(title, m)),
+            Some(Err(std::cmp::Ordering::Greater)) => EventRead::Rec(EventRec::carried(title, 1439.0)),
+            Some(Err(_)) => EventRead::NotToday,
+            None => EventRead::Unreadable,
         },
-        Err(_) => None,
+        Err(_) => EventRead::NotToday,
     }
 }
 

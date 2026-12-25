@@ -1272,7 +1272,10 @@ pub(super) fn launch(
     if let Some(why) = crate::resident_host::refuses(app_id, bin, &path) {
         return crate::running::mark_launch_failed(app_id, bin, why, 0);
     }
-    let gives_the_day = crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none());
+    let day_program = crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none());
+    let gives_the_day = day_program.is_some();
+    // The program given the day is started by its resolved path and with no arguments; every other launch is as it was.
+    let (path, args) = yantrik_resident_wire::shell::start_for(day_program, path, args);
     let mut command = match launch_command(app_id, &path, args, dir, seat) {
         Ok(command) => command,
         Err(why) => return crate::running::mark_launch_failed(app_id, bin, &why, 0),
