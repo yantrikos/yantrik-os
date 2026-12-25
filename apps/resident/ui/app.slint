@@ -111,7 +111,7 @@ export component ResidentApp inherits Window {
         // It keeps its height for as long as the fade takes.
         Flickable {
             height: root.list-shown ? parent.height : 0px;
-            animate height { duration: 1ms; delay: root.list-shown ? 0ms : Theme.dur-pop; }
+            animate height { duration: Theme.dur-pop; delay: root.list-shown ? 0ms : Theme.dur-pop; }
             interactive: root.list-shown;
             viewport-height: list-col.preferred-height;
             list-col := VerticalLayout {

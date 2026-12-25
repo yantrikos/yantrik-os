@@ -310,6 +310,11 @@ fn a_row_that_disappears_while_held_or_hovered_does_not_keep_the_list_open() {
     // The pointer comes in at the right edge (the list is brought) and rests on a row.
     app.ui(move |ui| {
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(620.0, 33.0) });
+    });
+    // The list opens over the fade's time; only then is a row there to rest on.
+    std::thread::sleep(Duration::from_millis(600));
+    app.ui(move |ui| {
+        slint::platform::update_timers_and_animations();
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(480.0, 33.0) });
     });
     assert!(app.ui(|ui| ui.get_list_shown()) && app.ui(|ui| ui.get_rows_hovered()) == 1, "a row is under the pointer");
