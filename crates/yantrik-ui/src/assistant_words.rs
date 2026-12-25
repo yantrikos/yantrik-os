@@ -113,12 +113,13 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     };
     if r.contains("no card could be raised") || r.contains("no approval") {
         format!("Couldn\u{2019}t ask you, so it didn\u{2019}t {doing}.")
-    } else if r.contains("denied") || r.contains("declined") || r.contains("not allowed") {
+    } else if r.contains("denied") || r.contains("declined") || r.contains("said no") || r.contains("not allowed") {
         format!("You said no, so it didn\u{2019}t {doing}.")
     } else if r.contains("expired")
         || r.contains("nobody answered")
         || r.contains("timed out")
         || r.contains("not answered")
+        || r.contains("did not answer")
     {
         format!("Nobody answered in time, so it didn\u{2019}t {doing}.")
     } else if r.contains("private") {
@@ -291,6 +292,16 @@ mod tests {
         let own = refused_step("REFUSED: denied", "act", "notes.delete_note");
         assert!(own.contains("Notes: delete note"), "{own}");
         assert!(!own.contains(FALLBACK_ACTION), "{own}");
+    }
+
+    /// The bridge's own words (`yos-mcp`, `ask_the_person`), which name private state after the answer.
+    #[test]
+    fn the_persons_answer_is_said_and_not_the_reason_for_the_card() {
+        let private = " This conversation has already read private state (notes).";
+        let no = format!("REFUSED — nothing was run. refused: the person at the machine was asked to allow browser.go and said no.{private}");
+        assert_eq!(refused_step(&no, "act", "browser.go"), "You said no, so it didn\u{2019}t open a web page.");
+        let silent = format!("REFUSED — nothing was run. refused: the person at the machine was asked to allow browser.go and did not answer within 120s.{private}");
+        assert_eq!(refused_step(&silent, "act", "browser.go"), "Nobody answered in time, so it didn\u{2019}t open a web page.");
     }
 
     #[test]
