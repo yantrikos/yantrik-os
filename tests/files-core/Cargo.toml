@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 [dependencies]
 yantrik-bench = { workspace = true }
+yantrik-ipc-contracts = { workspace = true }
 yantrik-foundation = { workspace = true }
 libc = "0.2"
 serde_json = "1"

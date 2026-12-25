@@ -4,15 +4,22 @@
 //! there, or fail if something is there already", and a check followed by a rename is two steps
 //! with a window between them. This is `renameat2(RENAME_NOREPLACE)`, in one place.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// A rename that fails with `AlreadyExists` instead of replacing what is at `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     let (a, b) = (c_path(from)?, c_path(to)?);
+    rename_no_replace_at(libc::AT_FDCWD, &a, libc::AT_FDCWD, &b)
+}
+
+/// [`rename_no_replace`] with each name taken inside an open folder (`libc::AT_FDCWD` for a path as
+/// it stands), so a caller that holds a folder open moves the entry in *that* folder and never
+/// walks the path again. The one `renameat2` call; the path form above is this with no folder.
+pub fn rename_no_replace_at(from_dir: libc::c_int, from: &CStr, to_dir: libc::c_int, to: &CStr) -> std::io::Result<()> {
     // SAFETY: both are NUL-terminated strings that outlive the call.
-    let rc = unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) };
+    let rc = unsafe { libc::renameat2(from_dir, from.as_ptr(), to_dir, to.as_ptr(), libc::RENAME_NOREPLACE) };
     if rc == 0 {
         return Ok(());
     }
@@ -22,10 +29,17 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         // check first, and say so, since the check and the move are two steps there.
         Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) => {
             tracing::debug!("renameat2 is not supported here; checking before the move");
-            if std::fs::symlink_metadata(to).is_ok() {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a zeroed stat and a NUL-terminated name that outlives the call.
+            if unsafe { libc::fstatat(to_dir, to.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
                 return Err(std::io::ErrorKind::AlreadyExists.into());
             }
-            std::fs::rename(from, to)
+            // SAFETY: as above.
+            if unsafe { libc::renameat(from_dir, from.as_ptr(), to_dir, to.as_ptr()) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
         }
         _ => Err(err),
     }

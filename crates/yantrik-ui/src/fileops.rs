@@ -1,10 +1,12 @@
 //! Filesystem operations with no replacement, bounded copy buffers and recoverable trash.
 use std::{
     fs,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use yantrik_ipc_contracts::home_paths::held;
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 pub type Result<T> = std::result::Result<T, String>;
 pub fn name(value: &str) -> Result<&str> {
@@ -32,15 +34,22 @@ pub fn rename_no_replace(src: &Path, dst: &Path) -> Result<()> {
 }
 /// A folder held open across the check of one of its entries and the act on it (#1078).
 ///
-/// The entry is resolved *inside* the held fd — `fstatat` with no `AT_SYMLINK_FOLLOW`, so a leaf
-/// that is a link is refused, not followed — and named by `(fd, name)` for the act, never walked
-/// from the root again. Between the verdict and the act, `still_holds` compares the fd and leaf
-/// with what was resolved first; a leaf replaced in that window — for a link, or for another
-/// entry, or gone — is refused before anything moves.
+/// The folder is opened one part at a time from the home, no part of it a link
+/// (`home_paths::held::open_beneath`), so the descriptor is the folder that is really there, and
+/// [`Held::folder`] says where that is (`where_is`): the check is judged on that, never on the path
+/// that was asked for. The entry is resolved *inside* the held folder and named by `(fd, name)` for
+/// the act, never walked from the root again. Between the verdict and the act, `still_holds` looks
+/// at the folder and the entry once more; a folder moved, or an entry replaced or gone in that
+/// window, is refused before anything moves.
+///
+/// The entry itself may be a link: it is moved as the link, never what it points to.
 #[derive(Debug)]
 pub struct Held {
-    dir: PathBuf,
-    fd: i32,
+    dir: OwnedFd,
+    /// Where the folder was, in terms of the home as given, when it was opened.
+    folder: PathBuf,
+    home: PathBuf,
+    real_home: PathBuf,
     leaf: std::ffi::CString,
     dev: u64,
     ino: u64,
@@ -50,7 +59,7 @@ pub struct Held {
 }
 
 /// `stat` of one entry inside a held directory: the entry itself, a link told as one.
-fn stat_at(dir_fd: i32, leaf: &std::ffi::CString) -> std::io::Result<libc::stat> {
+fn stat_at(dir_fd: RawFd, leaf: &std::ffi::CString) -> std::io::Result<libc::stat> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: a zeroed stat and a NUL-terminated name that outlives the call.
     if unsafe { libc::fstatat(dir_fd, leaf.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
@@ -65,51 +74,57 @@ fn c_name(name: &str) -> std::io::Result<std::ffi::CString> {
 }
 
 impl Held {
-    /// Open `dir` without following a link on its last part, and resolve `leaf` inside it. A leaf
-    /// that is a symbolic link is refused: an entry a Mind may reach through a link is not the one
-    /// the verdict was about.
-    pub fn open(dir: &Path, leaf: &str) -> Result<Self> {
+    /// Open `dir`, a folder inside `home`, with no link on the way, and resolve `leaf` inside it.
+    /// A link on the way to the folder is refused: a folder a Mind may reach through a link is not
+    /// the one a verdict on its path was about.
+    pub fn open(home: &Path, dir: &Path, leaf: &str) -> Result<Self> {
         name(leaf)?;
-        use std::os::unix::ffi::OsStrExt;
-        let c_dir = std::ffi::CString::new(dir.as_os_str().as_bytes())
-            .map_err(|_| error(dir, "is not a path the system can name"))?;
-        // SAFETY: a NUL-terminated path; the fd this returns is closed once, in Drop.
-        let fd = unsafe {
-            libc::open(
-                c_dir.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
+        let fd = held::open_beneath(home, dir)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a zeroed stat and a descriptor that is open.
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
             return Err(error(dir, std::io::Error::last_os_error()));
         }
-        let leaf_c = c_name(leaf).map_err(|e| error(dir, e))?;
-        let st = stat_at(fd, &leaf_c).map_err(|e| error(&dir.join(leaf), e))?;
-        if st.st_mode & libc::S_IFMT == libc::S_IFLNK {
-            // SAFETY: an fd this function opened.
-            unsafe { libc::close(fd) };
-            return Err(format!(
-                "{} is a symbolic link; it is refused rather than followed.",
-                dir.join(leaf).display()
-            ));
+        if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(error(dir, "is not a folder"));
         }
-        Ok(Self { dir: dir.to_path_buf(), fd, leaf: leaf_c, dev: st.st_dev, ino: st.st_ino, kind: st.st_mode as u32 & libc::S_IFMT as u32 })
+        let real_home = fs::canonicalize(home).map_err(|e| error(home, e))?;
+        let leaf_c = c_name(leaf).map_err(|e| error(dir, e))?;
+        let mut entry = Self { dir: fd, folder: PathBuf::new(), home: home.to_path_buf(), real_home, leaf: leaf_c, dev: 0, ino: 0, kind: 0 };
+        entry.folder = entry.folder_now().ok_or_else(|| error(dir, "is not inside the home any more"))?;
+        let found = stat_at(entry.dir.as_raw_fd(), &entry.leaf).map_err(|e| error(&dir.join(leaf), e))?;
+        entry.dev = found.st_dev;
+        entry.ino = found.st_ino;
+        entry.kind = found.st_mode as u32 & libc::S_IFMT as u32;
+        Ok(entry)
     }
 
-    /// The entry's name, as the system holds it.
-    pub fn leaf(&self) -> std::path::PathBuf {
-        self.dir.join(c_path(&self.leaf))
+    /// Where the open folder is now, as the kernel says, in terms of the home as given. `None`
+    /// when it is gone or has been moved out of the home.
+    fn folder_now(&self) -> Option<PathBuf> {
+        let real = held::where_is(self.dir.as_raw_fd())?;
+        Some(self.home.join(real.strip_prefix(&self.real_home).ok()?))
     }
 
-    /// Whether `dir` is the folder this entry would be moved into, which needs no second fd.
-    fn same_dir(&self, dir: &Path) -> bool {
-        self.dir == dir
+    /// The folder that was opened, where it really was when it was opened: what a verdict is
+    /// asked about, instead of the path the caller named.
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
-    /// Nothing about the entry has changed since it was resolved: the same name, in the folder
-    /// held open, still names the same file. Call it as the last word before the act.
+    /// The entry, in the folder that was really opened.
+    pub fn leaf(&self) -> PathBuf {
+        self.folder.join(c_path(&self.leaf))
+    }
+
+    /// Nothing about the entry has changed since it was resolved: the folder held open is where it
+    /// was, and the same name in it still names the same file. Call it as the last word before the
+    /// act.
     pub fn still_holds(&self) -> Result<()> {
-        let st = stat_at(self.fd, &self.leaf).map_err(|e| error(&self.leaf(), e))?;
+        if self.folder_now().as_deref() != Some(self.folder.as_path()) {
+            return Err(format!("{} moved while it was being checked; nothing was moved.", self.folder.display()));
+        }
+        let st = stat_at(self.dir.as_raw_fd(), &self.leaf).map_err(|e| error(&self.leaf(), e))?;
         if st.st_dev != self.dev || st.st_ino != self.ino || st.st_mode as u32 & libc::S_IFMT as u32 != self.kind {
             return Err(format!(
                 "{} changed while it was being checked; nothing was moved.",
@@ -122,98 +137,40 @@ impl Held {
     /// Rename the held entry to `new` in the same folder, or fail if a name is taken. The entry
     /// renamed is the entry resolved above, and the same directory fd names both sides.
     pub fn rename_in(&self, new: &str) -> Result<()> {
-        let to = c_name(new).map_err(|e| error(&self.dir, e))?;
-        self.move_to(&self.dir, &to)
+        let to = c_name(new).map_err(|e| error(&self.folder, e))?;
+        self.move_to(None, &to)
     }
 
     /// Move the held entry into `(dir_to, to)` without replacing what is there, both sides named
-    /// by a directory fd. The entry is looked at once more inside, immediately before the rename:
-    /// a caller cannot put the verdict and the act on either side of a window.
-    fn move_to(&self, dir_to: &Path, to: &std::ffi::CString) -> Result<()> {
+    /// by a directory fd (`None`: the held folder). The entry is looked at once more inside,
+    /// immediately before the rename: a caller cannot put the verdict and the act on either side of
+    /// a window.
+    fn move_to(&self, dir_to: Option<&Path>, to: &std::ffi::CString) -> Result<()> {
         self.still_holds()?;
-        let (to_fd, held_the_folder) = self.target(dir_to)?;
-        // SAFETY: NUL-terminated names; both fds are open, and the destination fd when it is not
-        // the held one is closed below.
-        let rc = unsafe {
-            libc::renameat2(
-                self.fd,
-                self.leaf.as_ptr(),
-                to_fd,
-                to.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        // Read the failure before anything else can set errno again.
-        let e = (rc != 0).then(std::io::Error::last_os_error);
-        let dst = dir_to.join(c_path(to));
-        let outcome = match e {
-            None => Ok(()),
-            // A file system that cannot do an atomic no-replace rename (some network and FUSE
-            // ones): the entry moved is still the one held open, so what is left to race for is a
-            // name appearing at the destination, which is checked for here.
-            Some(e) if no_replace_unavailable(&e) => {
-                tracing::debug!("renameat2(RENAME_NOREPLACE) is not supported here; checking {dst:?} before the move");
-                if fs::symlink_metadata(&dst).is_ok() {
-                    Err(rename_err(&dst, std::io::ErrorKind::AlreadyExists.into()))
-                } else {
-                    self.rename_at(to_fd, to).map_err(|e| rename_err(&dst, e))
-                }
-            }
-            Some(e) => Err(rename_err(&dst, e)),
-        };
-        if !held_the_folder {
-            // SAFETY: the fd `target` opened.
-            unsafe { libc::close(to_fd) };
-        }
-        outcome
+        let target = dir_to.map(open_folder).transpose()?;
+        let to_fd = target.as_ref().map_or(self.dir.as_raw_fd(), |fd| fd.as_raw_fd());
+        let dst = dir_to.unwrap_or(&self.folder).join(c_path(to));
+        // The one renameat2 call is the bench's; it also covers a file system with no atomic
+        // no-replace rename, where what is left to race for is a name appearing at the destination.
+        yantrik_bench::rename::rename_no_replace_at(self.dir.as_raw_fd(), &self.leaf, to_fd, to).map_err(|e| rename_err(&dst, e))
     }
+}
 
-    /// A plain `renameat` inside the held folder, for a file system with no no-replace rename.
-    fn rename_at(&self, to_fd: i32, to: &std::ffi::CString) -> std::io::Result<()> {
-        // SAFETY: NUL-terminated names; `to_fd` is open for the call.
-        let rc = unsafe { libc::renameat(self.fd, self.leaf.as_ptr(), to_fd, to.as_ptr()) };
-        if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+/// A folder opened for a move into it, never through a link on its last part.
+fn open_folder(dir: &Path) -> Result<OwnedFd> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|_| error(dir, "is not a path the system can name"))?;
+    // SAFETY: a NUL-terminated path; the descriptor is owned from here on and closed on drop.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(error(dir, std::io::Error::last_os_error()));
     }
-
-    /// A directory fd for the folder the entry moves into — the held one when it is the same
-    /// folder, so a rename inside a folder names both sides with a single fd.
-    fn target(&self, dir_to: &Path) -> Result<(i32, bool)> {
-        if self.same_dir(dir_to) {
-            return Ok((self.fd, true));
-        }
-        use std::os::unix::ffi::OsStrExt;
-        let c = std::ffi::CString::new(dir_to.as_os_str().as_bytes())
-            .map_err(|_| error(dir_to, "is not a path the system can name"))?;
-        // SAFETY: a NUL-terminated path; the fd is closed by the caller of this.
-        let fd = unsafe {
-            libc::open(
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(error(dir_to, std::io::Error::last_os_error()));
-        }
-        Ok((fd, false))
-    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// The name the system holds as a path, for the words of an answer.
 fn c_path(name: &std::ffi::CString) -> std::path::PathBuf {
     std::path::PathBuf::from(String::from_utf8_lossy(name.to_bytes()).as_ref())
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        // SAFETY: the fd `open` returned, closed once.
-        unsafe { libc::close(self.fd) };
-    }
-}
-
-/// Whether the failure is the file system not offering an atomic no-replace rename, rather than
-/// anything about the two entries — the same three codes the bench's `rename_no_replace` treats so.
-fn no_replace_unavailable(e: &std::io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP))
 }
 
 /// Why a rename did not happen, in the words the Files operations have always used.
@@ -414,7 +371,7 @@ pub fn trash_held(entry: &Held, root: &Path) -> Result<String> {
     trash_guard(&source, root)?;
     let id = trash_leave(root, &source)?;
     let stored = c_name(&id).map_err(|e| error(root, e))?;
-    if let Err(e) = entry.move_to(&root.join("files"), &stored) {
+    if let Err(e) = entry.move_to(Some(&root.join("files")), &stored) {
         let _ = fs::remove_file(root.join("info").join(&id));
         return Err(e);
     }
@@ -517,8 +474,8 @@ mod tests {
     }
 
     /// An entry in its folder, or the reason it could not be checked.
-    fn hold(dir: &Path, leaf: &str) -> Held {
-        match Held::open(dir, leaf) {
+    fn hold(home: &Path, dir: &Path, leaf: &str) -> Held {
+        match Held::open(home, dir, leaf) {
             Ok(entry) => entry,
             Err(e) => panic!("could not check {}/{}: {e}", dir.display(), leaf),
         }
@@ -527,6 +484,15 @@ mod tests {
     /// What a folder holds, or nothing where there is no folder.
     fn count(dir: &Path) -> usize {
         fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+    }
+
+    /// How many descriptors this process holds that point at or into `under`.
+    fn open_under(under: &Path) -> usize {
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|e| fs::read_link(e.ok()?.path()).ok())
+            .filter(|target| target.starts_with(under))
+            .count()
     }
 
     /// An entry replaced by a link to outside the home partway through is refused, and stays
@@ -544,7 +510,7 @@ mod tests {
             fs::create_dir(docs.join("notes")).unwrap();
 
             // The entry is resolved in its folder; only then is it swapped for a link out.
-            let entry = hold(&docs, "notes");
+            let entry = hold(&home.0, &docs, "notes");
             fs::remove_dir(docs.join("notes")).unwrap();
             symlink(&victim, docs.join("notes")).unwrap();
 
@@ -563,21 +529,92 @@ mod tests {
         }
     }
 
-    /// An entry that is already a link is refused where it is resolved, so it is never what a
-    /// verdict is given about, let alone what moves.
+    /// The reproduced case (#1078, round 2): `~/a` is a link to `.config` when the folder is opened.
+    /// `O_NOFOLLOW` covers only the last part of a path, so `~/a/sub` was opened as `.config/sub`
+    /// and, with the real `~/a` put back, judged as an ordinary folder. A link on the way is a
+    /// refusal, and nothing in `.config` moves.
     #[test]
-    fn a_leaf_that_is_a_link_is_refused_as_it_is_resolved() {
+    fn a_folder_reached_through_a_link_is_never_the_folder_opened() {
         let home = temp("home");
-        let out = temp("out");
+        fs::create_dir_all(home.0.join(".config/sub")).unwrap();
+        fs::write(home.0.join(".config/sub/x"), b"protected").unwrap();
+        symlink(".config", home.0.join("a")).unwrap();
+
+        let e = Held::open(&home.0, &home.0.join("a/sub"), "x").unwrap_err();
+        assert!(e.contains("link"), "a folder below a link was opened: {e}");
+        // The link put back as a real folder afterwards changes nothing about what was opened.
+        fs::remove_file(home.0.join("a")).unwrap();
+        fs::create_dir_all(home.0.join("a/sub")).unwrap();
+        fs::write(home.0.join("a/sub/x"), b"ordinary").unwrap();
+        assert_eq!(fs::read(home.0.join(".config/sub/x")).unwrap(), b"protected");
+    }
+
+    /// The check is about the folder that was opened, never the path it was asked for: with the
+    /// folder moved away and a link planted on its path, the act is refused, and neither the
+    /// folder's entry nor what the link leads to is touched.
+    #[test]
+    fn the_folder_judged_is_the_one_opened_not_the_path() {
+        for act in ["trash", "rename"] {
+            let home = temp("home");
+            fs::create_dir_all(home.0.join(".config/sub")).unwrap();
+            fs::write(home.0.join(".config/sub/x"), b"protected").unwrap();
+            fs::create_dir_all(home.0.join("a/sub")).unwrap();
+            fs::write(home.0.join("a/sub/x"), b"ordinary").unwrap();
+
+            let entry = hold(&home.0, &home.0.join("a/sub"), "x");
+            assert_eq!(entry.folder(), fs::canonicalize(home.0.join("a/sub")).unwrap());
+            // The open folder is moved away; a link takes its place on the path.
+            fs::rename(home.0.join("a"), home.0.join("moved")).unwrap();
+            symlink(".config", home.0.join("a")).unwrap();
+
+            let e = match act {
+                "trash" => trash_held(&entry, &home.0.join("trash")).unwrap_err(),
+                _ => entry.rename_in("y").unwrap_err(),
+            };
+            assert!(e.contains("changed") || e.contains("moved"), "{act} acted on a folder that was not the one judged: {e}");
+            assert_eq!(fs::read(home.0.join(".config/sub/x")).unwrap(), b"protected", "{act} reached through the link");
+            assert_eq!(fs::read(home.0.join("moved/sub/x")).unwrap(), b"ordinary", "{act} moved the entry it had been refused");
+        }
+    }
+
+    /// An entry that is missing leaves nothing open behind it: 50 misses, 50 not left open.
+    #[test]
+    fn a_missing_entry_leaves_no_descriptor_open() {
+        let home = temp("home");
         let docs = home.0.join("docs");
         fs::create_dir(&docs).unwrap();
-        let victim = out.0.join("keep");
-        fs::write(&victim, b"not yours").unwrap();
-        symlink(&victim, docs.join("notes")).unwrap();
+        let before = open_under(&home.0);
+        for _ in 0..50 {
+            assert!(Held::open(&home.0, &docs, "absent").is_err());
+        }
+        assert_eq!(open_under(&home.0), before, "a missing entry left a folder open");
+        // A held entry holds its folder only until it is dropped.
+        fs::write(docs.join("here"), b"x").unwrap();
+        drop(hold(&home.0, &docs, "here"));
+        assert_eq!(open_under(&home.0), before);
+    }
 
-        let e = Held::open(&docs, "notes").unwrap_err();
-        assert!(e.contains("symbolic link"), "a link was accepted as an entry: {e}");
-        assert_eq!(fs::read(&victim).unwrap(), b"not yours");
+    /// A link in an ordinary folder is renamed and trashed as the link: what it points to stays
+    /// exactly where it is.
+    #[test]
+    fn a_link_in_an_ordinary_folder_is_renamed_and_trashed_as_itself() {
+        let home = temp("home");
+        let docs = home.0.join("docs");
+        fs::create_dir(&docs).unwrap();
+        let target = home.0.join("target");
+        fs::write(&target, b"the target").unwrap();
+        symlink(&target, docs.join("shortcut")).unwrap();
+
+        hold(&home.0, &docs, "shortcut").rename_in("renamed").unwrap();
+        assert!(fs::symlink_metadata(docs.join("renamed")).unwrap().file_type().is_symlink());
+        assert!(!exists(&docs.join("shortcut")));
+        assert_eq!(fs::read(&target).unwrap(), b"the target");
+
+        let root = home.0.join("trash");
+        let id = trash_held(&hold(&home.0, &docs, "renamed"), &root).unwrap();
+        assert!(fs::symlink_metadata(root.join("files").join(&id)).unwrap().file_type().is_symlink());
+        assert!(!exists(&docs.join("renamed")));
+        assert_eq!(fs::read(&target).unwrap(), b"the target", "the trash reached what the link points to");
     }
 
     /// The ordinary case still works: a name not taken moves, one already taken is refused
@@ -589,15 +626,15 @@ mod tests {
         fs::create_dir(&docs).unwrap();
         fs::write(docs.join("notes"), b"mine").unwrap();
 
-        hold(&docs, "notes").rename_in("kept").unwrap();
+        hold(&home.0, &docs, "notes").rename_in("kept").unwrap();
         assert_eq!(fs::read(docs.join("kept")).unwrap(), b"mine");
 
         fs::write(docs.join("other"), b"different").unwrap();
-        assert!(hold(&docs, "kept").rename_in("other").is_err());
+        assert!(hold(&home.0, &docs, "kept").rename_in("other").is_err());
         assert_eq!(fs::read(docs.join("other")).unwrap(), b"different");
 
         let root = home.0.join("trash");
-        let id = trash_held(&hold(&docs, "kept"), &root).unwrap();
+        let id = trash_held(&hold(&home.0, &docs, "kept"), &root).unwrap();
         assert_eq!(fs::read(root.join("files").join(&id)).unwrap(), b"mine");
         assert!(!docs.join("kept").exists());
         let items = match trash_items(&root) {
