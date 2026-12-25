@@ -379,6 +379,24 @@ def _apps():
 SHIPPED_APPLICATIONS = "/opt/yantrik/share/applications"
 
 
+def waits_to_be_turned_on(entry_file, settings_file):
+    """The settings key an app waits for (`X-Yantrik-Until-On` in its .desktop file), or None when it waits for none or
+    the person has turned it on. The shell does not list such an app until then, and must not (#1946)."""
+    key = None
+    with open(entry_file, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("X-Yantrik-Until-On="):
+                key = line.split("=", 1)[1].strip()
+    if not key:
+        return None
+    try:
+        with open(settings_file, encoding="utf-8") as f:
+            on = any(line.split("#", 1)[0].strip() == "%s: true" % key for line in f)
+    except OSError:
+        on = False      # never written: every such switch is off by default
+    return None if on else key
+
+
 @check("every surface a shipped .desktop file declares is listed, and answers to its aliases")
 def _declared():
     """The apps are found by their .desktop files now (X-Yantrik-Surface / -Purpose / -Aliases), so
@@ -396,9 +414,16 @@ def _declared():
     listed = {a.get("describe_as"): a for a in state().get("apps", [])
               if a.get("opens") == "app" and a.get("describe_as")}
     socket_dir = yos.SOCKET_DIRS[0]
-    problems = []
+    problems, waiting = [], []
     for s in surfaces:
         row = listed.get(s["id"])
+        waits = waits_to_be_turned_on(os.path.join(SHIPPED_APPLICATIONS, s["entry"] + ".desktop"),
+                                      account_path(".config/yantrik/settings.yaml"))
+        if waits:
+            waiting.append(s["id"])
+            if row is not None:
+                problems.append("%s: listed although %s is not on" % (s["id"], waits))
+            continue
         if row is None:
             # The first directory in the search order wins, so an older copy of the same entry
             # earlier on XDG_DATA_DIRS hides this one — the likeliest cause after a missing program.
@@ -424,6 +449,7 @@ def _declared():
 
     # And `open_app` by an alias opens the app it names and says what to describe it by. One app,
     # a light one: every app was already opened by name above.
+    surfaces = [s for s in surfaces if s["id"] not in waiting]
     pick = next((s for s in surfaces if s["id"] == "system-monitor" and s["aliases"]), None) \
         or next((s for s in surfaces if s["aliases"]), None)
     if pick is None:
@@ -439,8 +465,8 @@ def _declared():
     if not d or d.get("app") != pick["id"]:
         raise Failed("opened as `%s`, and describing `%s` answered %r"
                      % (alias, alias, (d or {}).get("app")))
-    return "%d declared surfaces listed with their aliases linked; open_app %s -> %s" % (
-        len(surfaces), alias, pick["id"])
+    return "%d declared surfaces listed with their aliases linked%s; open_app %s -> %s" % (
+        len(surfaces), "".join("; %s waits for its switch and is not listed" % w for w in waiting), alias, pick["id"])
 
 
 def extra_windows():

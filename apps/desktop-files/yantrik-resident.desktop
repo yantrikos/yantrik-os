@@ -10,3 +10,5 @@ Keywords=resident;day;river;
 # The control surface this app publishes: docs/surface-protocol.md, section 3.
 X-Yantrik-Surface=resident
 X-Yantrik-Purpose=whether it is open and at what hour it looks; none of the day's lines
+# Not listed and not started until the person turns it on: the key in their settings.yaml that says so.
+X-Yantrik-Until-On=resident_on
