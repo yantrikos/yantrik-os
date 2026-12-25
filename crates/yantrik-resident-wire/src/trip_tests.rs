@@ -1,0 +1,233 @@
+use crate::host::{Asked, Host, Opening, OUT_LINE_CHARS};
+use crate::reader::{Dropped, Heard, Reader};
+use std::path::PathBuf;
+use yantrik_river::record::Guard;
+use yantrik_trip::{date, find, Event, File, Found, Note, Of, Records};
+
+fn heard(line: &str) -> Heard {
+    Reader::new(format!("{line}\n").into_bytes().as_slice()).next_heard()
+}
+
+fn events() -> Vec<Event> {
+    let e = |title: &str, loc: &str, a: i64, b: i64, all| Event { title: title.into(), location: loc.into(), start: Some(date(2027, 2, a)), end: Some(date(2027, 2, b)), all_day: all };
+    vec![e("Bangalore trip", "", 10, 14, true), e("Stay", "Lalitha Mahal, Mysore", 12, 13, false)]
+}
+
+fn notes() -> Vec<Note> {
+    vec![Note { title: "Bangalore packing".into(), text: "SECRET words of a note".into() }, Note { title: "Mysore".into(), text: "x".into() }]
+}
+
+fn files() -> Vec<File> {
+    vec![File { name: "Bangalore_ticket.pdf".into(), changed: 1 }]
+}
+
+fn found() -> Found {
+    find("the Bangalore trip", &Records { events: &events(), notes: &notes(), files: &files() }, date(2027, 1, 1))
+}
+
+fn path_of(of: Of) -> Option<PathBuf> {
+    match of {
+        Of::File(i) => Some(PathBuf::from(format!("/home/someone/Documents/secret-folder/file{i}.pdf"))),
+        Of::Note(_) => None,
+    }
+}
+
+fn open_host() -> Host {
+    Host::new()
+}
+
+#[test]
+fn a_look_is_accepted_when_open_at_most_once_a_second_and_at_most_200_characters() {
+    let mut h = open_host();
+    let line = r#"{"v":1,"say":"look","text":"the Bangalore trip"}"#;
+    let Asked::Look { text, looking } = h.asked(line, 5_000, Guard::Open) else { panic!("a look") };
+    assert_eq!(text, "the Bangalore trip");
+    assert_eq!(heard(&looking), Heard::Looking, "said at once");
+    assert!(matches!(h.asked(line, 5_500, Guard::Open), Asked::Nothing), "not twice in a second");
+    assert!(matches!(h.asked(line, 6_000, Guard::Open), Asked::Look { .. }));
+    let long = format!(r#"{{"v":1,"say":"look","text":"{}"}}"#, "a".repeat(201));
+    assert!(matches!(h.asked(&long, 20_000, Guard::Open), Asked::Nothing), "too long");
+    let ok = format!(r#"{{"v":1,"say":"look","text":"{}"}}"#, "a".repeat(200));
+    assert!(matches!(h.asked(&ok, 30_000, Guard::Open), Asked::Look { .. }));
+    for bad in ["", "{", r#"{"v":2,"say":"look","text":"x"}"#, r#"{"v":1,"say":"look"}"#, r#"{"v":1,"say":"look","text":"   "}"#, r#"{"v":1,"say":"other","text":"x"}"#, "look x"] {
+        assert!(matches!(h.asked(bad, 90_000, Guard::Open), Asked::Nothing), "{bad:?}");
+    }
+}
+
+#[test]
+fn private_mode_and_the_lock_give_no_look_at_all() {
+    for g in [Guard::Private, Guard::Locked] {
+        let mut h = open_host();
+        assert!(matches!(h.asked(r#"{"v":1,"say":"look","text":"the Bangalore trip"}"#, 5_000, g), Asked::Nothing));
+    }
+}
+
+#[test]
+fn the_trip_is_numbers_and_short_words_with_no_path_and_no_text_of_a_note() {
+    let mut h = open_host();
+    let lines = h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    assert!(!line.contains('\n') && line.len() < crate::MAX_LINE);
+    for secret in ["/home", "secret-folder", "SECRET", "pdf", ".md"] {
+        assert!(!line.contains(secret), "{secret} in {line}");
+    }
+    let Heard::Trip(t) = heard(line) else { panic!("a trip: {line}") };
+    assert_eq!(t.name, "Bangalore");
+    assert_eq!(t.places.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Bangalore", "Mysore", "Bangalore"]);
+    assert_eq!(t.places[1].dates, "12 to 13 Feb");
+    assert_eq!(t.places[1].days, 2);
+    assert_eq!(t.things.len(), 3);
+    assert!(t.things.iter().all(|x| x.kind == "note" || x.kind == "file"));
+    assert!(t.sentence.starts_with("Five days, three places."), "{}", t.sentence);
+    let numbers: Vec<u32> = t.places.iter().map(|p| p.open).chain(t.things.iter().map(|x| x.open)).collect();
+    let mut sorted = numbers.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), numbers.len(), "each has a number of its own");
+}
+
+#[test]
+fn a_number_opens_what_it_was_handed_out_for_and_nothing_else() {
+    let mut h = open_host();
+    let lines = h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    let Heard::Trip(t) = heard(&lines[0]) else { panic!() };
+    let seq = t.seq;
+    let ask = |n: u32| h.resolve_trip(&format!("trip {seq} {n}\n"));
+    assert_eq!(ask(t.places[0].open), Some(Opening::Calendar));
+    let note = t.things.iter().find(|x| x.kind == "note").unwrap();
+    assert_eq!(ask(note.open), Some(Opening::Note));
+    let file = t.things.iter().find(|x| x.kind == "file").unwrap();
+    assert_eq!(ask(file.open), Some(Opening::File(PathBuf::from("/home/someone/Documents/secret-folder/file0.pdf"))));
+    assert_eq!(ask(999), None, "a number that was not handed out");
+    assert_eq!(h.resolve_trip(&format!("trip {} 0", seq + 1)), None, "a day that was not written");
+    for bad in ["", "trip", "trip x 0", "trip 1", "open 1 0", "trip 1 0 0", "trip -1 0"] {
+        assert_eq!(h.resolve_trip(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_newer_trip_replaces_the_numbers_of_an_older_one() {
+    let mut h = open_host();
+    let a = h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    let Heard::Trip(first) = heard(&a[0]) else { panic!() };
+    let b = h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    let Heard::Trip(second) = heard(&b[0]) else { panic!() };
+    assert!(second.seq > first.seq);
+    assert_eq!(h.resolve_trip(&format!("trip {} {}", first.seq, first.places[0].open)), None);
+    assert_eq!(h.resolve_trip(&format!("trip {} {}", second.seq, second.places[0].open)), Some(Opening::Calendar));
+}
+
+#[test]
+fn the_guard_is_looked_at_again_right_before_the_line_is_written() {
+    for (later, said) in [(Guard::Private, "private"), (Guard::Locked, "")] {
+        let mut h = open_host();
+        let lines = h.reply(Guard::Open, &move || later, &found(), &path_of);
+        assert!(lines.iter().all(|l| !l.contains("Bangalore") && !l.contains("Mysore")), "{lines:?}");
+        if said.is_empty() {
+            assert_eq!(lines.iter().map(|l| heard(l)).collect::<Vec<_>>(), vec![Heard::River], "locked: the picture only goes home, with nothing in the line");
+        } else {
+            assert_eq!(lines.iter().map(|l| heard(l)).collect::<Vec<_>>(), vec![Heard::Private]);
+        }
+        assert_eq!(h.resolve_trip("trip 1 0"), None);
+    }
+}
+
+#[test]
+fn a_trip_that_was_showing_is_forgotten_with_private_mode_and_the_lock() {
+    let mut h = open_host();
+    let lines = h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    let Heard::Trip(t) = heard(&lines[0]) else { panic!() };
+    let said = format!("trip {} {}", t.seq, t.places[0].open);
+    assert!(h.resolve_trip(&said).is_some());
+    // The day's own line carries Private mode to the app (which goes back to the river by itself).
+    let built = yantrik_river::record::build(&yantrik_river::record::Records { events: yantrik_river::record::Source::Read(vec![]), unread_events: 0, promises: yantrik_river::record::Source::Read(vec![]), mail: yantrik_river::record::Source::Read(vec![]), made: yantrik_river::record::Source::Read(vec![]) }, 600.0, Guard::Private);
+    let out = h.lines(10, Guard::Private, &built, &|_| true);
+    assert_eq!(out.iter().map(|l| heard(l)).collect::<Vec<_>>(), vec![Heard::Private]);
+    assert_eq!(h.resolve_trip(&said), None);
+    // Locked after a trip: one line that only sends the picture home, then nothing.
+    let mut h = open_host();
+    h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    let out = h.lines(10, Guard::Locked, &built, &|_| true);
+    assert_eq!(out.iter().map(|l| heard(l)).collect::<Vec<_>>(), vec![Heard::River]);
+    assert!(h.lines(11, Guard::Locked, &built, &|_| true).is_empty());
+    assert_eq!(h.resolve_trip(&said), None);
+}
+
+#[test]
+fn nothing_found_is_a_line_and_the_notes_and_files_to_open() {
+    let mut h = open_host();
+    let none = find("the Bangalore trip", &Records { events: &[], notes: &notes(), files: &files() }, date(2027, 1, 1));
+    let lines = h.reply(Guard::Open, &|| Guard::Open, &none, &path_of);
+    let Heard::Nothing(n) = heard(&lines[0]) else { panic!("nothing: {}", lines[0]) };
+    assert_eq!(n.line, "I found no dates for Bangalore. One note and one file name it.");
+    assert_eq!(n.things.len(), 2);
+    assert!(!lines[0].contains("secret-folder") && !lines[0].contains("SECRET"));
+    let seq = n.seq;
+    assert_eq!(h.resolve_trip(&format!("trip {seq} {}", n.things[0].open)), Some(Opening::Note));
+}
+
+#[test]
+fn a_sentence_that_names_no_trip_is_said_without_inventing_one() {
+    let mut h = open_host();
+    let lines = h.reply(Guard::Open, &|| Guard::Open, &Found::NotATrip, &path_of);
+    let Heard::Nothing(n) = heard(&lines[0]) else { panic!() };
+    assert!(n.things.is_empty());
+    assert!(!n.line.is_empty() && n.line.chars().count() <= 200, "{}", n.line);
+}
+
+#[test]
+fn the_reader_takes_a_trip_only_in_shape_and_never_after_private() {
+    let good = r#"{"v":1,"say":"trip","seq":1,"name":"Goa","sentence":"One day, one place.","places":[{"name":"Goa","days":1,"dates":"9 Jan","open":0}],"things":[],"more_places":0,"more_things":0}"#;
+    assert!(matches!(heard(good), Heard::Trip(_)));
+    let bad = [
+        good.replace(r#""days":1"#, r#""days":0"#),
+        good.replace(r#""days":1"#, r#""days":15"#),
+        good.replace(r#""places":[{"name":"Goa","days":1,"dates":"9 Jan","open":0}]"#, r#""places":[]"#),
+        good.replace(r#""things":[]"#, r#""things":[{"name":"x","kind":"photo","moment":0.5,"open":1}]"#),
+        good.replace(r#""things":[]"#, r#""things":[{"name":"x","kind":"note","moment":2.0,"open":1}]"#),
+        good.replace(r#""seq":1,"#, ""),
+        good.replace(r#""name":"Goa","sentence""#, r#""sentence""#),
+        r#"{"v":1,"say":"trip"}"#.to_string(),
+        r#"{"v":1,"say":"looking","name":"x"}"#.to_string(),
+        r#"{"v":1,"say":"river","seq":3}"#.to_string(),
+    ];
+    for b in &bad {
+        assert!(matches!(heard(b), Heard::Dropped(_)), "{b}");
+    }
+    let many = (0..8).map(|i| format!(r#"{{"name":"P{i}","days":1,"dates":"9 Jan","open":{i}}}"#)).collect::<Vec<_>>().join(",");
+    let eight = good.replace(r#"{"name":"Goa","days":1,"dates":"9 Jan","open":0}"#, &many);
+    assert!(matches!(heard(&eight), Heard::Dropped(Dropped::TooManyKnots)), "more than seven places");
+    let script = format!("{{\"v\":1,\"say\":\"private\"}}\n{good}\n{{\"v\":1,\"say\":\"live\"}}\n{good}\n").into_bytes();
+    let mut r = Reader::new(script.as_slice());
+    assert_eq!(r.next_heard(), Heard::Private);
+    assert_eq!(r.next_heard(), Heard::Dropped(Dropped::AfterPrivate));
+    assert_eq!(r.next_heard(), Heard::Live);
+    assert!(matches!(r.next_heard(), Heard::Trip(_)));
+}
+
+#[test]
+fn the_look_the_app_writes_is_bounded() {
+    let mut out = crate::host::Outbox::new();
+    let line = out.look("the Bangalore trip", 10_000).expect("the first");
+    assert!(line.ends_with('\n'));
+    let mut h = open_host();
+    assert!(matches!(h.asked(line.trim_end(), 20_000, Guard::Open), Asked::Look { .. }));
+    assert!(out.look("again", 10_900).is_none(), "one a second");
+    assert!(out.look("   ", 12_000).is_none(), "nothing typed");
+    assert!(out.look(&"x".repeat(201), 13_000).is_none(), "too long");
+    assert!(out.look(&"x".repeat(200), 14_000).is_some());
+    assert!(Outbox_open_line_is_still_short());
+}
+
+#[allow(non_snake_case)]
+fn Outbox_open_line_is_still_short() -> bool {
+    crate::host::Handed::line(1, 2).chars().count() < OUT_LINE_CHARS && crate::host::Handed::trip_line(1, 2).starts_with("trip ")
+}
+
+#[test]
+fn the_looking_and_river_lines_carry_nothing() {
+    assert_eq!(heard(crate::host::LOOKING), Heard::Looking);
+    assert_eq!(heard(crate::host::RIVER), Heard::River);
+    assert!(!crate::host::LOOKING.contains("text") && !crate::host::RIVER.contains("text"));
+}

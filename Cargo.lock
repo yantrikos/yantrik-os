@@ -11973,6 +11973,7 @@ dependencies = [
  "serde",
  "serde_json",
  "yantrik-river",
+ "yantrik-trip",
 ]
 
 [[package]]

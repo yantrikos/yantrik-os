@@ -13,6 +13,7 @@ pub mod host;
 pub mod reader;
 pub mod said;
 pub mod shell;
+pub mod trip;
 mod wire;
 
 /// A line is never longer than this (bytes, without its newline).
@@ -34,3 +35,5 @@ mod shell_tests;
 mod said_tests;
 #[cfg(test)]
 mod glue_tests;
+#[cfg(test)]
+mod trip_tests;

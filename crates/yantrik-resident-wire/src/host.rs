@@ -4,16 +4,49 @@ use std::collections::VecDeque;
 use yantrik_river::record::{tidy, Built, Guard, Origin, MAX_LINE_CHARS};
 
 use crate::wire::{kind_word, KnotLine, Line};
+use yantrik_trip::{Found, Of};
 use crate::{EVERY_SECONDS, MAX_KNOTS, MAX_LINE, VERSION};
 
 /// What the app writes on its standard output to open the real thing behind a knot.
 pub struct Handed;
 
 impl Handed {
+    /// `trip <trip> <number>` and a newline: the trip's number and the number the shell gave that place or thing.
+    pub fn trip_line(seq: u64, open: u32) -> String {
+        format!("trip {seq} {open}\n")
+    }
+
     /// `open <day> <knot>` and a newline: the day's number and the number the shell gave that knot.
     pub fn line(seq: u64, open: u32) -> String {
         format!("open {seq} {open}\n")
     }
+}
+
+/// The shell heard what was typed and is looking: nothing rides on it.
+pub const LOOKING: &str = r#"{"v":1,"say":"looking"}"#;
+/// The shell put the trip away: the picture goes home. Nothing rides on it either.
+pub const RIVER: &str = r#"{"v":1,"say":"river"}"#;
+
+/// What a number in a trip opens, once the shell has handed it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// A place: the Calendar.
+    Calendar,
+    /// A note: the Notes app, as a promise read from a note opens it.
+    Note,
+    /// A file: the person's own default for it.
+    File(std::path::PathBuf),
+}
+
+/// What the app said on its standard output.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A knot of the day.
+    Open(Origin),
+    /// What was typed, to look for (never logged), and the line to write back at once.
+    Look { text: String, looking: String },
+    /// Nothing the shell handed out, or too many, too long, or not in this state.
+    Nothing,
 }
 
 /// What the app writes back is bounded too: a line is at most this many characters, and at most [`OUT_PER_SECOND`] lines
@@ -21,15 +54,35 @@ impl Handed {
 pub const OUT_LINE_CHARS: usize = 200;
 pub const OUT_PER_SECOND: usize = 5;
 
+/// What is said when what was typed names no trip.
+pub const NOT_A_TRIP: &str = "I did not find a trip in that. Try: the Bangalore trip.";
+
 /// The app's side of that bound.
 #[derive(Default)]
 pub struct Outbox {
     sent: VecDeque<u64>,
+    looked: Option<u64>,
 }
+
+/// What the person typed is at most this many characters, and goes at most once a second.
+pub const LOOK_CHARS: usize = 200;
+pub const LOOK_EVERY_MS: u64 = 1000;
 
 impl Outbox {
     pub fn new() -> Outbox {
         Outbox::default()
+    }
+
+    /// The line that asks the shell to look for what the person typed, if it may go out at `now_ms`: something is typed, it
+    /// is at most [`LOOK_CHARS`] characters, and the last was at least a second ago. It is not kept anywhere here.
+    pub fn look(&mut self, text: &str, now_ms: u64) -> Option<String> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > LOOK_CHARS || self.looked.is_some_and(|t| now_ms.saturating_sub(t) < LOOK_EVERY_MS) {
+            return None;
+        }
+        self.looked = Some(now_ms);
+        let line = Line { v: VERSION, say: "look".into(), text: Some(text.to_string()), ..Line::default() };
+        Some(format!("{}\n", encode(&line)))
     }
 
     /// `line` if it may go out at `now_ms` (any steady clock, in milliseconds); `None` when it is too long or the
@@ -66,6 +119,10 @@ pub struct Host {
     told_private: bool,
     /// The latest two days the shell wrote: what each number it handed out was for.
     handed: VecDeque<(u64, Vec<Option<Origin>>)>,
+    /// The trip last written and what each number in it opens; gone with Private mode and the lock.
+    trip: Option<(u64, Vec<Opening>)>,
+    trip_seq: u64,
+    looked: Option<u64>,
 }
 
 impl Default for Host {
@@ -76,7 +133,7 @@ impl Default for Host {
 
 impl Host {
     pub fn new() -> Host {
-        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, told_private: false, handed: VecDeque::new() }
+        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, told_private: false, handed: VecDeque::new(), trip: None, trip_seq: 0, looked: None }
     }
 
     /// The line with content to write now (the day, or the one that says Private mode is on), or `None`: the last of
@@ -108,10 +165,12 @@ impl Host {
         match guard {
             Guard::Locked => {
                 self.forget();
-                Vec::new()
+                // A trip that was showing goes home: one line that carries nothing.
+                if self.trip.take().is_some() { vec![RIVER.to_string()] } else { Vec::new() }
             }
             Guard::Private => {
                 self.handed.clear();
+                self.trip = None;
                 if self.mode == Some(Mode::Private) {
                     return Vec::new();
                 }
@@ -180,6 +239,77 @@ impl Host {
         self.last_body.clear();
     }
 
+    /// What a line the app wrote on its standard output asks. A look is taken only while `guard` is Open, at most once a
+    /// second and at most [`LOOK_CHARS`] characters; anything else the shell did not hand out is nothing.
+    pub fn asked(&mut self, said: &str, now_ms: u64, guard: Guard) -> Asked {
+        let said = said.trim_end_matches(['\n', '\r']);
+        if said.starts_with('{') {
+            let Ok(line) = serde_json::from_str::<Line>(said) else { return Asked::Nothing };
+            let (true, "look", Some(text)) = (line.v == VERSION, line.say.as_str(), line.text) else { return Asked::Nothing };
+            let text = text.trim().to_string();
+            if guard != Guard::Open || text.is_empty() || text.chars().count() > LOOK_CHARS || self.looked.is_some_and(|t| now_ms.saturating_sub(t) < LOOK_EVERY_MS) {
+                return Asked::Nothing;
+            }
+            self.looked = Some(now_ms);
+            return Asked::Look { text, looking: LOOKING.to_string() };
+        }
+        self.resolve(said).map_or(Asked::Nothing, Asked::Open)
+    }
+
+    /// The lines for what was found, for a look made while `guard` was the case; `recheck` is the shell's own look at Private
+    /// mode and the lock, asked once more right before anything is written, under the same hold on this host as the write.
+    /// Not Open then: nothing of the trip is written and what it handed out is forgotten; Private is said as the day says it, and
+    /// the lock only sends the picture home.
+    pub fn reply(&mut self, guard: Guard, recheck: &dyn Fn() -> Guard, found: &Found, path_of: &dyn Fn(Of) -> Option<std::path::PathBuf>) -> Vec<String> {
+        let effective = if guard == Guard::Open { recheck() } else { guard };
+        match effective {
+            Guard::Open => {}
+            Guard::Locked => {
+                self.forget();
+                self.trip = None;
+                return vec![RIVER.to_string()];
+            }
+            Guard::Private => {
+                self.handed.clear();
+                self.trip = None;
+                if self.mode == Some(Mode::Private) {
+                    return Vec::new();
+                }
+                self.mode = Some(Mode::Private);
+                self.told_private = true;
+                self.last_body.clear();
+                return vec![encode(&Line { v: VERSION, say: "private".into(), ..Line::default() })];
+            }
+        }
+        self.trip_seq += 1;
+        let seq = self.trip_seq;
+        let (line, opens) = match found {
+            Found::Trip(t) => crate::trip::trip_line(seq, t, path_of),
+            Found::NoDates(w) => {
+                let all: Vec<yantrik_trip::Thing> = w.notes.iter().chain(&w.files).cloned().collect();
+                crate::trip::nothing_line(seq, &w.line, &all, path_of)
+            }
+            Found::NotATrip => crate::trip::nothing_line(seq, NOT_A_TRIP, &[], path_of),
+        };
+        self.trip = Some((seq, opens));
+        vec![line]
+    }
+
+    /// What a `trip <number> <number>` line the app wrote was for; `None` for anything the shell did not hand out.
+    pub fn resolve_trip(&self, said: &str) -> Option<Opening> {
+        let mut parts = said.trim_end_matches(['\n', '\r']).split(' ');
+        if parts.next()? != "trip" {
+            return None;
+        }
+        let seq: u64 = parts.next()?.parse().ok()?;
+        let open: usize = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let (held, opens) = self.trip.as_ref()?;
+        (*held == seq).then(|| opens.get(open).cloned()).flatten()
+    }
+
     /// What a line the app wrote on its standard output was for. `None` for anything the shell did not hand out.
     pub fn resolve(&self, said: &str) -> Option<Origin> {
         let mut parts = said.trim_end_matches(['\n', '\r']).split(' ');
@@ -234,7 +364,7 @@ fn day_line(built: &Built, openable: &dyn Fn(Origin) -> bool) -> (Line, Vec<Opti
         knots: Some(knots),
         unreadable: Some(built.unreadable.clone()),
         summary: Some(summary),
-        calm: None,
+        ..Line::default()
     };
     (line, origins)
 }
