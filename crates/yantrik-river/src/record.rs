@@ -68,6 +68,11 @@ pub struct MadeRec {
     pub many: String,
     /// The object's own name, said when the knot is chosen.
     pub label: String,
+    /// The object's own id, when the app gave one: only distinct objects are counted.
+    pub id: String,
+    /// The sentence for several changes of one thing or of things without ids ("{who} made {n} changes in ..."), with
+    /// `{N}` and `{n}` as in `many`. Empty for an act that is not a change.
+    pub changes: String,
 }
 
 /// What the picture and the eye's sentence need of a knot beyond its line: its short name, when it ends, and what is said
@@ -76,6 +81,8 @@ pub struct MadeRec {
 pub struct Note {
     pub name: String,
     pub end: Option<f32>,
+    /// An event that began before today: it is on until `end`, and said as "<name>, until 14:00."
+    pub carried: bool,
     pub more: String,
 }
 
@@ -116,15 +123,35 @@ pub struct Built {
     pub summary: String,
 }
 
+/// The sentence for a calendar that cannot be read at all.
+pub const CALENDAR_UNREADABLE: &str = "I cannot read your calendar just now.";
+
+/// What the sentences of `Built::unreadable` come to: the calendar, or only some part, or nothing.
+pub fn unread_of(sentences: &[String]) -> crate::words::Unread {
+    use crate::words::Unread;
+    if sentences.iter().any(|s| s == CALENDAR_UNREADABLE) {
+        Unread::Calendar
+    } else if sentences.is_empty() {
+        Unread::No
+    } else {
+        Unread::Part
+    }
+}
+
 fn clock(m: f32) -> String {
     let t = m.clamp(0.0, 1439.0) as u32;
     format!("{:02}:{:02}", t / 60, t % 60)
 }
 
+/// A character that turns the text around or cannot be seen: nothing a title may carry into a sentence.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
 /// One line of words from `text`: line breaks and every other control character become spaces, and a line over `max`
 /// characters ends in an ellipsis at exactly `max`.
 pub fn tidy(text: &str, max: usize) -> String {
-    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String = text.chars().filter(|c| !unseen(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     if flat.chars().count() <= max {
         return flat;
     }
@@ -133,42 +160,19 @@ pub fn tidy(text: &str, max: usize) -> String {
     cut
 }
 
-/// Indexes into `made` (already in time order) grouped: acts of one non-empty group, each within [`GROUP_MINUTES`] of the
-/// one before it, are one cluster; everything else stands alone. In order of the first of each.
-fn clusters(made: &[(usize, &MadeRec)]) -> Vec<Vec<usize>> {
-    let mut out: Vec<Vec<usize>> = Vec::new();
-    let mut open: Vec<(String, usize)> = Vec::new(); // group -> index into `out`
-    for (k, (_, m)) in made.iter().enumerate() {
-        let joined = (!m.group.is_empty())
-            .then(|| open.iter().find(|(g, i)| *g == m.group && m.at - made[*out[*i].last().expect("not empty")].1.at <= GROUP_MINUTES).map(|(_, i)| *i))
-            .flatten();
-        match joined {
-            Some(i) => out[i].push(k),
-            None => {
-                out.push(vec![k]);
-                if !m.group.is_empty() {
-                    open.retain(|(g, _)| *g != m.group);
-                    open.push((m.group.clone(), out.len() - 1));
-                }
-            }
-        }
-    }
-    out
-}
-
 /// A count as a word for small numbers: "four"; digits past twelve.
 pub fn number(n: usize) -> String {
     const WORDS: [&str; 13] = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     WORDS.get(n).map_or_else(|| n.to_string(), |w| w.to_string())
 }
 
-fn capital(w: &str) -> String {
+pub(crate) fn capital(w: &str) -> String {
     let mut c = w.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
 /// "A, B and C." for what was named; nothing when nothing was.
-fn join_names(names: &[&str]) -> String {
+pub(crate) fn join_names(names: &[&str]) -> String {
     match names {
         [] => String::new(),
         [one] => format!("{one}."),
@@ -209,12 +213,12 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
                     Span::Carried => (BAND, format!("{title}, began before today, until {}.", clock(e.end))),
                 };
                 bump(e.start, e.end, weight);
-                let end = (e.span == Span::Timed).then_some(e.end);
-                let note = Note { name: tidy(&e.title, NAME_CHARS), end, more: String::new() };
+                let end = (e.span != Span::AllDay).then_some(e.end);
+                let note = Note { name: tidy(&e.title, NAME_CHARS), end, carried: e.span == Span::Carried, more: String::new() };
                 knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, words, Origin::Event(i), note));
             }
         }
-        Source::Unreadable => unreadable.push("I cannot read your calendar just now.".to_string()),
+        Source::Unreadable => unreadable.push(CALENDAR_UNREADABLE.to_string()),
     }
     match records.unread_events {
         0 => {}
@@ -247,19 +251,14 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
         Source::Read(v) => {
             let mut made: Vec<(usize, &MadeRec)> = v.iter().enumerate().filter(|(_, m)| inside(m.at)).collect();
             made.sort_by(|a, b| a.1.at.total_cmp(&b.1.at));
-            for cluster in clusters(&made) {
+            for cluster in crate::made::clusters(&made) {
                 let (first, rec) = made[cluster[0]];
                 for k in &cluster {
                     bump(made[*k].1.at, made[*k].1.at, WEIGHT);
                 }
-                let (words, more) = if cluster.len() == 1 {
-                    (rec.what.clone(), String::new())
-                } else {
-                    let names: Vec<&str> = cluster.iter().map(|k| made[*k].1.label.as_str()).filter(|l| !l.trim().is_empty()).collect();
-                    (rec.many.replace("{N}", &capital(&number(cluster.len()))).replace("{n}", &number(cluster.len())), join_names(&names))
-                };
+                let (words, more) = crate::made::said(&cluster.iter().map(|k| made[*k].1).collect::<Vec<_>>());
                 let name = if rec.label.trim().is_empty() { words.clone() } else { rec.label.clone() };
-                let note = Note { name: tidy(&name, NAME_CHARS), end: None, more: tidy(&more, MAX_LINE_CHARS) };
+                let note = Note { name: tidy(&name, NAME_CHARS), end: None, carried: false, more: tidy(&more, MAX_LINE_CHARS) };
                 knots.push((Moment { at: rec.at, kind: Kind::Made, waits: false }, words, Origin::Made(first), note));
             }
         }
@@ -473,7 +472,7 @@ mod tests {
     }
 
     fn made(what: &str, at: f32, group: &str, label: &str) -> MadeRec {
-        MadeRec { what: what.into(), at, group: group.into(), many: format!("{{N}} things were {group}."), label: label.into() }
+        MadeRec { what: what.into(), at, group: group.into(), many: format!("{{N}} things were {group}."), label: label.into(), ..MadeRec::default() }
     }
 
     #[test]

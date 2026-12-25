@@ -5,6 +5,7 @@
 //! ([`Day::flow`]), a knot is a thing that is in the record, and what lies ahead of now is faint.
 
 const TAU: f32 = std::f32::consts::TAU;
+pub mod made;
 pub mod record;
 pub mod words;
 
