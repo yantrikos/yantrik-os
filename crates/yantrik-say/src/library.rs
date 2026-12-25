@@ -96,13 +96,24 @@ pub fn events_from(rows: &[Row], to_local: &dyn Fn(&str) -> Option<NaiveDateTime
             return None;
         }
         let at = place(&r.start, to_local)?;
+        // How long it lasts is read as well as when it starts: an end that cannot be read, or lies before the start, is
+        // not guessed (the calendar is not whole then).
+        let to = place(&r.end, to_local).filter(|to| *to >= at)?;
+        let (until, end) = if r.all_day {
+            // The last day is the end's own, as Calendar draws it and the sync stores it.
+            (to.date(), None)
+        } else {
+            // Ending at midnight is ending the day before: it is not on the next day.
+            let until = if to > at && to.time() == NaiveTime::MIN { to.date().pred_opt()? } else { to.date() };
+            (until, Some(to))
+        };
         out.push(Event {
             id: r.id.clone(),
             title: r.title.clone(),
             date: at.date(),
             time: (!r.all_day).then(|| at.time()),
-            until: at.date(),
-            end: None,
+            until,
+            end,
             shared_or_repeats: r.recurrence.is_some() || r.attendees > 0 || r.remote,
         });
     }

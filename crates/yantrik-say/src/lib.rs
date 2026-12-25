@@ -239,7 +239,7 @@ const MORE: &[(Do, &[&str])] = &[
     (Do::Brightness, &["brightness to {n}", "set brightness to {n}"]),
     (Do::BrightnessBy(10), &["turn up the brightness", "make the screen brighter"]),
     (Do::BrightnessBy(-10), &["turn down the brightness", "make the screen darker", "dim the screen"]),
-    (Do::Lock, &["lock", "lock screen", "lock it"]),
+    (Do::Lock, &["lock", "lock screen"]),
     (Do::Quiet(true), &["do not disturb", "do not disturb on", "dnd on", "enable do not disturb", "enable dnd"]),
     (Do::Quiet(false), &["do not disturb off", "dnd off", "disable do not disturb", "disable dnd"]),
     (Do::Dark(true), &["dark mode", "dark mode on", "enable dark mode"]),
@@ -253,8 +253,10 @@ const OPENS: &[(Do, &[&str])] = &[(Do::Open, &["open my {app}", "open the {app} 
 /// it is for the mind. Not known, because a list could not be read whole, is the same.
 fn clash(words: &[words::Word], world: &dyn World) -> bool {
     let said = words::key(&words.iter().map(|w| w.low.as_str()).collect::<Vec<_>>().join(" "));
-    let (Some(notes), Some(events)) = (world.notes(), world.events()) else { return true };
-    notes.iter().any(|t| words::key(t) == said) || events.iter().any(|e| words::key(&e.title) == said)
+    // What is at hand: the notes' own files, and the events only if the calendar service answers without being started. A sentence
+    // such as "mute" does not wait for a service to start.
+    let Some(notes) = world.notes() else { return true };
+    notes.iter().any(|t| words::key(t) == said) || world.events_at_hand().is_some_and(|events| events.iter().any(|e| words::key(&e.title) == said))
 }
 
 /// Every way a sentence may be said, for the shell's quick look at whether a sentence has the shape of any command.
@@ -288,7 +290,7 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
     let mut clashes: Option<bool> = None;
-    for (table, new, guard) in [(PHRASES, false, false), (MORE, true, true), (OPENS, true, false)] {
+    for (table, new, guard) in [(PHRASES, false, false), (MORE, true, true), (OPENS, true, true)] {
         if new && !more {
             continue;
         }
@@ -313,7 +315,8 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
         for pattern in *patterns {
             for fit in pattern::fits(pattern, &words, now) {
                 // A note or an event of the same name as the sentence is asked about, not answered over (a title is looked up whole).
-                if *what != ask::Ask::When && *clashes.get_or_insert_with(|| clash(&words, world)) {
+                // A sum is not checked at all: "2 + 2" is not a title worth waiting for.
+                if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world)) {
                     return Answer::NotMine;
                 }
                 let got = ask::resolve(*what, &fit, &said_as_typed, world);
@@ -553,26 +556,72 @@ pub fn as_next_line(note: &str, text: &str) -> String {
     format!("{joint}{indent}{mark}{text}\n")
 }
 
-/// What to say of a day, once its events are read.
-pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], _whole: bool) -> Option<String> {
-    let day = if date == now.date() {
+/// A date as a line says it where the weekday is not enough: "Sun 27 December".
+pub(crate) fn short_date(date: NaiveDate) -> String {
+    date.format("%a %-d %B").to_string()
+}
+
+fn hhmm(t: NaiveTime) -> String {
+    t.format("%H:%M").to_string()
+}
+
+/// Where an event of several days ends, as a line says it: "Sun 27 December", with the time if it has one.
+pub(crate) fn until_words(e: &Event) -> String {
+    match e.end {
+        Some(end) => format!("{} {}", short_date(end.date()), hhmm(end.time())),
+        None => short_date(e.until),
+    }
+}
+
+/// Whether `e` takes the whole of `day`: it has no time, or it began before the day and goes on after it.
+pub(crate) fn takes_all_of(e: &Event, day: NaiveDate) -> bool {
+    e.time.is_none() || (e.date < day && e.until > day)
+}
+
+/// The order of a day: what is on from before, and all day, first; then by the hour it begins.
+pub(crate) fn order_on(on: &mut Vec<&Event>, day: NaiveDate) {
+    on.sort_by_key(|e| if e.date == day { e.time } else { None });
+}
+
+/// One event as a line of its day. An event of several days says how long it goes on.
+fn item_of(e: &Event, day: NaiveDate) -> String {
+    let more = if e.until > day { format!(", until {}", until_words(e)) } else { String::new() };
+    if takes_all_of(e, day) {
+        return format!("All day: {}{more}", e.title);
+    }
+    match (e.time, e.end) {
+        (Some(_), Some(end)) if e.date < day => format!("Until {}: {}", hhmm(end.time()), e.title),
+        (Some(t), _) if e.date == day => format!("{} {}{more}", hhmm(t), e.title),
+        _ => e.title.clone(),
+    }
+}
+
+/// What to say of a day, once its events are read. An event is on every day from its first to its last. `None` for a day
+/// with nothing listed when the calendar is not whole: "nothing" is said of a whole one only.
+pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: bool) -> Option<String> {
+    let today = now.date();
+    // Only today on is asked of the calendar, and not far: a day outside is not read.
+    if date < today || date > today.checked_add_days(Days::new(REACH_DAYS))? {
+        return None;
+    }
+    let day = if date == today {
         "Today".to_string()
-    } else if Some(date) == now.date().checked_add_days(Days::new(1)) {
+    } else if Some(date) == today.checked_add_days(Days::new(1)) {
         "Tomorrow".to_string()
     } else {
         date.format("%A %-d %B").to_string()
     };
-    let mut on: Vec<&Event> = events.iter().filter(|e| e.date == date).collect();
-    on.sort_by_key(|e| e.time);
+    let mut on: Vec<&Event> = events.iter().filter(|e| e.is_on(date)).collect();
+    order_on(&mut on, date);
     if on.is_empty() {
-        return Some(format!("{day}: nothing in your calendar."));
+        return whole.then(|| format!("{day}: nothing in your calendar."));
     }
-    let lines: Vec<String> = on
-        .iter()
-        .map(|e| e.time.map_or(format!("All day: {}", e.title), |t| format!("{} {}", t.format("%H:%M"), e.title)))
-        .collect();
+    let lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
     Some(format!("{day}:\n{}", lines.join("\n")))
 }
+
+/// How many days on from today the calendar is read for (the shell lists 60).
+pub(crate) const REACH_DAYS: u64 = 59;
 
 #[cfg(test)]
 mod tests;

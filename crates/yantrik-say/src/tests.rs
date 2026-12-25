@@ -87,7 +87,7 @@ fn nothing_is_said_of_a_whole_calendar_only() {
 #[test]
 fn an_event_of_several_days_is_on_each_of_them() {
     let day = |y, m, dd| NaiveDate::from_ymd_opt(y, m, dd).unwrap();
-    let now = day(2026, 12, 24).and_hms_opt(10, 0, 0).unwrap();
+    let now = day(2026, 12, 23).and_hms_opt(10, 0, 0).unwrap();
     let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
     let e = vec![
         Event::new("h", "Holiday", day(2026, 12, 23), None).lasting(day(2026, 12, 27), None),
@@ -95,8 +95,8 @@ fn an_event_of_several_days_is_on_each_of_them() {
         Event::new("m", "Move out", day(2027, 1, 30), Some(t(18, 0))).lasting(day(2027, 2, 2), Some(day(2027, 2, 2).and_hms_opt(12, 0, 0).unwrap())),
     ];
     let said = |date| day_words(date, now, &e, true).unwrap();
-    assert_eq!(said(day(2026, 12, 23)), "Wednesday 23 December:\nAll day: Holiday, until Sun 27 December");
-    assert_eq!(said(day(2026, 12, 24)), "Today:\nAll day: Holiday, until Sun 27 December");
+    assert_eq!(said(day(2026, 12, 23)), "Today:\nAll day: Holiday, until Sun 27 December");
+    assert_eq!(said(day(2026, 12, 24)), "Tomorrow:\nAll day: Holiday, until Sun 27 December");
     assert_eq!(said(day(2026, 12, 27)), "Sunday 27 December:\nAll day: Holiday");
     assert_eq!(said(day(2026, 12, 28)), "Monday 28 December: nothing in your calendar.");
     assert_eq!(said(day(2026, 12, 31)), "Thursday 31 December:\n22:00 Night train, until Fri 1 January 07:00");

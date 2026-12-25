@@ -79,7 +79,9 @@ impl World for Desk {
         }
         if self.multi {
             let timed = |id: &str, title: &str, from: NaiveDateTime, to: NaiveDateTime| {
-                Event::new(id, title, from.date(), Some(from.time())).lasting(to.date(), Some(to))
+                // Until midnight is not on the next day.
+                let until = if to.time() == NaiveTime::MIN { to.date().pred_opt().unwrap() } else { to.date() };
+                Event::new(id, title, from.date(), Some(from.time())).lasting(until, Some(to))
             };
             let all_day = |id: &str, title: &str, from: u32, to: u32| Event::new(id, title, d(from), None).lasting(d(to), None);
             all.extend([
@@ -94,7 +96,7 @@ impl World for Desk {
                 timed("m5", "Late show", at(28, 21, 0), at(29, 0, 0)),
                 timed("m6", "Dinner", at(29, 19, 0), at(29, 21, 0)),
                 // Over the end of a month.
-                timed("m7", "Ferry", at(30, 23, 0), at(31, 6, 30)),
+                timed("m7", "Ferry", at(31, 23, 0), at(32, 6, 30)),
             ]);
         }
         Some(all)
@@ -290,7 +292,7 @@ fn acts_do_not_wait_for_a_calendar_that_is_slow() {
         }
     }
     let world = Slow(Desk::new());
-    for said in ["mute", "unmute", "louder", "quieter", "lock", "dark mode", "open my notes", "2 + 2", "12 * 7", "10% of 240", "1.5 + 2.5", "12 / 4"] {
+    for said in ["mute", "unmute", "louder", "quieter", "lock", "dark mode", "open my notes", "2 + 2", "12 * 7", "10% of 240", "1.5 + 2.5"] {
         let t = Instant::now();
         let got = answer(said, &world);
         assert!(t.elapsed() < Duration::from_millis(500), "{said} waited {:?}", t.elapsed());

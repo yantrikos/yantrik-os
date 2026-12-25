@@ -404,8 +404,9 @@ notes: Mute | Louder
 notes: do not disturb | Trip
 - do not disturb
 = dnd on => dnd on
+# A sum is checked against no title (it must not wait for a list): a note of that name does not make it the mind's.
 notes: 12 * 7 | Trip
-- 12 * 7
+= 12 * 7 => tell 12 * 7 = 84 · Worked out on this computer
 = 18% of 240 => tell 18% of 240 = 43.2 · Worked out on this computer
 notes: Lock screen
 - lock screen
@@ -512,7 +513,8 @@ today: 31
 = what's next => tell Next: Today 15:00 Hotel¶From your calendar
 whole: no
 = am i free today at 8 pm => tell No: Hotel, 15:00 to Sat 2 January 11:00.¶Conference is on all day.¶From your calendar
-- am i free today at 2 pm
+= am i free today at 2 pm => tell Conference is on all day.¶From your calendar
+- am i free today at 11 pm and more
 reset:
 # The week, to its Sunday.
 today: 26

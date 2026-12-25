@@ -23,6 +23,10 @@ impl Dec {
         if whole.len() > 1 && whole.starts_with('0') || whole.len() + frac.len() > MAX_DIGITS {
             return None;
         }
+        // Exactly three digits after the point: "1.200" is a thousand and two hundred as often as one and a fifth.
+        if frac.len() == 3 {
+            return None;
+        }
         Some(Dec {
             m: format!("{whole}{frac}").parse().ok()?,
             s: frac.len() as u32,
