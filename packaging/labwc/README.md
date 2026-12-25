@@ -7,7 +7,7 @@ Debian's labwc 0.8.3-1 carries seven patches.
 - **window motion**, so windows open from and close into their dock icon, minimise, restore and change box in the compositor (design: `design/motion-and-light-2026-12-10.md`, #1597).
 - **desktop protection** keeps the startup desktop visible when a client requests minimization (#1790).
 - **window placement** staggers floating apps and keeps ordinary focus changes still (#1795).
-- **push-to-talk** sends Super+Shift+Space from a physical keyboard to the trusted startup client (#1786).
+- **push-to-talk** sends Super+Shift+Space from a physical keyboard to the trusted startup client (#1786), and since revision 19 tells it when the key goes down and when it comes up (#1952).
 - **Mind View frames** keep the nested display readable behind another window or while minimized (#1816).
 
 | File | What it is |
@@ -18,8 +18,9 @@ Debian's labwc 0.8.3-1 carries seven patches.
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik18_amd64.deb` (`REVISION` in the script, now 18; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik19_amd64.deb` (`REVISION` in the script, now 19; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
+| `test/voice-probe.c`, `test/voice-key.sh` | A startup client that logs the voice events, and a script that drives a nested labwc with a physical-looking keyboard and checks them (#1952). |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
 ## What the motion patch does (#1597, M1)
@@ -145,6 +146,17 @@ as an ordinary user with the patched labwc, grim and wlrctl. It creates its own
 headless desktop and nested display. On the VM, repeat with a browser page
 open, both minimized and fully covered. Check that the page is legible and
 the keyboard stays with the person.
+
+## The voice key goes down and comes up (#1952)
+
+Revision 19 raises the launch origin protocol to version 3, so the shell can hold the push-to-talk key (Super+Shift+Space) instead of only hearing it let go. Two events, each with `monotonic_ms`: `voice_down` and `voice_up`. A shell that bound version 2 gets the one `voice` event at the release, as before, and no down or up; one that bound version 3 gets down and up and no `voice`. The shell binds 2 to 3 (`crates/yantrik-ui/src/voice/shortcut.rs`), so a version 2 compositor still works with a new shell. Both copies of the protocol file carry the same bytes.
+
+- **Down** is sent when the bound combination is pressed on a physical keyboard, to the startup client only (`lo->trusted`, a client that bound version 3). Nothing else changes about who may know: the global is still offered to that one connection, the `must_be_the_shell` rule and the physical-key check are untouched, and no other client sees the key (press and release are still swallowed).
+- **Up always follows a down**, once: when the key, or Super or Shift of the combination, is let go (whichever comes first); when the session locks (sent at the lock, the one thing a lock lets through; no down is sent while locked); when the session goes inactive; when the keyboard that began it is removed or the last physical keyboard goes; on `labwc --reconfigure`; and at shutdown while the client is still connected. A lost client forgets the hold and nothing is sent.
+- **Nothing else sends anything**: key repeat (labwc's own repeat presses are told apart), a second press while held, a virtual keyboard (it cannot begin a hold or end one), a keyboard other than the one holding.
+- The rule is `src/voice-key-core.c`, which has no wlroots in it, so every way an up must come is a test: `t/voice-key.c` (`meson test test_voice_key`). `keyboard.c` only reports key press (a keybind with the `YantrikVoice` action), key release and modifier changes; `launch-origin.c` delivers.
+- `config/labwc/rc.xml` keeps `<keybind key="W-S-space" onRelease="yes">`: an older labwc runs the action at the release (version 2's one event), and a labwc with this patch finds the binding by its action, so the same file means the same on both. The action still sends the version 2 `voice`; the down and up do not depend on it.
+- To see it, run `bash packaging/labwc/test/voice-key.sh` as an ordinary user with the patched labwc, wtype, gcc and (for the lock case) swaylock. It runs labwc headless, a second labwc nested in it as a window, and `test/voice-probe.c` as the nested labwc's startup client; wtype types into the outer one, so the nested labwc sees a keyboard of the wayland backend (physical to it). Cases: a tap, a 1.8 s hold across key repeat, Super or Shift let go first, another modifier added, a different combination, a virtual keyboard on the nested compositor itself (nothing), reconfigure while held, lock while held, shutdown while held, and a version 2 client. It does not show a libinput keyboard (no `/dev/uinput` in a build container), a VT switch, or a keyboard unplugged mid-hold; those are the unit tests.
 
 ## Building
 

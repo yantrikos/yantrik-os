@@ -1,26 +1,244 @@
-Subject: [PATCH] Send physical push-to-talk to the startup connection only (#1786)
+Subject: [PATCH] Send physical push-to-talk to the startup connection only (#1786); tell it when the key goes down and comes up (#1952)
 
+--- a/include/action.h
++++ b/include/action.h
+@@ -36,6 +36,9 @@
+ 
+ bool actions_contain_toggle_keybinds(struct wl_list *action_list);
+ 
++/* Yantrik OS: a keybind with YantrikVoice among its actions is the push-to-talk key */
++bool actions_contain_voice(struct wl_list *action_list);
++
+ /**
+  * actions_run() - Run actions.
+  * @activator: Target view to apply actions (e.g. Maximize, Focus etc.).
+--- a/include/launch-origin.h
++++ b/include/launch-origin.h
+@@ -10,8 +10,11 @@
+  */
+ 
+ #include <stdbool.h>
++#include <stdint.h>
++#include "voice-key-core.h"
+ 
+ struct server;
++struct keyboard;
+ struct wl_client;
+ struct wl_global;
+ struct launch_origin;
+@@ -19,6 +22,26 @@
+ /* Creates the global; nothing is offered to anyone until launch_origin_start trusts a client */
+ void launch_origin_init(struct server *server);
+ void launch_origin_finish(struct server *server);
++void launch_origin_voice(struct server *server);
++
++/*
++ * Push-to-talk, version 3 (#1952): the voice key's down and up, told to the startup client only.
++ * keyboard.c reports what happens to the keys; voice-key-core.c decides, and every down is
++ * followed by one up (voice-key-core.h). A client of version 2 gets the one `voice` above.
++ */
++/* The bound combination was pressed (`repeat`: a press labwc made for key repeat) */
++void launch_origin_voice_key_down(struct server *server, const struct keyboard *keyboard,
++	bool repeat, uint32_t keycode, uint32_t modifiers);
++/* A key was released */
++void launch_origin_voice_key_up(struct server *server, const struct keyboard *keyboard,
++	uint32_t keycode);
++/* The modifiers of a keyboard changed */
++void launch_origin_voice_modifiers(struct server *server, const struct keyboard *keyboard,
++	uint32_t modifiers);
++/* A keyboard is being removed: its hold ends, and so does one with no physical keyboard left */
++void launch_origin_voice_keyboard_removed(struct server *server, const struct keyboard *keyboard);
++/* The session locked, or labwc reconfigures (shutdown and inactive are handled inside) */
++void launch_origin_voice_end(struct server *server, enum voice_key_end why);
+ 
+ /*
+  * Runs the startup command (-s). On a socketpair labwc made, so its connection is the trusted
+--- /dev/null
++++ b/include/voice-key-core.h
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_VOICE_KEY_CORE_H
++#define LABWC_VOICE_KEY_CORE_H
++
++/*
++ * Yantrik OS push-to-talk (#1952): when the voice key is down and when it comes up, decided apart
++ * from wlroots so every way an `up` must come is a unit test (t/voice-key.c).
++ *
++ * The rule, which launch-origin.c keeps and this file decides: a `down` is sent for a press of
++ * the bound combination on a physical keyboard that nothing forbids (not locked, session active,
++ * the shell is there to be told), at most one per hold, and every `down` is followed by exactly
++ * one `up`, whatever ends the hold:
++ *   - the key or a modifier of the combination is let go,
++ *   - the session locks, or the seat or session goes inactive,
++ *   - the keyboard that began it is removed, or the last physical keyboard goes,
++ *   - labwc reconfigures, or shuts down.
++ * Key repeat, virtual keyboards, a second keyboard and a press while held change nothing.
++ *
++ * Nothing here is a pointer to anything: `keyboard` is an identity only, never dereferenced.
++ */
++
++#include <stdbool.h>
++#include <stdint.h>
++
++struct voice_key {
++	bool held;
++	/* the device that pressed; compared, never followed */
++	const void *keyboard;
++	/* the key that completed the combination, and the modifiers that must stay down */
++	uint32_t keycode;
++	uint32_t modifiers;
++};
++
++enum voice_key_step {
++	VOICE_KEY_NOTHING = 0,
++	VOICE_KEY_SEND_DOWN,
++	VOICE_KEY_SEND_UP,
++};
++
++/* Why a hold is ended from outside the keyboard's own events */
++enum voice_key_end {
++	VOICE_KEY_END_LOCK,
++	VOICE_KEY_END_INACTIVE,
++	VOICE_KEY_END_RECONFIGURE,
++	VOICE_KEY_END_SHUTDOWN,
++};
++
++void voice_key_init(struct voice_key *vk);
++
++/*
++ * The bound combination was pressed. `repeat` is a press labwc made for key repeat. `can_send` is
++ * the world allowing a down: not locked, session active, a client able to be told. Returns
++ * SEND_DOWN only for the one real press that begins a hold.
++ */
++enum voice_key_step voice_key_press(struct voice_key *vk, const void *keyboard, bool physical,
++	bool repeat, uint32_t keycode, uint32_t modifiers, bool can_send);
++
++/* A key was released on `keyboard` (any key: only the combination's own key counts) */
++enum voice_key_step voice_key_release(struct voice_key *vk, const void *keyboard, bool physical,
++	uint32_t keycode);
++
++/* The modifiers of `keyboard` changed; a hold needs all of its own, on the keyboard that pressed */
++enum voice_key_step voice_key_modifiers(struct voice_key *vk, const void *keyboard, bool physical,
++	uint32_t modifiers);
++
++/* A keyboard went away. `physical_left` counts the physical keyboards that remain. */
++enum voice_key_step voice_key_keyboard_removed(struct voice_key *vk, const void *keyboard,
++	unsigned int physical_left);
++
++/* The world ended it: the up that ends a hold always comes, also while locked */
++enum voice_key_step voice_key_end(struct voice_key *vk, enum voice_key_end why);
++
++/* The client that was told cannot be told any more: the hold is forgotten, nothing is sent */
++void voice_key_forget(struct voice_key *vk);
++
++#endif /* LABWC_VOICE_KEY_CORE_H */
+--- a/include/window-locator.h
++++ b/include/window-locator.h
+@@ -31,6 +31,7 @@
+  */
+ void window_locator_key_begin(bool physical);
+ void window_locator_key_end(void);
++bool window_locator_physical_key(void);
+ 
+ /*
+  * cursor.c brackets a pointer button press from a pointer device with these. A press counts
+--- a/protocols/yantrik-launch-origin-unstable-v1.xml
++++ b/protocols/yantrik-launch-origin-unstable-v1.xml
+@@ -60,7 +60,7 @@
+     backward incompatible changes may be made.
+   </description>
+ 
+-  <interface name="zyantrik_launch_origin_v1" version="1">
++  <interface name="zyantrik_launch_origin_v1" version="3">
+     <description summary="offers launch origins to the compositor">
+       offer is answered by exactly one accepted or refused event carrying the
+       same serial, in order. A refused offer stores nothing and changes no
+@@ -124,5 +124,37 @@
+       <arg name="serial" type="uint"/>
+       <arg name="reason" type="uint" enum="refusal"/>
+     </event>
++
++    <event name="voice" since="2">
++      <description summary="the person pressed the physical push-to-talk shortcut">
++        Sent once to the startup client only, when the shortcut is released.
++        A client that bound version 3 or later does not get it: it gets
++        voice_down and voice_up instead. Discard stale events, including
++        those received across a lock or a change in the privacy setting.
++      </description>
++      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
++    </event>
++
++    <event name="voice_down" since="3">
++      <description summary="the push-to-talk shortcut went down">
++        The person pressed the shortcut on a physical keyboard. Sent to the
++        startup client only, once per hold: key repeat sends nothing, and a
++        virtual keyboard or a locked session sends nothing. The key is not
++        delivered to any other client. Always followed by one voice_up.
++      </description>
++      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
++    </event>
++
++    <event name="voice_up" since="3">
++      <description summary="the push-to-talk shortcut came up">
++        Ends the hold begun by the last voice_down, and is sent for every
++        voice_down: when the key or either modifier is let go, when the
++        session locks or becomes inactive, when the last physical keyboard
++        goes, on a reconfigure, and at shutdown. It is the one event a lock
++        does not stop. A stale voice_down may be discarded; a voice_up never
++        is, because it is what ends a hold.
++      </description>
++      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
++    </event>
+   </interface>
+ </protocol>
 --- a/src/action.c
 +++ b/src/action.c
-@@ -16,4 +16,5 @@
+@@ -15,6 +15,7 @@
+ #include "common/string-helpers.h"
  #include "debug.h"
  #include "labwc.h"
 +#include "launch-origin.h"
  #include "magnifier.h"
  #include "menu/menu.h"
-@@ -126,4 +127,5 @@
+ #include "osd.h"
+@@ -125,6 +126,7 @@
+ 	ACTION_TYPE_ZOOM_OUT,
  	ACTION_TYPE_WARP_CURSOR,
  	ACTION_TYPE_YANTRIK_LOCATE,
 +	ACTION_TYPE_YANTRIK_VOICE,
  };
-
-@@ -192,4 +194,5 @@
+ 
+ const char *action_names[] = {
+@@ -191,6 +193,7 @@
+ 	"ZoomOut",
  	"WarpCursor",
  	"YantrikLocate",
 +	"YantrikVoice",
  	NULL
  };
-@@ -1342,4 +1345,9 @@
+ 
+@@ -538,6 +541,19 @@
+ 	return false;
+ }
+ 
++/* Yantrik OS: whether a keybind's actions include YantrikVoice, the push-to-talk key (#1952) */
++bool
++actions_contain_voice(struct wl_list *action_list)
++{
++	struct action *action;
++	wl_list_for_each(action, action_list, link) {
++		if (action->type == ACTION_TYPE_YANTRIK_VOICE) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static bool
+ action_list_is_valid(struct wl_list *actions)
+ {
+@@ -1341,6 +1357,11 @@
+ 				warp_cursor(view, output, to, x, y);
  			}
  			break;
 +		case ACTION_TYPE_YANTRIK_VOICE:
@@ -30,53 +248,97 @@ Subject: [PATCH] Send physical push-to-talk to the startup connection only (#178
 +			break;
  		case ACTION_TYPE_YANTRIK_LOCATE:
  			/* Yantrik OS: the person asks the Y about the active window */
---- a/include/window-locator.h
-+++ b/include/window-locator.h
-@@ -32,4 +32,5 @@
- void window_locator_key_begin(bool physical);
- void window_locator_key_end(void);
-+bool window_locator_physical_key(void);
-
- /*
---- a/src/window-locator.c
-+++ b/src/window-locator.c
-@@ -981,4 +981,10 @@
- static bool key_from_virtual_keyboard;
-
-+bool
-+window_locator_physical_key(void)
-+{
-+	return key_from_physical_keyboard;
-+}
+ 			window_locator_arm(server);
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -12,6 +12,7 @@
+ #include "input/keyboard.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "window-switcher-renderer.h"
+ #include "menu/menu.h"
+ #include "osd.h"
+@@ -146,6 +147,9 @@
+ 	struct server *server = seat->server;
+ 	struct wlr_keyboard *wlr_keyboard = keyboard->wlr_keyboard;
+ 
++	/* Yantrik OS: a modifier of the voice key's combination let go ends its hold (launch-origin.c) */
++	launch_origin_voice_modifiers(server, keyboard, wlr_keyboard_get_modifiers(wlr_keyboard));
 +
- void
- window_locator_key_begin(bool physical)
---- a/include/launch-origin.h
-+++ b/include/launch-origin.h
-@@ -20,4 +20,5 @@
- void launch_origin_init(struct server *server);
- void launch_origin_finish(struct server *server);
-+void launch_origin_voice(struct server *server);
-
- /*
+ 	if (server->input_mode == LAB_INPUT_STATE_MOVE) {
+ 		/* Any change to the modifier state re-enable region snap */
+ 		seat->region_prevent_snap = false;
+@@ -511,6 +515,11 @@
+ 		event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
+ 
+ 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
++		/*
++		 * Yantrik OS: the voice key coming up is told whatever keybind is current: the key of
++		 * the combination let go ends its hold even when a modifier went first (launch-origin.c)
++		 */
++		launch_origin_voice_key_up(server, keyboard, event->keycode);
+ 		if (cur_keybind && cur_keybind->on_release) {
+ 			key_state_bound_key_remove(event->keycode);
+ 			if (locked && !cur_keybind->allow_when_locked) {
+@@ -563,6 +572,14 @@
+ 		 * 'pressed-sent' keys to the new surface.
+ 		 */
+ 		key_state_store_pressed_key_as_bound(event->keycode);
++		/*
++		 * Yantrik OS: the voice key goes down. keybind_repeat is set only while labwc makes a
++		 * press for key repeat (a real press cancels it first), and repeat sends nothing.
++		 */
++		if (actions_contain_voice(&cur_keybind->actions)) {
++			launch_origin_voice_key_down(server, keyboard, keyboard->keybind_repeat != NULL,
++				event->keycode, keyinfo.modifiers);
++		}
+ 		if (!cur_keybind->on_release) {
+ 			window_locator_key_begin(!keyboard->is_virtual);
+ 			actions_run(NULL, server, &cur_keybind->actions, NULL);
 --- a/src/launch-origin.c
 +++ b/src/launch-origin.c
-@@ -51,5 +51,5 @@
+@@ -45,12 +45,13 @@
+ #include "config/rcxml.h"
+ #include "labwc.h"
+ #include "launch-origin.h"
++#include "voice-key-core.h"
+ #include "motion.h"
+ #include "session-lock.h"
+ #include "launch-client.h"
  #include "yantrik-launch-origin-unstable-v1-protocol.h"
-
+ 
 -#define LAUNCH_ORIGIN_VERSION 1
-+#define LAUNCH_ORIGIN_VERSION 2
++#define LAUNCH_ORIGIN_VERSION 3
  /* offers a client may make in a second */
  #define OFFERS_PER_SECOND 20
-@@ -165,4 +165,28 @@
+ 
+@@ -63,6 +64,11 @@
+ 	/* The offer throttle, per connection (there is only one trusted one) */
+ 	int64_t window_start_ms;
+ 	int offers_in_window;
++	/* The voice key (#1952): what is held, and who was told it went down */
++	struct voice_key voice;
++	struct wl_resource *voice_to;
++	struct wl_listener voice_to_destroy;
++	struct wl_listener session_active;
  };
-
-+/* At most one delivery, even if the shell has bound the global twice. */
+ 
+ struct origin_client {
+@@ -164,6 +170,163 @@
+ 	.offer = handle_offer,
+ };
+ 
++/*
++ * At most one delivery, even if the shell has bound the global twice. Only a client that bound
++ * version 2 gets `voice`: one of version 3 gets voice_down and voice_up instead, never both.
++ */
 +static enum wl_iterator_result
 +send_voice(struct wl_resource *resource, void *data)
 +{
 +	if (wl_resource_instance_of(resource, &zyantrik_launch_origin_v1_interface, &impl)
-+			&& wl_resource_get_version(resource) >= ZYANTRIK_LAUNCH_ORIGIN_V1_VOICE_SINCE_VERSION) {
++			&& wl_resource_get_version(resource) >= ZYANTRIK_LAUNCH_ORIGIN_V1_VOICE_SINCE_VERSION
++			&& wl_resource_get_version(resource) < ZYANTRIK_LAUNCH_ORIGIN_V1_VOICE_DOWN_SINCE_VERSION) {
 +		zyantrik_launch_origin_v1_send_voice(resource, (uint32_t)now_ms());
 +		return WL_ITERATOR_STOP;
 +	}
@@ -95,27 +357,705 @@ Subject: [PATCH] Send physical push-to-talk to the startup connection only (#178
 +	wl_client_for_each_resource(lo->trusted, send_voice, NULL);
 +}
 +
++/* The first resource of the startup client that bound version 3 or later */
++static enum wl_iterator_result
++find_voice_v3(struct wl_resource *resource, void *data)
++{
++	struct wl_resource **found = data;
++	if (wl_resource_instance_of(resource, &zyantrik_launch_origin_v1_interface, &impl)
++			&& wl_resource_get_version(resource) >= ZYANTRIK_LAUNCH_ORIGIN_V1_VOICE_DOWN_SINCE_VERSION) {
++		*found = resource;
++		return WL_ITERATOR_STOP;
++	}
++	return WL_ITERATOR_CONTINUE;
++}
++
++/* The object that was told of the down is gone: there is nobody to send the up to */
++static void
++handle_voice_to_destroy(struct wl_listener *listener, void *data)
++{
++	struct launch_origin *lo = wl_container_of(listener, lo, voice_to_destroy);
++	wl_list_remove(&lo->voice_to_destroy.link);
++	wl_list_init(&lo->voice_to_destroy.link);
++	lo->voice_to = NULL;
++	voice_key_forget(&lo->voice);
++}
++
++/* Sends what voice-key-core.c decided. An up goes to the object that got the down, lock or no lock. */
++static void
++voice_send(struct launch_origin *lo, enum voice_key_step step, struct wl_resource *down_to)
++{
++	switch (step) {
++	case VOICE_KEY_SEND_DOWN:
++		lo->voice_to = down_to;
++		lo->voice_to_destroy.notify = handle_voice_to_destroy;
++		wl_resource_add_destroy_listener(down_to, &lo->voice_to_destroy);
++		zyantrik_launch_origin_v1_send_voice_down(down_to, (uint32_t)now_ms());
++		break;
++	case VOICE_KEY_SEND_UP:
++		if (lo->voice_to) {
++			struct wl_resource *to = lo->voice_to;
++			wl_list_remove(&lo->voice_to_destroy.link);
++			wl_list_init(&lo->voice_to_destroy.link);
++			lo->voice_to = NULL;
++			zyantrik_launch_origin_v1_send_voice_up(to, (uint32_t)now_ms());
++		}
++		break;
++	case VOICE_KEY_NOTHING:
++		break;
++	}
++}
++
++void
++launch_origin_voice_key_down(struct server *server, const struct keyboard *keyboard, bool repeat,
++		uint32_t keycode, uint32_t modifiers)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (!lo) {
++		return;
++	}
++	/* The same gate as the version 2 event, and a client that can hear a down */
++	struct wl_resource *to = NULL;
++	if (lo->trusted && server->session_lock_manager && !server->session_lock_manager->locked
++			&& !(server->session && !server->session->active)) {
++		wl_client_for_each_resource(lo->trusted, find_voice_v3, &to);
++	}
++	enum voice_key_step step = voice_key_press(&lo->voice, keyboard, !keyboard->is_virtual,
++		repeat, keycode, modifiers, to != NULL);
++	voice_send(lo, step, to);
++}
++
++void
++launch_origin_voice_key_up(struct server *server, const struct keyboard *keyboard,
++		uint32_t keycode)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (lo) {
++		voice_send(lo, voice_key_release(&lo->voice, keyboard, !keyboard->is_virtual, keycode),
++			NULL);
++	}
++}
++
++void
++launch_origin_voice_modifiers(struct server *server, const struct keyboard *keyboard,
++		uint32_t modifiers)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (lo) {
++		voice_send(lo, voice_key_modifiers(&lo->voice, keyboard, !keyboard->is_virtual,
++			modifiers), NULL);
++	}
++}
++
++void
++launch_origin_voice_keyboard_removed(struct server *server, const struct keyboard *keyboard)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (!lo || !lo->voice.held) {
++		return;
++	}
++	/* The device is already off seat.inputs; count the physical keyboards that are left */
++	unsigned int physical_left = 0;
++	struct input *input;
++	wl_list_for_each(input, &server->seat.inputs, link) {
++		if (input->wlr_input_device->type == WLR_INPUT_DEVICE_KEYBOARD
++				&& !((const struct keyboard *)input)->is_virtual
++				&& (const void *)input != (const void *)keyboard) {
++			physical_left++;
++		}
++	}
++	voice_send(lo, voice_key_keyboard_removed(&lo->voice, keyboard, physical_left), NULL);
++}
++
++void
++launch_origin_voice_end(struct server *server, enum voice_key_end why)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (lo) {
++		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
++	}
++}
++
++/* The seat or session went inactive (a VT switch): the keys will never be seen to come up */
++static void
++handle_session_active(struct wl_listener *listener, void *data)
++{
++	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
++	if (lo->server->session && !lo->server->session->active) {
++		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
++	}
++}
++
  static void
  handle_resource_destroy(struct wl_resource *resource)
---- a/protocols/yantrik-launch-origin-unstable-v1.xml
-+++ b/protocols/yantrik-launch-origin-unstable-v1.xml
-@@ -61,5 +61,5 @@
-   </description>
-
--  <interface name="zyantrik_launch_origin_v1" version="1">
-+  <interface name="zyantrik_launch_origin_v1" version="2">
-     <description summary="offers launch origins to the compositor">
-       offer is answered by exactly one accepted or refused event carrying the
-@@ -125,4 +125,12 @@
-       <arg name="reason" type="uint" enum="refusal"/>
-     </event>
+ {
+@@ -213,6 +376,9 @@
+ 	struct launch_origin *lo = znew(*lo);
+ 	lo->server = server;
+ 	wl_list_init(&lo->trusted_destroy.link);
++	voice_key_init(&lo->voice);
++	wl_list_init(&lo->voice_to_destroy.link);
++	wl_list_init(&lo->session_active.link);
+ 	lo->global = wl_global_create(server->wl_display, &zyantrik_launch_origin_v1_interface,
+ 		LAUNCH_ORIGIN_VERSION, lo, handle_bind);
+ 	if (!lo->global) {
+@@ -220,6 +386,10 @@
+ 		return;
+ 	}
+ 	server->launch_origin = lo;
++	if (server->session) {
++		lo->session_active.notify = handle_session_active;
++		wl_signal_add(&server->session->events.active, &lo->session_active);
++	}
+ }
+ 
+ static void
+@@ -229,6 +399,8 @@
+ 	wl_list_remove(&lo->trusted_destroy.link);
+ 	wl_list_init(&lo->trusted_destroy.link);
+ 	lo->trusted = NULL;
++	/* Nobody is left to be told of an up */
++	voice_key_forget(&lo->voice);
+ 	wlr_log(WLR_INFO, "launch origin: the trusted connection has closed; none is trusted now");
+ }
+ 
+@@ -265,6 +437,13 @@
+ 	if (!lo) {
+ 		return;
+ 	}
++	/* A hold that is still down is ended while the client is there to be told */
++	voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_SHUTDOWN), NULL);
++	if (lo->trusted) {
++		wl_client_flush(lo->trusted);
++	}
++	wl_list_remove(&lo->session_active.link);
++	wl_list_remove(&lo->voice_to_destroy.link);
+ 	/* The destroy listener goes first: the client outlives us and its destroy must not reach a freed lo */
+ 	wl_list_remove(&lo->trusted_destroy.link);
+ 	lo->trusted = NULL;
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -6,6 +6,7 @@
+   'motion.c',
+   'motion-core.c',
+   'launch-origin.c',
++  'voice-key-core.c',
+   'action.c',
+   'buffer.c',
+   'debug.c',
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -16,6 +16,7 @@
+ #include "input/keyboard.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "view.h"
+ #include "window-locator.h"
+ 
+@@ -31,6 +32,8 @@
+ 	/* `struct keyboard` is derived and has some extra clean up to do */
+ 	if (input->wlr_input_device->type == WLR_INPUT_DEVICE_KEYBOARD) {
+ 		struct keyboard *keyboard = (struct keyboard *)input;
++		/* Yantrik OS: a voice key held on this keyboard comes up (launch-origin.c) */
++		launch_origin_voice_keyboard_removed(input->seat->server, keyboard);
+ 		wl_list_remove(&keyboard->key.link);
+ 		wl_list_remove(&keyboard->modifier.link);
+ 		keyboard_cancel_keybind_repeat(keyboard);
+--- a/src/server.c
++++ b/src/server.c
+@@ -70,6 +70,8 @@
+ reload_config_and_theme(struct server *server)
+ {
+ 	scaled_scene_buffer_invalidate_sharing();
++	/* Yantrik OS: a voice key held across a reconfigure comes up first (launch-origin.c) */
++	launch_origin_voice_end(server, VOICE_KEY_END_RECONFIGURE);
+ 	/* Yantrik OS: no transition is left half way across a reconfigure (motion.c) */
+ 	motion_cut_all(server, MOTION_CLEAR_RECONFIGURE);
+ 	rcxml_finish();
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -3,6 +3,7 @@
+ #include <assert.h>
+ #include "common/mem.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "osd.h"
+ #include "node.h"
+ 
+@@ -361,6 +362,8 @@
+ 	wl_signal_add(&lock->events.destroy, &manager->lock_destroy);
+ 
+ 	manager->locked = true;
++	/* Yantrik OS: a voice key held across the lock comes up now, the one thing a lock lets through */
++	launch_origin_voice_end(manager->server, VOICE_KEY_END_LOCK);
+ 	manager->lock = lock;
+ 	wlr_session_lock_v1_send_locked(lock);
+ }
+--- /dev/null
++++ b/src/voice-key-core.c
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <string.h>
++#include "voice-key-core.h"
 +
-+    <event name="voice" since="2">
-+      <description summary="the person pressed the physical push-to-talk shortcut">
-+        Sent once to the startup client only. Discard stale events, including
-+        those received across a lock or a change in the privacy setting.
-+      </description>
-+      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
-+    </event>
-   </interface>
- </protocol>
++void
++voice_key_init(struct voice_key *vk)
++{
++	memset(vk, 0, sizeof(*vk));
++}
++
++/* Ends the hold; the one place an up is made, so none can be made twice */
++static enum voice_key_step
++finish(struct voice_key *vk)
++{
++	if (!vk->held) {
++		return VOICE_KEY_NOTHING;
++	}
++	voice_key_init(vk);
++	return VOICE_KEY_SEND_UP;
++}
++
++enum voice_key_step
++voice_key_press(struct voice_key *vk, const void *keyboard, bool physical, bool repeat,
++		uint32_t keycode, uint32_t modifiers, bool can_send)
++{
++	/* a held key, repeat, a virtual keyboard or a world that forbids it: never a down */
++	if (vk->held || repeat || !physical || !can_send || !keyboard) {
++		return VOICE_KEY_NOTHING;
++	}
++	vk->held = true;
++	vk->keyboard = keyboard;
++	vk->keycode = keycode;
++	vk->modifiers = modifiers;
++	return VOICE_KEY_SEND_DOWN;
++}
++
++enum voice_key_step
++voice_key_release(struct voice_key *vk, const void *keyboard, bool physical, uint32_t keycode)
++{
++	/* only the physical keyboard that pressed can let the key go: a virtual one cannot end it */
++	if (!vk->held || !physical || keyboard != vk->keyboard || keycode != vk->keycode) {
++		return VOICE_KEY_NOTHING;
++	}
++	return finish(vk);
++}
++
++enum voice_key_step
++voice_key_modifiers(struct voice_key *vk, const void *keyboard, bool physical, uint32_t modifiers)
++{
++	if (!vk->held || !physical || keyboard != vk->keyboard) {
++		return VOICE_KEY_NOTHING;
++	}
++	/* another modifier added on top keeps the hold; one of its own let go ends it */
++	if ((modifiers & vk->modifiers) == vk->modifiers) {
++		return VOICE_KEY_NOTHING;
++	}
++	return finish(vk);
++}
++
++enum voice_key_step
++voice_key_keyboard_removed(struct voice_key *vk, const void *keyboard, unsigned int physical_left)
++{
++	if (!vk->held) {
++		return VOICE_KEY_NOTHING;
++	}
++	if (keyboard == vk->keyboard || physical_left == 0) {
++		return finish(vk);
++	}
++	return VOICE_KEY_NOTHING;
++}
++
++enum voice_key_step
++voice_key_end(struct voice_key *vk, enum voice_key_end why)
++{
++	(void)why;
++	return finish(vk);
++}
++
++void
++voice_key_forget(struct voice_key *vk)
++{
++	voice_key_init(vk);
++}
+--- a/src/window-locator.c
++++ b/src/window-locator.c
+@@ -980,6 +980,12 @@
+  * menu, a mousebind or a window rule never call it, so they are neither true */
+ static bool key_from_virtual_keyboard;
+ 
++bool
++window_locator_physical_key(void)
++{
++	return key_from_physical_keyboard;
++}
++
+ void
+ window_locator_key_begin(bool physical)
+ {
+--- a/t/meson.build
++++ b/t/meson.build
+@@ -26,6 +26,18 @@
+   is_parallel: false,
+ )
+ 
++# Yantrik OS: when the voice key goes down and comes up (src/voice-key-core.c has no wlroots in it)
++test(
++  'test_voice_key',
++  executable(
++    'test_voice_key',
++    sources: ['voice-key.c', '../src/voice-key-core.c'],
++    include_directories: [labwc_inc],
++    dependencies: [dep_cmocka],
++  ),
++  is_parallel: false,
++)
++
+ foreach t : tests
+   test(
+     'test_@0@'.format(t),
+--- /dev/null
++++ b/t/voice-key.c
+@@ -0,0 +1,342 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Yantrik OS (#1952): every way the voice key's up must come, and every way a down must not.
++ * The state machine has no wlroots in it (src/voice-key-core.c), so a keyboard is any address.
++ */
++#include <setjmp.h>
++#include <stdarg.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++#include <cmocka.h>
++#include "voice-key-core.h"
++
++#define SPACE 57
++#define SUPER_SHIFT 0x41 /* a stand-in mask: two modifier bits */
++#define SUPER 0x40
++#define SHIFT 0x01
++#define CTRL 0x04
++
++static int kb_a, kb_b, kb_virtual;
++
++/* A hold on keyboard A that began as a real press, for the tests that end it */
++static struct voice_key
++held(void)
++{
++	struct voice_key vk;
++	voice_key_init(&vk);
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, false, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_SEND_DOWN);
++	return vk;
++}
++
++static void
++test_down_then_the_key_up(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	assert_true(vk.held);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_SEND_UP);
++	assert_false(vk.held);
++	/* the rest of the release (a modifier going later) is nothing */
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, 0), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++}
++
++static void
++test_a_modifier_let_go_first_still_brings_the_up(void **state)
++{
++	(void)state;
++	/* Super goes first */
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, SHIFT), VOICE_KEY_SEND_UP);
++	/* then the space coming up is nothing: one up for one down */
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++	/* Shift goes first */
++	vk = held();
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, SUPER), VOICE_KEY_SEND_UP);
++	/* all modifiers at once */
++	vk = held();
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, 0), VOICE_KEY_SEND_UP);
++}
++
++static void
++test_another_modifier_on_top_keeps_the_hold(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, SUPER_SHIFT | CTRL), VOICE_KEY_NOTHING);
++	assert_true(vk.held);
++	/* and a different key let go is not the combination's */
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE + 1), VOICE_KEY_NOTHING);
++	assert_true(vk.held);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_SEND_UP);
++}
++
++static void
++test_the_session_locking_brings_the_up(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_LOCK), VOICE_KEY_SEND_UP);
++	/* the release that follows, under the lock, sends nothing */
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, 0), VOICE_KEY_NOTHING);
++}
++
++static void
++test_the_seat_or_session_going_inactive_brings_the_up(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_INACTIVE), VOICE_KEY_SEND_UP);
++	assert_false(vk.held);
++}
++
++static void
++test_the_keyboard_going_brings_the_up(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	/* another keyboard going changes nothing while one physical keyboard is left, the holder */
++	assert_int_equal(voice_key_keyboard_removed(&vk, &kb_b, 1), VOICE_KEY_NOTHING);
++	assert_true(vk.held);
++	/* the holder going does, whether or not another is left */
++	assert_int_equal(voice_key_keyboard_removed(&vk, &kb_a, 1), VOICE_KEY_SEND_UP);
++	vk = held();
++	assert_int_equal(voice_key_keyboard_removed(&vk, &kb_a, 0), VOICE_KEY_SEND_UP);
++}
++
++static void
++test_the_last_physical_keyboard_going_brings_the_up(void **state)
++{
++	(void)state;
++	/* the holder is still listed but nothing physical is left: the hold cannot go on */
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_keyboard_removed(&vk, &kb_b, 0), VOICE_KEY_SEND_UP);
++	assert_false(vk.held);
++}
++
++static void
++test_a_reconfigure_and_a_shutdown_bring_the_up(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_RECONFIGURE), VOICE_KEY_SEND_UP);
++	/* the key is still down when labwc is done reading rc.xml: its release sends nothing */
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++	vk = held();
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_SHUTDOWN), VOICE_KEY_SEND_UP);
++}
++
++static void
++test_nothing_is_ended_that_was_not_begun(void **state)
++{
++	(void)state;
++	struct voice_key vk;
++	voice_key_init(&vk);
++	enum voice_key_end all[] = { VOICE_KEY_END_LOCK, VOICE_KEY_END_INACTIVE,
++		VOICE_KEY_END_RECONFIGURE, VOICE_KEY_END_SHUTDOWN };
++	for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
++		assert_int_equal(voice_key_end(&vk, all[i]), VOICE_KEY_NOTHING);
++	}
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, 0), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_keyboard_removed(&vk, &kb_a, 0), VOICE_KEY_NOTHING);
++}
++
++static void
++test_never_two_downs_without_an_up(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	/* the same press again (a second keyboard, a second binding match) is nothing */
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, false, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_press(&vk, &kb_b, true, false, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++	/* and it is still one hold on the first keyboard, with one up */
++	assert_int_equal(voice_key_release(&vk, &kb_b, true, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_SEND_UP);
++	/* after the up a new press is a new hold */
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, false, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_SEND_DOWN);
++}
++
++static void
++test_key_repeat_sends_nothing(void **state)
++{
++	(void)state;
++	struct voice_key vk;
++	voice_key_init(&vk);
++	/* repeat before any real press (after a lock or reconfigure ended a hold) begins nothing */
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, true, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++	assert_false(vk.held);
++	/* repeat during a hold is nothing, and the hold is unchanged */
++	vk = held();
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, true, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_SEND_UP);
++	/* repeat after the up (key still down after a modifier went) begins nothing */
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, true, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++}
++
++static void
++test_a_virtual_keyboard_sends_and_ends_nothing(void **state)
++{
++	(void)state;
++	struct voice_key vk;
++	voice_key_init(&vk);
++	assert_int_equal(voice_key_press(&vk, &kb_virtual, false, false, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++	assert_false(vk.held);
++	/* nor can one end a physical hold: not by the key, not by modifiers */
++	vk = held();
++	assert_int_equal(voice_key_release(&vk, &kb_virtual, false, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_modifiers(&vk, &kb_virtual, false, 0), VOICE_KEY_NOTHING);
++	/* even if it were the holder's address */
++	assert_int_equal(voice_key_release(&vk, &kb_a, false, SPACE), VOICE_KEY_NOTHING);
++	assert_true(vk.held);
++	/* and the holder's own events still end it */
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_SEND_UP);
++}
++
++static void
++test_another_keyboard_does_not_end_the_hold(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_release(&vk, &kb_b, true, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_modifiers(&vk, &kb_b, true, 0), VOICE_KEY_NOTHING);
++	assert_true(vk.held);
++}
++
++static void
++test_a_world_that_forbids_it_sends_no_down(void **state)
++{
++	(void)state;
++	/* locked, an inactive session, or no client that can hear it: can_send is false */
++	struct voice_key vk;
++	voice_key_init(&vk);
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, false, SPACE, SUPER_SHIFT, false),
++		VOICE_KEY_NOTHING);
++	assert_false(vk.held);
++	/* so no up can follow either */
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_LOCK), VOICE_KEY_NOTHING);
++	/* no keyboard identity, no hold */
++	assert_int_equal(voice_key_press(&vk, NULL, true, false, SPACE, SUPER_SHIFT, true),
++		VOICE_KEY_NOTHING);
++}
++
++static void
++test_a_locked_session_lets_only_the_up_through(void **state)
++{
++	(void)state;
++	/* held, locked (the up is made), a press under the lock makes no down, the release none */
++	struct voice_key vk = held();
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_LOCK), VOICE_KEY_SEND_UP);
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, false, SPACE, SUPER_SHIFT, false),
++		VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++}
++
++static void
++test_the_client_going_forgets_the_hold_and_sends_nothing(void **state)
++{
++	(void)state;
++	struct voice_key vk = held();
++	voice_key_forget(&vk);
++	assert_false(vk.held);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_end(&vk, VOICE_KEY_END_SHUTDOWN), VOICE_KEY_NOTHING);
++}
++
++static void
++test_a_bare_key_binding_is_ended_by_the_key_alone(void **state)
++{
++	(void)state;
++	struct voice_key vk;
++	voice_key_init(&vk);
++	assert_int_equal(voice_key_press(&vk, &kb_a, true, false, SPACE, 0, true), VOICE_KEY_SEND_DOWN);
++	assert_int_equal(voice_key_modifiers(&vk, &kb_a, true, 0), VOICE_KEY_NOTHING);
++	assert_int_equal(voice_key_release(&vk, &kb_a, true, SPACE), VOICE_KEY_SEND_UP);
++}
++
++/* A long walk: every pair of down and up, whatever ends it, is balanced */
++static void
++test_downs_and_ups_balance_over_a_long_sequence(void **state)
++{
++	(void)state;
++	struct voice_key vk;
++	voice_key_init(&vk);
++	int downs = 0, ups = 0;
++	uint32_t seed = 12345;
++	for (int i = 0; i < 20000; i++) {
++		seed = seed * 1103515245u + 12345u;
++		enum voice_key_step step = VOICE_KEY_NOTHING;
++		switch ((seed >> 16) % 9) {
++		case 0:
++			step = voice_key_press(&vk, &kb_a, true, false, SPACE, SUPER_SHIFT, (seed >> 8) & 1);
++			break;
++		case 1:
++			step = voice_key_press(&vk, &kb_b, true, (seed >> 8) & 1, SPACE, SUPER_SHIFT, true);
++			break;
++		case 2:
++			step = voice_key_release(&vk, &kb_a, true, SPACE);
++			break;
++		case 3:
++			step = voice_key_modifiers(&vk, &kb_a, true, (seed >> 8) & 0x45);
++			break;
++		case 4:
++			step = voice_key_end(&vk, (enum voice_key_end)((seed >> 8) % 4));
++			break;
++		case 5:
++			step = voice_key_keyboard_removed(&vk, (seed >> 8) & 1 ? &kb_a : &kb_b, (seed >> 9) & 1);
++			break;
++		case 6:
++			step = voice_key_release(&vk, &kb_virtual, false, SPACE);
++			break;
++		case 7:
++			step = voice_key_press(&vk, &kb_virtual, false, false, SPACE, SUPER_SHIFT, true);
++			break;
++		default:
++			/* a forgotten hold is the client going: it needs no up */
++			voice_key_forget(&vk);
++			ups = downs;
++			break;
++		}
++		downs += step == VOICE_KEY_SEND_DOWN;
++		ups += step == VOICE_KEY_SEND_UP;
++		assert_true(downs - ups == 0 || downs - ups == 1);
++		assert_int_equal(downs - ups, vk.held ? 1 : 0);
++	}
++}
++
++int main(int argc, char **argv)
++{
++	const struct CMUnitTest tests[] = {
++		cmocka_unit_test(test_down_then_the_key_up),
++		cmocka_unit_test(test_a_modifier_let_go_first_still_brings_the_up),
++		cmocka_unit_test(test_another_modifier_on_top_keeps_the_hold),
++		cmocka_unit_test(test_the_session_locking_brings_the_up),
++		cmocka_unit_test(test_the_seat_or_session_going_inactive_brings_the_up),
++		cmocka_unit_test(test_the_keyboard_going_brings_the_up),
++		cmocka_unit_test(test_the_last_physical_keyboard_going_brings_the_up),
++		cmocka_unit_test(test_a_reconfigure_and_a_shutdown_bring_the_up),
++		cmocka_unit_test(test_nothing_is_ended_that_was_not_begun),
++		cmocka_unit_test(test_never_two_downs_without_an_up),
++		cmocka_unit_test(test_key_repeat_sends_nothing),
++		cmocka_unit_test(test_a_virtual_keyboard_sends_and_ends_nothing),
++		cmocka_unit_test(test_another_keyboard_does_not_end_the_hold),
++		cmocka_unit_test(test_a_world_that_forbids_it_sends_no_down),
++		cmocka_unit_test(test_a_locked_session_lets_only_the_up_through),
++		cmocka_unit_test(test_the_client_going_forgets_the_hold_and_sends_nothing),
++		cmocka_unit_test(test_a_bare_key_binding_is_ended_by_the_key_alone),
++		cmocka_unit_test(test_downs_and_ups_balance_over_a_long_sequence),
++	};
++
++	return cmocka_run_group_tests(tests, NULL, NULL);
++}

@@ -556,6 +556,13 @@
       The launcher from anywhere (#402). Like Super+K, a compositor binding, so it works with
       another app in front; the shell's own keys only work while its window has the keyboard.
     -->
+    <!--
+      Push-to-talk (#1786, #1952). onRelease="yes" stays: it is what an older labwc runs the action
+      by, at the release (the shell gets the one `voice` event). A labwc with protocol 3 finds this
+      binding by its YantrikVoice action, sends `voice_down` when the combination is pressed and
+      `voice_up` when it is let go, and still gives a shell that bound version 2 its one event at
+      the release. So this file means the same on either labwc.
+    -->
     <!-- @help group="Shell" text="Speak to the chosen mind" -->
     <keybind key="W-S-space" onRelease="yes">
       <action name="YantrikVoice" />
