@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-trip"
+version = "0.1.0"
+edition = "2021"
+description = "A trip out of the person's own calendar, notes and files: what was said, the span, the places, the things (#1985)"
+
+# Pure: records in, a trip out. No clock, no disk, no network, no model; no dependency at all.
+[dependencies]
