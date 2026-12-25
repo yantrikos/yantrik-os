@@ -88,13 +88,14 @@ fn unsquash_args(mount_dir: &str) -> Vec<String> {
 
 /// `rsync` and its arguments, all but from and to (the program too: it was once left out, and `sudo` got
 /// the arguments). After an unpacked image it also takes away what the live
-/// session removed (ext4's own lost+found is not in the image, and stays).
+/// session removed. Two things that are not in the image stay: ext4's own lost+found, and /boot/efi, which is
+/// the mounted EFI partition (removing its folder failed the whole install, 25 Dec 2026).
 pub fn rsync(unpacked: bool) -> Vec<String> {
     let mut args: Vec<String> =
         ["rsync", "-aAXH", "--info=progress2", "--no-inc-recursive"].iter().map(|s| s.to_string()).collect();
     args.extend(NOT_COPIED.iter().map(|d| format!("--exclude=/{d}/*")));
     if unpacked {
-        args.extend(["--delete".to_string(), "--exclude=lost+found".to_string()]);
+        args.extend(["--delete", "--exclude=lost+found", "--exclude=/boot/efi"].map(String::from));
     }
     args
 }
@@ -157,7 +158,7 @@ mod tests {
         assert_eq!(rsync(false), old);
         let after = rsync(true);
         assert_eq!(&after[..old.len()], old);
-        assert_eq!(&after[old.len()..], ["--delete", "--exclude=lost+found"]);
+        assert_eq!(&after[old.len()..], ["--delete", "--exclude=lost+found", "--exclude=/boot/efi"]);
     }
 
     #[test]
