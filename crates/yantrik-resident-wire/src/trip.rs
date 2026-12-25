@@ -173,3 +173,43 @@ fn clean_things(things: Vec<ThingLine>) -> Result<Vec<ThingLine>, crate::reader:
     }
     Ok(things.into_iter().map(|t| ThingLine { name: tidy(&t.name, MAX_LINE_CHARS), ..t }).collect())
 }
+
+/// What the shell could not read or look through for a look: said with what was found, never left out in silence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sources {
+    pub calendar_unread: bool,
+    pub notes_unread: bool,
+    /// There were more files than are looked through.
+    pub files_cut: bool,
+}
+
+/// `found`, with a sentence for each source that was not whole.
+pub fn with_sources(found: yantrik_trip::Found, s: &Sources) -> yantrik_trip::Found {
+    let mut said: Vec<&str> = Vec::new();
+    if s.calendar_unread {
+        said.push("The calendar could not be read.");
+    }
+    if s.notes_unread {
+        said.push("Your notes could not all be read.");
+    }
+    if s.files_cut {
+        said.push("Only the first 5,000 files were looked through.");
+    }
+    let add = |text: &mut String| {
+        for w in &said {
+            text.push(' ');
+            text.push_str(w);
+        }
+    };
+    match found {
+        yantrik_trip::Found::Trip(mut t) => {
+            add(&mut t.sentence);
+            yantrik_trip::Found::Trip(t)
+        }
+        yantrik_trip::Found::NoDates(mut w) => {
+            add(&mut w.line);
+            yantrik_trip::Found::NoDates(w)
+        }
+        other => other,
+    }
+}

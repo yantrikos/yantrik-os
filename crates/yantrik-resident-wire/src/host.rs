@@ -43,6 +43,8 @@ pub enum Opening {
 pub enum Asked {
     /// A knot of the day.
     Open(Origin),
+    /// A place or a thing of the trip showing: what its number was handed out for.
+    Trip(Opening),
     /// What was typed, to look for (never logged), and the line to write back at once.
     Look { text: String, looking: String },
     /// Nothing the shell handed out, or too many, too long, or not in this state.
@@ -252,6 +254,9 @@ impl Host {
             }
             self.looked = Some(now_ms);
             return Asked::Look { text, looking: LOOKING.to_string() };
+        }
+        if let Some(o) = self.resolve_trip(said) {
+            return Asked::Trip(o);
         }
         self.resolve(said).map_or(Asked::Nothing, Asked::Open)
     }

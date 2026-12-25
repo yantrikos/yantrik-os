@@ -127,6 +127,11 @@ pub enum Found {
     Trip(Trip),
 }
 
+/// Whether what was said names a trip at all: asked first, so that nothing is read for a sentence that names none.
+pub fn names_a_trip(said: &str) -> bool {
+    said::name_of(said).is_some()
+}
+
 pub fn find(said: &str, records: &Records, now: Day) -> Found {
     let Some(name) = said::name_of(said) else { return Found::NotATrip };
     span::find(&name, records, now)

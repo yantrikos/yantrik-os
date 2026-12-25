@@ -574,3 +574,10 @@ fn for_the_picture_gives_days_and_moments() {
     assert_eq!(things.len(), 2);
     assert!(things.iter().any(|(_, note)| *note) && things.iter().any(|(_, note)| !*note));
 }
+
+#[test]
+fn whether_a_sentence_names_a_trip_is_known_without_any_record() {
+    assert!(names_a_trip("the Bangalore trip"));
+    assert!(!names_a_trip("what is on today"));
+    assert!(!names_a_trip("trip"));
+}

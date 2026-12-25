@@ -12289,6 +12289,7 @@ dependencies = [
  "yantrik-service-sdk",
  "yantrik-shell-core",
  "yantrik-surface",
+ "yantrik-trip",
  "yantrik-ui-kit",
  "yantrik-ui-slint",
  "yantrik-version",

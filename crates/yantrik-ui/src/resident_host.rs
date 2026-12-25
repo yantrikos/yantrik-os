@@ -7,15 +7,17 @@
 //! Not compiled in the environment that wrote it (crates/yantrik-ui does not build there): see the PR.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::Child;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Timelike};
+use chrono::{Datelike, Local, Timelike};
 use serde_json::Value;
-use yantrik_resident_wire::host::Host;
+use yantrik_resident_wire::host::{Asked, Host, Opening};
 use yantrik_resident_wire::shell::{self, Ledger, Opens, Slot};
+use yantrik_resident_wire::trip::{with_sources, Sources};
 use yantrik_river::record::{build, Built, Guard, Records, Source};
 
 /// How often the shell looks. What it writes, and how often, is the host's rule (a changed day, every 30 s at most).
@@ -66,19 +68,112 @@ pub fn exited(pid: u32) {
     RUNNING.clear(pid);
 }
 
-/// A Resident just started with a pipe on each end: write its day, answer its one line.
+/// Private mode and the lock, as the shell has them right now.
+fn current_guard() -> Guard {
+    shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())
+}
+
+/// Lines to the app, each whole, under one hold on the pipe. `false` when the pipe is closed: the app is gone.
+fn write_lines(to: &Mutex<ChildStdin>, lines: &[String]) -> bool {
+    let mut to = to.lock().unwrap_or_else(|e| e.into_inner());
+    lines.iter().all(|line| writeln!(to, "{line}").and_then(|_| to.flush()).is_ok())
+}
+
+/// One look at a time: what was typed is found on a thread of its own, never the one that draws or the one that listens.
+static LOOKING: AtomicBool = AtomicBool::new(false);
+
+/// What a place or a thing of a trip opens, by the roads the knots use: the Calendar and the Notes app, and a file by the
+/// person's own default for it.
+fn open_trip(opening: Opening) {
+    match opening {
+        Opening::Calendar => crate::wire::dock::spawn_app_in("calendar", "yantrik-calendar", &[], None),
+        Opening::Note => crate::wire::dock::spawn_app_in("notes", "yantrik-notes", &[], None),
+        Opening::File(path) => {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            crate::wire::open_with::launch(&crate::mime_dispatch::classify(&name), &name, &path, None);
+        }
+    }
+}
+
+/// The app asked to look for what the person typed: say "looking" at once, and find it on a thread of its own. Nothing of
+/// the words, the names or the paths is logged.
+fn start_look(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, text: String, looking: String) {
+    if LOOKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    {
+        let _hold = host.lock().unwrap_or_else(|e| e.into_inner());
+        if current_guard() == Guard::Open && !write_lines(to, &[looking]) {
+            LOOKING.store(false, Ordering::SeqCst);
+            return;
+        }
+    }
+    let (host, to) = (host.clone(), to.clone());
+    let spawned = std::thread::Builder::new().name("yos-resident-trip".into()).spawn(move || {
+        let guard = current_guard();
+        // Nothing is read while Private mode or the lock is on.
+        let (found, files) = if guard == Guard::Open { find_for(&text) } else { (yantrik_trip::Found::NotATrip, Vec::new()) };
+        // The guard is looked at again right before the line is written, and the write is under the same hold on the host.
+        let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = h.reply(guard, &current_guard, &found, &|of| match of {
+            yantrik_trip::Of::File(i) => files.get(i).cloned(),
+            yantrik_trip::Of::Note(_) => None,
+        });
+        write_lines(&to, &lines);
+        LOOKING.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        LOOKING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What was typed, found in the person's own calendar (60 days back to 400 ahead), notes and files (`yantrik_resident_wire::files`).
+/// The rules are `yantrik_trip` (tested there); this only reads. The paths of the files are kept to open them, never sent.
+fn find_for(text: &str) -> (yantrik_trip::Found, Vec<PathBuf>) {
+    // A sentence that names no trip reads nothing.
+    if !yantrik_trip::names_a_trip(text) {
+        return (yantrik_trip::Found::NotATrip, Vec::new());
+    }
+    let today = Local::now().date_naive();
+    let day = yantrik_trip::date(i64::from(today.year()), i64::from(today.month()), i64::from(today.day()));
+    let (events, calendar_unread) = match crate::wire::today::fetch_between(today - chrono::Duration::days(60), today + chrono::Duration::days(400)) {
+        Ok(all) => (all.iter().map(|e| yantrik_trip::event_from(&e.title, e.location.as_deref().unwrap_or(""), &e.start, &e.end, e.is_all_day)).collect::<Vec<_>>(), false),
+        Err(_) => (Vec::new(), true),
+    };
+    let (notes, notes_unread) = match yantrik_say::library::library(&crate::agenda_tick::notes_dir()) {
+        Some(all) => (all.iter().map(|n| yantrik_trip::Note { title: n.title.clone(), text: yantrik_resident_wire::files::note_text(&n.path) }).collect::<Vec<_>>(), false),
+        None => (Vec::new(), true),
+    };
+    let roots: Vec<PathBuf> = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| vec![home.join("Documents"), home.join("Downloads"), crate::filebrowser::desktop_dir(&home), home.join("Pictures")])
+        .unwrap_or_default();
+    let walked = yantrik_resident_wire::files::walk(&roots);
+    let (paths, names): (Vec<PathBuf>, Vec<yantrik_trip::File>) = walked.files.into_iter().unzip();
+    let found = yantrik_trip::find(text, &yantrik_trip::Records { events: &events, notes: &notes, files: &names }, day);
+    (with_sources(found, &Sources { calendar_unread, notes_unread, files_cut: walked.cut }), paths)
+}
+
+/// A Resident just started with a pipe on each end: write its day, answer its lines.
 pub fn attach(child: &mut Child) {
-    let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return };
+    let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return };
     RUNNING.set(child.id());
     let host = Arc::new(Mutex::new(Host::new()));
-    let answering = host.clone();
+    let to = Arc::new(Mutex::new(to));
+    let (answering, answering_to) = (host.clone(), to.clone());
     let _ = std::thread::Builder::new().name("yos-resident-answers".into()).spawn(move || {
+        let began = Instant::now();
         for line in BufReader::new(from).lines().map_while(Result::ok) {
-            let origin = answering.lock().unwrap_or_else(|e| e.into_inner()).resolve(&line);
-            match origin.and_then(shell::opens) {
-                Some(Opens::Calendar) => crate::wire::dock::spawn_app_in("calendar", "yantrik-calendar", &[], None),
-                Some(Opens::Notes) => crate::wire::dock::spawn_app_in("notes", "yantrik-notes", &[], None),
-                None => tracing::debug!("Resident asked for something the shell did not hand out"),
+            let asked = answering.lock().unwrap_or_else(|e| e.into_inner()).asked(&line, began.elapsed().as_millis() as u64, current_guard());
+            match asked {
+                Asked::Open(origin) => match shell::opens(origin) {
+                    Some(Opens::Calendar) => crate::wire::dock::spawn_app_in("calendar", "yantrik-calendar", &[], None),
+                    Some(Opens::Notes) => crate::wire::dock::spawn_app_in("notes", "yantrik-notes", &[], None),
+                    None => tracing::debug!("Resident asked for something the shell did not hand out"),
+                },
+                Asked::Trip(opening) => open_trip(opening),
+                Asked::Look { text, looking } => start_look(&answering, &answering_to, text, looking),
+                Asked::Nothing => tracing::debug!("Resident asked for something the shell did not hand out"),
             }
         }
     });
@@ -103,11 +198,9 @@ pub fn attach(child: &mut Child) {
             let lines = h.offer_checked(started.elapsed().as_secs(), guard, &built, &shell::openable, &|| {
                 shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())
             });
-            for line in lines {
-                // A closed pipe is the app gone: this thread ends with it.
-                if writeln!(to, "{line}").and_then(|_| to.flush()).is_err() {
-                    return;
-                }
+            // A closed pipe is the app gone: this thread ends with it.
+            if !write_lines(&to, &lines) {
+                return;
             }
         }
         std::thread::sleep(LOOK_EVERY);

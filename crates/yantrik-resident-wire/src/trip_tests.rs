@@ -231,3 +231,26 @@ fn the_looking_and_river_lines_carry_nothing() {
     assert_eq!(heard(crate::host::RIVER), Heard::River);
     assert!(!crate::host::LOOKING.contains("text") && !crate::host::RIVER.contains("text"));
 }
+
+#[test]
+fn a_source_that_was_not_whole_is_said_with_what_was_found() {
+    use crate::trip::{with_sources, Sources};
+    let all = Sources { calendar_unread: true, notes_unread: true, files_cut: true };
+    let Found::Trip(t) = with_sources(found(), &all) else { panic!() };
+    assert!(t.sentence.ends_with("The calendar could not be read. Your notes could not all be read. Only the first 5,000 files were looked through."), "{}", t.sentence);
+    let none = find("the Bangalore trip", &Records { events: &[], notes: &[], files: &[] }, date(2027, 1, 1));
+    let Found::NoDates(w) = with_sources(none, &Sources { calendar_unread: true, ..Sources::default() }) else { panic!() };
+    assert!(w.line.ends_with("No notes or files name it. The calendar could not be read."), "{}", w.line);
+    assert_eq!(with_sources(Found::NotATrip, &all), Found::NotATrip);
+    assert_eq!(with_sources(found(), &Sources::default()), found());
+}
+
+#[test]
+fn a_number_that_the_app_writes_back_is_a_trip_ask_not_a_day_ask() {
+    let mut h = open_host();
+    let lines = h.reply(Guard::Open, &|| Guard::Open, &found(), &path_of);
+    let Heard::Trip(t) = heard(&lines[0]) else { panic!() };
+    assert_eq!(h.asked(&format!("trip {} {}", t.seq, t.places[0].open), 1, Guard::Open), Asked::Trip(Opening::Calendar));
+    assert_eq!(h.asked("open 1 0", 2, Guard::Open), Asked::Nothing);
+    assert_eq!(h.asked("trip 1 99", 3, Guard::Open), Asked::Nothing);
+}
