@@ -305,7 +305,8 @@ pub(crate) fn repaint_line(ui: &App) {
     }
     let line = crate::attention::desk_line(crate::attention::current().as_ref()).unwrap_or_else(|| {
         let now = chrono::Utc::now();
-        with_mirror(|m| crate::one_line::line(m.all(), now, crate::prepare_work::running_item().as_deref()))
+        let river = super::today::greeting_now();
+        with_mirror(|m| crate::one_line::line_with(m.all(), now, crate::prepare_work::running_item().as_deref(), river.as_ref()))
             .unwrap_or_else(crate::one_line::Line::nothing)
     });
     paint_line(ui, &line);
