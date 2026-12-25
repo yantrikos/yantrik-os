@@ -12288,6 +12288,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-gateway",
  "yantrik-harness",
+ "yantrik-install-light",
  "yantrik-install-target",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",

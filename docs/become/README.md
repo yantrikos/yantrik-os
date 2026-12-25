@@ -81,3 +81,31 @@ be photographed.
 `cargo run --release -p yantrik-resident --example measure` prints the share of one core while the light changes shape, while it
 travels in the trip, while the land drifts and when it is still. The soft light around the grains is the river's own, made once from
 a quarter-size copy; the land adds no pass of its own.
+
+## The name in light (#1989, the install's wait)
+
+The copy is the longest wait of the first meeting, and the installer knows the name. So the progress bar is the name: the grains
+of the river come to rest in its letters from left to right, exactly as far as the install is. `name-in-light.png` is the sketch
+(`name_light.py`); `name-sheet.png` ("Maya") and `name-sheet-long.png` ("Maya Venkataraghavan") are this, twelve stills from 0 to
+100 %, written by `cargo run --release -p yantrik-river --example name -- out/ "Maya"` and turned into a PNG by `ppm_to_png.py`.
+`... --example name -- out/ Maya 1280 800 --load` says what a picture costs at the install's pace.
+
+- **The light** (`yantrik-river::written`, pure, seeded, no clock): `Written` is built from a picture of the word (width, height,
+  one byte of cover a pixel) and a seed: 20,000 points, most on the edge of the letters, a few inside, each with its turn along the
+  word, softly spread. The grains of `Scene::written` leave the slow band in an arc as the share passes their turn and settle; the
+  freshly settled are warm for a moment. At 0 there is only the band, at 1 every grain rests and nothing moves. A grain whose turn has
+  not come is not touched by the share, so going to a later share never jumps (tested). `Writing` keeps the share and ignores a
+  smaller one, and goes back to the band in 1.2 s for an error. Reduce motion: the letters fade in from left to right, no flight.
+  The water and its reflection are the river's own.
+- **The word as a picture** (`yantrik-written`): shaped by parley (the text engine Slint itself uses), drawn by swash, the design
+  tokens' font (Inter) first and the system's fonts after it. Never glyph by glyph by hand. A glyph no font has: no picture. Longest
+  side 62 % of the width, smaller letters until it fits, under a height of 60 the first name alone, nothing typed is "Yantrik", at most
+  40 characters are looked at.
+- **What the installer needs** (`yantrik-install-light`, no window): `Light` shapes the name, eases the share (at most 4 % a second,
+  never ahead of the installer's own), draws the picture and says the line under it ("38% · copying the system · about 1 minute
+  left"; the time only after 15 % and growing at most 0.25 s for each second). A screen reader is told one text, each tenth.
+- **In the installer** (thin): `wire/installer_light.rs` owns the thread (12 pictures a second, never the UI's; a picture the screen
+  has not taken yet is skipped); `components/installer_light.slint` is the picture and the two lines. `installer.slint` changes only
+  where it must: the old bar and list of stages are not shown while the light is on, and the Installed screen's controls stand at the
+  bottom. The control surface's `installer.progress` is unchanged. An error takes the light back to dust and the screen is the
+  Review screen with its message and buttons as before.

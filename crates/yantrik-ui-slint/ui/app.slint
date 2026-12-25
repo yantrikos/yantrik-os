@@ -1368,6 +1368,12 @@ export component App inherits Window {
     in property <bool> onboard-after-install: false;
     in-out property <int> onboard-install-progress: 0;
     in-out property <string> onboard-install-status: "";
+    // The wait as the person's name in light (#1989): the picture, its two lines and what a screen reader is told.
+    in-out property <bool> onboard-install-light-on: false;
+    in-out property <image> onboard-install-light;
+    in-out property <string> onboard-install-title: "";
+    in-out property <string> onboard-install-line: "";
+    in-out property <string> onboard-install-spoken: "";
     in property <[InstallerDisk]> onboard-disks: [];
     in property <bool> onboard-disks-scanned: false;
     in-out property <string> onboard-selected-disk: "";
@@ -1775,6 +1781,11 @@ export component App inherits Window {
             installing <=> root.onboard-installing;
             install-progress <=> root.onboard-install-progress;
             install-status <=> root.onboard-install-status;
+            install-light-on: root.onboard-install-light-on;
+            install-light: root.onboard-install-light;
+            install-title: root.onboard-install-title;
+            install-line: root.onboard-install-line;
+            install-spoken: root.onboard-install-spoken;
             install-error <=> root.onboard-install-error;
             install-note <=> root.onboard-install-note;
             media-hint: root.onboard-install-media-hint;

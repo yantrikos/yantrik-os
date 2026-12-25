@@ -108,3 +108,11 @@ fn the_same_name_and_the_same_steps_are_the_same_pictures() {
     };
     assert_eq!(make(), make());
 }
+
+#[test]
+fn the_picture_is_the_windows_size_within_bounds() {
+    assert_eq!(size_for(0, 0), (1280, 800));
+    assert_eq!(size_for(1366, 768), (1366, 768));
+    assert_eq!(size_for(3840, 2160), (1920, 1080));
+    assert_eq!(size_for(320, 200), (640, 400));
+}

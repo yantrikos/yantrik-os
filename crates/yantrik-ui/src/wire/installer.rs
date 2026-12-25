@@ -12,6 +12,7 @@ use crate::installer_rules;
 use crate::wire::provider_catalogue::{auth_type_for, default_model_for, provider_preset};
 use crate::wire::installer_boot;
 use crate::wire::installer_disk;
+use crate::wire::installer_light;
 use crate::wire::installer_locale;
 use crate::wire::installer_ownership;
 use crate::wire::installer_partition;
@@ -52,6 +53,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         let timezone = timezone.to_string();
         let target_disk = target_disk.to_string();
         let weak = ui_weak.clone();
+        // The wait is the person's name in light (installer_light.rs); begun here, on the UI thread.
+        let light = ui_weak.upgrade().map(|ui| installer_light::start(&ui, &full_name));
         // Read here, on the UI thread: the disk whose macOS the person agreed to erase, if any.
         let erase_macos_disk = ui_weak
             .upgrade()
@@ -143,8 +146,12 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             };
 
             let weak2 = weak.clone();
+            let light_progress = light.clone();
             let result = run_install(&state, Box::new(move |percent, status| {
                 tracing::info!(percent, status, "Install progress");
+                if let Some(light) = &light_progress {
+                    light.progress(percent);
+                }
                 let weak3 = weak2.clone();
                 let status = status.to_string();
                 let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
@@ -165,6 +172,9 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
                     ui.set_onboard_installing(false);
                     match result {
                         Ok(note) => {
+                            if let Some(light) = &light {
+                                light.progress(100);
+                            }
                             // A note holds the Installed screen's restart and is shown there:
                             // the machine is safe, and the person has one thing to do.
                             let note = note.unwrap_or_default();
@@ -181,6 +191,9 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
                         }
                         Err(e) => {
                             tracing::error!(error = %e, "Installation failed");
+                            if let Some(light) = &light {
+                                light.fail();
+                            }
                             ui.set_onboard_install_status(format!("Installation failed: {e}").into());
                             ui.set_onboard_install_error(format!("Installation failed: {e}").into());
                             // Back to Review, where the error is displayed and the Install

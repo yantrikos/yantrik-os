@@ -15,6 +15,16 @@ pub const FRAMES_A_SECOND: f32 = 12.0;
 /// One grain to a point of the word, as in the sketch.
 const GRAINS: usize = 20_000;
 
+/// The size of the picture for a window `w` by `h` pixels: the window's own, between 640 by 400 and 1920 by 1080 so that the
+/// load stays small on a big screen and the picture is not tiny on a small one, and 1280 by 800 when the window has no size
+/// yet. The screen shows it covering the window.
+pub fn size_for(w: u32, h: u32) -> (usize, usize) {
+    if w == 0 || h == 0 {
+        return (1280, 800);
+    }
+    ((w as usize).clamp(640, 1920), (h as usize).clamp(400, 1080))
+}
+
 pub struct Light {
     river: River,
     writing: Option<Writing>,

@@ -1,0 +1,46 @@
+// The install's wait as the person's name in light (#1989): the picture the shell draws off the UI thread
+// (`yantrik-install-light`), and the two lines under it. Nothing here decides anything.
+//
+// A screen reader is given one thing, `spoken`, which changes only each tenth of the way. The picture and the lines carry
+// no accessible role: the line changes every second and would be read out at every change.
+import { Theme } from "theme.slint";
+
+export component InstallLight inherits Rectangle {
+    in property <image> light;
+    in property <string> title;
+    in property <string> line;
+    in property <string> spoken;
+
+    background: Theme.bg-deep;
+    accessible-role: text;
+    accessible-label: root.spoken;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.light;
+        image-fit: cover;
+        accessible-role: none;
+    }
+
+    // Under the name and its reflection; the Installed screen's own controls are below these.
+    VerticalLayout {
+        y: parent.height * 0.72;
+        width: 100%;
+        spacing: Theme.sp-1;
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.fs-body;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            text: root.line;
+            color: Theme.text-dim;
+            font-size: Theme.fs-caption;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
