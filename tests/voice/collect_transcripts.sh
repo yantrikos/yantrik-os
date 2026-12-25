@@ -30,7 +30,7 @@
 #
 # Besides the 18 phrases and 60 sentences it speaks the near misses (13/30, 15/50, 14/40, 60/16, mute/unmute),
 # refusals ("Don't lock my computer."), each phrase with the first 100, 200 and 300 ms of its sound cut off (the
-# sound, not the text; the cut rows do not decide the bar, the shell refuses them for having no quiet before), and
+# sound, not the text; the shell should refuse them for having no quiet before, and one it accepts counts), and
 # two sentences with a second of quiet between them.
 #
 # These are synthetic voices with noise added. They are not a person, and the bar is not a measured bar
@@ -109,17 +109,14 @@ while IFS=$'\t' read -r kind typed said <&3; do
         # A cut row is someone who spoke at once: no quiet before the cut sound.
         lead=1000; [ "$kind" = cut ] && lead=0
         for room in clean noisy; do
-            if [ "$room" = clean ]; then
-                # One second of quiet either side, as the shell hears a held press whose speaker waits for the light.
-                ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
-                    -af "adelay=$lead|$lead,apad=pad_dur=1" -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
-            else
-                # Room noise about 18 dB under the voice, one second of silence either side.
-                ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
-                    -f lavfi -i "anoisesrc=color=pink:amplitude=0.02:sample_rate=$rate" \
-                    -filter_complex "[0:a]adelay=$lead|$lead,apad=pad_dur=1[v];[v][1:a]amix=inputs=2:duration=shortest:normalize=0" \
-                    -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
-            fi
+            # One second either side, as the shell hears a held press whose speaker waits for the light. Even the
+            # clean room has a faint noise: a microphone never gives zeros for quiet, and the detector does not
+            # count them. The noisy one is about 18 dB under the voice.
+            noise=0.001; [ "$room" = noisy ] && noise=0.02
+            ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
+                -f lavfi -i "anoisesrc=color=pink:amplitude=$noise:sample_rate=$rate" \
+                -filter_complex "[0:a]adelay=$lead|$lead,apad=pad_dur=1[v];[v][1:a]amix=inputs=2:duration=shortest:normalize=0" \
+                -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
             # avg_logprob TAB no_speech_prob TAB min_token_logprob TAB text, first window.
             line="$("$transcribe" --model "$whisper" --scores "$work/in.f32" 2>/dev/null </dev/null | head -1 | tr -d '\r' || true)"
             avg="$(printf '%s' "$line" | cut -f1)"; nsp="$(printf '%s' "$line" | cut -f2)"

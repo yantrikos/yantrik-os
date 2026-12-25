@@ -165,7 +165,7 @@ fn the_report_gives_the_best_wrong_act_and_the_share_of_right_acts_above_it() {
         row("act", "Volume thirty.", -0.4, 0.02, -1.1, Label::Right),
         row("act", "Lock my computer.", -0.1, 0.01, -0.3, Label::Right),
         row("act", "Mute the sound.", -0.35, 0.05, -0.8, Label::Wrong),
-        row("cut", "Mute the sound.", -0.6, 0.20, -2.2, Label::Wrong),
+        Row { quiet_before_ms: Some(0), ..row("cut", "Mute the sound.", -0.05, 0.01, -0.2, Label::Wrong) },
         row("alone", "Thank you.", -0.9, 0.9, -3.0, Label::Mind),
         row("act", "Open Notes.", -0.3, 0.1, -0.7, Label::Mind),
         Row { id: "n".into(), kind: "act".into(), typed: "open notes".into(), transcript: NOTHING_HEARD.into(), scores: None, label: Label::Mind, quiet_before_ms: Some(1000), speech_at_end: false },
@@ -173,8 +173,12 @@ fn the_report_gives_the_best_wrong_act_and_the_share_of_right_acts_above_it() {
     let r = report(&rows);
     assert_eq!(r.rows, 8);
     assert_eq!(r.nothing_heard, 1, "counted apart");
-    assert_eq!((r.right, r.wrong, r.mind), (3, 1, 2), "a cut row does not decide the bar");
-    assert_eq!(r.cut, 1, "counted apart");
+    assert_eq!((r.right, r.wrong, r.mind), (3, 1, 2), "a row the detector refuses does not decide the bar");
+    assert_eq!((r.cut_accepted, r.refused_wrong_acts.len()), (0, 1), "but it is listed");
+    assert!(r.to_string().contains("else a wrong act") && r.to_string().contains("-0.050"), "{r}");
+    // The same cut row with quiet the detector believed is a wrong act like any other.
+    let cut = report(&[row("cut", "Mute the sound.", -0.05, 0.01, -0.2, Label::Wrong)]);
+    assert_eq!((cut.wrong, cut.cut_accepted, cut.best_wrong_avg_logprob), (1, 1, Some(-0.05)));
     assert_eq!(r.best_wrong_avg_logprob, Some(-0.35), "the best score among the wrong acts");
     assert_eq!(r.best_wrong_min_token_logprob, Some(-0.8));
     assert_eq!(r.lowest_wrong_no_speech_prob, Some(0.05));

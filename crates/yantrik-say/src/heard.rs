@@ -321,8 +321,11 @@ pub struct Report {
     pub rows: usize,
     /// Rows the shell's detector refuses (no quiet before, no speech, speech at the end): the mind's, apart.
     pub shell_refused: usize,
-    /// Rows of the cut kind: the shell refuses them for having no quiet before, and they do not decide the bar.
-    pub cut: usize,
+    /// Rows of the cut kind that the shell's detector accepted. They decide the bar like any other: a soft first
+    /// syllable can pass for quiet, and "Unmute" is then "Mute".
+    pub cut_accepted: usize,
+    /// What would have been a wrong act had the detector not refused it: not in the bar, but to be seen.
+    pub refused_wrong_acts: Vec<String>,
     /// Every wrong act, with its transcript and scores.
     pub wrong_acts: Vec<String>,
     pub nothing_heard: usize,
@@ -344,8 +347,12 @@ impl Report {
 }
 
 pub fn report(rows: &[Row]) -> Report {
-    // A row the shell refuses, and a cut row, is not a right act or a wrong act: it does not decide the bar.
-    let decides = |r: &&Row| !r.nothing_heard() && !r.shell_refuses() && r.kind != "cut";
+    // A row the shell refuses is not a right act or a wrong act: it does not decide the bar. Every other row does.
+    let decides = |r: &&Row| !r.nothing_heard() && !r.shell_refuses();
+    let said = |r: &Row| match r.scores {
+        Some(c) => format!("{}  typed {:?}  heard {:?}  avg {:.3}  no-speech {:.3}  lowest token {:.3}", r.id, r.typed, r.transcript, c.avg_logprob, c.no_speech_prob, c.min_token_logprob),
+        None => format!("{}  typed {:?}  heard {:?}", r.id, r.typed, r.transcript),
+    };
     let scored = |l: Label| rows.iter().filter(decides).filter(move |r| r.label == l);
     let wrong = || scored(Label::Wrong).filter_map(|r| r.scores);
     let best_wrong_avg_logprob = wrong().map(|c| c.avg_logprob).reduce(f32::max);
@@ -360,13 +367,9 @@ pub fn report(rows: &[Row]) -> Report {
     Report {
         rows: rows.len(),
         shell_refused: rows.iter().filter(|r| !r.nothing_heard() && r.shell_refuses()).count(),
-        cut: rows.iter().filter(|r| !r.nothing_heard() && r.kind == "cut").count(),
-        wrong_acts: scored(Label::Wrong)
-            .map(|r| match r.scores {
-                Some(c) => format!("{}  typed {:?}  heard {:?}  avg {:.3}  no-speech {:.3}  lowest token {:.3}", r.id, r.typed, r.transcript, c.avg_logprob, c.no_speech_prob, c.min_token_logprob),
-                None => format!("{}  typed {:?}  heard {:?}", r.id, r.typed, r.transcript),
-            })
-            .collect(),
+        cut_accepted: rows.iter().filter(decides).filter(|r| r.kind == "cut").count(),
+        refused_wrong_acts: rows.iter().filter(|r| !r.nothing_heard() && r.shell_refuses() && r.label == Label::Wrong).map(said).collect(),
+        wrong_acts: scored(Label::Wrong).map(said).collect(),
         nothing_heard: rows.iter().filter(|r| r.nothing_heard()).count(),
         right: right.len(),
         wrong: scored(Label::Wrong).count(),
@@ -388,9 +391,12 @@ impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "rows: {}; nothing heard: {} (counted apart, no score)", self.rows, self.nothing_heard)?;
         writeln!(f, "right acts: {}; wrong acts: {}; the mind's: {}", self.right, self.wrong, self.mind)?;
-        writeln!(f, "refused by the shell's detector: {} (the mind's); cut rows: {} (they do not decide the bar)", self.shell_refused, self.cut)?;
+        writeln!(f, "refused by the shell's detector: {} (the mind's); cut rows it accepted: {}", self.shell_refused, self.cut_accepted)?;
         for w in &self.wrong_acts {
             writeln!(f, "wrong act: {w}")?;
+        }
+        for w in &self.refused_wrong_acts {
+            writeln!(f, "refused by the detector, else a wrong act: {w}")?;
         }
         match self.best_wrong_avg_logprob {
             None => writeln!(f, "no wrong act in the table: there is nothing to separate the right acts from, and no bar can be read from it")?,

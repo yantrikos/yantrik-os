@@ -178,6 +178,10 @@ struct Heard {
     listened: yantrik_say::heard::Listened,
 }
 
+/// Whether a look at this machine's sound is out. One for the shell, not for each press: a `pactl` that never
+/// answers holds one thread, and the presses after it have no answer, which is not silence.
+static LOOKING: std::sync::LazyLock<Arc<std::sync::atomic::AtomicBool>> = std::sync::LazyLock::new(Default::default);
+
 /// Set by the shortcut's path just before it starts a press, and taken by that press. The Lens's microphone
 /// button starts the same press without it, and is never sure (`Via::MicButton`).
 static FROM_SHORTCUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -267,8 +271,7 @@ fn listen_keyed(
         mode = next;
         match ended {
             Some(Ended::Released) => {
-                take_tail(utterance, &mut read);
-                return Stop::Released;
+                return take_tail(utterance, &mut read);
             }
             Some(_) => return Stop::SpeechEnd,
             None => {}
@@ -278,8 +281,9 @@ fn listen_keyed(
 
 /// After the release, the engine is given [`heard::TAIL_MS`](yantrik_say::heard::TAIL_MS) more, and then what the
 /// device still holds: the last word is often said as the key goes up. Speech still going at the end of it is
-/// seen by `Utterance::speech_at_end` and makes the utterance not whole.
-fn take_tail(utterance: &mut Utterance, read: &mut impl FnMut() -> MicRead) {
+/// seen by `Utterance::speech_at_end` and makes the utterance not whole. A tail that the 30 s or the device cut
+/// short is that, and not a release: what was said may be missing its end.
+fn take_tail(utterance: &mut Utterance, read: &mut impl FnMut() -> MicRead) -> Stop {
     let until = Instant::now() + Duration::from_millis(yantrik_say::heard::TAIL_MS as u64);
     // What the device still holds comes after the time is up: stop at the first read with nothing in it.
     for _ in 0..1000 {
@@ -288,9 +292,13 @@ fn take_tail(utterance: &mut Utterance, read: &mut impl FnMut() -> MicRead) {
                 utterance.push(&chunk);
             }
             MicRead::Pending if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
-            _ => return,
+            MicRead::Pending => return Stop::Released,
+            MicRead::Expired => return Stop::Cap,
+            MicRead::Closed => return Stop::InputClosed,
         }
     }
+    // A device that never runs dry: nobody knows where the sentence ended.
+    Stop::Cap
 }
 
 fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec<f32>, &'static str> {
@@ -356,6 +364,7 @@ fn recognize(
     // that could not be made, or never answered, is not silence.
     let mut lookout = yantrik_say::lookout::Lookout::new(
         std::sync::Arc::new(yantrik_os::audio::sound_playing),
+        LOOKING.clone(),
         held_key,
     );
     let mut held_ms = None;
@@ -614,6 +623,21 @@ mod tests {
             assert!(frame.get() >= 16, "what the device held was read, and the 250 ms waited out");
             assert_eq!(u.speech_at_end(), at_end);
             assert_eq!(u.into_samples().len(), 15 * 10, "every frame, the tail too");
+        }
+    }
+
+    /// The 30 s or a lost device inside the tail is not a release, so the sentence is never taken for whole.
+    #[test]
+    fn a_tail_that_is_cut_short_is_not_a_release() {
+        use yantrik_say::heard::Key;
+        for (end, expired) in [(MicRead::Expired, true), (MicRead::Closed, false)] {
+            let mut u = Utterance::new(0.01, 800);
+            let mut reads = vec![end, MicRead::Audio(vec![0.12; 10]), MicRead::Audio(vec![0.12; 10])];
+            let stop = listen_keyed(&mut u, &mut Instant::now(), {
+                let mut asked = 0;
+                move || { asked += 1; if asked > 1 { Key::Up { held_ms: 1200 } } else { Key::Down } }
+            }, || reads.pop().unwrap_or(MicRead::Pending));
+            assert!(if expired { matches!(stop, Stop::Cap) } else { matches!(stop, Stop::InputClosed) });
         }
     }
 

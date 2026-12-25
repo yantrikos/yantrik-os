@@ -14,6 +14,9 @@ use crate::heard::FRAME_MS;
 /// A tap keeps at least this many frames (300 ms) of the sound before the first speech.
 pub const PREROLL_FRAMES: usize = 3;
 
+/// A sentence is over when this many frames (200 ms) at the end were quiet.
+pub const END_QUIET_FRAMES: usize = 2;
+
 /// What is kept of the sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
@@ -42,12 +45,13 @@ pub struct Capture {
     kept_last: bool,
     quiet: usize,
     first_speech: Option<usize>,
-    last_speech: bool,
+    /// Judged frames since the last one with speech; `None` before any speech.
+    since_speech: Option<usize>,
 }
 
 impl Capture {
     pub fn new(keep: Keep) -> Self {
-        Self { keep, samples: Vec::new(), preroll: Default::default(), kept_last: false, quiet: 0, first_speech: None, last_speech: false }
+        Self { keep, samples: Vec::new(), preroll: Default::default(), kept_last: false, quiet: 0, first_speech: None, since_speech: None }
     }
 
     /// A frame as the microphone gave it, once, whatever the detector does with it (calibration, replay, zeros).
@@ -71,7 +75,7 @@ impl Capture {
                 self.quiet += 1;
             }
         }
-        self.last_speech = j.speech;
+        self.since_speech = if j.speech { Some(0) } else { self.since_speech.map(|n| n + 1) };
         if self.keep == Keep::All {
             return;
         }
@@ -109,9 +113,10 @@ impl Capture {
         self.first_speech.map(|f| (f as u32).saturating_mul(FRAME_MS))
     }
 
-    /// The last frame judged was speech: the sentence is still going when the listening stops.
+    /// Speech in the last [`END_QUIET_FRAMES`] judged: the sentence may still be going when the listening stops. One
+    /// frame is not enough, it can fall between two words.
     pub fn speech_at_end(&self) -> bool {
-        self.last_speech
+        self.since_speech.is_some_and(|n| n < END_QUIET_FRAMES)
     }
 
     pub fn into_samples(self) -> Vec<f32> {
@@ -213,11 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn speech_at_the_end_is_the_last_frame_being_speech() {
+    fn speech_at_the_end_is_speech_in_the_last_200_ms() {
         let mut c = Capture::new(Keep::All);
         feed(&mut c, 0.12, SPEECH);
         feed(&mut c, 0.025, PAUSE);
-        assert!(!c.speech_at_end(), "a pause in the sentence is not speech at the end");
+        assert!(c.speech_at_end(), "one quiet frame can be the gap between two words");
+        feed(&mut c, 0.025, PAUSE);
+        assert!(!c.speech_at_end());
         feed(&mut c, 0.12, SPEECH);
         assert!(c.speech_at_end());
     }

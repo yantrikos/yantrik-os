@@ -31,8 +31,9 @@ pub struct Lookout {
 }
 
 impl Lookout {
-    pub fn new(look: Look, enabled: bool) -> Self {
-        Self { look, enabled, busy: Arc::new(AtomicBool::new(false)), pending: None, next: None, looks: Vec::new() }
+    /// `busy` is shared by every press, so a look that never answers is the only one there is.
+    pub fn new(look: Look, busy: Arc<AtomicBool>, enabled: bool) -> Self {
+        Self { look, enabled, busy, pending: None, next: None, looks: Vec::new() }
     }
 
     fn start(&mut self, now: Instant) {
@@ -121,7 +122,7 @@ mod tests {
     #[test]
     fn a_tap_calls_nothing() {
         let (calls, look) = counted(Some(false), Duration::ZERO);
-        let mut l = Lookout::new(look, false);
+        let mut l = Lookout::new(look, Default::default(), false);
         for _ in 0..5 {
             l.poll(Instant::now());
         }
@@ -132,7 +133,7 @@ mod tests {
     #[test]
     fn a_held_press_looks_and_hears_the_answer() {
         let (calls, look) = counted(Some(true), Duration::ZERO);
-        let mut l = Lookout::new(look, true);
+        let mut l = Lookout::new(look, Default::default(), true);
         let t = Instant::now();
         l.poll(t);
         std::thread::sleep(Duration::from_millis(50));
@@ -146,7 +147,7 @@ mod tests {
     #[test]
     fn a_look_that_never_answers_gives_no_answer_and_is_not_repeated() {
         let (calls, look) = counted(Some(false), Duration::from_secs(5));
-        let mut l = Lookout::new(look, true);
+        let mut l = Lookout::new(look, Default::default(), true);
         let t = Instant::now();
         let began = Instant::now();
         l.poll(t);
@@ -161,10 +162,24 @@ mod tests {
         assert_ne!(crate::heard::sound_of(looks), crate::heard::Sound::Silent);
     }
 
+    /// A `pactl` that never answers, and then more presses: still one thread, and no press takes that for silence.
+    #[test]
+    fn a_stuck_look_is_the_only_one_over_many_presses() {
+        let (calls, look) = counted(Some(false), Duration::from_secs(5));
+        let busy = Arc::new(AtomicBool::new(false));
+        for _ in 0..5 {
+            let mut l = Lookout::new(look.clone(), busy.clone(), true);
+            l.poll(Instant::now());
+            let looks = l.finish_within(Duration::from_millis(20));
+            assert!(!looks.is_empty() && looks.iter().all(|x| x.is_none()), "{looks:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn a_look_is_taken_at_most_every_250_ms() {
         let (calls, look) = counted(Some(false), Duration::ZERO);
-        let mut l = Lookout::new(look, true);
+        let mut l = Lookout::new(look, Default::default(), true);
         let t = Instant::now();
         l.poll(t);
         std::thread::sleep(Duration::from_millis(30));
