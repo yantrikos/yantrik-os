@@ -1,10 +1,7 @@
 //! The direct lane as the shell uses it (#1931): every decision that is not reading the screen or
 //! pressing a button, as a function that can be tested without the shell.
 //!
-//! The shell (`crates/yantri    let (Some(kept), Some(last)) = (kept, rows.last()) else { return false };
-    // The row number says where; the role and the words say that it is the same line (New chat, "hi" and an answer land on the
-    // same number), and one still being written is not a line of the desktop's.
-    kept.row + 1 == rows.len() as u64 && last.role == "desktop" && !last.streaming && last.content == kept.text-ui`, `say_lane.rs` and `wire/chat.rs`) reads the machine for a
+//! The shell (`crates/yantrik-ui`, `say_lane.rs` and `wire/chat.rs`) reads the machine for a
 //! [`World`], does the [`Step`]s through a [`Doer`], and puts the line where the person's words are.
 //! What it may ask, when it gives up, what it says and what it undoes is decided here.
 //!
@@ -123,7 +120,10 @@ pub struct KeptLine {
 
 /// Whether the last row of the conversation is the volume line that was kept.
 pub fn volume_line_is_last(kept: Option<&KeptLine>, rows: &[Row<'_>]) -> bool {
-    kept.is_some_and(|k| k.row + 1 == rows.len() as u64)
+    let (Some(kept), Some(last)) = (kept, rows.last()) else { return false };
+    // The row number says where; the role and the words say that it is the same line (New chat, "hi" and an answer land on the
+    // same number), and one still being written is not a line of the desktop's.
+    kept.row + 1 == rows.len() as u64 && last.role == "desktop" && !last.streaming && last.content == kept.text
 }
 
 /// The same words typed again while the first are still being done.
