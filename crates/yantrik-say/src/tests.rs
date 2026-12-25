@@ -74,13 +74,13 @@ fn a_day_is_told_in_order() {
     assert_eq!(day_words(d(25), now, &e, true).unwrap(), "Tomorrow: nothing in your calendar.");
 }
 
-/// A day with nothing listed is "nothing" only of a calendar that is whole; a day with something on it is told either way.
+/// A day with nothing listed is "nothing" only of a calendar that is whole; a day with something on it is told either way, with a line that it may be short.
 #[test]
 fn nothing_is_said_of_a_whole_calendar_only() {
     let now = Desk.now();
     let e = Desk.events().unwrap();
     assert_eq!(day_words(d(25), now, &e, false), None);
-    assert_eq!(day_words(d(28), now, &e, false).unwrap(), "Monday 28 December:\n10:00 Team sync\n14:00 Team sync");
+    assert_eq!(day_words(d(28), now, &e, false).unwrap(), "Monday 28 December:\n10:00 Team sync\n14:00 Team sync\nSome entries could not be read.");
 }
 
 /// An event is on every day it covers, at every turn of month and year, and says so.
@@ -117,4 +117,18 @@ fn the_longest_sentence_is_read_quickly() {
         let _ = answer(&long, &Desk);
     }
     assert!(t.elapsed().as_millis() < 2000, "{:?} for 20", t.elapsed());
+}
+
+/// Why a listing may be short is said as it is: an entry that could not be read, or Google that was not asked just now.
+#[test]
+fn a_short_listing_says_why() {
+    use crate::Whole;
+    let now = Desk.now();
+    let e = Desk.events().unwrap();
+    let said = |whole: Whole| day_words(d(28), now, &e, whole).unwrap();
+    assert!(said(Whole::Yes).ends_with("14:00 Team sync"));
+    assert!(said(Whole::Unread).ends_with("\nSome entries could not be read."));
+    assert!(said(Whole::NotChecked).ends_with("\nGoogle Calendar was not checked just now."));
+    assert_eq!(day_words(d(28), now, &e, true), day_words(d(28), now, &e, Whole::Yes));
+    assert_eq!(day_words(d(25), now, &e, Whole::NotChecked), None, "nothing is not said of days that were not checked");
 }
