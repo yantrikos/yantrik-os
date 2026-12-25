@@ -8,6 +8,10 @@ const TAU: f32 = std::f32::consts::TAU;
 pub mod record;
 
 const STRANDS: f32 = 5.0;
+/// The number of grains to a pixel the light is measured for: 60,000 on 1280 by 800.
+const FULL: f32 = 60_000.0 / (1280.0 * 800.0);
+/// Farther from the eye than this along the day, nothing is on the screen or bright enough to see.
+const REACH: f32 = 7.5;
 /// The day's length in the river's own measure: midnight is at -HALF, the next one at HALF.
 const HALF: f32 = 10.0;
 const DAY: f32 = 1440.0;
@@ -88,6 +92,9 @@ pub struct River {
     w: usize,
     h: usize,
     grains: Vec<Grain>,
+    /// What each grain carries more when there are fewer of them to a pixel: a slow machine draws the same river, not
+    /// dust, and a small picture is not a glare.
+    share: f32,
     sharp: Vec<[f32; 4]>,
     /// A quarter of the width and height: what is out of focus, and the glow.
     soft: Vec<[f32; 4]>,
@@ -176,6 +183,7 @@ impl River {
     pub fn new(w: usize, h: usize, grains: usize) -> River {
         let (w, h) = (w.max(16), h.max(16));
         let mut r = Rng(0x9e37_79b9);
+        let share = (FULL * (w * h) as f32 / grains.max(1) as f32).clamp(0.2, 5.0).powf(0.85);
         let grains = (0..grains)
             .map(|_| Grain {
                 x: (r.next() * 2.0 - 1.0) * HALF,
@@ -199,6 +207,7 @@ impl River {
             w,
             h,
             grains,
+            share,
             sharp: vec![[0.0; 4]; w * h],
             soft: vec![[0.0; 4]; quarter],
             spare: vec![[0.0; 4]; quarter],
@@ -252,17 +261,21 @@ impl River {
         let knots: Vec<Knot> = day.moments.iter().map(knot).collect();
         for g in &self.grains {
             let x = (g.x + g.speed * t + HALF).rem_euclid(2.0 * HALF) - HALF;
+            if (x - centre[0]).abs() > REACH {
+                continue;
+            }
             let flow = flow_at(&day.flow, x);
             let past = 1.0 / (1.0 + ((x - now) * 9.0).exp());
             let mut p = bed(x);
-            let wide = g.out * (0.28 + flow * 0.95);
+            let wide = g.out * (0.36 + flow * 0.87);
             let (s, c) = (g.strand + x * 0.9 + t * 0.10).sin_cos();
             p[1] += s * wide * 0.62;
             p[2] += c * wide;
             // Water: deep blue in the outer strands, pale in the middle.
             let mid = 1.0 - g.out;
             let mut colour = [0.10 + mid * 0.36, 0.34 + mid * 0.40, 0.78 + mid * 0.22];
-            let mut light = g.light * (0.16 + flow * 0.95) * (0.16 + past * 0.84);
+            // A quiet hour is a thin stream that can be seen, and still far from a busy one.
+            let mut light = g.light * self.share * (0.42 + flow * 0.80) * (0.22 + past * 0.78);
             // At now the river is gold for a moment.
             let here = (-((x - now) * 2.6).powi(2)).exp();
             colour = mix(colour, [1.0, 0.76, 0.40], here * 0.85);
@@ -287,7 +300,7 @@ impl River {
                 p = mix(p, [k.at[0] + to[0], k.at[1] + to[1], k.at[2] + to[2]], pull);
                 colour = mix(colour, k.colour, pull);
                 let ahead = 0.45 + past * 0.55;
-                light = light * (1.0 - pull) + pull * k.breath * ahead * (0.30 + g.light * 0.8);
+                light = light * (1.0 - pull) + pull * self.share * k.breath * ahead * (0.34 + g.light * 0.8);
             }
             let (dx, dy, dz) = (p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]);
             let (rx, rz) = (dx * cy - dz * sy, dx * sy + dz * cy);
@@ -316,7 +329,7 @@ impl River {
             // The same light over sixteen times the area.
             let (qx, qy) = (px * 0.25, py * 0.25);
             if qx + 2.0 < qw as f32 && qy + 2.0 < qh as f32 {
-                splat(&mut self.soft, qw, qx, qy, c, 0.10 + blur * 0.12);
+                splat(&mut self.soft, qw, qx, qy, c, 0.15 + blur * 0.12);
             }
         }
     }
@@ -505,6 +518,18 @@ mod tests {
         assert!(light(&picture(&day(0.9, vec![]), eye, 0.0)) > light(&picture(&day(0.0, vec![]), eye, 0.0)) * 5 / 4);
         let d = day(0.5, vec![]);
         assert!(light(&picture(&d, Eye::on(300.0), 0.0)) > light(&picture(&d, Eye::on(1140.0), 0.0)) * 5 / 4);
+    }
+
+    #[test]
+    fn fewer_grains_draw_the_same_river_and_a_quiet_hour_can_be_seen() {
+        let with = |grains, flow| {
+            let mut out = vec![0; 640 * 400 * 4];
+            River::new(640, 400, grains).draw(&day(flow, vec![]), Eye::on(360.0), 0.0, &mut out);
+            light(&out)
+        };
+        let (many, few, dark) = (with(15_000, 0.3), with(5_000, 0.3), with(1, 0.3));
+        assert!((many - dark) * 6 / 10 < few - dark && few - dark < (many - dark) * 15 / 10, "{many} {few} {dark}");
+        assert!(with(15_000, 0.0) - dark > (with(15_000, 0.9) - dark) / 5, "a quiet hour is not nothing");
     }
 
     #[test]

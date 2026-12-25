@@ -1,4 +1,4 @@
-//! `river <folder> [w h grains]`: four pictures of an invented day, and how long one takes.
+//! `river <folder> [w h grains quiet]`: four pictures of an invented day, busy or quiet, and how long one takes.
 use std::io::Write;
 use yantrik_river::*;
 
@@ -12,7 +12,7 @@ fn main() {
         for (at, wide, much) in [(8.5f32, 0.8f32, 0.55f32), (10.5, 1.2, 0.95), (14.0, 1.6, 0.7), (17.0, 0.7, 0.4), (20.0, 1.0, 0.3)] {
             *f += much * (-((hour - at) / wide).powi(2)).exp();
         }
-        *f = f.min(1.0);
+        *f = f.min(1.0) * if n(4, 0) == 1 { 0.12 } else { 1.0 };
     }
     let m = |hour: f32, kind, waits| Moment { at: hour * 60.0, kind, waits };
     let day = Day {
