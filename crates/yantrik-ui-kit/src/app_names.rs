@@ -34,6 +34,7 @@ pub const APP_NAMES: &[(&str, &str)] = &[
     ("network", "Network"),
     ("notes", "Notes"),
     ("presentation", "yPresent"),
+    ("resident", "Resident"),
     ("snippets", "Snippets"),
     ("spreadsheet", "ySheets"),
     ("studio", "Studio"),

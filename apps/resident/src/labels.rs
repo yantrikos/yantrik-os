@@ -1,0 +1,119 @@
+//! Names at their knots: small text under each knot in the picture, title over time, only for the knots the eye is near
+//! enough to, never one over another (the nearer to the eye wins). Where a knot is comes from the river's own lens.
+
+use yantrik_river::{project, Day, Eye};
+
+/// A knot is named only when it is within this many minutes of the eye.
+pub const REACH_MINUTES: f32 = 75.0;
+/// At most this many names are on the water.
+pub const MOST: usize = 8;
+/// The room a name takes, as a fraction of the picture: a character, and a name and its time together.
+const CHAR_W: f32 = 0.0075;
+const BOX_H: f32 = 0.075;
+
+/// One name on the water. `x` and `y` are fractions of the picture (the middle, and the top of the text).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub knot: usize,
+    pub x: f32,
+    pub y: f32,
+    pub time: String,
+    pub name: String,
+    /// A thing that waits: shown in the warm colour.
+    pub warm: bool,
+}
+
+fn clock(m: f32) -> String {
+    let t = m.clamp(0.0, 1439.0) as u32;
+    format!("{:02}:{:02}", t / 60, t % 60)
+}
+
+/// The names to put on a picture `size` seen by `eye`. `names` is one for each of the day's moments.
+pub fn labels(day: &Day, names: &[String], size: (usize, usize), eye: Eye) -> Vec<Label> {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let mut near: Vec<(usize, f32, f32, f32)> = day
+        .moments
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| (m.at - eye.at).abs() <= REACH_MINUTES && names.get(*i).is_some_and(|n| !n.trim().is_empty()))
+        .filter_map(|(i, m)| {
+            let (x, y, z) = project(size.0, size.1, eye, m.at);
+            (z >= 0.7 && x > 0.0 && x < w && y > 0.0 && y < h).then_some((i, (m.at - eye.at).abs(), x / w, y / h))
+        })
+        .collect();
+    near.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut placed: Vec<Label> = Vec::new();
+    let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new(); // left, top, right, bottom
+    for (i, _, x, y) in near {
+        let name = names[i].trim().to_string();
+        let half = CHAR_W * name.chars().count().max(5) as f32 / 2.0;
+        let top = (y + 0.02).min(1.0 - BOX_H);
+        let b = (x - half, top, x + half, top + BOX_H);
+        if b.0 < 0.0 || b.2 > 1.0 || boxes.iter().any(|o| b.0 < o.2 && o.0 < b.2 && b.1 < o.3 && o.1 < b.3) {
+            continue;
+        }
+        boxes.push(b);
+        placed.push(Label { knot: i, x, y: top, time: clock(day.moments[i].at), name, warm: day.moments[i].waits });
+        if placed.len() == MOST {
+            break;
+        }
+    }
+    placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yantrik_river::{Kind, Moment};
+
+    fn day(knots: &[(f32, bool)]) -> Day {
+        Day { now: 600.0, flow: [0.3; 96], moments: knots.iter().map(|(at, waits)| Moment { at: *at, kind: Kind::Meeting, waits: *waits }).collect() }
+    }
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_knot_near_the_eye_is_named_under_itself_title_over_time() {
+        let d = day(&[(600.0, false)]);
+        let l = labels(&d, &names(&["Lunch with Priya"]), (1280, 800), Eye::on(600.0));
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].name.as_str(), l[0].time.as_str()), ("Lunch with Priya", "10:00"));
+        let (px, py, _) = project(1280, 800, Eye::on(600.0), 600.0);
+        assert!((l[0].x - px / 1280.0).abs() < 1e-5, "centred on the knot");
+        assert!(l[0].y > py / 800.0, "under it");
+        assert!(!l[0].warm);
+    }
+
+    #[test]
+    fn only_knots_the_eye_is_near_enough_to() {
+        let d = day(&[(600.0, false), (600.0 + REACH_MINUTES + 30.0, false), (100.0, false)]);
+        let l = labels(&d, &names(&["a", "b", "c"]), (1280, 800), Eye::on(600.0));
+        assert_eq!(l.iter().map(|l| l.knot).collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn never_one_over_another_and_the_nearer_to_the_eye_wins() {
+        let d = day(&[(612.0, false), (606.0, false)]);
+        let l = labels(&d, &names(&["Far one", "Near one"]), (1280, 800), Eye::on(600.0));
+        assert_eq!(l.len(), 1, "they would stand on each other");
+        assert_eq!(l[0].knot, 1);
+    }
+
+    #[test]
+    fn knots_that_wait_are_warm_and_a_name_that_is_empty_is_not_drawn() {
+        let d = day(&[(600.0, true), (640.0, false)]);
+        let l = labels(&d, &names(&["Send the plan", "  "]), (1280, 800), Eye::on(600.0));
+        assert_eq!(l.len(), 1);
+        assert!(l[0].warm);
+    }
+
+    #[test]
+    fn at_most_eight_and_all_inside_the_picture() {
+        let d = day(&(0..40).map(|i| (560.0 + i as f32 * 2.0, false)).collect::<Vec<_>>());
+        let n: Vec<String> = (0..40).map(|i| format!("k{i}")).collect();
+        let l = labels(&d, &n, (1280, 800), Eye::on(600.0));
+        assert!(l.len() <= MOST);
+        assert!(l.iter().all(|l| (0.0..=1.0).contains(&l.x) && (0.0..1.0).contains(&l.y)));
+    }
+}

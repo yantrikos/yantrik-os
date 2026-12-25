@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-river"
+version = "0.1.0"
+edition = "2021"
+description = "The day drawn as a river of light, on the processor alone"
+
+# No dependencies: a day in, pixels out.
+[dependencies]

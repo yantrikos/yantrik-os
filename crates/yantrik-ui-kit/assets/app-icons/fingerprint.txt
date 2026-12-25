@@ -1,3 +1,3 @@
 # What the app icons were generated from: design/icons/ and AppColor's table.
 # Written by design/icons/generate.py and checked by the kit's tests (src/app_icons.rs).
-fnv1a64 63ba84203971b635
+fnv1a64 76030b3644017ee9
