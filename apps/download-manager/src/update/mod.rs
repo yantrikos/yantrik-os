@@ -123,6 +123,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             m.ai_hint = None;
             m.ai_answer = None;
             fx.changed(PART_AI);
+            // The rail's card is the same answer: with it still there the next refresh would copy it back.
+            yantrik_app::rail::update::<Downloads>(m, yantrik_app::rail::RailCommand::Dismiss, fx)?;
         }
         Command::Rail(rail) => {
             yantrik_app::rail::update::<Downloads>(m, rail, fx)?;
@@ -142,6 +144,11 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
 /// what it shows: a rail refresh that changes nothing must not draw, or the framework re-arms the
 /// rail's own refresh off the marked part and the window never comes to rest.
 fn copy_ai_answer(m: &mut Model, fx: &mut Fx) {
+    // The reason stands until the button is pressed again or it is dismissed: the rail still holds the answer from
+    // before, and a refresh must not put it back over the reason.
+    if m.ai_hint.is_some() {
+        return;
+    }
     let next = m.rail.proposal().map(|p| p.body.clone());
     let working = m.rail.is_working();
     if next != m.ai_answer || working != m.ai_working {

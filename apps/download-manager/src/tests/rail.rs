@@ -44,3 +44,19 @@ fn with_no_mind_the_panel_says_why() {
     assert!(f.mind.prompts().is_empty(), "nothing was asked");
     assert!(!f.app.ui(|ui| ui.get_ai_is_working()), "nothing is working");
 }
+
+/// An answer from before does not come back over the reason the Mind cannot answer now.
+#[test]
+fn an_old_answer_does_not_cover_the_reason() {
+    let f = ready("One download finished. Nothing needs you.");
+    f.app.ui(|ui| ui.invoke_ai_explain_pressed());
+    f.quiet();
+    f.mind.set_reach(Reach::NoShell);
+    f.app.seen(Seen::Reach(Reach::NoShell));
+    f.app.ui(|ui| ui.invoke_ai_explain_pressed());
+    let why = f.app.ui(|ui| ui.get_ai_response().to_string());
+    assert!(!why.is_empty() && !why.contains("One download finished"), "{why}");
+    f.app.seen(Seen::Reach(Reach::NoShell));
+    f.app.advance(Duration::from_secs(2));
+    assert_eq!(f.app.ui(|ui| ui.get_ai_response().to_string()), why);
+}
