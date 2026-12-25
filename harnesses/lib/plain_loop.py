@@ -112,9 +112,9 @@ def shown_host(host: str, gateway_hosts: Tuple[str, ...]) -> str:
 # an app's own error, which the model should put right and try again. A no that stays is one of these, in the bridge's own
 # first words, where no app and no page can write (a test holds each to `yos-mcp`, `control_mail.rs` and `mind_memory.py`).
 _LEAD = "REFUSED — nothing was run. refused: "
-_PERSON_SAID_NO = re.compile(r"(?:%sthe person at the machine was asked to allow \S+ and said no\.|the person said no to (?:this|a) mail\b)" % re.escape(_LEAD))
+_PERSON_SAID_NO = re.compile(r"(?:%sthe person at the machine was asked to allow \S+ and said no\.|(?:\S+\.app\.act refused: )?the person said no to (?:this|a) mail\b)" % re.escape(_LEAD))
 _RULE_SAID_NO = re.compile(r"(?:REFUSED: |%s(?:this conversation has already read private state |the desktop is in plan mode|"
-                           r"GRANT: |REACH: |\S+ is graded \S+, and this machine does not allow ))" % re.escape(_LEAD))
+                           r"(?:\S+\.app\.act refused: )?(?:GRANT: |REACH: )|\S+ is graded \S+, and this machine does not allow ))" % re.escape(_LEAD))
 
 
 def no_of(content: Any) -> str:

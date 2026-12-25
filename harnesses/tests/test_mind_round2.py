@@ -158,6 +158,8 @@ class WhoseNo(unittest.TestCase):
         lead = "REFUSED — nothing was run. refused: "
         for text, whose in ((PERSONS_NO, plain_loop.PERSON_NO), ("failed: " + PERSONS_NO, plain_loop.PERSON_NO),
                             ("the person said no to this mail. Nothing was sent.", plain_loop.PERSON_NO),
+                            ("shell.app.act refused: the person said no to a mail from you a moment ago", plain_loop.PERSON_NO),
+                            (lead + "calendar.app.act refused: REACH: x is outside", plain_loop.RULE_NO),
                             (lead + "calendar.x is graded dangerous, and this machine does not allow callers", plain_loop.RULE_NO),
                             (lead + "the desktop is in plan mode, so", plain_loop.RULE_NO), ("REFUSED: nothing was forgotten", plain_loop.RULE_NO),
                             (lead + "os_act needs 'app'.", ""), ("REFUSED — not done. refused: `x` needs argument `y`", ""),

@@ -3422,7 +3422,9 @@ def _guard_act(args, wire=None):
         _LOCAL.go_approved = go_url(args)
     if allowed:
         return None, join(unreadable, join(asked_anyway, message)), None, grant
-    return join(unreadable, join(asked_anyway, message)), None, None, None
+    # What the person answered comes first, why they were asked after it: the Mind's loop knows a no of the person by
+    # these first words and keeps it for the whole request (`no_of` in harnesses/lib/plain_loop.py; #1956).
+    return join(message, join(asked_anyway, unreadable)), None, None, None
 
 
 def join(prefix, text):
