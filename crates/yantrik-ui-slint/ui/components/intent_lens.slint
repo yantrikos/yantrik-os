@@ -1210,6 +1210,9 @@ export component IntentLens inherits Rectangle {
     // What the person typed in the composer and sent: the one door for a plain command (#1931). A card, a
     // starter or a retry says `send-message`, and is never read as a command.
     callback typed-message(string);
+    // Enter with nothing typed, and the two presses on the desktop's line for a reminder or an entry (#1971).
+    callback say-add-enter();
+    callback say-enter-released();
     in property <bool> voice-active;
     in property <int> voice-state;
     in property <string> voice-transcribed;
@@ -2528,6 +2531,8 @@ export component IntentLens inherits Rectangle {
                     mic => { root.mic-pressed(); }
                     mode-clicked => { root.mode-clicked(); }
                     escape => { root.close-lens(); }
+                    empty-enter => { root.say-add-enter(); }
+                    enter-released => { root.say-enter-released(); }
                     send(text) => {
                         transcript.jump();
                         // Words that code put in the box (a card's "Ask", a starter, `open_lens`'s text) and the

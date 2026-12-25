@@ -22,7 +22,7 @@
 //! the shell starts. And the file is the shell's word: [`watch`] puts it back if anything else
 //! changes it, and says so.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use yantrik_ipc_transport::privacy;
@@ -40,6 +40,15 @@ pub const PAUSED: &str = "Private mode is on: no mind is listening, and nothing 
 /// This process's copy of the switch, for the watchers that ask many times a second. The file
 /// stays the truth for everyone else.
 static ON: AtomicBool = AtomicBool::new(false);
+
+/// How many times the person has turned it on or off since the shell started: a line shown before a change and
+/// looked at after it sees the number moved, even when the switch is back where it was (on and off in two seconds).
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times the switch has been moved by the person.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::SeqCst)
+}
 
 /// Whether the person is in Private mode.
 pub fn is_on() -> bool {
@@ -65,6 +74,7 @@ pub fn load() -> bool {
 pub fn person_set_private(on: bool) -> std::io::Result<()> {
     privacy::publish(on, now())?;
     ON.store(on, Ordering::SeqCst);
+    CHANGES.fetch_add(1, Ordering::SeqCst);
     if on {
         crate::gateway::cancel_all();
         crate::voice::disarm();

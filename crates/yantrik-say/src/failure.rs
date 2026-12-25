@@ -51,6 +51,10 @@ pub fn plain(step: &Step, raw: &str) -> String {
         ("notes", "open_note") => "That note did not open.".into(),
         ("notes", "append") => "The line could not be added.".into(),
         ("notes", "take_back_line") => "That line could not be taken back. The note may have changed since.".into(),
+        ("calendar", "add_event") => "It could not be added to your calendar.".into(),
+        ("calendar", "delete_made_event") if r.contains(&crate::confirm::CHANGED_SINCE.to_lowercase()) => crate::confirm::CHANGED_SINCE.into(),
+        ("calendar", "delete_made_event") if crate::confirm::is_gone(&r) => crate::confirm::ALREADY_GONE.into(),
+        ("calendar", "delete_made_event") => "That event could not be taken back.".into(),
         _ => UNFORESEEN.into(),
     }
 }

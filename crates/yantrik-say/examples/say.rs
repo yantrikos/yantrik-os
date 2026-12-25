@@ -134,6 +134,7 @@ fn main() {
         let reply = match got {
             Answer::NotMine => "(for the mind)".to_string(),
             Answer::Ask(q) => q,
+            Answer::Confirm { shown, .. } => format!("would show first, and write only on Add: {shown}"),
             Answer::Day(day) => machine.events().map_or("(could not read the calendar)".into(), |e| day_words(day, machine.now(), &e)),
             Answer::Do { steps, done, .. } if dry => format!("would do {steps:?} and say {done}"),
             Answer::Do { steps, done, .. } => {

@@ -7,8 +7,9 @@
 //!
 //! **Fixed meanings only, and one list with Undo (#1931, round 3).** A command has one fixed meaning (a
 //! level, a switch, an app or a note opened by its whole name, a day read out), or it can be taken back
-//! with one press (a line added to a list). Anything else is for the mind: no new note, no reminder, no
-//! event (they come back later as a line the person confirms), no window, no file, no move of an event.
+//! with one press (a line added to a list). A reminder or a calendar entry said in one of a few exact shapes
+//! (`remind`, #1971) is **shown first and written only when the person presses Add** (`Answer::Confirm`).
+//! Anything else is for the mind: no new note, no window, no file, no move of an event.
 //!
 //! **Nothing that leaves the machine.** No delete, no send, no payment, no account and no power-off:
 //! those stay with their own buttons and cards.
@@ -20,10 +21,13 @@ mod pattern;
 pub mod text;
 pub mod failure;
 pub mod capture;
+pub mod clock;
+pub mod confirm;
 pub mod heard;
 pub mod lookout;
 pub mod lane;
 pub mod library;
+pub mod remind;
 pub mod when;
 pub mod words;
 
@@ -50,8 +54,24 @@ pub enum Answer {
     /// The sentence is understood and one thing is open: this question, and nothing is done. (Nothing
     /// asks in round 3; the shell still shows one if a later step brings it back.)
     Ask(String),
+    /// A reminder or a calendar entry (#1971), shown first and written only when the person presses Add.
+    /// `shown` is the line, `detail` what it will do, `steps` what is done on Add (and only then), `done` what is
+    /// said after, and `undo` what takes back exactly the event that was made (by the id the calendar answered
+    /// with, see [`MADE`]).
+    Confirm { shown: String, detail: String, steps: Vec<Step>, done: String, undo: Vec<Step> },
     /// For the mind.
     NotMine,
+}
+
+/// How a wall-clock time stands in the machine's zone on its day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// It happens once.
+    One,
+    /// It happens twice (the clocks go back): which one is meant is not known.
+    Twice,
+    /// It never happens (the clocks go forward).
+    Never,
 }
 
 /// An event as the calendar holds it.
@@ -73,6 +93,14 @@ pub struct Event {
 /// Monday" from a list with an entry dropped is untrue (both seen on VM 541, 24 December).
 pub trait World {
     fn now(&self) -> NaiveDateTime;
+    /// How `at` stands in the machine's zone. A zone with no change in it (the default) has each time once.
+    fn zone(&self, _at: NaiveDateTime) -> Zone {
+        Zone::One
+    }
+    /// The wall-clock time `minutes` real minutes after `from`, across a change of the clocks.
+    fn after(&self, from: NaiveDateTime, minutes: i64) -> Option<NaiveDateTime> {
+        from.checked_add_signed(chrono::Duration::minutes(minutes))
+    }
     /// The names `open_app` takes, each with what the person calls it.
     fn apps(&self) -> Option<Vec<(String, String)>>;
     /// Titles of the notes, Trash left out.
@@ -156,6 +184,9 @@ pub fn answer(said: &str, world: &dyn World) -> Answer {
         return Answer::NotMine;
     }
     let Some(words) = words::split(said) else { return Answer::NotMine };
+    if let Some(offer) = remind::read(&words, world) {
+        return offer;
+    }
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
     for (what, patterns) in PHRASES {
