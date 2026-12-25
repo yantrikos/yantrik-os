@@ -378,7 +378,7 @@ fn nothing_else_declares_a_questions_name() {
     }
 }
 
-/// `app_guard::RESERVED` is the framework's own list less `present`: a name the framework reserves
+/// `app_guard::RESERVED` is the framework's own list less `present` and `present_to_person` (the Mind's way to the person's screen, graded `sensitive`): a name the framework reserves
 /// for itself is read here before it is allowed, and `launch` is the one that opens files.
 #[test]
 fn the_reserved_names_are_the_frameworks() {
@@ -389,7 +389,7 @@ fn the_reserved_names_are_the_frameworks() {
     let names: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
     assert!(names.contains(&"launch"), "{line}");
     for name in &names {
-        assert!(RESERVED.contains(name) || *name == "present", "the framework reserves `{name}`: refuse it in app_guard::RESERVED, or say here why it may stay");
+        assert!(RESERVED.contains(name) || matches!(*name, "present" | "present_to_person"), "the framework reserves `{name}`: refuse it in app_guard::RESERVED, or say here why it may stay");
     }
     for name in RESERVED {
         assert!(names.contains(name), "`{name}` is refused as reserved and the framework does not reserve it");

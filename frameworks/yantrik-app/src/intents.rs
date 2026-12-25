@@ -266,7 +266,7 @@ impl<A: App> Intents<A> {
 pub const MAX_SETTLE_WAIT: Duration = Duration::from_secs(30);
 
 /// Action names an app may not declare: the framework registers these itself.
-pub const RESERVED: [&str; 2] = ["launch", "present"];
+pub const RESERVED: [&str; 3] = ["launch", "present", "present_to_person"];
 
 /// A deep link's intent, admitted: its name is one the app declares; its arguments are given
 /// the declared defaults, checked and typed by the declared parameters, as the surface does for
