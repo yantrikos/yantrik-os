@@ -247,7 +247,19 @@ const PURPOSES: &[(&str, &str)] = &[
     ("recipes", "every recipe the companion holds, as its stages while it runs — answer the one waiting on you, pause, resume or cancel"),
     ("files", "browse, move, rename and delete files"),
     ("settings", "this desktop's settings"),
-    ("browser", "the web"),
+    // The shell's other own screens (#1082), each said from what the screen itself shows: a list of names is how a
+    // model chooses by guessing.
+    ("bond", "how long you and this companion have been talking: the turns of conversation and the days since the first, counted from use"),
+    ("personality", "this companion's traits from 0 to 1, the opinions it has formed and the references it shares with you"),
+    ("memory", "what is remembered about you and your work: the most recent, or the best matches for a search"),
+    ("notifications", "the notifications the desktop has kept for you, in one list"),
+    ("system", "what the machine is doing now: CPU, memory and the rest of its load"),
+    ("about", "which version of Yantrik OS this is, and the machine it runs on"),
+    ("skills", "install the skills a companion can use, and set up or turn off the ones it has"),
+    ("packages", "search, install and remove software: Debian packages and Flathub apps in one list"),
+    ("devices", "the hardware on this machine: USB, PCI, input, block devices and display outputs"),
+    ("permissions", "who can open what on this machine"),
+    ("browser", "browse the web, in whichever browser this machine has"),
     ("launchpad", "every app on this machine, by category, searchable"),
 ];
 
@@ -2508,10 +2520,11 @@ mod tests {
         let notes = apps.iter().find(|a| a["name"] == "notes").expect("notes is openable");
         assert_eq!(notes["describe_as"], "notes");
         assert!(apps.iter().filter(|a| a["opens"] == "app").all(|a| a["describe_as"].is_string()));
-        // Every program says what it is for: a list of names is how three models wrote a
-        // "document" into Notes.
-        for app in apps.iter().filter(|a| a["opens"] == "app") {
-            assert!(app["for"].as_str().is_some_and(|s| s.len() > 8), "{} does not say what it is for", app["name"]);
+        // Every row says what it is for, not only the apps': checked for the apps alone, ten of the shell's own screens
+        // (`memory`, `devices` among them) reached a Mind as a name and nothing beside it. A list of names is how three
+        // models wrote a "document" into Notes.
+        for row in &apps {
+            assert!(row["for"].as_str().is_some_and(|s| s.len() > 8), "{} does not say what it is for", row["name"]);
         }
     }
 
