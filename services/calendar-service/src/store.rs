@@ -83,6 +83,12 @@ fn modified_nanos(path: &Path) -> u64 {
 const MAX_EVENT_FILES: usize = 20_000;
 const MAX_EVENT_BYTES: u64 = 1024 * 1024;
 
+/// The files of the store that will be read, and how many were left out.
+struct Files {
+    paths: Vec<PathBuf>,
+    left_out: u64,
+}
+
 /// The events on disk.
 pub struct EventStore {
     dir: PathBuf,
@@ -103,9 +109,44 @@ impl EventStore {
         self.dir.join(format!("{id}.json"))
     }
 
+    /// One event file, if it is a regular file of at most [`MAX_EVENT_BYTES`]. A named pipe called `x.json` blocks whoever opens
+    /// it, a device never ends and a 5 MB file is no event: none of them is opened, and each counts as not read. `metadata`
+    /// follows a link, so a link to a pipe or a device is refused too.
     fn read_event(&self, path: &Path) -> Option<CalendarEvent> {
-        let data = std::fs::read_to_string(path).ok()?;
+        use std::io::Read;
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_EVENT_BYTES {
+            return None;
+        }
+        // The file may have grown since it was looked at: what is read is bounded all the same.
+        let mut data = String::new();
+        std::fs::File::open(path).ok()?.take(MAX_EVENT_BYTES + 1).read_to_string(&mut data).ok()?;
+        if data.len() as u64 > MAX_EVENT_BYTES {
+            return None;
+        }
         serde_json::from_str(&data).ok()
+    }
+
+    /// The `.json` files of the store, at most [`MAX_EVENT_FILES`], and how many more there were (or entries that could not be
+    /// listed): those are not read, and the calendar is not whole.
+    fn files(&self) -> std::io::Result<Files> {
+        let mut files = Files { paths: Vec::new(), left_out: 0 };
+        for entry in std::fs::read_dir(&self.dir)? {
+            let Ok(entry) = entry else {
+                files.left_out += 1;
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if files.paths.len() < MAX_EVENT_FILES {
+                files.paths.push(path);
+            } else {
+                files.left_out += 1;
+            }
+        }
+        Ok(files)
     }
 
     fn write_event(&self, event: &CalendarEvent) -> Result<(), ServiceError> {
@@ -157,36 +198,24 @@ impl EventStore {
     /// A calendar is tens to hundreds of small files, so the scan is cheaper than a second index
     /// that could disagree with the files.
     fn all_events(&self) -> Vec<CalendarEvent> {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+        let Ok(files) = self.files() else {
             return Vec::new();
         };
-        entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-            .filter_map(|p| self.read_event(&p))
-            .collect()
+        files.paths.iter().filter_map(|p| self.read_event(p)).collect()
     }
 
     /// What a listing leaves out: files that could not be read, and events that repeat (see [`CalendarGaps`]). Over every file of
     /// the store, whatever the range. A directory that cannot be read is not counted as empty: it is unreadable as a whole.
     pub fn gaps(&self) -> Result<CalendarGaps, ServiceError> {
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
+        let files = match self.files() {
+            Ok(files) => files,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CalendarGaps::default()),
             Err(e) => return Err(failed(format!("Cannot read calendar dir: {e}"))),
         };
-        let mut gaps = CalendarGaps::default();
-        for entry in entries {
-            let Ok(entry) = entry else {
-                gaps.unreadable += 1;
-                continue;
-            };
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            match self.read_event(&path) {
+        // What was left out of the reading (past the file limit) was not read.
+        let mut gaps = CalendarGaps { unreadable: files.left_out, repeating: 0 };
+        for path in &files.paths {
+            match self.read_event(path) {
                 None => gaps.unreadable += 1,
                 Some(event) if event.recurrence.is_some() => gaps.repeating += 1,
                 Some(_) => {}
@@ -242,20 +271,17 @@ impl EventStore {
         let range_end = parse_iso_datetime(&params.end_date)
             .ok_or_else(|| bad_request(format!("`end_date` is not a date: {}", params.end_date)))?;
 
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
+        let files = match self.files() {
+            Ok(files) => files,
             // Nothing saved yet is an empty calendar, not a broken one.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(failed(format!("Cannot read calendar dir: {e}"))),
         };
 
         let mut events = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(event) = self.read_event(&path) else { continue };
+        // What is not read here is counted by `gaps`, which the readers that say "nothing" ask.
+        for path in &files.paths {
+            let Some(event) = self.read_event(path) else { continue };
             let ev_start = parse_iso_datetime(&event.start);
             let ev_end = parse_iso_datetime(&event.end);
             let starts_before_range_ends = ev_start.map(|s| s <= range_end).unwrap_or(true);

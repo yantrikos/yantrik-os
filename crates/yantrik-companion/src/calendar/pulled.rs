@@ -38,27 +38,41 @@ impl Window {
 /// Whether every day of `from..=to` is inside a window that was pulled at most [`FRESH_FOR_SECS`] before `now`.
 /// A window stamped in the future (a clock that was set back) is not trusted: it counts as never pulled.
 pub fn covers(windows: &[Window], from: NaiveDate, to: NaiveDate, now: f64) -> bool {
-    let _ = (windows, from, to, now);
-    true
+    // A year and a bit is more than any window asked of: a longer range is nothing the plain commands ask.
+    let Some(span) = (to - from).num_days().checked_add(1).filter(|n| (1..=MAX_DAYS).contains(n)) else { return false };
+    let fresh: Vec<(NaiveDate, NaiveDate)> = windows.iter().filter(|w| lately(w, now)).filter_map(Window::days).collect();
+    (0..span).all(|i| {
+        let day = from + chrono::Duration::days(i);
+        fresh.iter().any(|(a, b)| *a <= day && day <= *b)
+    })
+}
+
+/// The longest range [`covers`] answers for.
+const MAX_DAYS: i64 = 400;
+
+/// Pulled at most [`FRESH_FOR_SECS`] ago, and not in the future beyond a little drift between clocks.
+fn lately(w: &Window, now: f64) -> bool {
+    w.at <= now + 60.0 && now - w.at <= FRESH_FOR_SECS
 }
 
 /// The windows after one more was pulled at `at`: the stale ones are dropped, and at most [`KEEP`] stay, the newest.
-pub fn with_pulled(windows: Vec<Window>, from: NaiveDate, to: NaiveDate, at: f64) -> Vec<Window> {
-    let _ = (from, to, at);
+pub fn with_pulled(mut windows: Vec<Window>, from: NaiveDate, to: NaiveDate, at: f64) -> Vec<Window> {
+    windows.retain(|w| lately(w, at));
+    windows.push(Window { from: from.to_string(), to: to.to_string(), at });
+    let surplus = windows.len().saturating_sub(KEEP);
+    windows.drain(..surplus);
     windows
 }
 
 /// Whether a call for `from..=to` has to ask Google: not if those days were pulled lately, unless `force`.
 pub fn needs_pull(windows: &[Window], from: NaiveDate, to: NaiveDate, now: f64, force: bool) -> bool {
-    let _ = (windows, from, to, now, force);
-    false
+    force || !covers(windows, from, to, now)
 }
 
 /// Whether a page of Google's answer may be the whole of the window: a page that is full is where Google stopped, not where the
 /// days ended (`list_events` does not follow the next page).
 pub fn page_is_whole(got: usize, asked_for: usize) -> bool {
-    let _ = (got, asked_for);
-    true
+    got < asked_for
 }
 
 /// Where the windows are kept.
@@ -69,20 +83,36 @@ pub fn path() -> Option<PathBuf> {
 
 /// The windows in the file: none when there is no file, or it is not ours (not a regular file, too big, not these windows).
 pub fn read(path: &Path) -> Vec<Window> {
-    let _ = path;
-    Vec::new()
+    use std::io::Read;
+    // `metadata` first: a named pipe blocks whoever opens it.
+    let Ok(meta) = std::fs::metadata(path) else { return Vec::new() };
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Vec::new();
+    }
+    let mut text = String::new();
+    let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
+    if file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_FILE_BYTES {
+        return Vec::new();
+    }
+    serde_json::from_str(&text).unwrap_or_default()
 }
 
 /// Keep `windows`: written whole to a temporary file and renamed, so a reader sees the old or the new and never half.
 pub fn write(path: &Path, windows: &[Window]) -> std::io::Result<()> {
-    let _ = (path, windows);
-    Ok(())
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension(format!("tmp{}", std::process::id()));
+    let text = serde_json::to_string(windows).map_err(std::io::Error::other)?;
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
 }
 
 /// Whether, in the file at `path`, the days `from..=to` were pulled lately. For the shell, which asks before it says "yes".
 pub fn days_read(path: Option<&Path>, from: NaiveDate, to: NaiveDate, now: f64) -> bool {
-    let _ = (path, from, to, now);
-    true
+    path.is_some_and(|p| covers(&read(p), from, to, now))
 }
 
 #[cfg(test)]
