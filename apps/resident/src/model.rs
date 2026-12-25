@@ -11,9 +11,9 @@ use yantrik_resident_wire::host::{Handed, Outbox};
 use yantrik_resident_wire::reader::{Dropped, Frame, Heard};
 use yantrik_river::record::unread_of;
 use yantrik_river::words::{eye_sentence, Seen};
-use yantrik_river::{Day, Eye, River, Scene, Stage};
+use yantrik_river::{Day, Eye, River, Scene, Stage, Trip};
 
-use crate::labels::{labels, Label};
+use crate::labels::{labels, trip_labels, Label, TripNames};
 pub use crate::pace::{pace_for, Pace};
 
 /// Where the day comes from, as far as the app can tell.
@@ -143,6 +143,9 @@ pub struct Model {
     /// What shape the light has: the river, unless the switch for tests is on and a key has asked for another (#1985).
     scenes: bool,
     stage: Stage,
+    /// What a trip is made of and what its places and lanterns are called, when something has handed one over (part 2 does;
+    /// for now only tests). It is the person's and goes with the day: Private mode, a lock or switching off the scenes clears it.
+    trip: Option<(Trip, TripNames)>,
     /// A change asked for, made at the next picture, when there is a river to take the grains from.
     asked: Option<Ask>,
     /// How many pictures have been drawn: each change of shape is its own flight.
@@ -154,6 +157,8 @@ pub struct Model {
 }
 
 const REACH_MINUTES: f32 = 20.0;
+/// How much further a step goes on a trip: the eye's range is the whole way, 1440 in all.
+const TRIP_STEP: f32 = 2.4;
 
 impl Model {
     /// The distance of the eye from the river: far, and close to a chosen knot.
@@ -187,6 +192,7 @@ impl Model {
             river: None,
             scenes: false,
             stage: Stage::new(Scene::river()),
+            trip: None,
             asked: None,
             changes: 0,
             pixels: Vec::new(),
@@ -244,12 +250,19 @@ impl Model {
         self.reduce_motion
     }
 
-    /// Turn the scenes on, for tests: g gathers the light, d shows today as one day, b flows back to the river.
+    /// Turn the scenes on, for tests: g gathers the light, t flies to the trip it was handed (if any), b flows back to the river.
     pub fn set_scenes(&mut self, on: bool) {
         self.scenes = on;
         if !on {
             self.reset_scene();
         }
+    }
+
+    /// Hand it a trip and the names of its places and lanterns: `t` then flies to it. Nothing here reads a file or asks for a
+    /// word; whoever has the trip says it.
+    pub fn set_trip(&mut self, trip: Option<(Trip, TripNames)>) {
+        self.trip = trip;
+        self.dirty = true;
     }
 
     /// The shape the light has, or is changing to.
@@ -263,15 +276,15 @@ impl Model {
     }
 
     fn reset_scene(&mut self) {
+        self.trip = None;
         self.stage = Stage::new(Scene::river());
         self.stage.set_reduce_motion(self.reduce_motion);
         self.asked = None;
     }
 
-    /// Today's own flow as one day: how busy it was, 0 to 1. Nothing else is shown that the day does not hold.
-    fn today_as_a_day(&self) -> Scene {
-        let flow = &self.day.flow;
-        Scene::days(vec![(flow.iter().sum::<f32>() / flow.len() as f32).clamp(0.0, 1.0)])
+    /// The light is, or is becoming, a trip.
+    fn on_a_trip(&self) -> bool {
+        self.scenes && self.stage.scene().land() > 0.0
     }
 
     fn touch(&mut self) {
@@ -380,12 +393,29 @@ impl Model {
             "right" => self.travel(step),
             "home" => self.home(),
             "enter" => self.enter(),
-            "g" | "d" | "b" if self.scenes => {
-                self.asked = Some(match name {
+            "g" | "t" | "b" if self.scenes => {
+                let ask = match name {
                     "g" => Ask::Go(Scene::gathering()),
-                    "d" => Ask::Go(self.today_as_a_day()),
-                    _ => Ask::Back,
-                });
+                    // Into the trip: the eye goes to its first day. Nothing to fly to, nothing happens.
+                    "t" => match &self.trip {
+                        Some((trip, _)) => {
+                            self.follows = false;
+                            self.selected = None;
+                            self.eye_at = 0.0;
+                            Ask::Go(Scene::trip(trip.clone()))
+                        }
+                        None => return Keyed::Ignored,
+                    },
+                    // Back to today: the eye comes home to now.
+                    _ => {
+                        if self.on_a_trip() {
+                            self.follows = true;
+                            self.eye_at = self.frame.as_ref().map_or(self.day.now, |f| f.day.now);
+                        }
+                        Ask::Back
+                    }
+                };
+                self.asked = Some(ask);
                 self.touch();
             }
             _ => return Keyed::Ignored,
@@ -398,6 +428,8 @@ impl Model {
         self.selected = None;
         self.follows = false;
         self.settle();
+        // On a trip the eye goes along the way: the same keys and wheel, with larger steps.
+        let minutes = if self.on_a_trip() { minutes * TRIP_STEP } else { minutes };
         self.eye_at = (self.eye_at + minutes).clamp(0.0, 1439.0);
         self.since_travel = 0.0;
         self.touch();
@@ -409,8 +441,15 @@ impl Model {
 
     pub fn home(&mut self) {
         self.selected = None;
-        self.follows = true;
         self.since_travel = 0.0;
+        if self.on_a_trip() {
+            // Home on a trip is its first day.
+            self.follows = false;
+            self.eye_at = 0.0;
+            self.touch();
+            return;
+        }
+        self.follows = true;
         self.eye_at = self.frame.as_ref().map_or(self.day.now, |f| f.day.now);
         self.touch();
         self.settle();
@@ -643,6 +682,12 @@ impl Model {
     }
 
     pub fn words(&self) -> Words {
+        // On a trip: the place the eye is over, by the name it was handed.
+        if let (true, Some((trip, names)), Link::Live) = (self.on_a_trip(), &self.trip, self.link) {
+            let place = trip.nearest(self.eye_at / 1439.0).and_then(|i| names.places.get(i));
+            let (name, when) = place.map_or((String::new(), String::new()), |(n, w)| (n.clone(), w.clone()));
+            return Words { time: when, sentence: name, at_now: false };
+        }
         let said = |time: String, sentence: &str| Words { time, sentence: sentence.to_string(), at_now: false };
         match self.link {
             Link::NoPipe => said(String::new(), "Open Resident from the launcher."),
@@ -693,6 +738,11 @@ impl Model {
 
     /// The names to put on the water, for the picture as it is drawn now.
     pub fn labels(&self) -> Vec<Label> {
+        // On a trip the names are put on only when the light has settled.
+        if let (true, Some((trip, names))) = (self.on_a_trip(), &self.trip) {
+            let settled = !self.flying() && self.stage.scene().land() >= 1.0 && self.link == Link::Live;
+            return if settled { trip_labels(trip, names, self.picture_size(), self.eye(), self.seconds) } else { Vec::new() };
+        }
         match (&self.frame, self.link) {
             (Some(f), Link::Live) => labels(&self.day, &f.names, self.picture_size(), self.eye()),
             _ => Vec::new(),
@@ -703,7 +753,7 @@ impl Model {
     /// (or chosen): an event's own time is the person's.
     pub fn hour_for_mind(&self) -> String {
         // Without a day there is no knot to look for, so no hour either: under Private mode it would be a chosen event's.
-        if self.selected.is_some() || self.frame.is_none() {
+        if self.selected.is_some() || self.frame.is_none() || self.on_a_trip() {
             return String::new();
         }
         let hour = (self.eye_at / 60.0).floor();

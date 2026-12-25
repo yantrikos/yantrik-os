@@ -9,6 +9,7 @@ pub mod change;
 pub mod form;
 pub mod made;
 pub mod record;
+pub mod trip;
 pub mod words;
 mod look;
 use change::{between as change_between, local as change_local, Source};
@@ -16,6 +17,7 @@ use look::Frame;
 
 pub use change::Stage;
 pub use form::{Form, Part, Rect, Scene};
+pub use trip::{Looks, Spot, Thing, Trip};
 pub use look::Want;
 
 const STRANDS: f32 = 5.0;
@@ -285,14 +287,16 @@ impl River {
             Source::Scene(s) => s.want(i, n, g, f),
             Source::Held(_) => held,
         };
-        let to = || stage.scene().want(i, n, g, f);
+        let to = || stage.scene().want_in_order(i, n, g, f);
         let p = flight.progress();
         if stage.reduce_motion() {
-            return [from().map(|w| w.lit(1.0 - p)), to().map(|w| w.lit(p)).filter(|_| p > 0.0)];
+            return [from().map(|w| w.lit(1.0 - p)), to().map(|(w, _)| w.lit(p)).filter(|_| p > 0.0)];
         }
-        let q = change_local(p, i, flight.seed);
-        let (Some(a), Some(b)) = (from(), to()) else { return [None, None] };
-        [Some(if q <= 0.0 { a } else if q >= 1.0 { b } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f) }), None]
+        let (Some(a), Some((b, order))) = (from(), to()) else { return [None, None] };
+        // A land is laid out from the near end to the far end, and its grains rise and fall into place.
+        let q = change_local(p, i, flight.seed, order);
+        let rise = if order.is_some() { 1.0 } else { 0.0 };
+        [Some(if q <= 0.0 { a } else if q >= 1.0 { b } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f, rise) }), None]
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -309,7 +313,7 @@ impl River {
         assert_eq!(out.len(), self.w * self.h * 4);
         self.wipe();
         self.scatter(stage, day, eye, seconds);
-        self.glow();
+        self.glow(stage.land());
         self.develop(out);
     }
 
@@ -368,7 +372,8 @@ impl River {
         }
     }
 
-    fn glow(&mut self) {
+    /// `land`: how much the picture is a trip's land, 0 to 1. The land has a night of its own with a horizon, and no water.
+    fn glow(&mut self, land: f32) {
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
         for (y, row) in self.sharp.chunks_exact(self.w).enumerate() {
             let at = (y / 4) * qw;
@@ -390,11 +395,17 @@ impl River {
             let deep = (y * 4) as f32 / self.h as f32 - WATER;
             // The night behind it, a little lighter where the water begins.
             let lift = (-(deep * 4.2).powi(2)).exp();
-            let sky = [0.0012 + 0.0046 * lift, 0.0022 + 0.0074 * lift, 0.0058 + 0.0150 * lift, 0.0];
+            let mut sky = [0.0012 + 0.0046 * lift, 0.0022 + 0.0074 * lift, 0.0058 + 0.0150 * lift, 0.0];
+            if land > 0.0 {
+                let night = trip::night((y * 4) as f32 / self.h as f32);
+                for i in 0..3 {
+                    sky[i] += (night[i] - sky[i]) * land;
+                }
+            }
             // Still, dark water: the glow again, upside down and fainter the deeper it is.
             let from = ((WATER - deep.max(0.0)) * self.h as f32 * 0.25).max(0.0);
             let (above, f) = ((from as usize).min(qh - 1), from.fract());
-            let much = if deep > 0.0 { 0.42 * (1.0 - deep * 2.1).max(0.0) } else { 0.0 };
+            let much = if deep > 0.0 { 0.42 * (1.0 - deep * 2.1).max(0.0) * (1.0 - land) } else { 0.0 };
             let (a, b) = (&self.soft[above * qw..][..qw], &self.soft[(above + 1).min(qh - 1) * qw..][..qw]);
             let own = &self.soft[y * qw..][..qw];
             for (x, (lit, shown)) in self.lit[y * qw..][..qw].iter_mut().zip(&mut self.shown[y * qw..][..qw]).enumerate() {

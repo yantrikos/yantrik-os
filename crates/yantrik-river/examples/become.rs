@@ -23,9 +23,10 @@ fn day() -> Day {
     }
 }
 
-/// An invented trip: five days, five places in the order of the days, nine notes and files.
-fn trip() -> Scene {
-    Scene::trip(vec![0.35, 0.8, 0.6, 0.9, 0.4], vec![[0.10, 0.72], [0.28, 0.40], [0.52, 0.58], [0.72, 0.22], [0.92, 0.46]], 9)
+/// An invented trip, the sketch's: five places, ten days, five lanterns. It lives in this file only.
+fn trip() -> Trip {
+    let thing = |at, note| Thing { at, note };
+    Trip::new(vec![1.0, 5.0, 1.6, 2.6, 1.0], vec![thing(0.17, false), thing(0.30, true), thing(0.42, true), thing(0.60, true), thing(0.90, false)])
 }
 
 fn write(path: String, w: usize, h: usize, rgba: &[u8]) {
@@ -40,13 +41,13 @@ fn main() {
     let folder = a.first().cloned().unwrap_or_else(|| "out".into());
     let (w, h, grains) = (n(1, 1280), n(2, 800), n(3, 20_000));
     std::fs::create_dir_all(&folder).unwrap();
-    let (day, eye) = (day(), Eye::on(900.0));
+    let (day, mut eye) = (day(), Eye::on(900.0));
     let mut river = River::new(w, h, grains);
     let mut stage = Stage::new(Scene::river());
     let mut out = vec![0; w * h * 4];
     let (mut t, mut count) = (4.0f32, 0usize);
     let mut stills: Vec<(String, Vec<u8>)> = vec![];
-    let mut still = |river: &mut River, stage: &Stage, t: f32, phase: &str, out: &mut Vec<u8>, count: &mut usize| {
+    let mut still = |river: &mut River, stage: &Stage, eye: Eye, t: f32, phase: &str, out: &mut Vec<u8>, count: &mut usize| {
         river.draw_scene(stage, &day, eye, t, out);
         let name = format!("{:03}-{phase}", *count);
         write(format!("{folder}/{name}.ppm"), w, h, out);
@@ -58,22 +59,29 @@ fn main() {
     for (phase, seconds) in phases {
         match phase {
             "gather" => river.go(&mut stage, Scene::gathering(), &day, eye, t, 1),
-            "trip" => river.go(&mut stage, trip(), &day, eye, t, 2),
-            "back" => river.back(&mut stage, &day, eye, t, 3),
+            // The eye goes to the first day of the trip, and comes back to today with the river.
+            "trip" => {
+                eye = Eye::on(0.0);
+                river.go(&mut stage, Scene::trip(trip()), &day, eye, t, 2)
+            }
+            "back" => {
+                eye = Eye::on(900.0);
+                river.back(&mut stage, &day, eye, t, 3)
+            }
             _ => {}
         }
         let mut spent = 0.0;
         while spent < seconds - 1e-4 {
-            still(&mut river, &stage, t, phase, &mut out, &mut count);
+            still(&mut river, &stage, eye, t, phase, &mut out, &mut count);
             stage.advance(STEP);
             t += STEP;
             spent += STEP;
         }
     }
-    // Eight on one page, four across, each a third of the size: the river, the light letting go, gathering, flying to the
-    // trip, the trip, the trip a moment later, coming back, the river again.
+    // Eight on one page, four across, each a third of the size: the river, the light letting go, gathering, the grains rising
+    // and falling into the land from the near end to the far end (three moments of it), the land at rest, coming back.
     let pick = |name: &str, k: usize| stills.iter().filter(|(n, _)| n[4..] == *name).nth(k).map(|(_, p)| p).unwrap_or_else(|| panic!("{name}"));
-    let eight = [pick("river", 0), pick("gather", 8), pick("gathering", 10), pick("trip", 8), pick("trip", 25), pick("stay", 6), pick("back", 12), pick("home", 2)];
+    let eight = [pick("river", 0), pick("gather", 8), pick("gathering", 10), pick("trip", 6), pick("trip", 13), pick("trip", 20), pick("stay", 6), pick("back", 12)];
     let (tw, th) = (w / 3, h / 3);
     let mut sheet = vec![255u8; tw * 4 * th * 2 * 4];
     for (i, p) in eight.iter().enumerate() {
@@ -93,7 +101,7 @@ fn main() {
     write(format!("{folder}/sheet.ppm"), tw * 4, th * 2, &sheet);
     // How long one picture takes while the light is in flight, and at rest.
     let mut flight = Stage::new(Scene::river());
-    river.go(&mut flight, trip(), &day, eye, t, 5);
+    river.go(&mut flight, Scene::trip(trip()), &day, eye, t, 5);
     let mut time = |stage: &Stage| {
         let mut ms: Vec<f32> = (0..30).map(|i| { let s = std::time::Instant::now(); river.draw_scene(stage, &day, eye, t + i as f32 * 0.04, &mut out); s.elapsed().as_secs_f32() * 1000.0 }).collect();
         ms.sort_by(f32::total_cmp);

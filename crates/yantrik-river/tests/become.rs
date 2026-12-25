@@ -19,11 +19,11 @@ fn eye() -> Eye {
 }
 
 fn trip() -> Scene {
-    Scene::trip(vec![0.3, 0.6, 0.9, 0.5], vec![[0.1, 0.7], [0.4, 0.3], [0.7, 0.6], [0.9, 0.2]], 7)
+    Scene::trip(Trip::new(vec![1.0, 4.0, 2.0, 1.0], vec![Thing { at: 0.2, note: true }, Thing { at: 0.7, note: false }]))
 }
 
 fn scenes() -> Vec<(&'static str, Scene)> {
-    vec![("river", Scene::river()), ("gathering", Scene::gathering()), ("days", Scene::days(vec![0.2, 0.8, 0.5])), ("trip", trip())]
+    vec![("river", Scene::river()), ("gathering", Scene::gathering()), ("trip", trip())]
 }
 
 fn picture(r: &mut River, s: &Stage, t: f32) -> Vec<u8> {
@@ -225,7 +225,7 @@ fn gathering_can_last_as_long_as_it_must_and_go_to_any_scene_from_any_moment() {
         let mut s = g.clone();
         s.advance(5.0);
         let mut t = 615.0;
-        r.go(&mut s, Scene::days(vec![0.5]), &day(), eye(), t, 1);
+        r.go(&mut s, trip(), &day(), eye(), t, 1);
         s.advance(0.4);
         t += 0.4;
         r.go(&mut s, to.clone(), &day(), eye(), t, 2);
@@ -294,61 +294,6 @@ fn the_same_seed_gives_the_same_picture_and_another_seed_the_same_ends() {
     assert_eq!(at(&mut r, 3, 20), at(&mut r, 3, 20));
     assert_ne!(at(&mut r, 3, 20), at(&mut r, 4, 20), "the flight differs in the middle");
     assert_eq!(at(&mut r, 3, 100), at(&mut r, 4, 100), "and not at the end");
-}
-
-#[test]
-fn days_are_a_short_river_one_to_fourteen_and_a_busy_day_is_wider() {
-    let mut r = River::new(W, H, 12_000);
-    let rest = |d: Vec<f32>| Stage::new(Scene::days(d));
-    for n in [0usize, 1, 14, 40] {
-        let p = picture(&mut r, &rest(vec![0.5; n]), 3.0);
-        assert!(light(&p) > 0, "{n}");
-    }
-    // The same grains, a quiet day against a busy one: the busy one spreads over more rows.
-    let rows = |load: f32| {
-        let w = r.wants(&rest(vec![load]), &day(), Eye::on(900.0), 3.0);
-        let ys: Vec<f32> = w.iter().map(|w| w.at[1]).collect();
-        let m = ys.iter().sum::<f32>() / ys.len() as f32;
-        (ys.iter().map(|y| (y - m).powi(2)).sum::<f32>() / ys.len() as f32).sqrt()
-    };
-    assert!(rows(1.0) > rows(0.1) * 1.3);
-}
-
-#[test]
-fn places_have_a_halo_and_a_faint_path_in_the_order_of_the_days() {
-    let r = River::new(W, H, 12_000);
-    let pts = vec![[0.1f32, 0.5], [0.5, 0.2], [0.9, 0.5]];
-    let s = Stage::new(Scene::new(vec![Part { form: Form::Places(pts.clone()), share: 1.0, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } }]));
-    let on = r.on_screen(&s, &day(), eye(), 3.0);
-    let w = r.wants(&s, &day(), eye(), 3.0);
-    let near = |x: f32, y: f32, d: f32| on.iter().zip(&w).filter(|(p, _)| p.is_some_and(|p| (p[0] - x).hypot(p[1] - y) < d)).collect::<Vec<_>>();
-    let at = |p: [f32; 2]| (p[0] * W as f32, p[1] * H as f32);
-    let (mid12, mid13) = ((at(pts[0]).0 + at(pts[1]).0) / 2.0, (at(pts[0]).1 + at(pts[1]).1) / 2.0);
-    let far13 = ((at(pts[0]).0 + at(pts[2]).0) / 2.0, (at(pts[0]).1 + at(pts[2]).1) / 2.0);
-    let (x, y) = at(pts[1]);
-    let place = near(x, y, 6.0);
-    assert!(!place.is_empty());
-    let path = near(mid12, mid13, 6.0);
-    assert!(!path.is_empty(), "the path runs from the first place to the second");
-    // Past the second place the path goes on to the third: the straight line from the first to the third is not drawn.
-    assert!(near(far13.0, far13.1, 6.0).len() * 4 < path.len() + 1, "no path between the first and the third");
-    // The same patch of picture: a place holds more light than the way to it.
-    let (core, faint) = (place.iter().map(|(_, w)| w.light).sum::<f32>(), path.iter().map(|(_, w)| w.light).sum::<f32>());
-    assert!(core > faint * 2.0, "a place is brighter than the way to it: {core} {faint}");
-}
-
-#[test]
-fn things_are_a_loose_cluster_one_light_for_each() {
-    let mut r = River::new(W, H, 12_000);
-    for n in [0usize, 1, 5, 60] {
-        let s = Stage::new(Scene::new(vec![Part { form: Form::Things(n), share: 1.0, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } }]));
-        assert!(light(&picture(&mut r, &s, 3.0)) > 0, "{n}");
-    }
-    let s = Stage::new(Scene::new(vec![Part { form: Form::Things(5), share: 1.0, rect: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } }]));
-    let on: Vec<[f32; 3]> = r.on_screen(&s, &day(), eye(), 3.0).into_iter().flatten().collect();
-    // Five heaps of grains: the nearest-heap rule finds five centres far apart from each other.
-    let cells: std::collections::HashSet<(i32, i32)> = on.iter().map(|p| ((p[0] / 8.0) as i32, (p[1] / 8.0) as i32)).collect();
-    assert!(cells.len() < on.len() / 4, "the grains gather: {} cells for {} grains", cells.len(), on.len());
 }
 
 #[test]

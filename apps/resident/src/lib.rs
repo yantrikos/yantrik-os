@@ -29,6 +29,7 @@ mod app_tests;
 mod scene_tests;
 
 pub use command::Command;
+pub use labels::TripNames;
 pub use model::{Link, Model};
 
 slint::include_modules!();
