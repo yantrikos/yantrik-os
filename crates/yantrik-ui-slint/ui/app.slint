@@ -1527,6 +1527,7 @@ export component App inherits Window {
     callback typed-message(string);
     // Enter with nothing typed: "Add" on the open line for a reminder or an entry (#1971).
     callback say-add-enter();
+    callback say-enter-released();
     callback mic-pressed();
     callback navigate(int);
     // A screen's × was pressed: it leaves the dock (#1591). Going home does not.
@@ -1982,6 +1983,7 @@ export component App inherits Window {
             send-message(text) => { root.send-message(text); }
             typed-message(text) => { root.typed-message(text); }
             say-add-enter => { root.say-add-enter(); }
+            say-enter-released => { root.say-enter-released(); }
             voice-active: root.voice-active;
             voice-state: root.voice-state;
             voice-transcribed: root.voice-transcribed;

@@ -21,6 +21,7 @@ mod pattern;
 pub mod text;
 pub mod failure;
 pub mod capture;
+pub mod clock;
 pub mod confirm;
 pub mod heard;
 pub mod lookout;

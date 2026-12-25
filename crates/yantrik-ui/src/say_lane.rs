@@ -64,8 +64,9 @@ thread_local! {
     static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
     /// The words sent on by "Ask the Mind instead": they go to the mind once, and are not read as a command again.
     static SKIP: RefCell<Option<String>> = RefCell::new(None);
-    /// Whether Private mode was on when the line was shown: a start or an end puts the line away.
-    static PRIVATE_WAS: Cell<bool> = Cell::new(false);
+    /// How many times Private mode had been changed when the line was shown: any change since, on and off within two
+    /// seconds too, puts the line away.
+    static PRIVATE_WAS: Cell<u64> = Cell::new(0);
     /// Looks at the open line while there is one: a lock, Private mode, or five minutes put it away. Stopped when none is open.
     static WATCH: slint::Timer = slint::Timer::default();
 }
@@ -307,7 +308,7 @@ fn show_offer(ui_weak: &slint::Weak<App>, offer: Offer, said: &str) {
     // A line that was only shown has nothing to undo.
     LAST.with(|l| l.borrow_mut().line_added(row, Vec::new()));
     PENDING.with(|p| p.borrow_mut().open(row, said, offer, Instant::now()));
-    PRIVATE_WAS.with(|w| w.set(crate::private_mode::is_on()));
+    PRIVATE_WAS.with(|w| w.set(crate::private_mode::changes()));
     let weak = ui_weak.clone();
     WATCH.with(|t| t.start(slint::TimerMode::Repeated, Duration::from_secs(2), move || {
         watch(&weak);
@@ -317,7 +318,7 @@ fn show_offer(ui_weak: &slint::Weak<App>, offer: Offer, said: &str) {
 /// Put the open line away when the screen is locked, Private mode started or ended since it was shown, or five
 /// minutes have passed. Returns whether a line is still open.
 fn watch(ui_weak: &slint::Weak<App>) -> bool {
-    let private = crate::private_mode::is_on();
+    let private = crate::private_mode::changes();
     let changed = PRIVATE_WAS.with(|w| w.replace(private) != private);
     let gone = PENDING.with(|p| {
         let mut p = p.borrow_mut();
@@ -338,8 +339,8 @@ fn watch(ui_weak: &slint::Weak<App>) -> bool {
     open
 }
 
-/// A new message was sent: a line that was only shown is put away, and nothing was written.
-fn put_away(ui_weak: &slint::Weak<App>) {
+/// A new message was sent, or a new chat begun: a line that was only shown is put away, and nothing was written.
+pub fn put_away(ui_weak: &slint::Weak<App>) {
     if PENDING.with(|p| p.borrow().is_open()) {
         PENDING.with(|p| p.borrow_mut().close());
         strip_link(ui_weak, CONFIRM_LINK);
@@ -357,7 +358,10 @@ fn add(ui_weak: &slint::Weak<App>, press: Press) {
     }
     let rows = ui.get_messages().row_count() as u64;
     let got = PENDING.with(|p| p.borrow_mut().add(press, rows, Instant::now()));
-    strip_link(ui_weak, CONFIRM_LINK);
+    // An Enter that is not a meant one (held, doubled, or too soon) leaves the line as it was, with its buttons.
+    if !matches!(got, Err(confirm::Refused::EnterTooSoon)) {
+        strip_link(ui_weak, CONFIRM_LINK);
+    }
     let Ok(offer) = got else { return };
     let weak = ui_weak.clone();
     let _ = std::thread::Builder::new().name("yos-say-add".into()).spawn(move || {
@@ -391,6 +395,8 @@ pub fn wire(ui: &App) {
     ui.on_say_add(move || add(&weak, Press::Button));
     let weak = ui.as_weak();
     ui.on_say_add_enter(move || add(&weak, Press::Enter { composer_empty: true }));
+    // Enter let go: only then, and 800 ms after the line, may the next Enter add (`Pending::enter_released`).
+    ui.on_say_enter_released(move || PENDING.with(|p| p.borrow_mut().enter_released(Instant::now())));
     let weak = ui.as_weak();
     ui.on_say_ask_mind(move || ask_the_mind(&weak));
     let weak = ui.as_weak();
@@ -430,6 +436,16 @@ struct ShellWorld;
 impl World for ShellWorld {
     fn now(&self) -> NaiveDateTime {
         Local::now().naive_local()
+    }
+
+    /// The machine's own zone, with its changes of the clocks (`yantrik_say::clock`, held against a real zone in the
+    /// crate's `tests/zone.rs`): a time that never happens or happens twice is not taken.
+    fn zone(&self, at: NaiveDateTime) -> yantrik_say::Zone {
+        yantrik_say::clock::zone_in(&Local, at)
+    }
+
+    fn after(&self, from: NaiveDateTime, minutes: i64) -> Option<NaiveDateTime> {
+        yantrik_say::clock::after_in(&Local, from, minutes)
     }
 
     /// The names the dock opens, only those this machine can open.
@@ -534,7 +550,7 @@ impl ShellDoer {
             // As the shell, by `app.act`: the grade is the gate's, as for any press. No card is raised
             // here and none is avoided; a step that needs one fails and the line says so. The take-back Notes
             // made for the line it added is read from its own answer, for the line's Undo.
-            Road::AppAct => self.app(step).map(|reply| Settled { shown: String::new(), made: lane::made_take_back(step, &reply) }),
+            Road::AppAct => self.app(step).map(|reply| Settled { shown: String::new(), made: lane::made_take_back(step, &reply).map(|made| Self::read_back(step, made)) }),
             // The Undo of an added line: Notes' own `take_back_line`, pressed as the shell's own press is
             // (`control_receipts`), never `app.act`, which refuses it to every caller.
             Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args).map(|_| Settled::default()),
@@ -544,19 +560,31 @@ impl ShellDoer {
         }
     }
 
+    /// What Undo keeps for an event Calendar made: the id it answered with and the event as the calendar service holds it
+    /// now, read back (the app's answer has no title and no start). One that cannot be read back keeps the id alone, and
+    /// Undo then leaves the event (`confirm::check_undo`): nothing is deleted by guess.
+    fn read_back(step: &Step, made: serde_json::Value) -> serde_json::Value {
+        if step.app != "calendar" {
+            return made;
+        }
+        let stored = made["id"].as_str().and_then(|id| ServiceCalendar.get(id).ok()).and_then(|e| serde_json::to_value(e).ok());
+        stored.and_then(|stored| confirm::read_back(&made, &stored)).unwrap_or(made)
+    }
+
     /// Delete the event Add made, by the id the calendar answered with, if the calendar still holds it as it was
     /// made (`confirm::check_undo`). One changed since is left, and the line says so.
     fn delete_made(&self, step: &Step) -> Result<String, String> {
         let id = step.args["id"].as_str().ok_or_else(|| "the event's id is missing".to_string())?.to_string();
         let stored = match ServiceCalendar.get(&id) {
             Ok(event) => Some(serde_json::to_value(event).map_err(|e| e.to_string())?),
-            Err(why) if why.to_lowercase().contains("not found") => None,
+            Err(why) if confirm::is_gone(&why) => None,
             Err(why) => return Err(why),
         };
         match confirm::check_undo(&step.args, stored.as_ref()) {
-            confirm::UndoCheck::Delete(id) => ServiceCalendar.delete(&id).map(|_| String::new()),
+            // Deleted between the look and the delete: the same sentence as one that was not there.
+            confirm::UndoCheck::Delete(id) => ServiceCalendar.delete(&id).map(|_| String::new()).map_err(|why| if confirm::is_gone(&why) { confirm::ALREADY_GONE.to_string() } else { why }),
             confirm::UndoCheck::Changed => Err(confirm::CHANGED_SINCE.to_string()),
-            confirm::UndoCheck::Gone => Ok(String::new()),
+            confirm::UndoCheck::Gone => Err(confirm::ALREADY_GONE.to_string()),
         }
     }
 
@@ -607,7 +635,11 @@ impl ShellDoer {
         let (surface, _) = crate::wire::notifications::button_route(step.app, &installed).ok_or_else(|| "this desktop does not open that app".to_string())?;
         let address = format!("app-{surface}");
         let up = || yantrik_app_runtime::service::is_up(&address);
-        if !up() {
+        if !up() && step.app == "calendar" {
+            // Add makes an entry; it does not open a window. Calendar's own service process is started with no window,
+            // as the companion starts it before it acts (`app_start`), and is waited for, at most its bound.
+            yantrik_companion::app_start::ensure(step.app, true)?;
+        } else if !up() {
             self.open(&Step { app: "shell", action: "open_app", args: serde_json::json!({ "name": step.app }) })?;
             let until = Instant::now() + Duration::from_secs(5);
             while Instant::now() < until && !up() {
@@ -838,7 +870,7 @@ mod tests {
         let take = code.split_once("pub fn take(").unwrap().1.split_once("\n}\n").unwrap().0;
         assert!(take.contains("put_away(ui_weak)"), "a new message");
         let watch = code.split_once("fn watch(").unwrap().1.split_once("\n}\n").unwrap().0;
-        assert!(watch.contains("session_lock::lock_asked_or_up()") && watch.contains("private_mode::is_on()") && watch.contains(".expire(Instant::now())"));
+        assert!(watch.contains("session_lock::lock_asked_or_up()") && watch.contains("private_mode::changes()") && watch.contains(".expire(Instant::now())"));
         // Pressing looks first, so a line a lock or Private mode should have put away is gone before it is used.
         for press in ["fn add(", "fn ask_the_mind("] {
             let body = code.split_once(press).unwrap().1.split_once("\n}\n").unwrap().0;
@@ -847,6 +879,34 @@ mod tests {
         // "Ask the Mind instead" writes nothing and sends no step.
         let ask = code.split_once("fn ask_the_mind(").unwrap().1.split_once("\n}\n").unwrap().0;
         assert!(!ask.contains("lane::run") && !ask.contains("ShellDoer"));
+    }
+
+    #[test]
+    fn enter_is_a_press_only_when_let_go_and_never_a_held_key_and_add_does_not_open_calendar() {
+        let code = code();
+        // The key's release reaches `Pending`, which holds the time rule (`confirm::ENTER_AFTER`, tested in the crate).
+        assert!(code.contains("ui.on_say_enter_released(move || PENDING.with(|p| p.borrow_mut().enter_released(Instant::now())))"));
+        // An Enter that is not meant leaves the line and its buttons.
+        let add = code.split_once("fn add(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(add.contains("confirm::Refused::EnterTooSoon"));
+        // A held key's repeats and the release are the field's to say; the Slint side is held to it here.
+        let field = include_str!("../../yantrik-ui-kit/slint/composer_field.slint");
+        assert!(field.contains("event.repeat"), "a repeated Enter is not an Enter");
+        assert!(field.contains("key-released") && field.contains("enter-released()"));
+        // A new chat puts the line away, and Private mode's changes are counted.
+        assert!(include_str!("wire/chat.rs").contains("crate::say_lane::put_away("));
+        // Calendar is started with no window for Add, never opened.
+        let app = code.split_once("fn app(&self").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(app.contains("step.app == \"calendar\"") && app.contains("app_start::ensure(step.app, true)"));
+        // What Undo compares is the event read back from the service, and a missing one is said so.
+        assert!(code.contains("confirm::read_back(&made, &stored)") && code.contains("confirm::ALREADY_GONE"));
+    }
+
+    #[test]
+    fn the_shells_world_has_the_machines_own_zone_and_not_the_defaults() {
+        let world = code().split_once("impl World for ShellWorld").unwrap().1.split_once("\n}\n").unwrap().0.to_string();
+        assert!(world.contains("fn zone(&self") && world.contains("clock::zone_in(&Local, at)"));
+        assert!(world.contains("fn after(&self") && world.contains("clock::after_in(&Local, from, minutes)"));
     }
 
     #[test]

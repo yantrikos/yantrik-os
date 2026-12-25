@@ -513,7 +513,9 @@ fn adding_to_the_calendar_and_taking_it_back_have_a_road_and_nothing_else_of_the
 #[test]
 fn the_event_that_was_made_is_what_undo_deletes() {
     let step = Step { app: "calendar", action: "add_event", args: serde_json::json!({ "title": "Dentist" }) };
-    let made = crate::confirm::made_event(&step, &serde_json::json!({ "result": { "id": "ev-9", "title": "Dentist" } })).unwrap();
+    let made = crate::confirm::made_event(&step, &serde_json::json!({ "result": { "added": "Dentist", "id": "ev-9" } })).unwrap();
+    let stored = serde_json::json!({ "id": "ev-9", "title": "Dentist", "start": "2026-12-25T15:00:00", "end": "2026-12-25T16:00:00" });
+    let made = crate::confirm::read_back(&made, &stored).unwrap();
     let plan = Plan { steps: vec![step], done: "Added.".into(), undo: vec![Step { app: "calendar", action: "delete_made_event", args: serde_json::json!({ "from": crate::MADE }) }] };
     let outcome = Outcome::Done { said: "Added.".into(), made: Some(made.clone()) };
     assert_eq!(undo_for(&plan, &outcome)[0].args, made);
@@ -528,4 +530,6 @@ fn a_calendar_step_that_failed_says_so_in_the_lanes_own_words() {
     let del = Step { app: "calendar", action: "delete_made_event", args: serde_json::json!({}) };
     assert_eq!(crate::failure::plain(&del, crate::confirm::CHANGED_SINCE), crate::confirm::CHANGED_SINCE);
     assert_eq!(crate::failure::plain(&del, "no such file"), "That event could not be taken back.");
+    assert_eq!(crate::failure::plain(&del, "No event here with id ev-1"), "It was already gone.");
+    assert_eq!(crate::failure::plain(&del, crate::confirm::ALREADY_GONE), "It was already gone.");
 }

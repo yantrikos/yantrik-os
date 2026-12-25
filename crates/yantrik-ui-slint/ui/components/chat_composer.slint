@@ -82,6 +82,7 @@ export component ChatComposer inherits Rectangle {
     callback send(string);
     // Enter with nothing typed (#1971).
     callback empty-enter();
+    callback enter-released();
     callback mic();
     callback mode-clicked();
     callback escape();
@@ -141,6 +142,7 @@ export component ChatComposer inherits Rectangle {
                 : "Message " + root.mind-name + "\u{2026}";
             send(words) => { if (root.mode != "retry") { root.send(words); } }
             empty-enter => { root.empty-enter(); }
+            enter-released => { root.enter-released(); }
             escape => { root.escape(); }
         }
 

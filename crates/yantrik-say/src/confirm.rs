@@ -16,6 +16,9 @@ use crate::Step;
 /// How long the line stays open.
 pub const LIFETIME: Duration = Duration::from_secs(5 * 60);
 
+/// How long after the line appeared Enter may add: a doubled Enter, or the one that sent the words, is not Add.
+pub const ENTER_AFTER: Duration = Duration::from_millis(800);
+
 /// What said "Add" (or "Ask the Mind instead").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -40,6 +43,9 @@ pub enum Refused {
     Expired,
     /// Enter with something typed is a new message, not Add.
     ComposerNotEmpty,
+    /// Enter before it was let go since the line appeared, or before 800 ms had passed: not a meant press. The
+    /// line stays.
+    EnterTooSoon,
 }
 
 struct Open {
@@ -47,6 +53,8 @@ struct Open {
     said: String,
     offer: Offer,
     at: Instant,
+    /// When Enter was let go after the line appeared; `None` until it was.
+    released: Option<Instant>,
 }
 
 /// The one line that may be open.
@@ -56,7 +64,14 @@ pub struct Pending(Option<Open>);
 impl Pending {
     /// A line was put in the conversation at `row`. Any line open before it is put away.
     pub fn open(&mut self, row: u64, said: &str, offer: Offer, now: Instant) {
-        self.0 = Some(Open { row, said: said.to_string(), offer, at: now });
+        self.0 = Some(Open { row, said: said.to_string(), offer, at: now, released: None });
+    }
+    /// Enter was let go (the key's release, not its press). Counts only for a line that is open at that moment, so a
+    /// release from before the line appeared, or an Enter held down since, never makes the next Enter an Add.
+    pub fn enter_released(&mut self, now: Instant) {
+        if let Some(open) = self.0.as_mut().filter(|o| now >= o.at) {
+            open.released.get_or_insert(now);
+        }
     }
     pub fn is_open(&self) -> bool {
         self.0.is_some()
@@ -100,7 +115,14 @@ impl Pending {
             Press::Enter { composer_empty: false } => {
                 return if self.is_open() { Err(Refused::ComposerNotEmpty) } else { Err(Refused::NothingOpen) };
             }
-            Press::Button | Press::Enter { composer_empty: true } => {}
+            Press::Enter { composer_empty: true } => {
+                // A meant Enter: let go since the line appeared, and 800 ms after it. The line stays if it is not.
+                let ready = self.0.as_ref().is_some_and(|o| o.released.is_some() && now.saturating_duration_since(o.at) >= ENTER_AFTER);
+                if self.is_open() && !ready {
+                    return Err(Refused::EnterTooSoon);
+                }
+            }
+            Press::Button => {}
         }
         self.take_if_ok(rows, now).map(|o| o.offer)
     }
@@ -114,20 +136,27 @@ impl Pending {
     }
 }
 
-/// What the calendar answered to `add_event`, as far as Undo needs it: the id, and what the event was when it was made.
+/// The id of the event Calendar's `add_event` made, from its answer. The app answers `added` (the title), `on` and
+/// `id`, and no start; `app.act` wraps that as `{ accepted, settled, result }`. What Undo compares is read back from
+/// the calendar service ([`read_back`]), not taken from this answer.
 pub fn made_event(step: &Step, reply: &Value) -> Option<Value> {
     if (step.app, step.action) != ("calendar", "add_event") {
         return None;
     }
-    // `app.act` answers `{ accepted, settled, result: <the action's own answer> }`; the event is read as it is
-    // when there is no `result`.
     let event = reply.get("result").filter(|r| r.get("id").is_some()).unwrap_or(reply);
     let id = event.get("id")?.as_str().filter(|id| !id.is_empty())?;
-    // It is the event that was asked for: same title.
-    if event.get("title") != step.args.get("title") {
+    // It is the event that was asked for: the app says which title it stored.
+    if event.get("added") != step.args.get("title") {
         return None;
     }
-    Some(json!({ "id": id, "kept": kept(event) }))
+    Some(json!({ "id": id }))
+}
+
+/// What Undo keeps: the id [`made_event`] took and the event as the calendar service holds it, read back. `None` when
+/// what was read is not that event.
+pub fn read_back(made: &Value, stored: &Value) -> Option<Value> {
+    let id = made.get("id")?.as_str()?;
+    (stored.get("id").and_then(Value::as_str) == Some(id)).then(|| json!({ "id": id, "kept": kept(stored) }))
 }
 
 /// What of an event is compared before it is deleted: everything a person or a program could have changed.
@@ -149,6 +178,15 @@ pub enum UndoCheck {
     Changed,
     /// It is not there any more: nothing to delete.
     Gone,
+}
+
+/// The sentence for an event that is not there when Undo is pressed.
+pub const ALREADY_GONE: &str = "It was already gone.";
+
+/// Whether the calendar service said there is no such event ("No event here with id ...").
+pub fn is_gone(why: &str) -> bool {
+    let why = why.to_lowercase();
+    why.contains("no event here with id") || why.contains("already gone") || why.contains("no event with id") || why.contains("not found")
 }
 
 /// The sentence for a delete that was left because the event was changed.

@@ -212,6 +212,11 @@ const NOT_IN_WHAT: &[&str] = &[
     "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat",
     "sun", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "january", "february", "march", "april", "may",
     "june", "july", "august", "september", "october", "november", "december", "christmas", "easter", "birthday",
+    // a day in another language: it is the mind's, as "mañana" is (that one is not plain letters)
+    "demain", "hier", "hoy", "ayer", "manana", "amanha", "hoje", "ontem", "morgen", "gestern", "heute", "domani", "ieri", "oggi", "aujourdhui",
+    "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo",
+    "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag", "lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato",
+    "domenica", "segunda", "terca", "quarta", "quinta", "sexta",
     // repeating
     "every", "each", "daily", "weekly", "monthly", "yearly", "annually", "fortnightly", "biweekly", "quarterly", "recurring", "repeating", "repeat",
     "always", "often", "regularly", "hourly", "nightly", "repeatedly", "twice", "once", "thrice", "again",
@@ -238,6 +243,10 @@ const NOT_IN_AN_ENTRY: &[&str] = &[
     "call", "phone", "ring", "text", "sms", "email", "mail", "message", "dm", "whatsapp", "cancel", "delete", "remove", "move", "reschedule", "rename",
     "invitation", "details", "info", "update", "change", "edit", "share", "send", "open", "close", "lock", "mute", "unmute",
 ];
+
+/// A verb that takes "at" for its object ("look at the board"): when `{what}` ends in one and "at" follows, the "at"
+/// may belong to the verb and not to a time, so it is not taken.
+const TAKES_AT: &[&str] = &["look", "looking", "glance", "stare", "peek", "laugh", "shout", "wave", "smile", "aim", "point", "arrive", "gaze", "glare", "yell", "marvel"];
 
 /// A last word that leaves the thing unfinished ("pack for"): what comes next was meant to belong to it.
 const DANGLING: &[&str] = &["for", "to", "of", "from", "about", "the", "a", "an", "my", "your", "our", "into", "onto", "over", "under", "as", "like", "than"];
@@ -280,6 +289,9 @@ fn sentence(words: &[Word]) -> Option<Said> {
             // remind me to {what} {when}: the only split whose {what} holds no word of time.
             let mut found = Vec::new();
             for k in 4..=low.len().saturating_sub(1) {
+                if low[k] == "at" && TAKES_AT.contains(&low[k - 1]) {
+                    continue;
+                }
                 if let (true, Some(when)) = (what_ok(&refs[3..k], Kind::Reminder), parse_when(&low[k..])) {
                     found.push(Said { title: title_of(&refs[3..k]), when, minutes: None, kind: Kind::Reminder });
                 }
@@ -378,12 +390,20 @@ fn place(when: When, kind: Kind, world: &dyn World) -> Option<Slot> {
                 Clock::Exact(h, m) => Some(date.and_time(NaiveTime::from_hms_opt(h, m, 0)?)).filter(|at| *at > now),
                 Clock::Loose(h, m) => loose_on(date, h, m, now),
             })?;
+            // "at 10" at 21:30 would show tomorrow 10:00, and most people mean tonight: with no day said, a reading
+            // today, ahead and nearer than the one shown (outside 07:00 to 21:59, so never shown) is not guessed past.
+            if let (None, Clock::Loose(h, m)) = (day, clock) {
+                let nearer = [h % 12, h % 12 + 12].into_iter().filter_map(|h| NaiveTime::from_hms_opt(h, m, 0)).map(|t| today.and_time(t)).any(|t| t > now && t < at);
+                if nearer {
+                    return None;
+                }
+            }
             one(at).map(Slot::Time)
         }
     }
 }
 
-const STAMP: &str = "%Y-%m-%dT%H:%M:%S";
+const CLOCK: &str = "%H:%M";
 
 /// "Tomorrow, Fri 25 December", with the year when it is not this year's.
 fn day_words(date: NaiveDate, now: NaiveDate) -> String {
@@ -430,7 +450,7 @@ pub fn read(words: &[Word], world: &dyn World) -> Option<Answer> {
                 return None;
             }
             (
-                json!({ "title": said.title, "start": date.to_string(), "end": date.to_string(), "all_day": true }),
+                json!({ "title": said.title, "date": date.to_string(), "all_day": true }),
                 format!("{}, all day", day_words(date, now)),
                 format!("{} (all day)", day_short(date, now)),
                 "Adds an all-day event to your calendar. It is not announced.",
@@ -448,8 +468,16 @@ pub fn read(words: &[Word], world: &dyn World) -> Option<Answer> {
                 return None;
             }
             let next_day = if end.date() != start.date() { " next day" } else { "" };
+            // The Calendar app's own words (`add_event`, as `yantrik-companion`'s `calendar/via_app.rs` builds them for
+            // the service's start and end): a date, a clock, an end clock (and an end date when it runs past midnight),
+            // and how long before to announce it. That code is the companion's and this crate has no dependency on it, so
+            // the one shape is written here and `apps/calendar`'s tests make these exact steps through the app's dispatch.
+            let mut args = json!({ "title": said.title, "date": start.date().to_string(), "time": start.format(CLOCK).to_string(), "end_time": end.format(CLOCK).to_string(), "reminder_minutes": lead });
+            if end.date() != start.date() {
+                args["end_date"] = json!(end.date().to_string());
+            }
             (
-                json!({ "title": said.title, "start": start.format(STAMP).to_string(), "end": end.format(STAMP).to_string(), "reminder_minutes": lead }),
+                args,
                 format!("{}, {}{to}{next_day}", day_words(start.date(), now), start.format("%H:%M")),
                 format!("{} {}", day_short(start.date(), now), start.format("%H:%M")),
                 if said.kind == Kind::Reminder { "Adds a reminder to your calendar, announced at that time." } else { "Adds an event to your calendar, announced 10 minutes before." },

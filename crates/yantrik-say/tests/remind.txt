@@ -27,7 +27,7 @@ ok | remind me to pay the rent on january 3 at 9 am | Pay the rent | 2027-01-03T
 ok | remind me on 1 december at 9 am to renew the passport | Renew the passport | 2027-12-01T09:00:00 | reminder
 ok | remind me to take the bins out at 7 | Take the bins out | 2026-12-24T19:00:00 | reminder
 ok | remind me to take the bins out tomorrow at 7 | Take the bins out | 2026-12-25T07:00:00 | reminder
-ok | remind me to stretch at 10 | Stretch | 2026-12-25T10:00:00 | reminder
+no | remind me to stretch at 10
 ok | remind me to stretch at 11 | Stretch | 2026-12-24T11:00:00 | reminder
 ok | remind me to stretch at 12 | Stretch | 2026-12-24T12:00:00 | reminder
 ok | remind me to stretch at 12 am | Stretch | 2026-12-25T00:00:00 | reminder

@@ -83,13 +83,19 @@ fn taken(said: &str, world: &Clock) -> Option<String> {
             assert_eq!(undo[0].args, serde_json::json!({ "from": yantrik_say::MADE }), "{said}");
             let a = &s.args;
             let all_day = a["all_day"] == true;
-            let start = a["start"].as_str().unwrap().to_string();
+            // The Calendar app's own words (#1971 round 2): `date`, `time`, `end_time`, `end_date`, `all_day`,
+            // `reminder_minutes`. `start` and `end` are the service's, and the app refuses a call that has no `date`.
+            assert!(a.get("start").is_none() && a.get("end").is_none(), "{said}: the service's words, not the app's");
+            let date = a["date"].as_str().unwrap_or_else(|| panic!("{said}: no date: {a}"));
+            let start = if all_day { date.to_string() } else { format!("{date}T{}:00", a["time"].as_str().unwrap()) };
             let kind = if all_day {
+                assert!(a.get("time").is_none() && a.get("end_time").is_none() && a.get("duration_min").is_none(), "{said}: a whole day has no clock");
                 assert!(a.get("reminder_minutes").is_none(), "{said}: an all-day event is never announced");
                 "allday".to_string()
             } else {
                 let from = NaiveDateTime::parse_from_str(&start, "%Y-%m-%dT%H:%M:%S").unwrap();
-                let to = NaiveDateTime::parse_from_str(a["end"].as_str().unwrap(), "%Y-%m-%dT%H:%M:%S").unwrap();
+                let last = a.get("end_date").and_then(|d| d.as_str()).unwrap_or(date);
+                let to = NaiveDateTime::parse_from_str(&format!("{last}T{}:00", a["end_time"].as_str().unwrap()), "%Y-%m-%dT%H:%M:%S").unwrap();
                 let mins = (to - from).num_minutes();
                 match a["reminder_minutes"].as_i64().unwrap() {
                     0 => {
@@ -147,16 +153,22 @@ fn at_five_with_no_am_or_pm_is_the_next_reading_between_seven_and_ten_at_night()
         ((2026, 12, 24, 10, 0), "at 8", "2026-12-24T20:00:00"),
         ((2026, 12, 24, 10, 0), "at 9", "2026-12-24T21:00:00"),
         ((2026, 12, 24, 21, 30), "at 9", "2026-12-25T09:00:00"),
-        ((2026, 12, 24, 10, 0), "at 10", "2026-12-25T10:00:00"),
+        // 22:00 tonight is ahead and nearer than tomorrow 10:00, and is outside 07:00 to 21:59: nothing is guessed (round 2).
+        ((2026, 12, 24, 10, 0), "at 10", "none"),
         ((2026, 12, 24, 22, 30), "at 10", "2026-12-25T10:00:00"),
-        ((2026, 12, 24, 22, 30), "at 11", "2026-12-25T11:00:00"),
+        ((2026, 12, 24, 22, 30), "at 11", "none"),
+        ((2026, 12, 24, 10, 0), "at 11", "2026-12-24T11:00:00"),
+        ((2026, 12, 24, 19, 30), "at 10", "none"),
+        ((2026, 12, 24, 19, 30), "at 11", "none"),
+        ((2026, 12, 24, 21, 30), "at 10", "none"),
+        ((2026, 12, 24, 21, 30), "at 11", "none"),
         ((2026, 12, 24, 10, 0), "at 12", "2026-12-24T12:00:00"),
         ((2026, 12, 24, 13, 0), "at 12", "2026-12-25T12:00:00"),
         ((2026, 12, 24, 10, 0), "at 1", "2026-12-24T13:00:00"),
         ((2026, 12, 24, 10, 0), "at 6", "2026-12-24T18:00:00"),
-        ((2026, 12, 24, 6, 0), "at 6:30", "2026-12-24T18:30:00"),
+        ((2026, 12, 24, 6, 0), "at 6:30", "none"),
         ((2026, 12, 24, 20, 0), "at 9:59", "2026-12-24T21:59:00"),
-        ((2026, 12, 24, 20, 0), "at 10:30", "2026-12-25T10:30:00"),
+        ((2026, 12, 24, 20, 0), "at 10:30", "none"),
         // A day said: the first reading of that day.
         ((2026, 12, 24, 10, 0), "tomorrow at 5", "2026-12-25T17:00:00"),
         ((2026, 12, 24, 10, 0), "tomorrow at 8", "2026-12-25T08:00:00"),
@@ -288,4 +300,64 @@ fn what_is_kept_word_for_word_with_its_first_letter_raised() {
     assert_eq!(taken("remind me to ring the Smiths at 5", &w).unwrap(), "Ring the Smiths | 2026-12-24T17:00:00 | reminder");
     assert_eq!(taken("remind me to pick up mum\u{2019}s coat at 5", &w).unwrap(), "Pick up mum\u{2019}s coat | 2026-12-24T17:00:00 | reminder");
     assert_eq!(taken("remind me to buy ice-cream at 5", &w).unwrap(), "Buy ice-cream | 2026-12-24T17:00:00 | reminder");
+}
+
+/// "at 10" at night (#1971 round 2): when a reading outside 07:00 to 21:59 is ahead today and nearer than the one
+/// that would be shown, the person most likely means it, and nothing is guessed: the mind gets it.
+#[test]
+fn a_reading_tonight_that_is_nearer_than_the_one_shown_is_not_taken() {
+    let said = |h: u32, m: u32, line: &str| taken(line, &Clock::at(at(2026, 12, 24, h, m)));
+    for (h, m) in [(19, 30), (21, 30)] {
+        for line in ["remind me to lock up at 10", "remind me to lock up at 11", "remind me at 10 to lock up", "remind me to lock up at 10:30", "add lock up to my calendar at 10"] {
+            assert_eq!(said(h, m, line), None, "{h}:{m} {line}");
+        }
+    }
+    // A time with a day said has no "tonight" in it, and a time with am/pm or 24 hours is exactly what it says.
+    assert_eq!(said(21, 30, "remind me to lock up tomorrow at 10").as_deref(), Some("Lock up | 2026-12-25T10:00:00 | reminder"));
+    assert_eq!(said(21, 30, "remind me to lock up at 10 am").as_deref(), Some("Lock up | 2026-12-25T10:00:00 | reminder"));
+    assert_eq!(said(21, 30, "remind me to lock up at 22:00").as_deref(), Some("Lock up | 2026-12-24T22:00:00 | reminder"));
+    // Where the nearer reading is itself the one shown, or the other is not ahead, nothing changes.
+    assert_eq!(said(10, 0, "remind me to lock up at 11").as_deref(), Some("Lock up | 2026-12-24T11:00:00 | reminder"));
+    assert_eq!(said(20, 0, "remind me to lock up at 9").as_deref(), Some("Lock up | 2026-12-24T21:00:00 | reminder"));
+    assert_eq!(said(6, 0, "remind me to lock up at 5").as_deref(), Some("Lock up | 2026-12-24T17:00:00 | reminder"));
+}
+
+/// Words that are a day in another language are the mind's, as "mañana" is.
+#[test]
+fn a_word_that_is_a_day_in_another_language_is_the_minds() {
+    let world = thursday_ten();
+    for word in ["demain", "hoy", "manana", "morgen", "heute", "domani", "oggi", "lundi", "vendredi", "viernes", "lunes", "freitag", "montag", "sabado", "domingo", "amanha", "hier", "ayer"] {
+        for line in [format!("remind me to call mum {word} at 5"), format!("remind me to {word} call mum at 5"), format!("add dentist {word} to my calendar tomorrow"), format!("remind me {word} at 5 to call mum")] {
+            assert_eq!(answer(&line, &world), Answer::NotMine, "{line}");
+        }
+    }
+    assert_eq!(answer("rappeler demain at 5", &world), Answer::NotMine);
+}
+
+/// "look at 7 tomorrow": the "at" belongs to the verb, and "Look" is not what the person asked to be told.
+#[test]
+fn a_verb_that_takes_at_is_not_cut_off_from_it() {
+    let world = thursday_ten();
+    for line in ["remind me to look at 7 tomorrow", "remind me to look at 5", "remind me to glance at 5 pm", "remind me to stare at 3 tomorrow", "remind me to arrive at 5"] {
+        assert_eq!(answer(line, &world), Answer::NotMine, "{line}");
+    }
+    // The time before the verb has no such doubt.
+    assert!(taken("remind me at 7 tomorrow to look", &world).is_some());
+    assert!(taken("remind me to look tomorrow at 7", &world).is_some() || answer("remind me to look tomorrow at 7", &world) == Answer::NotMine);
+}
+
+/// The exact arguments of the Calendar app's `add_event` (round 2): the lane's steps are the app's own words, the
+/// shape `apps/calendar`'s dispatch test (`say_lane.rs`) puts through the real app, on the same Wednesday morning.
+#[test]
+fn the_steps_are_the_calendar_apps_own_arguments() {
+    let world = Clock::at(at(2026, 9, 23, 10, 0));
+    let args = |said: &str| match answer(said, &world) {
+        Answer::Confirm { steps, .. } => steps[0].args.clone(),
+        other => panic!("{said}: {other:?}"),
+    };
+    let j = |v: &str| serde_json::from_str::<serde_json::Value>(v).unwrap();
+    assert_eq!(args("remind me to call mum tomorrow at 9 am"), j(r#"{"title":"Call mum","date":"2026-09-24","time":"09:00","end_time":"09:00","reminder_minutes":0}"#));
+    assert_eq!(args("add dentist to my calendar tomorrow at 3 pm for 30 minutes"), j(r#"{"title":"Dentist","date":"2026-09-24","time":"15:00","end_time":"15:30","reminder_minutes":10}"#));
+    assert_eq!(args("add party to my calendar today at 11 pm for 2 hours"), j(r#"{"title":"Party","date":"2026-09-23","time":"23:00","end_time":"01:00","end_date":"2026-09-24","reminder_minutes":10}"#));
+    assert_eq!(args("add dentist to my calendar on friday"), j(r#"{"title":"Dentist","date":"2026-09-25","all_day":true}"#));
 }

@@ -36,6 +36,8 @@ export component ComposerField inherits Rectangle {
     callback send(string);
     // Enter with nothing typed: not a message. The desktop's own line may take it as "Add" (#1971).
     callback empty-enter();
+    // Enter let go: the desktop's line takes an Enter as Add only after one was let go since it appeared (#1971).
+    callback enter-released();
     callback escape();
 
     public function focus-input() { input.focus(); }
@@ -93,12 +95,22 @@ export component ComposerField inherits Rectangle {
                     return accept;
                 }
                 if (event.text == Key.Return && !event.modifiers.shift) {
+                    // A key held down repeats: the repeats are not presses, so one held Enter cannot add (#1971).
+                    if (event.repeat) {
+                        return accept;
+                    }
                     if (self.text != "") {
                         root.send(self.text);
                     } else {
                         root.empty-enter();
                     }
                     return accept;
+                }
+                return reject;
+            }
+            key-released(event) => {
+                if (event.text == Key.Return) {
+                    root.enter-released();
                 }
                 return reject;
             }
