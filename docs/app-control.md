@@ -837,6 +837,7 @@ publishes right now is `yos describe <name>`; whether it keeps the protocol, `yo
 | `network` | `app-network.sock` | `network-manager` | this machine's connections, Wi-Fi and firewall state |
 | `notes` | `app-notes.sock` | — | quick markdown notes kept in the notes library, not files you name |
 | `presentation` | `app-presentation.sock` | `slides` | slide decks |
+| `resident` | `app-resident.sock` | — | whether it is open and at what hour it looks; none of the day's lines |
 | `shell` | `app-shell.sock` | — | the desktop itself: screens, windows, files, opening apps, approvals |
 | `snippets` | `app-snippets.sock` | `snippet-manager` | reusable pieces of code and text |
 | `spreadsheet` | `app-spreadsheet.sock` | `ysheets`, `sheets` | a sheet of numbers and formulas, opened from and saved to CSV files |

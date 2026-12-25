@@ -145,7 +145,7 @@ pub fn declared(installed: &[DesktopEntry]) -> Vec<Declared> {
 /// entry won a name on this disk. And Blender's listing row says what it is for even where its
 /// entry is not installed. `the_compiled_in_entries_are_the_shipped_files` holds this list to the
 /// directory, the way the agent catalog holds `config/agents`.
-pub const SHIPPED_ENTRIES: [(&str, &str); 20] = [
+pub const SHIPPED_ENTRIES: [(&str, &str); 21] = [
     ("yantrik-arcade", include_str!("../../../apps/desktop-files/yantrik-arcade.desktop")),
     ("yantrik-blender", include_str!("../../../apps/desktop-files/yantrik-blender.desktop")),
     ("yantrik-calendar", include_str!("../../../apps/desktop-files/yantrik-calendar.desktop")),
@@ -159,6 +159,7 @@ pub const SHIPPED_ENTRIES: [(&str, &str); 20] = [
     ("yantrik-network-manager", include_str!("../../../apps/desktop-files/yantrik-network-manager.desktop")),
     ("yantrik-notes", include_str!("../../../apps/desktop-files/yantrik-notes.desktop")),
     ("yantrik-presentation", include_str!("../../../apps/desktop-files/yantrik-presentation.desktop")),
+    ("yantrik-resident", include_str!("../../../apps/desktop-files/yantrik-resident.desktop")),
     ("yantrik-snippet-manager", include_str!("../../../apps/desktop-files/yantrik-snippet-manager.desktop")),
     ("yantrik-spreadsheet", include_str!("../../../apps/desktop-files/yantrik-spreadsheet.desktop")),
     ("yantrik-studio", include_str!("../../../apps/desktop-files/yantrik-studio.desktop")),

@@ -219,6 +219,7 @@ pub(crate) fn rig(o: Opts) -> Rig {
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(), params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     g.health = Arc::new(Health::with_clock(clock.clone()));
     Rig { g, up, fall, clock, pi, mind, companion }

@@ -23,6 +23,8 @@ fn sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 }
 
 const DECLARES: &str = ".kind(ActionKind::";
+/// What an app writes to publish actions: its table of intents.
+const INTENTS: &str = "fn intents(";
 
 /// Today's list, frozen (#1576): `NOT_YET_DECLARED` may lose members and never gain one. Adding an id there means
 /// editing this constant, which review sees. (An app that joins the framework declares its kinds from the start.)
@@ -31,7 +33,6 @@ const FROZEN: &[&str] = &[
     "mind-desk", "music", "network", "notifications", "presentation", "shell", "snippets", "spreadsheet",
     "studio", "system-monitor", "terminal", "weather",
 ];
-
 #[test]
 fn the_list_is_a_subset_of_the_frozen_one() {
     assert_eq!(FROZEN.len(), 20, "the list as it stood when kinds landed");
@@ -50,17 +51,23 @@ fn the_list_only_shrinks() {
         assert!(!files.is_empty(), "{}: no sources found at {dir:?}", app.id);
         let declares = files.iter().any(|(_, text)| text.contains(DECLARES));
         let on_list = NOT_YET_DECLARED.contains(&app.id);
+        // An app with no action has no table whose kinds could be declared: found by its actions (a table of intents),
+        // never by its name.
+        let has_actions = files.iter().any(|(_, text)| text.contains(INTENTS));
+        // The list of apps says what the app's own table says: an app has actions when it has a table of intents.
+        // (Only for an app off the list: those are the ones the Ask me first words may name.)
+        assert!(on_list || app.has_actions == has_actions, "{}: `has_actions` in framework_apps.rs does not match its source", app.id);
         assert!(
             !(on_list && declares),
             "{} declares kinds but is still on NOT_YET_DECLARED: take it off the list (and give it a tests/kinds.rs)",
             app.id
         );
         assert!(
-            on_list || declares,
+            on_list || declares || !has_actions,
             "{} is off NOT_YET_DECLARED but declares no kind: an app joins the list only by a change to this test",
             app.id
         );
-        if !on_list {
+        if !on_list && has_actions {
             let table_test = files.iter().find(|(p, _)| p.ends_with("tests/kinds.rs"));
             assert!(
                 table_test.is_some_and(|(_, t)| t.contains("kind_problems")),
