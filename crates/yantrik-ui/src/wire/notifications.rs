@@ -414,7 +414,7 @@ fn invoke_action(weak: &slint::Weak<App>, id: &str, action_id: &str) {
         } else if !foreign {
             // Ours, and the mirror holds nothing to act on — gone, or the button is not on it.
             // The toast is already off the screen; a press that went nowhere has to be said.
-            tell_press_failed(weak, PressFailure::Gone);
+            tell_button_failed(weak, ButtonFailure::Gone);
         }
     }
     tracing::info!(id, action_id, "notification action pressed");
@@ -430,7 +430,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
     let installed = crate::apps::Catalogue::shared().get();
     let Some((surface, opens_as)) = button_route(app, &installed) else {
         tracing::warn!(app, action, "a notification button named an app this desktop does not open");
-        tell_press_failed(&ui.as_weak(), PressFailure::NotRoutable);
+        tell_button_failed(&ui.as_weak(), ButtonFailure::NotRoutable);
         return;
     };
     let address = format!("app-{surface}");
@@ -439,7 +439,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
             Some(name) => ui.invoke_launch_app(name.into()),
             None => {
                 tracing::warn!(app, action, "the app a notification button belongs to is closed and cannot be opened");
-                tell_press_failed(&ui.as_weak(), PressFailure::CannotOpen);
+                tell_button_failed(&ui.as_weak(), ButtonFailure::CannotOpen);
             }
         }
     }
@@ -458,7 +458,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
             }
             if !yantrik_app_runtime::service::is_up(&address) {
                 tracing::warn!(address, action, "the app a notification button belongs to did not open");
-                tell_press_failed(&weak, PressFailure::DidNotOpen);
+                tell_button_failed(&weak, ButtonFailure::DidNotOpen);
                 return;
             }
             SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(&address));
@@ -476,7 +476,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
                 Err(e) => {
                     tracing::warn!(address, action, error = %e.message,
                         "the app refused the action a notification button named");
-                    tell_press_failed(&weak, PressFailure::Refused);
+                    tell_button_failed(&weak, ButtonFailure::Refused);
                 }
             }
         });
@@ -485,7 +485,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
 /// A button press that could not be carried out. Each of these used to end in a
 /// `tracing::warn!` the person never saw (#1107).
 #[derive(Clone, Copy)]
-enum PressFailure {
+enum ButtonFailure {
     /// Our notification, and the mirror holds nothing to act on.
     Gone,
     /// The named app routes to no control surface.
@@ -499,21 +499,21 @@ enum PressFailure {
 }
 
 /// The desktop's own sentence for one of them — fixed words, never the app's or a mind's.
-fn press_failure_said(why: PressFailure) -> &'static str {
+fn button_failure_said(why: ButtonFailure) -> &'static str {
     match why {
-        PressFailure::Gone => "That button's notification is no longer there.",
-        PressFailure::NotRoutable => "That button's app is not one this desktop can act on.",
-        PressFailure::CannotOpen => "That button's app is closed and cannot be opened.",
-        PressFailure::DidNotOpen => "That button's app did not open in time.",
-        PressFailure::Refused => "That button's app refused the action.",
+        ButtonFailure::Gone => "That button's notification is no longer there.",
+        ButtonFailure::NotRoutable => "That button's app is not one this desktop can act on.",
+        ButtonFailure::CannotOpen => "That button's app is closed and cannot be opened.",
+        ButtonFailure::DidNotOpen => "That button's app did not open in time.",
+        ButtonFailure::Refused => "That button's app refused the action.",
     }
 }
 
 /// Say it, in a toast of the desktop's own (`toast::local`, not the store's — a failure to act
 /// is not news to keep). Any of these can be reached from a worker thread, so the raise rides
 /// into the event loop rather than touching the toast queue from here.
-fn tell_press_failed(weak: &slint::Weak<App>, why: PressFailure) {
-    let what = press_failure_said(why);
+fn tell_button_failed(weak: &slint::Weak<App>, why: ButtonFailure) {
+    let what = button_failure_said(why);
     let _ = crate::timer_census::upgrade(weak, concat!(file!(), ":", line!()), move |ui| {
         crate::wire::toast::local(&ui.as_weak(), "Yantrik", what, "", 1);
     });
@@ -1552,14 +1552,14 @@ mod tests {
     /// dead end has a sentence of the desktop's own, and reaches the toast.
     #[test]
     fn a_button_that_could_do_nothing_says_so() {
-        use super::{press_failure_said, PressFailure};
-        use PressFailure::{CannotOpen, DidNotOpen, Gone, NotRoutable, Refused};
+        use super::{button_failure_said, ButtonFailure};
+        use ButtonFailure::{CannotOpen, DidNotOpen, Gone, NotRoutable, Refused};
         for why in [Gone, NotRoutable, CannotOpen, DidNotOpen, Refused] {
-            let said = press_failure_said(why);
+            let said = button_failure_said(why);
             assert!(said.starts_with("That button's") && said.ends_with('.'), "the desktop's own words: {said}");
             assert!(!said.chars().any(char::is_control) && !said.contains('\n'), "one line: {said}");
         }
-        assert_ne!(press_failure_said(Gone), press_failure_said(Refused));
+        assert_ne!(button_failure_said(Gone), button_failure_said(Refused));
 
         // Each dead end, still logged, also says it. Before the fix each of these found the
         // `tracing::warn!` and nothing after it.
@@ -1568,7 +1568,7 @@ mod tests {
         let says_it_after = |logged: &str| {
             let at = code.find(logged).unwrap_or_else(|| panic!("logged line gone: {logged}"));
             let after: String = code[at..].chars().take(240).collect();
-            assert!(after.contains("tell_press_failed("), "{logged} is logged and left unsaid");
+            assert!(after.contains("tell_button_failed("), "{logged} is logged and left unsaid");
         };
         for logged in [
             "\"a notification button named an app this desktop does not open\"",
@@ -1581,7 +1581,7 @@ mod tests {
         // And the press that found nothing in the mirror to act on. Only that arm: the
         // locked-screen drop at the top of `invoke_action` stays silent on purpose (#203).
         let gone = code.find("} else if !foreign {").unwrap_or_else(|| panic!("invoke_action's dead-end arm is gone"));
-        assert!(code[gone..].contains("tell_press_failed(weak, PressFailure::Gone)"));
+        assert!(code[gone..].contains("tell_button_failed(weak, ButtonFailure::Gone)"));
     }
 
     /// Security review of #648, L3: model-written text must not reach a notification any way but
