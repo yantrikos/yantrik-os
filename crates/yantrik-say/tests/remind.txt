@@ -1,0 +1,145 @@
+# One line, no AI (#1971): a reminder or a calendar entry, shown first and written on Add.
+# The clock is Thursday 24 December 2026, 10:00, on a machine whose zone has no change that day.
+# `ok | sentence | Title | start | kind`: what is shown, kept word for word (first letter raised), the start, and
+# `reminder` (now, 0 minutes before), `event <minutes>` (10 minutes before) or `allday`.
+# `no | sentence`: not taken, so it goes to the mind as it does today.
+ok | remind me tomorrow at 9 to send the invoice | Send the invoice | 2026-12-25T09:00:00 | reminder
+ok | remind me to send the invoice tomorrow at 9 | Send the invoice | 2026-12-25T09:00:00 | reminder
+ok | remind me to send the invoice at 9 tomorrow | Send the invoice | 2026-12-25T09:00:00 | reminder
+ok | remind me at 9 tomorrow to send the invoice | Send the invoice | 2026-12-25T09:00:00 | reminder
+ok | remind me to call mum at 5 | Call mum | 2026-12-24T17:00:00 | reminder
+ok | remind me at 5 to call mum | Call mum | 2026-12-24T17:00:00 | reminder
+ok | remind me to call mum at 5 pm | Call mum | 2026-12-24T17:00:00 | reminder
+ok | remind me to call mum at 5:30pm | Call mum | 2026-12-24T17:30:00 | reminder
+ok | remind me to call mum at 17:00 | Call mum | 2026-12-24T17:00:00 | reminder
+ok | remind me to call mum at 5:30 pm today | Call mum | 2026-12-24T17:30:00 | reminder
+ok | remind me today at 17:45 to call mum | Call mum | 2026-12-24T17:45:00 | reminder
+ok | remind me to call mum at 5 am tomorrow | Call mum | 2026-12-25T05:00:00 | reminder
+ok | remind me to call mum in 20 minutes | Call mum | 2026-12-24T10:20:00 | reminder
+ok | remind me in 20 minutes to call mum | Call mum | 2026-12-24T10:20:00 | reminder
+ok | remind me to call mum in 2 hours | Call mum | 2026-12-24T12:00:00 | reminder
+ok | remind me in 2 hours to stretch | Stretch | 2026-12-24T12:00:00 | reminder
+ok | remind me to water the plants on friday at 8 | Water the plants | 2026-12-25T08:00:00 | reminder
+ok | remind me on friday at 8 am to water the plants | Water the plants | 2026-12-25T08:00:00 | reminder
+ok | remind me to water the plants next sunday at 10 am | Water the plants | 2026-12-27T10:00:00 | reminder
+ok | remind me to pay the rent on 3 january at 9 am | Pay the rent | 2027-01-03T09:00:00 | reminder
+ok | remind me to pay the rent on january 3 at 9 am | Pay the rent | 2027-01-03T09:00:00 | reminder
+ok | remind me on 1 december at 9 am to renew the passport | Renew the passport | 2027-12-01T09:00:00 | reminder
+ok | remind me to take the bins out at 7 | Take the bins out | 2026-12-24T19:00:00 | reminder
+ok | remind me to take the bins out tomorrow at 7 | Take the bins out | 2026-12-25T07:00:00 | reminder
+ok | remind me to stretch at 10 | Stretch | 2026-12-25T10:00:00 | reminder
+ok | remind me to stretch at 11 | Stretch | 2026-12-24T11:00:00 | reminder
+ok | remind me to stretch at 12 | Stretch | 2026-12-24T12:00:00 | reminder
+ok | remind me to stretch at 12 am | Stretch | 2026-12-25T00:00:00 | reminder
+ok | remind me to stretch at 12 pm | Stretch | 2026-12-24T12:00:00 | reminder
+ok | remind me to stretch at 1 | Stretch | 2026-12-24T13:00:00 | reminder
+ok | remind me to stretch at 6 | Stretch | 2026-12-24T18:00:00 | reminder
+ok | remind me to stretch at 9 | Stretch | 2026-12-24T21:00:00 | reminder
+ok | remind me to stretch at 10:30 | Stretch | 2026-12-24T10:30:00 | reminder
+ok | remind me to stretch at 9:59 | Stretch | 2026-12-24T21:59:00 | reminder
+ok | remind me to stretch at 10 pm | Stretch | 2026-12-24T22:00:00 | reminder
+ok | remind me to stretch at 23:30 | Stretch | 2026-12-24T23:30:00 | reminder
+ok | remind me to stretch at 00:30 | Stretch | 2026-12-25T00:30:00 | reminder
+ok | remind me to stretch on monday at 14:15 | Stretch | 2026-12-28T14:15:00 | reminder
+ok | remind me to stretch next monday at 14:15 | Stretch | 2026-12-28T14:15:00 | reminder
+ok | remind me to stretch next tuesday at 2 pm | Stretch | 2026-12-29T14:00:00 | reminder
+ok | remind me to stretch next wednesday at 2 pm | Stretch | 2026-12-30T14:00:00 | reminder
+ok | remind me to stretch next sunday at 5 | Stretch | 2026-12-27T17:00:00 | reminder
+ok | remind me to stretch on 31 december at 5 | Stretch | 2026-12-31T17:00:00 | reminder
+ok | remind me to stretch on december 31 at 5 | Stretch | 2026-12-31T17:00:00 | reminder
+ok | remind me to stretch on 24 december at 5 pm | Stretch | 2026-12-24T17:00:00 | reminder
+ok | remind me to stretch tomorrow at 5:15 am | Stretch | 2026-12-25T05:15:00 | reminder
+ok | Remind me to call mum at 5 | Call mum | 2026-12-24T17:00:00 | reminder
+ok | remind me to Call Mum at 5 | Call Mum | 2026-12-24T17:00:00 | reminder
+ok | remind me to call mum at 5. | Call mum | 2026-12-24T17:00:00 | reminder
+ok | please remind me to call mum at 5 | Call mum | 2026-12-24T17:00:00 | reminder
+ok | remind me to buy oat milk tomorrow at 9 am | Buy oat milk | 2026-12-25T09:00:00 | reminder
+ok | remind me to email the landlord about the boiler at 4 | Email the landlord about the boiler | 2026-12-24T16:00:00 | reminder
+ok | add dentist to my calendar tomorrow at 3 pm | Dentist | 2026-12-25T15:00:00 | event 60
+ok | add dentist to my calendar at 3 pm tomorrow | Dentist | 2026-12-25T15:00:00 | event 60
+ok | add dentist to my calendar tomorrow at 3 pm for 30 minutes | Dentist | 2026-12-25T15:00:00 | event 30
+ok | add dentist to my calendar tomorrow at 3 pm for 2 hours | Dentist | 2026-12-25T15:00:00 | event 120
+ok | add dentist to my calendar tomorrow at 3 pm for 1 hour | Dentist | 2026-12-25T15:00:00 | event 60
+ok | add dentist to my calendar tomorrow | Dentist | 2026-12-25 | allday
+ok | add dentist to my calendar on friday | Dentist | 2026-12-25 | allday
+ok | put dentist in my calendar on monday at 9 | Dentist | 2026-12-28T09:00:00 | event 60
+ok | add team lunch to my calendar next monday at 12:30 | Team lunch | 2026-12-28T12:30:00 | event 60
+ok | add dentist to my calendar on 3 january | Dentist | 2027-01-03 | allday
+ok | add dentist to my calendar on january 3 at 10 am for 90 minutes | Dentist | 2027-01-03T10:00:00 | event 90
+ok | add dentist to my calendar in 2 hours | Dentist | 2026-12-24T12:00:00 | event 60
+ok | add dentist to my calendar today | Dentist | 2026-12-24 | allday
+ok | add dentist to my calendar today at 5 | Dentist | 2026-12-24T17:00:00 | event 60
+ok | put the dentist in my calendar tomorrow at 9 | The dentist | 2026-12-25T09:00:00 | event 60
+no | remind me to call mum
+no | remind me to call mum tomorrow
+no | remind me tomorrow to call mum
+no | remind me to book a table for 8 tomorrow at 5
+no | remind me to call mum at 5 every day
+no | remind me to call mum every friday at 5
+no | remind me every friday at 5 to call mum
+no | remind me to call mum each morning at 9
+no | remind me to call mum at 5 and then book flights
+no | remind me to call mum at 5?
+no | remind me to call mum at 5. Then dinner.
+no | remind me to meet with Ravi at 5
+no | remind me to call Mark at 5
+no | remind me to call Will at 5
+no | remind me to call mum at 5 tomorrow at 6
+no | remind me to call mum at 25
+no | remind me to call mum at 5:75
+no | remind me to call mum at 13 pm
+no | remind me to call mum at 0 pm
+no | remind me to call mum at 5 next friday
+no | remind me to call mum on thursday at 5
+no | remind me to call mum next thursday at 5
+no | remind me to call mum next saturday at 5
+no | remind me to call mum on 29 february at 5
+no | remind me to call mum on 31 april at 5
+no | remind me to call mum on 32 january at 5
+no | remind me to call mum in 0 minutes
+no | remind me to call mum in 20 minutes at 5
+no | remind me to call mum in a while
+no | remind me to call mum soon
+no | remind me to call mum tonight
+no | remind me to call mum tomorrow morning
+no | remind me to call mum at noon
+no | remind me to call mum at midnight
+no | remind me to call mum today at 9 am
+no | remind me to call mum on 24 december at 9 am
+no | remind me to call mum at 5 on the 3rd
+no | remind me to call mum on friday the 25th at 5
+no | remind me to call mum on friday at 5 on monday
+no | remind me about mum at 5
+no | remind me that mum is coming at 5
+no | remind mum to call me at 5
+no | remind me to at 5
+no | remind me to it at 5
+no | remind me to do that tomorrow at 9
+no | remind me to call mum if she rings at 5
+no | remind me to call "mum" at 5
+no | remind me to call mum, at 5
+no | remind me to call mum at 5; also dad
+no | remind me to buy 2 lemons at 5
+no | remind me to call mum at 5 pm tomorrow or friday
+no | remind me to call mum next week at 5
+no | remind me to call mum in 2 days
+no | remind me to call mum at 5 this friday
+no | add dentist to my calendar every friday at 3 pm
+no | add dentist to my calendar tomorrow at 3 pm every week
+no | add dentist to my calendar tomorrow at 3 pm for a while
+no | add dentist to my calendar tomorrow for 2 hours
+no | add dentist to my calendar tomorrow at 3 pm for 0 minutes
+no | add dentist to my calendar tomorrow at 3 pm for 25 hours
+no | add dentist with Dana to my calendar tomorrow at 3 pm
+no | add dentist and lunch to my calendar tomorrow at 3 pm
+no | add dentist to my calendar
+no | add dentist to my calendar friday
+no | add dentist to my calendar on thursday
+no | add dentist to my calendar next friday
+no | put dentist in my calendar next friday at 3
+no | add dentist to my calendar tomorrow at 3 pm and 4 pm
+no | move dentist to my calendar tomorrow at 3 pm
+no | add dentist in my calendar tomorrow at 3 pm
+no | put dentist to my calendar tomorrow at 3 pm
+no | add dentist to the calendar tomorrow at 3 pm
+no | add dentist to my calendar tomorrow at 3 pm?

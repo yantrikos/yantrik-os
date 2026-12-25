@@ -316,14 +316,15 @@ fn every_step_the_crate_can_make_has_a_road_in_the_shell() {
 }
 
 /// A sentence with a step the shell has no road for is not started at all: nothing is done on the way
-/// to finding out. No window, no file and no move of an event has one in this step.
+/// to finding out. No window, no file and no move of an event has one in this step. (`read` is the spoken lane's:
+/// a reminder or an entry is the mind's there; only typed words get a line to confirm, `read_for`, #1971.)
 #[test]
 fn a_step_with_no_road_sends_the_whole_sentence_to_the_mind() {
     for said in ["close the calendar", "find files about the lighthouse trip", "make a folder called Receipts", "move the dentist to 30 december", "new note called Porto plans", "remind me at 5 pm to call Dana", "add lunch to my calendar tomorrow at 3 pm"] {
         assert_eq!(read(said, Arc::new(Wide), READING_BUDGET), Verdict::ToMind, "{said}");
     }
     let s = |app, action| Step { app, action, args: serde_json::json!({}) };
-    for (app, action) in [("shell", "close_window"), ("shell", "focus_window"), ("shell", "files_find"), ("shell", "files_new_folder"), ("calendar", "update_event"), ("calendar", "delete_event"), ("calendar", "add_event"), ("calendar", "delete_own_event"), ("notes", "new_note"), ("shell", "power_off"), ("email", "send"), ("notes", "set_content"), ("notes", "trash")] {
+    for (app, action) in [("shell", "close_window"), ("shell", "focus_window"), ("shell", "files_find"), ("shell", "files_new_folder"), ("calendar", "update_event"), ("calendar", "delete_event"), ("calendar", "delete_own_event"), ("notes", "new_note"), ("shell", "power_off"), ("email", "send"), ("notes", "set_content"), ("notes", "trash")] {
         assert_eq!(route(&s(app, action)), Road::None, "{app}.{action}");
     }
 }
@@ -342,10 +343,10 @@ fn the_roads() {
 
 #[test]
 fn most_sentences_are_seen_not_to_be_commands_without_reading_the_machine() {
-    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode"] {
+    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana"] {
         assert!(could_be(said, Fast.now()), "{said}");
     }
-    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "mute", "louder", "remind me at 5 pm to call Dana", "new note called Plans"] {
+    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "mute", "louder", "new note called Plans"] {
         assert!(!could_be(said, Fast.now()), "{said}");
     }
 }
@@ -458,4 +459,73 @@ fn a_spoken_add_says_what_was_heard_and_keeps_its_undo() {
     // A level or a lock has one fixed meaning: its line is as typed.
     let level = Plan { steps: vec![Step { app: "shell", action: "set_volume", args: serde_json::json!({ "level": 30 }) }], done: "Volume 30.".into(), undo: vec![] };
     assert_eq!(spoken_plan(level.clone(), "Volume thirty."), level);
+}
+
+// ── A reminder or an entry in one line, shown first and written on Add (#1971) ──
+
+fn same_desk() -> Arc<dyn World + Send + Sync> {
+    Arc::new(Fast)
+}
+
+#[test]
+fn a_line_to_confirm_is_for_typed_words_only_and_the_mind_has_every_other_way_of_saying_it() {
+    let said = "remind me tomorrow at 9 to send the invoice";
+    // Typed: shown first. Nothing is done by reading.
+    match read_for(Origin::Typed, said, same_desk(), Duration::from_secs(2)) {
+        Verdict::Confirm(offer) => {
+            assert_eq!(offer.shown, "Send the invoice \u{b7} Tomorrow, Fri 25 December, 09:00 \u{b7} Reminder");
+            assert_eq!(offer.plan.steps.len(), 1);
+            assert_eq!((offer.plan.steps[0].app, offer.plan.steps[0].action), ("calendar", "add_event"));
+            assert_eq!(offer.plan.undo.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Spoken, however sure, and every other origin: the mind's, as it is today.
+    for origin in [Origin::Spoken, Origin::Pressed(sure()), Origin::Tapped, Origin::Program, Origin::Queued] {
+        assert_eq!(read_for(origin, said, same_desk(), Duration::from_secs(2)), Verdict::ToMind, "{origin:?}");
+    }
+    // `read`, which the spoken lane uses, never makes one.
+    assert_eq!(read(said, same_desk(), Duration::from_secs(2)), Verdict::ToMind);
+    assert_eq!(read_for(Origin::Typed, "add dentist to my calendar", same_desk(), Duration::from_secs(2)), Verdict::ToMind);
+}
+
+#[test]
+fn the_shell_reads_the_shapes_of_a_reminder_and_an_entry_for_the_lane() {
+    let now = Fast.now();
+    for yes in ["remind me to call mum at 5", "add dentist to my calendar tomorrow", "put dentist in my calendar on friday"] {
+        assert!(could_be(yes, now), "{yes}");
+    }
+    for no in ["what is the weather", "remind", "tell me a story", "calendar"] {
+        assert!(!could_be(no, now), "{no}");
+    }
+}
+
+#[test]
+fn adding_to_the_calendar_and_taking_it_back_have_a_road_and_nothing_else_of_the_calendar_does() {
+    let step = |action: &'static str| Step { app: "calendar", action, args: serde_json::json!({}) };
+    assert_eq!(route(&step("add_event")), Road::AppAct);
+    assert_eq!(route(&step("delete_made_event")), Road::DeleteMadeEvent);
+    for other in ["update_event", "update_own_event", "delete_event", "delete_own_event", "list_events"] {
+        assert_eq!(route(&step(other)), Road::None, "{other}");
+    }
+}
+
+#[test]
+fn the_event_that_was_made_is_what_undo_deletes() {
+    let step = Step { app: "calendar", action: "add_event", args: serde_json::json!({ "title": "Dentist" }) };
+    let made = crate::confirm::made_event(&step, &serde_json::json!({ "result": { "id": "ev-9", "title": "Dentist" } })).unwrap();
+    let plan = Plan { steps: vec![step], done: "Added.".into(), undo: vec![Step { app: "calendar", action: "delete_made_event", args: serde_json::json!({ "from": crate::MADE }) }] };
+    let outcome = Outcome::Done { said: "Added.".into(), made: Some(made.clone()) };
+    assert_eq!(undo_for(&plan, &outcome)[0].args, made);
+    // Whatever the calendar did not answer an id for has no undo: nothing is deleted by guess.
+    assert!(undo_for(&plan, &Outcome::Done { said: "Added.".into(), made: None }).is_empty());
+}
+
+#[test]
+fn a_calendar_step_that_failed_says_so_in_the_lanes_own_words() {
+    let add = Step { app: "calendar", action: "add_event", args: serde_json::json!({}) };
+    assert_eq!(crate::failure::plain(&add, "boom: the store is locked"), "It could not be added to your calendar.");
+    let del = Step { app: "calendar", action: "delete_made_event", args: serde_json::json!({}) };
+    assert_eq!(crate::failure::plain(&del, crate::confirm::CHANGED_SINCE), crate::confirm::CHANGED_SINCE);
+    assert_eq!(crate::failure::plain(&del, "no such file"), "That event could not be taken back.");
 }
