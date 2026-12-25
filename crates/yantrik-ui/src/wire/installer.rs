@@ -1217,7 +1217,7 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
 
     let target = format!("{mount_dir}/");
     let mut child = Command::new("sudo")
-        .args(installer_unpack::rsync_args(unpacked))
+        .args(installer_unpack::rsync(unpacked))
         .args(["/", &target])
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .stdout(Stdio::piped())

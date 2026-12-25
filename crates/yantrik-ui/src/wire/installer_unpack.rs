@@ -86,11 +86,12 @@ fn unsquash_args(mount_dir: &str) -> Vec<String> {
     args
 }
 
-/// `rsync`'s arguments, all but from and to. After an unpacked image it also takes away what the live
+/// `rsync` and its arguments, all but from and to (the program too: it was once left out, and `sudo` got
+/// the arguments). After an unpacked image it also takes away what the live
 /// session removed (ext4's own lost+found is not in the image, and stays).
-pub fn rsync_args(unpacked: bool) -> Vec<String> {
+pub fn rsync(unpacked: bool) -> Vec<String> {
     let mut args: Vec<String> =
-        ["-aAXH", "--info=progress2", "--no-inc-recursive"].iter().map(|s| s.to_string()).collect();
+        ["rsync", "-aAXH", "--info=progress2", "--no-inc-recursive"].iter().map(|s| s.to_string()).collect();
     args.extend(NOT_COPIED.iter().map(|d| format!("--exclude=/{d}/*")));
     if unpacked {
         args.extend(["--delete".to_string(), "--exclude=lost+found".to_string()]);
@@ -139,7 +140,7 @@ mod tests {
     #[test]
     fn both_ways_leave_the_running_machines_folders_and_the_shared_efi_partition_alone() {
         let unsquash = unsquash_args("/mnt/x");
-        let rsync = rsync_args(true);
+        let rsync = rsync(true);
         for d in ["proc", "sys", "dev", "run", "tmp", "mnt", "live", "cdrom", "boot/efi"] {
             assert!(unsquash.contains(&format!("{d}/*")), "{d}: {unsquash:?}");
             assert!(rsync.contains(&format!("--exclude=/{d}/*")), "{d}: {rsync:?}");
@@ -149,12 +150,12 @@ mod tests {
     #[test]
     fn the_copy_is_the_old_one_and_takes_away_only_after_an_unpacked_image() {
         let old = [
-            "-aAXH", "--info=progress2", "--no-inc-recursive", "--exclude=/proc/*", "--exclude=/sys/*", "--exclude=/dev/*",
+            "rsync", "-aAXH", "--info=progress2", "--no-inc-recursive", "--exclude=/proc/*", "--exclude=/sys/*", "--exclude=/dev/*",
             "--exclude=/run/*", "--exclude=/tmp/*", "--exclude=/mnt/*", "--exclude=/live/*", "--exclude=/cdrom/*",
             "--exclude=/boot/efi/*",
         ];
-        assert_eq!(rsync_args(false), old);
-        let after = rsync_args(true);
+        assert_eq!(rsync(false), old);
+        let after = rsync(true);
         assert_eq!(&after[..old.len()], old);
         assert_eq!(&after[old.len()..], ["--delete", "--exclude=lost+found"]);
     }
