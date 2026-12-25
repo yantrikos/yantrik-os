@@ -2438,6 +2438,12 @@ mod tests {
         assert_eq!(monitor["running"], false);
         // Every app this OS ships is listed while it is closed.
         for (dir, id) in published_ids() {
+            if id == "resident" {
+                // Resident (experimental, #1946) is listed only while its switch is on: off, `open_app` does not take it.
+                let on = crate::wire::settings::resident_on();
+                assert_eq!(names.contains(&id.as_str()), on, "apps/{dir}: listed exactly when the switch is on");
+                continue;
+            }
             assert!(names.contains(&id.as_str()), "apps/{dir} publishes `{id}` and is not listed while closed");
         }
         let notes = apps.iter().find(|a| a["name"] == "notes").expect("notes is openable");
