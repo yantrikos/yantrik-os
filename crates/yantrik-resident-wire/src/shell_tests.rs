@@ -180,3 +180,48 @@ fn the_installed_resident_is_started_by_its_resolved_path_and_without_arguments(
     let (p, a) = start_for(None, PathBuf::from("/usr/bin/notes"), &["a", "b"]);
     assert_eq!((p, a), (PathBuf::from("/usr/bin/notes"), &["a", "b"][..]), "every other launch is as it was");
 }
+
+fn ev<'a>(key: &'a str, title: &'a str, start: &'a str, end: &'a str) -> GreetEvent<'a> {
+    GreetEvent { key, title, start, end, all_day: false }
+}
+
+#[test]
+fn the_greeting_says_what_the_river_says_while_an_event_is_on() {
+    let standup = ev("s", "Stand-up", "2026-12-25T10:00:00", "2026-12-25T10:30:00");
+    let g = greeting(&[standup], "2026-12-25", 617.0);
+    assert_eq!(g.says, "Stand-up is on until 10:30.", "at 10:17 it was still \"Stand-up is at 10.\"");
+    assert!(g.over.is_empty());
+    assert_eq!(g.on, vec!["s".to_string()]);
+}
+
+#[test]
+fn after_its_end_the_event_is_over_and_the_greeting_says_the_next_thing() {
+    let events = [ev("s", "Stand-up", "2026-12-25T10:00:00", "2026-12-25T10:30:00"), ev("r", "Review", "2026-12-25T11:00:00", "2026-12-25T11:45:00")];
+    let g = greeting(&events, "2026-12-25", 640.0);
+    assert_eq!(g.says, "Review is in 20 minutes.");
+    assert_eq!((g.over, g.on), (vec!["s".to_string()], vec![]));
+    // Nothing follows: the river would say "Nothing more today." only if it had read everything; the greeting has read
+    // the calendar alone, so it says nothing of its own.
+    let g = greeting(&events[..1], "2026-12-25", 640.0);
+    assert_eq!(g.says, "");
+    assert_eq!(g.over, vec!["s".to_string()]);
+}
+
+#[test]
+fn an_event_not_yet_begun_is_not_over_and_one_that_began_an_hour_ago_is_on() {
+    let plants = ev("p", "Water the plants", "2026-12-25T08:00:00", "2026-12-25T10:00:00");
+    let g = greeting(&[plants], "2026-12-25", 545.0);
+    assert_eq!(g.says, "Water the plants is on until 10:00.", "at 09:05 it said \"water the plants is at 8.\"");
+    let later = ev("l", "Lunch", "2026-12-25T12:00:00", "2026-12-25T13:00:00");
+    let g = greeting(&[later], "2026-12-25", 545.0);
+    assert!(g.over.is_empty());
+    assert_eq!(g.says, "Lunch is in 2 hours 55 minutes.");
+}
+
+#[test]
+fn an_event_that_cannot_be_read_is_never_over_and_never_dropped_into_nothing() {
+    let broken = ev("b", "Odd", "not a time", "x");
+    let g = greeting(&[broken], "2026-12-25", 600.0);
+    assert!(g.over.is_empty());
+    assert_eq!(g.says, "Part of your day could not be read.");
+}
