@@ -4942,6 +4942,7 @@ check("the run held more than one kind of a person's no", len({t[:40] for t in S
 for _text in sorted(set(SAID_NO)):
     check("the Mind's loop knows this no for the person's: %s" % " ".join(_text.split())[60:140],
           plain_loop.no_of(_text) == plain_loop.PERSON_NO, _text[:300])
+    check("and it ends without a word about another way", "files_new_file" not in _text, _text[-300:])
 
 print()
 if failures:

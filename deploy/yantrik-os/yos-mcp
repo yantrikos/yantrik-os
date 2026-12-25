@@ -522,6 +522,7 @@ def os_describe_text(dirs=None):
 # `os_act`'s description and at the end of the refusal of a command from a conversation that has read
 # private state, from this one place. The names are the shell's own `files_*` actions; a test in
 # yantrik-ui fails when one is renamed. Not said for a web address or a hand-off: they are not files.
+NO_COMMAND_NEEDED = "For files you need no command. "
 FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
               "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
               "files_list, files_go. A command is for what these cannot do.")
@@ -2389,7 +2390,7 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
             "asked about every time, whatever the mode and whatever this conversation was allowed "
             "before: not a fault. If the person says no, do not look for another route to the "
             "same address or the same data — another command, a script, a sub-agent or the "
-            "browser is the same route. For files you need no command. %s" % (saw, app, action, FILES_DOOR))
+            "browser is the same route. %s%s" % (saw, app, action, NO_COMMAND_NEEDED, FILES_DOOR))
 
 
 def private_card_line(app, action, args=None, purpose=""):
@@ -3083,7 +3084,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             "the person could not be asked about %s.%s, and from a conversation that has read "
             "private state it is never run unasked, so nothing was run: %s. Do not look for "
             "another route to the same effect: tell them what you wanted to do and let them decide.%s"
-            % (app, action, err, " For files you need no command. " + FILES_DOOR if (app, action) in COMMANDS else "")), None
+            % (app, action, err, " " + NO_COMMAND_NEEDED + FILES_DOOR if (app, action) in COMMANDS else "")), None
     if request is None:
         return False, (
             "%s.%s is graded %s, above this session's %s ceiling, so it needs the person at the "
@@ -3424,6 +3425,9 @@ def _guard_act(args, wire=None):
         return None, join(unreadable, join(asked_anyway, message)), None, grant
     # What the person answered comes first, why they were asked after it: the Mind's loop knows a no of the person by
     # these first words and keeps it for the whole request (`no_of` in harnesses/lib/plain_loop.py; #1956).
+    if " and said no. " in message:
+        # After a no, no word about another way to the same end.
+        asked_anyway = asked_anyway.split(NO_COMMAND_NEEDED)[0].rstrip()
     return join(message, join(asked_anyway, unreadable)), None, None, None
 
 
