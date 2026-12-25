@@ -111,8 +111,18 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     } else {
         doing.to_string()
     };
-    if r.contains("no card could be raised") || r.contains("no approval") {
+    // The bridge's own words (`yos-mcp`), by what happened, before any word in them that means something else: a card that
+    // was never shown is not a no, and "private state" in a refusal is a conversation that read some, not Private mode.
+    if r.contains("grant could not be spent") {
+        format!("Your yes could not be used, so it didn\u{2019}t {doing}.")
+    } else if r.contains("could not be asked") || r.contains("no card could be raised") || r.contains("no approval") {
         format!("Couldn\u{2019}t ask you, so it didn\u{2019}t {doing}.")
+    } else if r.contains("did not say which request") {
+        format!("The desktop didn\u{2019}t confirm the question, so it didn\u{2019}t {doing}.")
+    } else if r.contains("the desktop stopped answering") {
+        format!("The desktop stopped answering, so it didn\u{2019}t {doing}.")
+    } else if r.contains("is in plan mode") {
+        format!("Plan mode is on, so it didn\u{2019}t {doing}.")
     } else if r.contains("denied") || r.contains("declined") || r.contains("said no") || r.contains("not allowed") {
         format!("You said no, so it didn\u{2019}t {doing}.")
     } else if r.contains("expired")
@@ -302,6 +312,40 @@ mod tests {
         assert_eq!(refused_step(&no, "act", "browser.go"), "You said no, so it didn\u{2019}t open a web page.");
         let silent = format!("REFUSED — nothing was run. refused: the person at the machine was asked to allow browser.go and did not answer within 120s.{private}");
         assert_eq!(refused_step(&silent, "act", "browser.go"), "Nobody answered in time, so it didn\u{2019}t open a web page.");
+    }
+
+    /// Every sentence the bridge (`deploy/yantrik-os/yos-mcp`: `ask_the_person`, `decide`, and `run_tool` for a grant that
+    /// could not be spent) can answer an act with, for `browser.go`, and the line the person reads for it. A refusal is
+    /// never said as something it was not: the person did not say no to a card that was never shown, and Private mode is
+    /// not on because a conversation read private state.
+    #[test]
+    fn each_sentence_the_bridge_can_answer_with_is_the_line_it_should_be() {
+        const DOING: &str = "open a web page";
+        let line = |what: &str| format!("{what}, so it didn\u{2019}t {DOING}.");
+        let asked_no = "the person at the machine was asked to allow browser.go and said no. Nothing was run and nothing was changed. This is an answer, not an error: do not ask again and do not look for another route to the same effect. Say what you were going to do and leave it with them.";
+        let not_asked = |why: &str| format!("the person could not be asked about browser.go, and from a conversation that has read private state it is never run unasked, so nothing was run: {why}. Do not look for another route to the same effect: tell them what you wanted to do and let them decide.");
+        let cases: Vec<(&str, String, String)> = vec![
+            ("said no", asked_no.into(), line("You said no")),
+            ("said no, after a private read", format!("{asked_no} This conversation has already read private state (notes)."), line("You said no")),
+            ("did not answer", "the person at the machine was asked to allow browser.go and did not answer within 120s, so nothing was run. They were probably away from the keyboard. Tell them what you were trying to do; they can ask you to try it again.".into(), line("Nobody answered in time")),
+            ("grant already spent", "the grant for browser.go had already been spent, so nothing was run. A grant covers one action once; ask again if it still needs doing.".into(), line("The permission had already been used")),
+            ("grant could not be spent", "the person allowed browser.go, but the grant could not be spent: the arguments differ from what they were shown. Nothing was run. Tell them it did not go through.".into(), line("Your yes could not be used")),
+            ("the desktop stopped answering", "the person was shown a card asking them to allow browser.go, and then the desktop stopped answering: it stopped answering. It was asked again every 2s for 120s and never replied. Nothing was run here. They may have allowed it; this bridge cannot tell, and it will not run it on a guess.".into(), line("The desktop stopped answering")),
+            ("no request id", "the desktop was asked to put an approval card up for browser.go and did not say which request it was, so there is nothing to wait on. Nothing was run.".into(), line("The desktop didn\u{2019}t confirm the question")),
+            ("address could not be shown", "the person could not be asked about opening this address, so nothing was opened: the address is too long for a card. Tell them what you wanted to open and let them decide; a shorter address may be one a card can show.".into(), line("Couldn\u{2019}t ask you")),
+            ("could not be asked, from a private read", not_asked("approvals are off"), line("Couldn\u{2019}t ask you")),
+            ("could not be asked, a card was refused", not_asked("the desktop denied the card"), line("Couldn\u{2019}t ask you")),
+            ("no card raised in a private conversation", "the desktop (mode auto) raised no card, so the person could not be asked about browser.go \u{2014} and from a conversation that has read private state it is never run unasked. Nothing was run. Its shell predates the rule that asks in every mode; it needs an update.".into(), line("Couldn\u{2019}t ask you")),
+            ("above the session's ceiling, and no card", "browser.go is graded sensitive, above this session's standard ceiling, so it needs the person at the machine to allow it \u{2014} and they could not be asked: no screen. Nothing was run and nothing was changed. Tell them what you were trying to do and let them decide.".into(), line("Couldn\u{2019}t ask you")),
+            ("the machine's ceiling", "browser.go is graded dangerous, and this machine does not allow callers like this past standard (`tool_permission`, on the AI page in Settings). The person was NOT asked, because nothing they could answer would let it run.".into(), line("It wasn\u{2019}t allowed")),
+            ("plan mode", "the desktop is in plan mode, so browser.go was NOT run and nothing on this machine was changed. This is a setting, not a failure. They switch the mode from the chip in the status bar.".into(), line("Plan mode is on")),
+            ("a grade this OS does not define", "browser.go is graded None, which is not a level this OS defines. Refusing.".into(), line("It wasn\u{2019}t allowed")),
+        ];
+        for (what, said, shown) in cases {
+            for wrapped in [said.clone(), format!("REFUSED \u{2014} nothing was run. refused: {said}")] {
+                assert_eq!(refusal_sentence(&wrapped, DOING), shown, "{what}: {wrapped}");
+            }
+        }
     }
 
     #[test]
