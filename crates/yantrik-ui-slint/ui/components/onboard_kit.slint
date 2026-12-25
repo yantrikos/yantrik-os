@@ -53,6 +53,11 @@ export component OnboardField inherits Rectangle {
     in property <string> error: "";
     // Said under the field in the quiet colour when there is no error: what the value is for.
     in property <string> hint: "";
+    // Keep the placeholder showing while the empty field has the cursor, for a field whose
+    // placeholder is the question ("Your city") and not an example to clear away.
+    in property <bool> placeholder-when-focused: false;
+    // What a screen reader says for the field; its label or placeholder when empty.
+    in property <string> accessible-name: "";
     // Typed into by the person, as opposed to changed by a binding. The installer uses it to
     // stop deriving a username once the person has written their own.
     callback edited(string);
@@ -93,7 +98,7 @@ export component OnboardField inherits Rectangle {
             }
 
             // Placeholder text
-            if root.value == "" && !field-input.has-focus : Text {
+            if root.value == "" && (root.placeholder-when-focused || !field-input.has-focus) : Text {
                 x: 16px;
                 width: parent.width - 32px;
                 height: parent.height;
@@ -114,6 +119,8 @@ export component OnboardField inherits Rectangle {
                 font-size: Theme.fs-body;
                 vertical-alignment: center;
                 single-line: true;
+                accessible-label: root.accessible-name != "" ? root.accessible-name
+                    : root.label != "" ? root.label : root.placeholder;
                 input-type: root.is-password && !root.reveal ? InputType.password : InputType.text;
                 selection-background-color: Theme.accent.transparentize(60%);
                 edited => { root.edited(self.text); }
