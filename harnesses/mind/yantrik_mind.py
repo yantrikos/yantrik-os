@@ -121,7 +121,6 @@ def system_text() -> str:
         "Your tools act on this same machine. For what the next lines do not name, describe the app (os_describe) before acting on it; "
         "os_apps says which there are. Act on what is there.\n- "
         + EVERYDAY_LINE + "\n- " + DAY_AND_NOTES + "\n" + OPEN_RULE + "\n" + DATE_RULE + "\n- " + FILES_LINE + "\n" + REMINDER_RULE + "\n" + DESKTOP_RULES,
-        WORK_RULES,
         MEMORY_RULES,
     ])
 
