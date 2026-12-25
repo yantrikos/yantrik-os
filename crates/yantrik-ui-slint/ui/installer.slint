@@ -1252,7 +1252,7 @@ export component InstallerScreen inherits Rectangle {
                             SummaryRow { label: "Computer name"; value: root.hostname; }
                             SummaryRow {
                                 label: "Encryption";
-                                value: root.encrypt ? "On — your password unlocks the disk at start" : "Off";
+                                value: root.encrypt ? "On, with your password" : "Off";
                             }
                             HorizontalLayout {
                                 spacing: Theme.sp-3;
@@ -1285,14 +1285,14 @@ export component InstallerScreen inherits Rectangle {
                             HorizontalLayout {
                                 spacing: Theme.sp-3;
                                 Text {
-                                    text: "Thinking";
+                                    text: "Assistant";
                                     width: 130px;
                                     color: Theme.text-dim;
                                     font-size: Theme.fs-body;
                                     vertical-alignment: center;
                                 }
                                 Text {
-                                    text: root.ai-choice != "" ? root.ai-choice : "Not chosen yet; asked at first start";
+                                    text: root.ai-choice != "" ? root.ai-choice : "You choose when it starts";
                                     horizontal-stretch: 1;
                                     color: root.ai-choice != "" ? Theme.text-primary : Theme.text-secondary;
                                     font-size: Theme.fs-body;
