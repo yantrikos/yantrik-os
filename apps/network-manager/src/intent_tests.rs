@@ -20,7 +20,7 @@ fn the_six_actions_are_published_as_they_were() {
     let actions = app.describe()["actions"].as_array().cloned().unwrap_or_default();
     let find = |name: &str| actions.iter().find(|a| a["name"] == json!(name)).cloned().unwrap_or_else(|| panic!("no {name}"));
     let names: Vec<String> = actions.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
-    let own: Vec<&str> = names.iter().map(String::as_str).filter(|n| !["launch", "present", "present_to_person"].contains(n)).collect();
+    let own: Vec<&str> = names.iter().map(String::as_str).filter(|n| !["launch", "present"].contains(n)).collect();
     assert_eq!(own, ["refresh", "wifi_scan", "wifi_connect", "wifi_disconnect", "wifi_forget", "wifi_radio"]);
     for (name, grade, settles, params) in [
         ("refresh", "standard", "on return", json!([])),

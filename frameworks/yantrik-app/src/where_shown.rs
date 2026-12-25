@@ -7,6 +7,8 @@
 //! already holds: how many windows the process has open, and whether it is drawn for a Mind
 //! (`for_mind`: the launch marker, or a display the shell records as a Mind's).
 //!
+//! `person` only means a window is open on their desktop: it may be minimised or covered.
+//!
 //! The fact is added to every `app.describe`, and to the reply of every action that opens,
 //! shows or launches ([`stamps`]). The shell's `open_app` answers with the same word, from its own
 //! look at the compositors (`mind_landing::Place::shown`).
@@ -17,7 +19,7 @@ use serde_json::Value;
 pub const KEY: &str = "shown";
 
 /// What a windowless instance's open says, so a Mind does not report a picture nobody can see.
-pub const NOT_SHOWN: &str = "loaded, not shown: no window of this app is open. Call present_to_person to show it on the person's screen";
+pub const NOT_SHOWN: &str = "loaded, not shown: no window of this app is open. If the person asked to see it, use the shell's `show_to_person`";
 
 /// Where the window is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +77,18 @@ pub fn stamps(action: &str) -> bool {
         || action.starts_with("show_app")
 }
 
+/// [`stamps`] for the surface `app_id`: the shell's own process is never stamped (its `open_app`
+/// says `shown` itself, from the compositors, and what it describes is no window of an app).
+pub fn stamps_for(app_id: &str, action: &str) -> bool {
+    app_id != "shell" && stamps(action)
+}
+
 /// Add `shown` to a describe answer or an action's reply (and, for no window, what to do next).
-pub fn stamp(reply: &mut Value) {
-    stamp_as(reply, now());
+/// Not for the shell's own process, which answers for itself.
+pub fn stamp_for(app_id: &str, reply: &mut Value) {
+    if app_id != "shell" {
+        stamp_as(reply, now());
+    }
 }
 
 fn stamp_as(reply: &mut Value, at: Where) {
@@ -117,8 +128,32 @@ mod tests {
     }
 
     #[test]
+    fn the_shells_own_process_is_left_out_of_the_stamp() {
+        // The shell answers `shown` itself, from its look at the compositors (`open_app`), and a
+        // describe of it is not about a window of an app: the framework stamped `person` over both.
+        let mut shell = json!({ "shown": "mind-view" });
+        stamp_for("shell", &mut shell);
+        assert_eq!(shell["shown"], "mind-view", "the shell's own word stands");
+        let mut described = json!({ "state": {} });
+        stamp_for("shell", &mut described);
+        assert!(described.get("shown").is_none(), "describe shell carries no stamp");
+        assert!(!stamps_for("shell", "open_app"));
+        assert!(stamps_for("notes", "open"));
+        let mut app = json!({});
+        stamp_for("notes", &mut app);
+        assert!(app.get("shown").is_some());
+    }
+
+    #[test]
+    fn no_text_sends_a_mind_to_a_second_way_to_the_screen_or_says_the_screen_is_seen() {
+        assert!(!NOT_SHOWN.contains("present_to_person"));
+        assert!(NOT_SHOWN.contains("show_to_person"));
+        assert!(!NOT_SHOWN.contains("on the person's screen"));
+    }
+
+    #[test]
     fn launch_like_actions_are_stamped_and_others_are_not() {
-        for a in ["open", "open_file", "present", "present_to_person", "launch", "show", "open_message"] {
+        for a in ["open", "open_file", "present", "launch", "show", "open_message"] {
             assert!(stamps(a), "{a}");
         }
         for a in ["rename", "delete", "set_zoom", "show_date"] {

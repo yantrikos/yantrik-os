@@ -4925,17 +4925,18 @@ with tempfile.TemporaryDirectory() as _d:
 # -- Saying where the window is, so "Done" is not read as "visible" (#1129) --------------------------
 _text = " ".join(_mod.BY_NAME["os_describe"]["description"].split())
 check("os_describe teaches `shown` and that Done is not visible",
-      "`shown:`" in _text and "`nowhere`" in _text and "present_to_person" in _text
+      "`shown:`" in _text and "`nowhere`" in _text and "show_to_person" in _text
+      and "present_to_person" not in _text and "on the person's screen" not in _text
       and "only says the command ran" in _text, _text)
 _text = " ".join(_mod.BY_NAME["os_act"]["description"].split())
 check("os_act says `shown` is whether the person can see it",
       "`shown:`" in _text and "not \"Done\"" in _text, _text)
 _out = io.StringIO()
 with contextlib.redirect_stdout(_out):
-    _yos.print_shown({"shown": "nowhere", "shown_note": "loaded, not shown: call present_to_person"})
+    _yos.print_shown({"shown": "nowhere", "shown_note": "loaded, not shown: use show_to_person"})
     _yos.print_shown({"shown": "person"})
 check("yos prints shown and the note for a windowless open",
-      _out.getvalue().splitlines() == ["shown: nowhere", "loaded, not shown: call present_to_person",
+      _out.getvalue().splitlines() == ["shown: nowhere", "loaded, not shown: use show_to_person",
                                        "shown: person"], _out.getvalue())
 
 print()

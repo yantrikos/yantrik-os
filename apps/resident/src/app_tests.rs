@@ -239,7 +239,7 @@ fn it_reads_no_file_opens_no_socket_and_draws_no_example_day() {
 #[test]
 fn it_has_no_action_at_all_which_is_why_it_has_no_kinds_to_declare() {
     let d = TestApp::<Resident>::start().describe();
-    let none = d["actions"].as_array().map_or(true, |a| a.iter().all(|x| matches!(x["name"].as_str(), Some("present" | "present_to_person" | "launch")) || x["shell_only"] == true));
+    let none = d["actions"].as_array().map_or(true, |a| a.iter().all(|x| matches!(x["name"].as_str(), Some("present" | "launch")) || x["shell_only"] == true));
     assert!(none, "an action would need a kind (and Resident off NOT_YET_DECLARED): {}", d["actions"]);
 }
 
