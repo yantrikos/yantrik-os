@@ -80,7 +80,7 @@ fn nothing_is_said_of_a_whole_calendar_only() {
     let now = Desk.now();
     let e = Desk.events().unwrap();
     assert_eq!(day_words(d(25), now, &e, false), None);
-    assert_eq!(day_words(d(28), now, &e, false).unwrap(), "Monday 28 December:\n10:00 Team sync\n14:00 Team sync");
+    assert_eq!(day_words(d(28), now, &e, false).unwrap(), "Monday 28 December:\n10:00 Team sync\n14:00 Team sync\nSome entries could not be read.");
 }
 
 /// An event is on every day it covers, at every turn of month and year, and says so.
