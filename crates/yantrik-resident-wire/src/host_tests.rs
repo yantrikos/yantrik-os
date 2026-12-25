@@ -8,7 +8,7 @@ fn recs() -> Records {
         events: Source::Read(vec![EventRec::timed("Standup", 540.0, 555.0)]),
         promises: Source::Read(vec![PromiseRec { text: "Send the plan".into(), due: 500.0, done: false }]),
         mail: Source::Read(vec![]),
-        made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 630.0 }]),
+        made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 630.0, ..MadeRec::default() }]),
     }
 }
 
@@ -105,7 +105,7 @@ fn only_the_latest_two_days_are_remembered() {
     let mut seqs = vec![];
     for i in 0..4u64 {
         let mut r = recs();
-        r.made = Source::Read(vec![MadeRec { what: format!("m{i}"), at: 630.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: format!("m{i}"), at: 630.0, ..MadeRec::default() }]);
         let line = h.offer(i * 100, Guard::Open, &build(&r, 600.0 + i as f32, Guard::Open)).unwrap();
         let Heard::Day(f) = heard(&line) else { panic!() };
         seqs.push((f.seq, f.opens[0]));
@@ -118,7 +118,7 @@ fn only_the_latest_two_days_are_remembered() {
 #[test]
 fn more_than_two_hundred_knots_keep_the_nearest_to_now_and_say_so() {
     let mut r = recs();
-    r.made = Source::Read((0..450).map(|i| MadeRec { what: format!("m{i}"), at: i as f32 * 3.0 }).collect());
+    r.made = Source::Read((0..450).map(|i| MadeRec { what: format!("m{i}"), at: i as f32 * 3.0, ..MadeRec::default() }).collect());
     let b = build(&r, 600.0, Guard::Open);
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &b).unwrap();
@@ -135,7 +135,7 @@ fn more_than_two_hundred_knots_keep_the_nearest_to_now_and_say_so() {
 fn a_line_that_would_pass_the_bound_loses_its_farthest_knots_until_it_fits() {
     let mut r = recs();
     let long = "日".repeat(2000); // 200 characters is 600 bytes
-    r.made = Source::Read((0..190).map(|i| MadeRec { what: format!("{long}{i}"), at: i as f32 * 7.0 }).collect());
+    r.made = Source::Read((0..190).map(|i| MadeRec { what: format!("{long}{i}"), at: i as f32 * 7.0, ..MadeRec::default() }).collect());
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
     assert!(line.len() <= MAX_LINE, "{}", line.len());

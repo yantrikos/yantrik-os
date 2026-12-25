@@ -16,6 +16,10 @@ pub const BAND: f32 = 0.5;
 pub const MAX_LINE_CHARS: usize = 200;
 /// A quarter of an hour with this much in it is full.
 pub const FULL: f32 = 4.0;
+/// Acts of one kind this close together (minutes, one after the next) are one knot.
+pub const GROUP_MINUTES: f32 = 5.0;
+/// The short name under a knot in the picture.
+pub const NAME_CHARS: usize = 40;
 
 /// How an event sits in today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +56,28 @@ pub struct PromiseRec { pub text: String, pub due: f32, pub done: bool }
 pub struct MailRec { pub subject: String, pub at: f32 }
 /// What a mind made or changed today, from a receipt.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MadeRec { pub what: String, pub at: f32 }
+#[derive(Default)]
+pub struct MadeRec {
+    /// The sentence for one of them: "Stand-up was added to your calendar."
+    pub what: String,
+    pub at: f32,
+    /// What kind of act, and who did it: those of one group within [`GROUP_MINUTES`] of each other are one knot. Empty:
+    /// never grouped.
+    pub group: String,
+    /// The sentence for several, with `{N}` where the number goes, said as a word ("Four things were added to ...").
+    pub many: String,
+    /// The object's own name, said when the knot is chosen.
+    pub label: String,
+}
+
+/// What the picture and the eye's sentence need of a knot beyond its line: its short name, when it ends, and what is said
+/// only when it is chosen. One for each of the day's moments, in the same order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    pub name: String,
+    pub end: Option<f32>,
+    pub more: String,
+}
 
 /// A source: what it held, or that it could not be read (never left out in silence).
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +104,8 @@ pub struct Built {
     pub day: Day,
     /// One line for each of `day.moments`, in the same order.
     pub lines: Vec<String>,
+    /// More about each of `day.moments`, in the same order.
+    pub notes: Vec<Note>,
     /// Where each of `day.moments` came from, in the same order.
     pub origins: Vec<Origin>,
     /// What could not be read, as sentences for the person.
@@ -104,6 +131,49 @@ pub fn tidy(text: &str, max: usize) -> String {
     cut
 }
 
+/// Indexes into `made` (already in time order) grouped: acts of one non-empty group, each within [`GROUP_MINUTES`] of the
+/// one before it, are one cluster; everything else stands alone. In order of the first of each.
+fn clusters(made: &[(usize, &MadeRec)]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut open: Vec<(String, usize)> = Vec::new(); // group -> index into `out`
+    for (k, (_, m)) in made.iter().enumerate() {
+        let joined = (!m.group.is_empty())
+            .then(|| open.iter().find(|(g, i)| *g == m.group && m.at - made[*out[*i].last().expect("not empty")].1.at <= GROUP_MINUTES).map(|(_, i)| *i))
+            .flatten();
+        match joined {
+            Some(i) => out[i].push(k),
+            None => {
+                out.push(vec![k]);
+                if !m.group.is_empty() {
+                    open.retain(|(g, _)| *g != m.group);
+                    open.push((m.group.clone(), out.len() - 1));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A count as a word for small numbers: "four"; digits past twelve.
+pub fn number(n: usize) -> String {
+    const WORDS: [&str; 13] = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+    WORDS.get(n).map_or_else(|| n.to_string(), |w| w.to_string())
+}
+
+fn capital(w: &str) -> String {
+    let mut c = w.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+}
+
+/// "A, B and C." for what was named; nothing when nothing was.
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("{one}."),
+        [init @ .., last] => format!("{} and {last}.", init.join(", ")),
+    }
+}
+
 fn inside(m: f32) -> bool {
     (0.0..DAY_END).contains(&m)
 }
@@ -113,12 +183,12 @@ const DAY_END: f32 = 1440.0;
 pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     let mut day = Day { now, flow: [0.0; 96], moments: Vec::new() };
     match guard {
-        Guard::Locked => return Built { day, lines: vec![], origins: vec![], unreadable: vec![], summary: String::new() },
-        Guard::Private => return Built { day, lines: vec![], origins: vec![], unreadable: vec![], summary: "Private mode is on.".into() },
+        Guard::Locked => return Built { day, lines: vec![], notes: vec![], origins: vec![], unreadable: vec![], summary: String::new() },
+        Guard::Private => return Built { day, lines: vec![], notes: vec![], origins: vec![], unreadable: vec![], summary: "Private mode is on.".into() },
         Guard::Open => {}
     }
     let mut counts = [0.0f32; 96];
-    let mut knots: Vec<(Moment, String, Origin)> = Vec::new();
+    let mut knots: Vec<(Moment, String, Origin, Note)> = Vec::new();
     let mut unreadable = Vec::new();
     let mut bump = |from: f32, to: f32, weight: f32| {
         let a = (from / 15.0) as usize;
@@ -137,7 +207,9 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
                     Span::Carried => (BAND, format!("{title}, began before today, until {}.", clock(e.end))),
                 };
                 bump(e.start, e.end, weight);
-                knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, words, Origin::Event(i)));
+                let end = (e.span == Span::Timed).then_some(e.end);
+                let note = Note { name: tidy(&e.title, NAME_CHARS), end, more: String::new() };
+                knots.push((Moment { at: e.start, kind: Kind::Meeting, waits: false }, words, Origin::Event(i), note));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your calendar just now.".to_string()),
@@ -148,7 +220,8 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
                 bump(p.due, p.due, WEIGHT);
                 let waits = !p.done && p.due <= now;
                 let state = if p.done { "done" } else if waits { "still waiting" } else { "not yet due" };
-                knots.push((Moment { at: p.due, kind: Kind::Promise, waits }, format!("{}, due {}, {}.", tidy(&p.text, MAX_LINE_CHARS), clock(p.due), state), Origin::Promise(i)));
+                let note = Note { name: tidy(&p.text, NAME_CHARS), ..Note::default() };
+                knots.push((Moment { at: p.due, kind: Kind::Promise, waits }, format!("{}, due {}, {}.", tidy(&p.text, MAX_LINE_CHARS), clock(p.due), state), Origin::Promise(i), note));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your promises just now.".to_string()),
@@ -157,16 +230,30 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
         Source::Read(v) => {
             for (i, m) in v.iter().enumerate().filter(|(_, m)| inside(m.at)) {
                 bump(m.at, m.at, WEIGHT);
-                knots.push((Moment { at: m.at, kind: Kind::Mail, waits: false }, format!("{}. {}", clock(m.at), tidy(&m.subject, MAX_LINE_CHARS)), Origin::Mail(i)));
+                let note = Note { name: tidy(&m.subject, NAME_CHARS), ..Note::default() };
+                knots.push((Moment { at: m.at, kind: Kind::Mail, waits: false }, tidy(&m.subject, MAX_LINE_CHARS), Origin::Mail(i), note));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read your mail just now.".to_string()),
     }
     match &records.made {
         Source::Read(v) => {
-            for (i, m) in v.iter().enumerate().filter(|(_, m)| inside(m.at)) {
-                bump(m.at, m.at, WEIGHT);
-                knots.push((Moment { at: m.at, kind: Kind::Made, waits: false }, format!("{}. {}", clock(m.at), tidy(&m.what, MAX_LINE_CHARS)), Origin::Made(i)));
+            let mut made: Vec<(usize, &MadeRec)> = v.iter().enumerate().filter(|(_, m)| inside(m.at)).collect();
+            made.sort_by(|a, b| a.1.at.total_cmp(&b.1.at));
+            for cluster in clusters(&made) {
+                let (first, rec) = made[cluster[0]];
+                for k in &cluster {
+                    bump(made[*k].1.at, made[*k].1.at, WEIGHT);
+                }
+                let (words, more) = if cluster.len() == 1 {
+                    (rec.what.clone(), String::new())
+                } else {
+                    let names: Vec<&str> = cluster.iter().map(|k| made[*k].1.label.as_str()).filter(|l| !l.trim().is_empty()).collect();
+                    (rec.many.replace("{N}", &capital(&number(cluster.len()))).replace("{n}", &number(cluster.len())), join_names(&names))
+                };
+                let name = if rec.label.trim().is_empty() { words.clone() } else { rec.label.clone() };
+                let note = Note { name: tidy(&name, NAME_CHARS), end: None, more: tidy(&more, MAX_LINE_CHARS) };
+                knots.push((Moment { at: rec.at, kind: Kind::Made, waits: false }, words, Origin::Made(first), note));
             }
         }
         Source::Unreadable => unreadable.push("I cannot read what was made today just now.".to_string()),
@@ -183,12 +270,14 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     };
     let mut origins = Vec::with_capacity(knots.len());
     let mut lines = Vec::with_capacity(knots.len());
-    for (moment, line, origin) in knots {
+    let mut notes = Vec::with_capacity(knots.len());
+    for (moment, line, origin, note) in knots {
         day.moments.push(moment);
         lines.push(tidy(&line, MAX_LINE_CHARS));
         origins.push(origin);
+        notes.push(note);
     }
-    Built { day, lines, origins, unreadable, summary }
+    Built { day, lines, notes, origins, unreadable, summary }
 }
 
 #[cfg(test)]
@@ -198,7 +287,7 @@ mod tests {
     #[test]
     fn every_knot_says_which_record_it_came_from_in_the_same_order() {
         let mut r = none();
-        r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0 }, MadeRec { what: "mid".into(), at: 500.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0, ..MadeRec::default() }, MadeRec { what: "mid".into(), at: 500.0, ..MadeRec::default() }]);
         r.events = Source::Read(vec![EventRec::timed("early", 60.0, 90.0)]);
         r.promises = Source::Read(vec![PromiseRec { text: "p".into(), due: 700.0, done: false }]);
         let b = build(&r, 1000.0, Guard::Open);
@@ -254,10 +343,10 @@ mod tests {
     #[test]
     fn what_a_mind_made_is_made() {
         let mut r = none();
-        r.made = Source::Read(vec![MadeRec { what: "Added the dentist to your calendar".into(), at: 630.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: "Added the dentist to your calendar".into(), at: 630.0, ..MadeRec::default() }]);
         let b = build(&r, 700.0, Guard::Open);
         assert_eq!(b.day.moments[0].kind, Kind::Made);
-        assert_eq!(b.lines[0], "10:30. Added the dentist to your calendar");
+        assert_eq!(b.lines[0], "Added the dentist to your calendar", "the time is not said twice");
     }
 
     #[test]
@@ -277,7 +366,7 @@ mod tests {
             PromiseRec { text: "a".into(), due: 541.0, done: true },
             PromiseRec { text: "b".into(), due: 545.0, done: true },
         ]);
-        r.made = Source::Read(vec![MadeRec { what: "x".into(), at: 550.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: "x".into(), at: 550.0, ..MadeRec::default() }]);
         // An event spans quarters 40 and 41 (10:00 to 10:30 is 40 and 41).
         r.events = Source::Read(vec![EventRec::timed("e", 600.0, 630.0)]);
         let f = build(&r, 700.0, Guard::Open).day.flow;
@@ -291,7 +380,7 @@ mod tests {
     #[test]
     fn flow_never_passes_one() {
         let mut r = none();
-        r.made = Source::Read((0..9).map(|i| MadeRec { what: format!("m{i}"), at: 600.0 + i as f32 }).collect());
+        r.made = Source::Read((0..9).map(|i| MadeRec { what: format!("m{i}"), at: 600.0 + i as f32, ..MadeRec::default() }).collect());
         assert_eq!(build(&r, 700.0, Guard::Open).day.flow[40], 1.0);
     }
 
@@ -322,7 +411,7 @@ mod tests {
     #[test]
     fn moments_are_in_time_order_and_lines_match() {
         let mut r = none();
-        r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: "late".into(), at: 900.0, ..MadeRec::default() }]);
         r.events = Source::Read(vec![EventRec::timed("early", 60.0, 90.0)]);
         let b = build(&r, 1000.0, Guard::Open);
         assert_eq!(b.day.moments[0].at, 60.0);
@@ -332,7 +421,7 @@ mod tests {
     #[test]
     fn a_record_outside_the_day_is_not_drawn() {
         let mut r = none();
-        r.made = Source::Read(vec![MadeRec { what: "x".into(), at: -5.0 }, MadeRec { what: "y".into(), at: 1440.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: "x".into(), at: -5.0, ..MadeRec::default() }, MadeRec { what: "y".into(), at: 1440.0, ..MadeRec::default() }]);
         assert!(build(&r, 600.0, Guard::Open).day.moments.is_empty());
     }
 
@@ -361,6 +450,64 @@ mod tests {
         assert_ne!(b.summary, "Nothing on record for today yet.");
     }
 
+    fn made(what: &str, at: f32, group: &str, label: &str) -> MadeRec {
+        MadeRec { what: what.into(), at, group: group.into(), many: format!("{{N}} things were {group}."), label: label.into() }
+    }
+
+    #[test]
+    fn several_of_one_kind_within_five_minutes_are_one_knot_and_each_is_named_when_chosen() {
+        let mut r = none();
+        r.made = Source::Read(vec![
+            made("A was added.", 600.0, "added", "A"),
+            made("B was added.", 603.0, "added", "B"),
+            made("C was added.", 607.0, "added", "C"),
+            made("D was added.", 611.0, "added", "D"),
+        ]);
+        let b = build(&r, 700.0, Guard::Open);
+        assert_eq!(b.day.moments.len(), 1);
+        assert_eq!(b.lines[0], "Four things were added.");
+        assert_eq!(b.notes[0].more, "A, B, C and D.");
+        assert_eq!(b.day.moments[0].at, 600.0);
+        assert_eq!(b.origins[0], Origin::Made(0));
+    }
+
+    #[test]
+    fn a_gap_of_more_than_five_minutes_or_another_kind_starts_another_knot() {
+        let mut r = none();
+        r.made = Source::Read(vec![
+            made("A was added.", 600.0, "added", "A"),
+            made("B was added.", 606.0, "added", "B"),
+            made("N was changed.", 607.0, "changed", "N"),
+            made("odd", 608.0, "", ""),
+            made("odd", 609.0, "", ""),
+        ]);
+        let b = build(&r, 700.0, Guard::Open);
+        assert_eq!(b.day.moments.len(), 5, "no two of these go together: {:?}", b.lines);
+        assert_eq!(b.lines[0], "A was added.");
+    }
+
+    #[test]
+    fn a_lone_act_keeps_its_own_sentence_and_names_nothing_more() {
+        let mut r = none();
+        r.made = Source::Read(vec![made("Stand-up was added to your calendar.", 600.0, "added", "Stand-up")]);
+        let b = build(&r, 700.0, Guard::Open);
+        assert_eq!(b.lines[0], "Stand-up was added to your calendar.");
+        assert_eq!(b.notes[0].more, "");
+        assert_eq!(b.notes[0].name, "Stand-up");
+    }
+
+    #[test]
+    fn a_timed_event_keeps_its_end_for_the_eye_to_know_what_is_on() {
+        let mut r = none();
+        r.events = Source::Read(vec![EventRec::timed("Lunch with Priya", 780.0, 840.0), EventRec::all_day("Offsite")]);
+        let b = build(&r, 700.0, Guard::Open);
+        let lunch = b.lines.iter().position(|l| l == "Lunch with Priya, 13:00 to 14:00.").unwrap();
+        assert_eq!(b.notes[lunch].end, Some(840.0));
+        assert_eq!(b.notes[lunch].name, "Lunch with Priya");
+        let off = b.lines.iter().position(|l| l.starts_with("Offsite")).unwrap();
+        assert_eq!(b.notes[off].end, None, "a band is not 'on' at an hour");
+    }
+
     #[test]
     fn a_line_is_one_line_of_at_most_two_hundred_characters() {
         assert_eq!(tidy("a\nb\r\nc\td\u{7}e\u{85}f", 200), "a b  c d e f");
@@ -372,7 +519,7 @@ mod tests {
         assert_eq!(tidy(&"é".repeat(200), 200).chars().count(), 200, "exactly the cap is kept whole");
         let mut r = none();
         r.events = Source::Read(vec![EventRec::timed(&format!("Line\nbreak {long}"), 540.0, 555.0)]);
-        r.made = Source::Read(vec![MadeRec { what: format!("a\u{1b}[31m{long}"), at: 600.0 }]);
+        r.made = Source::Read(vec![MadeRec { what: format!("a\u{1b}[31m{long}"), at: 600.0, ..MadeRec::default() }]);
         let b = build(&r, 700.0, Guard::Open);
         for l in &b.lines {
             assert!(l.chars().count() <= 200 && !l.chars().any(char::is_control), "{l:?}");

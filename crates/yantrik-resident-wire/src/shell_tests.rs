@@ -78,8 +78,8 @@ fn a_promise_the_agenda_only_inferred_is_left_out_as_told_rs_leaves_it_out() {
 
 #[test]
 fn receipts_through_the_checked_read_say_when_they_cannot_be_read_and_an_unwritten_ledger_is_empty() {
-    let f = |n: &u32| Some(MadeRec { what: format!("n{n}"), at: *n as f32 });
-    assert_eq!(made_source(Ledger::Read(vec![1u32, 2]), f), Source::Read(vec![MadeRec { what: "n1".into(), at: 1.0 }, MadeRec { what: "n2".into(), at: 2.0 }]));
+    let f = |n: &u32| Some(MadeRec { what: format!("n{n}"), at: *n as f32, ..MadeRec::default() });
+    assert_eq!(made_source(Ledger::Read(vec![1u32, 2]), f), Source::Read(vec![MadeRec { what: "n1".into(), at: 1.0, ..MadeRec::default() }, MadeRec { what: "n2".into(), at: 2.0, ..MadeRec::default() }]));
     assert_eq!(made_source(Ledger::Absent::<u32>, f), Source::Read(vec![]), "a ledger never written is nothing made");
     assert_eq!(made_source(Ledger::Unreadable::<u32>, f), Source::Unreadable, "a file that cannot be read is said, not read as empty");
 }
@@ -125,7 +125,7 @@ fn a_promise_with_a_due_time_today_is_a_knot_that_is_not_done() {
 fn a_receipt_that_is_done_today_is_made_and_its_words_come_from_the_receipt() {
     let midnight = 1_000_000;
     let m = made_rec("Calendar", "create_event", "Dentist", midnight + 630 * 60, midnight).unwrap();
-    assert_eq!(m, MadeRec { what: "Calendar: create event, Dentist".into(), at: 630.0 });
+    assert_eq!(m, MadeRec { what: "Calendar: create event, Dentist".into(), at: 630.0, ..MadeRec::default() });
     let bare = made_rec("notes", "append_note", "", midnight + 60, midnight).unwrap();
     assert_eq!(bare.what, "Notes: append note");
     assert_eq!(made_rec("a", "b", "", midnight - 1, midnight), None);

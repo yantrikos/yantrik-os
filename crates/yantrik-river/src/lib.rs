@@ -6,6 +6,7 @@
 
 const TAU: f32 = std::f32::consts::TAU;
 pub mod record;
+pub mod words;
 
 const STRANDS: f32 = 5.0;
 /// The number of grains to a pixel the light is measured for: 60,000 on 1280 by 800.
