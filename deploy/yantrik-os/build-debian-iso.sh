@@ -720,10 +720,8 @@ sudo chmod +x "$ROOTFS/opt/yantrik/bin/"*
 # the kernel raises them on exec whoever runs it, the service hands them back before it serves,
 # and no other binary in bin/ carries any. mksquashfs keeps xattrs and yantrik-install.sh copies
 # with rsync -X, so they survive into the image and onto the disk.
-sudo setcap cap_sys_admin,cap_net_admin=ep "$ROOTFS/opt/yantrik/bin/perception-service" \
-    || fail "setcap failed on perception-service"
-sudo getcap "$ROOTFS/opt/yantrik/bin/perception-service" | grep -q cap_sys_admin \
-    || fail "perception-service carries no file capabilities after setcap - the image would ship it blind"
+# Set below, after the folder has changed owner for the last time: the kernel takes a file's
+# capabilities away with its owner, and set here they never reached an image (25 Dec 2026).
 
 # The session's own furniture: compositor config, theme, fonts, desktop entries. `yantrik-session`
 # installs these into the person's session at every login. The image used to leave them out and
@@ -1189,6 +1187,12 @@ sudo chown -R 1000:1000 "$ROOTFS/home/yantrik"
 # (crates/yantrik-ui/src/wire/installer_ownership.rs; yantrik-lockdown for yantrik-install.sh).
 # Change this line and that migration together.
 sudo chown -R 1000:1000 "$ROOTFS/opt/yantrik"
+
+# perception-service's two capabilities (why: where bin/ is put into the image, above).
+sudo setcap cap_sys_admin,cap_net_admin=ep "$ROOTFS/opt/yantrik/bin/perception-service" \
+    || fail "setcap failed on perception-service"
+sudo getcap "$ROOTFS/opt/yantrik/bin/perception-service" | grep -q cap_sys_admin \
+    || fail "perception-service carries no file capabilities after setcap - the image would ship it blind"
 
 ok "labwc + foot configured"
 
