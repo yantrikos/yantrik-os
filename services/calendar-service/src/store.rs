@@ -162,6 +162,11 @@ impl EventStore {
             .map_err(|e| failed(format!("Cannot create {}: {e}", self.dir.display())))?;
         let data = serde_json::to_string_pretty(event)
             .map_err(|e| failed(format!("Failed to serialize event: {e}")))?;
+        // The store reads back no file over the limit (`read_event`): an entry that long would be said ok and then be in no list. It is
+        // refused here, in words the person can use, and what was stored before is left as it was.
+        if data.len() as u64 > MAX_EVENT_BYTES {
+            return Err(bad_request("This entry is too long to save. Shorten its notes."));
+        }
         // Temp file and rename, never a write in place: these files are a person's calendar,
         // and an in-place write interrupted by a crash or a full disk leaves half an event
         // where the whole one used to be. A rename either happens or does not, and the old

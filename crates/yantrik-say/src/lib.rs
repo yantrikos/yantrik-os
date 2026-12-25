@@ -269,7 +269,18 @@ fn clash(words: &[words::Word], world: &dyn World) -> bool {
 /// Whether what the calendar lists for `from..=to` is all there is: nothing in the store that could not be read, no event that
 /// repeats, and, with a Google account, those days pulled lately. "Yes", "nothing" and "next" are said of this only.
 pub(crate) fn whole_over(world: &dyn World, from: NaiveDate, to: NaiveDate) -> bool {
-    world.calendar_whole() && world.days_pulled(from, to)
+    whole_state(world, from, to) == Whole::Yes
+}
+
+/// [`whole_over`], and why not: what could not be read is said first, then Google days that were not asked lately.
+pub(crate) fn whole_state(world: &dyn World, from: NaiveDate, to: NaiveDate) -> Whole {
+    if !world.calendar_whole() {
+        Whole::Unread
+    } else if !world.days_pulled(from, to) {
+        Whole::NotChecked
+    } else {
+        Whole::Yes
+    }
 }
 
 /// Every way a sentence may be said, for the shell's quick look at whether a sentence has the shape of any command.
@@ -655,8 +666,10 @@ pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: i
         return (whole == Whole::Yes).then(|| format!("{day}: nothing in your calendar."));
     }
     let mut lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
-    if whole != Whole::Yes {
-        lines.push(NOT_WHOLE.into());
+    match whole {
+        Whole::Yes => {}
+        Whole::Unread => lines.push(NOT_WHOLE.into()),
+        Whole::NotChecked => lines.push(NOT_CHECKED.into()),
     }
     Some(format!("{day}:\n{}", lines.join("\n")))
 }

@@ -79,9 +79,17 @@ pub fn follow_pages<T>(
     mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, Option<String>), String>,
     max_pages: usize,
 ) -> Result<(Vec<T>, bool), String> {
-    let (first, _next) = page(None)?;
-    let _ = max_pages;
-    Ok((first, true))
+    let mut all = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..max_pages {
+        let (mut got, next) = page(token.as_deref())?;
+        all.append(&mut got);
+        match next {
+            None => return Ok((all, true)),
+            Some(t) => token = Some(t),
+        }
+    }
+    Ok((all, false))
 }
 
 /// Where the windows are kept.

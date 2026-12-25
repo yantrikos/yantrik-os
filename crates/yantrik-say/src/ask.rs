@@ -126,7 +126,7 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
             let events = world.events()?;
             Answer::Tell(format!(
                 "{}\n{FROM_CALENDAR}",
-                crate::day_words(date, now, &events, crate::whole_over(world, date, date))?
+                crate::day_words(date, now, &events, crate::whole_state(world, date, date))?
             ))
         }
         Ask::Week => {
@@ -144,7 +144,8 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
                 day = day.succ_opt()?;
             }
             // Every day of the week is asked of: "nothing" needs them all read, and a listing says when it may be short.
-            let whole = crate::whole_over(world, today, to);
+            let state = crate::whole_state(world, today, to);
+            let whole = state == crate::Whole::Yes;
             if days.is_empty() {
                 // "Nothing" is said of a whole calendar only.
                 if !whole {
@@ -162,8 +163,10 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
                 let each: Vec<String> = on.iter().map(|e| week_item(e, day)).collect();
                 lines.push(format!("{}: {}", label(day, today), each.join(", ")));
             }
-            if !whole {
-                lines.push(crate::NOT_WHOLE.into());
+            match state {
+                crate::Whole::Yes => {}
+                crate::Whole::Unread => lines.push(crate::NOT_WHOLE.into()),
+                crate::Whole::NotChecked => lines.push(crate::NOT_CHECKED.into()),
             }
             tell(&lines, FROM_CALENDAR)
         }
