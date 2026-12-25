@@ -7,7 +7,7 @@
 //! a press that is let go within [`TAP_MS`] starts at the release as before, and a hold starts at the key
 //! going down (after [`TAP_MS`], when it is known not to be a tap) and ends at the release.
 
-/// A key let go within this long is a press ("press, then talk"); held longer, it is held.
+/// A key still down after this long opens the microphone; one let go before opens it at the release.
 pub const TAP_MS: u32 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +38,8 @@ pub enum Do {
     Wait,
     /// Listen: `held`, until the key comes up; else until quiet.
     Start { held: bool },
-    /// The key came up after a listening began with it down. Under [`TAP_MS`] (the wait ran out a little before the
-    /// compositor's clock did) it was a tap, and `heard::step` lets it go on until quiet.
+    /// The key came up after a listening began with it down. Under `heard::SHORT_PRESS_MS` it was a slow press, "press,
+    /// then talk", and `heard::step` lets the listening go on until quiet.
     End { held_ms: u32 },
 }
 
@@ -120,7 +120,8 @@ mod tests {
         // Under the length `heard` calls a hold, so the listening goes on until quiet.
         use yantrik_say::heard::{step as listen, Key, Listen};
         assert_eq!(listen(Listen::Held, Key::Up { held_ms: 290 }, false), (Listen::UntilQuiet, None));
-        assert_eq!(TAP_MS, yantrik_say::heard::SHORT_PRESS_MS);
+        // The microphone opens before it is known whether this is a sentence or a slow press.
+        assert!(TAP_MS < yantrik_say::heard::SHORT_PRESS_MS);
     }
 
     #[test]

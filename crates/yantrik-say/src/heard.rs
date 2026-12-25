@@ -54,8 +54,10 @@ pub fn nothing_heard_said(ended: Ended) -> &'static str {
     }
 }
 
-/// A press shorter than this is a tap: listen until speech ends, as before, and it is never sure.
-pub const SHORT_PRESS_MS: u32 = 300;
+/// A press shorter than this is "press, then talk": listen until speech ends, as before, and it is never sure. Longer
+/// than a natural unhurried press of three keys (about half a second), and shorter than anyone says a sentence. The
+/// microphone opens earlier than this (`shortcut::hold::TAP_MS`), so a hold loses nothing by it.
+pub const SHORT_PRESS_MS: u32 = 700;
 
 pub const NOT_READY: &str = "I wasn’t ready to listen yet. Hold the key again.";
 
@@ -135,7 +137,7 @@ pub struct Listened {
 }
 
 impl Listened {
-    /// One whole utterance: the key was held (300 ms or more) and let go, there was quiet after the
+    /// One whole utterance: the key was held ([`SHORT_PRESS_MS`] or more) and let go, there was quiet after the
     /// microphone opened and before the first word, and this machine played no sound. Anything else is not
     /// whole and goes to the mind.
     pub fn whole(&self) -> bool {
@@ -178,6 +180,8 @@ pub enum Key {
 pub fn listen_for(key: Key) -> Listen {
     match key {
         Key::Down => Listen::Held,
+        // Let go in the moment between the last look and this one: `step` ends it at once.
+        Key::Up { held_ms } if held_ms >= SHORT_PRESS_MS => Listen::Held,
         Key::Up { .. } | Key::Unseen => Listen::UntilQuiet,
     }
 }

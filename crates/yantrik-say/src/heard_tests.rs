@@ -80,8 +80,8 @@ fn whole_means_held_let_go_quiet_before_the_first_word_and_no_sound() {
     assert!(Listened { quiet_before_ms: Some(5000), ..l() }.whole());
     // 2. The key is held, not pressed once.
     assert!(!Listened { held_ms: None, ..l() }.whole(), "the shell did not see the key held");
-    assert!(!Listened { held_ms: Some(299), ..l() }.whole(), "a short press is never sure");
-    assert!(Listened { held_ms: Some(300), ..l() }.whole());
+    assert!(!Listened { held_ms: Some(699), ..l() }.whole(), "a short press is never sure");
+    assert!(Listened { held_ms: Some(700), ..l() }.whole());
     for ended in [Ended::Quiet, Ended::Cap, Ended::Cancel, Ended::InputClosed] {
         assert!(!Listened { ended, ..l() }.whole(), "{ended:?}");
     }
@@ -98,9 +98,9 @@ fn a_press_listens_while_held_and_stops_at_the_release() {
     assert_eq!(step(Listen::Held, Key::Down, false), (Listen::Held, None));
     assert_eq!(step(Listen::Held, Key::Up { held_ms: 1500 }, false), (Listen::Held, Some(Ended::Released)));
     assert_eq!(step(Listen::Held, Key::Up { held_ms: 1500 }, true), (Listen::Held, Some(Ended::Released)));
-    assert_eq!(step(Listen::Held, Key::Up { held_ms: 300 }, false), (Listen::Held, Some(Ended::Released)));
+    assert_eq!(step(Listen::Held, Key::Up { held_ms: 700 }, false), (Listen::Held, Some(Ended::Released)));
     // A short press is what it is today: listen until speech ends, and that is never whole.
-    assert_eq!(step(Listen::Held, Key::Up { held_ms: 299 }, false), (Listen::UntilQuiet, None));
+    assert_eq!(step(Listen::Held, Key::Up { held_ms: 699 }, false), (Listen::UntilQuiet, None));
     assert_eq!(step(Listen::Held, Key::Up { held_ms: 120 }, true), (Listen::UntilQuiet, Some(Ended::Quiet)));
     assert_eq!(step(Listen::UntilQuiet, Key::Up { held_ms: 120 }, false), (Listen::UntilQuiet, None));
     assert_eq!(step(Listen::UntilQuiet, Key::Down, true), (Listen::UntilQuiet, Some(Ended::Quiet)));
@@ -109,6 +109,8 @@ fn a_press_listens_while_held_and_stops_at_the_release() {
     assert_eq!(step(Listen::UntilQuiet, Key::Unseen, true), (Listen::UntilQuiet, Some(Ended::Quiet)));
     assert_eq!(listen_for(Key::Unseen), Listen::UntilQuiet);
     assert_eq!(listen_for(Key::Down), Listen::Held);
+    assert_eq!(listen_for(Key::Up { held_ms: 700 }), Listen::Held, "over already: step ends it at once");
+    assert_eq!(listen_for(Key::Up { held_ms: 450 }), Listen::UntilQuiet, "press, then talk");
     for held_ms in [0, 150, 299] {
         let l = Listened { held_ms: Some(held_ms), ended: Ended::Quiet, ..clean_hold() };
         assert!(!l.whole());
@@ -125,7 +127,7 @@ fn quiet_before_the_first_word_is_counted_in_frames_of_the_detector() {
     assert_eq!(quiet_before(Some(7)), Some(700));
     assert_eq!(FRAME_MS, 100);
     assert_eq!(MIN_QUIET_BEFORE_MS, 200);
-    assert_eq!(SHORT_PRESS_MS, 300);
+    assert_eq!(SHORT_PRESS_MS, 700);
 }
 
 // ---- the rows the collection script writes, and what the bar has to separate ----
@@ -161,8 +163,8 @@ fn a_row_of_the_table_is_read_and_a_row_of_nothing_heard_is_apart() {
 /// Held, spoken into and let go while the speech model loaded: the microphone does not open afterwards.
 #[test]
 fn a_hold_let_go_before_the_microphone_was_open_does_not_listen() {
-    assert!(let_go_before_open(Key::Up { held_ms: 300 }) && let_go_before_open(Key::Up { held_ms: 5000 }));
-    for key in [Key::Down, Key::Unseen, Key::Up { held_ms: 299 }] {
+    assert!(let_go_before_open(Key::Up { held_ms: 700 }) && let_go_before_open(Key::Up { held_ms: 5000 }));
+    for key in [Key::Down, Key::Unseen, Key::Up { held_ms: 699 }] {
         assert!(!let_go_before_open(key), "{key:?}");
     }
 }

@@ -69,7 +69,8 @@ fn press(weak: &slint::Weak<App>, key: Key) {
             super::from_shortcut(key);
             ui.invoke_voice_hotkey_pressed();
         } else if key == Key::Down && ui.get_voice_state() == super::TRANSCRIBING {
-            // They are about to say a sentence nobody hears: tell them, once per hold.
+            // They are about to say a sentence nobody hears: tell them, once per hold, where they see it.
+            super::come_forward();
             crate::streaming::say(weak, None, "desktop", "I’m still writing down the last one. Hold the key again in a moment.");
         }
     }

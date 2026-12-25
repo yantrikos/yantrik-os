@@ -70,6 +70,16 @@ fn hide(ui: &App) {
     ui.set_voice_transcribed("".into());
 }
 
+/// The key works from inside any app, and the sign that the microphone is on is in the Lens: behind that app nobody
+/// saw it (541, 25 December). As Super+K comes forward. Off the UI thread: it starts a process.
+fn come_forward() {
+    std::thread::spawn(|| {
+        if let Err(why) = crate::windows::raise_shell() {
+            tracing::warn!(reason = %why, "the voice key was pressed, but the Lens could not come in front");
+        }
+    });
+}
+
 pub fn cancel(ui: &App) {
     disarm();
     hide(ui);
@@ -98,13 +108,7 @@ impl Voice {
         ui.set_lens_chat_mode(true);
         ui.set_lens_open(true);
         if via == yantrik_say::heard::Via::Shortcut {
-            // The key works from inside any app, and the sign that the microphone is on is in the Lens: behind
-            // that app nobody saw it (541, 25 December). As Super+K comes forward. Off this thread: a process.
-            std::thread::spawn(|| {
-                if let Err(why) = crate::windows::raise_shell() {
-                    tracing::warn!(reason = %why, "listening, but the Lens could not come in front");
-                }
-            });
+            come_forward();
         }
         if crate::private_mode::is_on() {
             crate::streaming::say(&weak, None, "desktop", "Voice is off in Private mode.");
@@ -717,7 +721,7 @@ mod tests {
         let src = include_str!("voice.rs").split("
 mod tests {").next().unwrap();
         let press = &src[src.find("pub fn press(").unwrap()..];
-        let raise = press.find("crate::windows::raise_shell()").expect("the shell comes forward");
+        let raise = press.find("come_forward();").expect("the shell comes forward");
         assert!(press[..raise].contains("if via == yantrik_say::heard::Via::Shortcut {"));
         assert!(raise < press.find("private_mode::is_on()").unwrap(), "what is said in Private mode is seen too");
         assert!(raise < press.find("recognize(").unwrap());
