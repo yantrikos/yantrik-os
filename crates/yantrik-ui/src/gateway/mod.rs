@@ -225,6 +225,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
         params_refused: Arc::new(yantrik_gateway::refused_store::Remembered::with_state(refused_path())),
         health: Default::default(),
         holds: Arc::new(yantrik_gateway::hold::Holds::with_state(day_path())),
+        ahead: Default::default(),
     });
     if GATEWAY.set(gateway.clone()).is_ok() {
         let _ = std::thread::Builder::new().name("model-gateway".into()).spawn(move || gateway.serve(listener));

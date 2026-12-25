@@ -75,6 +75,7 @@ impl Provider {
                 params_refused: Default::default(),
                 health: Default::default(),
                 holds: Default::default(),
+                ahead: Default::default(),
             },
             token,
         )

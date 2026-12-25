@@ -102,6 +102,7 @@ fn rig_sharing(lane: Option<&'static str>, fall: bool, cloud: Sharing) -> Rig {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     Rig { gateway, upstream, companion }
 }
@@ -229,6 +230,7 @@ fn resent(model: &str, extra: Value, steps: Vec<(u16, String, Option<u64>)>, hom
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     let mut body = json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
     for (k, v) in extra.as_object().unwrap() {
