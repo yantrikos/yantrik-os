@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use yantrik_resident_wire::host::{Handed, Outbox};
 use yantrik_resident_wire::reader::{Dropped, Frame, Heard};
+use yantrik_river::record::unread_of;
 use yantrik_river::words::{eye_sentence, Seen};
 use yantrik_river::{Day, Eye, River};
 
@@ -111,6 +112,8 @@ pub struct Model {
     awaiting_live: bool,
     /// The app's own signal says Private mode is on (the framework's word): no day is taken, whatever the shell says.
     own_private: bool,
+    /// The shell closed the pipe: nobody will write again, so nothing is waited for.
+    pipe_closed: bool,
     out: Outbox,
     began: Instant,
     idle: f32,
@@ -149,6 +152,7 @@ impl Model {
             focus_seen: false,
             awaiting_live: false,
             own_private: false,
+            pipe_closed: false,
             out: Outbox::new(),
             began: Instant::now(),
             idle: 0.0,
@@ -228,7 +232,7 @@ impl Model {
             Heard::Live => {
                 self.awaiting_live = false;
                 if self.link == Link::Private && !self.own_private {
-                    self.link = Link::Waiting;
+                    self.link = self.after_private();
                 }
             }
             Heard::Day(f) => {
@@ -249,7 +253,10 @@ impl Model {
                 self.awaiting_live = true;
             }
             Heard::Dropped(why) => self.notice = why.words().to_string(),
-            Heard::Closed => self.link = Link::Closed,
+            Heard::Closed => {
+                self.pipe_closed = true;
+                self.link = if self.link == Link::Private { Link::Private } else { Link::Closed };
+            }
         }
         self.dirty = true;
     }
@@ -262,9 +269,14 @@ impl Model {
         if on {
             self.hide();
         } else if self.link == Link::Private && !self.awaiting_live {
-            self.link = Link::Waiting;
+            self.link = self.after_private();
             self.dirty = true;
         }
+    }
+
+    /// Where Private mode leaves the app: waiting for a day, or, when nobody will write again, closed.
+    fn after_private(&self) -> Link {
+        if self.pipe_closed { Link::Closed } else { Link::Waiting }
     }
 
     /// Nothing of the person is kept: not the day, not a chosen knot, not a sentence.
@@ -561,9 +573,17 @@ impl Model {
             .moments
             .iter()
             .enumerate()
-            .map(|(i, m)| Seen { at: m.at, end: f.ends.get(i).copied().flatten(), kind: m.kind, name: f.names.get(i).map_or("", String::as_str), line: &f.lines[i] })
+            .map(|(i, m)| Seen {
+                at: m.at,
+                end: f.ends.get(i).copied().flatten(),
+                kind: m.kind,
+                name: f.names.get(i).map_or("", String::as_str),
+                line: &f.lines[i],
+                carried: f.carried.get(i).copied().unwrap_or(false),
+                waits: m.waits,
+            })
             .collect();
-        let said = eye_sentence(&seen, f.day.now, self.eye_at);
+        let said = eye_sentence(&seen, f.day.now, self.eye_at, unread_of(&f.unreadable));
         if said.is_empty() { f.summary.clone() } else { said }
     }
 

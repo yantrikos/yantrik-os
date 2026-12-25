@@ -563,3 +563,49 @@ fn when_the_shell_said_private_the_end_is_its_live_and_the_apps_own_signal_alone
     m.heard(Heard::Live);
     assert_eq!(m.link(), Link::Waiting);
 }
+
+#[test]
+fn the_eye_never_reads_nothing_inside_the_hours_of_an_event_that_began_yesterday() {
+    let (mut m, _) = model();
+    let mut f = frame(5, 600.0, &[(0.0, Kind::Meeting, false, "Night shift, began before today, until 14:00.")]);
+    f.names = vec!["Night shift".into()];
+    f.ends = vec![Some(840.0)];
+    f.carried = vec![true];
+    m.heard(Heard::Day(f));
+    assert_eq!(m.words().sentence, "Night shift, until 14:00.");
+}
+
+#[test]
+fn the_eye_says_an_all_day_event_a_waiting_promise_and_a_calendar_it_could_not_read() {
+    let (mut m, _) = model();
+    m.heard(Heard::Day(frame(5, 600.0, &[(0.0, Kind::Meeting, false, "Offsite, all day.")])));
+    assert_eq!(m.words().sentence, "Offsite, all day.");
+    m.heard(Heard::Day(frame(6, 600.0, &[(500.0, Kind::Promise, true, "Send the plan, due 08:20, still waiting.")])));
+    assert_eq!(m.words().sentence, "Still waiting: Send the plan.");
+    let mut f = frame(7, 600.0, &[]);
+    f.unreadable = vec![yantrik_river::record::CALENDAR_UNREADABLE.to_string()];
+    m.heard(Heard::Day(f));
+    assert_eq!(m.words().sentence, "Your calendar could not be read.");
+    let mut f = frame(8, 600.0, &[(500.0, Kind::Made, false, "The note \"n\" was made.")]);
+    f.unreadable = vec!["One event could not be read.".to_string()];
+    m.heard(Heard::Day(f));
+    assert_eq!(m.words().sentence, "Part of your day could not be read.");
+}
+
+#[test]
+fn private_on_and_off_after_the_pipe_closed_is_still_a_closed_pipe_not_a_wait() {
+    let (mut m, _) = live();
+    m.heard(Heard::Closed);
+    m.privacy(true);
+    assert_eq!(m.link(), Link::Private);
+    m.privacy(false);
+    assert_eq!(m.link(), Link::Closed);
+    assert_ne!(m.words().sentence, "Waiting for the desktop to send your day.");
+    assert_eq!(m.words().sentence, "The desktop closed the connection before it sent your day.");
+    // The same when the shell said it, and its `live` ended it.
+    let (mut m, _) = live();
+    m.heard(Heard::Private);
+    m.heard(Heard::Closed);
+    m.heard(Heard::Live);
+    assert_eq!(m.link(), Link::Closed);
+}
