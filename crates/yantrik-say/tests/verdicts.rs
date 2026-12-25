@@ -30,7 +30,13 @@ impl World for Desk {
         Some(if title == "Shopping list" { "# Shopping list\n\n- [ ] bread\n- [x] eggs\n".into() } else { String::new() })
     }
     fn events(&self) -> Option<Vec<Event>> {
-        Some(vec![Event { id: "a".into(), title: "Dentist".into(), date: d(29), time: Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()), shared_or_repeats: false }])
+        Some(vec![Event::new("a", "Dentist", d(29), Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()))])
+    }
+    fn events_at_hand(&self) -> Option<Vec<Event>> {
+        self.events()
+    }
+    fn calendar_whole(&self) -> bool {
+        true
     }
     fn volume(&self) -> Option<i64> {
         Some(55)
@@ -60,7 +66,7 @@ fn plan(said: &str, world: &Desk) -> String {
             let undo = if undo.is_empty() { String::new() } else { format!(" | undo {}", undo.join("; ")) };
             format!("{} | says {done}{undo}", steps.join("; "))
         }
-        Answer::Day(date) => format!("Day {date} | says {}", day_words(date, world.now(), &world.events().unwrap())),
+        Answer::Day(date) => format!("Day {date} | says {}", day_words(date, world.now(), &world.events().unwrap(), world.calendar_whole()).unwrap_or_else(|| "(the mind's)".into())),
         Answer::Confirm { shown, steps, .. } => {
             let steps: Vec<String> = steps.iter().map(|s| format!("{}.{} {}", s.app, s.action, s.args)).collect();
             format!("Confirm {shown} | {}", steps.join("; "))

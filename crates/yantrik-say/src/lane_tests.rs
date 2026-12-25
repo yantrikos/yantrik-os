@@ -53,6 +53,7 @@ impl World for Fast {
     fn notes(&self) -> Option<Vec<String>> { Some(vec![]) }
     fn note_text(&self, _: &str) -> Option<String> { None }
     fn events(&self) -> Option<Vec<Event>> { Some(vec![]) }
+    fn calendar_whole(&self) -> bool { true }
     fn volume(&self) -> Option<i64> { Some(40) }
 }
 
@@ -66,6 +67,7 @@ impl World for Slow {
     fn notes(&self) -> Option<Vec<String>> { Fast.notes() }
     fn note_text(&self, t: &str) -> Option<String> { Fast.note_text(t) }
     fn events(&self) -> Option<Vec<Event>> { Fast.events() }
+    fn calendar_whole(&self) -> bool { true }
     fn volume(&self) -> Option<i64> { Fast.volume() }
 }
 
@@ -532,4 +534,29 @@ fn a_calendar_step_that_failed_says_so_in_the_lanes_own_words() {
     assert_eq!(crate::failure::plain(&del, "no such file"), "That event could not be taken back.");
     assert_eq!(crate::failure::plain(&del, "No event here with id ev-1"), "It was already gone.");
     assert_eq!(crate::failure::plain(&del, crate::confirm::ALREADY_GONE), "It was already gone.");
+}
+
+/// "what's on my calendar tuesday" is read as every other day question is: an empty day of a calendar that is not whole
+/// (an entry unread, an event that repeats) is not "nothing", and an event of several days is on each of them.
+#[test]
+fn the_older_day_question_reads_the_same_way() {
+    struct Holiday { whole: bool }
+    impl World for Holiday {
+        fn now(&self) -> NaiveDateTime { Fast.now() }
+        fn apps(&self) -> Option<Vec<(String, String)>> { Fast.apps() }
+        fn notes(&self) -> Option<Vec<String>> { Fast.notes() }
+        fn note_text(&self, _: &str) -> Option<String> { None }
+        fn events(&self) -> Option<Vec<Event>> {
+            let day = |n| NaiveDate::from_ymd_opt(2026, 12, n).unwrap();
+            Some(vec![Event::new("h", "Holiday", day(23), None).lasting(day(27), None)])
+        }
+        fn calendar_whole(&self) -> bool { self.whole }
+        fn volume(&self) -> Option<i64> { None }
+    }
+    let said = |w: bool, s: &str| read(s, Arc::new(Holiday { whole: w }), READING_BUDGET);
+    assert!(matches!(said(true, "what's on my calendar sunday"), Verdict::Say(t) if t == "Sunday 27 December:\nAll day: Holiday"));
+    assert!(matches!(said(true, "what's on my calendar today"), Verdict::Say(t) if t == "Today:\nAll day: Holiday, until Sun 27 December"));
+    assert_eq!(said(true, "what's on my calendar monday"), Verdict::Say("Monday 28 December: nothing in your calendar.".into()));
+    assert_eq!(said(false, "what's on my calendar monday"), Verdict::ToMind);
+    assert!(matches!(said(false, "what's on my calendar sunday"), Verdict::Say(_)));
 }

@@ -87,8 +87,31 @@ pub struct Event {
     pub date: NaiveDate,
     /// `None` for one that lasts all day.
     pub time: Option<NaiveTime>,
+    /// The last day it is on (the day it starts for one that fits in a day). An event is on every day from `date` to here.
+    pub until: NaiveDate,
+    /// When a timed event ends: the moment, not a day. `None` for one that lasts all day.
+    pub end: Option<NaiveDateTime>,
     /// Whether it repeats, or other people are in it.
     pub shared_or_repeats: bool,
+}
+
+impl Event {
+    /// An event of one day: from `time` on that day (all day if `None`), nothing more known.
+    pub fn new(id: &str, title: &str, date: NaiveDate, time: Option<NaiveTime>) -> Event {
+        Event { id: id.into(), title: title.into(), date, time, until: date, end: None, shared_or_repeats: false }
+    }
+
+    /// The same event, lasting to `until` (to `end` if it is a timed one).
+    pub fn lasting(mut self, until: NaiveDate, end: Option<NaiveDateTime>) -> Event {
+        self.until = until;
+        self.end = end;
+        self
+    }
+
+    /// Whether it is on `day`: any day from its first to its last.
+    pub fn is_on(&self, day: NaiveDate) -> bool {
+        self.date <= day && day <= self.until
+    }
 }
 
 /// The machine as it is now. Each list is asked for only when a sentence needs it.
@@ -123,6 +146,23 @@ pub trait World {
     /// The screen's brightness now, 0 to 100.
     fn brightness(&self) -> Option<i64> {
         None
+    }
+    /// Events from today on, **only if they are at hand now**: the calendar service is up and answers without being
+    /// started. For a check that must not wait for it ("mute" is not held up by a calendar). The default is none at
+    /// hand: a world that holds its events already says so.
+    fn events_at_hand(&self) -> Option<Vec<Event>> {
+        None
+    }
+    /// Whether [`World::events`] is the whole calendar: nothing in it that could not be read, and no event that repeats
+    /// (the service lists a repeating event once, where it began). Only then is a day with nothing on it said to be
+    /// free. The default is no: silence.
+    fn calendar_whole(&self) -> bool {
+        false
+    }
+    /// Whether a mind has spoken in this conversation. "what's next" is a step of the mind's list there, and only
+    /// without one the calendar's. The default is yes: silence.
+    fn mind_has_spoken(&self) -> bool {
+        true
     }
     /// Whether the last line of this conversation was a volume line of this lane ("turn it up" is only that).
     fn volume_line_before(&self) -> bool {
@@ -514,7 +554,7 @@ pub fn as_next_line(note: &str, text: &str) -> String {
 }
 
 /// What to say of a day, once its events are read.
-pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event]) -> String {
+pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], _whole: bool) -> Option<String> {
     let day = if date == now.date() {
         "Today".to_string()
     } else if Some(date) == now.date().checked_add_days(Days::new(1)) {
@@ -525,13 +565,13 @@ pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event]) -> Strin
     let mut on: Vec<&Event> = events.iter().filter(|e| e.date == date).collect();
     on.sort_by_key(|e| e.time);
     if on.is_empty() {
-        return format!("{day}: nothing in your calendar.");
+        return Some(format!("{day}: nothing in your calendar."));
     }
     let lines: Vec<String> = on
         .iter()
         .map(|e| e.time.map_or(format!("All day: {}", e.title), |t| format!("{} {}", t.format("%H:%M"), e.title)))
         .collect();
-    format!("{day}:\n{}", lines.join("\n"))
+    Some(format!("{day}:\n{}", lines.join("\n")))
 }
 
 #[cfg(test)]

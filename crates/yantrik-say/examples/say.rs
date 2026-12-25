@@ -102,6 +102,8 @@ fn event(e: &Value) -> Option<Event> {
         title: e["title"].as_str()?.to_string(),
         date: NaiveDate::parse_from_str(e["date"].as_str()?, "%Y-%m-%d").ok()?,
         time,
+        until: NaiveDate::parse_from_str(e["date"].as_str()?, "%Y-%m-%d").ok()?,
+        end: None,
         shared_or_repeats: ["attendees", "recurrence"].iter().any(|k| !matches!(&e[*k], Value::Null) && e[*k] != json!([])),
     })
 }
@@ -136,7 +138,7 @@ fn main() {
             Answer::Ask(q) => q,
             Answer::Tell(text) => text,
             Answer::Confirm { shown, .. } => format!("would show first, and write only on Add: {shown}"),
-            Answer::Day(day) => machine.events().map_or("(could not read the calendar)".into(), |e| day_words(day, machine.now(), &e)),
+            Answer::Day(day) => machine.events().map_or("(could not read the calendar)".into(), |e| day_words(day, machine.now(), &e, false).unwrap_or_else(|| "(the mind's)".into())),
             Answer::Do { steps, done, .. } if dry => format!("would do {steps:?} and say {done}"),
             Answer::Do { steps, done, .. } => {
                 match steps.into_iter().try_for_each(|s| act(s.app, s.action, s.args).map(|_| ())) {

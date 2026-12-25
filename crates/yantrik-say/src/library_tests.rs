@@ -99,17 +99,17 @@ fn calendar_rows_become_events() {
 #[test]
 fn any_recurrence_attendee_or_remote_calendar_makes_a_move_more_than_a_move() {
     let local = |_: &str| None;
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.recurrence = Some("FREQ=WEEKLY".into());
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.attendees = 1;
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.remote = true;
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
     // An empty rule is no rule, but is not trusted either way: it is read as repeating.
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.recurrence = Some(String::new());
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
 }
@@ -117,15 +117,63 @@ fn any_recurrence_attendee_or_remote_calendar_makes_a_move_more_than_a_move() {
 #[test]
 fn one_row_that_cannot_be_read_is_no_calendar() {
     let local = |_: &str| None;
-    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "x", false), row("b", "soon", "x", false)], &local).is_none());
-    assert!(events_from(&[row("", "2026-12-29T09:00:00", "x", false)], &local).is_none(), "no id, no move");
-    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "x", false), row("a", "2026-12-30T09:00:00", "x", false)], &local).is_none(), "two of one id");
+    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false), row("b", "soon", "2026-12-29T10:00:00", false)], &local).is_none());
+    assert!(events_from(&[row("", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false)], &local).is_none(), "no id, no move");
+    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false), row("a", "2026-12-30T09:00:00", "2026-12-30T10:00:00", false)], &local).is_none(), "two of one id");
 }
 
 #[test]
 fn a_time_with_an_offset_is_read_in_the_machines_own_zone() {
-    let to_local = |s: &str| (s == "2026-12-29T09:00:00Z").then(|| NaiveDate::from_ymd_opt(2026, 12, 29).unwrap().and_hms_opt(14, 30, 0).unwrap());
-    let e = events_from(&[row("a", "2026-12-29T09:00:00Z", "x", false)], &to_local).unwrap();
+    let to_local = |s: &str| matches!(s, "2026-12-29T09:00:00Z" | "2026-12-29T10:00:00Z").then(|| NaiveDate::from_ymd_opt(2026, 12, 29).unwrap().and_hms_opt(14, 30, 0).unwrap());
+    let e = events_from(&[row("a", "2026-12-29T09:00:00Z", "2026-12-29T10:00:00Z", false)], &to_local).unwrap();
     assert_eq!(e[0].time.unwrap().to_string(), "14:30:00");
-    assert!(events_from(&[row("a", "2026-12-29T09:00:00+05:30", "x", false)], &to_local).is_none(), "cannot be placed: not guessed");
+    assert!(events_from(&[row("a", "2026-12-29T09:00:00+05:30", "2026-12-29T10:00:00+05:30", false)], &to_local).is_none(), "cannot be placed: not guessed");
+}
+
+fn day(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+/// The end is read, and an event is on every day it covers (#1987 round 2).
+#[test]
+fn an_event_has_its_end_and_its_last_day() {
+    let local = |_: &str| None;
+    let one = |start: &str, end: &str, all_day: bool| events_from(&[row("a", start, end, all_day)], &local).map(|mut e| e.remove(0));
+    // Over midnight, over the end of a month, over the end of a year.
+    let e = one("2026-12-28T22:00:00", "2026-12-29T07:00:00", false).unwrap();
+    assert_eq!((e.date, e.until), (day("2026-12-28"), day("2026-12-29")));
+    assert_eq!(e.end.unwrap().to_string(), "2026-12-29 07:00:00");
+    let e = one("2027-01-31T22:00:00", "2027-02-01T07:00:00", false).unwrap();
+    assert_eq!(e.until, day("2027-02-01"));
+    let e = one("2026-12-31T15:00:00", "2027-01-02T11:00:00", false).unwrap();
+    assert_eq!(e.until, day("2027-01-02"));
+    assert!(e.is_on(day("2027-01-01")) && e.is_on(day("2026-12-31")) && !e.is_on(day("2027-01-03")) && !e.is_on(day("2026-12-30")));
+    // Until midnight and no more: it is not on the next day.
+    let e = one("2026-12-28T21:00:00", "2026-12-29T00:00:00", false).unwrap();
+    assert_eq!(e.until, day("2026-12-28"));
+    // One that fits in a day is on that day only.
+    let e = one("2026-12-29T09:00:00", "2026-12-29T10:00:00", false).unwrap();
+    assert_eq!(e.until, e.date);
+    // All day: the last day is the end's own (as Calendar draws it, and as the sync stores it), and has no moment.
+    let e = one("2026-12-30", "2027-01-02", true).unwrap();
+    assert_eq!((e.until, e.end), (day("2027-01-02"), None));
+    let e = one("2026-12-30T00:00:00", "2026-12-30T23:59:59", true).unwrap();
+    assert_eq!(e.until, day("2026-12-30"));
+    // A zero-length event is on its day.
+    assert_eq!(one("2026-12-29T09:00:00", "2026-12-29T09:00:00", false).unwrap().until, day("2026-12-29"));
+}
+
+/// An end that cannot be read, or lies before the start, is no calendar: nothing is guessed of how long it lasts.
+#[test]
+fn an_end_that_cannot_be_read_is_no_calendar() {
+    let local = |_: &str| None;
+    for (start, end, all_day) in [
+        ("2026-12-29T09:00:00", "x", false),
+        ("2026-12-29T09:00:00", "", false),
+        ("2026-12-29T09:00:00", "2026-12-29T08:00:00", false),
+        ("2026-12-30", "2026-12-29", true),
+        ("2026-12-30", "soon", true),
+    ] {
+        assert!(events_from(&[row("a", start, end, all_day)], &local).is_none(), "{start} to {end}");
+    }
 }

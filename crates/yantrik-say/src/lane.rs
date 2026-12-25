@@ -246,7 +246,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Day(date) => match world.events() {
-                Some(events) => Verdict::Say(day_words(date, world.now(), &events)),
+                Some(events) => day_words(date, world.now(), &events, world.calendar_whole()).map_or(Verdict::ToMind, Verdict::Say),
                 None => Verdict::ToMind,
             },
         };

@@ -33,7 +33,6 @@ Einkaufsliste…2 | what's on monday => Tell Monday 28 December: nothing in your
 - | make the screen brighter => shell.set_brightness {"level":60} | says Brightness 60. | undo shell.set_brightness {"level":50}
 - | dim the screen => shell.set_brightness {"level":40} | says Brightness 40. | undo shell.set_brightness {"level":50}
 - | lock => shell.lock {} | says Locked.
-- | lock it => shell.lock {} | says Locked.
 - | lock screen => shell.lock {} | says Locked.
 - | do not disturb => shell.set_do_not_disturb {"on":true} | says Nothing will disturb you. | undo shell.set_do_not_disturb {"on":false}
 - | enable dark mode => shell.set_dark_style {"dark":true} | says Dark. | undo shell.set_dark_style {"dark":false}

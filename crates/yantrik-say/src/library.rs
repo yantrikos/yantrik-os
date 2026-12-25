@@ -101,6 +101,8 @@ pub fn events_from(rows: &[Row], to_local: &dyn Fn(&str) -> Option<NaiveDateTime
             title: r.title.clone(),
             date: at.date(),
             time: (!r.all_day).then(|| at.time()),
+            until: at.date(),
+            end: None,
             shared_or_repeats: r.recurrence.is_some() || r.attendees > 0 || r.remote,
         });
     }

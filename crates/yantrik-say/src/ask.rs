@@ -96,7 +96,7 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
             let events = world.events()?;
             Answer::Tell(format!(
                 "{}\n{FROM_CALENDAR}",
-                crate::day_words(date, now, &events)
+                crate::day_words(date, now, &events, world.calendar_whole())?
             ))
         }
         Ask::Week => {

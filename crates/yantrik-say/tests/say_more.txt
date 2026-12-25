@@ -46,7 +46,7 @@
 = set brightness to 11 => bri 11
 = lock => lock
 = lock screen => lock
-= lock it => lock
+- lock it
 = Lock. => lock
 = please lock => lock
 = could you lock screen => lock
@@ -96,15 +96,15 @@
 = what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶From your calendar
 = what's on saturday => tell Saturday 26 December: nothing in your calendar.¶From your calendar
 = what's on wednesday => tell Wednesday 30 December:¶All day: Market day¶From your calendar
-= what's on this week => tell This week:¶Today: 09:00 Standup, 15:00 Planning¶Tomorrow: 13:00 Lunch with Ravi¶From your calendar
+= what's on this week => tell This week, to Sunday 27 December:¶Today: 09:00 Standup, 15:00 Planning¶Tomorrow: 13:00 Lunch with Ravi¶From your calendar
 = what's next => tell Next: Today 15:00 Planning¶From your calendar
 = whats next => tell Next: Today 15:00 Planning¶From your calendar
 = am i free saturday at 3 pm => tell Yes: nothing in your calendar on Saturday 26 December.¶From your calendar
 = am i free sunday at 9:30 am => tell Yes: nothing in your calendar on Sunday 27 December.¶From your calendar
 = am i free saturday at 15:00 => tell Yes: nothing in your calendar on Saturday 26 December.¶From your calendar
-= am i free friday at 1 pm => tell No: 13:00 Lunch with Ravi¶From your calendar
-= am i free monday at 10 am => tell No: 10:00 Team sync¶From your calendar
-= am i free friday at 13:00 => tell No: 13:00 Lunch with Ravi¶From your calendar
+= am i free friday at 1 pm => tell No: Lunch with Ravi, 13:00 to 14:00.¶From your calendar
+= am i free monday at 10 am => tell No: Team sync, 10:00 to 11:00.¶From your calendar
+= am i free friday at 13:00 => tell No: Lunch with Ravi, 13:00 to 14:00.¶From your calendar
 = when is dentist => tell Dentist: Tuesday 29 December 09:00¶From your calendar
 = when is Lunch with Ravi => tell Lunch with Ravi: Tomorrow 13:00¶From your calendar
 = when is market day => tell Market day: Wednesday 30 December, all day¶From your calendar
@@ -296,11 +296,9 @@
 - what's next?
 - what's next and then lock
 - am i free friday
-- am i free friday at 3 pm
 - am i free friday at 3
 - am i free tonight
 - am i free at 3 pm
-- am i free monday at 11 am
 - am i free friday at 25:00
 - am i free friday at 3 pm for lunch
 - am i free friday at 1
@@ -413,7 +411,7 @@ notes: Lock screen
 - lock screen
 = lock => lock
 notes: Open my notes
-= open my notes => open notes Notes
+- open my notes
 reset:
 extra_event: Dark mode
 - dark mode
@@ -424,3 +422,171 @@ extra_event: Do not disturb
 - do not disturb
 = dnd off => dnd off
 reset:
+
+# ---- round 2: an event is on every day it covers, and no day that is taken is free
+# Free times, ends known (an hour long, unless all day).
+reset:
+= am i free friday at 3 pm => tell Yes: nothing more in your calendar on Friday 25 December.¶From your calendar
+= am i free monday at 11 am => tell Yes, until Team sync at 14:00.¶From your calendar
+= am i free monday at 3 pm => tell Yes: nothing more in your calendar on Monday 28 December.¶From your calendar
+= am i free tuesday at 8 am => tell Yes, until Dentist at 09:00.¶From your calendar
+= am i free tuesday at 9 am => tell No: Dentist, 09:00 to 10:00.¶From your calendar
+= am i free tuesday at 10 am => tell Yes: nothing more in your calendar on Tuesday 29 December.¶From your calendar
+= am i free wednesday at 3 pm => tell Market day is on all day.¶From your calendar
+= am i free saturday at 8 am => tell Yes: nothing in your calendar on Saturday 26 December.¶From your calendar
+- am i free tuesday at 3
+- am i free next tuesday at 9 am
+- am i free tuesday at 9 am and then lunch
+- am i free thursday at 9 am
+# A calendar that is not whole (an entry unread, or an event that repeats): a "no" is still true, a "nothing" and a "yes" are not.
+whole: no
+= am i free tuesday at 9 am => tell No: Dentist, 09:00 to 10:00.¶From your calendar
+= am i free wednesday at 3 pm => tell Market day is on all day.¶From your calendar
+= what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶From your calendar
+- am i free tuesday at 3 pm
+- am i free tuesday at 10 am
+- am i free saturday at 3 pm
+- am i free saturday at 8 am
+- am i free monday at 3 pm
+- what's on saturday
+- what's on tomorrow at all
+reset:
+# Events of several days: said on every day they cover.
+multi: yes
+= what's on today => tell Today:¶All day: Holiday, until Sun 27 December¶09:00 Standup¶15:00 Planning¶From your calendar
+= what do i have today => tell Today:¶All day: Holiday, until Sun 27 December¶09:00 Standup¶15:00 Planning¶From your calendar
+= what's on tomorrow => tell Tomorrow:¶All day: Holiday, until Sun 27 December¶13:00 Lunch with Ravi¶From your calendar
+= what's on saturday => tell Saturday 26 December:¶All day: Holiday, until Sun 27 December¶22:00 Night train, until Sun 27 December 07:00¶From your calendar
+= what's on sunday => tell Sunday 27 December:¶All day: Holiday¶Until 07:00: Night train¶From your calendar
+= what is on sunday => tell Sunday 27 December:¶All day: Holiday¶Until 07:00: Night train¶From your calendar
+= what's on monday => tell Monday 28 December:¶10:00 Team sync¶14:00 Team sync¶21:00 Late show¶From your calendar
+= what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶19:00 Dinner¶From your calendar
+= what's on wednesday => tell Wednesday 30 December:¶All day: Market day¶All day: Conference, until Sat 2 January¶From your calendar
+= what's on this week => tell This week, to Sunday 27 December:¶Today: Holiday (all day, until Sun 27 December), 09:00 Standup, 15:00 Planning¶Tomorrow: Holiday (all day, until Sun 27 December), 13:00 Lunch with Ravi¶Saturday 26 December: Holiday (all day, until Sun 27 December), 22:00 Night train (until Sun 27 December 07:00)¶Sunday 27 December: Holiday (all day), Night train (until 07:00)¶From your calendar
+= what is on this week => tell This week, to Sunday 27 December:¶Today: Holiday (all day, until Sun 27 December), 09:00 Standup, 15:00 Planning¶Tomorrow: Holiday (all day, until Sun 27 December), 13:00 Lunch with Ravi¶Saturday 26 December: Holiday (all day, until Sun 27 December), 22:00 Night train (until Sun 27 December 07:00)¶Sunday 27 December: Holiday (all day), Night train (until 07:00)¶From your calendar
+# Free, with an event of several days.
+= am i free sunday at 3 pm => tell Holiday is on all day.¶From your calendar
+= am i free sunday at 6 am => tell No: Night train, Sat 26 December 22:00 to 07:00.¶Holiday is on all day.¶From your calendar
+= am i free sunday at 7 am => tell Holiday is on all day.¶From your calendar
+= am i free saturday at 9 pm => tell Holiday is on all day.¶From your calendar
+= am i free saturday at 10 pm => tell No: Night train, 22:00 to Sun 27 December 07:00.¶Holiday is on all day.¶From your calendar
+= am i free saturday at 11 pm => tell No: Night train, 22:00 to Sun 27 December 07:00.¶Holiday is on all day.¶From your calendar
+= am i free saturday at 8 am => tell Holiday is on all day.¶From your calendar
+= am i free monday at 11 pm => tell No: Late show, 21:00 to Tue 29 December 00:00.¶From your calendar
+= am i free monday at 3 pm => tell Yes, until Late show at 21:00.¶From your calendar
+= am i free tuesday at 12 am => tell Yes, until Dentist at 09:00.¶From your calendar
+= am i free tuesday at 3 pm => tell Yes, until Dinner at 19:00.¶From your calendar
+= am i free tuesday at 8 pm => tell No: Dinner, 19:00 to 21:00.¶From your calendar
+= am i free tuesday at 9 pm => tell Yes: nothing more in your calendar on Tuesday 29 December.¶From your calendar
+= am i free wednesday at 11 am => tell Market day is on all day.¶Conference is on all day.¶From your calendar
+= am i free tomorrow at 1 pm => tell No: Lunch with Ravi, 13:00 to 14:00.¶Holiday is on all day.¶From your calendar
+# When is it: on now, to come, over a year's end.
+= when is holiday => tell Holiday: since Wednesday 23 December, all day, until Sun 27 December¶From your calendar
+= when is night train => tell Night train: Saturday 26 December 22:00, until Sun 27 December 07:00¶From your calendar
+= when is conference => tell Conference: Wednesday 30 December, all day, until Sat 2 January¶From your calendar
+= when is hotel => tell Hotel: Thursday 31 December 15:00, until Sat 2 January 11:00¶From your calendar
+= when is ferry => tell Ferry: Thursday 31 December 23:00, until Fri 1 January 06:30¶From your calendar
+= when is late show => tell Late show: Monday 28 December 21:00¶From your calendar
+# What's next is the calendar's only when no mind has spoken; a multi-day event that has begun is not "next".
+= what's next => tell Next: Today 15:00 Planning¶From your calendar
+mind: yes
+- what's next
+- what is next
+- whats next
+mind: no
+# The same, where the year turns (it is Thursday 31 December, 10:00).
+today: 31
+= what's on today => tell Today:¶All day: Conference, until Sat 2 January¶15:00 Hotel, until Sat 2 January 11:00¶23:00 Ferry, until Fri 1 January 06:30¶From your calendar
+= what's on tomorrow => tell Tomorrow:¶All day: Conference, until Sat 2 January¶All day: Hotel, until Sat 2 January 11:00¶Until 06:30: Ferry¶From your calendar
+= what's on saturday => tell Saturday 2 January:¶All day: Conference¶Until 11:00: Hotel¶From your calendar
+= am i free tomorrow at 9 am => tell Conference is on all day.¶Hotel is on all day.¶From your calendar
+= am i free tomorrow at 5 am => tell No: Ferry, Thu 31 December 23:00 to 06:30.¶Conference is on all day.¶Hotel is on all day.¶From your calendar
+= am i free saturday at 10 am => tell No: Hotel, Thu 31 December 15:00 to 11:00.¶Conference is on all day.¶From your calendar
+= am i free saturday at 11 am => tell Conference is on all day.¶From your calendar
+= am i free today at 8 pm => tell No: Hotel, 15:00 to Sat 2 January 11:00.¶Conference is on all day.¶From your calendar
+= am i free today at 11 pm => tell No: Hotel, 15:00 to Sat 2 January 11:00; Ferry, 23:00 to Fri 1 January 06:30.¶Conference is on all day.¶From your calendar
+= when is hotel => tell Hotel: Today 15:00, until Sat 2 January 11:00¶From your calendar
+= when is conference => tell Conference: since Wednesday 30 December, all day, until Sat 2 January¶From your calendar
+- when is holiday
+- when is night train
+= what's next => tell Next: Today 15:00 Hotel¶From your calendar
+whole: no
+= am i free today at 8 pm => tell No: Hotel, 15:00 to Sat 2 January 11:00.¶Conference is on all day.¶From your calendar
+- am i free today at 2 pm
+reset:
+# The week, to its Sunday.
+today: 26
+= what's on this week => tell This week, to Sunday 27 December: nothing in your calendar.¶From your calendar
+whole: no
+- what's on this week
+reset:
+today: 27
+= what's on this week => tell Today is the last day of this week.¶This week, to Sunday 27 December: nothing in your calendar.¶From your calendar
+multi: yes
+= what's on this week => tell Today is the last day of this week.¶This week, to Sunday 27 December:¶Today: Holiday (all day), Night train (until 07:00)¶From your calendar
+reset:
+# Dates the calendar was not asked for are not read: only today on, and not far.
+- what's on yesterday
+# ---- round 2: the two phrases that point at the conversation
+- lock it
+- Lock it.
+- please lock it
+- can you lock it
+- lock it now
+- hey yantrik, lock it
+= lock => lock
+= lock screen => lock
+mind: yes
+- what's next
+- what's next
+= lock => lock
+reset:
+# ---- round 2: open my {app}, open the {app} app, show {app}: a note or an event of that name is asked about, not obeyed
+notes: Open my notes
+- open my notes
+reset:
+notes: Open the editor app
+- open the editor app
+= open my editor => open editor Editor
+reset:
+notes: Show files
+- show files
+= open files => open files Files
+reset:
+notes: Show weather
+- show weather
+- show WEATHER
+reset:
+notes: Open my calendar
+- open my calendar
+reset:
+extra_event: Show terminal
+- show terminal
+= open my terminal => open terminal Terminal
+reset:
+extra_event: Open the music player app
+- open the music player app
+reset:
+notes: Launch editor
+- launch editor
+reset:
+= open my notes => open notes Notes
+= show files => open files Files
+= open the editor app => open editor Editor
+# ---- round 2: a number with exactly three digits after the point or the comma is a thousand as often as a fraction
+- 1.200 + 3
+- 3 + 1.200
+- 1,200 + 3
+- 3 + 1,200
+- 1.250 * 2
+- 2 * 0.125
+- 0.125 + 1
+- 1.200 / 4
+- 10% of 1.500
+- 1.500 + 10%
+- 12.345 + 1
+= 1.20 + 3 => tell 1.20 + 3 = 4.2 · Worked out on this computer
+= 1.2 + 3 => tell 1.2 + 3 = 4.2 · Worked out on this computer
+= 1.2000 + 3 => tell 1.2000 + 3 = 4.2 · Worked out on this computer
+= 1.25 * 2 => tell 1.25 * 2 = 2.5 · Worked out on this computer
+= 1200 + 3 => tell 1200 + 3 = 1203 · Worked out on this computer
