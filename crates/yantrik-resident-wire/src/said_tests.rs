@@ -82,6 +82,21 @@ fn a_title_stands_in_quotes_so_it_cannot_read_as_a_second_fact() {
 }
 
 #[test]
+fn requests_to_two_apps_are_never_one_group() {
+    let asked = |app| say(&Act { reported: false, ..act(app, "do_it", "", "pi:x") }).group;
+    assert_ne!(asked("shell"), asked("notes"));
+    assert_eq!(asked("shell"), asked("shell"));
+}
+
+#[test]
+fn a_promise_found_in_a_note_and_a_prepared_folder_say_so_and_not_that_something_was_changed() {
+    assert_eq!(say(&act("notes", "promise_from_note", "Send the plan", "")).what, "The promise \"Send the plan\" was found in a note.");
+    assert_eq!(say(&act("notes", "promise_from_note", "", "")).what, "A promise was found in a note.");
+    assert_eq!(say(&act("prepare", "prepare_for_me", "Garden", "")).what, "The folder \"Garden\" was prepared for you.");
+    assert_eq!(say(&act("prepare", "prepare_for_me", "", "pi:x")).what, "Pi prepared a folder for you.");
+}
+
+#[test]
 fn a_receipt_written_before_the_act_ran_says_it_was_asked_unless_the_app_reported_the_object() {
     let asked = |app, action, label, agent| Act { reported: false, ..act(app, action, label, agent) };
     assert_eq!(say(&asked("calendar", "add_event", "", "pi:x")).what, "Pi asked Calendar to add an event.");

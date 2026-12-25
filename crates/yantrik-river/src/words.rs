@@ -35,6 +35,9 @@ pub const AT_NOW: f32 = 2.0;
 /// A knot nearer the eye than this (minutes) is what the sentence is about.
 pub const NEAR: f32 = 30.0;
 
+/// The last minute of the day: an event that runs past midnight ends here.
+const LAST_MINUTE: f32 = 1439.0;
+
 pub fn clock(m: f32) -> String {
     let t = m.clamp(0.0, 1439.0) as u32;
     format!("{:02}:{:02}", t / 60, t % 60)
@@ -95,11 +98,18 @@ fn covering(knots: &[Seen], unread: Unread) -> Option<String> {
 }
 
 fn at_now(knots: &[Seen], now: f32, unread: Unread) -> String {
-    let on: Vec<&Seen> = knots.iter().filter(|k| k.end.is_some_and(|end| k.at <= now && now < end)).collect();
+    // An event with no length is on for its minute, and one that runs past midnight until the day is over.
+    let on: Vec<&Seen> = knots.iter().filter(|k| k.end.is_some_and(|end| k.at <= now && now < end.max(k.at + 1.0) || k.at <= now && end >= LAST_MINUTE)).collect();
     match on.as_slice() {
         [] => {}
         [one] => {
             let end = one.end.unwrap_or(now);
+            if end <= one.at {
+                return format!("{} is now.", one.name);
+            }
+            if end >= LAST_MINUTE {
+                return format!("{} is on until midnight.", one.name);
+            }
             return if one.carried { format!("{}, until {}.", one.name, clock(end)) } else { format!("{} is on until {}.", one.name, clock(end)) };
         }
         [init @ .., last] => {
@@ -175,6 +185,15 @@ mod tests {
         assert_eq!(eye_sentence(std::slice::from_ref(&p), 600.0, 600.0, Unread::No), "Still waiting: Send the plan.");
         let two = Seen { waits: true, ..plain(Kind::Promise, "Call Sam", "x", 510.0) };
         assert_eq!(eye_sentence(&[p, two], 600.0, 600.0, Unread::No), "Still waiting: Send the plan and Call Sam.");
+    }
+
+    #[test]
+    fn an_event_with_no_length_is_on_for_its_minute_and_one_past_midnight_until_the_day_is_over() {
+        let k = [event("Call", "Call, 10:00 to 10:00.", 600.0, 600.0)];
+        assert_eq!(eye_sentence(&k, 600.0, 600.0, Unread::No), "Call is now.");
+        assert_eq!(eye_sentence(&k, 602.0, 602.0, Unread::No), "Nothing more today.");
+        let k = [event("Party", "Party, 23:00 to 23:59.", 1380.0, 1439.0)];
+        assert_eq!(eye_sentence(&k, 1439.0, 1439.0, Unread::No), "Party is on until midnight.");
     }
 
     #[test]

@@ -9,7 +9,8 @@ export struct ResidentRow { time: string, line: string, chosen: bool }
 // A name on the water: where (fractions of the window), the title over the time, and warm for what waits.
 export struct ResidentLabel { x: float, y: float, name: string, time: string, warm: bool }
 
-// The window is a plain `Window`, full screen and without a frame: it is the whole screen, and Esc or Super leave.
+// The window is a plain `Window`, full screen and without a frame: it is the whole screen, and Esc leaves.
+// Super is not a key of this window: the desktop's own shortcuts (lock, voice) begin with it.
 export component ResidentApp inherits Window {
     // The picture the river was drawn into: the window's size up to 1280 x 800, scaled up to fill.
     in property <image> picture;
@@ -22,10 +23,22 @@ export component ResidentApp inherits Window {
     in property <bool> at-now: false;
     in property <[ResidentRow]> rows;
     in property <[ResidentLabel]> labels;
-    // How many rows hold the keyboard or the pointer: the list is seen then, and while the pointer rests at the right edge.
-    in-out property <int> rows-focused: 0;
-    in-out property <int> rows-hovered: 0;
-    out property <bool> list-shown: edge.has-hover || root.rows-focused > 0 || root.rows-hovered > 0;
+    // The row the list starts at when the keyboard comes to it.
+    in property <int> list-start: 0;
+    out property <int> list-current <=> knots.current;
+    out property <bool> list-focused: knots.has-focus;
+    // The list is seen while it holds the keyboard or the pointer, and while the pointer rests at the right edge.
+    out property <bool> list-shown: root.rows.length > 0 && (edge.has-hover || knots.has-focus || hand.has-hover);
+    property <length> row-height: 34px;
+    property <bool> button-focused: false;
+    property <bool> has-keyboard: keys.has-focus || knots.has-focus || root.button-focused;
+    changed has-keyboard => { root.focus-changed(self.has-keyboard); }
+    // The button goes away with the knot it was for: the keyboard goes back to the river, never nowhere.
+    changed can-open => {
+        if (!root.can-open && root.button-focused) { root.button-focused = false; keys.focus(); }
+    }
+    property <int> row-count: root.rows.length;
+    changed row-count => { knots.current = Math.max(0, Math.min(knots.current, root.row-count - 1)); }
     // The window's size in physical pixels, for the model to choose the size to draw at.
     out property <int> pixels-wide: Math.round(root.width / 1px * 1);
     out property <int> pixels-high: Math.round(root.height / 1px * 1);
@@ -57,21 +70,19 @@ export component ResidentApp inherits Window {
     }
 
     // Keys and the hand, around everything: the list and the button are inside this one scope, and what they do not use
-    // (Esc, Super, the arrows) comes up to it, so the keys work wherever Tab has put the keyboard. The river itself is
+    // (Esc, the arrows left and right) comes up to it, so the keys work wherever Tab has put the keyboard. The river itself is
     // not a control: its knots are the list at the right, and Enter.
     keys := FocusScope {
         width: root.width; height: root.height;
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) { root.key("escape", false); return accept; }
-            if (e.text == Key.Meta) { root.key("super", false); return accept; }
             if (e.text == Key.LeftArrow) { root.key("left", e.modifiers.shift); return accept; }
             if (e.text == Key.RightArrow) { root.key("right", e.modifiers.shift); return accept; }
             if (e.text == Key.Home) { root.key("home", false); return accept; }
             if (e.text == Key.Return) { root.key("enter", false); return accept; }
             return reject;
         }
-        changed has-focus => { root.focus-changed(self.has-focus); }
         TouchArea {
             scroll-event(e) => { root.wheel((e.delta-y + e.delta-x) / 1px); return accept; }
             pointer-event(e) => {
@@ -83,7 +94,7 @@ export component ResidentApp inherits Window {
             moved => { root.moved(self.mouse-x / 1px, self.mouse-y / 1px); }
         }
         // The right edge: a pointer resting here brings the list.
-        edge := TouchArea { x: root.width - 24px; width: 24px; height: root.height; }
+        edge := TouchArea { x: root.width - Theme.sp-4; width: Theme.sp-4; height: root.height; }
 
     // The names stand at their knots, on the water: title over time, in the warm colour for what waits.
     for l in root.labels: Rectangle {
@@ -96,54 +107,68 @@ export component ResidentApp inherits Window {
         }
     }
 
-    // The knots as a list: seen when Tab reaches it or the pointer rests at the right edge, and gone again. It is always
-    // there for the screen reader; while it is unseen it takes no click and no scroll from the river.
-    if root.rows.length > 0: Rectangle {
-        x: root.width - 320px - Theme.sp-4; y: Theme.sp-4;
-        width: 320px; height: Math.min(root.height - 220px, 420px);
-        background: Theme.bg-surface.with-alpha(0.72);
+    // The knots as a list: seen when Tab reaches it or the pointer rests at the right edge, and gone again. One stop of
+    // the keyboard: the arrows go up and down in it, Enter comes closer. It is always at its full size, also unseen: Slint
+    // takes the keyboard from what has no size, and hides it from a screen reader. Unseen, `river-hand` lies over it and
+    // hands the river every click, move and wheel.
+    Rectangle {
+        x: root.width - 340px - Theme.sp-4; y: Theme.sp-4;
+        width: 340px; height: Math.max(root.row-height, Math.min(root.height - 236px, root.rows.length * root.row-height));
+        background: Theme.bg-surface.with-alpha(0.82);
         border-radius: 8px;
+        clip: true;
         opacity: root.list-shown ? 1 : 0;
         animate opacity { duration: Theme.dur-pop; }
-        accessible-role: list;
-        accessible-label: "Knots of today";
-        // Unseen, it has no height: a wheel over it is the river's (`interactive: false` does not stop the wheel).
-        // It keeps its height for as long as the fade takes.
-        Flickable {
-            height: root.list-shown ? parent.height : 0px;
-            animate height { duration: Theme.dur-pop; delay: root.list-shown ? 0ms : Theme.dur-pop; }
-            interactive: root.list-shown;
-            viewport-height: list-col.preferred-height;
-            list-col := VerticalLayout {
-                for row[i] in root.rows: item := FocusScope {
-                    // A click on a list that is not seen is the river's.
-                    focus-on-click: root.list-shown;
+        knots := FocusScope {
+            in-out property <int> current: 0;
+            focus-on-click: false;
+            accessible-role: list;
+            accessible-label: root.rows.length > 0 ? "Knots of today. " + root.rows[self.current].time + ". " + root.rows[self.current].line : "Knots of today: none";
+            function go(i: int) {
+                self.current = Math.max(0, Math.min(root.rows.length - 1, i));
+                if (self.current * root.row-height + rows-view.viewport-y < 0px) { rows-view.viewport-y = -self.current * root.row-height; }
+                if ((self.current + 1) * root.row-height + rows-view.viewport-y > rows-view.height) { rows-view.viewport-y = rows-view.height - (self.current + 1) * root.row-height; }
+            }
+            changed has-focus => { if (self.has-focus) { self.go(root.list-start); } }
+            key-pressed(e) => {
+                if (e.text == Key.UpArrow) { self.go(self.current - 1); return accept; }
+                if (e.text == Key.DownArrow) { self.go(self.current + 1); return accept; }
+                if ((e.text == Key.Return || e.text == " ") && root.rows.length > 0) { root.choose(self.current); return accept; }
+                return reject;
+            }
+            rows-view := Flickable {
+                viewport-height: root.rows.length * root.row-height;
+                hand := TouchArea {
+                    enabled: root.list-shown;
+                    height: root.rows.length * root.row-height;
+                    clicked => { root.choose(Math.floor(self.mouse-y / root.row-height)); }
+                }
+                for row[i] in root.rows: Rectangle {
+                    y: i * root.row-height; height: root.row-height; width: rows-view.width;
+                    background: row.chosen ? Theme.bg-elevated : transparent;
+                    border-width: knots.has-focus && knots.current == i ? 2px : 0px;
+                    border-color: Theme.focus-ring;
+                    border-radius: 8px;
                     accessible-role: button;
                     accessible-label: row.time + ". " + row.line;
                     accessible-action-default => { root.choose(i); }
-                    changed has-focus => { root.rows-focused = Math.max(0, root.rows-focused + (self.has-focus ? 1 : -1)); root.focus-changed(self.has-focus); }
-                    key-pressed(e) => {
-                        if (e.text == Key.Return || e.text == " ") { root.choose(i); return accept; }
-                        return reject;
-                    }
-                    Rectangle {
-                        height: 34px;
-                        background: row.chosen ? Theme.accent-dim : (item.has-focus ? Theme.bg-elevated : transparent);
-                        border-width: item.has-focus ? 2px : 0px;
-                        border-color: Theme.focus-ring;
-                        HorizontalLayout {
-                            padding-left: Theme.sp-3; padding-right: Theme.sp-3; spacing: Theme.sp-3;
-                            Text { text: row.time; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
-                            Text { text: row.line; color: Theme.text-primary; font-size: Theme.fs-caption; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                        }
-                        TouchArea {
-                            enabled: root.list-shown;
-                            changed has-hover => { root.rows-hovered = Math.max(0, root.rows-hovered + (self.has-hover ? 1 : -1)); }
-                            clicked => { root.choose(i); }
-                        }
-                    }
+                    // The chosen one has a bar in the accent, and its words stay readable.
+                    if row.chosen: Rectangle { x: 4px; width: 3px; y: 9px; height: parent.height - 18px; border-radius: 1.5px; background: Theme.accent; accessible-role: none; }
+                    Text { x: Theme.sp-4; width: 44px; height: parent.height; text: row.time; color: Theme.text-secondary; font-size: Theme.fs-caption; vertical-alignment: center; accessible-role: none; }
+                    Text { x: Theme.sp-4 + 52px; width: parent.width - self.x - Theme.sp-3; height: parent.height; text: row.line; color: Theme.text-primary; font-size: Theme.fs-caption; overflow: elide; vertical-alignment: center; accessible-role: none; }
                 }
             }
+        }
+        river-hand := TouchArea {
+            enabled: !root.list-shown;
+            scroll-event(e) => { root.wheel((e.delta-y + e.delta-x) / 1px); return accept; }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left) {
+                    if (e.kind == PointerEventKind.down) { root.pressed((parent.x + self.mouse-x) / 1px, (parent.y + self.mouse-y) / 1px); }
+                    if (e.kind == PointerEventKind.up) { root.released((parent.x + self.mouse-x) / 1px, (parent.y + self.mouse-y) / 1px); }
+                }
+            }
+            moved => { root.moved((parent.x + self.mouse-x) / 1px, (parent.y + self.mouse-y) / 1px); }
         }
     }
 
@@ -171,11 +196,14 @@ export component ResidentApp inherits Window {
                     wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: bottom;
                     accessible-role: text; accessible-label: root.sentence;
                 }
-                if root.can-open: open-button := YButton {
-                    label: "Open";
-                    variant: 0;
-                    changed keyboard-focus => { root.focus-changed(self.keyboard-focus); }
-                    clicked => { root.open-pressed(); }
+                if root.can-open: VerticalLayout {
+                    alignment: end;
+                    YButton {
+                        label: "Open";
+                        variant: 0;
+                        changed keyboard-focus => { root.button-focused = self.keyboard-focus; }
+                        clicked => { root.open-pressed(); }
+                    }
                 }
             }
             if root.notice != "": Text {
@@ -184,6 +212,13 @@ export component ResidentApp inherits Window {
                 accessible-role: text; accessible-label: root.notice;
             }
         }
+    }
+    // The way out, always said: the window has no frame and covers the bar.
+    Text {
+        x: root.width - self.width - Theme.sp-5; y: root.height - self.height - Theme.sp-5;
+        text: "Esc for the desktop";
+        color: Theme.text-dim; font-size: Theme.fs-caption;
+        accessible-role: text; accessible-label: self.text;
     }
     }
 }

@@ -34,7 +34,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
         }
         Command::Key { name, shift } => {
             if m.key(&name, shift) == Keyed::Leave {
-                // Esc and Super: the desktop, at once. Nothing is kept, so nothing waits.
+                // Esc: the desktop, at once. Nothing is kept, so nothing waits.
                 fx.exit();
                 return Ok(());
             }

@@ -234,14 +234,59 @@ fn it_never_draws_a_river_it_was_not_given() {
 }
 
 #[test]
-fn escape_and_super_leave_at_once_from_any_state() {
+fn escape_leaves_at_once_from_any_state_and_super_does_not() {
     for link in [Link::Waiting, Link::NoPipe, Link::Live, Link::Private, Link::Closed] {
-        for k in ["escape", "super"] {
-            let (mut m, _) = live();
-            m.set_link(link);
-            assert_eq!(m.key(k, false), Keyed::Leave, "{k} in {link:?}");
-        }
+        let (mut m, _) = live();
+        m.set_link(link);
+        assert_eq!(m.key("super", false), Keyed::Ignored, "Super+L and the voice key begin with it: {link:?}");
+        assert_eq!(m.key("escape", false), Keyed::Leave, "{link:?}");
     }
+}
+
+// ── round 5: what the walk on a real screen showed ──
+
+#[test]
+fn travelling_leaves_the_chosen_knot_so_the_clock_is_where_the_eye_is() {
+    let (mut m, _) = model();
+    m.heard(Heard::Day(frame(1, 600.0, &[(480.0, Kind::Meeting, false, "Plants, 08:00 to 09:00.")])));
+    m.select(0);
+    assert_eq!(m.words().time, "08:00");
+    m.wheel(-160.0);
+    assert_eq!((m.selected(), m.words().time.as_str()), (None, "10:00"));
+    assert!(!m.can_open());
+}
+
+#[test]
+fn an_eye_that_rests_on_now_goes_with_it_and_one_that_was_moved_stays() {
+    let knots = [(480.0, Kind::Meeting, false, "Plants, 08:00 to 09:00.")];
+    let (mut m, _) = model();
+    m.heard(Heard::Day(frame(1, 600.0, &knots)));
+    m.heard(Heard::Day(frame(2, 612.0, &knots)));
+    assert_eq!((m.words().time.as_str(), m.words().at_now), ("10:12", true));
+    m.key("right", false);
+    m.heard(Heard::Day(frame(3, 620.0, &knots)));
+    assert_eq!(m.words().time, "10:27", "the person moved it");
+    m.key("home", false);
+    m.heard(Heard::Day(frame(4, 640.0, &knots)));
+    assert_eq!(m.words().time, "10:40");
+}
+
+#[test]
+fn a_new_day_never_puts_another_knot_under_the_open_button() {
+    let (mut m, _) = model();
+    m.heard(Heard::Day(frame(1, 600.0, &[(700.0, Kind::Meeting, false, "Lunch, 11:40 to 12:40.")])));
+    m.select(0);
+    m.heard(Heard::Day(frame(2, 601.0, &[(650.0, Kind::Meeting, false, "Dentist, 10:50 to 11:00."), (700.0, Kind::Meeting, false, "Lunch, 11:40 to 12:40.")])));
+    assert_eq!((m.selected(), m.words().sentence.as_str()), (Some(1), "Lunch, 11:40 to 12:40."));
+    m.heard(Heard::Day(frame(3, 602.0, &[(650.0, Kind::Meeting, false, "Dentist, 10:50 to 11:00.")])));
+    assert_eq!(m.selected(), None, "it is gone: nothing is chosen for the person");
+}
+
+#[test]
+fn under_private_mode_no_hour_is_said() {
+    let (mut m, _) = model();
+    m.heard(Heard::Private);
+    assert_eq!(m.words().time, "", "00:00 would be a wrong clock");
 }
 
 // ── pace ──

@@ -44,6 +44,7 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
         ui.set_notice(m.notice().into());
         ui.set_can_open(m.can_open());
         ui.set_at_now(words.at_now);
+        ui.set_list_start(m.list_start() as i32);
         let names: Vec<ResidentLabel> = m
             .labels()
             .into_iter()
@@ -59,11 +60,6 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
             .enumerate()
             .map(|(i, (time, line))| ResidentRow { time: time.into(), line: line.into(), chosen: chosen == Some(i) })
             .collect();
-        // A new model is new rows: whatever held the keyboard or the pointer in the old ones is gone, and said nothing.
-        rows::set(ui.get_rows(), list, |l| {
-            ui.set_rows(l);
-            ui.set_rows_focused(0);
-            ui.set_rows_hovered(0);
-        });
+        rows::set(ui.get_rows(), list, |l| ui.set_rows(l));
     }
 }

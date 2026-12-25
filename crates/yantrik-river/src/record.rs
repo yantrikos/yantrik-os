@@ -123,6 +123,9 @@ pub struct Built {
     pub summary: String,
 }
 
+/// Said when something made today is stamped later than now: the clock was set back, and it is not drawn as done.
+pub const LATER_THAN_NOW: &str = "Something made today is stamped later than now, so it is left out. Was the clock changed?";
+
 /// The sentence for a calendar that cannot be read at all.
 pub const CALENDAR_UNREADABLE: &str = "I cannot read your calendar just now.";
 
@@ -145,7 +148,7 @@ fn clock(m: f32) -> String {
 
 /// A character that turns the text around or cannot be seen: nothing a title may carry into a sentence.
 fn unseen(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}')
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{61c}' | '\u{2060}'..='\u{2064}' | '\u{ad}')
 }
 
 /// One line of words from `text`: line breaks and every other control character become spaces, and a line over `max`
@@ -249,7 +252,12 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
     }
     match &records.made {
         Source::Read(v) => {
-            let mut made: Vec<(usize, &MadeRec)> = v.iter().enumerate().filter(|(_, m)| inside(m.at)).collect();
+            // The clock is read before the receipts: one of this minute or the next is not "later".
+            let (mut made, later): (Vec<(usize, &MadeRec)>, Vec<(usize, &MadeRec)>) =
+                v.iter().enumerate().filter(|(_, m)| inside(m.at)).partition(|(_, m)| m.at <= now + 2.0);
+            if !later.is_empty() {
+                unreadable.push(LATER_THAN_NOW.to_string());
+            }
             made.sort_by(|a, b| a.1.at.total_cmp(&b.1.at));
             for cluster in crate::made::clusters(&made) {
                 let (first, rec) = made[cluster[0]];
@@ -257,7 +265,9 @@ pub fn build(records: &Records, now: f32, guard: Guard) -> Built {
                     bump(made[*k].1.at, made[*k].1.at, WEIGHT);
                 }
                 let (words, more) = crate::made::said(&cluster.iter().map(|k| made[*k].1).collect::<Vec<_>>());
-                let name = if rec.label.trim().is_empty() { words.clone() } else { rec.label.clone() };
+                // Several are not named after the first of them.
+                let one = more.is_empty() && !rec.label.trim().is_empty();
+                let name = if one { rec.label.clone() } else { words.trim_end_matches('.').to_string() };
                 let note = Note { name: tidy(&name, NAME_CHARS), end: None, carried: false, more: tidy(&more, MAX_LINE_CHARS) };
                 knots.push((Moment { at: rec.at, kind: Kind::Made, waits: false }, words, Origin::Made(first), note));
             }
@@ -487,7 +497,7 @@ mod tests {
         let b = build(&r, 700.0, Guard::Open);
         assert_eq!(b.day.moments.len(), 1);
         assert_eq!(b.lines[0], "Four things were added.");
-        assert_eq!(b.notes[0].more, "A, B, C and D.");
+        assert_eq!(b.notes[0].more, "\"A\", \"B\", \"C\" and \"D\".");
         assert_eq!(b.day.moments[0].at, 600.0);
         assert_eq!(b.origins[0], Origin::Made(0));
     }

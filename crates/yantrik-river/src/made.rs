@@ -52,7 +52,7 @@ pub(crate) fn said(acts: &[&MadeRec]) -> (String, String) {
     }
 }
 
-/// Each object once, in the order of its first act.
+/// Each object once, in the order of its first act, in quotes as everywhere a title is said.
 fn named(acts: &[&MadeRec]) -> String {
     let mut seen: Vec<&str> = Vec::new();
     for l in acts.iter().map(|m| m.label.trim()).filter(|l| !l.is_empty()) {
@@ -60,7 +60,8 @@ fn named(acts: &[&MadeRec]) -> String {
             seen.push(l);
         }
     }
-    join_names(&seen)
+    let quoted: Vec<String> = seen.iter().map(|l| format!("\"{}\"", l.replace(['"', '\u{201c}', '\u{201d}'], "'"))).collect();
+    join_names(&quoted.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
@@ -112,7 +113,27 @@ mod tests {
     fn only_distinct_objects_are_counted_and_named() {
         let (lines, more) = line(vec![changed(600.0, "a", "Plan"), changed(601.0, "b", "Shopping"), changed(602.0, "a", "Plan"), changed(603.0, "c", "Ideas")]);
         assert_eq!(lines, vec!["Pi changed three notes."]);
-        assert_eq!(more, vec!["Plan, Shopping and Ideas."]);
+        assert_eq!(more, vec!["\"Plan\", \"Shopping\" and \"Ideas\"."]);
+    }
+
+    #[test]
+    fn a_knot_of_several_is_not_named_after_one_of_them() {
+        let mut r = none();
+        r.made = Source::Read(vec![changed(600.0, "a", "Plan"), changed(601.0, "b", "Shopping")]);
+        assert_eq!(build(&r, 1000.0, Guard::Open).notes[0].name, "Pi changed two notes");
+        r.made = Source::Read(vec![changed(600.0, "a", "Plan")]);
+        assert_eq!(build(&r, 1000.0, Guard::Open).notes[0].name, "Plan");
+    }
+
+    #[test]
+    fn what_is_stamped_later_than_now_is_not_drawn_as_done_and_is_said() {
+        let mut r = none();
+        r.made = Source::Read(vec![changed(912.0, "a", "Plan"), changed(500.0, "b", "Shopping")]);
+        let b = build(&r, 543.0, Guard::Open);
+        assert_eq!(b.lines, vec!["Pi changed the note \"Shopping\"."]);
+        assert_eq!(b.unreadable, vec![LATER_THAN_NOW]);
+        r.made = Source::Read(vec![changed(543.9, "a", "Plan")]);
+        assert_eq!(build(&r, 543.0, Guard::Open).lines.len(), 1, "a receipt of this very minute is not later");
     }
 
     #[test]
@@ -151,7 +172,7 @@ mod tests {
 
     #[test]
     fn direction_changing_and_invisible_characters_are_lost_from_a_title() {
-        let bad = ["\u{202a}", "\u{202e}", "\u{2066}", "\u{2069}", "\u{200b}", "\u{200f}", "\u{2028}", "\u{2029}", "\u{feff}"];
+        let bad = ["\u{202a}", "\u{202e}", "\u{2066}", "\u{2069}", "\u{200b}", "\u{200f}", "\u{2028}", "\u{2029}", "\u{feff}", "\u{61c}", "\u{2060}", "\u{2064}", "\u{ad}"];
         for c in bad {
             assert_eq!(tidy(&format!("Pl{c}an"), 200), "Plan", "U+{:04X}", c.chars().next().unwrap() as u32);
         }

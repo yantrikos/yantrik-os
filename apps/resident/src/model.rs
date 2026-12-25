@@ -33,7 +33,7 @@ pub enum Link {
 /// What a key did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keyed {
-    /// Escape or Super: back to the desktop, at once.
+    /// Escape: back to the desktop, at once.
     Leave,
     Handled,
     Ignored,
@@ -101,13 +101,14 @@ pub struct Model {
     frame: Option<Frame>,
     day: Day,
     eye_at: f32,
+    /// The eye rests on now and goes with it, until the person moves it; Home brings it back.
+    follows: bool,
     distance: f32,
     selected: Option<usize>,
     reduce_motion: bool,
-    /// How many parts of the window hold the keyboard (the surface, or a row of the list), and whether any part has
-    /// ever said: Tab moves it from one to another, which is not "covered".
-    focus_in: usize,
-    focus_seen: bool,
+    /// The window has the keyboard, in whichever part. The window says it as one word: Tab from one part to another is
+    /// not "covered".
+    focused: bool,
     /// The shell said Private mode is on and has not said it is over: no day is taken.
     awaiting_live: bool,
     /// The app's own signal says Private mode is on (the framework's word): no day is taken, whatever the shell says.
@@ -145,11 +146,11 @@ impl Model {
             frame: None,
             day: Day { now: 0.0, flow: [0.0; 96], moments: Vec::new() },
             eye_at: 0.0,
+            follows: true,
             distance: Self::FAR,
             selected: None,
             reduce_motion: false,
-            focus_in: 0,
-            focus_seen: false,
+            focused: true,
             awaiting_live: false,
             own_private: false,
             pipe_closed: false,
@@ -236,15 +237,13 @@ impl Model {
                 }
             }
             Heard::Day(f) => {
-                if self.frame.is_none() {
+                if self.frame.is_none() || self.follows {
                     self.eye_at = f.day.now;
                 }
                 self.notice = f.unreadable.join(" ");
                 self.set_reduce_motion(f.reduce_motion);
+                self.selected = self.selected.and_then(|i| self.same_knot(i, &f));
                 self.day = f.day.clone();
-                if self.selected.is_some_and(|i| i >= f.day.moments.len()) {
-                    self.selected = None;
-                }
                 self.frame = Some(f);
                 self.link = Link::Live;
             }
@@ -259,6 +258,14 @@ impl Model {
             }
         }
         self.dirty = true;
+    }
+
+    /// Where the chosen knot is in a new day: a knot added before it must not put another under the Open button.
+    fn same_knot(&self, i: usize, new: &Frame) -> Option<usize> {
+        let at = self.day.moments.get(i)?.at;
+        let name = self.frame.as_ref()?.names.get(i)?;
+        let same = |j: usize| new.day.moments[j].at == at && new.names.get(j) == Some(name);
+        (0..new.day.moments.len()).find(|j| same(*j))
     }
 
     /// The app's own signal that Private mode began (`true`) or ended. While it is on no day is taken. When it ends and the
@@ -285,6 +292,7 @@ impl Model {
         self.frame = None;
         self.day = Day { now, flow: [0.0; 96], moments: Vec::new() };
         self.selected = None;
+        self.follows = true;
         self.notice.clear();
         self.link = Link::Private;
         self.dirty = true;
@@ -293,10 +301,9 @@ impl Model {
     // ── the person ──
 
     pub fn key(&mut self, name: &str, shift: bool) -> Keyed {
-        // A key only comes to a window that has the keyboard, whichever part of it holds it.
-        self.focus_in = self.focus_in.max(1);
-        self.focus_seen = true;
-        if matches!(name, "escape" | "super") {
+        // A key only comes to a window that has the keyboard.
+        self.focused = true;
+        if name == "escape" {
             return Keyed::Leave;
         }
         let step = if shift { 60.0 } else { 15.0 };
@@ -311,6 +318,10 @@ impl Model {
     }
 
     fn travel(&mut self, minutes: f32) {
+        // The clock and the sentence are about where the eye is, not about a knot it has left.
+        self.selected = None;
+        self.follows = false;
+        self.settle();
         self.eye_at = (self.eye_at + minutes).clamp(0.0, 1439.0);
         self.since_travel = 0.0;
         self.touch();
@@ -322,6 +333,7 @@ impl Model {
 
     pub fn home(&mut self) {
         self.selected = None;
+        self.follows = true;
         self.since_travel = 0.0;
         self.eye_at = self.frame.as_ref().map_or(self.day.now, |f| f.day.now);
         self.touch();
@@ -356,6 +368,7 @@ impl Model {
             return;
         }
         self.selected = Some(i);
+        self.follows = false;
         self.since_travel = 0.0;
         self.eye_at = self.day.moments[i].at;
         self.settle();
@@ -437,17 +450,16 @@ impl Model {
         self.dirty = true;
     }
 
-    /// A part of the window gained (`true`) or lost the keyboard. Moving it from one part to another (Tab) is a loss and a
-    /// gain, in either order, and is not covered; covered is none of the parts having it.
+    /// The window gained (`true`) or lost the keyboard: covered is not having it.
     pub fn focus(&mut self, on: bool) {
-        self.focus_seen = true;
-        self.focus_in = if on { self.focus_in + 1 } else { self.focus_in.saturating_sub(1) };
+        self.focused = on;
         self.dirty = true;
     }
 
-    /// Before any part has said anything, the window is taken to have the keyboard.
-    fn focused(&self) -> bool {
-        !self.focus_seen || self.focus_in > 0
+    /// The row the list starts at when the keyboard comes to it: the chosen one, else the first that is not behind the eye.
+    pub fn list_start(&self) -> usize {
+        let last = self.day.moments.len().saturating_sub(1);
+        self.selected.unwrap_or_else(|| self.day.moments.iter().position(|m| m.at >= self.eye_at).unwrap_or(last))
     }
 
     pub fn set_size(&mut self, w: usize, h: usize) {
@@ -470,7 +482,7 @@ impl Model {
     }
 
     pub fn pace(&self) -> Pace {
-        if !self.draws_a_river() || !self.focused() || self.reduce_motion || matches!(self.link, Link::Closed | Link::Waiting) {
+        if !self.draws_a_river() || !self.focused || self.reduce_motion || matches!(self.link, Link::Closed | Link::Waiting) {
             return Pace::Still;
         }
         pace_for(self.moving(), self.idle)
@@ -543,7 +555,7 @@ impl Model {
         match self.link {
             Link::NoPipe => said(String::new(), "Open Resident from the launcher."),
             Link::Waiting => said(String::new(), "Waiting for the desktop to send your day."),
-            Link::Private => said(clock(self.eye_at), "Private mode is on. Nothing of your day is shown."),
+            Link::Private => said(String::new(), "Private mode is on. Nothing of your day is shown."),
             Link::Closed | Link::Live => {
                 let Some(f) = &self.frame else {
                     return said(String::new(), "The desktop closed the connection before it sent your day.");

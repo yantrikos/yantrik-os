@@ -9,7 +9,7 @@ fn recs() -> Records {
         unread_events: 0,
         promises: Source::Read(vec![PromiseRec { text: "Send the plan".into(), due: 500.0, done: false }]),
         mail: Source::Read(vec![]),
-        made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 630.0, ..MadeRec::default() }]),
+        made: Source::Read(vec![MadeRec { what: "Added the dentist".into(), at: 580.0, ..MadeRec::default() }]),
     }
 }
 
@@ -110,7 +110,7 @@ fn only_the_latest_two_days_are_remembered() {
     let mut seqs = vec![];
     for i in 0..4u64 {
         let mut r = recs();
-        r.made = Source::Read(vec![MadeRec { what: format!("m{i}"), at: 630.0, ..MadeRec::default() }]);
+        r.made = Source::Read(vec![MadeRec { what: format!("m{i}"), at: 580.0, ..MadeRec::default() }]);
         let line = h.offer(i * 100, Guard::Open, &build(&r, 600.0 + i as f32, Guard::Open)).unwrap();
         let Heard::Day(f) = heard(&line) else { panic!() };
         seqs.push((f.seq, f.opens[0]));
@@ -123,13 +123,13 @@ fn only_the_latest_two_days_are_remembered() {
 #[test]
 fn more_than_two_hundred_knots_keep_the_nearest_to_now_and_say_so() {
     let mut r = recs();
-    r.made = Source::Read((0..450).map(|i| MadeRec { what: format!("m{i}"), at: i as f32 * 3.0, ..MadeRec::default() }).collect());
+    r.made = Source::Read((0..450).map(|i| MadeRec { what: format!("m{i}"), at: i as f32 * 1.3, ..MadeRec::default() }).collect());
     let b = build(&r, 600.0, Guard::Open);
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &b).unwrap();
     let Heard::Day(f) = heard(&line) else { panic!() };
     assert_eq!(f.lines.len(), MAX_KNOTS);
-    assert!(f.lines.iter().any(|l| l.contains("m200")), "the one at now is kept");
+    assert!(f.lines.iter().any(|l| l.contains("m449")), "the one at now is kept");
     assert!(!f.lines.iter().any(|l| l.ends_with("m0")), "the far one is not");
     assert!(f.summary.contains("200"), "{}", f.summary);
     // What was dropped does not resolve either: every number belongs to a knot that was written.
@@ -140,7 +140,7 @@ fn more_than_two_hundred_knots_keep_the_nearest_to_now_and_say_so() {
 fn a_line_that_would_pass_the_bound_loses_its_farthest_knots_until_it_fits() {
     let mut r = recs();
     let long = "日".repeat(2000); // 200 characters is 600 bytes
-    r.made = Source::Read((0..190).map(|i| MadeRec { what: format!("{long}{i}"), at: i as f32 * 7.0, ..MadeRec::default() }).collect());
+    r.made = Source::Read((0..190).map(|i| MadeRec { what: format!("{long}{i}"), at: i as f32 * 3.1, ..MadeRec::default() }).collect());
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
     assert!(line.len() <= MAX_LINE, "{}", line.len());
@@ -297,15 +297,15 @@ fn what_the_app_writes_is_at_most_200_characters_a_line_and_five_lines_a_second(
 fn a_knot_carries_its_short_name_its_end_and_what_is_said_when_it_is_chosen() {
     let mut r = recs();
     r.made = Source::Read(
-        (0..3).map(|i| MadeRec { what: format!("N{i} was added."), at: 630.0 + i as f32, group: "g".into(), many: "{N} things were added.".into(), label: format!("N{i}"), ..MadeRec::default() }).collect(),
+        (0..3).map(|i| MadeRec { what: format!("N{i} was added."), at: 580.0 + i as f32, group: "g".into(), many: "{N} things were added.".into(), label: format!("N{i}"), ..MadeRec::default() }).collect(),
     );
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
     let Heard::Day(f) = heard(&line) else { panic!("a day") };
     assert_eq!(f.lines, vec!["Send the plan, due 08:20, still waiting.", "Standup, 09:00 to 09:15.", "Three things were added."]);
-    assert_eq!(f.names, vec!["Send the plan", "Standup", "N0"]);
+    assert_eq!(f.names, vec!["Send the plan", "Standup", "Three things were added"]);
     assert_eq!(f.ends, vec![None, Some(555.0), None]);
-    assert_eq!(f.more, vec!["", "", "N0, N1 and N2."]);
+    assert_eq!(f.more, vec!["", "", "\"N0\", \"N1\" and \"N2\"."]);
 }
 
 #[test]

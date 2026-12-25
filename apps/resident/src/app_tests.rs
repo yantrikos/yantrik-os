@@ -44,13 +44,12 @@ fn started_without_a_pipe_it_says_so_and_draws_nothing() {
 }
 
 #[test]
-fn escape_and_super_leave_at_once() {
-    for key in ["escape", "super"] {
-        let (app, _) = started();
-        assert!(app.exit_reason().is_none());
-        app.run(Command::Key { name: key.into(), shift: false });
-        assert!(app.exit_reason().is_some(), "{key}");
-    }
+fn escape_leaves_at_once_and_super_does_not() {
+    let (app, _) = started();
+    app.run(Command::Key { name: "super".into(), shift: false });
+    assert!(app.exit_reason().is_none());
+    app.run(Command::Key { name: "escape".into(), shift: false });
+    assert!(app.exit_reason().is_some());
 }
 
 #[test]
@@ -147,23 +146,14 @@ fn a_day_that_comes_after_private_waits_for_the_shells_live() {
 }
 
 #[test]
-fn the_flow_goes_on_while_the_focus_is_anywhere_inside_the_window_and_tab_is_not_covered() {
+fn a_window_that_lost_the_keyboard_is_covered_and_one_that_has_it_flows() {
     let (app, base) = started();
     app.run(Command::Heard(Heard::Day(day())));
     assert_eq!(app.timers_armed(), base + 1);
-    // Tab: the surface lets go and a row takes it (or the row first: either order).
-    for order in [[false, true], [true, false]] {
-        app.run(Command::Focus(true));
-        for on in order {
-            app.run(Command::Focus(on));
-        }
-        assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Drifting, "{order:?}");
-        assert_eq!(app.timers_armed(), base + 1);
-        app.run(Command::Focus(false));
-    }
-    app.run(Command::Focus(true));
     app.run(Command::Focus(false));
-    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still, "the window lost the keyboard: covered");
+    assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still);
+    app.run(Command::Focus(true));
+    assert_eq!(app.timers_armed(), base + 1);
 }
 
 /// The text between the braces that follow `start` in `text`.
@@ -186,18 +176,17 @@ fn block<'a>(text: &'a str, start: &str) -> &'a str {
 }
 
 #[test]
-fn the_key_handler_is_around_everything_so_escape_and_super_leave_from_the_list_and_the_button_too() {
+fn the_key_handler_is_around_everything_so_escape_leaves_from_the_list_and_the_button_too() {
     let ui = include_str!("../ui/app.slint");
     let keys = block(ui, "keys := FocusScope {");
-    for inside in ["Key.Escape", "Key.Meta", "Knots of today", "YButton", "root.sentence", "root.time", "TouchArea"] {
+    for inside in ["Key.Escape", "Knots of today", "YButton", "root.sentence", "root.time", "TouchArea"] {
         assert!(keys.contains(inside), "{inside} must be inside the one FocusScope that handles keys");
     }
     // The list's own scopes pass what they do not use on, so Esc reaches the scope around them.
-    let row = block(ui, "item := FocusScope {");
+    let row = block(ui, "knots := FocusScope {");
     assert!(row.contains("return reject;"));
     assert!(!row.contains("Key.Escape"));
-    // Every scope that can hold the keyboard says so, so that Tab from one to another is never "covered".
-    assert!(ui.matches("root.focus-changed(self.has-focus);").count() >= 2, "the surface and the rows");
+    assert!(!ui.contains("Key.Meta"), "the desktop's own shortcuts begin with Super");
 }
 
 /// Round 3, B2 and B3: the picture is the page. No band across the bottom, names at the knots, a list that comes on Tab or at
@@ -211,10 +200,8 @@ fn the_picture_is_the_page_names_on_the_water_the_list_on_demand_and_a_clock() {
     assert!(ui.contains("l.warm ? Theme.amber"), "what waits is warm");
     assert!(ui.contains("opacity: root.list-shown ? 1 : 0;"), "the list is seen only on demand");
     let shown = ui.lines().find(|l| l.contains("property <bool> list-shown")).expect("list-shown");
-    assert!(shown.contains("edge.has-hover") && shown.contains("rows-focused"), "at the right edge, or when Tab reaches it: {shown}");
+    assert!(shown.contains("edge.has-hover") && shown.contains("knots.has-focus"), "at the right edge, or when Tab reaches it: {shown}");
     assert!(ui.contains("font-weight: 200") && ui.contains("root.at-now ? Theme.amber-light"), "big and light, gold at now");
-    assert!(ui.contains("interactive: root.list-shown") && ui.contains("enabled: root.list-shown"), "unseen, it takes no click from the river");
-    assert!(ui.contains("focus-on-click: root.list-shown;"), "nor does a row's scope take the click");
 }
 
 #[test]
@@ -230,10 +217,10 @@ fn names_and_the_gold_clock_reach_the_window() {
 }
 
 #[test]
-fn the_window_asks_for_the_whole_screen_and_leaves_through_two_keys_and_has_its_words_as_text() {
+fn the_window_asks_for_the_whole_screen_and_leaves_through_one_key_it_names_and_has_its_words_as_text() {
     let ui = include_str!("../ui/app.slint");
     assert!(ui.contains("full-screen: true;"));
-    assert!(ui.contains("Key.Escape") && ui.contains("Key.Meta"));
+    assert!(ui.contains("Key.Escape") && ui.contains("Esc for the desktop"));
     assert!(ui.contains("accessible-role: list;") && ui.contains("accessible-role: button;"), "the knots are a list, reachable with Tab");
     assert!(ui.contains("accessible-role: text;"), "the words are text for the screen reader, not pixels");
 }
@@ -299,7 +286,7 @@ fn a_click_over_the_unseen_list_reaches_the_river_and_does_not_take_the_keyboard
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
     });
-    assert_eq!(app.ui(|ui| ui.get_rows_focused()), 0, "a row did not take the keyboard from a click on what is unseen");
+    assert!(!app.ui(|ui| ui.get_list_focused()), "a row did not take the keyboard from a click on what is unseen");
     assert!(!app.ui(|ui| ui.get_list_shown()), "and the list did not come up");
 }
 
@@ -309,7 +296,7 @@ fn a_row_that_disappears_while_held_or_hovered_does_not_keep_the_list_open() {
     let point = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
     // The pointer comes in at the right edge (the list is brought) and rests on a row.
     app.ui(move |ui| {
-        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(620.0, 33.0) });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(630.0, 33.0) });
     });
     // The list opens over the fade's time; only then is a row there to rest on.
     std::thread::sleep(Duration::from_millis(600));
@@ -317,14 +304,85 @@ fn a_row_that_disappears_while_held_or_hovered_does_not_keep_the_list_open() {
         slint::platform::update_timers_and_animations();
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(480.0, 33.0) });
     });
-    assert!(app.ui(|ui| ui.get_list_shown()) && app.ui(|ui| ui.get_rows_hovered()) == 1, "a row is under the pointer");
+    assert!(app.ui(|ui| ui.get_list_shown()), "a row is under the pointer");
     // Private mode takes every row away at once; the pointer moves off to the river.
     app.run(Command::Heard(Heard::Private));
     assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 0);
     app.ui(move |ui| ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(100.0, 200.0) }));
-    assert_eq!((app.ui(|ui| ui.get_rows_focused()), app.ui(|ui| ui.get_rows_hovered())), (0, 0), "nothing is counted that is gone");
+    assert!(!app.ui(|ui| ui.get_list_shown()));
     app.run(Command::Heard(Heard::Live));
     app.run(Command::Heard(Heard::Day(day())));
     assert_eq!(app.ui(|ui| ui.get_rows().row_count()), 1);
     assert!(!app.ui(|ui| ui.get_list_shown()), "the list is not open when the day comes back");
+}
+
+/// Round 5: real keys on the window, as a person presses them.
+fn press(app: &TestApp<Resident>, text: impl Into<slint::SharedString>) {
+    let text: slint::SharedString = text.into();
+    app.ui(move |ui| {
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    });
+}
+
+fn with_keyboard() -> TestApp<Resident> {
+    let (app, _) = over_the_list();
+    app.ui(|ui| ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true)));
+    app
+}
+
+#[test]
+fn tab_reaches_the_list_at_the_knot_after_the_eye_the_arrows_walk_it_and_enter_comes_closer() {
+    use slint::platform::Key;
+    let app = with_keyboard();
+    press(&app, Key::Tab);
+    assert!(app.ui(|ui| ui.get_list_focused() && ui.get_list_shown()));
+    // The eye is at 10:00 (600); the knots are at 100, 160, ... 640 is the tenth.
+    assert_eq!(app.ui(|ui| ui.get_list_current()), 9);
+    press(&app, Key::UpArrow);
+    press(&app, Key::UpArrow);
+    press(&app, Key::DownArrow);
+    press(&app, Key::Return);
+    assert_eq!(app.model(|m| m.selected()), Some(8));
+    for _ in 0..30 {
+        press(&app, Key::DownArrow);
+    }
+    assert_eq!(app.ui(|ui| ui.get_list_current()), 11, "it ends at the last");
+}
+
+#[test]
+fn escape_leaves_wherever_tab_and_shift_tab_have_put_the_keyboard() {
+    use slint::platform::Key;
+    for keys in [vec![Key::Tab], vec![Key::Backtab], vec![Key::Tab, Key::Tab], vec![Key::Tab, Key::Backtab], vec![Key::Backtab, Key::Backtab, Key::Backtab]] {
+        let app = with_keyboard();
+        for k in &keys {
+            press(&app, *k);
+        }
+        press(&app, Key::Escape);
+        assert!(app.exit_reason().is_some(), "after {} keys", keys.len());
+    }
+}
+
+#[test]
+fn when_the_open_button_or_the_rows_go_away_the_keyboard_is_not_lost() {
+    use slint::platform::Key;
+    // Chosen, Tab to the button, and travel on: the button is gone.
+    let app = with_keyboard();
+    app.run(Command::Choose(3));
+    press(&app, Key::Tab);
+    press(&app, Key::Tab);
+    assert!(app.ui(|ui| ui.get_can_open() && !ui.get_list_focused()), "on the button");
+    press(&app, Key::RightArrow);
+    assert!(!app.ui(|ui| ui.get_can_open()));
+    app.ui(|_| slint::platform::update_timers_and_animations());
+    press(&app, Key::Escape);
+    assert!(app.exit_reason().is_some());
+    // On the list, and Private mode takes the rows away.
+    let app = with_keyboard();
+    press(&app, Key::Tab);
+    app.run(Command::Heard(Heard::Private));
+    app.ui(|_| slint::platform::update_timers_and_animations());
+    assert!(!app.ui(|ui| ui.get_list_shown()));
+    press(&app, Key::Escape);
+    assert!(app.exit_reason().is_some());
 }

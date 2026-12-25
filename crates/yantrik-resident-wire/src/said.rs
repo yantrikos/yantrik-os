@@ -71,6 +71,8 @@ fn form(app: &str, action: &str) -> Option<Form> {
         ("calendar", "delete_event" | "remove_event") => f("{x} was removed from your calendar.", "{who} removed {x} from your calendar.", "An event", "{N} things were removed from your calendar.", "{who} removed {n} things from your calendar.", "calendar-remove", "remove an event", ""),
         ("notes", "new_note" | "create_note") => f("The note {x} was made.", "{who} made the note {x}.", "A note", "{N} notes were made.", "{who} made {n} notes.", "notes-make", "make a note", ""),
         ("notes", "append" | "append_note" | "update_note" | "edit_note") => f("The note {x} was changed.", "{who} changed the note {x}.", "A note", "{N} notes were changed.", "{who} changed {n} notes.", "notes-change", "change a note", "Notes"),
+        ("notes", "promise_from_note") => f("The promise {x} was found in a note.", "{who} found the promise {x} in a note.", "A promise", "{N} promises were found in your notes.", "{who} found {n} promises in your notes.", "notes-promise", "look for a promise in a note", ""),
+        ("prepare", _) => f("The folder {x} was prepared for you.", "{who} prepared the folder {x} for you.", "A folder", "{N} folders were prepared for you.", "{who} prepared {n} folders for you.", "prepare", "prepare a folder", ""),
         ("notes", "delete" | "delete_note" | "trash_note") => f("The note {x} was thrown away.", "{who} threw away the note {x}.", "A note", "{N} notes were thrown away.", "{who} threw away {n} notes.", "notes-delete", "throw away a note", ""),
         ("files", "create" | "create_file" | "new_file" | "write" | "write_file" | "save") => f("{x} was made.", "{who} made {x}.", "A file", "{N} files were made.", "{who} made {n} files.", "files-make", "make a file", ""),
         ("files", "move" | "rename") => f("{x} was moved.", "{who} moved {x}.", "A file", "{N} files were moved.", "{who} moved {n} files.", "files-move", "move a file", "Files"),
@@ -108,7 +110,8 @@ fn asked(act: &Act, who: &Option<String>, ask: &str, group: &str) -> Said {
         Some(w) => (format!("{w} asked {place} to {ask}."), format!("{w} asked {place} for {{n}} things.")),
         None => (format!("{place} was asked to {ask}."), format!("{{N}} requests were made to {place}.")),
     };
-    Said { what, group: format!("asked:{group}:{by}"), many, changes: String::new() }
+    // The app is in the group: requests to two apps are never one knot that names one of them.
+    Said { what, group: format!("asked:{group}:{}:{by}", act.app), many, changes: String::new() }
 }
 
 pub fn say(act: &Act) -> Said {
@@ -135,7 +138,8 @@ pub fn say(act: &Act) -> Said {
                 }
             } else if title(act.label).is_empty() {
                 // "A note was changed.", not "The note A note was changed."
-                template.replace("The note {x}", &x).replace("the note {x}", &x).replace("{who}", &by).replace("{x}", &x)
+                let bare = ["note", "promise", "folder"].iter().fold(template.to_string(), |t, noun| t.replace(&format!("The {noun} {{x}}"), &x).replace(&format!("the {noun} {{x}}"), &x));
+                bare.replace("{who}", &by).replace("{x}", &x)
             } else {
                 template.replace("{who}", &by).replace("{x}", &x)
             };
