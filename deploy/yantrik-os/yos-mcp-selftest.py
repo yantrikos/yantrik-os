@@ -917,7 +917,20 @@ def load_mcp(fake, state_path, ceiling="standard", requester="", follow=False, w
     module._TOKENLESS_ACT_FOR_TESTS = not closed
     # Not a production knob: the poll interval only decides how often the fake is asked.
     module.APPROVAL_POLL = 0.05
+    answered = module.run_tool
+
+    def remembered(*args, **kwargs):
+        out = answered(*args, **kwargs)
+        if " and said no. Nothing was run" in str(out[0]):
+            SAID_NO.append(str(out[0]))
+        return out
+
+    module.run_tool = remembered
     return module
+
+# Every answer of this whole run in which the person said no: a plain card, a command after a private read, a browser
+# address, a hand-off, what cannot be undone. The Mind's loop must know each for what it is (`the_loop_knows_every_no`).
+SAID_NO = []
 
 failures = []
 
@@ -4920,6 +4933,16 @@ with tempfile.TemporaryDirectory() as _d:
     check("a card's arguments went on stdin too (shell.request_approval)",
           any(c["argv"][2:4] == ["shell", "request_approval"] and MARK in (c["input"] or "") for c in _acts),
           [c["argv"] for c in _acts])
+
+# The Mind's loop knows every no of the person in this run (#1956): it is never pushed against and never forgotten.
+sys.path.insert(0, str(HERE.parents[1] / "harnesses" / "lib"))
+import plain_loop  # noqa: E402
+
+check("the run held more than one kind of a person's no", len({t[:40] for t in SAID_NO}) >= 1 and len(set(SAID_NO)) >= 7, len(set(SAID_NO)))
+for _text in sorted(set(SAID_NO)):
+    check("the Mind's loop knows this no for the person's: %s" % " ".join(_text.split())[60:140],
+          plain_loop.no_of(_text) == plain_loop.PERSON_NO, _text[:300])
+    check("and it ends without a word about another way", "files_new_file" not in _text, _text[-300:])
 
 print()
 if failures:

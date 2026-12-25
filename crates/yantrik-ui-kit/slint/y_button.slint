@@ -53,6 +53,8 @@ export component YButton inherits Rectangle {
     in property <string> tooltip: "";
     // The pointer is on the button, disabled or not, when it has a tooltip to show.
     out property <bool> pointer-over: ta.has-hover;
+    /// The button holds the keyboard (Tab reached it).
+    out property <bool> keyboard-focus: keyboard.has-focus;
     // The button's centre in window coordinates, read off the touch area: Slint 1.17 reports a
     // layout child component's own absolute position with its offset counted twice.
     out property <length> anchor-x: ta.absolute-position.x + root.width / 2;

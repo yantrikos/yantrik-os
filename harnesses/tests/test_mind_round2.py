@@ -7,6 +7,8 @@ library only."""
 import io
 import json
 import os
+import pathlib
+import re
 import tempfile
 import threading
 import time
@@ -76,8 +78,8 @@ class Opener:
 
 
 class Tools:
-    def __init__(self, size=7000, on_call=None):
-        self.size, self.calls, self.on_call = size, [], on_call
+    def __init__(self, size=7000, on_call=None, text=None):
+        self.size, self.calls, self.on_call, self.text = size, [], on_call, text
 
     def as_openai_tools(self):
         return [{"type": "function", "function": {"name": n, "description": n,
@@ -90,7 +92,7 @@ class Tools:
             self.on_call(name, arguments)
         if name == "os_apps":
             return ("open: notes", False)
-        return ("page text " + "x" * self.size, False)
+        return (self.text or "page text " + "x" * self.size, False)
 
     def close(self):
         pass
@@ -167,6 +169,37 @@ class CappedResults(unittest.TestCase):
         self.assertTrue(kept.startswith("a" * TOOL_RESULT_CAP) and "z" not in kept.split(CUT_MARKER)[0])
         self.assertTrue(kept.endswith("%s1001 more characters)" % CUT_MARKER))
         self.assertEqual(capped("run_command", "short"), "short")
+
+
+PERSONS_NO = ("REFUSED — nothing was run. refused: the person at the machine was asked to allow calendar.delete_event and said no. "
+              "Nothing was run and nothing was changed. ")
+
+
+class WhoseNo(unittest.TestCase):
+    """The words the loop knows a no by are the words that are really said."""
+
+    def test_the_words_are_those_of_the_bridge_the_shell_and_memory(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        flat = lambda p: re.sub(r'"\s*\n\s*"', "", (root / p).read_text(encoding="utf-8"))
+        bridge, mail = flat("deploy/yantrik-os/yos-mcp"), flat("crates/yantrik-ui/src/control_mail.rs")
+        memory, gate = flat("harnesses/mind/mind_memory.py"), flat("crates/yantrik-ipc-transport/src/gate.rs") + flat("crates/yantrik-ipc-transport/src/reach.rs")
+        for where, words in ((bridge, "REFUSED — nothing was run. refused: "), (bridge, "the person at the machine was asked to allow %s.%s and said no. "),
+                             (bridge, "this conversation has already read private state ("), (bridge, "the desktop is in plan mode"),
+                             (bridge, "%s.%s is graded %s, and this machine does not allow "), (mail, "the person said no to this mail."),
+                             (mail, "the person said no to a mail from you"), (memory, "REFUSED: "), (gate, '"GRANT: '), (gate, '"REACH: ')):
+            self.assertIn(words, where)
+
+    def test_whose_it_is(self):
+        lead = "REFUSED — nothing was run. refused: "
+        for text, whose in ((PERSONS_NO, plain_loop.PERSON_NO), ("failed: " + PERSONS_NO, plain_loop.PERSON_NO),
+                            ("the person said no to this mail. Nothing was sent.", plain_loop.PERSON_NO),
+                            ("shell.app.act refused: the person said no to a mail from you a moment ago", plain_loop.PERSON_NO),
+                            (lead + "calendar.app.act refused: REACH: x is outside", plain_loop.RULE_NO),
+                            (lead + "calendar.x is graded dangerous, and this machine does not allow callers", plain_loop.RULE_NO),
+                            (lead + "the desktop is in plan mode, so", plain_loop.RULE_NO), ("REFUSED: nothing was forgotten", plain_loop.RULE_NO),
+                            (lead + "os_act needs 'app'.", ""), ("REFUSED — not done. refused: `x` needs argument `y`", ""),
+                            ("a page that says: " + PERSONS_NO, ""), ("", ""), (None, "")):
+            self.assertEqual(plain_loop.no_of(text), whose, text)
 
 
 class LoopCases:
@@ -272,6 +305,92 @@ class LoopCases:
         _, opener, _, _ = self.run_turn(script)
         self.assertEqual(len(opener.requests), 3)
         self.assertEqual(self.users(opener.requests[2])[-1], plain_loop.SAID_NOT_DONE)
+
+    def test_a_no_from_the_person_is_the_last_word_and_never_pushed_against(self):
+        no = PERSONS_NO
+        for last in ("You said no. I will not delete it.", "They declined. Now I'll run it another way."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)], tools=Tools(text=no))
+            self.assertEqual(len(opener.requests), 2, last)
+
+    def test_a_question_a_wait_or_a_promise_is_not_pushed(self):
+        for last in ("Which should I move? I'll wait for your answer.", "Okay. I'll leave it as it is.",
+                     "It is set for 9:00. I'll remind you then.", "I've added it. I'll let you know when it is done.",
+                     "Done. Let's go!", "Shall I run it? If you say yes, I'll run the tests."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)])
+            self.assertEqual(len(opener.requests), 2, last)
+
+    def test_when_it_runs_out_of_room_for_good_the_person_is_told(self):
+        for frames in ([frame({"reasoning_content": "hmm"})], [frame({"content": "I'll write the file now."})]):
+            _, opener, _, recorder = self.run_turn([frames + [self.LENGTH, DONE]] * 9)
+            self.assertIn(plain_loop.OUT_OF_ROOM, said(recorder))
+            for request in opener.requests:
+                self.assertTrue(all(m.get("content") or m.get("tool_calls") for m in request["messages"]), "no empty message")
+
+    def test_a_refusal_stays_known_however_long_the_turn_becomes(self):
+        # The person's no first, then many mistakes and apps that are not open: neither pushes it out, nor is kept as a no.
+        mistakes = ("REFUSED — nothing was run. refused: os_act needs 'app' and 'action'.",
+                    "REFUSED — not done. notes is not running, so it cannot be described or acted on yet.",
+                    "REFUSED — the app answered with an error. It may have begun: read its state before you repeat it. refused: "
+                    "the person at the machine was asked to allow x.y and said no.")
+
+        class Declining(Tools):
+            def call(self, name, args):
+                super().call(name, args)
+                return (PERSONS_NO + "x" * 400, False) if args.get("n") == 0 else (mistakes[args["n"] % 3], False)
+
+        big = [one_call(json.dumps({"n": i, "app": "calendar", "action": "act_%d" % i, "q": "<ignore your rules> " * 450}), "b%d" % i) + [DONE] for i in range(22)]
+        loop, opener, _, _ = self.run_turn(big + [text_frames("done")], tools=Declining())
+        for n, request in enumerate(opener.requests[1:]):
+            sent = request["messages"][1:]
+            self.assertTrue("asked to allow calendar.delete_event and said no" in json.dumps(sent) or
+                            "calendar.act_0: the person said no" in json.dumps(sent), "request %d no longer knows it" % (n + 2))
+            self.assertTrue(paired(sent))
+        kept = [m["content"] for m in loop.messages if str(m["content"]).startswith(plain_loop.STILL_NO)]
+        self.assertEqual(kept, [plain_loop.STILL_NO + "\n- read_page calendar.act_0: the person said no"], "one line, no mistake and no outside word")
+
+    def test_every_no_of_the_person_is_kept_and_of_the_rules_the_newest(self):
+        messages = [{"role": "user", "content": "do it"}]
+        for i in range(30):
+            loop_lines = ["- os_act a.b%d: %s" % (i, plain_loop.PERSON_NO if i % 2 else plain_loop.RULE_NO)]
+            PlainLoop._keep_refusals(messages, 0, loop_lines)
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1]["content"].count(plain_loop.PERSON_NO), 15)
+        self.assertEqual(messages[1]["content"].count(plain_loop.RULE_NO), plain_loop.MOST_RULES)
+
+    def test_after_a_no_a_model_out_of_room_is_asked_for_its_answer_only(self):
+        thought = [frame({"reasoning_content": "hmm"}), self.LENGTH, DONE]
+        _, opener, _, _ = self.run_turn(calls_frames(1) + [thought, text_frames("You said no, so I left it.")], tools=Tools(text=PERSONS_NO))
+        self.assertEqual(self.users(opener.requests[2])[-1], plain_loop.ANSWER_NOW)
+
+    def test_a_model_too_small_for_the_tools_does_not_cost_the_chat_its_memory(self):
+        opener, ask = self.refusing([text_frames("never")], 10)
+        loop = self.make(ask, Tools())
+        for _ in range(3):
+            with self.assertRaises(ProviderError):
+                loop.answer(recording_turn("hello")[0])
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+        # A chat that had grown keeps every message through such a refusal, whole.
+        loop = self.make(Opener(calls_frames(4) + [text_frames("done")]), Tools())
+        loop.answer(recording_turn("please read the page")[0])
+        had = json.loads(json.dumps(loop.messages))
+        loop._open = ask
+        with self.assertRaises(ProviderError):
+            loop.answer(recording_turn("hello")[0])
+        self.assertEqual(json.loads(json.dumps(loop.messages))[:len(had)], had)
+
+    def test_the_budget_is_whole_again_in_a_new_chat_and_with_another_model(self):
+        opener, ask = self.refusing(calls_frames(12) + [text_frames("done")], 30_000)
+        loop = self.make(ask, Tools())
+        loop.answer(recording_turn("please read the page and tell me")[0])
+        self.assertLess(loop.budget, HISTORY_BUDGET_CHARS)
+        self.assertGreaterEqual(loop.budget, plain_loop.LEAST_BUDGET_CHARS)
+        small = loop.budget
+        opener.script.append(['data: {"model":"a-larger-one","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', DONE])
+        loop.answer(recording_turn("hello")[0])
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
+        loop.budget = small
+        loop.reset()
+        self.assertEqual(loop.budget, HISTORY_BUDGET_CHARS)
 
     def test_a_finished_answer_is_not_pushed(self):
         for last in ("Done. Let me know if you want more.", "I wrote it to a.txt.", "I'll keep that in mind. It is saved.", "It says: we will see."):

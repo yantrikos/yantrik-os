@@ -126,6 +126,7 @@ pub(crate) fn rig_asking(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: boo
         params_refused: Default::default(),
         health: Arc::new(Health::with_clock(clock.clone())),
         holds: Arc::new(Holds::with_budget(clock.clone(), Budget::in_memory()).with_cards(crate::cards::Cards::holding(hold))),
+        ahead: Default::default(),
     };
     Rig { g, up, fall: Arc::new(AtomicBool::new(false)), clock, pi, mind, companion }
 }

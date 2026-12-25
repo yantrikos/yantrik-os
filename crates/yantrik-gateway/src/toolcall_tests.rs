@@ -56,6 +56,7 @@ fn run_as(steps: Vec<(u16, String)>, content_type: &'static str) -> (u16, String
         log: log.clone(),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     let ask = json!({"model": "cloud/gpt-oss-120b", "messages": [{"role": "user", "content": "hi"}]});
     let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), ask));

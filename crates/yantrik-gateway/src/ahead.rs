@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, ToSocketAddrs};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -73,9 +73,6 @@ pub struct Ahead {
     seen: Mutex<HashMap<String, Seen>>,
     done: Condvar,
 }
-
-/// The shell's one.
-pub static SHARED: LazyLock<Ahead> = LazyLock::new(Ahead::default);
 
 /// The request that reads `body`'s beginning: its system text and tools, and what shapes how the model is shown them.
 /// `None` when there is not exactly one system text.
@@ -186,7 +183,7 @@ impl Gateway {
     /// The person opened the Lens: the mind that answers there may be asked in a moment. Takes as long as the model
     /// does, so never on the UI thread. True when something was read.
     pub fn read_ahead(&self, harness: &str) -> bool {
-        self.read_ahead_of(&SHARED, harness, STILL_THERE)
+        self.read_ahead_of(&self.ahead, harness, STILL_THERE)
     }
 
     fn read_ahead_of(&self, ahead: &Ahead, harness: &str, still_there: Duration) -> bool {
@@ -228,9 +225,9 @@ impl Gateway {
     /// A request is about to be sent: wait for the reading of its own beginning, if the same model is at it, and keep
     /// this one's. After a wait the call is routed again, for the person may have closed something meanwhile.
     pub(crate) fn after_reading(&self, grant: &Grant, req: &Request, named: &str, target: Target, body: &Value) -> Result<Target, Refusal> {
-        let target = if SHARED.settle(&grant.harness, &target) { self.resolve_again(grant, named, &target).map(|fresh| Target { reasoning: target.reasoning, efforts: target.efforts.clone(), ..fresh })? } else { target };
+        let target = if self.ahead.settle(&grant.harness, &target) { self.resolve_again(grant, named, &target).map(|fresh| Target { reasoning: target.reasoning, efforts: target.efforts.clone(), ..fresh })? } else { target };
         let may = fixed(grant, req) && (target.local || keyless(&target)) && !self.accounts.forwards_elsewhere(&target);
-        SHARED.remember(grant, named, &target, body, may);
+        self.ahead.remember(grant, named, &target, body, may);
         Ok(target)
     }
 }

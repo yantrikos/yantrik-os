@@ -384,6 +384,10 @@ pub fn openable_with(
         if route(&surface.id).is_some() {
             continue;
         }
+        // Resident (experimental) is listed, and `open_app` takes it, only while its switch in Settings is on.
+        if !yantrik_resident_wire::shell::listed(&surface.id, crate::wire::settings::resident_on()) {
+            continue;
+        }
         let mut entry = serde_json::json!({
             "name": surface.id,
             "opens": "app",
@@ -631,6 +635,10 @@ pub fn entry_is_launchable(entry: &DesktopEntry) -> bool {
     if shelved(&entry.app_id).is_some() || shelved_exec(&entry.exec).is_some() {
         return false;
     }
+    // Resident (experimental, #1946) is listed, and opens, only while its switch in Settings is on.
+    if !yantrik_resident_wire::shell::listed(&entry.app_id, crate::wire::settings::resident_on()) {
+        return false;
+    }
     if entry.exec == "__builtin__" {
         return route(&entry.app_id).is_some();
     }
@@ -772,6 +780,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 
     ui.on_launch_app(move |app_id| {
         let app = app_id.to_string();
+        // Who asked, before anything changes thread (`focus_or_start` starts on `yos-launch`, where no caller is installed).
+        let by_person = asked_by_person();
         tracing::info!(app = %app, "Launching app");
 
         // The shelf, before anything that could run a program. `check_launchable` already
@@ -805,7 +815,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     // An app that cannot host its own surface has its adapter started beside it,
                     // and stopped with it.
                     let adapter = surface.as_deref().zip(adapter.as_deref());
-                    spawn_launch(&id, &bin, &args, None, adapter, false);
+                    spawn_launch(&id, &bin, &args, None, adapter, false, by_person);
                 });
                 return;
             }
@@ -829,8 +839,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
                 show(7);
             }
-            Launch::Editor => super::already_open::focus_or_start("editor", Some("yantrik-text-editor"), || {
-                spawn_app("editor", "yantrik-text-editor")
+            Launch::Editor => super::already_open::focus_or_start("editor", Some("yantrik-text-editor"), move || {
+                spawn_app_in_as(by_person, "editor", "yantrik-text-editor", &[], None)
             }),
             // This does open the launcher: the grid's `changed` handler fires and the
             // catalogue is rescanned, which is the "Scanned .desktop files count=31" line that
@@ -861,13 +871,13 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 Some((bin, args)) => super::already_open::focus_or_start("browser", Some(bin), move || {
                     let _ = super::browser_launch::preflight(yantrik_browser_ports::Side::Person);
                     let args = super::browser_launch::person_args(bin, args);
-                    spawn_persons_browser(bin, &args.iter().map(String::as_str).collect::<Vec<_>>())
+                    spawn_persons_browser(by_person, bin, &args.iter().map(String::as_str).collect::<Vec<_>>())
                 }),
                 None => tracing::error!("Cannot open the browser: none is installed (looked for {})", super::browser_launch::browser_names()),
             },
             // Blender, above all: it has no single-instance guard of its own, so this check is
             // the only thing between a second launch and a second Blender.
-            Launch::Blender => super::already_open::focus_or_start("blender", Some("blender"), open_blender),
+            Launch::Blender => super::already_open::focus_or_start("blender", Some("blender"), move || open_blender(by_person)),
         }
     });
 }
@@ -876,7 +886,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 /// environment — with the addon as its argument. A Blender started without `--python` would
 /// still be Blender, but a window a mind can only photograph, and the refusal below says so
 /// rather than quietly opening the lesser thing.
-fn open_blender() {
+fn open_blender(by_person: bool) {
     match (find_program("blender"), blender_bootstrap()) {
         (Some(bin), Some(bootstrap)) => {
             // Third check, same reason as the other two: a launch that dies in under a second is
@@ -889,7 +899,7 @@ fn open_blender() {
             }
             let bin = bin.to_string_lossy().into_owned();
             let bootstrap = bootstrap.to_string_lossy().into_owned();
-            spawn_app_with_args("blender", &bin, &["--python", &bootstrap]);
+            spawn_app_in_as(by_person, "blender", &bin, &["--python", &bootstrap], None);
         }
         (None, _) => tracing::error!("Cannot open Blender: it is not installed on this machine"),
         (_, None) => tracing::error!(
@@ -929,6 +939,8 @@ pub fn spawn_app_with_args(app_id: &str, bin: &str, args: &[&str]) {
 /// app the shell has no route of its own to, and what a `mimeapps.list` default naming such an
 /// app means at double-click time.
 pub fn launch_entry_with_file(entry: &DesktopEntry, installed: &[DesktopEntry], file: &str) {
+    // Called on the thread of whoever asked (Files, an intent): read here, handed to the launch as a value.
+    let by_person = asked_by_person();
     // The one funnel a file reaches an app's Exec line through (open-with, MIME launch, intents):
     // a mind opens files only in Yantrik's own apps (#942, #953).
     if let Err(why) = crate::control_files_mind::may_open_in_default_app(
@@ -959,7 +971,7 @@ pub fn launch_entry_with_file(entry: &DesktopEntry, installed: &[DesktopEntry], 
         .find(|d| entry.surface.as_deref() == Some(d.id.as_str()))
         .map(|d| d.id);
     let adapter = surface.as_ref().and(entry.adapter.clone());
-    spawn_launch(&super::app_grid::icon_id_for(&entry.app_id), bin, &args, None, surface.as_deref().zip(adapter.as_deref()), false);
+    spawn_launch(&super::app_grid::icon_id_for(&entry.app_id), bin, &args, None, surface.as_deref().zip(adapter.as_deref()), false, by_person);
 }
 
 /// The same launcher, started in a particular directory.
@@ -1022,14 +1034,27 @@ fn x_display() -> Option<String> {
 }
 
 pub fn spawn_app_in(app_id: &str, bin: &str, args: &[&str], dir: Option<&std::path::Path>) {
-    spawn_launch(app_id, bin, args, dir, None, false)
+    // Called on the thread of whoever asked, so it is read here; a road that hops threads first reads it
+    // itself and uses `spawn_app_in_as`.
+    spawn_app_in_as(asked_by_person(), app_id, bin, args, dir)
+}
+
+/// [`spawn_app_in`] for a caller that read who asked before it changed threads.
+fn spawn_app_in_as(by_person: bool, app_id: &str, bin: &str, args: &[&str], dir: Option<&std::path::Path>) {
+    spawn_launch(app_id, bin, args, dir, None, false, by_person)
+}
+
+/// Whether the call being served on this thread is the person's own, and not Mind View's. The one place the launch
+/// path asks; read where the launch is asked and passed on as a value (`spawn_launch` never asks again).
+fn asked_by_person() -> bool {
+    matches!(crate::mind_view::requester_now(), crate::mind_view::Requester::Person)
 }
 
 /// The person's Browser: one of the two launches given a DevTools pipe (#1151, N3); the other is
 /// Mind View's browser (`browser_launch::pipe_role`). A `.desktop` entry or a catalogue launch whose
 /// arguments carry the pipe switch is started like any other app, with no pipe.
-fn spawn_persons_browser(bin: &str, args: &[&str]) {
-    spawn_launch("browser", bin, args, None, None, true)
+fn spawn_persons_browser(by_person: bool, bin: &str, args: &[&str]) {
+    spawn_launch("browser", bin, args, None, None, true, by_person)
 }
 
 /// What the reaper makes of an app whose `child.wait()` has returned.
@@ -1134,7 +1159,11 @@ fn spawn_launch(
     dir: Option<&std::path::Path>,
     adapter: Option<(&str, &str)>,
     persons_browser: bool,
+    by_person: bool,
 ) {
+    // `by_person` was read by the road that took the request, on the thread of the call that asked, and arrives as a value:
+    // this may be a worker where nobody is installed as the caller, which would read as the person. Resident's day goes
+    // only where the person asked.
     let route = crate::mind_view::route_now(app_id);
     if !route.spawn {
         // A mind asked for an app that is already open on the person's desktop. A second process
@@ -1144,7 +1173,7 @@ fn spawn_launch(
         return;
     }
     let Some((who, key)) = route.mind_view else {
-        return launch(app_id, bin, args, dir, adapter, None, route.raise_on_handover, persons_browser);
+        return launch(app_id, bin, args, dir, adapter, None, route.raise_on_handover, persons_browser, by_person);
     };
     let (app_id, bin) = (app_id.to_string(), bin.to_string());
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -1175,7 +1204,7 @@ fn spawn_launch(
                     }
                 }
                 tracing::info!(app = %app_id, mind = %who, display = %seat.wayland, "Opening in Mind View");
-                launch(&app_id, &bin, &args, dir.as_deref(), adapter, Some((&seat, key.as_deref())), false, false);
+                launch(&app_id, &bin, &args, dir.as_deref(), adapter, Some((&seat, key.as_deref())), false, false, false);
             }
             // Already logged, and published in `describe shell`. The app does NOT open on the
             // person's desktop: a mind's app never goes there. The refusal is recorded where
@@ -1234,8 +1263,19 @@ pub(super) fn launch(
     seat: Option<(&crate::mind_view::Seat, Option<&str>)>,
     raise_on_handover: bool,
     persons_browser: bool,
+    by_person: bool,
 ) {
+    // Resident, with its switch off, is not started by any road. With it on, the pipe for the day goes to the installed
+    // program, resolved, and only when the person asked (`by_person`, read where the launch was asked) and not in
+    // Mind View; anything else starts without one (`crate::resident_host`, rules in `yantrik_resident_wire::shell`).
     let path = resolve_app_binary(bin);
+    if let Some(why) = crate::resident_host::refuses(app_id, bin, &path) {
+        return crate::running::mark_launch_failed(app_id, bin, why, 0);
+    }
+    let day_program = crate::resident_host::gives_the_day(app_id, bin, &path, by_person && seat.is_none());
+    let gives_the_day = day_program.is_some();
+    // The program given the day is started by its resolved path and with no arguments; every other launch is as it was.
+    let (path, args) = yantrik_resident_wire::shell::start_for(day_program, path, args);
     let mut command = match launch_command(app_id, &path, args, dir, seat) {
         Ok(command) => command,
         Err(why) => return crate::running::mark_launch_failed(app_id, bin, &why, 0),
@@ -1255,10 +1295,14 @@ pub(super) fn launch(
         // The renderer choice (SLINT_BACKEND, GALLIUM_DRIVER) is deliberately left inherited so
         // apps draw with the same backend the shell settled on.
         .env_remove("SLINT_FULLSCREEN")
-        .stdin(std::process::Stdio::null())
+        .stdin(if gives_the_day { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .stdout(if gives_the_day { std::process::Stdio::piped() } else { std::process::Stdio::inherit() })
         .spawn()
     {
         Ok(mut child) => {
+            if gives_the_day {
+                crate::resident_host::attach(&mut child);
+            }
             let pid = child.id();
             tracing::info!(app = app_id, bin, pid, path = %path.display(), "App launched");
             // The child holds its end now; the shell keeps its own and answers on it as this app.
@@ -1304,7 +1348,9 @@ pub(super) fn launch(
                     crate::terminal_windows::unpin(n);
                     crate::running::mark_exited(&id, pid);
                 }
-                match child.wait() {
+                let waited = child.wait();
+                crate::resident_host::exited(pid);
+                match waited {
                     Ok(status) => {
                         let lived_ms = started.elapsed().as_millis() as u64;
                         let success = status.success();
@@ -1902,6 +1948,44 @@ mod tests {
         assert_eq!(env_of(&person, "WAYLAND_DISPLAY"), None);
     }
 
+    /// Round 3, A: who asked is read where the call is, as a value, and travels. `focus_or_start` hops to a
+    /// `yos-launch` thread where the caller is no longer installed and `requester_now()` says the person; the
+    /// value read before the hop must still say a mind did.
+    #[test]
+    fn who_asked_is_carried_across_the_launch_thread_as_a_value() {
+        use yantrik_app_runtime::control::{AgentTokenScope, Caller, CallerScope};
+        let _held = crate::control_agent_terminal::RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let me = unsafe { libc::getuid() };
+        let _caller = CallerScope::enter(Some(Caller { pid: 4242, uid: me, gid: me, the_mind: false }));
+        let _token = AgentTokenScope::enter(Some("tok-resident-road-test".into()));
+        let asked = asked_by_person();
+        assert!(!asked, "a mind asked");
+        let (on_the_thread, carried) = std::thread::spawn(move || (asked_by_person(), asked)).join().unwrap();
+        assert!(on_the_thread, "the premise: on the launch thread nobody is installed, and that reads as the person");
+        assert!(!carried, "the value read before the hop is what the launch uses");
+        // And the rule that turns that value into a pipe refuses it.
+        let installed = std::path::Path::new(yantrik_resident_wire::shell::INSTALLED);
+        assert!(!yantrik_resident_wire::shell::gets_the_day(installed, installed, true, carried), "a mind's open_app resident gets no day");
+        assert!(yantrik_resident_wire::shell::gets_the_day(installed, installed, true, true), "the person's press does");
+    }
+
+    /// Round 3, A: `spawn_launch` never asks who is calling, and every road that starts an app says who asked.
+    #[test]
+    fn spawn_launch_never_asks_and_every_road_gives_it_the_asker() {
+        let src = include_str!("dock.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        let body = &code[code.find("fn spawn_launch(").unwrap()..];
+        let body = &body[..body.find("\n/// The command that starts one app").unwrap()];
+        assert!(!body.contains("requester_now"), "spawn_launch is told, it does not ask:\n{body}");
+        assert!(body.contains("by_person: bool"));
+        let wire = &code[code.find("ui.on_launch_app(").unwrap()..];
+        let read = wire.find("let by_person = asked_by_person();").expect("on_launch_app reads who asked");
+        assert!(read < wire.find("focus_or_start(").unwrap(), "before the hop to another thread");
+        let calls: Vec<&str> = code.lines().filter(|l| l.contains("spawn_launch(") && !l.contains("fn spawn_launch(")).collect();
+        assert!(calls.iter().all(|l| l.contains("by_person") || l.contains("asked_by_person()")), "no default that means the person: {calls:?}");
+        assert_eq!(code.matches("requester_now()").count(), 1, "one reader, `asked_by_person`");
+    }
+
     /// B2: a mind asking for an app open on the person's desktop starts nothing.
     #[test]
     fn a_minds_launch_of_an_app_open_on_the_desktop_starts_no_process() {
@@ -1913,7 +1997,7 @@ mod tests {
         assert!(gate < first_launch, "the no-spawn gate must come before any launch");
         // And no launch for a mind goes without a seat.
         assert!(!f.contains("None, true)") && !f.contains("None, false)"), "{f}");
-        assert!(f.contains("Some((&seat, key.as_deref())), false, false)"), "a mind's launch: its seat, no raise on hand-over, no pipe");
+        assert!(f.contains("Some((&seat, key.as_deref())), false, false, false)"), "a mind's launch: its seat, no raise on hand-over, no pipe");
     }
 
     #[test]
@@ -2167,16 +2251,16 @@ mod tests {
         assert_eq!(code.matches("spawn_persons_browser(").count(), 2, "its definition and the Browser arm");
         // The last such arm: the first is `availability`, which only looks.
         let arm = &code[code.rfind("Launch::Browser => match find_browser()").unwrap()..];
-        assert!(arm[..arm.find("Launch::Blender").unwrap()].contains("spawn_persons_browser(bin,"));
+        assert!(arm[..arm.find("Launch::Blender").unwrap()].contains("spawn_persons_browser(by_person, bin,"));
         let calls: Vec<&str> = code
             .lines()
             .filter(|l| l.contains("spawn_launch(") && !l.contains("fn spawn_launch("))
             .map(|l| l.trim_end().trim_end_matches(';'))
             .collect();
-        let with_pipe: Vec<&&str> = calls.iter().filter(|l| l.ends_with("true)")).collect();
+        let with_pipe: Vec<&&str> = calls.iter().filter(|l| l.ends_with("true, by_person)")).collect();
         assert_eq!(with_pipe.len(), 1, "{calls:?}");
         assert!(with_pipe[0].contains("\"browser\""), "{with_pipe:?}");
-        assert!(calls.iter().filter(|l| !l.ends_with("true)")).all(|l| l.ends_with("false)")), "every other launch passes false: {calls:?}");
+        assert!(calls.iter().filter(|l| !l.ends_with("true, by_person)")).all(|l| l.ends_with("false, by_person)")), "every other launch passes false and who asked: {calls:?}");
         assert_eq!(code.matches("attach_for(").count(), 1);
     }
 
@@ -2413,6 +2497,12 @@ mod tests {
         assert_eq!(monitor["running"], false);
         // Every app this OS ships is listed while it is closed.
         for (dir, id) in published_ids() {
+            if id == "resident" {
+                // Resident (experimental, #1946) is listed only while its switch is on: off, `open_app` does not take it.
+                let on = crate::wire::settings::resident_on();
+                assert_eq!(names.contains(&id.as_str()), on, "apps/{dir}: listed exactly when the switch is on");
+                continue;
+            }
             assert!(names.contains(&id.as_str()), "apps/{dir} publishes `{id}` and is not listed while closed");
         }
         let notes = apps.iter().find(|a| a["name"] == "notes").expect("notes is openable");

@@ -754,6 +754,9 @@ export component App inherits Window {
     // Plain commands without AI (#1931)
     in-out property <bool> plain-commands: true;
     callback toggle-plain-commands();
+    // Resident (experimental, #1946)
+    in-out property <bool> resident-on: false;
+    callback toggle-resident();
     // "Undo" under a plain command's line (#1931)
     callback say-undo();
 
@@ -2196,6 +2199,7 @@ export component App inherits Window {
                 incognito-mode <=> root.settings-incognito-mode;
                 dnd-mode <=> root.dnd-mode;
                 plain-commands <=> root.plain-commands;
+                resident-on <=> root.resident-on;
                 accent-color <=> root.settings-accent-color;
                 theme-id <=> root.settings-theme;
                 themes: root.theme-cards;
@@ -2206,6 +2210,7 @@ export component App inherits Window {
                 toggle-incognito-mode => { root.toggle-incognito-mode(); }
                 toggle-dnd-mode => { root.toggle-dnd-mode(); }
                 toggle-plain-commands => { root.toggle-plain-commands(); }
+                toggle-resident => { root.toggle-resident(); }
                 cycle-accent-color => { root.cycle-accent-color(); }
                 cycle-tool-permission => { root.cycle-tool-permission(); }
                 // The mode, beside the ceiling it can never reach past.

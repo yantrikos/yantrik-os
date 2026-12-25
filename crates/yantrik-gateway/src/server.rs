@@ -201,6 +201,8 @@ pub struct Gateway {
     pub health: Arc<crate::health::Health>,
     /// Accounts held for what the person asks after an asked call met a 429 ([`crate::hold`]).
     pub holds: Arc<crate::hold::Holds>,
+    /// The beginning of each harness's last request, for a model at home to read ahead ([`crate::ahead`]).
+    pub ahead: Arc<crate::ahead::Ahead>,
 }
 
 /// The most connections served at once. The mind account can reach this port (its kernel loopback

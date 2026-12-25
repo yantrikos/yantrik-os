@@ -72,6 +72,7 @@ fn gateway(always: bool) -> (Gateway, Arc<RefusesTopP>, String) {
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     (g, upstream, mind)
 }
@@ -132,6 +133,7 @@ fn refusals_that_come_one_at_a_time_are_each_resent_and_the_union_is_remembered(
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+        ahead: Default::default(),
     };
     // An account that is not Anthropic's, so the provider's 400 is the first word.
     let ask = || json!({"model": "elsewhere/claude-sonnet-4-5", "messages": [{"role": "user", "content": "What is 17 times 23?"}], "temperature": 0.7, "top_p": 0.9, "max_tokens": 64});

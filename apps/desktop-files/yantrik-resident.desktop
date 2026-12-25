@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Resident
+Comment=Your day as a river of light, from what really happened (experimental)
+Exec=/opt/yantrik/bin/yantrik-resident
+# One mark for now: brand/yantrik-icon.svg, installed as hicolor `yantrik`.
+Icon=yantrik
+Categories=Utility;
+Keywords=resident;day;river;
+# The control surface this app publishes: docs/surface-protocol.md, section 3.
+X-Yantrik-Surface=resident
+X-Yantrik-Purpose=whether it is open and at what hour it looks; none of the day's lines
