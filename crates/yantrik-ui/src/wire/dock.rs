@@ -2251,16 +2251,16 @@ mod tests {
         assert_eq!(code.matches("spawn_persons_browser(").count(), 2, "its definition and the Browser arm");
         // The last such arm: the first is `availability`, which only looks.
         let arm = &code[code.rfind("Launch::Browser => match find_browser()").unwrap()..];
-        assert!(arm[..arm.find("Launch::Blender").unwrap()].contains("spawn_persons_browser(bin,"));
+        assert!(arm[..arm.find("Launch::Blender").unwrap()].contains("spawn_persons_browser(by_person, bin,"));
         let calls: Vec<&str> = code
             .lines()
             .filter(|l| l.contains("spawn_launch(") && !l.contains("fn spawn_launch("))
             .map(|l| l.trim_end().trim_end_matches(';'))
             .collect();
-        let with_pipe: Vec<&&str> = calls.iter().filter(|l| l.ends_with("true)")).collect();
+        let with_pipe: Vec<&&str> = calls.iter().filter(|l| l.ends_with("true, by_person)")).collect();
         assert_eq!(with_pipe.len(), 1, "{calls:?}");
         assert!(with_pipe[0].contains("\"browser\""), "{with_pipe:?}");
-        assert!(calls.iter().filter(|l| !l.ends_with("true)")).all(|l| l.ends_with("false, by_person)")), "every other launch passes false and who asked: {calls:?}");
+        assert!(calls.iter().filter(|l| !l.ends_with("true, by_person)")).all(|l| l.ends_with("false, by_person)")), "every other launch passes false and who asked: {calls:?}");
         assert_eq!(code.matches("attach_for(").count(), 1);
     }
 
