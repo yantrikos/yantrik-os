@@ -190,13 +190,34 @@ def front_env(env):
     return {k: env[k] for k in FRONT_ENV if env.get(k)}
 
 
-def _die_with_the_launcher():
-    """In the child, before it starts: if the launcher is killed, so is the child."""
+def _set_pdeathsig():
+    """Ask the kernel to SIGKILL this process when its parent ends. Returns 0, or the OSError why not."""
     try:
         import ctypes
-        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)   # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):
-        pass
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:   # PR_SET_PDEATHSIG
+            err = ctypes.get_errno()
+            return OSError(err, os.strerror(err))
+    except (OSError, AttributeError) as exc:
+        return exc if isinstance(exc, OSError) else OSError(str(exc))
+    return 0
+
+
+def _die_with_the_launcher(launcher, prctl=_set_pdeathsig, getppid=os.getppid,
+                           kill_self=lambda: os.kill(os.getpid(), signal.SIGKILL),
+                           say=lambda text: print(text, file=sys.stderr)):
+    """In the child, before it starts: if the launcher is killed, so is the child.
+
+    `launcher` is the launcher's pid. The kernel's promise only holds for a parent that is still
+    there when it is asked for: a launcher that died between the fork and here (#1955) leaves a
+    child that nothing will ever end, so that child ends itself. A failed `prctl` is said, not
+    swallowed."""
+    failed = prctl()
+    if failed:
+        say("Yantrik Mind: could not tie the child to the launcher (PR_SET_PDEATHSIG: %s)" % failed)
+    if getppid() != launcher:
+        say("Yantrik Mind: the launcher (pid %d) is already gone; ending this child" % launcher)
+        kill_self()
 
 
 def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=time.monotonic, info=None, stop=None):
@@ -212,6 +233,7 @@ def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=tim
     """
     info = {} if info is None else info
     procs = []
+    launcher = os.getpid()
     stop = {"asked": False} if stop is None else stop
 
     def asked(_signo, _frame):
@@ -222,7 +244,7 @@ def supervise(commands, grace=GRACE, popen=subprocess.Popen, poll=0.2, clock=tim
         for name, argv, env in commands:
             try:
                 procs.append((name, popen(argv, env=env, stdin=subprocess.DEVNULL,
-                                          preexec_fn=_die_with_the_launcher)))
+                                          preexec_fn=lambda: _die_with_the_launcher(launcher))))
             except OSError as exc:
                 print("Yantrik Mind: could not start %s: %s" % (name, exc.strerror or exc), file=sys.stderr)
                 stop["failed"] = True
