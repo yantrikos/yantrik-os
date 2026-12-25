@@ -174,3 +174,28 @@ fn a_reading_changes_nothing() {
         assert!(matches!(answer(said, &desk), Answer::Tell(_) | Answer::NotMine), "{said}");
     }
 }
+
+/// Typed words have the new forms. Speech from a held key keeps exactly what it had (a word the engine may have heard wrong is
+/// never a bare `mute` or `lock`), and every other origin is the mind's, as before.
+#[test]
+fn only_typed_words_have_the_new_forms() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use yantrik_say::heard::{judge, Bar, Confidence, Listened};
+    use yantrik_say::lane::{may_ask, read_for, Origin, Source, Verdict};
+    let bar = Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 };
+    let sure = judge(Some(bar), Some(Confidence { avg_logprob: -0.1, no_speech_prob: 0.01, min_token_logprob: -0.3 }), &Listened::of_a_clean_hold(), "Mute.").unwrap();
+    let world = || Arc::new(Desk { notes: DEFAULT_NOTES.map(String::from).into(), volume_line: false, extra_event: None });
+    for said in ["mute", "lock", "louder", "dark mode", "open my notes", "launch notes", "what time is it", "what's on friday", "12 * 7"] {
+        assert!(!matches!(read_for(Origin::Typed, said, world(), Duration::from_secs(2)), Verdict::ToMind), "typed: {said}");
+        assert_eq!(read_for(Origin::Pressed(sure), said, world(), Duration::from_secs(2)), Verdict::ToMind, "spoken: {said}");
+        for origin in [Origin::Spoken, Origin::Tapped, Origin::Program, Origin::Queued] {
+            let source = Source { origin, switch_on: true, attachments: false, picked_window: false, mind_asked: false };
+            assert!(!may_ask(&source, said), "{origin:?}: {said}");
+        }
+    }
+    // What spoken words had, they keep.
+    for said in ["mute the sound", "volume up", "lock my computer", "turn on dark mode"] {
+        assert!(matches!(read_for(Origin::Pressed(sure), said, world(), Duration::from_secs(2)), Verdict::Do(_)), "{said}");
+    }
+}

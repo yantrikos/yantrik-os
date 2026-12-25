@@ -343,10 +343,10 @@ fn the_roads() {
 
 #[test]
 fn most_sentences_are_seen_not_to_be_commands_without_reading_the_machine() {
-    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana"] {
+    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana", "mute", "louder", "what time is it", "12 * 7"] {
         assert!(could_be(said, Fast.now()), "{said}");
     }
-    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "mute", "louder", "new note called Plans"] {
+    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "new note called Plans"] {
         assert!(!could_be(said, Fast.now()), "{said}");
     }
 }

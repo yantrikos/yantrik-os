@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use crate::{answer, day_words, Answer, Step, World};
+use crate::{day_words, Answer, Step, World};
 
 /// What the person sees small beside the line.
 pub const NO_AI_USED: &str = "No AI used";
@@ -137,7 +137,7 @@ impl Running {
 /// `true` is only "worth reading the machine for".
 pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(words) = crate::words::split(said) else { return false };
-    crate::remind::shape(&words) || crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
+    crate::remind::shape(&words) || crate::every_pattern().any(|p| !crate::pattern::fits(p, &words, now).is_empty())
 }
 
 /// What a person calls an app whose id is `notes` or `system-monitor`.
@@ -208,20 +208,20 @@ pub struct Plan {
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
 /// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
 pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, false)
+    read_with(said, world, budget, false, true)
 }
 
 /// [`read`], for words that came from `origin`: a line to confirm (#1971) is for what was **typed** only. Spoken
 /// words, a tapped card, a program and the queue never get one: those sentences are the mind's, as they were.
 pub fn read_for(origin: Origin, said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, matches!(origin, Origin::Typed))
+    read_with(said, world, budget, matches!(origin, Origin::Typed), matches!(origin, Origin::Typed))
 }
 
-fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool) -> Verdict {
+fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool, more: bool) -> Verdict {
     let (tx, rx) = mpsc::channel();
     let said = said.to_string();
     let spawned = std::thread::Builder::new().name("say-read".into()).spawn(move || {
-        let verdict = match answer(&said, world.as_ref()) {
+        let verdict = match crate::answer_with(&said, world.as_ref(), more) {
             Answer::NotMine => Verdict::ToMind,
             // Shown first, for typed words only; nothing is done until the person presses Add.
             Answer::Confirm { .. } if !may_confirm => Verdict::ToMind,

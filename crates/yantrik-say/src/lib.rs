@@ -17,7 +17,9 @@
 //! **Only the person's own words.** The caller passes what was typed or spoken at the desktop, never a
 //! message from a program, a mail or a mind; this crate cannot tell them apart.
 
+mod ask;
 mod pattern;
+pub mod sum;
 pub mod text;
 pub mod failure;
 pub mod capture;
@@ -145,6 +147,9 @@ enum Do {
     OpenNoteLast,
     Volume,
     VolumeBy(i64),
+    /// "turn it up": only right after a volume line.
+    VolumeIt(i64),
+    VolumeMax,
     Mute(bool),
     Brightness,
     BrightnessBy(i64),
@@ -179,6 +184,45 @@ const PHRASES: &[(Do, &[&str])] = &[
     (Do::Day, &["what's on my calendar {day}", "what is on my calendar {day}"]),
 ];
 
+/// The same acts, said the way people say them (#1987). Each is a sentence that could also be the title of a note or
+/// of an event: then the person may mean that, and the sentence is the mind's (see [`clash`]). One meaning is left
+/// and Undo puts it back, or nothing is changed.
+const MORE: &[(Do, &[&str])] = &[
+    (Do::Volume, &["volume to {n}", "set volume to {n}", "turn the volume to {n}"]),
+    (Do::VolumeBy(10), &["turn up the volume", "louder", "raise the volume"]),
+    (Do::VolumeBy(-10), &["turn down the volume", "quieter", "lower the volume"]),
+    (Do::VolumeIt(10), &["turn it up"]),
+    (Do::VolumeIt(-10), &["turn it down"]),
+    (Do::VolumeMax, &["max volume"]),
+    (Do::Mute(true), &["mute", "mute sound"]),
+    (Do::Mute(false), &["unmute"]),
+    (Do::Brightness, &["brightness to {n}", "set brightness to {n}"]),
+    (Do::BrightnessBy(10), &["turn up the brightness", "make the screen brighter"]),
+    (Do::BrightnessBy(-10), &["turn down the brightness", "make the screen darker", "dim the screen"]),
+    (Do::Lock, &["lock", "lock screen", "lock it"]),
+    (Do::Quiet(true), &["do not disturb", "do not disturb on", "dnd on", "enable do not disturb", "enable dnd"]),
+    (Do::Quiet(false), &["do not disturb off", "dnd off", "disable do not disturb", "disable dnd"]),
+    (Do::Dark(true), &["dark mode", "dark mode on", "enable dark mode"]),
+    (Do::Dark(false), &["light mode", "dark mode off", "disable dark mode"]),
+];
+
+/// Opening an app said the other ways people say it (#1987): still only an app's whole name that exists.
+const OPENS: &[(Do, &[&str])] = &[(Do::Open, &["open my {app}", "open the {app} app", "open {app} app", "launch|start|show {app}", "show me my {app}"])];
+
+/// Whether the whole sentence is also the title of a note or of an event ("dark mode" is a note's name as well): then
+/// it is for the mind. Not known, because a list could not be read whole, is the same.
+fn clash(words: &[words::Word], world: &dyn World) -> bool {
+    let said = words::key(&words.iter().map(|w| w.low.as_str()).collect::<Vec<_>>().join(" "));
+    let (Some(notes), Some(events)) = (world.notes(), world.events()) else { return true };
+    notes.iter().any(|t| words::key(t) == said) || events.iter().any(|e| words::key(&e.title) == said)
+}
+
+/// Every way a sentence may be said, for the shell's quick look at whether a sentence has the shape of any command.
+pub(crate) fn every_pattern() -> impl Iterator<Item = &'static str> {
+    let say = PHRASES.iter().chain(MORE).chain(OPENS).flat_map(|(_, p)| p.iter().copied());
+    say.chain(ask::ASKS.iter().flat_map(|(_, p)| p.iter().copied()))
+}
+
 /// The one argument of an undo step that the shell fills in with what the first step answered with (the
 /// take-back Notes made for the line it added, which only Notes can make), for an undo that cannot be
 /// known before the act. The step's arguments are `{"from": "{made}"}` until then.
@@ -186,6 +230,13 @@ pub const MADE: &str = "{made}";
 
 /// What the person's sentence comes to on this machine now.
 pub fn answer(said: &str, world: &dyn World) -> Answer {
+    answer_with(said, world, true)
+}
+
+/// [`answer`], with or without the forms added by #1987 (`more`): the ones said the way people say them, and the
+/// questions answered at once. Typed words have them; words spoken to the machine keep what they had, so that a
+/// word the engine may have heard wrong is never a bare `mute` or `lock`.
+pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     // Quoted words are somebody's words, or the thing itself and not an order.
     if said.contains(['"', '\u{201c}', '\u{201d}']) {
         return Answer::NotMine;
@@ -196,10 +247,36 @@ pub fn answer(said: &str, world: &dyn World) -> Answer {
     }
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
-    for (what, patterns) in PHRASES {
+    let mut clashes: Option<bool> = None;
+    for (table, new, guard) in [(PHRASES, false, false), (MORE, true, true), (OPENS, true, false)] {
+        if new && !more {
+            continue;
+        }
+        for (what, patterns) in table {
+            for pattern in *patterns {
+                for fit in pattern::fits(pattern, &words, now) {
+                    if guard && *clashes.get_or_insert_with(|| clash(&words, world)) {
+                        return Answer::NotMine;
+                    }
+                    let got = resolve(*what, &fit, world);
+                    if got != Answer::NotMine && !readings.iter().any(|(n, a)| *n == fit.named && *a == got) {
+                        readings.push((fit.named, got));
+                    }
+                }
+            }
+        }
+    }
+    // What is asked and answered at once (#1987), from this computer.
+    let asks: &[(ask::Ask, &[&str])] = if more { ask::ASKS } else { &[] };
+    let said_as_typed = words.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
+    for (what, patterns) in asks {
         for pattern in *patterns {
             for fit in pattern::fits(pattern, &words, now) {
-                let got = resolve(*what, &fit, world);
+                // A note or an event of the same name as the sentence is asked about, not answered over (a title is looked up whole).
+                if *what != ask::Ask::When && *clashes.get_or_insert_with(|| clash(&words, world)) {
+                    return Answer::NotMine;
+                }
+                let got = ask::resolve(*what, &fit, &said_as_typed, world);
                 if got != Answer::NotMine && !readings.iter().any(|(n, a)| *n == fit.named && *a == got) {
                     readings.push((fit.named, got));
                 }
@@ -339,6 +416,27 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
             }
             let undo = world.brightness().filter(|b| *b != n).map(|b| step("shell", "set_brightness", json!({ "level": b }))).into_iter().collect();
             done(vec![step("shell", "set_brightness", json!({ "level": n }))], format!("Brightness {n}."), undo)
+        }
+        Do::VolumeIt(by) => {
+            // "it" is the volume only right after a volume line of this lane.
+            if !world.volume_line_before() {
+                return Err(not());
+            }
+            return resolved(Do::VolumeBy(by), fit, world);
+        }
+        Do::VolumeMax => {
+            let mut steps = Vec::new();
+            let mut undo = Vec::new();
+            // As the volume key does: hearing nothing is not an answer.
+            if world.muted() == Some(true) {
+                steps.push(step("shell", "set_mute", json!({ "muted": false })));
+                undo.push(step("shell", "set_mute", json!({ "muted": true })));
+            }
+            steps.push(step("shell", "set_volume", json!({ "level": 100 })));
+            if let Some(v) = world.volume().filter(|v| *v != 100) {
+                undo.push(step("shell", "set_volume", json!({ "level": v })));
+            }
+            done(steps, "Volume 100.", undo)
         }
         Do::BrightnessBy(by) => {
             let before = world.brightness().ok_or_else(not)?;

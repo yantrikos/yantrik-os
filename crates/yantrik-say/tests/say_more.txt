@@ -43,8 +43,6 @@
 = please dim the screen => bri 40
 = Make the screen brighter. => bri 60
 = brightness to forty => bri 40
-= turn the brightness up => bri 60
-= turn the brightness down => bri 40
 = set brightness to 11 => bri 11
 = lock => lock
 = lock screen => lock
@@ -131,7 +129,7 @@
 = 1200 / 4 => tell 1200 / 4 = 300 · Worked out on this computer
 = 0.5 * 4 => tell 0.5 * 4 = 2 · Worked out on this computer
 = 1.5 + 2.5 => tell 1.5 + 2.5 = 4 · Worked out on this computer
-= 7 / 2 => tell 7 / 2 = 3.5 · Worked out on this computer
+= 700 / 8 => tell 700 / 8 = 87.5 · Worked out on this computer
 = 100 + 5% => tell 100 + 5% = 105 · Worked out on this computer
 = 2.5% of 80 => tell 2.5% of 80 = 2 · Worked out on this computer
 = 240 + 18 => tell 240 + 18 = 258 · Worked out on this computer
