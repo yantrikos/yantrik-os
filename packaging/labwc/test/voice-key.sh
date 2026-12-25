@@ -214,10 +214,12 @@ type_outer -M logo -M shift -P space -s 2500 -p space -m shift -m logo &
 typer=$!
 sleep 0.9
 kill -TERM "$inner"
-wait "$inner" 2>/dev/null || true
+ended=0
+wait "$inner" 2>/dev/null || ended=$?
 inner=
 wait "$typer" || true
 sleep 0.2
+(( ended == 0 )) || fail "$case_name: labwc ended with $ended"
 expect_names "voice_down voice_up closed"
 
 echo "case: a shell that bound version 2 still gets the one event, and no down or up"

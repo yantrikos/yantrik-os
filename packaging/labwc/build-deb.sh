@@ -95,7 +95,8 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '  * Voice (1yantrik19): launch origin protocol 3 tells the startup client when the push-to-talk\n'
   printf '    key goes down and comes up (voice_down, voice_up); every down is followed by one up,\n'
   printf '    also on a lock, a lost keyboard, a reconfigure and shutdown. Version 2 clients get the\n'
-  printf '    one voice event as before (#1952).\n\n'
+  printf '    one voice event as before (#1952). At logout, forget the held key binding before the\n'
+  printf '    bindings are freed (a use after free of labwc 0.8.3).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new

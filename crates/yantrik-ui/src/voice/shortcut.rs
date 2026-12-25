@@ -38,17 +38,24 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Shortcut {
     ) {}
 }
 
-fn fresh(now: u32, sent: u32) -> bool {
-    now.wrapping_sub(sent) <= 750
+/// How late an event may be and still open the microphone.
+const LATE_MS: u32 = 750;
+
+fn within(now: u32, sent: u32, limit: u32) -> bool {
+    now.wrapping_sub(sent) <= limit
 }
 
 fn recent(sent: u32) -> bool {
+    younger_than(sent, LATE_MS)
+}
+
+fn younger_than(sent: u32, limit: u32) -> bool {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: t is writable and CLOCK_MONOTONIC is the clock used in labwc.
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) } != 0 {
         return false;
     }
-    fresh((t.tv_sec * 1000 + t.tv_nsec / 1_000_000) as u32, sent)
+    within((t.tv_sec * 1000 + t.tv_nsec / 1_000_000) as u32, sent, limit)
 }
 
 /// A press of the key becomes listening, as the microphone button does. One place, for the one event of version 2
@@ -96,7 +103,11 @@ fn wait_for_hold(weak: slint::Weak<App>, ticket: super::Ticket, since: u32) {
     let _ = std::thread::Builder::new().name("voice-hold".into()).spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(hold::TAP_MS.into()));
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-            let input = if ticket.valid() { hold::Input::Waited { since } } else { hold::Input::Lost };
+            let input = if ticket.valid() {
+                hold::Input::Waited { since, may_start: younger_than(since, hold::TAP_MS + LATE_MS) }
+            } else {
+                hold::Input::Lost
+            };
             apply(&weak, ticket, input);
         });
     });
@@ -133,7 +144,7 @@ impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
                 });
             }
             // Version 3: the down is dropped when stale or when the shell cannot listen now; the up never is,
-            // because it is what ends a hold.
+            // because it is what ends a hold. A late one only starts nothing.
             Event::VoiceDown { monotonic_ms } => {
                 let ticket = super::Ticket::current();
                 if !ticket.valid() || !recent(monotonic_ms) {
@@ -150,7 +161,8 @@ impl Dispatch<ZyantrikLaunchOriginV1, ()> for Shortcut {
                 let ticket = super::Ticket::current();
                 let weak = state.0.clone();
                 let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-                    apply(&weak, ticket, hold::Input::Up { at: monotonic_ms });
+                    let may_start = ticket.valid() && recent(monotonic_ms);
+                    apply(&weak, ticket, hold::Input::Up { at: monotonic_ms, may_start });
                 });
             }
             _ => {}
@@ -197,10 +209,10 @@ mod tests {
 
     #[test]
     fn stale_events_cannot_start_a_recording() {
-        assert!(fresh(100, 90));
-        assert!(fresh(5, u32::MAX - 5));
-        assert!(!fresh(850, 99));
-        assert!(!fresh(100, 101));
+        assert!(within(100, 90, LATE_MS));
+        assert!(within(5, u32::MAX - 5, LATE_MS));
+        assert!(!within(850, 99, LATE_MS));
+        assert!(!within(100, 101, LATE_MS));
     }
 
     #[test]
@@ -237,13 +249,14 @@ mod tests {").next().unwrap();
         assert!(src.contains("2..=3, ()"));
     }
 
-    /// The compositor sends the up even when the down was dropped as stale, and the shell's decision never
-    /// looks at staleness for it: only a down is checked.
+    /// The up always reaches `hold::step`, which ends a hold with it. Its age and the lock only decide whether it
+    /// may start anything (`hold::tests::nothing_starts_late`).
     #[test]
     fn an_up_is_never_dropped_for_being_stale() {
         let src = include_str!("shortcut.rs").split("
 mod tests {").next().unwrap();
         let up = src.split_once("Event::VoiceUp {").unwrap().1.split_once("_ => {}").unwrap().0;
-        assert!(!up.contains("recent(") && !up.contains("valid()"));
+        assert!(!up.contains("return") && !up.contains("if "));
+        assert!(up.contains("let may_start = ticket.valid() && recent(monotonic_ms);"));
     }
 }

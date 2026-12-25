@@ -1059,3 +1059,23 @@ Subject: [PATCH] Send physical push-to-talk to the startup connection only (#178
 +
 +	return cmocka_run_group_tests(tests, NULL, NULL);
 +}
+diff --git a/src/main.c b/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -9,6 +9,7 @@
+ #include "common/mem.h"
+ #include "common/spawn.h"
+ #include "config/session.h"
++#include "input/keyboard.h"
+ #include "labwc.h"
+ #include "launch-origin.h"
+ #include "theme.h"
+@@ -231,6 +232,8 @@
+ 
+ 	menu_finish(&server);
+ 	theme_finish(&theme);
++	/* server_finish() releases keys still held, and that reads the binding rcxml_finish() frees */
++	keyboard_reset_current_keybind();
+ 	rcxml_finish();
+ 	font_finish();
+ 
