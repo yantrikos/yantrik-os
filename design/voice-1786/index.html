@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; media-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Just say Yantrik · First light · Yantrik OS</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffcf79;--ice:#a5dcff;--muted:#bdd0e4;--rim:#cde6ff30;--ink:#0a1525;--panel:#0d192bf5;--ease:cubic-bezier(.16,1,.3,1)}
+body{margin:0;background:#06101e;color:#f6fbff;font:15px/1.4 "Segoe UI",system-ui,sans-serif;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:9px;cursor:pointer;border-radius:10px;transition:background-color .15s,box-shadow .15s}
+button:hover{background-color:#bde1ff15}
+button:focus-visible{outline:3px solid var(--ice);outline-offset:3px}
+button:disabled{opacity:.48;cursor:default}
+svg{display:block;flex:none}
+h1,h2,h3,p{margin:0}
+[hidden]{display:none!important}
+.gold{color:var(--gold)}
+.ice{color:var(--ice)}
+.row{display:flex;align-items:center;gap:10px}
+.cap{font-size:11px;font-weight:650;letter-spacing:2px;text-transform:uppercase}
+
+#os{position:relative;isolation:isolate;min-height:100dvh;display:flex;flex-direction:column;--gap:clamp(16px,3vw,62px)}
+#sky,#land,#near,#shade{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:-3}
+#shade{z-index:-2;background:linear-gradient(180deg,#040d1f88,transparent 22%,transparent 64%,#040b1de0),linear-gradient(105deg,#030d20e6,#05142d80 40%,transparent 72%)}
+header{position:sticky;top:0;z-index:15;padding:0 25px;height:54px;justify-content:space-between;backdrop-filter:blur(20px);background:#050e1eb8;border-bottom:1px solid #a8d6ff1a;gap:14px!important}
+.brand{font-size:13px;letter-spacing:2.8px;font-weight:600}
+.brand span span{opacity:.72}
+.time{position:absolute;left:50%;transform:translateX(-50%);font-size:14px;font-variant-numeric:tabular-nums}
+.time span{color:#e5eefb}
+.status{gap:16px}
+
+header button,footer button{padding:8px 10px;font-size:13px}
+.status{gap:6px}
+#mic{color:var(--muted)}
+#mic.armed{color:var(--ice)}
+#mic.live{color:#99ffd0;background:#64e4b21a}
+.live:before,.armed:before{content:"";width:8px;height:8px;background:currentColor;border-radius:50%}
+.live:before{box-shadow:0 0 12px currentColor}
+#desk{flex:auto;display:flex;align-items:center;justify-content:space-between;padding:36px 7vw;gap:4vw}
+#intro{position:relative;max-width:520px;z-index:1;text-shadow:0 2px 22px #06112c88}
+#intro .cap{letter-spacing:2.6px;color:var(--ice);gap:13px;margin-bottom:20px}
+#intro .cap:before{content:"";height:1px;width:35px;background:var(--ice)}
+h1{font-size:clamp(55px,7.3vw,128px);font-weight:520;line-height:1;letter-spacing:-.055em}
+#intro p{font-size:clamp(16px,1.45vw,22px);max-width:22em;margin:22px 0 30px;line-height:1.52;color:#f4faff;text-wrap:pretty}
+.primary{font-weight:650;color:#0a2338;background:#c5eaff;padding:12px 20px;box-shadow:0 5px 32px #07203c40}
+.primary:hover{background:#e2f5ff;box-shadow:0 0 26px #a5dcff55}
+.secondary{background:#101f35c4;padding:12px 16px;border:1px solid var(--rim)}
+.secondary:hover{background:#263954}
+.detail{color:var(--muted);font-size:13px}
+
+.actions{flex-wrap:wrap}
+#intro .detail{color:#f3f8ff;margin-top:16px;text-shadow:0 1px 5px #051021}
+#wave{width:100%;height:124px;position:relative;display:grid;place-items:center;pointer-events:none}
+#wave canvas{width:100%;height:100%;position:absolute;inset:0}
+#orb{display:grid;place-items:center;width:62px;aspect-ratio:1;border:1px solid #ffe3adad;background:radial-gradient(circle at 50% 105%,#bd883f66,transparent 73%),#0b182cf5;border-radius:50%;box-shadow:0 0 0 5px #fff2,0 0 0 6px #fff3,0 0 56px #ffd68366,inset 0 0 11px #ffcf7944;position:relative}
+#orb svg{width:50%;height:auto}
+#desk>#wave{position:absolute;right:1%;width:56%;top:37%;height:30%;filter:drop-shadow(0 3px 12px #16244277)}
+#desk>#wave #orb{width:clamp(80px,8vw,136px)}
+.panel,dialog{background:linear-gradient(145deg,#1c324be8,#081524f5 78%);border:1px solid #c0e3ff4a;border-radius:24px;box-shadow:0 22px 62px #020b1c5e,inset 0 1px #ffffff14;backdrop-filter:blur(28px)}
+#lens{scroll-margin-top:65px;width:min(454px,100%);padding:24px;text-align:center;flex-shrink:0}
+#lens .row,#app .row,dialog .row{justify-content:space-between}
+select{background:#192e46;color:#f2f9ff;font:inherit;font-size:14px;border-radius:9px;padding:7px;border:1px solid var(--rim)}
+#lens .cap{letter-spacing:1.6px}
+#lens h2{font-size:clamp(24px,2.3vw,34px);font-weight:510;line-height:1.18;letter-spacing:-.028em;text-wrap:balance}
+#context{color:var(--muted);line-height:1.5;margin:11px auto 20px;max-width:310px;text-wrap:balance}
+#options{display:grid;gap:9px}
+#options button{width:100%;min-height:46px;padding:10px}
+#tail{border-top:1px solid var(--rim);padding-top:14px;margin-top:20px;color:var(--muted);font-size:13px}
+#tail button{padding:6px}
+#tail button:hover{color:white}
+#seconds{color:#99ffd0;font-variant-numeric:tabular-nums}
+#app{width:min(465px,100%);background:#102037f7;overflow:hidden;border-radius:19px}
+#app .row{padding:11px 14px;border-bottom:1px solid var(--rim);font-size:14px}
+#app span{display:flex;gap:10px;align-items:center}
+#app button,dialog .row button{padding:7px}
+#paper{padding:clamp(20px,3vw,40px)}
+#paper h2{font-size:28px;letter-spacing:-.025em;font-weight:530;margin:8px 0 20px}
+#paper p{padding:12px 0;border-top:1px solid #cde6ff1f;display:flex;gap:14px;align-items:center}
+#paper svg{color:var(--ice)}
+#paper time{color:var(--ice);font-variant-numeric:tabular-nums}
+footer{padding:16px var(--gap);display:flex;justify-content:space-between;gap:10px;align-items:center;color:#d7e9fb;background:linear-gradient(transparent,#040c1a99)}
+footer .detail{color:#d7e9fb}
+dialog{width:min(410px,94%);color:white;background:#102037;padding:23px}
+dialog::backdrop{background:#02091399;backdrop-filter:blur(7px)}
+dialog h2{font-size:21px;font-weight:550}
+dialog p{margin:13px 0 18px;color:var(--muted)}
+dialog label{border-top:1px solid var(--rim);padding:14px 0}
+input{accent-color:var(--ice);width:20px;height:20px}
+dialog .primary{width:100%;margin-top:10px}
+@media(prefers-reduced-motion:no-preference){
+ .panel{animation:appear .36s var(--ease)}
+ @keyframes appear{from{opacity:0;transform:translateY(13px) scale(.98)}}
+}
+@media(max-width:1040px){
+ #desk{padding:25px 4vw;gap:20px}
+ #lens{width: min(410px,100%);padding:19px}
+ #desk>#wave{width:49%}
+ .time{display:none}
+}
+@media(max-width:800px){
+ #desk{flex-direction:column;justify-content:center}
+ #desk>#wave{position:relative;order:-1;right:auto;top:auto;width:min(100%,500px);height:clamp(92px,20vh,160px)}
+ #desk>#wave #orb{width:64px}
+ #intro{text-align:center}
+ #intro .row{justify-content:center}
+ #intro p{margin:18px auto}
+ #app{max-width:410px}
+ #shade{background:linear-gradient(#05132622,#0411279c 32%,#041127ed 78%)}
+ header{padding:0 10px}
+ .brand{font-size:0;gap:0}
+ .brand span{display:none}
+ .status{gap:0}
+ footer{flex-wrap:wrap;justify-content:center;text-align:center}
+ #desk:has(#app:not([hidden])){justify-content:start}
+}
+@media(max-height:680px),(max-width:500px){
+ #wave{height:90px}
+ #orb{width:46px}
+ #desk{padding-block:16px}
+ footer{padding-block:6px}
+ #lens{padding:15px}
+ #tail{padding-top:7px;margin-top:12px}
+ #intro .cap{font-size:10px;letter-spacing:1.6px;margin-bottom:10px}
+ #intro .detail{font-size:12px}
+ .actions button{flex:auto}
+ #context{font-size:14px;margin-bottom:14px}
+}
+@media(max-width:500px){
+ #mic{font-size:12px;padding-inline:4px}
+ #mic svg,#private span{display:none}
+ #intro .cap:before{display:none}
+ #intro .detail{display:block}
+ #intro .detail svg{display:none}
+ #lens .cap{font-size:10px}
+ #tail{flex-wrap:wrap;justify-content:center!important}
+ #paper h2{font-size:23px}
+}
+</style>
+</head>
+<body>
+<main id="os">
+<canvas id="sky"></canvas><canvas id="land"></canvas><canvas id="near"></canvas><div id="shade"></div>
+<header class="row">
+ <div id="brand"></div>
+ <div class="time">Thu 17 Dec &nbsp;·&nbsp; 08:42</div>
+ <div class="row status">
+  <button id="mic" title="Voice settings"></button>
+  <button id="private" aria-label="Private mode" aria-pressed="false"></button>
+  <button id="lock" aria-label="Lock screen" title="Lock screen"></button>
+ </div>
+</header>
+<div id="desk">
+ <section id="intro">
+  <div class="cap row">First light &nbsp; / &nbsp; Voice preview</div>
+  <h1>Just say<br><span class="gold">“Yantrik”</span></h1>
+  <p>Open your notes or check your day by voice. Choose how to start.</p>
+  <div class="row actions">
+   <button class="primary" id="enable">Enable wake word</button>
+   <button class="secondary" id="push">Push to talk only</button>
+  </div>
+  <div class="detail row" id="disclosure">Simulated wake word · No microphone access</div>
+ </section>
+ <div id="wave" aria-hidden="true"><canvas width="1200" height="340"></canvas><div id="orb"></div></div>
+ <section id="lens" class="panel" hidden aria-label="Voice Lens">
+  <div class="row">
+   <div class="cap ice" id="phase"></div>
+   <select id="mind" aria-label="Chosen mind">
+    <option>Yantrik Mind</option><option>Hermes</option><option>Pi</option>
+   </select>
+  </div>
+  <div aria-live="polite" aria-atomic="true">
+   <h2 tabindex="-1"></h2>
+   <p id="context"></p>
+  </div>
+  <div id="options"></div>
+  <div class="row" id="tail">
+   <button id="change"></button>
+   <span id="seconds"></span>
+   <button id="stop"></button>
+  </div>
+ </section>
+ <article id="app" class="panel" hidden>
+  <div class="row"><span></span><button aria-label="Close app"></button></div>
+  <section id="paper"></section>
+ </article>
+</div>
+<footer>
+ <button id="reset">Start over</button>
+ <span class="row detail">Voice preview · No microphone access</span>
+ <button id="privacy">What left this machine</button>
+</footer>
+<dialog aria-labelledby="settings">
+ <div class="row"><h2 id="settings">Voice settings</h2><button aria-label="Close settings"></button></div>
+ <p id="receipt"></p>
+ <label class="row">Listening for Yantrik<input type="checkbox" id="wake"></label>
+ <label class="row">Microphone off<input type="checkbox" id="hard"></label>
+ <label class="row">Simulate<select id="device"><option>Ready</option><option>No microphone</option><option>No speech model</option></select></label>
+ <button class="primary" id="done">Done</button>
+</dialog>
+</main>
+<script>
+'use strict'
+const $=s=>document.querySelector(s)
+// The shared First light landscape and icon paths from design/ui-revamp-2026-12-16.
+// First light. A fixed Sunday fixture. Sky, water and foreground are painted once.
+const now=8+42/60,sun=60+1160*now/24;
+function paint(){
+let seed=73251;
+const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296),table=Float32Array.from({length:65536},rand);
+function noise(x,y){
+ let u=Math.floor(x),v=Math.floor(y),a=x-u,b=y-v,i=(u+v*311)&65535;
+ a*=a*(3-2*a);b*=b*(3-2*b);
+ return (table[i]*(1-a)+table[i+1&65535]*a)*(1-b)+(table[i+311&65535]*(1-a)+table[i+312&65535]*a)*b
+}
+function fb(x,y,n=5){let v=0,k=.56;for(let i=0;i<n;i++){v+=k*noise(x,y);x=x*2.04+7;y=y*2.07+13;k*=.5}return v}
+function layer(id){let c=$(id);c.width=2560;c.height=1600;let g=c.getContext('2d');g.scale(2,2);return g}
+let g=layer('#sky');
+function gradient(y,h,colors){let a=g.createLinearGradient(0,y,0,h);colors.forEach(([s,c])=>a.addColorStop(s,c));return a}
+function glow(x,y,w,h,c){g.save();g.translate(x,y);g.scale(w,h);let t=g.createRadialGradient(0,0,0,0,0,1);t.addColorStop(0,c);t.addColorStop(1,c.slice(0,7)+'00');g.fillStyle=t;g.fillRect(-1,-1,2,2);g.restore()}
+function dot(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+function line(x,y,X,Y,c,w=1){g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.moveTo(x,y);g.lineTo(X,Y);g.stroke()}
+g.fillStyle=gradient(0,510,[[0,'#020818'],[.25,'#0b2142'],[.51,'#254b79'],[.73,'#7098bc'],[.88,'#fead91'],[1,'#ffcc86']]);g.fillRect(0,0,1280,600);
+glow(80,245,500,340,'#1d939548');glow(1050,300,700,400,'#6d4ab961');glow(sun,475,560,172,'#ffe4a5ef');
+// Fine star nursery and wind-stretched cloud banks.
+let haze=document.createElement('canvas');haze.width=1280;haze.height=520;
+let hg=haze.getContext('2d'),img=hg.createImageData(1280,520);
+for(let y=0,i=0;y<520;y++)for(let x=0;x<1280;x++,i+=4){
+ let b=fb(x/165,(y+x*.39)/62),v=fb(x/180,y/18+b*1.6);
+ let a=Math.max(0,(b-.38))*Math.max(0,1-Math.abs(y+x*.39-355)/145)*.56;
+ let cl=Math.max(0,(v-.49))*Math.min(1,Math.max(0,(y-220)/160));
+ img.data[i]=cl>a?255:114;img.data[i+1]=cl>a?191:202;img.data[i+2]=cl>a?177:255;img.data[i+3]=255*(a+cl*1.35+rand()*.024)
+}
+hg.putImageData(img,0,0);g.drawImage(haze,0,0);
+for(let i=0;i<2100;i++){
+ let x=rand()*1280,y=rand()*404,s=rand()**7,r=.19+s*.7;g.globalAlpha=(1-y/440)*(.33+rand()*.66);
+ if(i<24){r=1;glow(x,y,9,9,'#97daff88');line(x-4,y,x+4,y,'#fff9',.5);line(x,y-5,x,y+5,'#fff9',.5)}
+ dot(x,y,r,i%7?'#effaff':'#ffdbba')
+}g.globalAlpha=1;
+// Inclined rings, occulted by the far limb.
+const px=1015,py=233,r=143;
+function ring(back){
+ g.save();g.translate(px,py);g.rotate(-.42);
+ for(let i=0;i<340;i++){
+ let R=191+rand()**1.6*142;if(R>260&&R<271||R>226&&R<230)continue;
+ g.beginPath();g.ellipse(0,0,R,R*.158,0,back?Math.PI:0,back?2*Math.PI:Math.PI);g.lineWidth=.26+rand()*.73;
+ g.strokeStyle='rgba(255,218,208,'+((R>290?.14:.48)*rand()*(back?.53:1))+')';g.stroke()
+ }
+ for(let R of [355,358,432,552]){g.beginPath();g.ellipse(0,0,R,R*.158,0,back?Math.PI:0,back?2*Math.PI:Math.PI);g.strokeStyle='#ffe2e250';g.lineWidth=.65;g.stroke()}
+ g.restore()
+}
+glow(px,py,227,227,'#99b5ff75');ring(true);
+g.save();dot(px,py,r,'#15264b');g.clip();
+let p=g.createRadialGradient(px+55,py-57,56,px+46,py-46,r+65);
+['#15264b','#293c68','#6c6fa4','#febca3','#fff6d8'].forEach((c,i)=>p.addColorStop([0,.7,.9,.98,1][i],c));
+g.fillStyle=p;g.fillRect(px-r,py-r,2*r,2*r);
+for(let i=0;i<3200;i++){let d=rand()*324-162;g.save();g.translate(px,py);g.rotate(-.42);g.beginPath();g.moveTo(-180,d-21);g.quadraticCurveTo(0,d+22,180,d-21);g.lineWidth=rand()*2;g.strokeStyle=rand()<.45?'#06193608':'#d5cdff05';g.stroke();g.restore()}
+g.restore();g.strokeStyle='#ffe3de94';g.lineWidth=.8;g.beginPath();g.arc(px,py,r,1.07,3.76);g.stroke();
+ring(false);glow(px-50,py+121,196,99,'#ffbea965');
+dot(823,165,10,'#ffdfcb');dot(825,163,9.6,'#27375c');
+glow(sun,476,260,110,'#ffc577de');glow(sun,476,80,80,'#fff4b6ff');dot(sun,478,22,'#fffce5');
+g=layer('#land');
+// Each ridge is sampled in depth. Narrow lit facets break into smaller faces toward the lake.
+const ridge=g.createImageData(2560,590),pixels=new Uint32Array(ridge.data.buffer);
+function mountains(pts,base,lit,mist,k,depth){
+ for(let j=0;j<=depth;j++){
+ let d=j/depth,prev=0,ix=1;
+ for(let i=0;i<=2560;i++){
+ let x=i*.5,xx=x+(noise(x/148,d*2+k)-.5)*d*160;
+ while(ix<pts.length-1&&xx>pts[ix][0])ix++;
+ while(ix>1&&xx<pts[ix-1][0])ix--;
+ let [ax,ay]=pts[ix-1],[bx,by]=pts[ix];
+ let top=ay+(by-ay)*(xx-ax)/(bx-ax);
+ let h=top+(fb(xx*.027,k+d*1.9)-.54)*Math.min(72,(550-top)*.45);
+ let y=h+(560-h)*d;
+ if(i){
+ let slope=(y-prev)*Math.sign(sun-x);
+ let l=Math.min(1,Math.max(0,slope*.94+.13+noise(xx/18,k+d*6)*.20-.18))*(1-d)**2;
+ let fog=Math.min(1,Math.max(0,(y-419)/120))**2;
+ let c=0xff000000;
+ for(let z=0;z<3;z++)c|=Math.round((base[z]+(lit[z]-base[z])*l)*(1-fog)+mist[z]*fog)<<(z*8);
+ let edge=Math.min(590,Math.ceil(2*(y+(560-h)/depth+8-270)));
+ for(let v=Math.max(0,Math.floor(2*(y-270)));v<edge;v++)pixels[v*2560+i-1]=c
+ }prev=y
+ }}
+}
+mountains([[-100,366],[195,420],[315,394],[420,474],[500,497],[655,426],[708,450],[849,383],[1040,430],[1370,350]],[164,116,142],[251,172,137],[255,192,139],6,20);
+mountains([[-100,332],[122,374],[250,454],[277,433],[405,488],[514,507],[666,469],[759,407],[801,430],[931,332],[994,390],[1076,315],[1221,405],[1380,310]],[68,67,114],[244,157,141],[226,144,136],12,64);
+mountains([[-100,342],[32,320],[178,444],[217,424],[335,485],[525,526],[709,491],[870,442],[937,460],[1040,391],[1094,419],[1264,285],[1400,370]],[29,46,83],[147,118,155],[138,113,140],21,50);
+g.putImageData(ridge,0,540);
+glow(sun,485,349,102,'#ffae7788');glow(sun,486,168,35,'#ffdf9e88');
+g.save();g.globalCompositeOperation='destination-over';dot(sun,478,22,'#fffce5');g.restore();
+// Forest and shore
+function shore(points,col,trees){
+ g.fillStyle=col;g.beginPath();for(let p of points)g.lineTo(...p);g.closePath();g.fill();
+ for(let j=1;j<points.length-1;j++){
+ let [x,y]=points[j-1],[u,v]=points[j];
+ for(let i=0;i<Math.abs(x-u);i+=.62){
+ let m=i/Math.abs(x-u),X=x+(u-x)*m,Y=y+(v-y)*m,s=rand()**2*trees;
+ g.beginPath();g.moveTo(X-s*.18,Y+2);g.lineTo(X,Y-s);g.lineTo(X+s*.18,Y+2);g.fill()
+ }}
+}
+shore([[0,420],[162,473],[203,470],[311,513],[426,540],[0,540]],'#203357',6);
+shore([[1280,372],[1140,444],[1020,470],[952,489],[780,520],[590,540],[1280,540]],'#263559',6);
+shore([[1280,434],[1118,487],[1030,501],[930,532],[803,540],[1280,540]],'#101f3a',10);
+for(let i=0;i<150;i++){let x=870+rand()*331;dot(x,537-(x-870)*.144+rand()*5,rand()*.88,'#ffbb79')}
+// Reflections sampled from the painted scene, then broken into wavelets.
+let pool=document.createElement('canvas');pool.width=2560;pool.height=1080;
+for(let c of [$('#sky'),$('#land')])pool.getContext('2d').drawImage(c,0,0);
+g.fillStyle='#111c35';g.fillRect(0,540,1280,260);
+for(let i=0;i<520;i++){
+ let d=i/520,y=540+i/2,b=rand()**2*(2+20*d);g.globalAlpha=.88-.44*d;
+ g.drawImage(pool,0,Math.max(0,1078-i*1.62+b),2560,1,(rand()-.5)*b,y,1280,.55)
+}
+g.globalAlpha=1;g.fillStyle=gradient(540,800,[[0,'#17244712'],[.5,'#07152e55'],[1,'#040918ed']]);g.fillRect(0,540,1280,260);
+for(let i=0;i<8500;i++){let d=rand(),x=rand()*1280,y=540+d*260;g.fillStyle=i%3?'#030f2625':'#adc4fc18';g.fillRect(x,y,rand()*(8+45*d),rand()*.95)}
+for(let i=0;i<550;i++){let d=rand(),x=sun+(rand()-rand())*(d*139+24);g.globalAlpha=(1-d)**1.8*rand();g.fillStyle=i%3?'#ffac60':'#fff3a1';g.fillRect(x,540+160*d,2+rand()*(10+28*d),.3+rand())}g.globalAlpha=1;
+g=layer('#near');
+shore([[0,472],[130,503],[186,506],[237,541],[337,557],[0,557]],'#0b172c',11);
+// The valley observatory
+for(let [x,y,w] of [[108,451,18],[140,399,15],[154,463,31],[178,449,8],[193,491,16]]){
+ g.fillStyle='#0a152a';g.fillRect(x,y,w,519-y);g.fillRect(x+w*.24,y-11,w*.54,12);
+ line(x+w/2,y,x+w/2,y-w*2.4,'#10172a',1.3);dot(x+w/2,y-w*2.4,1.15,'#ff926e');
+ for(let j=y+2;j<510;j+=5)if(rand()>.36)g.fillStyle='#efad78',g.fillRect(x+w*.64,j,w*.27,.88)
+}
+for(let i=0;i<3;i++){let y=420+i*6;g.beginPath();g.ellipse(147,y,32-i*4,4,0,0,7);g.strokeStyle=i?'#171e35':'#ffc393';g.lineWidth=i?2:1.3;g.stroke()}
+for(let i=0;i<120;i++){let x=rand()*218;dot(x,532+rand()*19,rand(),'#e49760')}
+shore([[1280,478],[1156,522],[1079,551],[976,565],[1280,565]],'#091429',21);
+function pine(x,y,h){
+ g.fillStyle='#040d1c';g.fillRect(x-h*.012,y-h,h*.024,h);
+ for(let i=0;i<56;i++){let m=rand()*.95,w=(.1+m)*h*(.09+rand()*.12)*(i%2?1:-1),v=y-h+h*m;g.beginPath();g.moveTo(x,v-6);g.lineTo(x+w,v+h*.09);g.lineTo(x+w*.4,v+h*.062);g.lineTo(x+w*.82,v+h*.11);g.lineTo(x,v+h*.09);g.fill()}
+}
+for(let a of [1,-1])for(let i=0;i<380;i++){
+ let d=rand(),x=a>0?d*424:1280-d*530,y=635+d*207+noise(x*.02,2)*57;
+ g.fillStyle='#040d1c';g.fillRect(x,y,19,250);pine(x,y+18,rand()**3*170*(1-d)+24)
+}
+}
+paint();
+const glyph={
+ files:'M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22',
+ term:'M3 5L10 12L3 19M12 19H21',
+ inbox:'M3 17H21L19 14V10Q19 4 12 4T5 10V14ZM10 20Q12 22 14 20M12 2V4',
+ tune:'M3 6H6M11 6H21M3 18H13M18 18H21M6 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M13 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0',
+ orbit:'M12 1V6M12 18V23M1 12H6M18 12H23M12 3A9 9 0 1 1 11.99 3M15 12A3 3 0 1 1 14.99 12',
+
+ lock:'M6 10V7a6 6 0 0 1 12 0v3M5 10h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2v-8q0-2 2-2M12 15v2',
+ battery:'M2 6h17v12H2zM22 10v4 M5 9h11v6H5z',
+ wifi:'M1 8Q12-1 23 8M5 12q7-6 14 0M8 16q4-3 8 0M12 20h.1',
+ mountain:'M1 20L10 4l5 9 3-5 5 12H1M7 10l3 2 2-3',
+ arrow:'M3 12h17m-7-7 7 7-7 7',back:'M20 12H4m7-7-7 7 7 7',
+ close:'M5 5l14 14M19 5 5 19',min:'M4 13h16',max:'M4 4h16v16H4z',
+ notes:'M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3M3 7h2M3 12h2M3 17h2',
+ photo:'M3 4h18v16H3z M3 16l5-5 6 6 3-3 4 4 M14 9a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
+ mail:'M2 5h20v14H2z M2 6l10 8L22 6',cal:'M3 5h18v16H3zM7 2v6m10-6v6M3 10h18M8 14h2m4 0h2m-8 3h2',
+ home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ switch:'M2 7h15v13H2zM7 4h15v12h-2',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+ shield:'M12 2l9 4v6q0 6-9 10-9-4-9-10V6zM8 12l3 3 5-6',
+ question:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2q-2 1-2 3M12 17v.1',
+ check:'M3 12l6 6L21 5',undo:'M9 4L2 10l7 6M2 10h13a6 6 0 0 1 0 12h-4',
+ command:'M4 6l6 6-6 6m9 0h7',dot:'M12 3l9 9-9 9-9-9zM12 10v4',
+ pin:'M20 10q0 5-8 12-8-7-8-12a8 8 0 1 1 16 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+ changes:'M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4',
+ sound:'M3 9h4l6-5v16l-6-5H3zM16 8q4 4 0 8m3-11q7 7 0 14'
+};
+const icon=(n,s=19)=>'<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+glyph[n]+'"/></svg>';
+const ymark=(s=26)=>'<svg width="'+s+'" height="'+s+'" viewBox="0 0 32 32" fill="currentColor" class="gold" aria-hidden="true"><path d="M0 4h6l12 12v11l-4 3V18zM26 4h6L19.5 16.5v-6zM10 4l6 6 6-6-6 2z"/></svg>';
+const brand='<div class="brand row">'+ymark()+' YANTRIK <span style="opacity:.65;margin-left:-6px">OS</span></div>', status='<div class="status row">'+icon('wifi')+icon('sound')+icon('battery',23)+'</div>';
+Object.assign(glyph,{
+ mic:'M9 5a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0zM5 10v1a7 7 0 1 0 14 0v-1M12 18v4',
+ quiet:'M2 2l20 20M9 5a3 3 0 0 1 6 0v6M9 9v2a3 3 0 0 0 4 3M5 10v1a7 7 0 0 0 11 6M19 10v1l-.4 2M12 18v4',
+ pulse:'M2 10v4m5-9v14m5-17v20m5-16v12m5-8v4',
+ square:'M4 4h16v16H4Z'
+})
+$('#brand').innerHTML=brand
+$('#orb').innerHTML=ymark()
+$('#lock').innerHTML=icon('lock')
+$('#app button').innerHTML=$('dialog .row button').innerHTML=icon('close')
+for(const [id,name] of Object.entries({enable:'pulse',push:'mic',reset:'undo',privacy:'shield',disclosure:'lock'}))
+ $('#'+id).insertAdjacentHTML('afterbegin',icon(name,id==='disclosure'?15:18))
+
+// Draw the voice ribbon from phase alone. There is no audio input or playback.
+const wave=$('#wave canvas'), ctx=wave.getContext('2d')
+const reduce=matchMedia('(prefers-reduced-motion: reduce)')
+let frame, last=-100
+function ribbon(time){
+ ctx.clearRect(0,0,1200,340)
+ const height={intro:1,armed:.54,ready:.26,listen:.72,words:1,act:.35,reply:.94,follow:.56}[phase] || .07
+ const t=time/1000
+ ctx.globalCompositeOperation='lighter'
+ for(let bank=0;bank<2;bank++){
+  const grad=ctx.createLinearGradient(0,0,1200,0)
+  const colors=bank?['#62baff00','#66aaff','#88f6ff','#fbbf69','#ffab3600']:['#83caff00','#68edff','#8abfff','#ffe09c','#f7be6b00']
+  colors.forEach((c,i)=>grad.addColorStop(i/4,c))
+  ctx.strokeStyle=grad
+  for(let j=0;j<=18;j++){
+   const a=j/18
+   ctx.lineWidth=j===0?3:1.3
+   ctx.globalAlpha=j===0 ? .9 : .15+.22*a
+   ctx.beginPath()
+   for(let x=0;x<=1200;x+=4){
+    const u=x/1200, d=Math.abs(2*u-1)
+    const amp=Math.sin(d*Math.PI)**1.6*(1.1-d)*height
+    const y=Math.sin(31*u-1.7*t+bank*2.8+2.4*a)*120+Math.sin(55*u+t+bank*4-a)*62
+    ctx.lineTo(x,170+amp*y+height*18*Math.sin(22*u+t+a))
+   }
+   ctx.stroke()
+  }
+ }
+}
+function animate(time){
+ if(time-last>40){ribbon(time);last=time}
+ if(!reduce.matches)frame=requestAnimationFrame(animate)
+}
+function refreshWave(){
+ cancelAnimationFrame(frame)
+ ribbon(0)
+ if(!reduce.matches && !blocked())frame=requestAnimationFrame(animate)
+}
+reduce.onchange=refreshWave
+
+const examples={
+ notes:{name:'Notes',phrase:'Open my notes.',answer:'Your notes are open.',symbol:'notes',
+  title:'Weekend in the valley',tag:'Pinned note',
+  lines:['Pack the film camera','Pick up the trail map','Meet at the north lookout']},
+ calendar:{name:'Calendar',phrase:'What’s next today?',answer:'Your next walk is at ten.',symbol:'cal',
+  title:'Thursday, December 17',tag:'Today',
+  lines:['10:00|Morning walk','12:30|Lunch by the lake','17:00|Photo club']}
+}
+const lens=$('#lens'), app=$('#app'), dialog=$('dialog'), mind=$('#mind')
+let phase='intro', armed=false, locked=false, privateMode=false, hardOff=false
+let turn, timer, deadline, localUse=false, sentTo=''
+function blocked(){return locked || privateMode || hardOff || $('#device').selectedIndex!==0}
+function idle(){return blocked()?'blocked':armed?'armed':'ready'}
+function lit(){return ['listen','words','follow'].includes(phase)}
+function updateBar(){
+ const mic=$('#mic')
+ const label=locked?'Locked':privateMode?'Private mode':hardOff?'Microphone off':
+  lit()?'Listening':phase==='armed'?'Listening for Yantrik':'Mic off'
+ mic.className=lit()?'live':phase==='armed'?'armed':''
+ mic.innerHTML=icon(lit() || phase==='armed'?'mic':'quiet',16)+label
+ mic.disabled=locked
+ $('#private').setAttribute('aria-pressed',String(privateMode))
+ $('#private').innerHTML=icon('shield',17)+'<span>Private'+(privateMode?' on':'')+'</span>'
+ $('#private').disabled=$('#lock').disabled=$('#privacy').disabled=$('#reset').disabled=locked
+}
+function showApp(key){
+ const item=examples[key]
+ $('#app span').innerHTML=icon(item.symbol)+item.name
+ $('#paper').innerHTML='<div class="cap gold">'+item.tag+'</div><h2>'+item.title+'</h2>'+
+  item.lines.map(line=>{
+   const [a,b]=line.split('|')
+   return '<p>'+(b?'<time>'+a+'</time>'+b:icon('square',16)+a)+'</p>'
+  }).join('')
+ app.hidden=false
+}
+function option(label,symbol,action){
+ const b=document.createElement('button')
+ b.className=$('#options').childElementCount?'secondary':'primary'
+ b.innerHTML=icon(symbol,18)+label
+ b.onclick=action
+ $('#options').append(b)
+}
+function describe(title,detail){
+ $('#lens h2').textContent=title
+ $('#context').textContent=detail
+}
+function countdown(length){
+ deadline=performance.now()+length*1000
+ function tick(){
+  const left=Math.ceil((deadline-performance.now())/1000)
+  if(left<=0){render(idle());return}
+  $('#seconds').textContent=left+' s'
+  timer=setTimeout(tick,Math.min(250,deadline-performance.now()))
+ }
+ tick()
+}
+function speak(key,withWake=false){
+ const item=examples[key]
+ turn={key,mind:mind.value,item}
+ const phrase=withWake?'Yantrik, '+item.phrase[0].toLowerCase()+item.phrase.slice(1):item.phrase
+ const words=phrase.split(' ')
+ let n=0
+ render('words')
+ function next(){
+  $('#lens h2').textContent=words.slice(0,++n).join(' ')
+  timer=setTimeout(n<words.length?next:()=>render('act'),n<words.length?360:650)
+ }
+ next()
+}
+// A single scheduled transition owns the turn. Leaving any phase cancels it.
+function render(next){
+ clearTimeout(timer)
+ const restore=lens.contains(document.activeElement) || $('#intro').contains(document.activeElement)
+ phase=next
+ if(lit())localUse=true
+ $('#intro').hidden=phase!=='intro'
+ lens.hidden=phase==='intro'
+ if(lens.hidden)$('#desk').append($('#wave'))
+ else lens.firstElementChild.after($('#wave'))
+ updateBar()
+ refreshWave()
+ if(lens.hidden){window.scrollTo(0,0);return}
+ const labels={armed:'Wake word',ready:'Push to talk',listen:'Listening',words:'You · Spoken',
+  act:'Acting',reply:'Speaking',follow:'Follow-up',blocked:'Voice paused'}
+ $('#phase').textContent=labels[phase]
+ mind.disabled=['words','act','reply'].includes(phase) || locked
+ $('#seconds').textContent=''
+ $('#options').replaceChildren()
+ $('#tail').hidden=blocked()
+ $('#change').innerHTML=icon('tune',16)+'Settings'
+ $('#stop').innerHTML=phase==='ready'?icon('back',15)+'Back':
+   phase==='armed'?icon('quiet',16)+'Disarm':icon('close',15)+'End turn'
+ switch(phase){
+  case 'armed':
+   describe('Listening for Yantrik','The last 1–2 seconds stay in memory. No transcription until wake.')
+   option('“Yantrik, open my notes.”','pulse',()=>speak('notes',true))
+   option('“Yantrik”','mic',()=>render('listen'))
+   option('Push to talk','command',()=>render('listen'))
+   break
+  case 'ready':
+   describe('Push to talk','The wake word is off. Use Super + Shift + Space on the desktop or this button in the preview.')
+   option('Push to talk','mic',()=>render('listen'))
+   break
+  case 'listen':
+  case 'follow':
+   if(phase==='listen')describe('I’m listening…','Choose a phrase to speak.')
+   else describe('Anything else?','Ask a follow-up without saying “Yantrik” again.')
+   for(const key of (phase==='follow' && turn.key==='notes'?['calendar','notes']:['notes','calendar']))
+    option('“'+examples[key].phrase+'”',examples[key].symbol,()=>speak(key))
+   countdown(phase==='follow'?15:10)
+   break
+  case 'words':
+   describe('','Live transcript · Only text goes to '+turn.mind+'.')
+   option('Cancel','close',()=>render(idle()))
+   break
+  case 'act':
+   sentTo=turn.mind
+   describe('Opening '+turn.item.name+'…','You · “'+turn.item.phrase+'”')
+   option('Cancel','close',()=>render(idle()))
+   timer=setTimeout(()=>{showApp(turn.key);render('reply')},1250)
+   break
+  case 'reply':
+   describe(turn.item.answer,turn.mind+' · Spoken reply')
+   option('Interrupt and speak','mic',()=>render('listen'))
+   timer=setTimeout(()=>render('follow'),3500)
+   break
+  case 'blocked':
+   if(locked){
+    describe('Screen locked','Voice is off. Unlocking keeps the wake word off.')
+    option('Unlock preview','lock',()=>{locked=false;render(idle())})
+   }else if(privateMode){
+    describe('Private mode','Voice stays off while Private mode is on.')
+    option('Leave Private mode','shield',togglePrivate)
+   }else if(hardOff){
+    describe('Microphone off','Wake word and push-to-talk are disabled.')
+    option('Allow push to talk','mic',()=>{hardOff=false;render(idle())})
+   }else{
+    describe('Voice unavailable',$('#device').selectedIndex===1?
+     'Connect a microphone to use voice.':'Install the speech model to use voice.')
+    option('Voice settings','tune',settings)
+   }
+ }
+ if(lens.getBoundingClientRect().top<54 && !dialog.open)
+  lens.scrollIntoView({block:'start'})
+ if(restore && !dialog.open && (document.activeElement===document.body || document.activeElement.disabled))
+  $('#lens h2').focus({preventScroll:true})
+}
+
+function disarm(){
+ armed=false
+ turn=null
+ render(idle())
+}
+function togglePrivate(){
+ privateMode=!privateMode
+ disarm()
+}
+function settings(){
+ $('#settings').textContent='Voice settings'
+ $('#wake').checked=armed
+ $('#hard').checked=hardOff
+ $('#wake').disabled=blocked()
+ $('#receipt').textContent='The detector overwrites 1–2 seconds in memory. No audio is saved, sent or transcribed before wake.'
+ if(!dialog.open)dialog.showModal()
+}
+$('#privacy').onclick=()=>{
+ settings()
+ $('#settings').textContent='What left this machine'
+ $('#receipt').textContent='Simulation · 0 bytes sent. '+(localUse?'Microphone used locally in the demo. ':'No spoken turn yet. ')+
+  (sentTo?'Last turn to '+sentTo+' · transcript text only. ':'No text sent to a mind. ')+
+  'No real audio captured or stored.'
+}
+$('#wake').onchange=()=>{
+ armed=$('#wake').checked && !blocked()
+ render(idle())
+}
+$('#hard').onchange=()=>{
+ hardOff=$('#hard').checked
+ disarm()
+ settings()
+}
+$('#device').onchange=()=>{disarm();settings()}
+$('#done').onclick=$('dialog .row button').onclick=()=>dialog.close()
+$('#mic').onclick=$('#change').onclick=settings
+$('#private').onclick=togglePrivate
+$('#lock').onclick=()=>{
+ locked=true
+ app.hidden=true
+ disarm()
+}
+$('#enable').onclick=()=>{armed=!blocked();render(idle())}
+$('#push').onclick=()=>{armed=false;render(blocked()?'blocked':'listen')}
+$('#app button').onclick=()=>{app.hidden=true}
+$('#stop').onclick=()=>{
+ if(phase==='armed')disarm()
+ else if(phase==='ready')reset()
+ else render(idle())
+}
+function reset(){
+ armed=false
+ turn=null
+ app.hidden=true
+ render(blocked()?'blocked':'intro')
+}
+$('#reset').onclick=reset
+document.addEventListener('keydown',e=>{
+ if(dialog.open || locked || e.repeat || e.target.closest('select'))return
+ if(e.key==='Escape' && phase!=='intro'){
+  if(phase==='armed')disarm()
+  else render(idle())
+ }else if(e.code==='Space' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('button,select,input')){
+  e.preventDefault()
+  render(blocked()?'blocked':'listen')
+ }
+})
+render('intro')
+
+</script>
+</body>
+</html>
