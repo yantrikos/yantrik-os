@@ -18,7 +18,7 @@ use crate::wire::installer_partition;
 use crate::wire::installer_unlock;
 use crate::wire::installer_unpack;
 use crate::wire::settings::{ProviderStore, ProviderStoreEntry};
-use crate::{App, InstallerDisk, KeyboardChoice};
+use crate::{App, CityChoice, InstallerDisk, KeyboardChoice};
 
 mod subids;
 
@@ -224,6 +224,16 @@ fn wire_rules(ui: &App) {
     ui.on_installer_check_timezone(move |tz| {
         problem(installer_rules::timezone_problem(&tz, std::path::Path::new("/usr/share/zoneinfo")))
     });
+    // A city, a big city or a country typed into the Review's timezone row (#1989), and what the
+    // row shows for the zone chosen. What is stored stays the IANA name.
+    ui.on_installer_city_matches(|typed| {
+        let found: Vec<CityChoice> = crate::installer_cities::find_on_system(&typed)
+            .into_iter()
+            .map(|c| CityChoice { zone: c.zone.into(), label: c.label.into() })
+            .collect();
+        slint::ModelRc::new(slint::VecModel::from(found))
+    });
+    ui.on_installer_zone_display(|zone| crate::installer_cities::describe_on_system(&zone).into());
     ui.on_installer_is_macos_disk(|disk, list| installer_rules::disk_in_list(&disk, &list));
     ui.on_installer_target_listed(|target, list| installer_rules::disk_in_list(&target, &list));
     ui.on_installer_layout_after(|choices, current, step| {
