@@ -158,6 +158,15 @@ fn a_row_of_the_table_is_read_and_a_row_of_nothing_heard_is_apart() {
     assert_eq!(nan.scores, None);
 }
 
+/// Held, spoken into and let go while the speech model loaded: the microphone does not open afterwards.
+#[test]
+fn a_hold_let_go_before_the_microphone_was_open_does_not_listen() {
+    assert!(let_go_before_open(Key::Up { held_ms: 300 }) && let_go_before_open(Key::Up { held_ms: 5000 }));
+    for key in [Key::Down, Key::Unseen, Key::Up { held_ms: 299 }] {
+        assert!(!let_go_before_open(key), "{key:?}");
+    }
+}
+
 #[test]
 fn the_report_gives_the_best_wrong_act_and_the_share_of_right_acts_above_it() {
     let rows = vec![
@@ -299,14 +308,15 @@ fn a_sound_played_at_any_look_while_listening_is_a_sound_and_a_look_that_failed_
     assert_eq!(sound_of(std::iter::empty()), Sound::Unknown, "no look at all");
 }
 
-/// Round 3: after the release the engine is given 250 ms more; speech still going at the end of that is not a
+/// Round 3: after the release the engine is given 400 ms more; speech still going at the end of that is not a
 /// whole sentence.
 #[test]
 fn speech_still_going_after_the_tail_is_not_whole() {
     assert!(clean_hold().whole());
     assert!(!Listened { speech_at_end: true, ..clean_hold() }.whole());
     assert!(!sure(Some(BAR), Some(GOOD), &Listened { speech_at_end: true, ..clean_hold() }, "Lock my computer."));
-    assert_eq!(TAIL_MS, 250);
+    assert_eq!(TAIL_MS, 400);
+    assert!(TAIL_MS >= (crate::capture::END_QUIET_FRAMES as u32 + 1) * FRAME_MS, "two whole quiet frames fit, wherever the word ends");
 }
 
 /// A hold without speech says so; it does not say "in 30 seconds".

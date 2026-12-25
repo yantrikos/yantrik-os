@@ -68,6 +68,9 @@ fn press(weak: &slint::Weak<App>, key: Key) {
             // Only this path says the key was pressed: the Lens's button never does.
             super::from_shortcut(key);
             ui.invoke_voice_hotkey_pressed();
+        } else if key == Key::Down && ui.get_voice_state() == super::TRANSCRIBING {
+            // They are about to say a sentence nobody hears: tell them, once per hold.
+            crate::streaming::say(weak, None, "desktop", "I’m still writing down the last one. Hold the key again in a moment.");
         }
     }
 }

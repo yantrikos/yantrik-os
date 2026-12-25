@@ -40,8 +40,9 @@ pub const FRAME_MS: u32 = 100;
 /// "Lock my computer." and no score catches it.
 pub const MIN_QUIET_BEFORE_MS: u32 = 200;
 /// After the key is let go, the engine is given this much more, and what the device still holds: the last word
-/// is often said as the key goes up.
-pub const TAIL_MS: u32 = 250;
+/// is often said as the key goes up. Long enough to hold two whole quiet frames (`capture::END_QUIET_FRAMES`)
+/// wherever the last word ends in a frame, and some delay in the sound; at 250 ms half of the good holds were not sure.
+pub const TAIL_MS: u32 = 400;
 
 pub const NO_SPEECH_30S: &str = "I didn’t hear speech in 30 seconds. Try moving closer to the microphone.";
 
@@ -55,6 +56,15 @@ pub fn nothing_heard_said(ended: Ended) -> &'static str {
 
 /// A press shorter than this is a tap: listen until speech ends, as before, and it is never sure.
 pub const SHORT_PRESS_MS: u32 = 300;
+
+pub const NOT_READY: &str = "I wasn’t ready to listen yet. Hold the key again.";
+
+/// A hold that was let go before the microphone was open (the speech model was still loading, or busy with the last
+/// sentence). What was said is lost, and a microphone that opened now would hear what nobody meant: say
+/// [`NOT_READY`]. A tap still listens, it is "press, then talk".
+pub fn let_go_before_open(key: Key) -> bool {
+    matches!(key, Key::Up { held_ms } if held_ms >= SHORT_PRESS_MS)
+}
 
 /// What the person used to speak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -356,11 +356,19 @@ fn recognize(
         *cached = Some(engine);
     }
     let stt = cached.as_ref().ok_or(MODEL_MISSING)?;
+    // Asked before the microphone opens and once it is open: the model, and the device, take their time.
+    let too_late = || yantrik_say::heard::let_go_before_open(key_now());
+    if too_late() {
+        return Err(yantrik_say::heard::NOT_READY);
+    }
     let input = Input::open(ticket).map_err(|err| {
         tracing::warn!(%err, "Voice input unavailable");
         "Check that a microphone is connected and available."
     })?;
     LAST_MIC_USE.store(chrono::Utc::now().timestamp().max(0) as u64, Ordering::Relaxed);
+    if too_late() {
+        return Err(yantrik_say::heard::NOT_READY);
+    }
     progress(ui, ticket, LISTENING, "");
     // A held press gives the engine every frame from the microphone's opening; a tap, or a key the shell cannot
     // see, keeps its speech with at least 300 ms before it (#1945, round 3).
@@ -604,7 +612,7 @@ mod tests {
         assert_eq!(u.quiet_before_ms(), Some(300));
     }
 
-    /// After the release the engine is given 250 ms more and what the device still holds; a word said as the key
+    /// After the release the engine is given 400 ms more and what the device still holds; a word said as the key
     /// goes up is in the sound, and speech still going at the end makes the utterance not whole.
     #[test]
     fn the_tail_after_the_release_is_taken_in_and_speech_at_its_end_is_seen() {
@@ -630,7 +638,7 @@ mod tests {
                 },
             );
             assert!(matches!(stop, Stop::Released));
-            assert!(frame.get() >= 16, "what the device held was read, and the 250 ms waited out");
+            assert!(frame.get() >= 16, "what the device held was read, and the tail waited out");
             assert_eq!(u.speech_at_end(), at_end);
             assert_eq!(u.into_samples().len(), 15 * 10, "every frame, the tail too");
         }
@@ -713,6 +721,20 @@ mod tests {").next().unwrap();
         assert!(press[..raise].contains("if via == yantrik_say::heard::Via::Shortcut {"));
         assert!(raise < press.find("private_mode::is_on()").unwrap(), "what is said in Private mode is seen too");
         assert!(raise < press.find("recognize(").unwrap());
+    }
+
+    #[test]
+    fn a_hold_that_ended_while_the_model_loaded_opens_no_microphone() {
+        let src = include_str!("voice.rs").split("
+mod tests {").next().unwrap();
+        let body = &src[src.find("
+fn recognize(").unwrap()..];
+        let loaded = body.find("WhisperEngine::from_dir").unwrap();
+        let first = body.find("if too_late() {").unwrap();
+        let open = body.find("Input::open(ticket)").unwrap();
+        let second = body.rfind("if too_late() {").unwrap();
+        let sign = body.find("LISTENING, \"\"").unwrap();
+        assert!(loaded < first && first < open && open < second && second < sign);
     }
 
     /// Only the shortcut's path says the key was pressed; the Lens's microphone button never does.
