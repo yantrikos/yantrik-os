@@ -38,6 +38,10 @@ for _path in (HARNESSES / "lib", HARNESSES / "deepseek", HARNESSES / "pi", HARNE
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import plain_loop  # noqa: E402
+
+plain_loop.WAITS = (0, 0)       # a busy server is asked again at once here
+
 # Agent processes are started in a directory under the data home (#183). The suite points the
 # data home somewhere throwaway so that no test writes into the real ~/.local/share, and so a
 # test that needs a data home of its own has a previous value to restore.

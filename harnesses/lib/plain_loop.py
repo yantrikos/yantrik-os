@@ -41,6 +41,21 @@ COMMAND_TOOLS = ("run_command", "run_command_with_reach", "run_sealed_command", 
 # then shrinks to this share of what was sent, and the request is made again, this many times at most.
 SHRINK, SHRINKS = 0.7, 5
 _TOO_LONG = re.compile(r"context (size|length|window)|exceed_context|maximum context|too many tokens|prompt is too long", re.I)
+# What the loop says to a model that stopped without being done (#1956), as a message after its own; the person does not
+# see it. A model at home can think until its room is full and then has none left to act, or announce a step and end.
+THOUGHT_TOO_LONG = ("[from the desktop, not the person] You thought until there was no room left, and nothing was done. "
+                    "Decide with what you have: take the next small step with a tool now, or give the answer.")
+GO_ON = ("[from the desktop, not the person] Your reply was cut at its longest. Go on exactly where it stopped. "
+         "If you were about to use a tool, call it now, with less in one call.")
+SAID_NOT_DONE = ("[from the desktop, not the person] You said what you will do next and called no tool, so it is not done. "
+                 "Do it now, or if everything is done, say so in a sentence.")
+PUSHES = (THOUGHT_TOO_LONG, GO_ON, SAID_NOT_DONE)
+MAX_PUSHES = 3
+# The last sentence announces an act: "Now I'll write the C file." Not "let me know if ...".
+_ANNOUNCES = re.compile(r"(?:^|[.!?:\n]\s*)(?:now,? |next,? |first,? |then,? |ok(?:ay)?,? |so,? )*(?:i'll|i will|i am going to|i'm going to|let me(?! know)|let's)\b[^.!?\n]*[.:!…]?\s*$", re.I)
+# A server that is busy or stumbles is asked again after this many seconds, before the turn is given up.
+BUSY = (408, 409, 425, 429, 500, 502, 503, 504, 529)
+WAITS = (3, 12)
 # How a capped result says it was capped. Read as well as written: a truncated `os_describe` is
 # an incomplete list of actions, and the decider must not choose from a list it cannot see all of.
 CUT_MARKER = "… (cut: "
@@ -84,6 +99,10 @@ class ProviderError(Exception):
 
 class TooLong(ProviderError):
     """The model holds less than it was sent."""
+
+
+class Busy(ProviderError):
+    """The server may answer if it is asked again in a moment."""
 
 
 def capped(name: str, text: str, cap: int = TOOL_RESULT_CAP) -> str:
@@ -179,6 +198,9 @@ class PlainLoop(Handler):
         self.messages: List[Dict[str, Any]] = []
         # What the history may weigh, in characters: less once the model said that it holds less.
         self.budget = HISTORY_BUDGET_CHARS
+        self._told_why = False
+        # Whether the last reply ended because the model had no room for more of it.
+        self._ran_out = False
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
         # `self.messages`, and an answer that ends afterwards must land in the list it began with,
         # not in the new chat's.
@@ -263,6 +285,7 @@ class PlainLoop(Handler):
 
         self.begin(turn, schemas)
 
+        pushes = 0
         for step in range(self.config.max_steps):
             if turn.cancelled.is_set():
                 turn.emit(("\n\n" if turn.said_anything else "") + "(stopped.)")
@@ -281,14 +304,32 @@ class PlainLoop(Handler):
                 ]
             messages.append(message)
             if not calls:
+                push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
                 self._trim(messages)
-                return
+                if not push:
+                    return
+                pushes += 1
+                self.log("the model stopped without being done; pushed (%d)" % pushes)
+                messages.append({"role": "user", "content": push})
+                continue
             self._run_tools(turn, calls)
             self._trim(messages)
 
         turn.emit(("\n\n" if turn.said_anything else "")
                   + "(stopped after %d steps without finishing. Ask again, more narrowly, or "
                     "say /new to start over.)" % self.config.max_steps)
+
+    def _push(self, content: str, step: int, pushes: int) -> str:
+        """What to say to a model that ended its reply without a call, when it is not done; "" when it is."""
+        if pushes >= MAX_PUSHES:
+            return ""
+        if self._ran_out:
+            return GO_ON if len(content.strip()) > 200 else THOUGHT_TOO_LONG
+        # Only after it did something: an answer to a question may well end in "let me explain:".
+        if step and _ANNOUNCES.search(content.strip()[-400:]) and not any(
+                m.get("content") == SAID_NOT_DONE for m in self.history[-2:]):
+            return SAID_NOT_DONE
+        return ""
 
     def _run_tools(self, turn: Turn, calls: List[Dict[str, str]]) -> None:
         messages = self.history
@@ -362,6 +403,9 @@ class PlainLoop(Handler):
             body["tool_choice"] = tool_choice
         if self.config.include_usage:
             body["stream_options"] = {"include_usage": True}
+        longest = getattr(self.config, "max_reply_tokens", None)
+        if longest:
+            body["max_tokens"] = longest
         if self.config.temperature is not None:
             body["temperature"] = self.config.temperature
         return body
@@ -369,9 +413,13 @@ class PlainLoop(Handler):
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
-        for left in range(SHRINKS, -1, -1):
+        waits = list(WAITS)
+        for left in range(SHRINKS + len(WAITS), -1, -1):
             try:
                 return self._stream(turn, schemas, tool_choice)
+            except Busy:
+                if not waits or turn.cancelled.wait(waits.pop(0)):
+                    raise
             except TooLong:
                 messages = self.history
                 weighed = sum(len(json.dumps(m)) for m in messages)
@@ -400,6 +448,8 @@ class PlainLoop(Handler):
             sentence = self._http_sentence(exc)
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
+            if exc.code in BUSY and not self._told_why:
+                raise Busy(sentence) from None
             raise ProviderError(sentence) from None
         except urllib.error.URLError as exc:
             raise ProviderError(redact(
@@ -521,8 +571,11 @@ class PlainLoop(Handler):
         # none, and `{}` is not what the model meant. Nothing of it runs.
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
-        if calls and not cut and by_length:
-            cut = "longer than the model may answer"      # its last call's arguments are a part of them
+        self._ran_out = by_length and not cut
+        if self._ran_out:
+            if calls:       # the last one's arguments are a part of them
+                self.log("a reply ran out of room while it asked for %d tool call(s); none was run" % len(calls))
+            return content, []
         if cut:
             if calls:
                 self.log("a reply %s while it asked for %d tool call(s); none was run" % (cut, len(calls)))
@@ -542,6 +595,8 @@ class PlainLoop(Handler):
         on_gateway = host in self.gateway_hosts()
         host = shown_host(host, self.gateway_hosts())
         said = _gateway_sentence(body) if on_gateway else None
+        # The gateway already waited, or knows that waiting does not help: it is not asked again.
+        self._told_why = bool(said)
         if said:
             # The gateway's own plain sentence (this machine is offline, a day is spent, ...): said as it is.
             return redact(said, self.config.secrets)
@@ -594,7 +649,7 @@ class PlainLoop(Handler):
         def current() -> int:
             """Where this turn begins: its user message, the last one there is."""
             for i in range(len(messages) - 1, -1, -1):
-                if messages[i].get("role") == "user":
+                if messages[i].get("role") == "user" and messages[i].get("content") not in PUSHES:
                     return i
             return 0
 

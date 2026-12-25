@@ -199,6 +199,9 @@ class FrontConfig:
     max_steps = MAX_STEPS
     temperature = None
     request_timeout = REQUEST_TIMEOUT
+    # One reply, its thinking included. A model at home that may think on fills all it can hold, minutes long, and then
+    # has no room to act (#1956); cut here, it is told to take a step.
+    max_reply_tokens = 8192
     include_usage = True
     memory = True
     decider = None

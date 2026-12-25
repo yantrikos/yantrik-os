@@ -201,6 +201,83 @@ class LoopCases:
             self.make(ask, Tools()).answer(recording_turn("hello")[0])
         self.assertLess(opener.refused, 7)
 
+    # 3 ── a model that stops without being done (#1956)
+    LENGTH = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
+
+    def users(self, request):
+        return [m["content"] for m in request["messages"] if m["role"] == "user"]
+
+    def test_a_model_that_thought_until_its_room_was_full_is_told_to_act_and_the_turn_goes_on(self):
+        thought = [frame({"reasoning_content": "hmm " * 50}), self.LENGTH, DONE]
+        loop, opener, tools, recorder = self.run_turn([thought] + calls_frames(1) + [text_frames("done")])
+        self.assertEqual(self.users(opener.requests[1])[-1], plain_loop.THOUGHT_TOO_LONG)
+        self.assertEqual(len([c for c in tools.calls if c[0] == "read_page"]), 1)
+        self.assertIn("done", said(recorder))
+        self.assertNotIn("from the desktop", said(recorder), "the person does not see the push")
+
+    def test_a_call_cut_by_the_models_limit_does_not_run_and_is_asked_for_again(self):
+        half = one_call('{"url": "http://x') + [self.LENGTH, DONE]
+        loop, opener, tools, _ = self.run_turn([half] + calls_frames(1) + [text_frames("done")])
+        self.assertEqual([c for c in tools.calls if c[0] == "read_page"], [("read_page", {})], "only the whole one")
+        self.assertTrue(paired(loop.messages))
+
+    def test_a_long_answer_cut_at_its_longest_goes_on_where_it_stopped(self):
+        first = [frame({"content": "word " * 100}), self.LENGTH, DONE]
+        _, opener, _, recorder = self.run_turn([first, text_frames("the end")])
+        self.assertEqual(self.users(opener.requests[1])[-1], plain_loop.GO_ON)
+        self.assertIn("the end", said(recorder))
+
+    def test_it_is_not_pushed_for_ever(self):
+        thought = [frame({"reasoning_content": "hmm"}), self.LENGTH, DONE]
+        _, opener, _, _ = self.run_turn([thought] * 20)
+        self.assertEqual(len(opener.requests), 1 + plain_loop.MAX_PUSHES)
+
+    def test_a_step_that_was_announced_and_not_taken_is_asked_for_once(self):
+        script = calls_frames(1) + [text_frames("The file is missing. Now I'll write the C file."), text_frames("Next, let me write it:")]
+        _, opener, _, _ = self.run_turn(script)
+        self.assertEqual(len(opener.requests), 3)
+        self.assertEqual(self.users(opener.requests[2])[-1], plain_loop.SAID_NOT_DONE)
+
+    def test_a_finished_answer_is_not_pushed(self):
+        for last in ("Done. Let me know if you want more.", "I wrote it to a.txt.", "I'll keep that in mind. It is saved.", "It says: we will see."):
+            _, opener, _, _ = self.run_turn(calls_frames(1) + [text_frames(last)])
+            self.assertEqual(len(opener.requests), 2, last)
+        _, opener, _, _ = self.run_turn([text_frames("Let me explain:")])
+        self.assertEqual(len(opener.requests), 1, "nothing was done yet: an answer to a question")
+
+    def test_the_request_stays_the_persons_after_a_push_and_a_long_turn(self):
+        text = "please read the page and tell me about the offer"
+        thought = [frame({"reasoning_content": "hmm"}), self.LENGTH, DONE]
+        _, opener, _, _ = self.run_turn(calls_frames(3) + [thought] + calls_frames(12, first=5) + [text_frames("done")], text=text)
+        for n, request in enumerate(opener.requests):
+            self.assertTrue([u for u in self.users(request) if u.endswith(text)], "request %d lost the request" % (n + 1))
+            self.assertTrue(paired(request["messages"][1:]))
+
+    def busy(self, times, code, script):
+        opener = Opener(script)
+        opener.refused = 0
+
+        def ask(request, timeout=None):
+            if opener.refused < times:
+                opener.refused += 1
+                raise urllib.error.HTTPError(request.full_url, code, "Busy", {}, io.BytesIO(b"{}"))
+            return opener(request, timeout)
+        return opener, ask
+
+    def test_a_busy_server_is_asked_again_and_a_refusal_of_the_key_is_not(self):
+        with mock.patch.object(plain_loop, "WAITS", (0, 0)):
+            for times, code, answered in ((1, 429, True), (2, 503, True), (3, 503, False), (1, 401, False)):
+                opener, ask = self.busy(times, code, [text_frames("hello")])
+                turn, recorder = recording_turn("hi")
+                loop = self.make(ask, Tools())
+                if answered:
+                    loop.answer(turn)
+                    self.assertIn("hello", said(recorder), code)
+                else:
+                    with self.assertRaises(ProviderError):
+                        loop.answer(turn)
+                self.assertEqual(opener.refused, min(times, 3 if code != 401 else 1))
+
     def test_many_big_calls_that_cannot_be_shortened_go_whole_oldest_first_and_the_request_stays(self):
         text = "please do all of it"
         big = [one_call(json.dumps({"q": "q" * 9000}), "b%d" % i) + [DONE] for i in range(10)]
