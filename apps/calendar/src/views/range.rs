@@ -48,6 +48,9 @@ pub fn events_between(
     hits.into_iter()
         .map(|(day, e)| {
             serde_json::json!({
+                // What `update_event` and `delete_event` take: without it a mind that had just read the day
+                // described the whole app to move one thing on it.
+                "id": e.id,
                 "date": day.to_string(),
                 "start": e.start,
                 "end": e.end,

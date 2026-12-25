@@ -47,6 +47,7 @@ fn events_between_reads_the_store_and_moves_nothing() {
     let titles: Vec<&str> = answer["events"].as_array().unwrap().iter().map(|e| e["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["Dentist", "Harvest fair"]);
     assert_eq!(answer["events"][0]["location"], json!(null));
+    assert_eq!(answer["events"][1]["id"], json!("ev-oct"), "what a change of it takes");
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "September 2026", "no view changes");
     let e = f.act("events_between", json!({ "from": "2026-09-01", "to": "2026-11-02" })).unwrap_err();
     assert!(e.contains("63 days is too many"), "{e}");

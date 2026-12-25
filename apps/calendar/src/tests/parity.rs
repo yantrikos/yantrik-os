@@ -39,7 +39,7 @@ const BEFORE: &[Golden] = &[
     Golden {
         name: "events_between",
         risk: "safe",
-        description: r#"List the events from one date to another, inclusive, up to 62 days, read from the calendar store whatever the window is showing. Each has date, start, end, title and location"#,
+        description: r#"List the events from one date to another, inclusive, up to 62 days, read from the calendar store whatever the window is showing. Each has id, date, start, end, title and location"#,
         params: &[
             ("from", "string", true, r#"First day, YYYY-MM-DD"#),
             ("to", "string", true, r#"Last day, YYYY-MM-DD, at most 62 days after `from`"#),

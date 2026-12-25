@@ -1543,6 +1543,8 @@ def world_snapshot():
                 snap["notes/" + name] = hashlib.sha1(text.encode("utf-8")).hexdigest()
     try:
         for name in os.listdir(CALENDAR_STORE):
+            if name.startswith("."):
+                continue  # the calendar service's own (`.reminded.json`): it writes it when a reminder is due
             full = os.path.join(CALENDAR_STORE, name)
             try:
                 with open(full, encoding="utf-8") as f:

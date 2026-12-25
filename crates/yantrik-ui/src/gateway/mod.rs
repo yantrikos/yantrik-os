@@ -232,9 +232,25 @@ pub fn start(bridge: Arc<CompanionBridge>) {
     }
 }
 
+/// The Lens opened: the mind that answers there reads its rules and tools now, while the person types
+/// (`yantrik_gateway::ahead`). Only for a model at home, and on a thread of its own.
+pub fn read_ahead(harness: String) {
+    let Some(gateway) = GATEWAY.get().cloned() else { return };
+    if crate::session_lock::is_locked() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("model-read-ahead".into()).spawn(move || gateway.read_ahead(&harness));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lens_opening_reads_ahead_for_the_mind_that_answers_there() {
+        let lens = include_str!("../wire/agents.rs");
+        assert!(lens.contains("crate::gateway::read_ahead(host.active_id())"));
+    }
 
     /// The wiring of the offline sentence is held to its source (this crate does not build everywhere): the gateway's
     /// upstream is the offline one, and the shell's own network reading is what it reads.
