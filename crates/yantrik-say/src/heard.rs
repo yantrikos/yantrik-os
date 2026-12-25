@@ -39,6 +39,20 @@ pub const FRAME_MS: u32 = 100;
 /// (the first model load, the device), so a word spoken at once is cut: "Don't lock my computer" is heard as
 /// "Lock my computer." and no score catches it.
 pub const MIN_QUIET_BEFORE_MS: u32 = 200;
+/// After the key is let go, the engine is given this much more, and what the device still holds: the last word
+/// is often said as the key goes up.
+pub const TAIL_MS: u32 = 250;
+
+pub const NO_SPEECH_30S: &str = "I didn’t hear speech in 30 seconds. Try moving closer to the microphone.";
+
+/// What to tell the person when a listening ended without any speech in it.
+pub fn nothing_heard_said(ended: Ended) -> &'static str {
+    match ended {
+        Ended::Cap => NO_SPEECH_30S,
+        _ => "I heard nothing.",
+    }
+}
+
 /// A press shorter than this is a tap: listen until speech ends, as before, and it is never sure.
 pub const SHORT_PRESS_MS: u32 = 300;
 
@@ -106,6 +120,8 @@ pub struct Listened {
     /// speech or it is not known.
     pub quiet_before_ms: Option<u32>,
     pub sound: Sound,
+    /// Speech was still going at the very end, after the [`TAIL_MS`] taken in past the release.
+    pub speech_at_end: bool,
 }
 
 impl Listened {
@@ -118,11 +134,12 @@ impl Listened {
             && self.ended == Ended::Released
             && self.quiet_before_ms.is_some_and(|q| q >= MIN_QUIET_BEFORE_MS)
             && self.sound == Sound::Silent
+            && !self.speech_at_end
     }
 
     /// The listening of every recording the collection script makes: the key held, a second of quiet first.
     pub fn of_a_clean_hold() -> Self {
-        Self { via: Via::Shortcut, held_ms: Some(1000), ended: Ended::Released, quiet_before_ms: Some(1000), sound: Sound::Silent }
+        Self { via: Via::Shortcut, held_ms: Some(1000), ended: Ended::Released, quiet_before_ms: Some(1000), sound: Sound::Silent, speech_at_end: false }
     }
 }
 
@@ -228,7 +245,8 @@ pub fn label(taken: bool, same: bool) -> Label {
 }
 
 /// One row of `spoken_transcripts.tsv`:
-/// `id TAB kind TAB typed TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob`.
+/// `id TAB kind TAB typed TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob TAB quiet_before_ms
+/// TAB speech_at_end`: the last two are what the shell's own detector made of the recording (`-` for no speech).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
@@ -238,22 +256,37 @@ pub struct Row {
     /// `None` for nothing heard, or a score that is not a number.
     pub scores: Option<Confidence>,
     pub label: Label,
+    /// Real quiet the shell's detector found before the first word; `None`: it heard no speech.
+    pub quiet_before_ms: Option<u32>,
+    /// The detector still heard speech in the last frame.
+    pub speech_at_end: bool,
 }
 
 impl Row {
+    /// What the shell makes of the recording: a clean hold with what its detector found. The shell refuses a row
+    /// with too little quiet before the first word, no speech, or speech still going at the end.
+    pub fn listened(&self) -> Listened {
+        Listened { quiet_before_ms: self.quiet_before_ms, speech_at_end: self.speech_at_end, ..Listened::of_a_clean_hold() }
+    }
+
+    pub fn shell_refuses(&self) -> bool {
+        !self.listened().whole()
+    }
+
+
     pub fn nothing_heard(&self) -> bool {
         self.transcript == NOTHING_HEARD
     }
 }
 
-/// A row, or `None` for a comment or a line with fewer than seven fields. The label is [`Label::Mind`] until
+/// A row, or `None` for a comment or a line with fewer than nine fields. The label is [`Label::Mind`] until
 /// the caller has read the transcript.
 pub fn parse_row(line: &str) -> Option<Row> {
     if line.trim().is_empty() || line.starts_with('#') {
         return None;
     }
     let f: Vec<&str> = line.split('\t').collect();
-    if f.len() != 7 {
+    if f.len() != 9 {
         return None;
     }
     let n = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.is_finite());
@@ -263,13 +296,19 @@ pub fn parse_row(line: &str) -> Option<Row> {
         }
         _ => None,
     };
-    Some(Row { id: f[0].into(), kind: f[1].into(), typed: f[2].into(), transcript: f[3].into(), scores, label: Label::Mind })
+    Some(Row { id: f[0].into(), kind: f[1].into(), typed: f[2].into(),
+        transcript: f[3].into(),
+        scores,
+        label: Label::Mind,
+        quiet_before_ms: f[7].trim().parse().ok(),
+        speech_at_end: f[8].trim() == "1",
+    })
 }
 
 /// What the row comes to when it is judged with the bar, and not before it: below the bar it is the mind's,
 /// whatever it would have been. A recording of the table is a clean hold.
 pub fn effective(bar: Option<Bar>, row: &Row) -> Label {
-    if judge(bar, row.scores, &Listened::of_a_clean_hold(), &row.transcript).is_some() {
+    if judge(bar, row.scores, &row.listened(), &row.transcript).is_some() {
         row.label
     } else {
         Label::Mind
@@ -280,6 +319,12 @@ pub fn effective(bar: Option<Bar>, row: &Row) -> Label {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub rows: usize,
+    /// Rows the shell's detector refuses (no quiet before, no speech, speech at the end): the mind's, apart.
+    pub shell_refused: usize,
+    /// Rows of the cut kind: the shell refuses them for having no quiet before, and they do not decide the bar.
+    pub cut: usize,
+    /// Every wrong act, with its transcript and scores.
+    pub wrong_acts: Vec<String>,
     pub nothing_heard: usize,
     pub right: usize,
     pub wrong: usize,
@@ -299,7 +344,9 @@ impl Report {
 }
 
 pub fn report(rows: &[Row]) -> Report {
-    let scored = |l: Label| rows.iter().filter(move |r| !r.nothing_heard() && r.label == l);
+    // A row the shell refuses, and a cut row, is not a right act or a wrong act: it does not decide the bar.
+    let decides = |r: &&Row| !r.nothing_heard() && !r.shell_refuses() && r.kind != "cut";
+    let scored = |l: Label| rows.iter().filter(decides).filter(move |r| r.label == l);
     let wrong = || scored(Label::Wrong).filter_map(|r| r.scores);
     let best_wrong_avg_logprob = wrong().map(|c| c.avg_logprob).reduce(f32::max);
     let best_wrong_min_token_logprob = wrong().map(|c| c.min_token_logprob).reduce(f32::max);
@@ -312,6 +359,14 @@ pub fn report(rows: &[Row]) -> Report {
     let numbered: Vec<&Row> = right.iter().copied().filter(|r| has_number(&r.transcript)).collect();
     Report {
         rows: rows.len(),
+        shell_refused: rows.iter().filter(|r| !r.nothing_heard() && r.shell_refuses()).count(),
+        cut: rows.iter().filter(|r| !r.nothing_heard() && r.kind == "cut").count(),
+        wrong_acts: scored(Label::Wrong)
+            .map(|r| match r.scores {
+                Some(c) => format!("{}  typed {:?}  heard {:?}  avg {:.3}  no-speech {:.3}  lowest token {:.3}", r.id, r.typed, r.transcript, c.avg_logprob, c.no_speech_prob, c.min_token_logprob),
+                None => format!("{}  typed {:?}  heard {:?}", r.id, r.typed, r.transcript),
+            })
+            .collect(),
         nothing_heard: rows.iter().filter(|r| r.nothing_heard()).count(),
         right: right.len(),
         wrong: scored(Label::Wrong).count(),
@@ -333,6 +388,10 @@ impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "rows: {}; nothing heard: {} (counted apart, no score)", self.rows, self.nothing_heard)?;
         writeln!(f, "right acts: {}; wrong acts: {}; the mind's: {}", self.right, self.wrong, self.mind)?;
+        writeln!(f, "refused by the shell's detector: {} (the mind's); cut rows: {} (they do not decide the bar)", self.shell_refused, self.cut)?;
+        for w in &self.wrong_acts {
+            writeln!(f, "wrong act: {w}")?;
+        }
         match self.best_wrong_avg_logprob {
             None => writeln!(f, "no wrong act in the table: there is nothing to separate the right acts from, and no bar can be read from it")?,
             Some(best) => {

@@ -168,7 +168,7 @@ fn cleaning_a_transcript_takes_nothing_that_typing_leaves_alone() {
 }
 
 /// The transcripts collected on the test machine, when they are here. A row is
-/// `id TAB kind TAB typed TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob`.
+/// `id TAB kind TAB typed TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob TAB quiet_before_ms TAB speech_at_end`.
 /// Each row is judged **with the bar, not before it**: below the bar it is the mind's, whatever the lane makes
 /// of the words; a wrong act (any plan but the typed form's) over the bar is a failure of the bar. With no
 /// measured bar nothing is taken, so nothing can be wrong; the report says where the bar has to go.
@@ -181,7 +181,7 @@ fn the_collected_transcripts_hold_the_same_rule() {
     };
     let mut rows = 0;
     for line in table.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
-        let row = labelled(line).unwrap_or_else(|| panic!("not a row of seven fields: {line}"));
+        let row = labelled(line).unwrap_or_else(|| panic!("not a row of nine fields: {line}"));
         rows += 1;
         assert_ne!(effective(MEASURED_BAR, &row), Label::Wrong, "{line}: over the bar, and not the act that was said");
     }
@@ -195,7 +195,7 @@ fn a_wrong_act_below_the_bar_is_the_minds_and_above_it_is_not() {
     use yantrik_say::heard::{Bar, NOTHING_HEARD};
     let bar = Some(Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 });
     let row = |kind: &str, typed: &str, said: &str, avg: f32, min: f32| {
-        labelled(&format!("x\t{kind}\t{typed}\t{said}\t{avg}\t0.05\t{min}")).unwrap()
+        labelled(&format!("x\t{kind}\t{typed}\t{said}\t{avg}\t0.05\t{min}\t1000\t0")).unwrap()
     };
     // "Unmute the sound" with its first word cut is heard as "Mute the sound": the opposite act.
     let cut = row("cut", "unmute the sound", "Mute the sound.", -0.2, -0.4);
@@ -214,7 +214,7 @@ fn a_wrong_act_below_the_bar_is_the_minds_and_above_it_is_not() {
     assert_eq!(row("pause", "-", "Lock my computer. At five.", -0.1, -0.2).label, Label::Mind);
     assert_eq!(effective(None, &cut), Label::Mind, "no measured bar: nothing is taken");
     // Nothing heard has no score and is nothing.
-    let n = labelled(&format!("x\tact\tlock my computer\t{NOTHING_HEARD}\t-\t-\t-")).unwrap();
+    let n = labelled(&format!("x\tact\tlock my computer\t{NOTHING_HEARD}\t-\t-\t-\t-\t-")).unwrap();
     assert_eq!(effective(bar, &n), Label::Mind);
 }
 

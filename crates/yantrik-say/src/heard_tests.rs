@@ -7,7 +7,7 @@ const GOOD: Confidence = Confidence { avg_logprob: -0.2, no_speech_prob: 0.05, m
 
 /// A press of the shortcut, held for a second, let go, quiet before the first word, no sound played.
 fn clean_hold() -> Listened {
-    Listened { via: Via::Shortcut, held_ms: Some(1000), ended: Ended::Released, quiet_before_ms: Some(400), sound: Sound::Silent }
+    Listened { via: Via::Shortcut, held_ms: Some(1000), ended: Ended::Released, quiet_before_ms: Some(400), sound: Sound::Silent, speech_at_end: false }
 }
 
 fn sure(bar: Option<Bar>, said: Option<Confidence>, l: &Listened, text: &str) -> bool {
@@ -131,7 +131,7 @@ fn quiet_before_the_first_word_is_counted_in_frames_of_the_detector() {
 // ---- the rows the collection script writes, and what the bar has to separate ----
 
 fn row(kind: &str, transcript: &str, avg: f32, nsp: f32, min: f32, label: Label) -> Row {
-    Row { id: "x".into(), kind: kind.into(), typed: "-".into(), transcript: transcript.into(), scores: Some(Confidence { avg_logprob: avg, no_speech_prob: nsp, min_token_logprob: min }), label }
+    Row { id: "x".into(), kind: kind.into(), typed: "-".into(), transcript: transcript.into(), scores: Some(Confidence { avg_logprob: avg, no_speech_prob: nsp, min_token_logprob: min }), label, quiet_before_ms: Some(1000), speech_at_end: false }
 }
 
 #[test]
@@ -145,16 +145,16 @@ fn a_row_is_a_right_act_a_wrong_act_or_the_minds() {
 
 #[test]
 fn a_row_of_the_table_is_read_and_a_row_of_nothing_heard_is_apart() {
-    let r = parse_row("004-v1-clean\tact\tvolume 30\tVolume thirty.\t-0.31\t0.02\t-1.4").unwrap();
+    let r = parse_row("004-v1-clean\tact\tvolume 30\tVolume thirty.\t-0.31\t0.02\t-1.4\t1000\t0").unwrap();
     assert_eq!((r.id.as_str(), r.kind.as_str(), r.typed.as_str(), r.transcript.as_str()), ("004-v1-clean", "act", "volume 30", "Volume thirty."));
     assert_eq!(r.scores, Some(Confidence { avg_logprob: -0.31, no_speech_prob: 0.02, min_token_logprob: -1.4 }));
-    let none = parse_row(&format!("005-v1-clean\tact\tvolume 30\t{NOTHING_HEARD}\t-\t-\t-")).unwrap();
+    let none = parse_row(&format!("005-v1-clean\tact\tvolume 30\t{NOTHING_HEARD}\t-\t-\t-\t-\t-")).unwrap();
     assert_eq!(none.scores, None, "nothing heard has no score; nan is not the best score");
     assert!(none.nothing_heard());
     assert!(parse_row("# a comment").is_none());
     assert!(parse_row("too\tfew").is_none());
     // A number that is not a number is not a score either.
-    let nan = parse_row("006\tact\tvolume 30\tVolume thirty.\tnan\t0.1\t-1").unwrap();
+    let nan = parse_row("006\tact\tvolume 30\tVolume thirty.\tnan\t0.1\t-1\t1000\t0").unwrap();
     assert_eq!(nan.scores, None);
 }
 
@@ -168,12 +168,13 @@ fn the_report_gives_the_best_wrong_act_and_the_share_of_right_acts_above_it() {
         row("cut", "Mute the sound.", -0.6, 0.20, -2.2, Label::Wrong),
         row("alone", "Thank you.", -0.9, 0.9, -3.0, Label::Mind),
         row("act", "Open Notes.", -0.3, 0.1, -0.7, Label::Mind),
-        Row { id: "n".into(), kind: "act".into(), typed: "open notes".into(), transcript: NOTHING_HEARD.into(), scores: None, label: Label::Mind },
+        Row { id: "n".into(), kind: "act".into(), typed: "open notes".into(), transcript: NOTHING_HEARD.into(), scores: None, label: Label::Mind, quiet_before_ms: Some(1000), speech_at_end: false },
     ];
     let r = report(&rows);
     assert_eq!(r.rows, 8);
     assert_eq!(r.nothing_heard, 1, "counted apart");
-    assert_eq!((r.right, r.wrong, r.mind), (3, 2, 2));
+    assert_eq!((r.right, r.wrong, r.mind), (3, 1, 2), "a cut row does not decide the bar");
+    assert_eq!(r.cut, 1, "counted apart");
     assert_eq!(r.best_wrong_avg_logprob, Some(-0.35), "the best score among the wrong acts");
     assert_eq!(r.best_wrong_min_token_logprob, Some(-0.8));
     assert_eq!(r.lowest_wrong_no_speech_prob, Some(0.05));
@@ -184,6 +185,8 @@ fn the_report_gives_the_best_wrong_act_and_the_share_of_right_acts_above_it() {
     assert_eq!(r.right_with_number_above_both, 0);
     assert!(r.to_string().contains("nothing heard: 1"));
     assert!(r.to_string().contains("best wrong act"));
+    // Every wrong act is listed with its transcript and scores.
+    assert!(r.to_string().contains("Mute the sound.") && r.to_string().contains("-0.350") && r.to_string().contains("0.050"), "{r}");
     let none = report(&[row("act", "Open Notes.", -0.3, 0.1, -0.7, Label::Right)]);
     assert_eq!(none.best_wrong_avg_logprob, None, "no wrong act to separate from: no bar can be read from this");
     assert!(none.to_string().contains("no wrong act"));
@@ -290,4 +293,41 @@ fn a_sound_played_at_any_look_while_listening_is_a_sound_and_a_look_that_failed_
     assert_eq!(sound_of([Some(false), None]), Sound::Unknown);
     assert_eq!(sound_of([None, Some(true)]), Sound::Played, "played wins over unknown");
     assert_eq!(sound_of(std::iter::empty()), Sound::Unknown, "no look at all");
+}
+
+/// Round 3: after the release the engine is given 250 ms more; speech still going at the end of that is not a
+/// whole sentence.
+#[test]
+fn speech_still_going_after_the_tail_is_not_whole() {
+    assert!(clean_hold().whole());
+    assert!(!Listened { speech_at_end: true, ..clean_hold() }.whole());
+    assert!(!sure(Some(BAR), Some(GOOD), &Listened { speech_at_end: true, ..clean_hold() }, "Lock my computer."));
+    assert_eq!(TAIL_MS, 250);
+}
+
+/// A hold without speech says so; it does not say "in 30 seconds".
+#[test]
+fn nothing_heard_in_a_hold_does_not_name_thirty_seconds() {
+    assert_eq!(nothing_heard_said(Ended::Released), "I heard nothing.");
+    assert!(nothing_heard_said(Ended::Cap).contains("30 seconds"));
+    assert!(!nothing_heard_said(Ended::Quiet).contains("30 seconds"));
+}
+
+/// The recordings go through the shell's detector: what it makes of them is two more fields of the row, and a row
+/// it would refuse (no quiet before the first word, speech still going at the end, no speech heard) is the mind's
+/// whatever the words and scores are, so it shows in the table and does not decide the bar.
+#[test]
+fn what_the_shells_detector_does_with_a_recording_shows_in_its_row() {
+    let r = parse_row("007-v1-clean\tact\tvolume 30\tVolume thirty.\t-0.31\t0.02\t-1.4\t300\t1").unwrap();
+    assert_eq!((r.quiet_before_ms, r.speech_at_end), (Some(300), true));
+    let none = parse_row("008\tact\tvolume 30\tVolume thirty.\t-0.31\t0.02\t-1.4\t-\t0").unwrap();
+    assert_eq!(none.quiet_before_ms, None, "no speech heard by the detector");
+    assert!(parse_row("009\tact\tvolume 30\tVolume thirty.\t-0.31\t0.02\t-1.4").is_none(), "seven fields: the detector's two are missing");
+    let good = row("act", "Mute the sound.", -0.1, 0.01, -0.3, Label::Wrong);
+    assert_eq!(effective(Some(BAR), &good), Label::Wrong);
+    for refused in [Row { quiet_before_ms: Some(100), ..good.clone() }, Row { quiet_before_ms: None, ..good.clone() }, Row { speech_at_end: true, ..good.clone() }] {
+        assert_eq!(effective(Some(BAR), &refused), Label::Mind, "{refused:?}");
+        let rep = report(&[refused.clone(), row("act", "Open Notes.", -0.3, 0.1, -0.7, Label::Right)]);
+        assert_eq!((rep.wrong, rep.shell_refused), (0, 1), "a row the shell refuses is not a wrong act");
+    }
 }

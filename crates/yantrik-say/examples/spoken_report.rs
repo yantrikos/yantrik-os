@@ -21,7 +21,7 @@ fn main() {
         match desk::labelled(line) {
             Some(row) => rows.push(row),
             None => {
-                eprintln!("not a row of seven fields: {line}");
+                eprintln!("not a row of nine fields: {line}");
                 std::process::exit(1);
             }
         }

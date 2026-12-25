@@ -9,6 +9,11 @@
 # crates/yantrik-say/tests/spoken_transcripts.tsv:
 #
 #   id TAB kind TAB typed form TAB transcript TAB avg_logprob TAB no_speech_prob TAB min_token_logprob
+#      TAB quiet_before_ms TAB speech_at_end
+#
+# The last two are what the shell's own detector makes of the recording (`cargo run -p yantrik-companion --example
+# shell_hears`, a held press): the quiet before the first word and whether speech was still going at the end. A row
+# it would refuse is the mind's in the report and does not decide the bar.
 #
 # A transcript the engine left empty is written `<nothing heard>` with `-` for the scores (never `nan`, which a
 # reader takes for the best score there is), and is counted apart in the report.
@@ -24,13 +29,14 @@
 # report by a person, and from nothing else.
 #
 # Besides the 18 phrases and 60 sentences it speaks the near misses (13/30, 15/50, 14/40, 60/16, mute/unmute),
-# refusals ("Don't lock my computer."), each phrase with the sound of its first word cut off, and two sentences
-# with a second of quiet between them.
+# refusals ("Don't lock my computer."), each phrase with the first 100, 200 and 300 ms of its sound cut off (the
+# sound, not the text; the cut rows do not decide the bar, the shell refuses them for having no quiet before), and
+# two sentences with a second of quiet between them.
 #
 # These are synthetic voices with noise added. They are not a person, and the bar is not a measured bar
 # until it is also checked on a person's recordings.
 #
-# Needs: the `piper` binary, the voice .onnx files, ffmpeg, and `transcribe` (cargo build --release -p
+# Needs: the `shell_hears` example (cargo build --release -p yantrik-companion --example shell_hears), the `piper` binary, the voice .onnx files, ffmpeg, and `transcribe` (cargo build --release -p
 # yantrik-ml --bin transcribe) with the Whisper model the image ships.
 #
 # Usage: collect_transcripts.sh [--voice MODEL.onnx]... [--model WHISPER_DIR] [--out FILE]
@@ -59,6 +65,8 @@ for tool in piper ffmpeg cargo; do
 done
 transcribe="${TRANSCRIBE:-$root/target/release/transcribe}"
 [ -x "$transcribe" ] || { echo "build it first: cargo build --release -p yantrik-ml --bin transcribe" >&2; exit 1; }
+shell_hears="${SHELL_HEARS:-$root/target/release/examples/shell_hears}"
+[ -x "$shell_hears" ] || { echo "build it first: cargo build --release -p yantrik-companion --example shell_hears" >&2; exit 1; }
 for v in "${voices[@]}"; do [ -f "$v" ] || { echo "no voice $v" >&2; exit 1; }; done
 [ -f "$whisper/model.safetensors" ] || { echo "no Whisper model in $whisper" >&2; exit 1; }
 
@@ -88,22 +96,28 @@ while IFS=$'\t' read -r kind typed said <&3; do
                 { say "$voice" "$first"; head -c $((rate * 2)) /dev/zero; say "$voice" "$second"; } > "$work/say.raw" </dev/null
                 ;;
             cut)
-                # The sound of the first word is cut, not the text: speak the word alone, drop that long from the front.
+                # The sound is cut by a fixed 100, 200 and 300 ms from the front, not by the length of the first word.
                 say "$voice" "$said" > "$work/full.raw" </dev/null
-                say "$voice" "${said%% *}" > "$work/word.raw" </dev/null
-                skip=$(( $(wc -c < "$work/word.raw") / 2 * 2 ))
-                tail -c +$((skip + 1)) "$work/full.raw" > "$work/say.raw"
                 ;;
             *) say "$voice" "$said" > "$work/say.raw" </dev/null ;;
         esac
+        cuts="0"; [ "$kind" = cut ] && cuts="100 200 300"
+        for cutms in $cuts; do
+        if [ "$kind" = cut ]; then
+            tail -c +$(( rate * 2 * cutms / 1000 / 2 * 2 + 1 )) "$work/full.raw" > "$work/say.raw"
+        fi
+        # A cut row is someone who spoke at once: no quiet before the cut sound.
+        lead=1000; [ "$kind" = cut ] && lead=0
         for room in clean noisy; do
             if [ "$room" = clean ]; then
-                ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
+                # One second of quiet either side, as the shell hears a held press whose speaker waits for the light.
+                ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
+                    -af "adelay=$lead|$lead,apad=pad_dur=1" -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
             else
                 # Room noise about 18 dB under the voice, one second of silence either side.
                 ffmpeg -nostdin -loglevel error -y -f s16le -ar "$rate" -ac 1 -i "$work/say.raw" \
                     -f lavfi -i "anoisesrc=color=pink:amplitude=0.02:sample_rate=$rate" \
-                    -filter_complex "[0:a]adelay=1000|1000,apad=pad_dur=1[v];[v][1:a]amix=inputs=2:duration=shortest:normalize=0" \
+                    -filter_complex "[0:a]adelay=$lead|$lead,apad=pad_dur=1[v];[v][1:a]amix=inputs=2:duration=shortest:normalize=0" \
                     -f f32le -ar 16000 -ac 1 "$work/in.f32" </dev/null
             fi
             # avg_logprob TAB no_speech_prob TAB min_token_logprob TAB text, first window.
@@ -113,7 +127,12 @@ while IFS=$'\t' read -r kind typed said <&3; do
             if [ -z "$text" ]; then
                 text='<nothing heard>'; avg='-'; nsp='-'; mintok='-'
             fi
-            printf '%03d-v%d-%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$vi" "$room" "$kind" "$typed" "$text" "$avg" "$nsp" "$mintok" >> "$out"
+            # What the shell's own detector makes of the same recording: quiet before the first word, speech at the end.
+            heard="$("$shell_hears" "$work/in.f32" 2>/dev/null </dev/null || printf -- '-\t0')"
+            id="$(printf '%03d-v%d-%s' "$n" "$vi" "$room")"
+            [ "$kind" = cut ] && id="$id-cut${cutms}"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$kind" "$typed" "$text" "$avg" "$nsp" "$mintok" "$heard" >> "$out"
+        done
         done
     done
 done 3< "$prompts"
