@@ -86,6 +86,7 @@ fn rig(o: Opts, rooms: &[(&'static str, Room)]) -> Rig {
         params_refused: Default::default(),
         health: Arc::new(Health::with_clock(clock.clone())),
         holds: Arc::new(Holds::with_clock(clock.clone())),
+        ahead: Default::default(),
     };
     Rig { g, up, fall, clock, pi, mind, companion }
 }

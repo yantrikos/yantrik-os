@@ -109,6 +109,7 @@ fn rig_with(path: Option<PathBuf>, wall: Arc<AtomicI64>, context: Option<u64>, t
         params_refused: Default::default(),
         health: Arc::new(Health::with_clock(clock.clone())),
         holds: Arc::new(Holds::with_budget(clock.clone(), budget)),
+        ahead: Default::default(),
     };
     Rig { g, up, fall: Arc::new(AtomicBool::new(false)), clock, pi, mind, companion }
 }

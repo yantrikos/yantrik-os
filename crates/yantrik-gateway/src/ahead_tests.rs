@@ -69,29 +69,29 @@ fn home_is_told_by_the_account_or_by_a_keyless_address() {
     }
 }
 
-/// Through the gateway's own door, with the one memory: this test alone uses the Mind's name there.
+/// Through the gateway's own door, with the memory of that gateway.
 #[test]
 fn the_minds_fixed_beginning_is_read_ahead_and_nobody_elses() {
     let (g, echo, pi, token) = gateway(false);
     let home = "home/qwen3:8b";
-    assert!(!g.read_ahead_of(&SHARED, MIND, NOW), "nothing was asked yet");
+    assert!(!g.read_ahead_of(&g.ahead, MIND, NOW), "nothing was asked yet");
     // Pi says the word too, and is not believed; the Mind does not say it, or says another.
     for (t, says) in [(&pi, Some(FIXED)), (&token, None), (&token, Some("mine"))] {
         assert_eq!(answer(&g, &from(t, home, says)).0, 200);
-        assert!(!g.read_ahead_of(&SHARED, MIND, NOW) && !g.read_ahead_of(&SHARED, "pi", NOW), "{says:?}");
+        assert!(!g.read_ahead_of(&g.ahead, MIND, NOW) && !g.read_ahead_of(&g.ahead, "pi", NOW), "{says:?}");
     }
     assert_eq!(answer(&g, &from(&token, home, Some(FIXED))).0, 200);
     let asked = echo.sent().len();
-    assert!(!g.read_ahead_of(&SHARED, MIND, STILL_THERE), "read a moment ago: it is still there");
-    assert!(g.read_ahead_of(&SHARED, MIND, NOW));
+    assert!(!g.read_ahead_of(&g.ahead, MIND, STILL_THERE), "read a moment ago: it is still there");
+    assert!(g.read_ahead_of(&g.ahead, MIND, NOW));
     let sent = echo.sent();
     assert_eq!(sent.len(), asked + 1);
     let (question, ahead) = (&sent[asked - 1], &sent[asked]);
     assert_eq!((&ahead.0, &ahead.2["model"], &ahead.2["tools"]), (&question.0, &question.2["model"], &question.2["tools"]), "the same place");
-    assert!(!ahead.2.to_string().contains("MY-WORDS") && !SHARED.kept(MIND).unwrap().reading);
+    assert!(!ahead.2.to_string().contains("MY-WORDS") && !g.ahead.kept(MIND).unwrap().reading);
     // The person moves the Mind to a cloud model that runs behind the home server: nothing is kept any more.
     assert_eq!(answer(&g, &from(&token, "home/gpt-oss:120b-cloud", Some(FIXED))).0, 200);
-    assert!(SHARED.kept(MIND).is_none());
+    assert!(g.ahead.kept(MIND).is_none());
 }
 
 #[test]

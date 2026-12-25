@@ -60,7 +60,7 @@
     backward incompatible changes may be made.
   </description>
 
-  <interface name="zyantrik_launch_origin_v1" version="2">
+  <interface name="zyantrik_launch_origin_v1" version="3">
     <description summary="offers launch origins to the compositor">
       offer is answered by exactly one accepted or refused event carrying the
       same serial, in order. A refused offer stores nothing and changes no
@@ -127,8 +127,32 @@
 
     <event name="voice" since="2">
       <description summary="the person pressed the physical push-to-talk shortcut">
-        Sent once to the startup client only. Discard stale events, including
+        Sent once to the startup client only, when the shortcut is released.
+        A client that bound version 3 or later does not get it: it gets
+        voice_down and voice_up instead. Discard stale events, including
         those received across a lock or a change in the privacy setting.
+      </description>
+      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
+    </event>
+
+    <event name="voice_down" since="3">
+      <description summary="the push-to-talk shortcut went down">
+        The person pressed the shortcut on a physical keyboard. Sent to the
+        startup client only, once per hold: key repeat sends nothing, and a
+        virtual keyboard or a locked session sends nothing. The key is not
+        delivered to any other client. Always followed by one voice_up.
+      </description>
+      <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
+    </event>
+
+    <event name="voice_up" since="3">
+      <description summary="the push-to-talk shortcut came up">
+        Ends the hold begun by the last voice_down, and is sent for every
+        voice_down: when the key or either modifier is let go, when the
+        session locks or becomes inactive, when the last physical keyboard
+        goes, on a reconfigure, and at shutdown. It is the one event a lock
+        does not stop. A stale voice_down may be discarded; a voice_up never
+        is, because it is what ends a hold.
       </description>
       <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
     </event>
