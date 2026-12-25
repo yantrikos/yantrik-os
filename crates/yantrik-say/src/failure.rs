@@ -51,6 +51,9 @@ pub fn plain(step: &Step, raw: &str) -> String {
         ("notes", "open_note") => "That note did not open.".into(),
         ("notes", "append") => "The line could not be added.".into(),
         ("notes", "take_back_line") => "That line could not be taken back. The note may have changed since.".into(),
+        ("notes", "new_note") => "That note could not be made.".into(),
+        ("notes", "take_back_note") => "That note could not be taken back. It may have changed since.".into(),
+        ("files", "go") => "Files could not open that folder.".into(),
         ("calendar", "add_event") => "It could not be added to your calendar.".into(),
         ("calendar", "delete_made_event") if r.contains(&crate::confirm::CHANGED_SINCE.to_lowercase()) => crate::confirm::CHANGED_SINCE.into(),
         ("calendar", "delete_made_event") if crate::confirm::is_gone(&r) => crate::confirm::ALREADY_GONE.into(),
@@ -84,6 +87,10 @@ mod tests {
             (step("notes", "append", json!({"title": "Work"})), "GRANT: update needs a card", "That needs your approval first, so I did not do it."),
             (step("notes", "append", json!({"title": "Work"})), NOT_SAVED, "It is in the note, but could not be saved."),
             (step("notes", "take_back_line", json!({})), "There is nothing exact to take back.", "That line could not be taken back. The note may have changed since."),
+            (step("notes", "new_note", json!({"title": "Groceries"})), "The library supports up to 2,000 notes and 32 MiB of text. Nothing was created.", "That note could not be made."),
+            (step("notes", "new_note", json!({"title": "Groceries"})), "notes did not open in time", "That note could not be made."),
+            (step("notes", "take_back_note", json!({})), "There is nothing exact to take back.", "That note could not be taken back. It may have changed since."),
+            (step("files", "go", json!({"name": "Documents"})), "Documents is not a folder here any more", "Files could not open that folder."),
             (step("shell", "set_brightness", json!({"level": 60})), "something nobody foresaw: 127.0.0.1:7460", "The brightness did not change."),
             (step("calendar", "update_event", json!({})), "anything at all", UNFORESEEN),
         ];
@@ -104,7 +111,7 @@ mod tests {
             "the app did not accept it",
             "wpctl could not be run",
         ];
-        for (app, action) in [("shell", "set_volume"), ("shell", "set_mute"), ("shell", "set_brightness"), ("shell", "lock"), ("shell", "open_app"), ("shell", "set_do_not_disturb"), ("shell", "set_dark_style"), ("notes", "open_note"), ("notes", "append"), ("notes", "take_back_line"), ("x", "y")] {
+        for (app, action) in [("shell", "set_volume"), ("shell", "set_mute"), ("shell", "set_brightness"), ("shell", "lock"), ("shell", "open_app"), ("shell", "set_do_not_disturb"), ("shell", "set_dark_style"), ("notes", "open_note"), ("notes", "append"), ("notes", "take_back_line"), ("notes", "new_note"), ("notes", "take_back_note"), ("files", "go"), ("x", "y")] {
             for raw in raws {
                 let said = plain(&step(app, action, json!({"name": "notes"})), raw);
                 for bad in ['`', '_', ':', '{', '('] {

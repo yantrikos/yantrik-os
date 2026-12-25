@@ -239,3 +239,26 @@ fn nothing_else_is_changed() {
         }
     }
 }
+
+/// A press on one of the three offers is the person's own words (a card's text is not): only for a sentence that is exactly one of
+/// the three constants the desktop is built with, and the rules of who may ask the lane are as they were.
+#[test]
+fn a_press_is_taken_as_typed_only_for_the_three_sentences_the_desktop_wrote() {
+    let turn = include_str!("../../yantrik-ui/src/turn_source.rs");
+    let door = turn.split_once("pub fn first_task_pressed").expect("the door").1.split_once("\n}\n").unwrap().0;
+    let (checked, typed) = (door.find("crate::lens::FIRST_TASKS.contains(&text)").expect("an exact match against the three"), door.find("from_the_composer(f)").expect("typed"));
+    assert!(checked < typed, "the match comes first");
+    assert!(door.contains("} else {") && door.contains("        f()\n    }"), "any other text is sent as it was");
+    // `lane_origin` still reads a program first, and a tapped card is still `Tapped`.
+    let origin = turn.split_once("pub fn lane_origin()").unwrap().1.split_once("\n}\n").unwrap().0;
+    assert!(origin.find("Source::Program => Origin::Program").unwrap() < origin.find("FROM_COMPOSER").unwrap());
+    assert!(origin.contains("Source::Typed => Origin::Tapped"));
+    // Its two doors: the chat's three offers and the Lens's own first tasks. Nothing else calls it.
+    let chat = include_str!("../../yantrik-ui/src/wire/chat.rs").split("\n#[cfg(test)]").next().unwrap();
+    let lens = include_str!("../../yantrik-ui/src/wire/lens.rs").split("\n#[cfg(test)]").next().unwrap();
+    assert_eq!(chat.matches("first_task_pressed(").count(), 1);
+    assert_eq!(lens.matches("first_task_pressed(").count(), 1);
+    // The three are the Lens's constants, which the chat's screen is held to (`the_three_offers_are_done_by_the_desktop_itself`).
+    let source = Source { origin: Origin::Tapped, switch_on: true, attachments: false, picked_window: false, mind_asked: false };
+    assert!(!may_ask(&source, "Open Files and show me what's in Documents"), "a tapped card is still the mind's");
+}

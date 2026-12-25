@@ -43,6 +43,14 @@ use crate::{streaming, App, MessageData};
 /// stream cannot set it: `streaming`).
 pub const UNDO_LINK: &str = "say:undo";
 
+/// What the line of a note this lane made carries as the message's `run` (#1989): Open and Undo. Reserved like [`UNDO_LINK`]: a
+/// mind's stream cannot set it.
+pub const MADE_LINK: &str = "say:made";
+
+/// What the one calm answer on a machine with no mind carries as the message's `run` (#1989): its one button, "Choose a mind".
+/// Reserved like [`UNDO_LINK`]: a mind's stream cannot set it.
+pub const MIND_LINK: &str = "say:mind";
+
 /// What the line of a reminder or an entry shown first carries as the message's `run`: the two buttons on it
 /// (#1971). Reserved like [`UNDO_LINK`]: a mind's stream cannot set it.
 pub const CONFIRM_LINK: &str = "say:confirm";
@@ -63,6 +71,8 @@ thread_local! {
     static LAST: RefCell<LastLine> = RefCell::new(LastLine::default());
     /// The words being done now: Enter again on them does nothing.
     static RUNNING: RefCell<Running> = RefCell::new(Running::default());
+    /// The title of the note the last line made, for its Open (#1989): none once another line is shown.
+    static MADE_NOTE: RefCell<Option<String>> = RefCell::new(None);
     /// The one reminder or entry that is shown and not yet added (#1971). Nothing is written until the person's
     /// own press on it.
     static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
@@ -83,7 +93,8 @@ enum Msg {
     ToMind,
     /// The line to show under the person's words, and what undoes it (in order; none when nothing can). `volume`: it is a
     /// volume line. `asked`: it answers a question, and these are the person's words, for "Ask the Mind instead".
-    Line { text: String, undo: Vec<Step>, volume: bool, asked: Option<String> },
+    /// `opens`: the title of the note this line made (#1989), for the line's Open.
+    Line { text: String, undo: Vec<Step>, volume: bool, asked: Option<String>, opens: Option<String> },
     /// A reminder or an entry, shown first with Add; nothing is written yet.
     Offer { offer: Offer, said: String },
 }
@@ -199,7 +210,7 @@ pub fn take(
                 Msg::ToMind => {
                     line_to_mind();
                 }
-                Msg::Line { text, undo, volume, asked } => show_line(&ui, &text, undo, volume, asked),
+                Msg::Line { text, undo, volume, asked, opens } => show_line(&ui, &text, undo, volume, asked, opens),
                 Msg::Offer { offer, said } => show_offer(&ui, offer, &said),
             }
             line_ended();
@@ -236,7 +247,7 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
         }
         Verdict::Ask(question) => {
             if claim.act() {
-                let _ = tx.send(Msg::Line { text: question, undo: Vec::new(), volume: false, asked: None });
+                let _ = tx.send(Msg::Line { text: question, undo: Vec::new(), volume: false, asked: None, opens: None });
             }
         }
         Verdict::Say(reading) => {
@@ -246,7 +257,7 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                 }
                 let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
                 // A reading answers a question: the person may want the mind's answer to it instead.
-                let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: Some(own_words.to_string()) });
+                let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: Some(own_words.to_string()), opens: None });
             }
         }
         // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
@@ -275,7 +286,9 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
             }
             tracing::info!(steps = plan.steps.len(), done = matches!(outcome, lane::Outcome::Done { .. }), "plain command done with no AI");
             let volume = matches!(outcome, lane::Outcome::Done { .. }) && plan.steps.iter().any(|s| (s.app, s.action) == ("shell", "set_volume"));
-            let _ = tx.send(Msg::Line { text: lane::line(&outcome), undo, volume, asked: None });
+            // A note this line made: its title, for Open (and only if it was made and there is a take-back for it).
+            let opens = (matches!(outcome, lane::Outcome::Done { .. }) && !undo.is_empty()).then(|| lane::made_note_title(&plan).map(str::to_string)).flatten();
+            let _ = tx.send(Msg::Line { text: lane::line(&outcome), undo, volume, asked: None, opens });
         }
     }
 }
@@ -296,13 +309,14 @@ fn aloud(said: &heard::Said<'_>) {
 
 /// Put the line under the person's words, with "Undo" on it when there is one.
 fn show(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>) {
-    show_line(ui_weak, text, undo, false, None);
+    show_line(ui_weak, text, undo, false, None, None);
 }
 
 /// [`show`], for a volume line (the row is kept, for "turn it up") or the answer to a question: that one is open for "Ask the
 /// Mind instead" by the road a reminder line has, and has nothing to Add.
-fn show_line(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>, volume: bool, asked: Option<String>) {
-    let link = if !undo.is_empty() { UNDO_LINK } else if asked.is_some() { ASKED_LINK } else { "" };
+fn show_line(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>, volume: bool, asked: Option<String>, opens: Option<String>) {
+    let link = if opens.is_some() { MADE_LINK } else if !undo.is_empty() { UNDO_LINK } else if asked.is_some() { ASKED_LINK } else { "" };
+    MADE_NOTE.with(|m| *m.borrow_mut() = opens);
     strip_stale_undo(ui_weak);
     strip_confirm(ui_weak);
     streaming::offer(ui_weak, None, text, link);
@@ -326,6 +340,7 @@ fn strip_confirm(ui_weak: &slint::Weak<App>) {
 /// An "Undo" is for the last line only: the one before it loses its button.
 fn strip_stale_undo(ui_weak: &slint::Weak<App>) {
     strip_link(ui_weak, UNDO_LINK);
+    strip_link(ui_weak, MADE_LINK);
 }
 
 /// The buttons of a line that was shown and is not open any more come off it.
@@ -451,6 +466,29 @@ pub fn wire(ui: &App) {
     ui.on_say_enter_released(move || PENDING.with(|p| p.borrow_mut().enter_released(Instant::now())));
     let weak = ui.as_weak();
     ui.on_say_ask_mind(move || ask_the_mind(&weak));
+    // Open, on the line of a note made: the note's own window, as `open the note` does it. Nothing else is opened from here.
+    let weak = ui.as_weak();
+    ui.on_say_open(move || {
+        let Some(title) = MADE_NOTE.with(|m| m.borrow().clone()) else { return };
+        let ui_weak = weak.clone();
+        let _ = std::thread::Builder::new().name("yos-say-open".into()).spawn(move || {
+            let doer = ShellDoer { ui: ui_weak.clone() };
+            let steps = [
+                Step { app: "notes", action: "open_note", args: serde_json::json!({ "title": title }) },
+                Step { app: "shell", action: "open_app", args: serde_json::json!({ "name": "notes" }) },
+            ];
+            if let Some(why) = steps.iter().find_map(|step| doer.step(step).err()) {
+                tracing::warn!(why = %why, "open the note made by the lane");
+            }
+        });
+    });
+    // The calm answer's one button (#1989): the first run's chooser, where "Who should do the thinking?" is.
+    let weak = ui.as_weak();
+    ui.on_say_choose_mind(move || {
+        if let Some(ui) = weak.upgrade() {
+            crate::wire::onboarding::open_chooser(&ui);
+        }
+    });
     let weak = ui.as_weak();
     ui.on_say_undo(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -562,6 +600,25 @@ impl World for ShellWorld {
         self.talk.mind_spoke
     }
 
+    /// The person's own folders at the top of their home: real folders, not links, not hidden; whole or none.
+    fn folders(&self) -> Option<Vec<String>> {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(home).ok()? {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with('.') && entry.file_type().ok()?.is_dir() {
+                names.push(name);
+            }
+        }
+        Some(names)
+    }
+
+    /// Whether a mind is set up and can think: the desktop answers a sentence it does not do itself, or says there is no mind.
+    fn a_mind_can_think(&self) -> bool {
+        crate::wire::ai_status::companion_has_provider()
+    }
+
     fn volume_line_before(&self) -> bool {
         self.talk.volume_line
     }
@@ -630,6 +687,10 @@ impl ShellDoer {
             // The Undo of an added line: Notes' own `take_back_line`, pressed as the shell's own press is
             // (`control_receipts`), never `app.act`, which refuses it to every caller.
             Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args).map(|_| Settled::default()),
+            // The Undo of a note made: Notes' own `take_back_note`, pressed as the shell's own press is, never `app.act`.
+            Road::TakeBackNote => crate::control_receipts::take_back_note_now(&step.args).map(|_| Settled::default()),
+            // Files, at one of the person's own folders: its screen, as a press on the folder goes there.
+            Road::FilesGo => shown(self.files_go(step)),
             // The Undo of an added entry: the one event that was made, and only if it is still as it was made.
             Road::DeleteMadeEvent => shown(self.delete_made(step)),
             Road::None => Err("that is not something I do without the mind".to_string()),
@@ -662,6 +723,27 @@ impl ShellDoer {
             confirm::UndoCheck::Changed => Err(confirm::CHANGED_SINCE.to_string()),
             confirm::UndoCheck::Gone => Err(confirm::ALREADY_GONE.to_string()),
         }
+    }
+
+    /// Files at a folder of the person's own: one of their home's top folders by its name, a real folder (not a link to
+    /// somewhere else), not hidden. The screen is the shell's own and so is the move to it: no app is asked and no card is raised.
+    fn files_go(&self, step: &Step) -> Result<String, String> {
+        let name = Self::arg(step, "name")?;
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+            return Err("that is not one of your folders".to_string());
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("there is no home folder")?;
+        let path = home.join(&name);
+        let is_a_folder = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        if !is_a_folder {
+            return Err(format!("{name} is not a folder here any more"));
+        }
+        let go = path.to_string_lossy().to_string();
+        on_ui(&self.ui, move |ui| {
+            crate::control_files::ensure_files_screen(ui);
+            ui.invoke_file_navigate_to_path(go.into());
+            Ok(String::new())
+        })
     }
 
     fn arg(step: &Step, key: &str) -> Result<String, String> {
@@ -844,7 +926,7 @@ mod tests {
     fn every_road_the_crate_names_is_done_here() {
         let code = code();
         let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
-        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::DeleteMadeEvent", "Road::None"] {
+        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::TakeBackNote", "Road::FilesGo", "Road::DeleteMadeEvent", "Road::None"] {
             assert!(doer.contains(road), "{road}");
         }
     }

@@ -29,6 +29,8 @@ pub mod heard;
 pub mod folder;
 pub mod jot;
 pub mod lookout;
+pub mod no_mind;
+pub mod offers;
 pub mod lane;
 pub mod library;
 pub mod remind;

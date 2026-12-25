@@ -289,6 +289,11 @@ pub trait Doer {
     fn step(&self, step: &Step) -> Result<Settled, String>;
 }
 
+/// The title of the note a plan makes, for the line's "Open": only a plan whose first step is `notes.new_note`.
+pub fn made_note_title(plan: &Plan) -> Option<&str> {
+    plan.steps.first().filter(|s| (s.app, s.action) == ("notes", "new_note")).and_then(|s| s.args["title"].as_str())
+}
+
 /// The press that takes back what a step did, from the app's own answer to it: only an `append` to a note has
 /// one, and only the press `take_back_line` with the note's file name, the key Notes made and exactly the text
 /// it added. Anything else the app says is not a take-back this lane presses.

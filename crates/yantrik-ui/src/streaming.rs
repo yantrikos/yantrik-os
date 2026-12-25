@@ -183,7 +183,7 @@ impl Reply {
         // The run this reply was: its link, not its text. Never the desktop's own offer to leave
         // Private mode, which only the desktop puts on a bubble (`streaming::offer`).
         // Nor the lane's "Undo" (`say_lane::UNDO_LINK`) or its "Add" (`say_lane::CONFIRM_LINK`): a mind's stream cannot put a button on its own bubble.
-        if matches!(token.strip_prefix(RUN_MARK), Some(r) if r == crate::private_mode::LEAVE_LINK || r == crate::say_lane::UNDO_LINK || r == crate::say_lane::CONFIRM_LINK || r == crate::say_lane::ASKED_LINK) {
+        if matches!(token.strip_prefix(RUN_MARK), Some(r) if r == crate::private_mode::LEAVE_LINK || r == crate::say_lane::UNDO_LINK || r == crate::say_lane::CONFIRM_LINK || r == crate::say_lane::ASKED_LINK || r == crate::say_lane::MADE_LINK || r == crate::say_lane::MIND_LINK) {
             return Took::More;
         }
         if let Some(run) = token.strip_prefix(RUN_MARK) {

@@ -289,6 +289,14 @@ fn hand_over(
     // The builtin keeps its own path: it carries tool calls, the __REPLACE__ convention and the
     // job board, none of which the harness protocol has or needs.
     if active == super::harness::BUILTIN_ID {
+        // No mind is set up, and this is not a sentence the desktop does itself (the lane has had it): one calm answer, once, in the
+        // reply's place, with the one button that opens the chooser (#1989). Nothing failed and nothing is sent anywhere: no
+        // amber bar, no retry, no first-run failure. (A mind that was set up and lost its model is not this: it has its own words.)
+        let mind = yantrik_say::no_mind::Mind::from_fact(super::ai_status::companion_has_provider());
+        if let Some(calm) = yantrik_say::no_mind::answer_for(mind) {
+            streaming::offer(ui_weak, words, calm, crate::say_lane::MIND_LINK);
+            return;
+        }
         // The built-in reads the person's files itself: the ones handed over are named for it.
         // On Yantrik models it asks for `picked`, and the gateway applies the picked effort.
         let handed = crate::picker::turn_options(&active, "lens").map(|o| o.attachments).unwrap_or_default();
@@ -673,6 +681,14 @@ fn wire_send_message(ui: &App, ctx: &AppContext) {
     ui.on_typed_message(move |text| {
         if let Some(ui) = typed_weak.upgrade() {
             crate::turn_source::from_the_composer(|| ui.invoke_send_message(text));
+        }
+    });
+    // One of the first tasks the desktop offers, pressed (#1989): the same words, as the person's own if they are exactly one of
+    // the three (`turn_source::first_task_pressed`), otherwise as any tapped words are.
+    let task_weak = ui.as_weak();
+    ui.on_first_task(move |text| {
+        if let Some(ui) = task_weak.upgrade() {
+            crate::turn_source::first_task_pressed(text.as_str(), || ui.invoke_send_message(text.clone()));
         }
     });
 }

@@ -256,6 +256,43 @@ export component ChatMessage inherits Rectangle {
                     }
                 }
 
+                // A note the desktop made at once (#1989): Open shows it again, Undo takes back exactly that note. Both go while
+                // anything is put after the line.
+                if root.data.run == "say:made" && !root.data.is-streaming && root.is-last : HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.sp-2;
+                    padding-top: Theme.sp-1;
+                    ChatPill {
+                        label: "Open";
+                        clicked => { root.open-run("say:open"); }
+                    }
+                    ChatPill {
+                        label: "Undo";
+                        clicked => { root.open-run("say:undo"); }
+                    }
+                }
+
+                // No mind is set up and the sentence is not one the desktop does itself (#1989): one calm answer, one button that
+                // opens the chooser of the first run, and under it, small, what is done without one. Not an error: no amber, no retry.
+                if root.data.run == "say:mind" && !root.data.is-streaming && root.is-last : VerticalLayout {
+                    spacing: Theme.sp-1;
+                    padding-top: Theme.sp-1;
+                    HorizontalLayout {
+                        alignment: start;
+                        ChatPill {
+                            label: "Choose a mind";
+                            primary: true;
+                            clicked => { root.open-run("say:mind"); }
+                        }
+                    }
+                    Text {
+                        text: "Without one I can open, find, note, remind, play and calculate.";
+                        color: Theme.chat-text-2;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+
                 // A reminder or a calendar entry shown first (#1971): nothing is written until Add, and only a press on
                 // this row's own buttons is Add. Gone the moment anything is put after it.
                 if root.data.run == "say:confirm" && !root.data.is-streaming && root.is-last : HorizontalLayout {
