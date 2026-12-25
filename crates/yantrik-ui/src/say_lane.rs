@@ -636,18 +636,9 @@ impl World for ShellWorld {
         self.talk.mind_spoke
     }
 
-    /// The person's own folders at the top of their home: real folders, not links, not hidden; whole or none.
+    /// The person's own folders at the top of their home (`say_folders`).
     fn folders(&self) -> Option<Vec<String>> {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(home).ok()? {
-            let entry = entry.ok()?;
-            let name = entry.file_name().into_string().ok()?;
-            if !name.starts_with('.') && entry.file_type().ok()?.is_dir() {
-                names.push(name);
-            }
-        }
-        Some(names)
+        crate::say_folders::top_folders()
     }
 
     /// Whether a mind is set up and can think: the desktop answers a sentence it does not do itself, or says there is no mind.
@@ -786,17 +777,7 @@ impl ShellDoer {
     /// Files at a folder of the person's own: one of their home's top folders by its name, a real folder (not a link to
     /// somewhere else), not hidden. The screen is the shell's own and so is the move to it: no app is asked and no card is raised.
     fn files_go(&self, step: &Step) -> Result<String, String> {
-        let name = Self::arg(step, "name")?;
-        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
-            return Err("that is not one of your folders".to_string());
-        }
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("there is no home folder")?;
-        let path = home.join(&name);
-        let is_a_folder = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-        if !is_a_folder {
-            return Err(format!("{name} is not a folder here any more"));
-        }
-        let go = path.to_string_lossy().to_string();
+        let go = crate::say_folders::path_of(&Self::arg(step, "name")?)?;
         on_ui(&self.ui, move |ui| {
             crate::control_files::ensure_files_screen(ui);
             ui.invoke_file_navigate_to_path(go.into());
