@@ -18,6 +18,7 @@ members = [
     "crates/yantrik-shell-core",
     "crates/yantrik-ui-kit",
     "crates/yantrik-ui-slint",
+    "crates/yantrik-written",
     "crates/yantrik-ipc-transport",
     "crates/yantrik-service-sdk",
     "crates/yantrik-surface",

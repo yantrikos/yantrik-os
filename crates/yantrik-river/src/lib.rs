@@ -11,6 +11,7 @@ pub mod made;
 pub mod record;
 pub mod trip;
 pub mod words;
+pub mod written;
 mod look;
 use change::{between as change_between, local as change_local, Source};
 use look::Frame;

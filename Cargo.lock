@@ -12369,6 +12369,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-written"
+version = "0.1.0"
+dependencies = [
+ "fontique",
+ "parley",
+ "swash",
+]
+
+[[package]]
 name = "yantrik-y"
 version = "0.1.0"
 dependencies = [

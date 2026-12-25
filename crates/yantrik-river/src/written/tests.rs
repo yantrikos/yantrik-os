@@ -1,0 +1,264 @@
+use super::*;
+
+const W: f32 = 1280.0;
+const H: f32 = 800.0;
+
+/// A word as a picture: a ring-shaped "letter" at the left and another at the right, 400 by 120 pixels of cover, 2560
+/// pixels to the width of the picture.
+fn cover_data() -> (usize, usize, Vec<u8>) {
+    let (w, h) = (400usize, 120usize);
+    let mut d = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let ring = |cx: f32| {
+                let r = ((x as f32 - cx).powi(2) + (y as f32 - 60.0).powi(2)).sqrt();
+                (40.0..52.0).contains(&r)
+            };
+            if ring(70.0) || ring(330.0) {
+                d[y * w + x] = 255;
+            }
+        }
+    }
+    (w, h, d)
+}
+
+fn written() -> Written {
+    let (w, h, data) = cover_data();
+    Written::new(&Cover { w, h, data: &data, per_width: 2560.0 }, 7).expect("there is ink")
+}
+
+fn spots(w: &Written, t: f32) -> Vec<Spot> {
+    (0..w.len()).map(|i| w.spot(i, W, H, t)).collect()
+}
+
+/// The farthest a grain that is on the picture in both has moved (one that runs off the edge to come round again is not seen).
+fn far(a: &[Spot], b: &[Spot]) -> f32 {
+    let on = |p: &Spot| p.x > -10.0 && p.x < W + 10.0 && p.shown > 0.5;
+    a.iter().zip(b).filter(|(p, q)| on(p) && on(q)).map(|(p, q)| ((p.x - q.x).powi(2) + (p.y - q.y).powi(2)).sqrt()).fold(0.0, f32::max)
+}
+
+#[test]
+fn no_ink_is_no_word_and_the_same_seed_is_the_same_grains() {
+    let blank = vec![0u8; 100 * 40];
+    assert_eq!(Written::new(&Cover { w: 100, h: 40, data: &blank, per_width: 2560.0 }, 1), None);
+    assert_eq!(Written::new(&Cover { w: 0, h: 0, data: &[], per_width: 2560.0 }, 1), None);
+    let (a, b) = (written(), written());
+    assert_eq!(a, b);
+    let (w, h, data) = cover_data();
+    let other = Written::new(&Cover { w, h, data: &data, per_width: 2560.0 }, 8).unwrap();
+    assert_ne!(a, other);
+}
+
+#[test]
+fn most_grains_stand_on_the_edge_of_the_letters_and_none_off_them() {
+    let w = written().with_share(1.0);
+    let (cw, ch) = (400.0 / 2560.0 * W, 120.0 / 2560.0 * W);
+    let (cx, cy) = (W / 2.0, H * 0.37);
+    let mut edge = 0;
+    for i in 0..w.len() {
+        let s = w.spot(i, W, H, 0.0);
+        assert!(s.x >= cx - cw / 2.0 - 1.0 && s.x <= cx + cw / 2.0 + 1.0 && s.y >= cy - ch / 2.0 - 1.0 && s.y <= cy + ch / 2.0 + 1.0, "{i}: {} {}", s.x, s.y);
+        // The rings are 40 to 52 cover pixels from their centre: the edges are at 40 and 52, in picture pixels half of that.
+        let k = 400.0 / 2560.0 * W / 400.0;
+        let r1 = ((s.x - (cx - cw / 2.0 + 70.0 * k)).powi(2) + (s.y - cy).powi(2)).sqrt() / k;
+        let r2 = ((s.x - (cx - cw / 2.0 + 330.0 * k)).powi(2) + (s.y - cy).powi(2)).sqrt() / k;
+        let on = |r: f32| (34.0..58.0).contains(&r);
+        assert!(on(r1) || on(r2), "grain {i} is not on a letter ({r1}, {r2})");
+        if [r1, r2].iter().any(|r| (r - 40.0).abs() < 4.0 || (r - 52.0).abs() < 4.0) {
+            edge += 1;
+        }
+    }
+    assert!(edge as f32 > 0.7 * w.len() as f32, "{edge} of {} on the edge", w.len());
+}
+
+#[test]
+fn the_turn_of_a_grain_follows_the_way_of_the_hand_left_to_right() {
+    let w = written().with_share(1.0);
+    let mut left = vec![];
+    let mut right = vec![];
+    for i in 0..w.len() {
+        let s = w.spot(i, W, H, 0.0);
+        (if s.x < W / 2.0 { &mut left } else { &mut right }).push(w.turn(i));
+    }
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    assert!(mean(&right) - mean(&left) > 0.4, "{} {}", mean(&left), mean(&right));
+    assert!((0..w.len()).all(|i| (0.0..1.0).contains(&w.turn(i))));
+    // A front and a tail: the turns are spread, not one step.
+    let l = w.len();
+    let mut some: Vec<f32> = (0..l).filter(|&i| w.spot(i, W, H, 0.0).x < W / 2.0).map(|i| w.turn(i)).collect();
+    some.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!(some[some.len() * 9 / 10] - some[some.len() / 10] > 0.05);
+}
+
+#[test]
+fn at_nothing_only_the_band_and_at_the_end_every_grain_rests_and_nothing_moves() {
+    let w = written();
+    assert!(spots(&w.with_share(0.0), 3.0).iter().all(|s| s.settled == 0.0 && s.fresh == 0.0));
+    let end = w.with_share(1.0);
+    let (a, b) = (spots(&end, 3.0), spots(&end, 9.0));
+    assert!(a.iter().all(|s| s.settled == 1.0 && s.fresh == 0.0), "everything at rest and nothing warm");
+    assert_eq!(a, b, "nothing moves at 100 %");
+}
+
+#[test]
+fn the_letters_come_up_from_left_to_right_as_far_as_the_share() {
+    let w = written();
+    let at = |share: f32| -> (f32, f32) {
+        let s = spots(&w.with_share(share), 5.0);
+        let (mut l, mut r) = (vec![], vec![]);
+        let end = spots(&w.with_share(1.0), 5.0);
+        for (p, e) in s.iter().zip(&end) {
+            (if e.x < W / 2.0 { &mut l } else { &mut r }).push(p.settled);
+        }
+        (l.iter().sum::<f32>() / l.len() as f32, r.iter().sum::<f32>() / r.len() as f32)
+    };
+    let (l, r) = at(0.38);
+    assert!(l > 0.5 && r < 0.05, "at 38 % the left stands ({l}) and the right is still dust ({r})");
+    let (l, r) = at(0.74);
+    assert!(l > 0.99 && r > 0.1 && r < 0.9, "{l} {r}");
+    // Never ahead of the install: a share of 10 % cannot have more than that written.
+    let done = spots(&w.with_share(0.10), 5.0).iter().filter(|s| s.settled > 0.999).count() as f32 / w.len() as f32;
+    assert!(done <= 0.10, "{done}");
+}
+
+#[test]
+fn going_from_one_share_to_a_later_one_never_jumps() {
+    let w = written();
+    for (a, eps, bound) in [(0.0, 0.002, 90.0), (0.2, 0.002, 90.0), (0.5, 0.002, 90.0), (0.9, 0.002, 90.0), (0.995, 0.005, 450.0), (0.2, 0.0002, 9.0), (0.5, 0.0002, 9.0)] {
+        let d = far(&spots(&w.with_share(a), 4.0), &spots(&w.with_share(a + eps), 4.0));
+        assert!(d <= bound, "share {a} to {}: a grain jumped {d} px", a + eps);
+    }
+    // And from the last of the front to the end.
+    let d = far(&spots(&w.with_share(0.9999), 4.0), &spots(&w.with_share(1.0), 4.0));
+    assert!(d < 12.0, "the last step to 100 % jumped {d} px");
+}
+
+#[test]
+fn a_share_that_stands_still_leaves_the_letters_still_and_the_band_moving() {
+    let w = written().with_share(0.5);
+    let (a, b) = (spots(&w, 10.0), spots(&w, 10.5));
+    let (mut rest, mut band, mut band_moved) = (0, 0, 0);
+    for (p, q) in a.iter().zip(&b) {
+        if p.settled == 1.0 && q.settled == 1.0 {
+            rest += 1;
+            assert_eq!((p.x, p.y), (q.x, q.y), "a settled grain does not move");
+        }
+        if p.settled == 0.0 {
+            band += 1;
+            if (p.x - q.x).abs() + (p.y - q.y).abs() > 1.0 {
+                band_moved += 1;
+            }
+        }
+    }
+    assert!(rest > 100 && band > 100);
+    assert!(band_moved as f32 > 0.9 * band as f32, "{band_moved} of {band}");
+}
+
+#[test]
+fn time_alone_never_makes_a_grain_jump() {
+    let w = written().with_share(0.4);
+    let d = far(&spots(&w, 20.0), &spots(&w, 20.0 + 1.0 / 12.0));
+    assert!(d < 40.0, "a twelfth of a second moved a grain {d} px");
+}
+
+#[test]
+fn a_smaller_share_than_before_is_ignored_and_nonsense_too() {
+    let mut s = Writing::new(written());
+    s.set_share(0.5);
+    s.set_share(0.3);
+    assert_eq!(s.share(), 0.5);
+    s.set_share(f32::NAN);
+    assert_eq!(s.share(), 0.5);
+    s.set_share(7.0);
+    assert_eq!(s.share(), 1.0);
+    s.set_share(-1.0);
+    assert_eq!(s.share(), 1.0);
+    assert_eq!(s.written().share(), 1.0);
+}
+
+#[test]
+fn back_to_dust_in_one_point_two_seconds_from_any_share() {
+    for share in [0.1, 0.5, 1.0] {
+        let mut s = Writing::new(written());
+        s.set_share(share);
+        s.fail();
+        let before = spots(s.written(), 5.0);
+        let mut last = before.iter().map(|p| p.settled).sum::<f32>();
+        let mut prev = before;
+        for _ in 0..12 {
+            s.advance(0.1);
+            let now = spots(s.written(), 5.0);
+            let sum = now.iter().map(|p| p.settled).sum::<f32>();
+            assert!(sum <= last + 1e-3, "the light only goes back");
+            assert!(far(&prev, &now) < 220.0, "no jump on the way back");
+            last = sum;
+            prev = now;
+        }
+        assert!(prev.iter().all(|p| p.settled == 0.0 && p.fresh == 0.0), "from {share}: all dust after 1.2 s");
+        // And a share handed in during the error is not taken until it is started again.
+        s.set_share(0.9);
+        assert_eq!(s.written().share(), share, "the share it failed at stays");
+        s.restart();
+        s.set_share(0.2);
+        assert_eq!(s.share(), 0.2);
+    }
+}
+
+#[test]
+fn reduce_motion_fades_the_letters_in_from_left_to_right_with_no_flight() {
+    let w = written().with_reduce_motion(true);
+    let all = |share: f32, t: f32| spots(&w.with_share(share), t);
+    let end = spots(&written().with_share(1.0), 0.0);
+    // Every grain is in its place at any share, whatever the time.
+    for share in [0.0, 0.3, 0.8] {
+        let (a, b) = (all(share, 1.0), all(share, 7.0));
+        for ((p, q), e) in a.iter().zip(&b).zip(&end) {
+            assert_eq!((p.x, p.y), (q.x, q.y));
+            assert!((p.x - e.x).abs() < 1e-3 && (p.y - e.y).abs() < 1e-3, "in the letters, not in flight");
+        }
+    }
+    // And what shows is the front of the writing: the left more than the right at 38 %.
+    let s = all(0.38, 1.0);
+    let mean = |left: bool| {
+        let v: Vec<f32> = s.iter().zip(&end).filter(|(_, e)| (e.x < W / 2.0) == left).map(|(p, _)| p.shown).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    assert!(mean(true) > 0.5 && mean(false) < 0.05, "{} {}", mean(true), mean(false));
+    assert!(all(1.0, 1.0).iter().all(|p| p.shown == 1.0));
+    assert!(all(0.0, 1.0).iter().all(|p| p.shown == 0.0));
+}
+
+#[test]
+fn the_freshly_settled_glow_warm_and_then_it_is_over() {
+    let w = written().with_share(0.5);
+    let s = spots(&w, 1.0);
+    assert!(s.iter().any(|p| p.fresh > 0.5), "something has just settled");
+    assert!(s.iter().all(|p| p.fresh == 0.0 || (p.settled > 0.2)));
+    assert!(s.iter().filter(|p| p.settled == 1.0).any(|p| p.fresh < 0.01), "the old letters are not warm");
+}
+
+#[test]
+fn a_picture_of_it_is_the_name_coming_up_out_of_the_river() {
+    use crate::{Day, Eye, River, Scene, Stage};
+    let day = Day { now: 600.0, flow: [0.3; 96], moments: vec![] };
+    let mut river = River::new(320, 200, 20_000);
+    let mut out = vec![0u8; 320 * 200 * 4];
+    let eye = Eye::on(600.0);
+    let letters = |share: f32, river: &mut River, out: &mut Vec<u8>| {
+        let stage = Stage::new(Scene::written(written().with_share(share)));
+        river.draw_scene(&stage, &day, eye, 5.0, out);
+        // The light of the pixels where the rings stand (the middle band of the picture, 37 % down).
+        let mut sum = 0u64;
+        for y in 66..82 {
+            for x in 80..240 {
+                sum += out[(y * 320 + x) * 4 + 1] as u64;
+            }
+        }
+        sum
+    };
+    let none = letters(0.0, &mut river, &mut out);
+    let all = letters(1.0, &mut river, &mut out);
+    assert!(all > none + none / 5, "the name is lit where the river was dim: {none} -> {all}");
+    assert_eq!(Scene::written(written()).land(), 0.0);
+    assert!(!Scene::written(written()).is_river());
+}

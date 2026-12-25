@@ -1,0 +1,10 @@
+[package]
+name = "yantrik-written"
+version = "0.1.0"
+edition = "2021"
+description = "A person's name as a picture, shaped by the text engine Slint itself uses (#1989)"
+
+[dependencies]
+parley = "0.10"
+fontique = "0.10"
+swash = "0.2"

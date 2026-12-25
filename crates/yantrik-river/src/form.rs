@@ -7,6 +7,7 @@
 
 use crate::look::{hash, water, Frame, Want};
 use crate::trip::Trip;
+use crate::written::Written;
 use crate::{mix, Grain};
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -21,6 +22,8 @@ pub enum Form {
     Gathering,
     /// What the light becomes: one land at night, a city for each place, the days a river between them.
     Trip(Trip),
+    /// The name in light: the grains come to rest in the letters of a name, as far as the install is (#1989).
+    Written(Written),
 }
 
 /// A place on the picture, as fractions of its width and height.
@@ -73,6 +76,11 @@ impl Scene {
         Scene::new(vec![Part { form: Form::Trip(trip), share: 1.0, rect: Rect::WHOLE }])
     }
 
+    /// The name in light: the whole picture is its band of dust and its letters.
+    pub fn written(written: Written) -> Scene {
+        Scene::new(vec![Part { form: Form::Written(written), share: 1.0, rect: Rect::WHOLE }])
+    }
+
     /// How much of the picture is a trip's land, 0 to 1: the sky, and no water, are the land's.
     pub fn land(&self) -> f32 {
         self.parts.iter().filter(|p| matches!(p.form, Form::Trip(_))).map(|p| p.share).sum()
@@ -119,6 +127,7 @@ impl Scene {
         Some(match &part.form {
             Form::River => return f.river(g).map(|w| (w, None)),
             Form::Gathering => (gathering(g, i, f, &area), None),
+            Form::Written(w) => (w.want(i, g, f), None),
             Form::Trip(trip) => {
                 let (w, order) = trip.want(i, n, g, f);
                 (w, Some(order))
