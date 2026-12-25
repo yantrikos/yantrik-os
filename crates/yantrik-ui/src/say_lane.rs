@@ -59,16 +59,32 @@ const GRACE: Duration = Duration::from_millis(400);
 /// How long an app has to show its window once it is asked to open.
 const WINDOW_WITHIN: Duration = Duration::from_secs(8);
 
-/// Whether a Google account is set up for the calendar (the shell sets it from the config it started with, the same one the
-/// calendar tools were registered from). Unset is the same as yes: days are then said "free" only if a pull covered them.
-static GOOGLE: OnceLock<bool> = OnceLock::new();
+/// Whether the words being sent now are the ones "Ask the Mind instead" sends, with no files (`lens_queue` marks a queued message by it).
+pub fn sending_bare() -> bool {
+    BARE.with(|b| b.get())
+}
 
-/// Told once at start, by `main`.
-pub fn google_is_set_up(on: bool) {
-    let _ = GOOGLE.set(on);
+/// Where the config the shell started with is (`None`: it started with none). Told once at start, by `main`.
+static CONFIG_AT: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+
+pub fn config_is_at(path: Option<std::path::PathBuf>) {
+    let _ = CONFIG_AT.set(path);
+}
+
+/// Whether the calendar pulls from Google now, asked when a sentence is read and not once at start: an account added since is an
+/// account. This is the same question the calendar tools were registered with (`calendar.enabled` and an OAuth2 account in
+/// `email.accounts`). Not knowing (no config named, a file that will not read) is as good as an account: the answer is then yes.
+fn google_is_set_up() -> bool {
+    let Some(Some(path)) = CONFIG_AT.get() else { return true };
+    match yantrik_companion::CompanionConfig::from_yaml(path) {
+        Ok(config) => config.calendar.enabled && yantrik_companion::calendar::sync::configured(&config.email.accounts),
+        Err(_) => true,
+    }
 }
 
 thread_local! {
+    /// Set while "Ask the Mind instead" sends the person's words: they go with no files, and if they are queued they stay so.
+    static BARE: Cell<bool> = Cell::new(false);
     /// Which line may be undone: by its row, on the UI thread, which owns the transcript.
     static LAST: RefCell<LastLine> = RefCell::new(LastLine::default());
     /// The words being done now: Enter again on them does nothing.
@@ -454,12 +470,17 @@ fn ask_the_mind(ui_weak: &slint::Weak<App>) {
     let got = PENDING.with(|p| p.borrow_mut().ask_the_mind(Press::Button, rows, Instant::now()));
     strip_confirm(ui_weak);
     let Ok(said) = got else { return };
-    // The words go as they were said and nothing else with them: a file picked since the answer was shown waits for the next
-    // message, put back when this one is sent.
-    let _aside = crate::picker::set_files_aside();
+    // The words go as they were said and nothing else with them: a file picked since the answer was shown is set aside for the
+    // send, and so for the send of the words if they are queued behind a busy mind (`sending_bare`). Then the files are back, and
+    // the chips are drawn again from them (the send redraws them from the empty list).
+    let aside = crate::picker::set_files_aside();
+    BARE.with(|b| b.set(true));
     SKIP.with(|s| *s.borrow_mut() = Some(said.clone()));
     crate::turn_source::from_the_composer(|| ui.invoke_send_message(said.as_str().into()));
     SKIP.with(|s| *s.borrow_mut() = None);
+    BARE.with(|b| b.set(false));
+    drop(aside);
+    crate::picker::files_sent(ui_weak);
 }
 
 /// The "Undo" press on a line, and the presses on a line shown first.
@@ -551,14 +572,14 @@ impl World for ShellWorld {
     /// The events only if the calendar service is up already (a check of a title never starts it) **and** answers in
     /// `budget::AT_HAND`: a service that is up but slow (1.5 s was seen) is no title, and "mute" is not held up by it.
     fn events_at_hand(&self) -> Option<Vec<Event>> {
-        yantrik_app_runtime::service::is_up("calendar").then(|| budget::within(budget::AT_HAND, calendar_events)).flatten()
+        budget::within(budget::AT_HAND, || yantrik_app_runtime::service::is_up("calendar").then(calendar_events).flatten())
     }
 
     /// With a Google account, only days that were pulled in the last 30 minutes (`calendar::pulled`, which the pull writes): the
     /// store holds Google's events only as far as a pull brought them. Without one, nothing is pulled and every day is read. Not
     /// knowing whether there is an account is the same as there being one.
     fn days_pulled(&self, from: NaiveDate, to: NaiveDate) -> bool {
-        if GOOGLE.get() == Some(&false) {
+        if !google_is_set_up() {
             return true;
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -1045,14 +1066,20 @@ mod tests {
         let pulled_days = world.split_once("fn days_pulled(").unwrap().1.split_once("\n    }\n").unwrap().0;
         assert!(pulled_days.contains("pulled::days_read(pulled::path().as_deref(), from, to, now)"));
         // Only "there is no account" says every day is read; not knowing is as good as an account.
-        assert!(pulled_days.contains("GOOGLE.get() == Some(&false)"));
+        assert!(pulled_days.contains("!google_is_set_up()"));
+        let asked = code.split_once("fn google_is_set_up(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(asked.contains("from_yaml(path)") && asked.contains("Err(_) => true") && asked.contains("return true"), "read when asked, and not knowing is an account");
         let hand = world.split_once("fn events_at_hand(").unwrap().1.split_once("\n    }\n").unwrap().0;
-        assert!(hand.contains("budget::within(budget::AT_HAND, calendar_events)"));
+        assert!(hand.contains("budget::within(budget::AT_HAND, || yantrik_app_runtime::service::is_up(\"calendar\").then(calendar_events).flatten())"), "the connection check is inside the 50 ms too");
         let main = include_str!("main.rs");
-        assert!(main.contains("say_lane::google_is_set_up("), "the shell tells the lane whether an account is set up");
+        assert!(main.contains("say_lane::config_is_at("), "the shell tells the lane where its config is");
         let ask = code.split_once("fn ask_the_mind(").unwrap().1.split_once("\n}\n").unwrap().0;
         let aside = ask.find("crate::picker::set_files_aside()").expect("files picked since are set aside");
         assert!(aside < ask.find("invoke_send_message").unwrap(), "before the send");
+        // Afterwards the files are back and the chips are drawn from them again; queued words stay bare.
+        let back = ask.find("drop(aside);").expect("the files are put back");
+        assert!(back > ask.find("invoke_send_message").unwrap() && ask[back..].contains("crate::picker::files_sent(ui_weak)"));
+        assert!(ask.contains("BARE.with(|b| b.set(true))") && include_str!("wire/lens_queue.rs").contains("crate::say_lane::sending_bare()"));
     }
 
     #[test]

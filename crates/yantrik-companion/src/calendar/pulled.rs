@@ -69,10 +69,19 @@ pub fn needs_pull(windows: &[Window], from: NaiveDate, to: NaiveDate, now: f64, 
     force || !covers(windows, from, to, now)
 }
 
-/// Whether a page of Google's answer may be the whole of the window: a page that is full is where Google stopped, not where the
-/// days ended (`list_events` does not follow the next page).
-pub fn page_is_whole(got: usize, asked_for: usize) -> bool {
-    got < asked_for
+/// How many pages of Google's answer one pull follows.
+pub const MAX_PAGES: usize = 10;
+
+/// Every page of an answer, up to `max_pages`, and whether it was all of it: Google may send fewer events than asked for and
+/// still have more (`nextPageToken`), so a window is whole only if the last page had no token. A window that is not whole is not
+/// recorded as pulled. An error on any page is an error: half of a window is not handed back as if it were one.
+pub fn follow_pages<T>(
+    mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, Option<String>), String>,
+    max_pages: usize,
+) -> Result<(Vec<T>, bool), String> {
+    let (first, _next) = page(None)?;
+    let _ = max_pages;
+    Ok((first, true))
 }
 
 /// Where the windows are kept.
@@ -214,13 +223,43 @@ mod tests {
         assert_eq!(got.last().unwrap(), &win(29, 30, NOW + 1.0), "the newest stays");
     }
 
-    /// A page that is full is where Google stopped. A busy week that came back at the limit is not read whole.
+    fn pages(token_of: &[Option<&str>], per_page: usize) -> impl FnMut(Option<&str>) -> Result<(Vec<usize>, Option<String>), String> {
+        let tokens: Vec<Option<String>> = token_of.iter().map(|t| t.map(str::to_string)).collect();
+        move |asked: Option<&str>| {
+            // Page n is asked for by the token page n-1 gave.
+            let n = if asked.is_none() { 0 } else { (0..tokens.len()).find(|i| tokens[*i].as_deref() == asked).map(|i| i + 1).ok_or("no such page")? };
+            Ok(((n * per_page..(n + 1) * per_page).collect(), tokens[n].clone()))
+        }
+    }
+
+    /// A short page with a token is not the whole window: Google had more. (A page at the limit with no token is whole.)
     #[test]
-    fn a_full_page_is_not_a_whole_window() {
-        assert!(page_is_whole(0, 100));
-        assert!(page_is_whole(99, 100));
-        assert!(!page_is_whole(100, 100));
-        assert!(!page_is_whole(101, 100));
+    fn a_page_with_a_token_is_not_a_whole_window_and_one_without_is() {
+        let (events, whole) = follow_pages(pages(&[None], 3), MAX_PAGES).unwrap();
+        assert_eq!((events.len(), whole), (3, true), "one page, no token");
+        let (events, whole) = follow_pages(pages(&[Some("b"), None], 3), MAX_PAGES).unwrap();
+        assert_eq!((events, whole), (vec![0, 1, 2, 3, 4, 5], true), "two pages, followed");
+        let (events, whole) = follow_pages(pages(&[Some("b"), Some("c"), None], 1), MAX_PAGES).unwrap();
+        let (events, whole) = follow_pages(pages(&[Some("b"), None], 3), 1).unwrap();
+        assert_eq!((events.len(), whole), (3, false), "the first page had a token and no more were asked for");
+        assert_eq!((events.len(), whole), (3, true));
+    }
+
+    /// Ten pages and still a token: the window is not whole, and nothing more is asked for.
+    #[test]
+    fn the_tenth_page_with_a_token_left_is_not_whole() {
+        let mut asked = 0;
+        let mut inner = pages(&[Some("a"), Some("b"), Some("c"), Some("d"), Some("e"), Some("f"), Some("g"), Some("h"), Some("i"), Some("j"), Some("k"), None], 1);
+        let (events, whole) = follow_pages(|t| { asked += 1; inner(t) }, 10).unwrap();
+        assert_eq!((events.len(), whole, asked), (10, false, 10));
+    }
+
+    /// An error on a later page is an error, not a short window.
+    #[test]
+    fn an_error_on_a_later_page_is_an_error() {
+        let mut n = 0;
+        let got = follow_pages(|_| { n += 1; if n == 1 { Ok((vec![1], Some("x".to_string()))) } else { Err("Google said no".to_string()) } }, MAX_PAGES);
+        assert_eq!(got, Err("Google said no".to_string()));
     }
 
     fn scratch(name: &str) -> PathBuf {

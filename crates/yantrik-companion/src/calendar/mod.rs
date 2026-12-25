@@ -78,18 +78,20 @@ pub fn list_calendars(token: &str) -> Result<Vec<CalendarInfo>, String> {
     }).collect())
 }
 
-/// List events from a calendar.
+/// One page of events from a calendar, and the token of the next page if Google has one (it may send fewer events than asked for
+/// and still have more). `pulled::follow_pages` walks the pages.
 ///
 /// `time_min`/`time_max` are RFC3339 timestamps (e.g., "2026-03-05T00:00:00Z").
 /// `calendar_id` defaults to "primary".
-pub fn list_events(
+pub fn list_events_page(
     token: &str,
     calendar_id: Option<&str>,
     time_min: Option<&str>,
     time_max: Option<&str>,
     max_results: usize,
     query: Option<&str>,
-) -> Result<Vec<CalEvent>, String> {
+    page_token: Option<&str>,
+) -> Result<(Vec<CalEvent>, Option<String>), String> {
     let cal_id = calendar_id.unwrap_or("primary");
     let encoded_id = urlencoding(cal_id);
     let mut url = format!("{}/calendars/{}/events?singleEvents=true&orderBy=startTime&maxResults={}",
@@ -104,6 +106,9 @@ pub fn list_events(
     if let Some(q) = query {
         url.push_str(&format!("&q={}", urlencoding(q)));
     }
+    if let Some(page) = page_token {
+        url.push_str(&format!("&pageToken={}", urlencoding(page)));
+    }
 
     let resp: serde_json::Value = ureq::get(&url)
         .set("Authorization", &format!("Bearer {}", token))
@@ -115,7 +120,8 @@ pub fn list_events(
     let items = resp["items"].as_array()
         .ok_or("No items in events response")?;
 
-    Ok(items.iter().filter_map(|item| {
+    let next = resp["nextPageToken"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+    let events = items.iter().filter_map(|item| {
         let status = item["status"].as_str().unwrap_or("confirmed");
         if status == "cancelled" { return None; }
 
@@ -133,7 +139,8 @@ pub fn list_events(
             status: status.to_string(),
             html_link: item["htmlLink"].as_str().map(|s| s.to_string()),
         })
-    }).collect())
+    }).collect();
+    Ok((events, next))
 }
 
 /// Create a new event.

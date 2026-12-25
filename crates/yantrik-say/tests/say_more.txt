@@ -605,9 +605,9 @@ pulled: none
 - am i free friday at 3 pm
 - what's on saturday
 - what's next
-= what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶Some entries could not be read.¶From your calendar
-= what's on friday => tell Tomorrow:¶13:00 Lunch with Ravi¶Some entries could not be read.¶From your calendar
-= what's on this week => tell This week, to Sunday 27 December:¶Today: 09:00 Standup, 15:00 Planning¶Tomorrow: 13:00 Lunch with Ravi¶Some entries could not be read.¶From your calendar
+= what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶Google Calendar was not checked just now.¶From your calendar
+= what's on friday => tell Tomorrow:¶13:00 Lunch with Ravi¶Google Calendar was not checked just now.¶From your calendar
+= what's on this week => tell This week, to Sunday 27 December:¶Today: 09:00 Standup, 15:00 Planning¶Tomorrow: 13:00 Lunch with Ravi¶Google Calendar was not checked just now.¶From your calendar
 # Pulled for other days only: the days asked about are as good as never pulled.
 pulled: 28..28
 - am i free tuesday at 10 am
@@ -648,4 +648,14 @@ pulled: 27..27
 - what's on this week
 pulled: none
 - what's on this week
+reset:
+# Both at once: the entries that could not be read are the first thing to say.
+whole: no
+pulled: none
+= what's on tuesday => tell Tuesday 29 December:¶09:00 Dentist¶Some entries could not be read.¶From your calendar
+# A calendar that is whole, Google not asked lately, a week with entries.
+whole: yes
+= what's on wednesday => tell Wednesday 30 December:¶All day: Market day¶Google Calendar was not checked just now.¶From your calendar
+pulled: 30..30
+= what's on wednesday => tell Wednesday 30 December:¶All day: Market day¶From your calendar
 reset:

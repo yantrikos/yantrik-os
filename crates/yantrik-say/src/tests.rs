@@ -118,3 +118,17 @@ fn the_longest_sentence_is_read_quickly() {
     }
     assert!(t.elapsed().as_millis() < 2000, "{:?} for 20", t.elapsed());
 }
+
+/// Why a listing may be short is said as it is: an entry that could not be read, or Google that was not asked just now.
+#[test]
+fn a_short_listing_says_why() {
+    use crate::Whole;
+    let now = Desk.now();
+    let e = Desk.events().unwrap();
+    let said = |whole: Whole| day_words(d(28), now, &e, whole).unwrap();
+    assert!(said(Whole::Yes).ends_with("14:00 Team sync"));
+    assert!(said(Whole::Unread).ends_with("\nSome entries could not be read."));
+    assert!(said(Whole::NotChecked).ends_with("\nGoogle Calendar was not checked just now."));
+    assert_eq!(day_words(d(28), now, &e, true), day_words(d(28), now, &e, Whole::Yes));
+    assert_eq!(day_words(d(25), now, &e, Whole::NotChecked), None, "nothing is not said of days that were not checked");
+}

@@ -604,4 +604,30 @@ mod bounds_tests {
         assert_eq!(store.gaps().unwrap(), CalendarGaps { unreadable: 5, repeating: 0 });
         let _ = std::fs::remove_dir_all(d);
     }
+
+    /// An entry that would be over the limit is refused when it is made or changed, in words the person can use, and not said ok
+    /// and then left out of every list because it can no longer be read.
+    #[test]
+    fn an_entry_that_would_be_too_long_to_read_back_is_refused_with_a_sentence() {
+        let d = dir("toolong");
+        let store = EventStore::new(d.clone());
+        let long = "x".repeat(2 * 1024 * 1024);
+        let said = "This entry is too long to save. Shorten its notes.";
+        let create = |description: &str| -> CreateEventParams {
+            serde_json::from_value(serde_json::json!({ "title": "Dentist", "start": "2026-12-29T09:00:00", "end": "2026-12-29T10:00:00", "description": description })).unwrap()
+        };
+        let err = store.create(&create(&long)).unwrap_err();
+        assert_eq!(err.message, said);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "nothing was stored");
+        // One that fits is made, and a change that would not fit leaves it as it was.
+        let made = store.create(&create("short")).unwrap();
+        let update: UpdateEventParams = serde_json::from_value(serde_json::json!({ "id": made.id, "description": long })).unwrap();
+        assert_eq!(store.update(&update).unwrap_err().message, said);
+        assert_eq!(store.get(&made.id).unwrap().description, "short");
+        // A pulled event is refused the same way (a note of 2 MB at Google).
+        let remote: UpsertRemoteEventParams = serde_json::from_value(serde_json::json!({ "remote_id": "g1", "title": "Dentist", "start": "2026-12-29T09:00:00", "end": "2026-12-29T10:00:00", "description": long })).unwrap();
+        assert_eq!(store.upsert_remote(&remote).unwrap_err().message, said);
+        assert_eq!(store.list(&range()).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

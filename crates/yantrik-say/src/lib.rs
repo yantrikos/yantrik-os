@@ -609,13 +609,34 @@ fn item_of(e: &Event, day: NaiveDate) -> String {
     }
 }
 
+/// How far a listing of the calendar can be trusted to be all there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whole {
+    /// Read whole: "nothing" and "yes" may be said.
+    Yes,
+    /// An entry could not be read, or an event repeats: the listing may be short.
+    Unread,
+    /// Nothing failed, but Google was not asked about these days lately: what is stored may not have what Google holds.
+    NotChecked,
+}
+
+impl From<bool> for Whole {
+    fn from(whole: bool) -> Whole {
+        if whole { Whole::Yes } else { Whole::Unread }
+    }
+}
+
+/// Said after a listing that may be short because Google was not asked just now.
+pub(crate) const NOT_CHECKED: &str = "Google Calendar was not checked just now.";
+
 /// Said after a listing that may leave something out: an entry that could not be read, an event that repeats, a day that Google
 /// was not asked about lately. What is listed is true; it may not be all.
 pub(crate) const NOT_WHOLE: &str = "Some entries could not be read.";
 
 /// What to say of a day, once its events are read. An event is on every day from its first to its last. `None` for a day
 /// with nothing listed when the calendar is not whole: "nothing" is said of a whole one only.
-pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: bool) -> Option<String> {
+pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: impl Into<Whole>) -> Option<String> {
+    let whole: Whole = whole.into();
     let today = now.date();
     // Only today on is asked of the calendar, and not far: a day outside is not read.
     if date < today || date > today.checked_add_days(Days::new(REACH_DAYS))? {
@@ -631,10 +652,10 @@ pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: b
     let mut on: Vec<&Event> = events.iter().filter(|e| e.is_on(date)).collect();
     order_on(&mut on, date);
     if on.is_empty() {
-        return whole.then(|| format!("{day}: nothing in your calendar."));
+        return (whole == Whole::Yes).then(|| format!("{day}: nothing in your calendar."));
     }
     let mut lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
-    if !whole {
+    if whole != Whole::Yes {
         lines.push(NOT_WHOLE.into());
     }
     Some(format!("{day}:\n{}", lines.join("\n")))

@@ -551,8 +551,12 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
     // `lens_queue::hold` wakes it.
     let ticker = crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(250), move || {
         let Some(ui) = ui_weak.upgrade() else { return false };
-        if let Some((text, typed)) = super::lens_queue::due(&ui) {
+        if let Some((text, typed, bare)) = super::lens_queue::due(&ui) {
+            // The words of "Ask the Mind instead" go as they were said, with no file picked since: set aside for the send.
+            let aside = bare.then(crate::picker::set_files_aside);
             dispatch(&ui_weak, &bridge, &text, &streams, true, typed);
+            drop(aside);
+            crate::picker::files_sent(&ui_weak);
         }
         super::lens_queue::pending()
     });

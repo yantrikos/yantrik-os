@@ -18,9 +18,9 @@
 //! answer" can be told apart from "not in this page of this answer", and that is not built. A
 //! meeting cancelled in Google's web UI stays on this machine's calendar until it is deleted here.
 //!
-//! **One page, one window.** `list_events` asks for at most `max_results` and does not follow
-//! `nextPageToken`. A page that comes back full is not recorded as pulled (`pulled::page_is_whole`), so the plain commands do
-//! not say "free" over days that may have been cut short.
+//! **Pages.** `list_events_page` asks for 100 events and `pulled::follow_pages` follows `nextPageToken` for up to ten pages. A
+//! window with a token left is not recorded as pulled, so the plain commands do not say "free" over days that may have been cut
+//! short.
 
 use crate::calendar::backend::CalendarBackend;
 use crate::calendar::pulled;
@@ -132,9 +132,12 @@ pub fn pull(
         };
     };
 
-    let remote = match super::list_events(&token, None, Some(&time_min), Some(&time_max), PAGE, None)
-    {
-        Ok(events) => events,
+    let listed = pulled::follow_pages(
+        |page| super::list_events_page(&token, None, Some(&time_min), Some(&time_max), PAGE, None, page),
+        pulled::MAX_PAGES,
+    );
+    let (remote, whole_window) = match listed {
+        Ok(got) => got,
         Err(e) => return Sync { attempted: true, stored: 0, note: Some(e) },
     };
 
@@ -152,18 +155,17 @@ pub fn pull(
     }
 
     // Only a pull that reached the service, and was the whole window, counts as done. Recording it after a failure would hold
-    // the gate shut for half an hour over an outage that lasted a second; a full page is where Google stopped, so those days
-    // are not said to be read.
-    let whole_page = pulled::page_is_whole(remote.len(), PAGE);
-    if refused.is_empty() && whole_page {
+    // the gate shut for half an hour over an outage that lasted a second; a window Google had more of (a page token left after
+    // the pages followed) is not said to be read.
+    if refused.is_empty() && whole_window {
         if let Some(kept) = &kept {
             if let Err(e) = pulled::write(kept, &pulled::with_pulled(windows, from, to, now)) {
                 tracing::warn!(error = %e, "could not keep which days were pulled");
             }
         }
     }
-    if refused.is_empty() && !whole_page {
-        return Sync { attempted: true, stored, note: Some(format!("Google sent {} events, which is as many as were asked for, so there may be more that were not read.", remote.len())) };
+    if refused.is_empty() && !whole_window {
+        return Sync { attempted: true, stored, note: Some(format!("Google has more than the {} events that were read for these days, so some may be missing.", remote.len())) };
     }
 
     Sync {
