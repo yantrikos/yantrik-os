@@ -37,6 +37,9 @@ pub(crate) struct KnotLine {
     /// When it ends, for an event with hours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<f32>,
+    /// It began before today: on until `end`, said as "<name>, until 14:00."
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub carried: bool,
     /// Said only when it is chosen: each of several, by name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub more: String,
@@ -51,6 +54,10 @@ fn yes() -> bool {
 
 fn is_yes(b: &bool) -> bool {
     *b
+}
+
+fn is_no(b: &bool) -> bool {
+    !*b
 }
 
 pub(crate) fn kind_word(k: Kind) -> &'static str {

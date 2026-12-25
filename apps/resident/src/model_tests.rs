@@ -10,6 +10,7 @@ fn frame(seq: u64, now: f32, knots: &[(f32, Kind, bool, &str)]) -> Frame {
         lines: knots.iter().map(|k| k.3.to_string()).collect(),
         names: knots.iter().map(|k| k.3.split(',').next().unwrap_or("").to_string()).collect(),
         ends: vec![None; knots.len()],
+        carried: vec![false; knots.len()],
         more: vec![String::new(); knots.len()],
         opens: (0..knots.len() as u32).collect(),
         unreadable: vec![],

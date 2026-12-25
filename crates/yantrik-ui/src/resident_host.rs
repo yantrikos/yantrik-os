@@ -177,7 +177,16 @@ fn records(now: &chrono::DateTime<Local>) -> Records {
             return None;
         }
         // Said as a sentence, with who did it when a mind did; never an action's name (`yantrik_resident_wire::said`).
-        let act = yantrik_resident_wire::said::Act { app: &r.app, action: &r.action, label: r.object.as_ref().map_or("", |o| o.label.as_str()), agent: &r.agent, companion: r.companion };
+        // A receipt is written before the act runs: the definite sentence only when the app reported the object.
+        let act = yantrik_resident_wire::said::Act {
+            app: &r.app,
+            action: &r.action,
+            label: r.object.as_ref().map_or("", |o| o.label.as_str()),
+            agent: &r.agent,
+            companion: r.companion,
+            id: r.object.as_ref().map_or("", |o| o.id.as_str()),
+            reported: r.object.is_some(),
+        };
         shell::made_rec(&act, r.unix, since)
     });
     // Mail judged worth the person's time (#1828) is not on main: the place is left, and none is drawn.

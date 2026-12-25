@@ -16,6 +16,7 @@ fn day() -> Frame {
         lines: vec!["Therapy with Dr. Rao, 09:00 to 10:00.".into()],
         names: vec!["Therapy".into()],
         ends: vec![Some(600.0)],
+        carried: vec![false; 1],
         more: vec![String::new()],
         opens: vec![0],
         unreadable: vec![],

@@ -297,7 +297,7 @@ fn what_the_app_writes_is_at_most_200_characters_a_line_and_five_lines_a_second(
 fn a_knot_carries_its_short_name_its_end_and_what_is_said_when_it_is_chosen() {
     let mut r = recs();
     r.made = Source::Read(
-        (0..3).map(|i| MadeRec { what: format!("N{i} was added."), at: 630.0 + i as f32, group: "g".into(), many: "{N} things were added.".into(), label: format!("N{i}") }).collect(),
+        (0..3).map(|i| MadeRec { what: format!("N{i} was added."), at: 630.0 + i as f32, group: "g".into(), many: "{N} things were added.".into(), label: format!("N{i}"), ..MadeRec::default() }).collect(),
     );
     let mut h = Host::new();
     let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
@@ -335,4 +335,18 @@ fn live_follows_every_end_of_private_the_shell_sees_even_through_the_lock_screen
     let again = h.lines(5, Guard::Open, &b(Guard::Open), &|_| true);
     assert_eq!(again.len(), 2);
     assert_eq!(heard(&again[0]), Heard::Live);
+}
+
+#[test]
+fn an_event_that_began_before_today_says_so_on_the_wire_and_nothing_else_does() {
+    let mut r = recs();
+    r.events = Source::Read(vec![EventRec::carried("Night shift", 840.0), EventRec::timed("Standup", 540.0, 555.0), EventRec::all_day("Offsite")]);
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!("a day") };
+    let at = |name: &str| f.names.iter().position(|n| n == name).unwrap();
+    assert_eq!(f.carried[at("Night shift")], true);
+    assert_eq!(f.ends[at("Night shift")], Some(840.0));
+    assert!(!f.carried[at("Standup")] && !f.carried[at("Offsite")]);
+    assert_eq!(f.carried.len(), f.lines.len());
 }

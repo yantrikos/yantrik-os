@@ -16,6 +16,8 @@ pub struct Frame {
     /// For each knot: its short name, when it ends, and what is said when it is chosen.
     pub names: Vec<String>,
     pub ends: Vec<Option<f32>>,
+    /// For each knot: it is an event that began before today.
+    pub carried: Vec<bool>,
     pub more: Vec<String>,
     pub opens: Vec<u32>,
     /// For each knot: the shell can open the real thing behind it.
@@ -36,6 +38,7 @@ impl PartialEq for Frame {
             && self.lines == o.lines
             && self.names == o.names
             && self.ends == o.ends
+            && self.carried == o.carried
             && self.more == o.more
             && self.opens == o.opens
             && self.openable == o.openable
@@ -209,6 +212,7 @@ impl<R: Read> Reader<R> {
             lines: knots.iter().map(|k| k.line.clone()).collect(),
             names: knots.iter().map(|k| tidy(&k.name, MAX_LINE_CHARS)).collect(),
             ends: knots.iter().map(|k| k.end.filter(|e| minute(*e))).collect(),
+            carried: knots.iter().map(|k| k.carried).collect(),
             more: knots.iter().map(|k| tidy(&k.more, MAX_LINE_CHARS)).collect(),
             opens: knots.iter().map(|k| k.open).collect(),
             openable: knots.iter().map(|k| k.openable).collect(),

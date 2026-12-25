@@ -225,5 +225,5 @@ pub fn made_rec(act: &crate::said::Act, unix: u64, midnight: u64) -> Option<Made
         return None;
     }
     let said = crate::said::say(act);
-    Some(MadeRec { what: said.what, at: (into / 60) as f32, group: said.group, many: said.many, label: act.label.trim().to_string() })
+    Some(MadeRec { what: said.what, at: (into / 60) as f32, group: said.group, many: said.many, changes: said.changes, label: act.label.trim().to_string(), id: act.id.trim().to_string() })
 }

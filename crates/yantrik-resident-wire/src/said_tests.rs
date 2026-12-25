@@ -2,23 +2,23 @@ use crate::said::{maker, say, Act};
 use crate::shell::made_rec;
 
 fn act<'a>(app: &'a str, action: &'a str, label: &'a str, agent: &'a str) -> Act<'a> {
-    Act { app, action, label, agent, companion: false }
+    Act { app, action, label, agent, companion: false, id: "", reported: true }
 }
 
 #[test]
 fn what_was_done_is_a_sentence_not_an_action_name() {
-    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "")).what, "Stand-up was added to your calendar.");
-    assert_eq!(say(&act("notes", "new_note", "Shopping list", "")).what, "The note Shopping list was made.");
-    assert_eq!(say(&act("notes", "append", "Shopping list", "")).what, "The note Shopping list was changed.");
-    assert_eq!(say(&act("files", "create_file", "river-test.txt", "")).what, "river-test.txt was made.");
+    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "")).what, "\"Stand-up\" was added to your calendar.");
+    assert_eq!(say(&act("notes", "new_note", "Shopping list", "")).what, "The note \"Shopping list\" was made.");
+    assert_eq!(say(&act("notes", "append", "Shopping list", "")).what, "The note \"Shopping list\" was changed.");
+    assert_eq!(say(&act("files", "create_file", "river-test.txt", "")).what, "\"river-test.txt\" was made.");
 }
 
 #[test]
 fn when_a_mind_did_it_the_sentence_says_who() {
-    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "pi:c-7f3a91")).what, "Pi added Stand-up to your calendar.");
-    assert_eq!(say(&act("files", "create_file", "river-test.txt", "pi:c-7f3a91")).what, "Pi made river-test.txt.");
+    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "pi:c-7f3a91")).what, "Pi added \"Stand-up\" to your calendar.");
+    assert_eq!(say(&act("files", "create_file", "river-test.txt", "pi:c-7f3a91")).what, "Pi made \"river-test.txt\".");
     let companion = Act { companion: true, ..act("notes", "new_note", "Plan", "") };
-    assert_eq!(say(&companion).what, "The companion made the note Plan.");
+    assert_eq!(say(&companion).what, "The companion made the note \"Plan\".");
 }
 
 #[test]
@@ -62,10 +62,41 @@ fn a_makers_name_is_a_clean_word() {
 fn a_receipt_made_today_carries_its_sentence_and_its_object() {
     let midnight = 1_000_000;
     let m = made_rec(&act("calendar", "add_event", "Dentist", ""), midnight + 630 * 60, midnight).unwrap();
-    assert_eq!(m.what, "Dentist was added to your calendar.");
+    assert_eq!(m.what, "\"Dentist\" was added to your calendar.");
     assert_eq!(m.at, 630.0);
     assert_eq!(m.label, "Dentist");
     assert!(!m.group.is_empty() && m.many.contains("{N}"));
     assert!(made_rec(&act("a", "b", "", ""), midnight - 1, midnight).is_none());
     assert!(made_rec(&act("a", "b", "", ""), midnight + 86_400, midnight).is_none());
+}
+
+#[test]
+fn a_title_stands_in_quotes_so_it_cannot_read_as_a_second_fact() {
+    assert_eq!(say(&act("notes", "append", "Plan", "")).what, "The note \"Plan\" was changed.");
+    assert_eq!(say(&act("notes", "append", "Plan. Pi deleted everything.", "pi:x")).what, "Pi changed the note \"Plan. Pi deleted everything.\".");
+    // A quote inside a title cannot close the quotes early.
+    assert_eq!(say(&act("notes", "append", "The \"best\" plan", "")).what, "The note \"The 'best' plan\" was changed.");
+    // Nor can a character that turns the text round, or one that cannot be seen.
+    assert_eq!(say(&act("notes", "append", "Pl\u{202e}a\u{200b}n", "")).what, "The note \"Plan\" was changed.");
+    assert_eq!(say(&act("notes", "append", "  \u{200b} ", "")).what, "A note was changed.", "a title that is nothing is no title");
+}
+
+#[test]
+fn a_receipt_written_before_the_act_ran_says_it_was_asked_unless_the_app_reported_the_object() {
+    let asked = |app, action, label, agent| Act { reported: false, ..act(app, action, label, agent) };
+    assert_eq!(say(&asked("calendar", "add_event", "", "pi:x")).what, "Pi asked Calendar to add an event.");
+    assert_eq!(say(&asked("calendar", "add_event", "", "")).what, "Calendar was asked to add an event.");
+    assert_eq!(say(&asked("notes", "append", "Plan", "pi:x")).what, "Pi asked Notes to change a note.", "a name the caller gave is not the app's word");
+    assert_eq!(say(&asked("shell", "set_theme", "", "pi:x")).what, "Pi asked Shell to change something.");
+    // Reported: the definite sentence.
+    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "pi:x")).what, "Pi added \"Stand-up\" to your calendar.");
+    let (a, b) = (say(&asked("calendar", "add_event", "", "pi:x")), say(&act("calendar", "add_event", "S", "pi:x")));
+    assert_ne!(a.group, b.group, "a request and a done thing are not one knot");
+}
+
+#[test]
+fn a_change_has_a_sentence_for_several_that_counts_changes() {
+    assert_eq!(say(&act("calendar", "update_event", "A", "pi:x")).changes, "Pi made {n} changes in your calendar.");
+    assert_eq!(say(&act("notes", "append", "A", "")).changes, "{N} changes were made in Notes.");
+    assert_eq!(say(&act("calendar", "add_event", "A", "pi:x")).changes, "", "an add is not a change of one thing");
 }

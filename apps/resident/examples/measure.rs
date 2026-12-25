@@ -24,6 +24,7 @@ fn main() {
         lines: vec![String::new(); 12],
         names: (0..12).map(|i| format!("Knot {i}")).collect(),
         ends: vec![None; 12],
+        carried: vec![false; 12],
         more: vec![String::new(); 12],
         opens: (0..12).collect(),
         openable: vec![true; 12],

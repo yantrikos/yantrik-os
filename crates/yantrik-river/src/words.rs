@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn a_promise_still_waiting_is_said_not_nothing() {
         let p = Seen { waits: true, ..plain(Kind::Promise, "Send the plan", "Send the plan, due 08:20, still waiting.", 500.0) };
-        assert_eq!(eye_sentence(&[p.clone()], 600.0, 600.0, Unread::No), "Still waiting: Send the plan.");
+        assert_eq!(eye_sentence(std::slice::from_ref(&p), 600.0, 600.0, Unread::No), "Still waiting: Send the plan.");
         let two = Seen { waits: true, ..plain(Kind::Promise, "Call Sam", "x", 510.0) };
         assert_eq!(eye_sentence(&[p, two], 600.0, 600.0, Unread::No), "Still waiting: Send the plan and Call Sam.");
     }
