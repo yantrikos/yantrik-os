@@ -1,7 +1,10 @@
 //! The direct lane as the shell uses it (#1931): every decision that is not reading the screen or
 //! pressing a button, as a function that can be tested without the shell.
 //!
-//! The shell (`crates/yantrik-ui`, `say_lane.rs` and `wire/chat.rs`) reads the machine for a
+//! The shell (`crates/yantri    let (Some(kept), Some(last)) = (kept, rows.last()) else { return false };
+    // The row number says where; the role and the words say that it is the same line (New chat, "hi" and an answer land on the
+    // same number), and one still being written is not a line of the desktop's.
+    kept.row + 1 == rows.len() as u64 && last.role == "desktop" && !last.streaming && last.content == kept.text-ui`, `say_lane.rs` and `wire/chat.rs`) reads the machine for a
 //! [`World`], does the [`Step`]s through a [`Doer`], and puts the line where the person's words are.
 //! What it may ask, when it gives up, what it says and what it undoes is decided here.
 //!
@@ -259,7 +262,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Day(date) => match world.events() {
-                Some(events) => day_words(date, world.now(), &events, world.calendar_whole()).map_or(Verdict::ToMind, Verdict::Say),
+                Some(events) => day_words(date, world.now(), &events, crate::whole_over(&*world, date, date)).map_or(Verdict::ToMind, Verdict::Say),
                 None => Verdict::ToMind,
             },
         };

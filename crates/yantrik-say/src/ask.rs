@@ -126,7 +126,7 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
             let events = world.events()?;
             Answer::Tell(format!(
                 "{}\n{FROM_CALENDAR}",
-                crate::day_words(date, now, &events, world.calendar_whole())?
+                crate::day_words(date, now, &events, crate::whole_over(world, date, date))?
             ))
         }
         Ask::Week => {
@@ -143,9 +143,11 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
                 }
                 day = day.succ_opt()?;
             }
+            // Every day of the week is asked of: "nothing" needs them all read, and a listing says when it may be short.
+            let whole = crate::whole_over(world, today, to);
             if days.is_empty() {
                 // "Nothing" is said of a whole calendar only.
-                if !world.calendar_whole() {
+                if !whole {
                     return None;
                 }
                 let mut lines: Vec<String> = first.into_iter().collect();
@@ -159,6 +161,9 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
                 crate::order_on(&mut on, day);
                 let each: Vec<String> = on.iter().map(|e| week_item(e, day)).collect();
                 lines.push(format!("{}: {}", label(day, today), each.join(", ")));
+            }
+            if !whole {
+                lines.push(crate::NOT_WHOLE.into());
             }
             tell(&lines, FROM_CALENDAR)
         }
@@ -191,7 +196,7 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
             lines.extend(all_day.iter().map(|e| format!("{} is on all day.", e.title)));
             if lines.is_empty() {
                 // A yes, and a "nothing", are said of a whole calendar only (an event that repeats may be on that day, unlisted).
-                if !world.calendar_whole() {
+                if !crate::whole_over(world, date, date) {
                     return None;
                 }
                 let next = on.iter().filter(|e| e.date == date).filter_map(|e| Some((e.date.and_time(e.time?), e))).filter(|(at, _)| *at > t).min_by_key(|(at, _)| *at);
@@ -219,6 +224,11 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
                 .collect();
             coming.sort_by_key(|(_, at)| *at);
             let (_, first) = *coming.first()?;
+            // The first one in a calendar that was not read to that day is only the first that was read: an earlier one may be
+            // at Google. Every day from today to it is asked of.
+            if !crate::whole_over(world, today, first.date()) {
+                return None;
+            }
             let titles: Vec<&str> = coming
                 .iter()
                 .filter(|(_, at)| *at == first)

@@ -14,6 +14,10 @@ pub const AT_HAND: Duration = Duration::from_millis(50);
 /// What `read` brings back if it is back within `budget`, else `None`. A read that is late is left to finish on its own thread
 /// and its answer is dropped: it is never used afterwards, so a late answer is no answer.
 pub fn within<T: Send + 'static>(budget: Duration, read: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
-    let _ = budget;
-    read()
+    let (tx, rx) = mpsc::channel();
+    // A thread that cannot be started, or a read that panics, sends nothing: that is no read either.
+    std::thread::Builder::new().name("yos-say-at-hand".into()).spawn(move || {
+        let _ = tx.send(read());
+    }).ok()?;
+    rx.recv_timeout(budget).ok().flatten()
 }

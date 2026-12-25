@@ -266,6 +266,12 @@ fn clash(words: &[words::Word], world: &dyn World) -> bool {
     notes.iter().any(|t| words::key(t) == said) || world.events_at_hand().is_some_and(|events| events.iter().any(|e| words::key(&e.title) == said))
 }
 
+/// Whether what the calendar lists for `from..=to` is all there is: nothing in the store that could not be read, no event that
+/// repeats, and, with a Google account, those days pulled lately. "Yes", "nothing" and "next" are said of this only.
+pub(crate) fn whole_over(world: &dyn World, from: NaiveDate, to: NaiveDate) -> bool {
+    world.calendar_whole() && world.days_pulled(from, to)
+}
+
 /// Every way a sentence may be said, for the shell's quick look at whether a sentence has the shape of any command.
 pub(crate) fn every_pattern() -> impl Iterator<Item = &'static str> {
     let say = PHRASES.iter().chain(MORE).chain(OPENS).flat_map(|(_, p)| p.iter().copied());
@@ -603,6 +609,10 @@ fn item_of(e: &Event, day: NaiveDate) -> String {
     }
 }
 
+/// Said after a listing that may leave something out: an entry that could not be read, an event that repeats, a day that Google
+/// was not asked about lately. What is listed is true; it may not be all.
+pub(crate) const NOT_WHOLE: &str = "Some entries could not be read.";
+
 /// What to say of a day, once its events are read. An event is on every day from its first to its last. `None` for a day
 /// with nothing listed when the calendar is not whole: "nothing" is said of a whole one only.
 pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: bool) -> Option<String> {
@@ -623,7 +633,10 @@ pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: b
     if on.is_empty() {
         return whole.then(|| format!("{day}: nothing in your calendar."));
     }
-    let lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
+    let mut lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
+    if !whole {
+        lines.push(NOT_WHOLE.into());
+    }
     Some(format!("{day}:\n{}", lines.join("\n")))
 }
 
