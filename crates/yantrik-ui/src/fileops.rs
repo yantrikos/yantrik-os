@@ -44,6 +44,9 @@ pub struct Held {
     leaf: std::ffi::CString,
     dev: u64,
     ino: u64,
+    /// The kind of entry it was (`st_mode & S_IFMT`): a file system may hand a freed inode number
+    /// to the next entry made, so a link planted where a folder was can carry the folder's number.
+    kind: u32,
 }
 
 /// `stat` of one entry inside a held directory: the entry itself, a link told as one.
@@ -90,7 +93,7 @@ impl Held {
                 dir.join(leaf).display()
             ));
         }
-        Ok(Self { dir: dir.to_path_buf(), fd, leaf: leaf_c, dev: st.st_dev, ino: st.st_ino })
+        Ok(Self { dir: dir.to_path_buf(), fd, leaf: leaf_c, dev: st.st_dev, ino: st.st_ino, kind: st.st_mode as u32 & libc::S_IFMT as u32 })
     }
 
     /// The entry's name, as the system holds it.
@@ -107,7 +110,7 @@ impl Held {
     /// held open, still names the same file. Call it as the last word before the act.
     pub fn still_holds(&self) -> Result<()> {
         let st = stat_at(self.fd, &self.leaf).map_err(|e| error(&self.leaf(), e))?;
-        if st.st_dev != self.dev || st.st_ino != self.ino {
+        if st.st_dev != self.dev || st.st_ino != self.ino || st.st_mode as u32 & libc::S_IFMT as u32 != self.kind {
             return Err(format!(
                 "{} changed while it was being checked; nothing was moved.",
                 self.leaf().display()
