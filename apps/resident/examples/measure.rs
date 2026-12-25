@@ -51,6 +51,26 @@ fn main() {
     run("travelling, 24 a second", 24, 8, &mut m);
     m.idle_for(5.0);
     run("drifting, 10 a second", 10, 8, &mut m);
+    // The light changing shape (#1985): the scenes switched on for this measurement, a flight after a flight, 24 a second,
+    // from the river to the gathering and back, with nothing in between.
+    m.set_scenes(true);
+    m.key("home", false);
+    let (c0, t0) = (cpu_seconds(), Instant::now());
+    let (mut next, mut flights) = (Instant::now(), 0);
+    while t0.elapsed() < Duration::from_secs(8) {
+        if !m.flying() {
+            m.key(if flights % 2 == 0 { "g" } else { "b" }, false);
+            flights += 1;
+        }
+        m.advance(1.0 / 24.0);
+        m.draw();
+        std::hint::black_box(m.pixels().to_vec());
+        next += Duration::from_micros(1_000_000 / 24);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    println!("changing shape, 24 a second: {:.1}% of one core ({} grains, {flights} flights)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0, m.grains());
+    m.set_scenes(false);
+    m.idle_for(100.0);
     let (c0, t0) = (cpu_seconds(), Instant::now());
     std::thread::sleep(Duration::from_secs(4));
     println!("still: {:.2}% of one core (no timer, no drawing)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0);

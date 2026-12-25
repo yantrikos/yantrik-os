@@ -11,7 +11,7 @@ use yantrik_resident_wire::host::{Handed, Outbox};
 use yantrik_resident_wire::reader::{Dropped, Frame, Heard};
 use yantrik_river::record::unread_of;
 use yantrik_river::words::{eye_sentence, Seen};
-use yantrik_river::{Day, Eye, River};
+use yantrik_river::{Day, Eye, River, Scene, Stage};
 
 use crate::labels::{labels, Label};
 pub use crate::pace::{pace_for, Pace};
@@ -44,6 +44,19 @@ pub struct Words {
     pub sentence: String,
     /// The eye is at now: the clock is gold.
     pub at_now: bool,
+}
+
+/// Whether the switch for tests is on: the one word `1` in `YANTRIK_RESIDENT_SCENES`. It is read once, when the app
+/// starts; nothing is asked of anybody and no file is read.
+pub fn scenes_enabled(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// A change of shape the person asked for.
+#[derive(Clone, Debug)]
+enum Ask {
+    Go(Scene),
+    Back,
 }
 
 /// The size it draws at: the window's, never more than 1280 by 800, the same shape, never empty.
@@ -127,6 +140,13 @@ pub struct Model {
     size: (usize, usize),
     grains: Grains,
     river: Option<(River, (usize, usize), usize)>,
+    /// What shape the light has: the river, unless the switch for tests is on and a key has asked for another (#1985).
+    scenes: bool,
+    stage: Stage,
+    /// A change asked for, made at the next picture, when there is a river to take the grains from.
+    asked: Option<Ask>,
+    /// How many pictures have been drawn: each change of shape is its own flight.
+    changes: u32,
     pixels: Vec<u8>,
     said: Say,
     pub(crate) last_tick: Option<Instant>,
@@ -165,6 +185,10 @@ impl Model {
             size: (1280, 800),
             grains: Grains::new(20_000),
             river: None,
+            scenes: false,
+            stage: Stage::new(Scene::river()),
+            asked: None,
+            changes: 0,
             pixels: Vec::new(),
             said,
             last_tick: None,
@@ -218,6 +242,36 @@ impl Model {
     }
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
+    }
+
+    /// Turn the scenes on, for tests: g gathers the light, d shows today as one day, b flows back to the river.
+    pub fn set_scenes(&mut self, on: bool) {
+        self.scenes = on;
+        if !on {
+            self.reset_scene();
+        }
+    }
+
+    /// The shape the light has, or is changing to.
+    pub fn scene(&self) -> &Scene {
+        self.stage.scene()
+    }
+
+    /// The light is changing shape.
+    pub fn flying(&self) -> bool {
+        self.stage.moving() || self.asked.is_some()
+    }
+
+    fn reset_scene(&mut self) {
+        self.stage = Stage::new(Scene::river());
+        self.stage.set_reduce_motion(self.reduce_motion);
+        self.asked = None;
+    }
+
+    /// Today's own flow as one day: how busy it was, 0 to 1. Nothing else is shown that the day does not hold.
+    fn today_as_a_day(&self) -> Scene {
+        let flow = &self.day.flow;
+        Scene::days(vec![(flow.iter().sum::<f32>() / flow.len() as f32).clamp(0.0, 1.0)])
     }
 
     fn touch(&mut self) {
@@ -307,6 +361,7 @@ impl Model {
         self.follows = true;
         self.eye_at = now;
         self.notice.clear();
+        self.reset_scene();
         self.link = Link::Private;
         self.dirty = true;
     }
@@ -325,6 +380,14 @@ impl Model {
             "right" => self.travel(step),
             "home" => self.home(),
             "enter" => self.enter(),
+            "g" | "d" | "b" if self.scenes => {
+                self.asked = Some(match name {
+                    "g" => Ask::Go(Scene::gathering()),
+                    "d" => Ask::Go(self.today_as_a_day()),
+                    _ => Ask::Back,
+                });
+                self.touch();
+            }
             _ => return Keyed::Ignored,
         }
         Keyed::Handled
@@ -459,6 +522,7 @@ impl Model {
 
     pub fn set_reduce_motion(&mut self, on: bool) {
         self.reduce_motion = on;
+        self.stage.set_reduce_motion(on);
         self.settle();
         self.dirty = true;
     }
@@ -495,7 +559,14 @@ impl Model {
     }
 
     pub fn pace(&self) -> Pace {
-        if !self.draws_a_river() || !self.focused || self.reduce_motion || matches!(self.link, Link::Closed | Link::Waiting) {
+        if !self.draws_a_river() || !self.focused || matches!(self.link, Link::Closed | Link::Waiting) {
+            return Pace::Still;
+        }
+        // A change of shape is drawn 24 a second even for Reduce motion, whose whole change is 200 ms long.
+        if self.flying() && self.link == Link::Live {
+            return Pace::Moving;
+        }
+        if self.reduce_motion {
             return Pace::Still;
         }
         pace_for(self.moving(), self.idle)
@@ -505,6 +576,7 @@ impl Model {
     pub fn advance(&mut self, dt: f32) {
         self.idle += dt;
         self.since_travel += dt;
+        self.stage.advance(dt);
         if !self.reduce_motion {
             self.seconds += dt;
         }
@@ -548,7 +620,14 @@ impl Model {
         }
         let started = Instant::now();
         let (river, _, _) = self.river.as_mut().expect("made above");
-        river.draw(&self.day, Eye { distance: self.distance, ..Eye::on(self.eye_at) }, self.seconds, &mut self.pixels);
+        let eye = Eye { distance: self.distance, ..Eye::on(self.eye_at) };
+        match self.asked.take() {
+            Some(Ask::Go(scene)) => river.go(&mut self.stage, scene, &self.day, eye, self.seconds, self.changes),
+            Some(Ask::Back) => river.back(&mut self.stage, &self.day, eye, self.seconds, self.changes),
+            None => {}
+        }
+        self.changes = self.changes.wrapping_add(1);
+        river.draw_scene(&self.stage, &self.day, eye, self.seconds, &mut self.pixels);
         self.grains.after_draw(started.elapsed().as_secs_f32() * 1000.0);
         self.dirty = false;
         true

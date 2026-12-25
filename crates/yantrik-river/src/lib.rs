@@ -5,17 +5,26 @@
 //! ([`Day::flow`]), a knot is a thing that is in the record, and what lies ahead of now is faint.
 
 const TAU: f32 = std::f32::consts::TAU;
+pub mod change;
+pub mod form;
 pub mod made;
 pub mod record;
 pub mod words;
+mod look;
+use change::{between as change_between, local as change_local, Source};
+use look::Frame;
+
+pub use change::Stage;
+pub use form::{Form, Part, Rect, Scene};
+pub use look::Want;
 
 const STRANDS: f32 = 5.0;
 /// The number of grains to a pixel the light is measured for: 60,000 on 1280 by 800.
 const FULL: f32 = 60_000.0 / (1280.0 * 800.0);
 /// Farther from the eye than this along the day, nothing is on the screen or bright enough to see.
-const REACH: f32 = 7.5;
+pub(crate) const REACH: f32 = 7.5;
 /// The day's length in the river's own measure: midnight is at -HALF, the next one at HALF.
-const HALF: f32 = 10.0;
+pub(crate) const HALF: f32 = 10.0;
 const DAY: f32 = 1440.0;
 
 /// What a knot is. Each has its colour, and its words elsewhere: colour is never the only sign.
@@ -73,21 +82,14 @@ impl Eye {
     }
 }
 
-struct Grain {
-    x: f32,
-    speed: f32,
-    strand: f32,
-    out: f32,
-    light: f32,
+pub(crate) struct Grain {
+    pub(crate) x: f32,
+    pub(crate) speed: f32,
+    pub(crate) strand: f32,
+    pub(crate) out: f32,
+    pub(crate) light: f32,
     /// -1 to 1, its own place in a knot.
-    lift: f32,
-}
-
-struct Knot {
-    x: f32,
-    at: [f32; 3],
-    colour: [f32; 3],
-    breath: f32,
+    pub(crate) lift: f32,
 }
 
 pub struct River {
@@ -123,11 +125,11 @@ impl Rng {
     }
 }
 
-fn place(minute: f32) -> f32 {
+pub(crate) fn place(minute: f32) -> f32 {
     minute / DAY * 2.0 * HALF - HALF
 }
 
-fn bed(x: f32) -> [f32; 3] {
+pub(crate) fn bed(x: f32) -> [f32; 3] {
     [x, (x * 0.55).sin() * 0.62 + (x * 1.3 + 1.0).sin() * 0.16, (x * 0.42).cos() * 1.1]
 }
 
@@ -165,7 +167,7 @@ pub fn knot_at(day: &Day, w: usize, h: usize, eye: Eye, x: f32, y: f32) -> Optio
 }
 
 /// The day's flow at a place, between the quarters.
-fn flow_at(flow: &[f32; 96], x: f32) -> f32 {
+pub(crate) fn flow_at(flow: &[f32; 96], x: f32) -> f32 {
     let q = ((x + HALF) / (2.0 * HALF) * 96.0 - 0.5).clamp(0.0, 95.0);
     let (i, f) = (q as usize, q.fract());
     flow[i] + (flow[(i + 1).min(95)] - flow[i]) * f
@@ -221,15 +223,92 @@ impl River {
         }
     }
 
+    fn frame<'a>(&self, stage: &Stage, reach: bool, day: &'a Day, eye: Eye, t: f32) -> Frame<'a> {
+        Frame::new((self.w, self.h), self.share, reach, stage.flight().map(|f| t - f.elapsed), day, eye, t)
+    }
+
+    /// What each grain wants for this picture, one for each, even those not in sight: how the tests and the stills look at
+    /// the light without a window.
+    pub fn wants(&self, stage: &Stage, day: &Day, eye: Eye, t: f32) -> Vec<Want> {
+        let f = self.frame(stage, false, day, eye, t);
+        self.grains.iter().enumerate().map(|(i, g)| self.layers_of(stage, i, self.grains.len(), g, &f)[0].expect("nothing is hidden here")).collect()
+    }
+
+    /// The same, as it is drawn: one layer, or two while Reduce motion cross-fades.
+    pub fn layers(&self, stage: &Stage, day: &Day, eye: Eye, t: f32) -> Vec<[Option<Want>; 2]> {
+        let f = self.frame(stage, false, day, eye, t);
+        self.grains.iter().enumerate().map(|(i, g)| self.layers_of(stage, i, self.grains.len(), g, &f)).collect()
+    }
+
+    /// Where each grain is on the picture and how much light it carries, or `None` when it is out of the picture or
+    /// behind the eye.
+    pub fn on_screen(&self, stage: &Stage, day: &Day, eye: Eye, t: f32) -> Vec<Option<[f32; 3]>> {
+        let f = self.frame(stage, false, day, eye, t);
+        let (w, h) = (self.w as f32, self.h as f32);
+        let shown = |want: Want| {
+            let (px, py, z) = f.lens(want.at);
+            (z >= 0.7 && px >= 1.0 && py >= 1.0 && px < w - 2.0 && py < h - 2.0).then_some([px, py, want.light])
+        };
+        self.grains.iter().enumerate().map(|(i, g)| self.layers_of(stage, i, self.grains.len(), g, &f)[0].and_then(shown)).collect()
+    }
+
+    /// Begin the change to `to`, from wherever the grains are at this moment: at rest that is the scene, in flight it is
+    /// each grain's own place. `seed` makes the flight its own: the same seed is the same flight.
+    pub fn go(&mut self, stage: &mut Stage, to: Scene, day: &Day, eye: Eye, t: f32, seed: u32) {
+        let from = self.source_now(stage, day, eye, t);
+        stage.begin(to, from, seed, false);
+    }
+
+    /// Turn back, at any moment, from where the grains are, to where the last flight began.
+    pub fn back(&mut self, stage: &mut Stage, day: &Day, eye: Eye, t: f32, seed: u32) {
+        let from = self.source_now(stage, day, eye, t);
+        let home = stage.home().clone();
+        stage.begin(home, from, seed, true);
+    }
+
+    fn source_now(&self, stage: &Stage, day: &Day, eye: Eye, t: f32) -> Source {
+        match stage.flight() {
+            Some(_) => Source::Held(self.wants(stage, day, eye, t)),
+            None => Source::Scene(stage.scene().clone()),
+        }
+    }
+
+    /// What grain `i` shows now: its place in the scene, or on its way between two, or both of two while they cross-fade.
+    fn layers_of(&self, stage: &Stage, i: usize, n: usize, g: &Grain, f: &Frame) -> [Option<Want>; 2] {
+        let Some(flight) = stage.flight() else { return [stage.scene().want(i, n, g, f), None] };
+        let held = match &flight.from {
+            Source::Held(h) if h.len() != n => return [stage.scene().want(i, n, g, f), None],
+            Source::Held(h) => Some(h[i]),
+            Source::Scene(_) => None,
+        };
+        let from = || match &flight.from {
+            Source::Scene(s) => s.want(i, n, g, f),
+            Source::Held(_) => held,
+        };
+        let to = || stage.scene().want(i, n, g, f);
+        let p = flight.progress();
+        if stage.reduce_motion() {
+            return [from().map(|w| w.lit(1.0 - p)), to().map(|w| w.lit(p)).filter(|_| p > 0.0)];
+        }
+        let q = change_local(p, i, flight.seed);
+        let (Some(a), Some(b)) = (from(), to()) else { return [None, None] };
+        [Some(if q <= 0.0 { a } else if q >= 1.0 { b } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f) }), None]
+    }
+
     pub fn size(&self) -> (usize, usize) {
         (self.w, self.h)
     }
 
     /// Draw the day at `seconds` into `out`, four bytes a pixel, red first, all of it opaque.
     pub fn draw(&mut self, day: &Day, eye: Eye, seconds: f32, out: &mut [u8]) {
+        self.draw_scene(&Stage::new(Scene::river()), day, eye, seconds, out);
+    }
+
+    /// The same, for whatever shape the light has now, or is changing to or from: [`Stage`] says which.
+    pub fn draw_scene(&mut self, stage: &Stage, day: &Day, eye: Eye, seconds: f32, out: &mut [u8]) {
         assert_eq!(out.len(), self.w * self.h * 4);
         self.wipe();
-        self.scatter(day, eye, seconds);
+        self.scatter(stage, day, eye, seconds);
         self.glow();
         self.develop(out);
     }
@@ -248,91 +327,44 @@ impl River {
         self.soft.fill([0.0; 4]);
     }
 
-    fn scatter(&mut self, day: &Day, eye: Eye, t: f32) {
+    fn scatter(&mut self, stage: &Stage, day: &Day, eye: Eye, t: f32) {
+        let frame = self.frame(stage, stage.is_river_at_rest(), day, eye, t);
+        let grains = std::mem::take(&mut self.grains);
+        for (i, g) in grains.iter().enumerate() {
+            for want in self.layers_of(stage, i, grains.len(), g, &frame).into_iter().flatten() {
+                self.plot(&want, &frame);
+            }
+        }
+        self.grains = grains;
+    }
+
+    /// One grain's light on the picture: where the lens puts it, how far out of focus, and what it adds to the glow.
+    fn plot(&mut self, want: &Want, f: &Frame) {
         let (w, h) = (self.w as f32, self.h as f32);
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
-        let centre = bed(place(eye.at));
-        let (sy, cy) = eye.yaw.sin_cos();
-        let (sp, cp) = eye.pitch.sin_cos();
-        let lens = h * 1.05;
-        let now = place(day.now);
-        let knot = |m: &Moment| {
-            let x = place(m.at);
-            Knot { x, at: bed(x), colour: m.kind.colour(), breath: if m.waits { 1.0 + 0.45 * (t * 1.9).sin() } else { 1.0 } }
-        };
-        let knots: Vec<Knot> = day.moments.iter().map(knot).collect();
-        for g in &self.grains {
-            let x = (g.x + g.speed * t + HALF).rem_euclid(2.0 * HALF) - HALF;
-            if (x - centre[0]).abs() > REACH {
-                continue;
+        let (px, py, z) = f.lens(want.at);
+        if z < 0.7 {
+            return;
+        }
+        if px < 1.0 || py < 1.0 || px >= w - 2.0 || py >= h - 2.0 {
+            return;
+        }
+        // How far out of focus, and the haze of distance.
+        let off = z - f.eye.distance;
+        let blur = (off.abs() * 0.52 - 0.25).clamp(0.0, 1.0);
+        let l = want.light * (-off.max(0.0) * 0.10).exp() * (5.2 / z).min(2.4);
+        let c = [want.colour[0] * l, want.colour[1] * l, want.colour[2] * l, 0.0];
+        if blur < 1.0 {
+            splat(&mut self.sharp, self.w, px, py, c, 1.0 - blur);
+            let (x, y) = (px as usize, py as usize);
+            for (x, y) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
+                self.busy[(y / 4) * qw + x / 4] = true;
             }
-            let flow = flow_at(&day.flow, x);
-            let past = 1.0 / (1.0 + ((x - now) * 9.0).exp());
-            let mut p = bed(x);
-            let wide = g.out * (0.36 + flow * 0.87);
-            let (s, c) = (g.strand + x * 0.9 + t * 0.10).sin_cos();
-            p[1] += s * wide * 0.62;
-            p[2] += c * wide;
-            // Water: deep blue in the outer strands, pale in the middle.
-            let mid = 1.0 - g.out;
-            let mut colour = [0.10 + mid * 0.36, 0.34 + mid * 0.40, 0.78 + mid * 0.22];
-            // A quiet hour is a thin stream that can be seen, and still far from a busy one.
-            let mut light = g.light * self.share * (0.42 + flow * 0.80) * (0.22 + past * 0.78);
-            // At now the river is gold for a moment.
-            let here = (-((x - now) * 2.6).powi(2)).exp();
-            colour = mix(colour, [1.0, 0.76, 0.40], here * 0.85);
-            light *= 1.0 + here * 1.6;
-            for k in &knots {
-                let d = x - k.x;
-                if d.abs() > 0.42 {
-                    continue;
-                }
-                let pull = (-(d * 5.2).powi(2)).exp();
-                // A bright heart, and two thin rings turning around it.
-                let (s, c) = (g.strand * 5.0 + g.x * 61.0 + t * (0.5 + g.speed)).sin_cos();
-                let lift = g.lift;
-                let to = if lift.abs() < 0.45 {
-                    let small = lift * lift * 0.42;
-                    [c * small, s * small, (g.x * 173.0).sin() * small]
-                } else {
-                    let size = 0.20 + g.speed * 0.16;
-                    let tilt = if lift > 0.0 { 0.42 } else { -0.95 };
-                    [c * size, s * size * tilt, s * size]
-                };
-                p = mix(p, [k.at[0] + to[0], k.at[1] + to[1], k.at[2] + to[2]], pull);
-                colour = mix(colour, k.colour, pull);
-                let ahead = 0.45 + past * 0.55;
-                light = light * (1.0 - pull) + pull * self.share * k.breath * ahead * (0.34 + g.light * 0.8);
-            }
-            let (dx, dy, dz) = (p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]);
-            let (rx, rz) = (dx * cy - dz * sy, dx * sy + dz * cy);
-            let (ry, rz) = (dy * cp - rz * sp, dy * sp + rz * cp);
-            let z = rz + eye.distance;
-            if z < 0.7 {
-                continue;
-            }
-            let k = lens / z;
-            let (px, py) = (w * 0.5 + rx * k, h * 0.42 - ry * k);
-            if px < 1.0 || py < 1.0 || px >= w - 2.0 || py >= h - 2.0 {
-                continue;
-            }
-            // How far out of focus, and the haze of distance.
-            let off = z - eye.distance;
-            let blur = (off.abs() * 0.52 - 0.25).clamp(0.0, 1.0);
-            let l = light * (-off.max(0.0) * 0.10).exp() * (5.2 / z).min(2.4);
-            let c = [colour[0] * l, colour[1] * l, colour[2] * l, 0.0];
-            if blur < 1.0 {
-                splat(&mut self.sharp, self.w, px, py, c, 1.0 - blur);
-                let (x, y) = (px as usize, py as usize);
-                for (x, y) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
-                    self.busy[(y / 4) * qw + x / 4] = true;
-                }
-            }
-            // The same light over sixteen times the area.
-            let (qx, qy) = (px * 0.25, py * 0.25);
-            if qx + 2.0 < qw as f32 && qy + 2.0 < qh as f32 {
-                splat(&mut self.soft, qw, qx, qy, c, 0.15 + blur * 0.12);
-            }
+        }
+        // The same light over sixteen times the area.
+        let (qx, qy) = (px * 0.25, py * 0.25);
+        if qx + 2.0 < qw as f32 && qy + 2.0 < qh as f32 {
+            splat(&mut self.soft, qw, qx, qy, c, 0.15 + blur * 0.12 + want.halo);
         }
     }
 
@@ -439,7 +471,7 @@ fn tone(shade: &[f32], v: f32) -> f32 {
     shade[((v * ((LEVELS * LEVELS) as f32 / TOP)).sqrt() as usize).min(LEVELS)]
 }
 
-fn mix(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] {
+pub(crate) fn mix(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
 }
 
