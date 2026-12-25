@@ -51,6 +51,23 @@ pub mod method {
     /// "Has anything changed here?", in two numbers. Takes no parameters. See
     /// [`super::CalendarRevision`].
     pub const REVISION: &str = "calendar.revision";
+    /// What [`method::EVENTS`] leaves out without a word, counted. Takes no parameters. See
+    /// [`super::CalendarGaps`].
+    pub const GAPS: &str = "calendar.gaps";
+}
+
+/// The answer to [`method::GAPS`]: what a listing of the calendar does not show.
+///
+/// `calendar.events` skips a file it cannot read, and lists an event that repeats once, where it began. A reader that says
+/// "nothing on Tuesday" or "you are free" from that listing says it of a calendar that is not the whole one. Both are counted
+/// over **every** file of the store, not only those in a range: a weekly event that began last year is not in this month's
+/// listing at all. A calendar with a zero in both is whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarGaps {
+    /// Files of the store that could not be read as an event.
+    pub unreadable: u64,
+    /// Events that carry a recurrence rule, which the listing does not work out into their days.
+    pub repeating: u64,
 }
 
 /// The answer to [`method::REVISION`]: what the store is at, in two numbers.

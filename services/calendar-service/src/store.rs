@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
 use yantrik_ipc_contracts::calendar::{
-    parse_stamp, CalendarEvent, CalendarRevision, CreateEventParams, EventsParams,
+    parse_stamp, CalendarEvent, CalendarGaps, CalendarRevision, CreateEventParams, EventsParams,
     UpdateEventParams, UpsertRemoteEventParams, DEFAULT_REMINDER_MINUTES, MAX_REMINDER_MINUTES,
 };
 use yantrik_ipc_contracts::email::ServiceError;
@@ -162,6 +162,33 @@ impl EventStore {
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
             .filter_map(|p| self.read_event(&p))
             .collect()
+    }
+
+    /// What a listing leaves out: files that could not be read, and events that repeat (see [`CalendarGaps`]). Over every file of
+    /// the store, whatever the range. A directory that cannot be read is not counted as empty: it is unreadable as a whole.
+    pub fn gaps(&self) -> Result<CalendarGaps, ServiceError> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CalendarGaps::default()),
+            Err(e) => return Err(failed(format!("Cannot read calendar dir: {e}"))),
+        };
+        let mut gaps = CalendarGaps::default();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                gaps.unreadable += 1;
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            match self.read_event(&path) {
+                None => gaps.unreadable += 1,
+                Some(event) if event.recurrence.is_some() => gaps.repeating += 1,
+                Some(_) => {}
+            }
+        }
+        Ok(gaps)
     }
 
     /// What the store is at: how many events it holds, and the newest modification time under it.

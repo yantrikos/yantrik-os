@@ -273,6 +273,17 @@ export component ChatMessage inherits Rectangle {
                     }
                 }
 
+                // The answer to a question the desktop read at once (#1987): its one button asks the mind instead, the way a
+                // reminder's line does (the same press, `say:ask`). Gone the moment anything is put after it.
+                if root.data.run == "say:asked" && !root.data.is-streaming && root.is-last : HorizontalLayout {
+                    alignment: start;
+                    padding-top: Theme.sp-1;
+                    ChatPill {
+                        label: "Ask the Mind instead";
+                        clicked => { root.open-run("say:ask"); }
+                    }
+                }
+
                 for block[i] in root.data.blocks : VerticalLayout {
                     // A line of the reply's timeline: thinking, a step, a question, or a call its
                     // own text told ("tool", in a reply from before the timeline).
