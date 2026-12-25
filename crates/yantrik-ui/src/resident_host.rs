@@ -21,7 +21,7 @@ use yantrik_river::record::{build, Built, Guard, Records, Source};
 /// How often the shell looks. What it writes, and how often, is the host's rule (a changed day, every 30 s at most).
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 
-/// The running Resident the shell started, if any: so switching it off can end it. Cleared by the reaper when the child
+/// The running Residents the shell started, if any: so switching it off can end them. Cleared by the reaper when the child
 /// exits (`exited`), so the number is never one that has been given to another process.
 static RUNNING: Slot = Slot::new();
 
@@ -116,8 +116,8 @@ pub fn attach(child: &mut Child) {
 /// The switch in Settings changed. Off ends a running Resident; the launcher list is read again either way.
 pub fn switched(on: bool) {
     if !on {
-        // Only the Resident this shell started and has not seen exit (`exited` clears it).
-        if let Some(pid) = RUNNING.take() {
+        // Only the Residents this shell started and has not seen exit (`exited` clears each): two starts at once are both ended.
+        for pid in RUNNING.take() {
             // SAFETY: a signal to a process the shell itself started, whose number it has not yet seen released.
             unsafe { libc::kill(pid as i32, libc::SIGTERM) };
         }

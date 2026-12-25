@@ -521,3 +521,44 @@ fn a_part_of_the_window_gaining_or_losing_the_keyboard_counts_inside_and_a_key_p
     m.key("left", false);
     assert_eq!(m.pace(), Pace::Moving, "a key can only come to a window that has the keyboard");
 }
+
+// ── round 3, C2 and C3: the app's own word that Private mode is on ──
+
+#[test]
+fn while_its_own_signal_says_private_it_takes_no_day_and_the_shell_cannot_undo_that() {
+    let (mut m, _) = live();
+    m.privacy(true);
+    assert_eq!(m.link(), Link::Private);
+    assert!(m.day().moments.is_empty() && m.list().is_empty());
+    m.heard(Heard::Day(frame(6, 700.0, &[(540.0, Kind::Meeting, false, "Therapy")])));
+    assert_eq!(m.link(), Link::Private, "a day came while the app itself says Private mode is on");
+    assert!(m.day().moments.is_empty() && m.list().is_empty() && m.words().sentence.contains("Private mode"));
+    m.heard(Heard::Live);
+    m.heard(Heard::Day(frame(7, 700.0, &[(540.0, Kind::Meeting, false, "Therapy")])));
+    assert_eq!(m.link(), Link::Private, "even the shell's `live` does not outvote the app's own signal");
+    assert!(m.day().moments.is_empty());
+}
+
+#[test]
+fn private_on_and_off_within_a_blink_does_not_leave_it_on_private_mode_is_on() {
+    // The shell looks every five seconds: it never saw it. Only the app's own signal came, on and then off.
+    let (mut m, _) = live();
+    m.privacy(true);
+    m.privacy(false);
+    assert_ne!(m.link(), Link::Private, "it falls back to its own signal");
+    assert_eq!(m.link(), Link::Waiting, "and waits for the desktop to send the day again");
+    assert_eq!(m.words().sentence, "Waiting for the desktop to send your day.");
+    m.heard(Heard::Day(frame(8, 700.0, &[(540.0, Kind::Meeting, false, "Standup")])));
+    assert_eq!(m.link(), Link::Live);
+}
+
+#[test]
+fn when_the_shell_said_private_the_end_is_its_live_and_the_apps_own_signal_alone_does_not_end_it() {
+    let (mut m, _) = live();
+    m.heard(Heard::Private);
+    m.privacy(true);
+    m.privacy(false);
+    assert_eq!(m.link(), Link::Private, "the shell has not said live");
+    m.heard(Heard::Live);
+    assert_eq!(m.link(), Link::Waiting);
+}

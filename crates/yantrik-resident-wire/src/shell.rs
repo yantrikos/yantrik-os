@@ -3,7 +3,7 @@
 //! else about the day.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use yantrik_river::record::{EventRec, Guard, MadeRec, Origin, PromiseRec, Source};
 
@@ -49,25 +49,32 @@ pub fn gets_the_day(resolved: &Path, installed: &Path, switch_on: bool, by_perso
     no_pipe_because(resolved, installed, switch_on, by_person).is_none()
 }
 
-/// The pid of the Resident the shell started and still has, so that switching it off ends that one and no other.
-/// Cleared by the one who reaps it, so a number that has been given to another process is never signalled.
+/// The pids of the Residents the shell started and still has (two starts at once are two), so that switching it off ends
+/// those and no other. Cleared by the one who reaps each, so a number that has been given to another process is never
+/// signalled.
 #[derive(Default)]
-pub struct Slot(AtomicU32);
+pub struct Slot(Mutex<Vec<u32>>);
 
 impl Slot {
     pub const fn new() -> Slot {
-        Slot(AtomicU32::new(0))
+        Slot(Mutex::new(Vec::new()))
+    }
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<u32>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn set(&self, pid: u32) {
-        self.0.store(pid, Ordering::SeqCst);
+        let mut held = self.held();
+        if pid != 0 && !held.contains(&pid) {
+            held.push(pid);
+        }
     }
-    /// `pid` exited: forget it, but only if it is still the one held.
+    /// `pid` exited: forget it, and only it.
     pub fn clear(&self, pid: u32) {
-        let _ = self.0.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+        self.held().retain(|p| *p != pid);
     }
-    /// The pid to end, once.
-    pub fn take(&self) -> Option<u32> {
-        Some(self.0.swap(0, Ordering::SeqCst)).filter(|p| *p != 0)
+    /// Every pid to end, once.
+    pub fn take(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.held())
     }
 }
 

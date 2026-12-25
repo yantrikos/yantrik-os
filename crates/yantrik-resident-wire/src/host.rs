@@ -103,7 +103,7 @@ impl Host {
     /// Locked: nothing is written, and the next open day is written at once. Private: one line that says so, at
     /// once, and nothing else until it is off; what was handed out is forgotten. The end of Private mode is a line of
     /// its own (`live`) before the first day after it: the app takes no day until it has heard it. Open: the first day
-    /// at once, then a changed day at most every [`EVERY_SECONDS`].
+    /// at once, then a changed day at most every [`EVERY_SECONDS`], and an unchanged day again after as long (an app that hid its day for a Private mode the shell never saw shows it again).
     pub fn lines(&mut self, now: u64, guard: Guard, built: &Built, openable: &dyn Fn(Origin) -> bool) -> Vec<String> {
         match guard {
             Guard::Locked => {
@@ -124,7 +124,7 @@ impl Host {
                 let (mut line, mut origins) = day_line(built, openable);
                 line.calm = self.calm.then_some(true);
                 let body = encode(&line);
-                if self.mode == Some(Mode::Open) && (body == self.last_body || now.saturating_sub(self.last_at) < EVERY_SECONDS) {
+                if self.mode == Some(Mode::Open) && now.saturating_sub(self.last_at) < EVERY_SECONDS {
                     return Vec::new();
                 }
                 self.seq += 1;

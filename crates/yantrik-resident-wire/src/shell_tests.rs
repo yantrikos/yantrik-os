@@ -44,20 +44,36 @@ fn a_program_of_the_persons_own_with_the_installed_name_is_given_nothing() {
 }
 
 #[test]
-fn a_guard_for_a_running_resident_forgets_only_its_own_number() {
+fn a_guard_for_running_residents_forgets_only_their_own_numbers() {
     let slot = Slot::new();
-    assert_eq!(slot.take(), None);
+    assert!(slot.take().is_empty());
     slot.set(41);
     slot.clear(40);
-    assert_eq!(slot.take(), Some(41), "another's exit does not clear ours, and ours is ended only by taking it");
-    assert_eq!(slot.take(), None, "taken once");
+    assert_eq!(slot.take(), vec![41], "another's exit does not clear ours, and ours is ended only by taking it");
+    assert!(slot.take().is_empty(), "taken once");
     slot.set(7);
     slot.clear(7);
-    assert_eq!(slot.take(), None, "it exited: switching off signals nobody");
+    assert!(slot.take().is_empty(), "it exited: switching off signals nobody");
     slot.set(9);
     slot.set(10);
     slot.clear(9);
-    assert_eq!(slot.take(), Some(10), "a late exit of the first does not clear the second");
+    assert_eq!(slot.take(), vec![10], "a late exit of the first does not clear the second");
+}
+
+#[test]
+fn two_starts_at_once_are_both_held_and_switching_off_ends_both() {
+    let slot = Slot::new();
+    slot.set(21);
+    slot.set(22);
+    slot.set(22);
+    let mut both = slot.take();
+    both.sort_unstable();
+    assert_eq!(both, vec![21, 22], "each once");
+    assert!(slot.take().is_empty());
+    slot.set(31);
+    slot.set(32);
+    slot.clear(31);
+    assert_eq!(slot.take(), vec![32], "one exits, the other is still ours");
 }
 
 #[test]

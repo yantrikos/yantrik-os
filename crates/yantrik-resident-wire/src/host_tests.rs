@@ -38,7 +38,7 @@ fn nothing_about_the_records_goes_in_only_their_sentences() {
 }
 
 #[test]
-fn a_changed_day_waits_for_thirty_seconds_and_an_unchanged_one_is_never_written_again() {
+fn a_day_waits_for_thirty_seconds_and_an_unchanged_one_is_written_again_after_them() {
     let mut h = Host::new();
     let b = build(&recs(), 600.0, Guard::Open);
     assert!(h.offer(100, Guard::Open, &b).is_some());
@@ -48,7 +48,11 @@ fn a_changed_day_waits_for_thirty_seconds_and_an_unchanged_one_is_never_written_
     let b2 = build(&r2, 601.0, Guard::Open);
     assert!(h.offer(100 + EVERY_SECONDS - 1, Guard::Open, &b2).is_none(), "changed, but too soon");
     assert!(h.offer(100 + EVERY_SECONDS, Guard::Open, &b2).is_some());
-    assert!(h.offer(100 + 10 * EVERY_SECONDS, Guard::Open, &b2).is_none(), "and then it is the same again");
+    assert!(h.offer(100 + EVERY_SECONDS + 1, Guard::Open, &b2).is_none(), "unchanged, and just written");
+    assert!(
+        h.offer(100 + 2 * EVERY_SECONDS, Guard::Open, &b2).is_some(),
+        "the same day is written again every thirty seconds, so an app that dropped or hid it (Private mode that came and went between two looks) shows it again"
+    );
 }
 
 #[test]
@@ -312,4 +316,22 @@ fn a_name_and_a_more_are_held_to_a_line_and_two_hundred_characters() {
     for t in [&f.names[0], &f.more[0]] {
         assert!(t.chars().count() <= 200 && !t.chars().any(char::is_control), "{t:?}");
     }
+}
+
+#[test]
+fn live_follows_every_end_of_private_the_shell_sees_even_through_the_lock_screen() {
+    let b = |g| build(&recs(), 600.0, g);
+    let mut h = Host::new();
+    h.offer(0, Guard::Open, &b(Guard::Open)).unwrap();
+    assert_eq!(heard(&h.offer(1, Guard::Private, &b(Guard::Private)).unwrap()), Heard::Private);
+    assert!(h.lines(2, Guard::Locked, &b(Guard::Locked), &|_| true).is_empty(), "locked: nothing is written");
+    let after = h.lines(3, Guard::Open, &b(Guard::Open), &|_| true);
+    assert_eq!(after.len(), 2, "live, then the day: {after:?}");
+    assert_eq!(heard(&after[0]), Heard::Live);
+    assert!(matches!(heard(&after[1]), Heard::Day(_)));
+    // And again for a second Private after that, however soon.
+    assert_eq!(heard(&h.offer(4, Guard::Private, &b(Guard::Private)).unwrap()), Heard::Private);
+    let again = h.lines(5, Guard::Open, &b(Guard::Open), &|_| true);
+    assert_eq!(again.len(), 2);
+    assert_eq!(heard(&again[0]), Heard::Live);
 }

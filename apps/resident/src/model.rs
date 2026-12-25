@@ -109,6 +109,8 @@ pub struct Model {
     focus_seen: bool,
     /// The shell said Private mode is on and has not said it is over: no day is taken.
     awaiting_live: bool,
+    /// The app's own signal says Private mode is on (the framework's word): no day is taken, whatever the shell says.
+    own_private: bool,
     out: Outbox,
     began: Instant,
     idle: f32,
@@ -146,6 +148,7 @@ impl Model {
             focus_in: 0,
             focus_seen: false,
             awaiting_live: false,
+            own_private: false,
             out: Outbox::new(),
             began: Instant::now(),
             idle: 0.0,
@@ -221,10 +224,10 @@ impl Model {
 
     pub fn heard(&mut self, h: Heard) {
         match h {
-            Heard::Day(_) if self.awaiting_live => self.notice = Dropped::AfterPrivate.words().to_string(),
+            Heard::Day(_) if self.awaiting_live || self.own_private => self.notice = Dropped::AfterPrivate.words().to_string(),
             Heard::Live => {
                 self.awaiting_live = false;
-                if self.link == Link::Private {
+                if self.link == Link::Private && !self.own_private {
                     self.link = Link::Waiting;
                 }
             }
@@ -249,6 +252,19 @@ impl Model {
             Heard::Closed => self.link = Link::Closed,
         }
         self.dirty = true;
+    }
+
+    /// The app's own signal that Private mode began (`true`) or ended. While it is on no day is taken. When it ends and the
+    /// shell never said Private (it looks only every few seconds), the app falls back to its own signal: it waits for the day
+    /// and does not stay on "Private mode is on". When the shell did say it, the shell's `live` ends it.
+    pub fn privacy(&mut self, on: bool) {
+        self.own_private = on;
+        if on {
+            self.hide();
+        } else if self.link == Link::Private && !self.awaiting_live {
+            self.link = Link::Waiting;
+            self.dirty = true;
+        }
     }
 
     /// Nothing of the person is kept: not the day, not a chosen knot, not a sentence.

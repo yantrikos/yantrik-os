@@ -63,10 +63,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
         Command::Focus(on) => m.focus(on),
         Command::Private(on) => {
             // The shell writes its own line; this only makes sure nothing waits for it.
-            if on {
-                m.hide();
-                fx.changed(PART_LIST);
-            }
+            m.privacy(on);
+            fx.changed(PART_LIST);
         }
         Command::Tick => {
             let now = fx.now();
