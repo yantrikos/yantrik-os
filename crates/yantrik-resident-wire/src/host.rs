@@ -220,7 +220,7 @@ fn day_line(built: &Built, openable: &dyn Fn(Origin) -> bool) -> (Line, Vec<Opti
         .enumerate()
         .map(|(n, i)| {
             let m = &built.day.moments[*i];
-            KnotLine { at: m.at, kind: kind_word(m.kind).into(), waits: m.waits, line: tidy(&built.lines[*i], MAX_LINE_CHARS), open: n as u32, openable: openable(built.origins[*i]) }
+            KnotLine { at: m.at, kind: kind_word(m.kind).into(), waits: m.waits, line: tidy(&built.lines[*i], MAX_LINE_CHARS), name: built.notes[*i].name.clone(), end: built.notes[*i].end, more: built.notes[*i].more.clone(), open: n as u32, openable: openable(built.origins[*i]) }
         })
         .collect();
     let origins = keep.iter().map(|i| openable(built.origins[*i]).then_some(built.origins[*i])).collect();

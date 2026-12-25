@@ -180,16 +180,12 @@ pub fn promise_rec(title: &str, due_unix: f64, midnight: f64, inferred: bool) ->
     (0.0..86_400.0).contains(&into).then(|| PromiseRec { text: title.to_string(), due: (into / 60.0) as f32, done: false })
 }
 
-/// A receipt done today, in the receipt's own words: the app, what it did, and the object's label.
-pub fn made_rec(app: &str, action: &str, label: &str, unix: u64, midnight: u64) -> Option<MadeRec> {
+/// A receipt done today, said as a sentence (`said::say`): what was done, and who did it when a mind did.
+pub fn made_rec(act: &crate::said::Act, unix: u64, midnight: u64) -> Option<MadeRec> {
     let into = unix.checked_sub(midnight)?;
     if into >= 86_400 {
         return None;
     }
-    let mut app_name = app.replace(['_', '-'], " ");
-    if let Some(c) = app_name.get_mut(..1) {
-        c.make_ascii_uppercase();
-    }
-    let what = if label.trim().is_empty() { format!("{app_name}: {}", action.replace('_', " ")) } else { format!("{app_name}: {}, {}", action.replace('_', " "), label.trim()) };
-    Some(MadeRec { what, at: (into / 60) as f32 })
+    let said = crate::said::say(act);
+    Some(MadeRec { what: said.what, at: (into / 60) as f32, group: said.group, many: said.many, label: act.label.trim().to_string() })
 }

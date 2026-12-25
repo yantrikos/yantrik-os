@@ -1,0 +1,71 @@
+use crate::said::{maker, say, Act};
+use crate::shell::made_rec;
+
+fn act<'a>(app: &'a str, action: &'a str, label: &'a str, agent: &'a str) -> Act<'a> {
+    Act { app, action, label, agent, companion: false }
+}
+
+#[test]
+fn what_was_done_is_a_sentence_not_an_action_name() {
+    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "")).what, "Stand-up was added to your calendar.");
+    assert_eq!(say(&act("notes", "new_note", "Shopping list", "")).what, "The note Shopping list was made.");
+    assert_eq!(say(&act("notes", "append", "Shopping list", "")).what, "The note Shopping list was changed.");
+    assert_eq!(say(&act("files", "create_file", "river-test.txt", "")).what, "river-test.txt was made.");
+}
+
+#[test]
+fn when_a_mind_did_it_the_sentence_says_who() {
+    assert_eq!(say(&act("calendar", "add_event", "Stand-up", "pi:c-7f3a91")).what, "Pi added Stand-up to your calendar.");
+    assert_eq!(say(&act("files", "create_file", "river-test.txt", "pi:c-7f3a91")).what, "Pi made river-test.txt.");
+    let companion = Act { companion: true, ..act("notes", "new_note", "Plan", "") };
+    assert_eq!(say(&companion).what, "The companion made the note Plan.");
+}
+
+#[test]
+fn an_act_with_no_sentence_of_its_own_is_something_changed_in_the_app() {
+    assert_eq!(say(&act("shell", "set_theme", "", "")).what, "Something was changed in Shell.");
+    assert_eq!(say(&act("my_app", "frobnicate", "", "pi:x")).what, "Pi changed something in My app.");
+    for a in ["set_theme", "frobnicate"] {
+        assert!(!say(&act("shell", a, "", "")).what.contains(a), "never an action's name");
+    }
+}
+
+#[test]
+fn an_object_with_no_name_is_a_bare_noun() {
+    assert_eq!(say(&act("calendar", "add_event", "", "")).what, "An event was added to your calendar.");
+    assert_eq!(say(&act("calendar", "add_event", "", "pi:x")).what, "Pi added an event to your calendar.");
+    assert_eq!(say(&act("email", "compose", "", "")).what, "A draft was written.");
+}
+
+#[test]
+fn several_have_their_own_sentence_and_a_group_that_keeps_makers_and_kinds_apart() {
+    let a = say(&act("calendar", "add_event", "A", ""));
+    assert_eq!(a.many, "{N} things were added to your calendar.");
+    let b = say(&act("calendar", "add_event", "A", "pi:x"));
+    assert_eq!(b.many, "Pi added {n} things to your calendar.");
+    assert_ne!(a.group, b.group, "the person's and Pi's are not one knot");
+    assert_ne!(a.group, say(&act("calendar", "delete_event", "A", "")).group);
+    assert_ne!(b.group, say(&act("calendar", "add_event", "A", "hermes:y")).group);
+    assert_eq!(a.group, say(&act("calendar", "create_event", "B", "")).group, "the same kind of act");
+}
+
+#[test]
+fn a_makers_name_is_a_clean_word() {
+    assert_eq!(maker("pi:c-7f3a91", false).as_deref(), Some("Pi"));
+    assert_eq!(maker("", false), None);
+    assert_eq!(maker("", true).as_deref(), Some("The companion"));
+    assert_eq!(maker("a b\nc<>:x", false).as_deref(), Some("Abc"));
+    assert!(maker(&"x".repeat(100), false).unwrap().chars().count() <= 24);
+}
+
+#[test]
+fn a_receipt_made_today_carries_its_sentence_and_its_object() {
+    let midnight = 1_000_000;
+    let m = made_rec(&act("calendar", "add_event", "Dentist", ""), midnight + 630 * 60, midnight).unwrap();
+    assert_eq!(m.what, "Dentist was added to your calendar.");
+    assert_eq!(m.at, 630.0);
+    assert_eq!(m.label, "Dentist");
+    assert!(!m.group.is_empty() && m.many.contains("{N}"));
+    assert!(made_rec(&act("a", "b", "", ""), midnight - 1, midnight).is_none());
+    assert!(made_rec(&act("a", "b", "", ""), midnight + 86_400, midnight).is_none());
+}

@@ -162,7 +162,9 @@ fn records(now: &chrono::DateTime<Local>) -> Records {
         if r.state != crate::receipts::State::Done {
             return None;
         }
-        shell::made_rec(&r.app, &r.action, r.object.as_ref().map_or("", |o| o.label.as_str()), r.unix, since)
+        // Said as a sentence, with who did it when a mind did; never an action's name (`yantrik_resident_wire::said`).
+        let act = yantrik_resident_wire::said::Act { app: &r.app, action: &r.action, label: r.object.as_ref().map_or("", |o| o.label.as_str()), agent: &r.agent, companion: r.companion };
+        shell::made_rec(&act, r.unix, since)
     });
     // Mail judged worth the person's time (#1828) is not on main: the place is left, and none is drawn.
     Records { events, promises, mail: Source::Read(vec![]), made }

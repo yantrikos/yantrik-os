@@ -11,6 +11,7 @@
 
 pub mod host;
 pub mod reader;
+pub mod said;
 pub mod shell;
 mod wire;
 
@@ -29,5 +30,7 @@ mod host_tests;
 mod reader_tests;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod said_tests;
 #[cfg(test)]
 mod glue_tests;

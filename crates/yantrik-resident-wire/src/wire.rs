@@ -31,6 +31,15 @@ pub(crate) struct KnotLine {
     pub waits: bool,
     pub line: String,
     pub open: u32,
+    /// Its short name, for the picture ("Demo for the team").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// When it ends, for an event with hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<f32>,
+    /// Said only when it is chosen: each of several, by name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub more: String,
     /// The shell can open the real thing behind it. Said only when it cannot.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub openable: bool,

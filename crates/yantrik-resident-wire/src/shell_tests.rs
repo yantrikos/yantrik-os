@@ -122,16 +122,6 @@ fn a_promise_with_a_due_time_today_is_a_knot_that_is_not_done() {
 }
 
 #[test]
-fn a_receipt_that_is_done_today_is_made_and_its_words_come_from_the_receipt() {
-    let midnight = 1_000_000;
-    let m = made_rec("Calendar", "create_event", "Dentist", midnight + 630 * 60, midnight).unwrap();
-    assert_eq!(m, MadeRec { what: "Calendar: create event, Dentist".into(), at: 630.0, ..MadeRec::default() });
-    let bare = made_rec("notes", "append_note", "", midnight + 60, midnight).unwrap();
-    assert_eq!(bare.what, "Notes: append note");
-    assert_eq!(made_rec("a", "b", "", midnight - 1, midnight), None);
-}
-
-#[test]
 fn only_what_has_a_real_place_to_open_is_openable() {
     assert_eq!(opens(Origin::Event(0)), Some(Opens::Calendar));
     assert_eq!(opens(Origin::Promise(3)), Some(Opens::Notes));

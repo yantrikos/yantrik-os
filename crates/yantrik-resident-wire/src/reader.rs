@@ -1,6 +1,7 @@
 //! The app's half: one line at a time from the standard input, bounded, and nothing believed that is not in shape.
 
 use std::io::{BufRead, BufReader, Read};
+use yantrik_river::record::{tidy, MAX_LINE_CHARS};
 use yantrik_river::{Day, Moment};
 
 use crate::wire::{kind_of, Line};
@@ -12,6 +13,10 @@ pub struct Frame {
     pub seq: u64,
     pub day: Day,
     pub lines: Vec<String>,
+    /// For each knot: its short name, when it ends, and what is said when it is chosen.
+    pub names: Vec<String>,
+    pub ends: Vec<Option<f32>>,
+    pub more: Vec<String>,
     pub opens: Vec<u32>,
     /// For each knot: the shell can open the real thing behind it.
     pub openable: Vec<bool>,
@@ -29,6 +34,9 @@ impl PartialEq for Frame {
             && self.day.flow == o.day.flow
             && moments(self) == moments(o)
             && self.lines == o.lines
+            && self.names == o.names
+            && self.ends == o.ends
+            && self.more == o.more
             && self.opens == o.opens
             && self.openable == o.openable
             && self.unreadable == o.unreadable
@@ -199,6 +207,9 @@ impl<R: Read> Reader<R> {
             seq,
             day: Day { now, flow: quarters, moments },
             lines: knots.iter().map(|k| k.line.clone()).collect(),
+            names: knots.iter().map(|k| tidy(&k.name, MAX_LINE_CHARS)).collect(),
+            ends: knots.iter().map(|k| k.end.filter(|e| minute(*e))).collect(),
+            more: knots.iter().map(|k| tidy(&k.more, MAX_LINE_CHARS)).collect(),
             opens: knots.iter().map(|k| k.open).collect(),
             openable: knots.iter().map(|k| k.openable).collect(),
             unreadable,

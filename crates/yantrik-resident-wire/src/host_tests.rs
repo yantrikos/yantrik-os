@@ -22,7 +22,7 @@ fn the_first_day_is_written_at_once_and_reads_back_as_sentences() {
     let line = h.offer(0, Guard::Open, &build(&recs(), 600.0, Guard::Open)).expect("the first one is written");
     assert!(!line.contains('\n') && line.len() <= MAX_LINE);
     let Heard::Day(f) = heard(&line) else { panic!("a day") };
-    assert_eq!(f.lines, vec!["Send the plan, due 08:20, still waiting.", "Standup, 09:00 to 09:15.", "10:30. Added the dentist"]);
+    assert_eq!(f.lines, vec!["Send the plan, due 08:20, still waiting.", "Standup, 09:00 to 09:15.", "Added the dentist"]);
     assert_eq!(f.opens.len(), 3);
     assert_eq!(f.day.now, 600.0);
     assert_eq!(f.day.moments[0].waits, true);
@@ -286,4 +286,30 @@ fn what_the_app_writes_is_at_most_200_characters_a_line_and_five_lines_a_second(
     assert_eq!(o.send("open 1 3\n".into(), 999), None);
     assert!(o.send("open 1 3\n".into(), 1001).is_some(), "a second after the first, there is room again");
     assert_eq!(o.send("open 1 3\n".into(), 1001), None, "and the second is full again");
+}
+
+#[test]
+fn a_knot_carries_its_short_name_its_end_and_what_is_said_when_it_is_chosen() {
+    let mut r = recs();
+    r.made = Source::Read(
+        (0..3).map(|i| MadeRec { what: format!("N{i} was added."), at: 630.0 + i as f32, group: "g".into(), many: "{N} things were added.".into(), label: format!("N{i}") }).collect(),
+    );
+    let mut h = Host::new();
+    let line = h.offer(0, Guard::Open, &build(&r, 600.0, Guard::Open)).unwrap();
+    let Heard::Day(f) = heard(&line) else { panic!("a day") };
+    assert_eq!(f.lines, vec!["Send the plan, due 08:20, still waiting.", "Standup, 09:00 to 09:15.", "Three things were added."]);
+    assert_eq!(f.names, vec!["Send the plan", "Standup", "N0"]);
+    assert_eq!(f.ends, vec![None, Some(555.0), None]);
+    assert_eq!(f.more, vec!["", "", "N0, N1 and N2."]);
+}
+
+#[test]
+fn a_name_and_a_more_are_held_to_a_line_and_two_hundred_characters() {
+    let line = r#"{"v":1,"say":"day","seq":1,"now":600.0,"flow":[],"knots":[],"unreadable":[],"summary":""}"#.replace("\"flow\":[]", &format!("\"flow\":{:?}", vec![0.0f32; 96]));
+    let long = "x\ny".repeat(300);
+    let knot = format!(r#"{{"at":10.0,"kind":"made","waits":false,"line":"l","open":0,"name":{long:?},"more":{long:?}}}"#);
+    let Heard::Day(f) = heard(&line.replace("\"knots\":[]", &format!("\"knots\":[{knot}]"))) else { panic!("a day") };
+    for t in [&f.names[0], &f.more[0]] {
+        assert!(t.chars().count() <= 200 && !t.chars().any(char::is_control), "{t:?}");
+    }
 }
