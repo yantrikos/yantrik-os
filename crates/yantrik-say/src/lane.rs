@@ -110,6 +110,19 @@ pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
     question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
 }
 
+/// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
+/// not a line: New chat empties the conversation and the next rows count from none again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptLine {
+    pub row: u64,
+    pub text: String,
+}
+
+/// Whether the last row of the conversation is the volume line that was kept.
+pub fn volume_line_is_last(kept: Option<&KeptLine>, rows: &[Row<'_>]) -> bool {
+    kept.is_some_and(|k| k.row + 1 == rows.len() as u64)
+}
+
 /// The same words typed again while the first are still being done.
 #[derive(Default)]
 pub struct Running(Vec<String>);

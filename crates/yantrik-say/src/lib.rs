@@ -23,6 +23,7 @@ pub mod sum;
 pub mod text;
 pub mod failure;
 pub mod capture;
+pub mod budget;
 pub mod clock;
 pub mod confirm;
 pub mod heard;
@@ -158,6 +159,12 @@ pub trait World {
     /// free. The default is no: silence.
     fn calendar_whole(&self) -> bool {
         false
+    }
+    /// Whether, where a Google account is set up, the days `from..=to` were pulled into the store in the last 30 minutes
+    /// (Google's events reach the store only when a calendar tool pulls them, a window at a time). Without an account there is
+    /// nothing to pull and this is yes. "Yes", "nothing" and "next" are said only of days that were read; a "No" needs nothing more.
+    fn days_pulled(&self, _from: NaiveDate, _to: NaiveDate) -> bool {
+        true
     }
     /// Whether a mind has spoken in this conversation. "what's next" is a step of the mind's list there, and only
     /// without one the calendar's. The default is yes: silence.
