@@ -11967,6 +11967,7 @@ dependencies = [
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
+ "yantrik-paint",
  "yantrik-resident-wire",
  "yantrik-river",
  "yantrik-testing",

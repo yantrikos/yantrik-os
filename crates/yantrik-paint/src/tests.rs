@@ -26,6 +26,18 @@ fn premultiplying_scales_the_colour_by_the_alpha() {
 }
 
 #[test]
+fn prepared_is_opaque_only_when_every_alpha_is_255() {
+    assert!(matches!(prepare(&[1, 2, 3, 255], 1, 1), Prepared::Opaque(_)));
+    assert!(matches!(prepare(&[1, 2, 3, 254], 1, 1), Prepared::Straight(_)));
+}
+
+#[test]
+fn prepared_can_cross_threads() {
+    fn send<T: Send>(_: &T) {}
+    send(&prepare(&[1, 2, 3, 255], 1, 1));
+}
+
+#[test]
 fn each_way_keeps_the_size() {
     let rgba = vec![9u8; 5 * 3 * 4];
     for way in [Way::Straight, Way::Premultiplied, Way::Opaque] {

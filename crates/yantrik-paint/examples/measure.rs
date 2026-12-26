@@ -8,7 +8,7 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::Rgb8Pixel;
 use std::rc::Rc;
 use std::time::Instant;
-use yantrik_paint::{image, Way};
+use yantrik_paint::{hand_over, image, Way};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
@@ -52,12 +52,15 @@ struct Row {
 
 /// One picture handed over `frames` times and painted into a `W x H` buffer of pixels `P` each time, as the app does it
 /// (a new picture every frame, so the renderer repaints all of it).
-fn run<P: TargetPixel + Default + Clone>(window: &Rc<MinimalSoftwareWindow>, scene: &Scene, source: &[u8], (pw, ph): (u32, u32), way: Way, frames: u32, size: (u32, u32)) -> (f64, f64) {
+fn run<P: TargetPixel + Default + Clone>(window: &Rc<MinimalSoftwareWindow>, scene: &Scene, source: &[u8], (pw, ph): (u32, u32), way: Option<Way>, frames: u32, size: (u32, u32)) -> (f64, f64) {
     let mut target = vec![P::default(); (size.0 * size.1) as usize];
     let (mut make, mut paint) = (0.0, 0.0);
     for f in 0..frames + 3 {
         let t0 = Instant::now();
-        let picture = image(source, pw, ph, way);
+        let picture = match way {
+            Some(way) => image(source, pw, ph, way),
+            None => hand_over(source, pw, ph),
+        };
         let t1 = Instant::now();
         scene.set_picture(picture);
         window.request_redraw();
@@ -84,7 +87,12 @@ fn main() {
     scene.show().unwrap();
     let full = river(w, h, 0);
     let half = river(w / 2, h / 2, 0);
-    let ways = [("from_rgba8 (today)", Way::Straight), ("from_rgba8_premultiplied", Way::Premultiplied), ("from_rgb8", Way::Opaque)];
+    let ways = [
+        ("from_rgba8 (today)", Some(Way::Straight)),
+        ("from_rgba8_premultiplied", Some(Way::Premultiplied)),
+        ("from_rgb8", Some(Way::Opaque)),
+        ("yantrik_paint::hand_over", None),
+    ];
     println!("{w} x {h}, {frames} pictures a row, milliseconds a picture: make = bytes to Image, paint = Slint's software renderer\n");
     let mut rows: Vec<(String, Vec<Row>)> = Vec::new();
     for (scenery, above) in [("picture alone", false), ("picture, gradient and two texts above", true)] {
