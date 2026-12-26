@@ -89,7 +89,19 @@ impl Scene {
 
     /// How the light of this scene is gathered into a picture: the name's own when it is the name, else today's.
     pub fn look(&self) -> Look {
-        self.parts.iter().filter(|p| matches!(p.form, Form::Written(_))).fold(Look::TODAY, |l, p| Look::mix(l, Look::NAME, p.share))
+        self.parts.iter().filter(|p| matches!(p.form, Form::Written(_))).fold(Look::TODAY, |l, p| match &p.form {
+            // The line at the water's edge comes with the first letter.
+            Form::Written(w) => Look::mix(l, Look { line: Look::NAME.line * w.appeared(), ..Look::NAME }, p.share),
+            _ => l,
+        })
+    }
+
+    /// What grain `i` of `n` shows in the water, when the scene is the name: its own place upside down. `None` for the rest.
+    pub(crate) fn mirror(&self, i: usize, n: usize, f: &Frame) -> Option<Want> {
+        match &self.part_of(i, n).form {
+            Form::Written(w) => w.mirror(i, f),
+            _ => None,
+        }
     }
 
     pub fn parts(&self) -> &[Part] {

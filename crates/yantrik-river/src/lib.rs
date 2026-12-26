@@ -315,8 +315,12 @@ impl River {
         assert_eq!(out.len(), self.w * self.h * 4);
         self.wipe();
         self.scatter(stage, day, eye, seconds);
-        self.glow(stage.land(), stage.look());
+        let look = stage.look();
+        self.glow(stage.land(), look);
         self.develop(out);
+        if look.line > 0.0 {
+            self.waterline(look.line, out);
+        }
     }
 
     /// Only what the last picture touched.
@@ -338,6 +342,10 @@ impl River {
         let grains = std::mem::take(&mut self.grains);
         for (i, g) in grains.iter().enumerate() {
             for want in self.layers_of(stage, i, grains.len(), g, &frame).into_iter().flatten() {
+                self.plot(&want, &frame);
+            }
+            // The name's mirror: the same grain, upside down in the water, crisp.
+            if let Some(want) = stage.scene().mirror(i, grains.len(), &frame) {
                 self.plot(&want, &frame);
             }
         }
@@ -402,6 +410,12 @@ impl River {
             // The night behind it, a little lighter where the water begins.
             let lift = (-(deep * 4.2).powi(2)).exp();
             let mut sky = [0.0012 + 0.0046 * lift, 0.0022 + 0.0074 * lift, 0.0058 + 0.0150 * lift, 0.0];
+            if look.ground != [[0.0; 3]; 2] {
+                let at = (y * 4) as f32 / self.h as f32;
+                for i in 0..3 {
+                    sky[i] += look.ground[0][i] + (look.ground[1][i] - look.ground[0][i]) * at;
+                }
+            }
             if land > 0.0 {
                 let night = trip::night((y * 4) as f32 / self.h as f32);
                 for i in 0..3 {
@@ -505,6 +519,27 @@ impl River {
             for (to, &(x0, x1, tx)) in row.iter_mut().zip(&cols) {
                 for i in 0..3 {
                     to[i] += (line[x0][i] + (line[x1][i] - line[x0][i]) * tx) * 2.0;
+                }
+            }
+        }
+    }
+
+    /// The thin line where the water begins, `much` of it (0 to 1): one pixel and a little more, faint blue, brightest in the middle
+    /// and gone at both ends. Laid over what is shown, only on the few rows it touches, so that it stays as thin as that.
+    fn waterline(&self, much: f32, out: &mut [u8]) {
+        let wy = self.h as f32 * WATER;
+        let (first, last) = ((wy - 5.0).max(0.0) as usize, ((wy + 5.0) as usize).min(self.h - 1));
+        for y in first..=last {
+            let row = (-(y as f32 - wy).abs() / 1.6).exp() * much;
+            if row < 0.01 {
+                continue;
+            }
+            for (x, px) in out[y * self.w * 4..(y + 1) * self.w * 4].chunks_exact_mut(4).enumerate() {
+                let along = ((x as f32 - self.w as f32 * 0.5) / (self.w as f32 * 0.336)).powi(2);
+                let a = row * (-along).exp();
+                for i in 0..3 {
+                    let v = px[i] as f32;
+                    px[i] = (v + glass::WATERLINE[i] * a * (1.0 - v / 255.0)).min(255.0) as u8;
                 }
             }
         }

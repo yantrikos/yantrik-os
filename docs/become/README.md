@@ -133,6 +133,21 @@ Round 2 (what is different from the first writing):
   the buttons come with it. Once the install says 100 the pace brings what is left of the writing to the end within 5 s (`FINISH_BY`),
   the swell is 1.2 s, and the screen steps on after 8 s whatever the light does: nobody's restart is held longer than 8 s.
 
+Round 3 (seen beside the sketch in `name-against-the-sketch.png`):
+
+- **The reflection** is the name's own grains again, mirrored about the waterline and squashed to 0.42 of the height, crisp, bent
+  sideways by small waves that stand still, dimmer than the name and fading downwards, gone by 0.81 of the height
+  (`Written::mirror`, drawn by the river's `scatter`; 55 % of the grains, brighter each, to keep the load). The glow's own copy of the water
+  is only `Look::NAME.water` = 0.16 now. Tests: `tests/name_water.rs` (the M's top corners are in it, edge contrast at least half the
+  sketch's 3.10, nothing under 82 %).
+- **The waterline:** one thin faint blue line, brightest in the middle, laid over the finished picture on its few rows
+  (`River::waterline`); it comes with the first letter (`Written::appeared`).
+- **The ground** is bluer (`Look::ground`), within 4 of the sketch's mean in each channel at the four corners and under the letters
+  (the band 744 to 792 of 800 rows, 320 to 960 across).
+- **Thin strokes** (under about 3 px at 1280 wide, a long name's): one line along the middle of the stroke, no edge beside it
+  (`written/thin.rs`).
+- Today's river and the trip are unchanged (`ground` and `line` are 0 in `Look::TODAY`).
+
 - **The light** (`yantrik-river::written`, pure, seeded, no clock): `Written` is built from a picture of the word (width, height,
   one byte of cover a pixel) and a seed: 20,000 points, most on the edge of the letters, a few inside, each with its turn along the
   word, softly spread. The grains of `Scene::written` leave the slow band in an arc as the share passes their turn and settle; the

@@ -27,6 +27,12 @@ pub const DUST: f32 = 1.2;
 const SPRAY: f32 = 0.03;
 /// Where the water begins, as a part of the picture's height (the river's own).
 const WATER: f32 = 0.60;
+/// How tall the mirror is to the name: the sketch's, squashed to 0.42 about the waterline.
+const SQUASH: f32 = 0.42;
+/// How much of the grains are drawn again in the water (the load: the river far from the pen is not drawn twice).
+const MIRRORED: f32 = 0.55;
+/// How bright a grain in the water is to the same grain in the name, before it fades with the depth.
+const MIRROR_LIGHT: f32 = 0.3;
 
 /// How much brighter the whole name is, `since` seconds after the last grain: it comes up once by about a third, early, and
 /// settles a little above what it was (1 before the end, and for ever after [`DUST`]).
@@ -146,6 +152,13 @@ impl Written {
                 top = top.max(e);
             }
         }
+        // A thin stroke is one line along its middle, not two edges with nothing between.
+        let thin = thin::middles(cover);
+        for (wt, t) in weight.iter_mut().zip(&thin) {
+            if let Some(m) = t {
+                *wt = *m * top;
+            }
+        }
         let mut sum = 0.0f64;
         let cdf: Vec<f64> = weight
             .iter()
@@ -161,7 +174,9 @@ impl Written {
         let mut raw: Vec<(f32, f32, usize)> = (0..POINTS)
             .map(|k| {
                 let at = pick(hash(k, s ^ 1));
-                let (x, y) = ((at % w) as f32 + hash(k, s ^ 2), (at / w) as f32 + hash(k, s ^ 3));
+                // On a thin stroke a grain stays near the middle of its pixel: two rows of ink are one line.
+                let near = if thin[at].is_some() { 0.5 } else { 1.0 };
+                let (x, y) = ((at % w) as f32 + 0.5 + (hash(k, s ^ 2) - 0.5) * near, (at / w) as f32 + 0.5 + (hash(k, s ^ 3) - 0.5) * near);
                 ((x - w as f32 / 2.0) / cover.per_width, (y - h as f32 / 2.0) / cover.per_width, k)
             })
             .collect();
@@ -195,6 +210,41 @@ impl Written {
     /// Where along the share the grain `i` leaves the band: 0 to 1.
     pub fn turn(&self, i: usize) -> f32 {
         self.points[i % self.points.len()].turn
+    }
+
+    /// 0 before the first letter, 1 when it has come: the line at the water's edge is drawn by it.
+    pub fn appeared(&self) -> f32 {
+        smooth(self.share / 0.03)
+    }
+
+    /// Grain `i` in the water: where the name is mirrored about the waterline and squashed, a wave bending each row a little
+    /// sideways (they stand still), dimmer than the name, fainter the deeper, and gone before the text. `None` for dust and
+    /// for what has not come yet.
+    pub(crate) fn mirror(&self, i: usize, f: &Frame) -> Option<Want> {
+        let p = &self.points[i % self.points.len()];
+        if p.spray || hash(i, 0x51) >= MIRRORED {
+            return None;
+        }
+        let s = self.spot(i, f.w, f.h, f.t);
+        if s.settled < 0.3 || s.shown <= 0.0 {
+            return None;
+        }
+        let (kx, wy) = (f.w / 1280.0, f.h * WATER);
+        let dep = wy + (wy - s.y) * SQUASH;
+        let down = (dep - wy) / (f.h * 0.175);
+        let fade = (1.0 - 1.0 * down).max(0.1) * (1.0 - smooth((dep - f.h * 0.77) / (f.h * 0.04)));
+        if fade <= 0.0 {
+            return None;
+        }
+        let x = s.x + kx * (4.2 * (dep * 0.21).sin() + 2.0 * (dep * 0.083 + 1.3).sin());
+        let t = s.tone;
+        let mut colour = [0.0f32; 3];
+        for k in 0..3 {
+            let rest = WARM[k] * (0.75 + 0.25 * t) * 0.9 + GOLD[k] * 0.1;
+            colour[k] = rest * (1.0 - 0.3) + BLUE[k] * 0.3;
+        }
+        let amp = (0.42 + 0.30 * t) * 1.5 * MIRROR_LIGHT * fade * smooth((s.settled - 0.3) / 0.7);
+        Some(Want { at: f.world(x, dep, 0.0), colour, light: amp * LIGHT * f.share * s.shown * self.lift, halo: -0.5 })
     }
 
     /// How far the install is, 0 to 1.
@@ -356,5 +406,6 @@ impl Writing {
     }
 }
 
+mod thin;
 #[cfg(test)]
 mod tests;

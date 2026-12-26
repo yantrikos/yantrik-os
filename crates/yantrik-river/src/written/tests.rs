@@ -369,3 +369,33 @@ fn the_tail_of_the_night_does_not_light_what_is_not_there() {
     w.advance(0.4);
     assert!(w.lift() <= 1.4);
 }
+
+/// A bar of ink `thick` pixels thick across a cover 300 by 100, one cover pixel to a picture pixel at 1280 wide.
+fn bar(thick: usize) -> Written {
+    let (w, h) = (300usize, 100usize);
+    let mut d = vec![0u8; w * h];
+    for y in 50 - thick / 2..50 + thick.div_ceil(2) {
+        for x in 20..280 {
+            d[y * w + x] = 255;
+        }
+    }
+    Written::new(&Cover { w, h, data: &d, per_width: 1280.0 }, 3).expect("ink")
+}
+
+/// How many of a bar's points stand within `by` pixels of its middle row (the picture is 1280 wide, so a point's `dy` is in
+/// widths of the picture).
+fn near_middle(w: &Written, by: f32) -> f32 {
+    let mid = 800.0 * 0.37;
+    let on: Vec<f32> = (0..w.len()).map(|i| w.with_share(1.0).spot(i, 1280.0, 800.0, 0.0).y - mid).collect();
+    on.iter().filter(|d| d.abs() <= by).count() as f32 / on.len() as f32
+}
+
+#[test]
+fn a_stroke_under_three_pixels_is_one_clean_line_along_its_middle() {
+    for thick in [1, 2] {
+        let w = bar(thick);
+        assert!(near_middle(&w, 0.75) > 0.9, "a {thick} px stroke: {} of the grains on its middle", near_middle(&w, 0.75));
+    }
+    // 3 and more keeps the edge line, with the ground dark between: the middle has few.
+    assert!(near_middle(&bar(8), 1.0) < 0.2, "a thick stroke is two edges: {}", near_middle(&bar(8), 1.0));
+}

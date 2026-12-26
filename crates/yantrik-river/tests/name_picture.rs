@@ -150,7 +150,7 @@ fn single_grains_are_seen_in_the_letters() {
 }
 
 #[test]
-fn the_water_gives_back_a_third_broken_and_gone_before_the_text() {
+fn the_water_gives_back_less_than_the_name_broken_and_gone_before_the_text() {
     let (c, p) = (cover(), whole());
     // The name's top and the water's: the reflection of the letters is under the water line (60 % down).
     let top = (0..c.h).flat_map(|y| (0..c.w).map(move |x| (x, y))).filter(|&(x, y)| c.data[y * c.w + x] > 127).map(|(x, y)| p.lum(place(&c, x, y).0, place(&c, x, y).1)).fold(0.0f32, f32::max);
@@ -162,7 +162,8 @@ fn the_water_gives_back_a_third_broken_and_gone_before_the_text() {
     }
     let ground = p.lum(20, (H as f32 * 0.7) as usize);
     assert!(reflection > ground + 10.0, "there is a reflection: {reflection} on {ground}");
-    assert!(reflection - ground < 0.26 * (top - ground), "a third of the sketch's, which was a third of the name: {reflection} {top}");
+    // Round 3: the mirror is the name's own grains, crisp (`name_water.rs`); it is dimmer than the name.
+    assert!(reflection - ground < 0.85 * (top - ground), "dimmer than the name: {reflection} {top}");
     // Gone before the two lines of text (at 0.84 and 0.89 of the height).
     let low: f32 = (0..W).step_by(3).map(|x| p.lum(x, (H as f32 * 0.82) as usize)).fold(0.0, f32::max);
     let side: f32 = p.lum(20, (H as f32 * 0.82) as usize);
