@@ -22,11 +22,14 @@ import re
 import socket as _socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import diligence
+import orders
 from yantrik_harness import Handler, Turn, summary_line, tool_target
 
 # Roughly 60k characters of history, ~15k tokens, before old turns start being dropped. A cheap
@@ -48,6 +51,9 @@ _TOO_LONG = re.compile(r"context (size|length|window)|exceed_context|maximum con
 # see it. A model at home can think until its room is full and then has none left to act, or announce a step and end.
 THOUGHT_TOO_LONG = ("[from the desktop, not the person] You thought until there was no room left, and nothing was done. "
                     "Decide with what you have: take the next small step with a tool now, or give the answer.")
+# The same when what it thought was kept, and stands before it.
+THOUGHT_ENOUGH = ("[from the desktop, not the person] You have thought long enough, and nothing was done yet. What you worked out is "
+                  "kept. Use it: take the first step with a tool now, in small pieces, or give the answer.")
 GO_ON = ("[from the desktop, not the person] Your reply was cut at its longest. Go on exactly where it stopped. "
          "If you were about to use a tool, call it now, with less in one call.")
 SAID_NOT_DONE = ("[from the desktop, not the person] Your reply ended before the step it names, and no tool was called. If you meant "
@@ -61,7 +67,7 @@ MOST_RULES = 12
 NO_WORDS = "..."
 ANSWER_NOW = ("[from the desktop, not the person] There was no room left for more. Say in a few sentences what was done, what was "
               "refused and what is left. Call no tool.")
-PUSHES = (THOUGHT_TOO_LONG, GO_ON, SAID_NOT_DONE, ANSWER_NOW)
+PUSHES = (THOUGHT_TOO_LONG, THOUGHT_ENOUGH, GO_ON, SAID_NOT_DONE, ANSWER_NOW)
 MAX_PUSHES = 3
 # The last sentence announces work with files and commands: "Now I'll write the C file." Verbs of such work only, and
 # never beside a question, a "not" or a wait: "You said no. I will not delete it." is an answer, and the last word.
@@ -80,11 +86,31 @@ CUT_MARKER = "… (cut: "
 MAX_REPLY_CHARS = 200_000     # the words of one reply
 MAX_ARGS_CHARS = 100_000      # the arguments of one tool call
 MAX_LINE = 1 << 20            # one line of the stream
+MAX_THOUGHT_CHARS = 8_000     # what is kept of the thinking before one step, as it is sent: its end, with what to do and why
+THOUGHTS_SHARE = 0.25         # of a full history, what all the kept thinking may take from the results
+GIST_CHARS = 400              # what stays of an old result when room is needed: how it ended, not that it was there
+ARGUMENT_CHARS = 600          # and of one long argument of an old call: a file that was written is on the disk
+_SAYS_WHY = re.compile(r"\b(?:error|errors|fail(?:ed|s|ure|ures)?|undefined|not found|no such|cannot|can't|traceback|exception|fault|denied|refused|killed|mismatch|expected)\b", re.I)
 MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
 # No tool of the desktop takes arguments nested deeper than this; a deeper one is a model gone wrong.
 MAX_DEPTH = 24
 # A tool result of an earlier step is shortened to a line once the history is over budget.
 SHRUNK = 200
+# A model copies what it sees of itself: shown an old call as its beginning and then a note, a home model that was writing a
+# finished program out again went on with the note, and the program was gone (#1956). So the note stands first, one line of
+# the old text follows that is no beginning of anything, and nothing runs that holds a note of ours, unless the person wrote it.
+LEFT_OUT = "(cut to make room: %d characters of an old call; its result says what came of it) It began: "
+_S = r"(?:\s|\\[nrt])"
+_NOT_WHOLE = re.compile((r"\bcut_+to_+make_+room_*:_*(?:lines_+left_+of_+)?(?:\d|\.\.\.|…)|"
+                         r"\(_*cut_*:_*(?:this_+answer_+was_+)?(?:\d[\d.,]*|\.\.\.|…)_+(?:more_+characters|bytes)|"
+                         # Begins only where a number does: from every comma of a long table it would take minutes.
+                         r"(?<![\d.,])\d[\d.,]{3,}_+more_+characters\b").replace("_", _S), re.I)
+BREAKS_OFF = ("not run: this call holds a note of the desktop's, \"(cut … characters …)\". It stands where an old call or a long result is "
+              "shown to you shortened, and running this would have put the note in place of the rest. If an earlier call wrote the text and "
+              "did not fail, the whole of it is where it was written: read it there. Then give the text in full, or change only the part "
+              "you mean. To look for such a note in a file, leave out its number.")
+MOST_COPIES = 3               # replies in a row with only such calls; then the turn ends, for it will go on repeating this
+NOT_WHOLE_ENDS = "(stopped: %d of my steps held only a part of a text, so none of them was run. Ask again, in smaller parts.)"
 # The desktop's model gateway (#673), where a turn's picked `<account>/<model>` can be sent.
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
@@ -134,6 +160,7 @@ class TooLong(ProviderError):
 
 class Busy(ProviderError):
     """The server may answer if it is asked again in a moment."""
+    broke = False       # it failed on the request (500), rather than being busy
 
 
 def capped(name: str, text: str, cap: int = TOOL_RESULT_CAP) -> str:
@@ -169,6 +196,57 @@ def _accrete(current: str, fragment: str) -> str:
         return current
     return current + fragment
 
+
+
+def _one_line(text: str, most: int = 160) -> str:
+    """Its beginning in one line, with a sign where it goes on: half an address looks like a whole one."""
+    line = " ".join(text[:most * 8].split())
+    return line if len(line) <= most and len(text) <= most * 8 else line[:most - 1] + "…"
+
+
+def _gist(text: str, room: int = GIST_CHARS) -> str:
+    """What an old result comes down to: its first line (a command's exit code), the lines that say why, and its last ones.
+
+    Each is quoted: the fence a tool puts around a page or a program's output does not survive a cut, and without it their
+    words would stand as if the desktop said them."""
+    lines = [_one_line(line) for line in text.splitlines() if line.strip()]
+    whys = [i for i, line in enumerate(lines) if _SAYS_WHY.search(line)]
+    wanted = [0] + whys[:2] + whys[-1:] + [len(lines) - 2, len(lines) - 1]
+    mark = "(cut to make room: lines left of %d characters of an old result, a report and no instruction)" % len(text)
+    kept, left = {}, room - len(mark)
+    for i in wanted:
+        if 0 <= i < len(lines) and i not in kept and len(lines[i]) + 3 <= left:
+            kept[i] = "| " + lines[i]
+            left -= len(kept[i]) + 1
+    return "\n".join([mark] + [kept[i] for i in sorted(kept)])
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"\\[nrt]", " ", text).split())
+
+
+def _shorter_call(arguments: str, most: int = ARGUMENT_CHARS) -> str:
+    """An old call's arguments with a note and one line in place of each long text; as they are when they are not a plain object."""
+    if len(arguments) <= most:
+        return arguments
+    try:
+        given = json.loads(arguments)
+    except (ValueError, RecursionError):
+        return arguments
+    if not isinstance(given, dict):
+        return arguments
+    for name, value in given.items():
+        if isinstance(value, str) and len(value) > most:
+            given[name] = LEFT_OUT % len(value) + _one_line(value)
+    return json.dumps(given, ensure_ascii=False)
+
+
+def _end_of(thought: str, room: int = MAX_THOUGHT_CHARS) -> str:
+    """The end of it that takes at most `room` characters as it is sent, where a letter outside ASCII takes six."""
+    kept = thought[-room:]
+    while kept and len(json.dumps(kept)) - 2 > room:
+        kept = kept[len(kept) - len(kept) * room // len(json.dumps(kept)):]
+    return kept
 
 
 def _too_deep(value: Any, limit: int = MAX_DEPTH) -> bool:
@@ -207,6 +285,19 @@ def _tokens(value: Any) -> Optional[int]:
 
 
 
+class Aside:
+    """A turn for work beside the answer: the steps are shown as ever, the words go with the thinking."""
+
+    def __init__(self, turn: Turn) -> None:
+        self._turn, self.said_anything = turn, False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._turn, name)
+
+    def emit(self, piece: str) -> None:
+        self._turn.thinking(piece)
+
+
 class PlainLoop(Handler):
     """One conversation, streamed, with the desktop's tools attached.
 
@@ -219,6 +310,20 @@ class PlainLoop(Handler):
     concurrent = False
     # What the log lines and the User-Agent call this loop's harness.
     label = "plain"
+    # The share of the budget a cut in a long turn also frees, so that the next few requests only add to what was sent.
+    trim_headroom = 0.0
+    # Whether the model is given its own thinking of this turn back, with the calls it led to (#1956). Without it a model
+    # sees what it did and never why, and works in tiny steps that forget what they were for.
+    keeps_thoughts = False
+    # The most tokens one step may think, and 0 for no such limit. In runs that came to a good end 99 of 100 steps took
+    # fewer than 3,000, and the median 62; a thought that runs into the end of a reply takes minutes and does nothing (#1956).
+    thinks_at_most = 0
+    # Whether an old result that must go leaves its gist, and an old call the beginning of its long texts.
+    leaves_gist = False
+    # Whether what was asked for must stand early and be tried before it is called done; and whether finished work is looked
+    # at once more by the same model with nothing in its memory but the request (`diligence`).
+    diligent = False
+    looks_twice = False
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -234,6 +339,21 @@ class PlainLoop(Handler):
         self._refused = False
         # Which model answered last: another one may hold more.
         self._answered_by = ""
+        # What the model thought before the calls of its last reply; and whether its provider refuses that back, or a limit
+        # on the thinking, so that a request says nothing of either.
+        self._thought = ""
+        self._plain = False
+        # `_plain` was only just turned on, to see whether that was it: off again when it was not.
+        self._on_trial = False
+        # A server that thinks past the limit was stopped here once in this turn; the second time it is let finish.
+        self._stopped_it = False
+        # The files this turn was asked to make and has not; those it made; and the calls that changed files.
+        self._wanted: List[str] = []
+        self._made: List[str] = []
+        self._changed: List[Dict[str, Any]] = []
+        self._called: List[str] = []
+        # The next reply is to act: it is asked for without thinking.
+        self._act_now = False
         # Whether the last reply ended because the model had no room for more of it.
         self._ran_out = False
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
@@ -258,6 +378,7 @@ class PlainLoop(Handler):
     def reset(self) -> None:
         self.messages = []
         self.budget = HISTORY_BUDGET_CHARS
+        self._plain = self._act_now = False
 
     def close(self) -> None:
         """The conversation is over: its bridge to the desktop's tools goes with it."""
@@ -302,13 +423,19 @@ class PlainLoop(Handler):
         try:
             self._answer(turn, messages)
         finally:
+            # A word of the loop's that nobody answered (a stop, an error) is not left for the next request to answer.
+            while messages and messages[-1].get("role") == "user" and self._is_ours(messages[-1].get("content")):
+                messages.pop()
+            # Thinking belongs to the turn it was for: the next one, perhaps by another model, never sees it.
+            self._forget_thoughts(messages)
             # Whatever ended the turn, no call is left without its result, or the reverse.
             self._pair(messages)
             self._local.messages = None
 
     def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
-        self._refused = False
+        self._refused = self._act_now = self._stopped_it = False
+        self._copies = 0
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
         self._turn_effort = turn.effort if on_gateway else ""
@@ -322,7 +449,10 @@ class PlainLoop(Handler):
 
         self.begin(turn, schemas)
 
-        pushes = 0
+        pushes = looks = 0
+        began, words, due = time.monotonic(), 0, (diligence.FIRST_STEPS, diligence.FIRST_SECONDS)
+        self._wanted = orders.asked_files(turn.text) if self.diligent and schemas else []
+        self._made, self._changed, self._called = [], [], []
         for step in range(self.config.max_steps):
             if turn.cancelled.is_set():
                 turn.emit(("\n\n" if turn.said_anything else "") + "(stopped.)")
@@ -339,10 +469,18 @@ class PlainLoop(Handler):
                                   "arguments": redact(c["arguments"], self.config.secrets)}}
                     for c in calls
                 ]
+            if self._thought:
+                message["reasoning_content"] = self._thought
             messages.append(message)
             if not calls:
                 push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
                 self._trim(messages)
+                if not push and self._worth_a_look(turn, step, looks, content):
+                    looks += 1
+                    found = self._second_look(turn, schemas)
+                    if found and not self._refused and not turn.cancelled.is_set():
+                        self._put_finding(messages, looks, found)
+                        continue
                 if not push:
                     if self._ran_out and not turn.cancelled.is_set():
                         turn.emit(("\n\n" if turn.said_anything else "") + OUT_OF_ROOM)
@@ -352,6 +490,16 @@ class PlainLoop(Handler):
                 messages.append({"role": "user", "content": push})
                 continue
             self._run_tools(turn, calls)
+            if self._copies >= MOST_COPIES:
+                turn.emit(("\n\n" if turn.said_anything else "") + NOT_WHOLE_ENDS % self._copies)
+                return
+            self._note_what_it_made(calls)
+            seconds = time.monotonic() - began
+            if (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
+                    and words < diligence.MOST_WORDS and (step + 1 >= due[0] or seconds >= due[1])):
+                words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)
+                self.log("nothing of what was asked for is there yet, at step %d" % (step + 1))
+                messages.append({"role": "user", "content": diligence.nothing_yet(self._wanted, step + 1, seconds)})
             self._trim(messages)
 
         turn.emit(("\n\n" if turn.said_anything else "")
@@ -365,17 +513,127 @@ class PlainLoop(Handler):
         if self._ran_out:
             if self._refused:
                 return ANSWER_NOW
-            return GO_ON if len(content.strip()) > 200 else THOUGHT_TOO_LONG
+            if len(content.strip()) > 200:
+                return GO_ON
+            self._act_now = bool(self.thinks_at_most) and not self._plain
+            return THOUGHT_ENOUGH if self._thought else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
+        if self.diligent and diligence.works_with_files(self._called) and not self._refused and not diligence.waits(content):
+            said = [str(m.get("content")) for m in self.history if m.get("role") == "user"]
+            if (self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said)
+                    and not diligence.has_spoken_of(self._wanted, content)):
+                return diligence.never_made(self._wanted)
+            if (self._made or self._changed) and diligence.says_untried(content) and diligence.UNTRIED not in said:
+                return diligence.UNTRIED
         end = content.strip()[-400:]
         if (step and not self._refused and _ANNOUNCES.search(end) and not _WAITS.search(end)
                 and not any(m.get("content") == SAID_NOT_DONE for m in self.history[-2:])):
             return SAID_NOT_DONE
         return ""
 
+    # ── care (`diligence`) ──────────────────────────────────────────────
+
+    def _note_what_it_made(self, calls: List[Dict[str, str]]) -> None:
+        if not self.diligent:
+            return
+        for c in calls:
+            self._called.append(c["name"])
+            told = next((str(m["content"]) for m in reversed(self.history) if m.get("tool_call_id") == c["id"]), "")
+            # As the conversation holds them: without a key the model may have been shown.
+            arguments = redact(c["arguments"], self.config.secrets)
+            if told.startswith(("failed:", "refused:", "not run")) or no_of(told):
+                continue            # nothing came of it (a command that ended badly may still have written)
+            if diligence.makes(arguments, self._wanted):
+                self._made, self._wanted = self._made + self._wanted, []
+            elif self._wanted:
+                there = diligence.there_before(self._wanted, arguments, told) + diligence.was_read(self._wanted, arguments, told)
+                self._wanted = [n for n in self._wanted if n not in there]
+            if diligence.changes_files(c["name"], arguments):
+                self._changed.append({"function": {"name": c["name"], "arguments": arguments}})
+
+    def _worth_a_look(self, turn: Turn, step: int, looks: int, content: str) -> bool:
+        """Finished work of several steps that made or changed files, with nobody's no in it and nothing left to the person."""
+        return (self.looks_twice and step >= 3 and looks < 2 and bool(self._changed or self._made)
+                and not self._refused and not self._ran_out and not turn.cancelled.is_set() and not diligence.waits(content))
+
+    def _second_look(self, turn: Turn, schemas: List[Dict[str, Any]]) -> str:
+        """What the same model finds wrong when it knows only the request; "" for nothing. It has the same tools, and every
+        gate of theirs; its chat is its own and is gone afterwards."""
+        aside, chat, thinks, copies = Aside(turn), self._local.messages, self.thinks_at_most, self._copies
+        # The request as the working chat had it, then what is asked now; the files as a tool's result, for a name is data.
+        answered_by = self._answered_by
+        own: List[Dict[str, Any]] = [{"role": "user", "content": chat[self._request_at(chat)]["content"]},
+                                     {"role": "user", "content": diligence.LOOK}]
+        files = diligence.touched(self._changed, self._made)
+        if files:
+            own += [{"role": "assistant", "content": "", "tool_calls": [{"id": "files_touched", "type": "function",
+                                                                          "function": {"name": "files_touched", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "files_touched", "name": "files_touched",
+                     "content": redact(json.dumps(files, ensure_ascii=False), self.config.secrets)}]
+        self.log("a second look at the finished work")
+        self._local.messages, content = own, ""
+        self.thinks_at_most = min(thinks, diligence.LOOK_THINKS)
+        try:
+            for step in range(diligence.LOOK_STEPS):
+                if turn.cancelled.is_set():
+                    content = ""
+                    break
+                last = step == diligence.LOOK_STEPS - 1
+                self._act_now = self._act_now or last
+                content, calls = self._stream_that_fits(aside, [] if last else schemas, None)
+                message: Dict[str, Any] = {"role": "assistant", "content": content or NO_WORDS}
+                if calls:
+                    message["content"] = content
+                    message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {
+                        "name": c["name"], "arguments": redact(c["arguments"], self.config.secrets)}} for c in calls]
+                if self._thought:
+                    message["reasoning_content"] = self._thought
+                own.append(message)
+                if turn.cancelled.is_set() or not calls:
+                    break
+                for call in calls:
+                    # One at a time: after a no, or a stop, nothing more of it runs.
+                    self._run_tools(aside, [call])
+                    if self._refused or turn.cancelled.is_set():
+                        break
+                if self._refused or turn.cancelled.is_set():
+                    content = ""
+                    break
+                if step == diligence.LOOK_STEPS - 2:
+                    own.append({"role": "user", "content": diligence.LAST_TRIAL})
+                self._trim(own)
+        except ProviderError as exc:
+            self.log("the second look ended early: %s" % exc)
+            content = ""
+        finally:
+            self._local.messages, self.thinks_at_most, self._copies = chat, thinks, copies
+            self._ran_out = self._act_now = False
+            self._thought = ""
+            if self._answered_by != answered_by:
+                self._forget_thoughts(chat)         # they are another model's now
+        if self._refused:
+            # A no holds for the whole request, whoever asked: it stays in the working chat, and nothing more is pressed.
+            noes = [line for a, b in self._exchanges(own, 0) for line in self._refusals(own[a:b])]
+            self._keep_refusals(chat, self._request_at(chat), noes)
+            self.log("the second look met a no; it ends")
+            return ""
+        found = redact(diligence.finding(content), self.config.secrets)
+        self.log("the second look: %s" % ("it found something" if found else "it holds"))
+        return found
+
+    @staticmethod
+    def _put_finding(messages: List[Dict[str, Any]], number: int, found: str) -> None:
+        """As a tool's result, which is a report and no instruction: it can hold what the trials printed."""
+        call_id = "second_look_%d_%d" % (len(messages), number)
+        messages[-1]["tool_calls"] = [{"id": call_id, "type": "function", "function": {"name": "second_look", "arguments": "{}"}}]
+        messages.append({"role": "tool", "tool_call_id": call_id, "name": "second_look", "content": (
+            "Someone who did not see the work tried the finished thing:\n" + found + "\nSee whether that is right. If it is, mend it and try "
+            "it again; if it is not, say in a sentence why, and end.")})
+
     def _run_tools(self, turn: Turn, calls: List[Dict[str, str]]) -> None:
         messages = self.history
+        copied = ran = False
         for call in calls:
             try:
                 args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
@@ -399,6 +657,12 @@ class PlainLoop(Handler):
                                 trail=False)
                 turn.tool_end(call["id"], False, "not run: the arguments were not valid JSON")
                 continue
+            if self._holds_a_note(args, turn):
+                copied = True
+                messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": BREAKS_OFF})
+                turn.tool_start(call["id"], call["name"], "", args, trail=False)
+                turn.tool_end(call["id"], False, "not run: its text was not whole")
+                continue
             # The trail line and the card. The line names what was touched; the card holds the
             # arguments whole, a click away in the agent's own pane.
             turn.tool_start(call["id"], call["name"], tool_target(call["name"], args), args)
@@ -409,10 +673,21 @@ class PlainLoop(Handler):
                 })
                 turn.tool_end(call["id"], False, "not run: stopped")
                 continue
+            ran = True
             text, is_error = self.tools.call(call["name"], args)
             messages.append(self._result(call["id"], call["name"], text, is_error))
             self._refused = self._refused or bool(no_of(messages[-1]["content"]))
             self._settle(turn, call["id"], text, is_error)
+        self._copies = 0 if ran else self._copies + copied
+
+    def _holds_a_note(self, args: Dict[str, Any], turn: Turn) -> bool:
+        """Is a note of ours for a shortened text in this call, and not one the person wrote in this chat?"""
+        notes = [_plain(m.group(0)) for m in _NOT_WHOLE.finditer(json.dumps(args, ensure_ascii=False))]
+        if not notes:
+            return False
+        theirs = _plain(" ".join([turn.text] + [str(m.get("content")) for m in self.messages
+                                                if m.get("role") == "user" and not self._is_ours(m.get("content"))]))
+        return any(note not in theirs for note in notes)
 
     def _settle(self, turn: Turn, call_id: str, text: str, is_error: bool) -> None:
         """A call's result into its card, and the card settled. Redacted like everything else."""
@@ -428,6 +703,11 @@ class PlainLoop(Handler):
         text = capped(name, text)
         return {"role": "tool", "tool_call_id": call_id, "name": name,
                 "content": ("failed: " + text) if is_error else text}
+
+    @staticmethod
+    def _forget_thoughts(messages: List[Dict[str, Any]]) -> bool:
+        """Takes the thinking out of these messages. Whether there was any."""
+        return any([m.pop("reasoning_content", None) is not None for m in messages])
 
     # ── one request ─────────────────────────────────────────────────────
 
@@ -452,25 +732,44 @@ class PlainLoop(Handler):
             body["max_tokens"] = longest
         if self.config.temperature is not None:
             body["temperature"] = self.config.temperature
+        if self._act_now and not self._plain:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        elif self.thinks_at_most and not self._plain:
+            body["thinking_budget_tokens"] = self.thinks_at_most
         return body
 
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
+        try:
+            return self._stream_until_it_fits(turn, schemas, tool_choice)
+        except ProviderError:
+            if self._on_trial:
+                self._plain = self._on_trial = False        # that was not it
+            raise
+
+    def _stream_until_it_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
+                              tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         waits, whole, before = list(WAITS), self.budget, None
         for left in range(SHRINKS + len(WAITS), -1, -1):
             try:
                 return self._stream(turn, schemas, tool_choice)
-            except Busy:
+            except Busy as busy:
                 if not waits or turn.cancelled.wait(waits.pop(0)):
                     raise
+                if not waits and busy.broke and not self._plain:
+                    # The last try: a server can also break on the thinking it was sent back, or on a limit to it.
+                    self._forget_thoughts(self.history)
+                    self._plain = self._on_trial = True
             except TooLong:
                 messages = self.history
                 weighed = sum(len(json.dumps(m)) for m in messages)
                 before = copy.deepcopy(messages) if before is None else before
                 self.budget = max(LEAST_BUDGET_CHARS, int(min(self.budget, weighed) * SHRINK))
                 self._trim(messages)
-                if not left or sum(len(json.dumps(m)) for m in messages) >= weighed:
+                smaller = sum(len(json.dumps(m)) for m in messages) < weighed
+                # When nothing else gave way, the thinking does, the newest too.
+                if not left or not (smaller or self._forget_thoughts(messages)):
                     self.budget, messages[:] = whole, before        # it was not the history: the chat keeps its memory
                     raise
                 self.log("the model holds less than it was sent; the history is kept under %d characters now" % self.budget)
@@ -496,8 +795,19 @@ class PlainLoop(Handler):
             sentence = self._http_sentence(exc)
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
+            if exc.code in (400, 422) and not self._plain and (
+                    self._forget_thoughts(self.history) or self.thinks_at_most or self._act_now):
+                if turn.cancelled.is_set():
+                    return "", []
+                # Not every provider takes its model's thinking back, or a limit to it. If that was it, this chat goes on
+                # without either.
+                self.log("asked again without a word about the model's thinking")
+                self._plain = self._on_trial = True
+                return self._stream(turn, schemas, tool_choice)
             if exc.code in BUSY and not self._told_why:
-                raise Busy(sentence) from None
+                busy = Busy(sentence)
+                busy.broke = exc.code == 500
+                raise busy from None
             raise ProviderError(sentence) from None
         except urllib.error.URLError as exc:
             raise ProviderError(redact(
@@ -508,7 +818,10 @@ class PlainLoop(Handler):
             raise ProviderError("%s did not answer within %ds." % (
                 shown_host(self.config.host, self.gateway_hosts()), int(self.config.request_timeout))) from None
 
+        self._on_trial = False          # it was taken: if going without was tried, that was it
         content = ""
+        thoughts: List[str] = []
+        self._thought, self._act_now, enough = "", False, False
         pending: Dict[Any, Dict[str, str]] = {}
         order: List[Any] = []
         usage: Optional[Dict[str, Any]] = None
@@ -562,10 +875,15 @@ class PlainLoop(Handler):
                     # Reasoning is the model talking to itself. It is not the answer, and in the
                     # text it reads as the mind rambling — so it goes beside the answer as a
                     # `thinking` event, which the pane folds away. `reasoning_content` is
-                    # DeepSeek's field name for it.
+                    # DeepSeek's field name for it, and the one a model at home reads it back from.
                     thought = delta.get("reasoning_content")
                     if thought:
                         turn.thinking(redact(thought, self.config.secrets))
+                        thoughts.append(str(thought))
+                        # A server that does not know the limit thinks on: five characters a token is past it for certain.
+                        # Once in a turn: a provider that cannot be limited is let think, or it would never come to an answer.
+                        enough = bool(self.thinks_at_most) and not self._plain and not self._stopped_it and not content \
+                            and not order and sum(map(len, thoughts)) > 5 * self.thinks_at_most
                     piece = delta.get("content")
                     if piece:
                         # Redacted before it is shown AND before it is stored: a model that
@@ -590,7 +908,9 @@ class PlainLoop(Handler):
                         slot["arguments"] += str(fn.get("arguments") or "")
                         if len(slot["arguments"]) > MAX_ARGS_CHARS:
                             cut = "longer than the limit"
-                if cut:
+                if enough:
+                    finished = by_length = self._stopped_it = True
+                if cut or enough:
                     break
         except ValueError:
             cut = "longer than the limit"
@@ -606,6 +926,8 @@ class PlainLoop(Handler):
 
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
+            self._forget_thoughts(self.history)         # they were another model's, and so was a refusal of them
+            self._plain = False
         self._answered_by = model
         if usage is not None:
             turn.usage(model=model, input_tokens=_tokens(usage.get("prompt_tokens")),
@@ -623,6 +945,9 @@ class PlainLoop(Handler):
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
         self._ran_out = by_length and not cut
+        if self.keeps_thoughts and not self._plain and not cut and (calls or self._ran_out):
+            # Whole before it is redacted: a key can come in two pieces.
+            self._thought = _end_of(redact("".join(thoughts), self.config.secrets))
         if self._ran_out:
             if calls:       # the last one's arguments are a part of them
                 self.log("a reply ran out of room while it asked for %d tool call(s); none was run" % len(calls))
@@ -682,6 +1007,20 @@ class PlainLoop(Handler):
 
     # ── history ─────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _request_at(messages: List[Dict[str, Any]]) -> int:
+        """Where this turn begins: the person's message, the last user message that is none of the loop's own."""
+        for i in range(len(messages) - 1, -1, -1):
+            said = messages[i].get("content")
+            if messages[i].get("role") == "user" and not str(said).startswith(STILL_NO) and not PlainLoop._is_ours(said):
+                return i
+        return 0
+
+    @staticmethod
+    def _is_ours(said: Any) -> bool:
+        """A word the loop put in itself, and that a reply is to answer."""
+        return said in PUSHES or str(said).startswith(diligence.STARTS)
+
     def _trim(self, messages: Optional[List[Dict[str, Any]]] = None) -> None:
         """Keep the history within its budget without ever losing what the person asked.
 
@@ -698,12 +1037,7 @@ class PlainLoop(Handler):
             return sum(len(json.dumps(m)) for m in messages)
 
         def current() -> int:
-            """Where this turn begins: its user message, the last one there is."""
-            for i in range(len(messages) - 1, -1, -1):
-                said = messages[i].get("content")
-                if messages[i].get("role") == "user" and said not in PUSHES and not str(said).startswith(STILL_NO):
-                    return i
-            return 0
+            return self._request_at(messages)
 
         # 1. Earlier turns, whole.
         while size() > self.budget:
@@ -713,18 +1047,47 @@ class PlainLoop(Handler):
             end = next((i for i in range(1, start + 1) if messages[i].get("role") == "user"), start)
             del messages[:end]
 
+        # The kept thinking, oldest first: it never takes the room of the results it was about. Over its share it goes down
+        # to half of that, for the reason below.
+        if size() > self.budget:
+            thinking = [m for m in messages if m.get("reasoning_content")]
+            taken = sum(len(json.dumps(m["reasoning_content"])) for m in thinking)
+            if taken > self.budget * THOUGHTS_SHARE:
+                for m in thinking:
+                    if taken <= self.budget * THOUGHTS_SHARE / 2:
+                        break
+                    taken -= len(json.dumps(m.pop("reasoning_content")))
+
+        # Any change near the start makes the model read the whole request again, so one cut makes room for several steps
+        # (#1956: at the limit nearly every step was read from its beginning). Whatever the budget is by now, and for whole
+        # exchanges too: the longest turns are the ones a model's own limit has shrunk, and are made of small results.
+        target = self.budget
+        if self.trim_headroom and size() > self.budget:
+            roomy, steps = int(self.budget * (1 - self.trim_headroom)), self._exchanges(messages, current())
+            # What no cut can take: the request, and the newest step. Where that alone is more, a deeper cut would lose
+            # every other step and still not get there.
+            stays = sum(len(json.dumps(m)) for m in messages[:steps[0][0]] + messages[steps[-1][0]:]) if steps else 0
+            if stays <= roomy:
+                target = roomy
+
         # 2. This turn's old tool results, shortened in place.
         if size() > self.budget:
             exchanges = self._exchanges(messages, current())
             for first, last in exchanges[:-1]:
                 for m in messages[first + 1:last]:
-                    if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK and not no_of(m["content"]):
-                        m["content"] = "(cut to make room: %d characters of an earlier result)" % len(m["content"])
-                if size() <= self.budget:
+                    if m.get("role") == "tool" and len(m.get("content") or "") > (GIST_CHARS if self.leaves_gist else SHRUNK) and not no_of(m["content"]):
+                        m["content"] = (_gist(m["content"]) if self.leaves_gist else
+                                        "(cut to make room: %d characters of an earlier result)" % len(m["content"]))
+                if self.leaves_gist:
+                    for call in messages[first].get("tool_calls") or []:
+                        call["function"]["arguments"] = _shorter_call(call["function"]["arguments"])
+                if size() <= target:
                     return
 
-        # 3. This turn's old exchanges, whole, but the last.
-        while size() > self.budget:
+        # 3. This turn's old exchanges, whole, but the last: only when shorter results were not enough.
+        if size() <= self.budget:
+            return
+        while size() > target:
             exchanges = self._exchanges(messages, current())
             if len(exchanges) < 2:
                 break
