@@ -22,6 +22,34 @@ def tools_for(scenario="normal", **kwargs):
 
 
 class McpToolsTests(unittest.TestCase):
+    def test_a_review_never_falls_back_to_ordinary_execution(self):
+        from yantrik_harness import McpError
+        tools = tools_for()
+        tools._ensure = lambda: None
+        seen = []
+        def unsupported(method, params, timeout):
+            seen.append(method)
+            raise McpError("unsupported")
+        tools._rpc = unsupported
+        args = {"command": "printf sample"}
+        self.assertFalse(tools.would_run("run_command", args))
+        message, error = tools.call_unasked("run_command", args)
+        self.assertTrue(error and message.startswith("REFUSED:"))
+        self.assertEqual(seen, ["yantrik/wouldRun", "yantrik/callUnasked"])
+
+    def test_a_real_tool_error_is_still_the_tools_answer(self):
+        tools = tools_for()
+        tools._ensure = lambda: None
+        tools._rpc = lambda *a, **k: {"content": [{"type": "text", "text": "timed out"}], "isError": True}
+        self.assertEqual(tools.call_unasked("run_command", {"command": "pwd"}), ("timed out", True))
+
+    def test_only_an_explicit_boolean_counts(self):
+        tools = tools_for()
+        tools._ensure = lambda: None
+        for answer in (None, {}, {"would_run": 1}, {"would_run": "true"}, {"would_run": True}):
+            tools._rpc = lambda *a, **k: answer
+            self.assertIs(tools.would_run("run_command", {"command":"pwd"}), isinstance(answer, dict) and answer.get("would_run") is True)
+
     def test_the_desktop_publishes_its_tools_with_their_real_schemas(self):
         tools = tools_for()
         self.addCleanup(tools.close)

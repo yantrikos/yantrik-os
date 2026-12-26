@@ -3044,7 +3044,10 @@ def shell_call(action, args, timeout=None):
     if timeout is None:
         timeout = SHELL_CALL_TIMEOUT
     # The arguments on stdin, none in argv (#1695): they carry app arguments and a card's contents.
-    p = yos(["act", "shell", action, "--args-stdin"], timeout, json.dumps(args, ensure_ascii=False))
+    argv = ["act", "shell", action, "--args-stdin"]
+    if action == "check_command":
+        argv.append("--no-ask")
+    p = yos(argv, timeout, json.dumps(args, ensure_ascii=False))
     if p is None:
         return None, "the desktop did not answer within %ss" % round(timeout, 1)
     if p.returncode != 0:
@@ -3365,7 +3368,24 @@ def _guard_act(args, wire=None):
     # not confirmed the rule, so the person is asked instead of the rule being trusted.
     by_rule = bool(detail) and not cannot_undo and rule_covers(rules, wire, action, agent)
     rests_on_rule = by_rule and mode != "bypass_all"
-    if verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
+    # A probe is not an authorization. Re-evaluate on dispatch and use an
+    # action that cannot ask, even if the shell changed mode after our read.
+    review = getattr(_CALL, "review", None)
+    if review:
+        denied = ("This check needs a decision from the person. Stop here.", None, None, None)
+        if (verdict != "run" or unreadable or _CALL.unread or machine is None
+                or wire != "shell" or action not in ("agent_run", "agent_job")):
+            return denied
+        checking = review == "check"
+        request, err = shell_call("check_command", {
+            "app": wire, "action": action, "grade": level, "purpose": purpose, "args_json": bound,
+            "requester": requester_name(state), "tainted": was_tainted, "dispatch": not checking})
+        expected = "would_run" if checking else "not_needed"
+        if err or not isinstance(request, dict) or request.get("status") != expected:
+            return denied
+        if checking:
+            return None, None, None, None
+    elif verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
         request, _ = shell_call("request_approval", {"app": wire, "action": action, "grade": level,
                                 "purpose": purpose, "args_json": bound, "requester": requester_name(state),
                                 **({"tainted": True} if was_tainted else {})})
@@ -4421,7 +4441,24 @@ def private_now():
     return flag if isinstance(flag, bool) else True
 
 
-def serve_call(msg_id, tool, arguments):
+def review_command(tool, args, check):
+    """Private RPC for a second look. No model-visible tool, grant or cached answer."""
+    if private_now() or not AGENT_TOKEN or not isinstance(args, dict) or tool["name"] not in ("run_command", "command_status"):
+        return False, None
+    if any(not isinstance(args.get(k), str) or not args[k].strip() for k in tool["inputSchema"].get("required", [])):
+        return False, None
+    _CALL.review = "check" if check else "dispatch"
+    try:
+        if check:
+            act = {"app": "shell", "action": tool["agent_action"], "args": agent_args(tool["name"], args)}
+            refusal, _, _, _ = guard_act(act)
+            return refusal is None, None
+        return True, call_tool(tool, args)
+    finally:
+        _CALL.review = None
+
+
+def serve_call(msg_id, tool, arguments, method="tools/call"):
     """Run one tools/call and answer it. The body of a worker thread; must not raise.
 
     A command tool's answer also carries the shell's own account of the command under `_meta`
@@ -4435,7 +4472,17 @@ def serve_call(msg_id, tool, arguments):
         reply(msg_id, {"content": [{"type": "text", "text": PRIVACY_REFUSAL}], "isError": True})
         return
     try:
-        text, is_error, meta = call_tool(tool, arguments)
+        if method == "yantrik/wouldRun":
+            allowed, _ = review_command(tool, arguments, True)
+            reply(msg_id, {"would_run": allowed})
+            return
+        if method == "yantrik/callUnasked":
+            ok, outcome = review_command(tool, arguments, False)
+            text, is_error, meta = outcome if ok else ("REFUSED: command review unavailable.", True, None)
+            if text.startswith("REFUSED"):
+                text = "REFUSED: the review command did not run. Stop here."
+        else:
+            text, is_error, meta = call_tool(tool, arguments)
     except Exception as e:  # a malformed argument must not take the server down
         text, is_error = "could not run %s: %s" % (tool["name"], e), True
     text = going_round(tool["name"], arguments, text, is_error)
@@ -4501,7 +4548,7 @@ def main():
             # The command tools are listed only to a bridge that runs as one of the person's
             # agents: without a token there is no terminal of one's own to offer.
             reply(msg_id, {"tools": [listing(t) for t in offered()]})
-        elif method == "tools/call":
+        elif method in ("tools/call", "yantrik/wouldRun", "yantrik/callUnasked"):
             params = msg.get("params") or {}
             tool = {t["name"]: t for t in offered()}.get(params.get("name"))
             if tool is None:
@@ -4509,7 +4556,7 @@ def main():
                                      "message": "no such tool: %s" % params.get("name")})
                 continue
             worker = threading.Thread(
-                target=serve_call, args=(msg_id, tool, params.get("arguments") or {}),
+                target=serve_call, args=(msg_id, tool, params.get("arguments") or {}, method),
                 name="tools/call %s" % tool["name"], daemon=True)
             workers = [w for w in workers if w.is_alive()]
             workers.append(worker)
