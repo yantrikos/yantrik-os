@@ -294,6 +294,11 @@ export global Theme {
     // ─── Amber palette ────────────────────────────────────────────
     out property <color> amber:             ThemeOverrides.enabled ? ThemeOverrides.amber-override
         : (ThemeMode.dark ? #d4a574 : #8a6030);
+    // The words on the install's light (#1989): the picture is always dark, so these are light in every theme
+    // (crates/yantrik-install-light, ink.rs, holds each to 4.5 to 1 on the brightest ground behind it).
+    out property <color> light-ink:         #f4f7fb;
+    out property <color> light-ink-dim:     #d2dbe6;
+    out property <color> light-ink-note:    #ffdca4;
     out property <color> amber-light:       ThemeMode.dark ? #e8c496 : #a07840;
     out property <color> amber-dim:         ThemeMode.dark ? #a07a50 : #c4a070;
     out property <color> amber-glow:        ThemeMode.dark ? #d4a57450 : #d4a57430;

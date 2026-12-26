@@ -257,8 +257,10 @@ fn the_title_and_the_percentage_are_the_screens_own_and_do_not_wait_for_the_ligh
 fn the_lines_on_the_light_take_the_light_inks_whatever_the_theme_is() {
     let light = slint("components/installer_light.slint");
     let installer = slint("installer.slint");
-    for c in [ink::INK, ink::INK_DIM, ink::INK_NOTE] {
-        assert!(light.contains(&ink::hex(c)), "{} is in the light's own file", ink::hex(c));
+    let tokens = std::fs::read_to_string(format!("{}/../yantrik-design-tokens/slint/theme.slint", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    for (name, c) in [("light-ink:", ink::INK), ("light-ink-dim:", ink::INK_DIM), ("light-ink-note:", ink::INK_NOTE)] {
+        let line = tokens.lines().find(|l| l.contains(name)).expect(name);
+        assert!(line.contains(&ink::hex(c)), "{name} is {} in the tokens", ink::hex(c));
     }
     // The three lines of the Installed screen: the medium's advice, the note and the countdown.
     assert!(installer.matches("InstallLightState.on ? InstallLightState.").count() >= 3, "advice, note and countdown");

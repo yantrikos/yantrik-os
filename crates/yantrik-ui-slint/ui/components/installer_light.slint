@@ -30,9 +30,9 @@ export global InstallLightState {
     in-out property <float> title-opacity: 1.0;
     // The words on the light are always light (the picture is always dark), whatever the theme is: crates/yantrik-install-light
     // (ink.rs) holds each to 4.5 to 1 on the brightest ground behind it.
-    out property <color> ink: #f4f7fb;
-    out property <color> ink-dim: #d2dbe6;
-    out property <color> ink-note: #ffdca4;
+    out property <color> ink: Theme.light-ink;
+    out property <color> ink-dim: Theme.light-ink-dim;
+    out property <color> ink-note: Theme.light-ink-note;
     // Where the title stands and how far the light moves up when the Installed screen's words come up to it
     // (crates/yantrik-install-light, arrange.rs): the screen's height, the title's, and where the words begin.
     pure callback arrange(length, length, length) -> InstallArrangement;
