@@ -42,7 +42,7 @@ for script in common.sh npm.sh hermes.sh hermes-plugins.sh refresh-plugins.sh he
 done
 # The Mind's front (#1910) and the loop it shares with DeepSeek: the launcher refuses `plain`
 # without the first, and the first cannot start without the others.
-for file in mind/yantrik_mind.py mind/mind_memory.py mind/voice.txt lib/plain_loop.py; do
+for file in mind/yantrik_mind.py mind/mind_memory.py mind/voice.txt lib/plain_loop.py lib/diligence.py lib/orders.py; do
     [ -f "$dest/$file" ] || { echo "$file did not stage" >&2; exit 1; }
 done
 # The three proofs every installer ends with, and the Settings row and onboarding call (#677).
