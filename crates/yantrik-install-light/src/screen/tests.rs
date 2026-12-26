@@ -1,26 +1,55 @@
 use super::*;
 
-#[test]
-fn what_a_picture_cost_the_ui_thread_is_its_processor_time_since_the_last_picture() {
-    let mut m = Meter::new();
-    assert_eq!(m.taken(100.0), None, "the first picture has no last one to count from");
-    let cost = m.taken(100.054).unwrap();
-    assert!((cost - 0.054).abs() < 1e-4, "{cost}");
-    let cost = m.taken(100.060).unwrap();
-    assert!((cost - 0.006).abs() < 1e-4, "{cost}");
-    // A picture that took the thread no time at all costs nothing.
-    assert_eq!(m.taken(100.060), Some(0.0));
+fn near(cost: Option<f32>, want: f32) {
+    assert!(cost.is_some_and(|c| (c - want).abs() < 1e-4), "{cost:?}, not {want}");
 }
 
 #[test]
-fn a_clock_that_makes_no_sense_is_no_cost_and_the_next_picture_counts_from_the_new_reading() {
+fn a_picture_costs_the_least_the_ui_thread_ever_used_between_two() {
     let mut m = Meter::new();
-    m.taken(10.0);
-    assert_eq!(m.taken(f64::NAN), None);
-    assert_eq!(m.taken(5.0).map(|c| c == 0.0), Some(true), "a clock that went back costs nothing, never a negative rest");
-    let cost = m.taken(5.02).unwrap();
-    assert!((cost - 0.02).abs() < 1e-4, "{cost}");
-    assert_eq!(m.taken(f64::INFINITY), None);
+    assert_eq!(m.taken(100.0, true), None, "the first has no last one to count from");
+    near(m.taken(100.054, true), 0.054);
+    near(m.taken(100.061, true), 0.007);
+    near(m.taken(103.0, true), 0.007);
+}
+
+#[test]
+fn what_was_no_painted_picture_does_not_count() {
+    let mut m = Meter::new();
+    m.taken(1.0, true);
+    assert_eq!(m.taken(1.0002, true), None, "both were taken before the window painted");
+    near(m.taken(1.0202, false), 0.02);
+    near(m.taken(1.0232, true), 0.02);
+}
+
+#[test]
+fn a_clock_that_makes_no_sense_changes_nothing() {
+    let mut m = Meter::new();
+    m.taken(10.0, true);
+    assert_eq!(m.taken(f64::NAN, true), None);
+    assert_eq!(m.taken(5.0, true), None, "a clock that went back");
+    near(m.taken(5.02, true), 0.02);
+    near(m.taken(f64::INFINITY, true), 0.02);
+}
+
+/// The copying of the system kept the UI thread at half a core with other things, and the light stood still.
+#[test]
+fn other_work_of_the_ui_thread_does_not_stop_the_light() {
+    for (own, paint, other, at_least) in [(0.016, 0.007, 0.6, 3.0), (0.016, 0.007, 0.0, 10.0), (0.02, 0.054, 0.4, 2.0)] {
+        let (mut m, mut brake) = (Meter::new(), crate::brake::Brake::new());
+        let (mut wall, mut cpu, mut pictures) = (0.0_f64, 0.0_f64, 0);
+        while wall < 60.0 {
+            let cost = m.taken(cpu, true).unwrap_or(0.0);
+            let rest = crate::brake::beat(own, 1.0 / 12.0, brake.after_with(0.0, own, cost).rest);
+            let step = f64::from(own + rest);
+            wall += step;
+            cpu += f64::from(paint) + other * step;
+            pictures += 1;
+        }
+        let rate = pictures as f32 / 60.0;
+        assert!(rate >= at_least, "{rate} pictures a second with {other} of a core of other work");
+        assert!(rate * (own + paint) < 0.3, "{rate} pictures a second is more than the light may take");
+    }
 }
 
 #[test]

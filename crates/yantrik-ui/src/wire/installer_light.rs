@@ -253,8 +253,8 @@ impl Env for Thread {
         self.shared.screen.handover.sent();
         self.shared.lamp().posted(self.shared.now());
         crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-            // What the UI thread used since the last picture is what that one cost: its own processor clock, on any renderer.
-            let cost = shared.screen.meter.lock().unwrap_or_else(|e| e.into_inner()).taken(thread_cpu());
+            // What a picture costs this thread, from its own processor clock: on any renderer.
+            let cost = shared.screen.meter.lock().unwrap_or_else(|e| e.into_inner()).taken(thread_cpu(), pixels.is_some());
             if EPOCH.is_current(id) {
                 if let Some(ui) = weak.upgrade() {
                     // On only once the first picture is here, and only while the lamp says so.

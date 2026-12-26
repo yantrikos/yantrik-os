@@ -311,7 +311,7 @@ fn the_ui_threads_own_clock_says_what_a_picture_cost_on_any_renderer() {
     let w = wiring();
     // The software renderer refuses the rendering notifier: the cost is the UI thread's processor time, read at each picture.
     assert!(!w.contains("set_rendering_notifier"), "no notifier is needed");
-    assert!(w.contains("Meter") && w.contains(".taken(thread_cpu())"), "the UI thread reads its own processor clock");
+    assert!(w.contains("Meter") && w.contains(".taken(thread_cpu(), pixels.is_some())"), "the UI thread reads its own processor clock");
     assert!(w.contains("fn paint(&mut self)") && w.contains("fn pending(&mut self)"));
     // The thread no longer measures the wall: nothing in the wiring decides how long to rest.
     assert!(!w.contains("brake.after") && !w.contains("Brake::new"), "the brake is in the crate");
