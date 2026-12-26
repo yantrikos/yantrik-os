@@ -415,7 +415,7 @@ impl Gateway {
         if crate::asked::home_only_now() {
             crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
         }
-        if fresh.account != target.account || fresh.model != target.model {
+        if fresh.account != target.account || fresh.model != target.model || fresh.local != target.local {
             return Err(Refusal::new(
                 503,
                 "route_changed",
@@ -506,6 +506,8 @@ impl Gateway {
             call.account = r.account.clone();
             call.model = r.model.clone();
         })?;
+        // The resolved pick precedes both the private lane and a move for quota.
+        let requested_account = call.account.clone();
         let to_lane = routed.lane_for.is_some();
         // A call that may go only to a model at home goes to the one it names, and nowhere else: no lane, no
         // day's move, no fall to another account, and what is resolved again is checked again.
@@ -559,6 +561,7 @@ impl Gateway {
         // What a fall would send to the private lane, kept before this account's own rewriting.
         self.check_answered(&target)?;
         let pinned = crate::interrupt::pinned().is_some();
+        body::account_history(&mut body, &requested_account, &target.account);
         let pristine = (!to_lane && !pinned && !home_only && self.can_move(&target)).then(|| body.clone());
         let effort = body::rewrite(&mut body, &target)?;
         call.effort = effort.map(|e| e.as_str().to_string());

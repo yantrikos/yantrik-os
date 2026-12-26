@@ -2,7 +2,7 @@
 //! the effort in the provider's own words, and usage asked for so the log can count tokens.
 
 use serde_json::{json, Map, Value};
-use yantrik_ml::model_caps::{effort_params, Effort};
+use yantrik_ml::model_caps::{effort_params, Effort, Reasoning};
 
 use crate::policy::{Refusal, Target};
 
@@ -22,17 +22,51 @@ pub fn clamp(asked: Effort, offered: &[Effort]) -> Effort {
     offered.iter().copied().filter(|e| *e <= asked).max().or_else(|| offered.iter().copied().min()).unwrap_or(asked)
 }
 
+/// Keep prior thinking on its original account. The two names occur on
+/// assistant messages from different clients. Leave visible text and tool calls alone.
+pub(crate) fn account_history(body: &mut Value, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+            message.remove("reasoning_content");
+            message.remove("reasoning");
+        }
+    }
+}
+
+/// Map a caller's template switch only where it has an equivalent.
+/// A local server can take the raw limit, including a custom endpoint.
+/// Claude's own budget comes from the person's selected effort.
+fn caller_limits(map: &mut Map<String, Value>, target: &Target) -> bool {
+    let switch = map.get("chat_template_kwargs").and_then(|kw| kw.get("enable_thinking")).and_then(Value::as_bool);
+    let off = switch == Some(false);
+    if !target.local || target.reasoning == Reasoning::AnthropicBudget || off || !map.get("thinking_budget_tokens").is_some_and(Value::is_u64) {
+        map.remove("thinking_budget_tokens");
+    }
+    if target.reasoning != Reasoning::ChatTemplateThinking {
+        drop_switch(map);
+        if let (Reasoning::OllamaThink { levels: false }, Some(enable)) = (target.reasoning, switch) {
+            map.insert("think".into(), json!(enable));
+        }
+    }
+    off
+}
+
 /// Rewrite a chat-completions body for `target`. Returns the effort applied, for the log.
 pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refusal> {
     let map = body.as_object_mut().ok_or_else(|| Refusal::new(400, "bad_request", "The request body must be a JSON object."))?;
     map.insert("model".into(), Value::String(target.model.clone()));
-    let asked = take_effort(map);
+    let off = caller_limits(map, target);
+    // Where a provider has no off position, use its lowest effort.
+    let asked = take_effort(map).or_else(|| off.then_some(Effort::Easy));
     // Thinking never takes the whole output budget: some of it is kept for the answer (#1519).
     let budget = crate::thinking::budget_of(map);
     // A provider whose mapping raises `max_tokens` to hold the thinking (Anthropic's budget) already
     // keeps the answer's room; only the others have effort lowered to what the budget can hold.
     let applied = asked.map(|e| {
-        let e = clamp(e, &target.efforts);
+        let e = if off { Effort::Easy } else { clamp(e, &target.efforts) };
         let fitted = if effort_params(target.reasoning, e).min_max_tokens.is_some() { e } else { crate::thinking::fit_effort(e, budget) };
         if fitted != e {
             tracing::info!(account = %target.account, asked = e.as_str(), now = fitted.as_str(), max_tokens = ?budget, "thinking lowered so the answer keeps half of the output budget");
@@ -104,6 +138,10 @@ pub fn fit_sampling_to_thinking(map: &mut Map<String, Value>) -> Vec<&'static st
 /// `chat_template_kwargs` as it was: for a server that answered 400 to it.
 pub fn drop_template_switch(body: &mut Value) {
     let Some(map) = body.as_object_mut() else { return };
+    drop_switch(map);
+}
+
+fn drop_switch(map: &mut Map<String, Value>) {
     let empty = match map.get_mut("chat_template_kwargs") {
         Some(Value::Object(kw)) => {
             kw.remove("enable_thinking");
@@ -211,6 +249,54 @@ mod tests {
             provider: "A".into(),
             tight: false,
         }
+    }
+
+    #[test]
+    fn off_survives_a_high_effort_even_on_a_remote_template_server() {
+        for reasoning in [Reasoning::OpenAiEffort, Reasoning::OpenRouter, Reasoning::AnthropicBudget,
+                          Reasoning::ChatTemplateThinking, Reasoning::OllamaThink { levels: false },
+                          Reasoning::OllamaThink { levels: true }, Reasoning::None] {
+            for effort in [None, Some("high")] {
+                let mut b = json!({"thinking_budget_tokens":3000, "chat_template_kwargs":{"enable_thinking":false,"keep":1}});
+                if let Some(e) = effort {
+                    b["effort"] = json!(e);
+                }
+                rewrite(&mut b, &target(reasoning)).unwrap();
+                assert!(b.get("thinking_budget_tokens").is_none() && b.get("thinking").is_none());
+                assert_eq!(b["chat_template_kwargs"]["keep"], 1);
+                assert_eq!(b["chat_template_kwargs"].get("enable_thinking").is_some(), reasoning == Reasoning::ChatTemplateThinking);
+                match reasoning {
+                    Reasoning::ChatTemplateThinking => assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false),
+                    Reasoning::OpenAiEffort => assert_eq!(b["reasoning_effort"], "low"),
+                    Reasoning::OpenRouter => assert_eq!(b["reasoning"]["effort"], "low"),
+                    Reasoning::OllamaThink { levels: false } => assert_eq!(b["think"], false),
+                    Reasoning::OllamaThink { levels: true } => assert_eq!(b["think"], "low"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_home_limit_does_not_change_the_persons_claude_budget() {
+        for (effort, expected) in [("easy", None), ("medium", Some(4096)), ("high", Some(16384)), ("xhigh", Some(32768))] {
+            let mut b = json!({"effort":effort, "thinking_budget_tokens":3000});
+            rewrite(&mut b, &target(Reasoning::AnthropicBudget)).unwrap();
+            assert_eq!(b["thinking"]["budget_tokens"].as_u64(), expected);
+            assert!(b.get("thinking_budget_tokens").is_none());
+        }
+    }
+
+    #[test]
+    fn a_custom_home_server_receives_the_limit_and_both_history_spellings() {
+        let mut b = json!({"thinking_budget_tokens":3000, "messages":[null, {"reasoning":"a","reasoning_content":"b"}]});
+        account_history(&mut b, "a", "a");
+        let dest = Target { local: true, provider: "Custom".into(), ..target(Reasoning::None) };
+        rewrite(&mut b, &dest).unwrap();
+        assert_eq!(b["thinking_budget_tokens"], 3000);
+        assert_eq!(b["messages"][1], json!({"reasoning":"a","reasoning_content":"b"}));
+        account_history(&mut b, "a", "another");
+        assert_eq!(b["messages"], json!([null,{}]));
     }
 
     #[test]
