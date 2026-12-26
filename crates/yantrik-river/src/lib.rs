@@ -114,6 +114,8 @@ pub struct River {
     shown: Vec<[i32; 4]>,
     shade: Vec<f32>,
     grit: Vec<i32>,
+    /// The lower half of the picture is drawn on a thread of its own (the system may give none: [`River::without_helper`]).
+    helper: bool,
 }
 
 struct Rng(u32);
@@ -224,6 +226,7 @@ impl River {
             shown: vec![[0; 4]; quarter],
             shade,
             grit,
+            helper: true,
         }
     }
 
@@ -299,6 +302,12 @@ impl River {
         let q = change_local(p, i, flight.seed, order);
         let rise = if order.is_some() { 1.0 } else { 0.0 };
         [Some(if q <= 0.0 { a } else if q >= 1.0 { b } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f, rise) }), None]
+    }
+
+    /// Draw on this thread alone, as when the system gives no other one: the same picture, to the pixel.
+    pub fn without_helper(mut self) -> River {
+        self.helper = false;
+        self
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -549,9 +558,20 @@ impl River {
     fn develop(&self, out: &mut [u8]) {
         let top = self.h / 2;
         let (a, b) = out.split_at_mut(top * self.w * 4);
+        // The upper half is taken by whoever gets to it first: the helper, or this thread when the system gives no helper
+        // (a thread that cannot start is a slower picture, never a panic).
+        let upper = std::sync::Mutex::new(Some(a));
+        let draw_upper = || {
+            if let Some(a) = upper.lock().ok().and_then(|mut a| a.take()) {
+                self.rows(0, a);
+            }
+        };
         std::thread::scope(|s| {
-            s.spawn(|| self.rows(0, a));
+            let helped = self.helper && std::thread::Builder::new().spawn_scoped(s, draw_upper).is_ok();
             self.rows(top, b);
+            if !helped {
+                draw_upper();
+            }
         });
     }
 
@@ -730,5 +750,19 @@ mod tests {
             }
             assert!(out.chunks_exact(4).all(|c| c[3] == 255));
         }
+    }
+
+    // Round 4 (#1989): the helper thread for the lower half is a favour, never a need.
+    #[test]
+    fn a_picture_drawn_on_one_thread_is_the_same_to_the_pixel() {
+        let d = day(0.5, vec![Moment { at: 300.0, kind: Kind::Meeting, waits: false }]);
+        let eye = Eye::on(360.0);
+        let mut out = [vec![0; 320 * 200 * 4], vec![0; 320 * 200 * 4]];
+        let mut helped = River::new(320, 200, 12_000);
+        let mut alone = River::new(320, 200, 12_000).without_helper();
+        helped.draw(&d, eye, 3.0, &mut out[0]);
+        alone.draw(&d, eye, 3.0, &mut out[1]);
+        assert_eq!(out[0], out[1]);
+        assert!(out[0].iter().any(|&b| b > 20), "and it is a picture");
     }
 }

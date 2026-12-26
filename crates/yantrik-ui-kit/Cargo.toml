@@ -21,3 +21,5 @@ slint = { version = "=1.17.1", default-features = false, features = ["std", "com
 slint-interpreter = { version = "=1.17.1", default-features = false, features = ["compat-1-2"] }
 # Where an element is drawn, for a test that one is inside another (tests/approval_note.rs).
 i-slint-backend-testing = "=1.17.1"
+# The decisions the Installed screen's light asks of Rust (arrange), so that the screen is tried with the real ones.
+yantrik-install-light = { path = "../yantrik-install-light" }

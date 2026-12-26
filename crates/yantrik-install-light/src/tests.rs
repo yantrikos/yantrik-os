@@ -112,8 +112,9 @@ fn the_same_name_and_the_same_steps_are_the_same_pictures() {
 #[test]
 fn the_picture_is_the_windows_size_within_bounds() {
     assert_eq!(size_for(0, 0), (1280, 800));
-    assert_eq!(size_for(1366, 768), (1366, 768));
-    assert_eq!(size_for(3840, 2160), (1920, 1080));
+    assert_eq!(size_for(1280, 720), (1280, 720));
+    assert_eq!(size_for(1024, 768), (1024, 768));
+    assert_eq!(size_for(3840, 2160), (1280, 720), "never more than 1280 by 800: the window scales it");
     assert_eq!(size_for(320, 200), (640, 400));
 }
 
@@ -176,4 +177,97 @@ fn an_error_is_not_whole() {
     assert!(l.whole());
     l.frame(0.1, 100, true);
     assert!(!l.whole());
+}
+
+// Round 4 (#1989): never in the way.
+
+#[test]
+fn the_picture_is_never_bigger_than_1280_by_800_and_keeps_the_windows_shape() {
+    assert_eq!(size_for(1280, 800), (1280, 800), "the picture of record");
+    assert_eq!(size_for(1920, 1080), (1280, 720));
+    assert_eq!(size_for(1920, 1200), (1280, 800));
+    assert_eq!(size_for(2560, 1080), (1280, 540));
+    assert_eq!(size_for(1000, 2000), (640, 800), "a tall window: at least 640 wide, and the screen covers with it");
+    for (w, h) in [(1600, 900), (3000, 3000), (1281, 801), (5120, 1440)] {
+        let (pw, ph) = size_for(w, h);
+        assert!(pw <= 1280 && ph <= 800, "{w}x{h} -> {pw}x{ph}");
+    }
+}
+
+#[test]
+fn with_reduce_motion_and_no_name_the_river_stands_still() {
+    // U+10FFFF: no font has it, so there is no word, only the river.
+    let mut l = Light::new("Ma\u{10FFFF}a", 160, 100, true);
+    assert!(!l.has_name());
+    let first = l.frame(0.1, 10, false).to_vec();
+    let later = l.frame(5.0, 10, false).to_vec();
+    assert_eq!(first, later, "it must stand");
+    // Without Reduce motion it flows.
+    let mut moving = Light::new("Ma\u{10FFFF}a", 160, 100, false);
+    let a = moving.frame(0.1, 10, false).to_vec();
+    assert_ne!(a, moving.frame(5.0, 10, false).to_vec());
+    // And the words still tell the install's progress.
+    assert_eq!(l.line(), "10% · preparing the disk");
+}
+
+#[test]
+fn the_line_is_the_percentage_and_a_tail_that_the_screen_can_put_after_its_own_number() {
+    let mut l = Light::new("Maya", 160, 100, false);
+    l.frame(1.0, 6, false);
+    assert_eq!(l.tail(), "preparing the disk");
+    assert_eq!(l.line(), format!("6% · {}", l.tail()));
+    for k in 0..60 {
+        l.frame(1.0, k * 38 / 60, false);
+    }
+    l.frame(1.0, 38, false);
+    assert!(l.tail().starts_with("copying the system · about "), "{}", l.tail());
+    assert_eq!(l.line(), format!("38% · {}", l.tail()));
+    run(&mut l, 40.0, 100);
+    assert_eq!(l.tail(), "");
+}
+
+#[test]
+fn a_name_too_long_to_be_cut_is_the_first_word_and_a_first_word_too_long_is_no_light() {
+    let long = format!("Maya {}", "a".repeat(60));
+    let (mut l, mut first) = (Light::new(&long, 320, 200, false), Light::new("Maya", 320, 200, false));
+    assert!(l.has_name());
+    assert_eq!(l.frame(1.0, 10, false), first.frame(1.0, 10, false), "it is Maya's light");
+    assert!(!Light::new(&"a".repeat(60), 320, 200, false).has_name());
+    let pile = format!("e{}", "\u{301}".repeat(199));
+    assert!(!Light::new(&pile, 320, 200, false).has_name(), "199 accents on one letter: the plain progress");
+}
+
+// The screen's own text: the Slint is read here so that what the screen says and what is decided here cannot drift apart.
+
+fn slint(path: &str) -> String {
+    std::fs::read_to_string(format!("{}/../yantrik-ui-slint/ui/{path}", env!("CARGO_MANIFEST_DIR"))).expect("the screen's file")
+}
+
+#[test]
+fn the_title_and_the_percentage_are_the_screens_own_and_do_not_wait_for_the_light() {
+    let light = slint("components/installer_light.slint");
+    assert!(light.contains(&format!("\"{}\"", pace::TITLE)) && light.contains(&format!("\"{}\"", pace::WELCOME)));
+    assert!(light.contains("root.progress + \"%\""), "the number is install-progress");
+    assert!(!light.contains("InstallLightState.line") && !light.contains("InstallLightState.title:"), "nothing the thread says stands for them");
+    let installer = slint("installer.slint");
+    assert!(installer.contains("progress: root.install-progress;"), "the screen gives the light the installer's number");
+}
+
+#[test]
+fn the_lines_on_the_light_take_the_light_inks_whatever_the_theme_is() {
+    let light = slint("components/installer_light.slint");
+    let installer = slint("installer.slint");
+    for c in [ink::INK, ink::INK_DIM, ink::INK_NOTE] {
+        assert!(light.contains(&ink::hex(c)), "{} is in the light's own file", ink::hex(c));
+    }
+    // The three lines of the Installed screen: the medium's advice, the note and the countdown.
+    assert!(installer.matches("InstallLightState.on ? InstallLightState.").count() >= 3, "advice, note and countdown");
+    assert!(!light.contains("Theme.text-"), "no theme colour on the light's lines");
+}
+
+#[test]
+fn the_last_picture_goes_when_the_installed_screen_is_left_and_the_light_makes_room() {
+    let installer = slint("installer.slint");
+    assert!(installer.contains("changed step =>") && installer.contains("InstallLightState.picture = InstallLightState.empty"));
+    assert!(slint("components/installer_light.slint").contains("InstallLightState.arrange("), "the lines and the light are placed by arrange()");
 }

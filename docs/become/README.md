@@ -153,12 +153,13 @@ Round 3 (seen beside the sketch in `name-against-the-sketch.png`):
   word, softly spread. The grains of `Scene::written` leave the slow band in an arc as the share passes their turn and settle; the
   freshly settled are warm for a moment. At 0 there is only the band, at 1 every grain rests and nothing moves. A grain whose turn has
   not come is not touched by the share, so going to a later share never jumps (tested). `Writing` keeps the share and ignores a
-  smaller one, and goes back to the band in 1.2 s for an error. Reduce motion: the letters fade in from left to right, no flight.
+  smaller one, and goes back to the band in 1.2 s for an error. Reduce motion: the letters fade in from left to right (from right to left for Hebrew and Arabic, round 4), no flight.
   The water is the river's own, and round 2 changes how much of it the name gives back.
 - **The word as a picture** (`yantrik-written`): shaped by parley (the text engine Slint itself uses), drawn by swash, the design
   tokens' font (Inter) first and the system's fonts after it. Never glyph by glyph by hand. A glyph no font has: no picture. Longest
-  side 62 % of the width, smaller letters until it fits, under a height of 60 the first name alone, nothing typed is "Yantrik", at most
-  40 characters are looked at.
+  side 62 % of the width and 50 % of the height, smaller letters until it fits, under a height of 60 the first name alone, nothing typed is
+  "Yantrik". A name that would be cut (over 40 characters, or a letter under more than 4 marks) is its first word; when that is too
+  much too, there is no light (round 4).
 - **What the installer needs** (`yantrik-install-light`, no window): `Light` shapes the name, eases the share (at most 4 % a second,
   never ahead of the installer's own), draws the picture and says the line under it ("38% · copying the system · about 1 minute
   left"; the time only after 15 % and growing at most 0.25 s for each second). A screen reader is told one text, each tenth.
@@ -167,3 +168,28 @@ Round 3 (seen beside the sketch in `name-against-the-sketch.png`):
   where it must: the old bar and list of stages are not shown while the light is on, and the Installed screen's controls stand at the
   bottom. The control surface's `installer.progress` is unchanged. An error takes the light back to dust and the screen is the
   Review screen with its message and buttons as before.
+
+Round 4 (never in the way). Every decision is in `yantrik-install-light` and tested there; `wire/installer_light.rs` is the wiring.
+
+- **The progress is never gone.** The title and the percentage on the light are the screen's own, from `install-progress`
+  (`installer_light.slint`), whether the light is on or not; the light only adds what follows the percentage (`Light::tail`).
+  `InstallLightState.on` is set by the first picture that reaches the screen (not when the thread starts: the shape of a name may
+  take seconds on a cold font cache), and goes off when the thread ends or panics (`Guard`, from `Drop`) and when the shell's timer
+  finds no new picture for 3 s (`gate::Lamp`); then it stays off for this install. `River::develop` draws on its own thread when the
+  system gives no helper (`River::without_helper` is the same picture to the pixel).
+- **A brake** (`brake.rs`): after a picture the light rests three times as long as it took (a quarter of a core at most), at nice 19,
+  at 1280 by 800 at most (`size_for` scales the window's shape down; the screen scales it up); ten pictures in a row over 250 ms
+  end it for this install.
+- **Words on the light are light** (`ink.rs`): `#f4f7fb`, `#d2dbe6` and `#ffdca4` whatever the theme is (the light theme and both
+  high-contrast ones included), held to 4.5 : 1 on the brightest 24 by 14 pixel ground behind the lines under the name, measured
+  over an install and an error by a test.
+- **Memory** (`gate::enough_memory`): under 600 MB `MemAvailable` (or `/proc/meminfo` unreadable) there is no light. The picture is
+  let go when the screen goes back below the install (`changed step`) and when the light goes off.
+- **Reduce motion with a name no font can write:** the river stands still.
+- **The Installed screen's words** have their own place (`words`); the light's two lines keep above them, and the picture goes up with
+  them when they would touch (`arrange.rs`, at most 0.2 of the height). `yantrik-ui-kit/tests/installer_light.rs` renders the
+  screen at 1280x800, 1366x768, 1024x768 and 800x600, with and without the note, at text x1 and x1.25. Where there is room (1280x800
+  without a note) the lines are where they always were, 0.72 of the height.
+- **Long names:** the first word when something would be cut, no light when that is too long; the ink is at most half the height too.
+  **Arabic and Hebrew** are written from the right (`Written::new_in`, `yantrik_written::rtl`).
+- **Installing again:** each light has a number (`gate::Epoch`); what an older one posts to the screen is ignored.

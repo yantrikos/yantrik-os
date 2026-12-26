@@ -42,6 +42,7 @@ impl Shaper {
         let (word, size) = choose(typed, w as f32, h as f32, &mut |t, s| self.measure(t, s))?;
         let (ink, ..) = self.draw(&word, size * FINE)?;
         let mut c = tight(ink, w as f32 * FINE)?;
+        c.rtl = crate::rtl(&word);
         c.data = lighten(&c.data, c.w, c.h, size * FINE);
         Some(c)
     }
@@ -107,5 +108,5 @@ fn tight(ink: Vec<Ink>, per_width: f32) -> Option<Cover> {
             }
         }
     }
-    Some(Cover { w, h, data, per_width })
+    Some(Cover { w, h, data, per_width, rtl: false })
 }

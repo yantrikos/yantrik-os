@@ -77,10 +77,15 @@ pub fn words_left(secs: f32) -> String {
 
 /// The one line under the light: "38% · copying the system · about 1 minute left".
 pub fn line(percent: i32, left: Option<f32>) -> String {
+    format!("{}% · {}", percent.clamp(0, 100), tail(percent, left))
+}
+
+/// What follows the percentage in [`line`]: "copying the system · about 1 minute left".
+pub fn tail(percent: i32, left: Option<f32>) -> String {
     let p = percent.clamp(0, 100);
     match left {
-        Some(s) => format!("{p}% · {} · {}", phase(p), words_left(s)),
-        None => format!("{p}% · {}", phase(p)),
+        Some(s) => format!("{} · {}", phase(p), words_left(s)),
+        None => phase(p).to_string(),
     }
 }
 

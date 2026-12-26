@@ -49,6 +49,7 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
     assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
     let probe = result.component("Probe").unwrap().create().unwrap();
     probe.show().unwrap();
+    arranged_by_rust(&probe);
     // The shell's picture: a flat orange, so that where it shows is plain.
     let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(64, 40);
     pixels.make_mut_slice().fill(slint::Rgba8Pixel { r: 255, g: 128, b: 0, a: 255 });
@@ -153,4 +154,88 @@ fn the_installed_screen_waits_for_the_name_and_never_for_more_than_eight_seconds
     probe.set_property("step", Value::Number(4.0)).unwrap();
     wait(9.0);
     assert_eq!(step(), 5, "held at most 8 s");
+}
+
+/// What the shell wires (wire/installer_light.rs): the light's arrangement is `yantrik_install_light::arrange`.
+fn arranged_by_rust(probe: &slint_interpreter::ComponentInstance) {
+    probe
+        .set_global_callback("InstallLightState", "arrange", |a| {
+            let n = |i: usize| match &a[i] {
+                Value::Number(n) => *n as f32,
+                v => panic!("{v:?}"),
+            };
+            let at = yantrik_install_light::arrange::arrange(n(0), n(1), n(2));
+            Value::Struct(slint_interpreter::Struct::from_iter([
+                ("title-y".to_string(), Value::Number(at.title_y as f64)),
+                ("shift".to_string(), Value::Number(at.shift as f64)),
+            ]))
+        })
+        .unwrap();
+}
+
+/// The Installed screen (#1989, round 4): the words under the light (the advice about the medium, the note, the countdown) have
+/// a place of their own and the light's two lines never touch them: at 800 px and 768 px high, with a note, and with large text.
+/// Where there is room the lines stand where they always did, at 0.72 of the height.
+#[test]
+fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
+    use i_slint_backend_testing::ElementHandle;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ui = root.join("crates/yantrik-ui-slint/ui");
+    let mut compiler = Compiler::default();
+    compiler.set_include_paths(vec![ui.clone(), root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
+    let src = r#"
+        import { InstallerScreen, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export { TextScale } from "theme.slint";
+        export component Probe inherits Window {
+            in-out property <int> step <=> screen.step;
+            in-out property <string> note <=> screen.install-note;
+            screen := InstallerScreen { width: parent.width; height: parent.height; }
+        }"#;
+    let mut future = Box::pin(compiler.build_from_source(src.into(), ui.join("installer-words-probe.slint")));
+    let mut cx = Context::from_waker(Waker::noop());
+    let result = loop {
+        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            break result;
+        }
+    };
+    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
+    let probe = result.component("Probe").unwrap().create().unwrap();
+    probe.show().unwrap();
+    arranged_by_rust(&probe);
+    probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
+    probe.set_property("step", Value::Number(5.0)).unwrap();
+    let note = "The disk's firmware could not be told to start Yantrik first. Choose Yantrik OS in the boot menu (F12, Esc or Option) after the restart.";
+    for (width, height) in [(1280u32, 800u32), (1366, 768), (1024, 768), (800, 600)] {
+        window.set_size(slint::PhysicalSize::new(width, height));
+        for scale in [1.0f64, 1.25] {
+            probe.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+            for note in ["", note] {
+                probe.set_property("note", Value::String(note.into())).unwrap();
+                let mut frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
+                for _ in 0..4 {
+                    slint::platform::update_timers_and_animations();
+                    window.request_redraw();
+                    window.draw_if_needed(|r| {
+                        r.render(frame.make_mut_slice(), width as usize);
+                    });
+                }
+                let rect = |id: &str| {
+                    let e = ElementHandle::find_by_element_id(&probe, id).next().unwrap_or_else(|| panic!("{id}"));
+                    (e.absolute_position().y, e.absolute_position().y + e.size().height)
+                };
+                let (title, words) = (rect("InstallLight::titles"), rect("InstallerScreen::words"));
+                let at = format!("{width}x{height}, text x{scale}, note {}: title {title:?} words {words:?}", !note.is_empty());
+                assert!(title.1 + 1.0 <= words.0, "the title and its line end above the words: {at}");
+                if scale == 1.0 && note.is_empty() && height >= 800 {
+                    assert!((title.0 - height as f32 * 0.72).abs() < 0.6, "where there is room it stands where it always did: {at}");
+                }
+                if scale > 1.0 || !note.is_empty() {
+                    assert!(title.0 >= 0.0, "{at}");
+                }
+            }
+        }
+    }
 }

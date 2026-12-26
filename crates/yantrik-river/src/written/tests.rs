@@ -399,3 +399,29 @@ fn a_stroke_under_three_pixels_is_one_clean_line_along_its_middle() {
     // 3 and more keeps the edge line, with the ground dark between: the middle has few.
     assert!(near_middle(&bar(8), 1.0) < 0.2, "a thick stroke is two edges: {}", near_middle(&bar(8), 1.0));
 }
+
+
+// Round 4 (#1989): Arabic and Hebrew are written from right to left.
+
+#[test]
+fn a_name_written_from_the_right_begins_at_its_right_and_the_other_is_as_it_was() {
+    let (w, h, data) = cover_data();
+    let cover = Cover { w, h, data: &data, per_width: 2560.0 };
+    let left_to_right = Written::new(&cover, 7).unwrap();
+    assert_eq!(Written::new_in(&cover, 7, false).unwrap(), left_to_right, "as it was, to the grain");
+    let right_to_left = Written::new_in(&cover, 7, true).unwrap();
+    let end = spots(&right_to_left.with_share(1.0), 0.0);
+    let mean_turn = |wr: &Written, right: bool| {
+        let v: Vec<f32> = (0..wr.len()).filter(|&i| (end[i].x > W / 2.0) == right).map(|i| wr.turn(i)).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    assert!(mean_turn(&left_to_right, false) < mean_turn(&left_to_right, true));
+    assert!(mean_turn(&right_to_left, true) + 0.2 < mean_turn(&right_to_left, false), "the right comes first");
+    // With Reduce motion the front of the fade is on the right.
+    let s = spots(&right_to_left.with_reduce_motion(true).with_share(0.38), 1.0);
+    let shown = |right: bool| {
+        let v: Vec<f32> = s.iter().zip(&end).filter(|(_, e)| (e.x > W / 2.0) == right).map(|(p, _)| p.shown).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    assert!(shown(true) > 0.5 && shown(false) < 0.05, "{} {}", shown(true), shown(false));
+}

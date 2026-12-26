@@ -22,8 +22,8 @@ import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { PillButton, OnboardField } from "components/onboard_kit.slint";
 import { KeyReach, LinkText, TimezoneRow, CityChoice } from "components/installer_timezone.slint";
-import { InstallLight, InstallLightState } from "components/installer_light.slint";
-export { CityChoice, InstallLightState }
+import { InstallLight, InstallLightState, InstallArrangement } from "components/installer_light.slint";
+export { CityChoice, InstallLightState, InstallArrangement }
 
 export struct InstallerDisk {
     name: string,       // kernel name, e.g. "sda" — what the installer is handed
@@ -444,6 +444,8 @@ export component InstallerScreen inherits Rectangle {
     property <bool> restart-held: false;
     // Seconds the installer has said 100 and the Installed screen has not come yet (the light is still writing).
     property <int> settle-s: 0;
+    // Where the Installed screen's words begin, in the window (0: not on that screen): the light and its lines keep above it.
+    property <length> words-top: 0px;
 
     // A username follows the name until the person writes their own, and the computer's name
     // follows the username the same way. Written as change handlers rather than bindings so
@@ -462,6 +464,14 @@ export component InstallerScreen inherits Rectangle {
 
     background: Theme.bg-deep;
     clip: true;
+
+    // The last picture goes when the Installed screen is left (it is a picture of 4 MB); the screen is the plain one again.
+    changed step => {
+        if root.step < 4 {
+            InstallLightState.picture = InstallLightState.empty;
+            root.words-top = 0px;
+        }
+    }
 
     // One clock for the install: the elapsed time, the step to "installed" when the installer
     // reports 100, and the countdown to the restart. It ticks once a second and only while
@@ -504,6 +514,8 @@ export component InstallerScreen inherits Rectangle {
     if InstallLightState.on && root.step >= 4 : InstallLight {
         width: 100%;
         height: 100%;
+        progress: root.install-progress;
+        words-top: root.step == 5 ? root.words-top : 0px;
     }
 
     flick := Flickable {
@@ -1533,9 +1545,13 @@ export component InstallerScreen inherits Rectangle {
             // ── 5 · Installed ────────────────────────────────────
             if root.step == 5 : HorizontalLayout {
                 alignment: center;
-                VerticalLayout {
+                words := VerticalLayout {
                     width: 400px;
                     spacing: Theme.sp-4;
+                    // The words have a place of their own: the light and its lines keep above their top.
+                    changed y => { root.words-top = self.absolute-position.y; }
+                    changed height => { root.words-top = self.absolute-position.y; }
+                    init => { root.words-top = self.absolute-position.y; }
 
                     if !InstallLightState.on : HorizontalLayout {
                         alignment: center;
@@ -1545,13 +1561,13 @@ export component InstallerScreen inherits Rectangle {
                     Text {
                         text: root.media-hint;
                         wrap: word-wrap;
-                        color: Theme.text-secondary;
+                        color: InstallLightState.on ? InstallLightState.ink-dim : Theme.text-secondary;
                         font-size: Theme.fs-body;
                         horizontal-alignment: center;
                     }
                     if root.install-note != "" : Text {
                         text: root.install-note;
-                        color: Theme.amber;
+                        color: InstallLightState.on ? InstallLightState.ink-note : Theme.amber;
                         font-size: Theme.fs-caption;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -1559,7 +1575,7 @@ export component InstallerScreen inherits Rectangle {
                     Text {
                         text: root.restart-held || root.install-note != "" ? "Restart when you are ready."
                             : "Restarting in " + root.restart-in + " s…";
-                        color: Theme.text-primary;
+                        color: InstallLightState.on ? InstallLightState.ink : Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 500;
                         horizontal-alignment: center;

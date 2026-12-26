@@ -200,3 +200,64 @@ fn stem_of(c: &Cover) -> f32 {
     runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     runs[runs.len() / 2]
 }
+
+
+// Round 4 (#1989): a name that would be cut, a word too tall, and a name written from right to left.
+
+#[test]
+fn a_name_that_would_be_cut_is_its_first_word_and_a_first_word_too_long_is_nothing() {
+    let long = format!("Maya {}", "a".repeat(60));
+    assert_eq!(words(&long), vec!["Maya"], "not cut at forty: the first word");
+    assert_eq!(words(&format!("{} Rao", "a".repeat(41))), Vec::<String>::new(), "the first word is itself too long");
+    assert_eq!(words(&"a".repeat(40)), vec!["a".repeat(40)], "forty is not cut");
+    // Letters are counted, not bytes.
+    assert_eq!(words(&"ë".repeat(40)).len(), 1);
+}
+
+#[test]
+fn a_word_with_a_pile_of_accents_on_one_letter_is_too_tall_to_be_drawn_and_gives_way() {
+    let pile = format!("e{}", "\u{301}".repeat(199));
+    assert_eq!(words(&format!("Maya {pile}")), vec!["Maya"]);
+    assert_eq!(words(&pile), Vec::<String>::new());
+    // Three accents are a language, and a word of them is whole.
+    assert_eq!(words("Zoe\u{308}\u{301}\u{302}").len(), 1);
+    assert_eq!(choose(&pile, 1280.0, 800.0, &mut |_, _| panic!("nothing is measured for it")), None);
+}
+
+#[test]
+fn height_is_limited_like_width_and_the_search_is_short() {
+    // Ink as tall as three times the size: the width fits at once, the height does not.
+    let mut calls = 0;
+    let (word, size) = choose("Maya", 1280.0, 800.0, &mut |_, s| {
+        calls += 1;
+        Some((s * 2.0, s * 3.0))
+    })
+    .unwrap();
+    assert_eq!(word, "Maya");
+    assert!(size * 3.0 <= 800.0 * TALLEST + 1.0, "{size}");
+    assert!(calls <= 90, "{calls} measures");
+    // A normal name is not touched by it: 0.7 of the size is far under the limit.
+    assert_eq!(choose("Maya", 1280.0, 800.0, &mut ruler).unwrap().1, 300.0);
+}
+
+#[test]
+fn where_a_name_begins_is_found_from_its_first_letter() {
+    assert!(!rtl("Maya"));
+    assert!(rtl("מריה"), "Hebrew");
+    assert!(rtl("مريم"), "Arabic");
+    assert!(rtl("\u{200f}1 מריה"), "digits and marks are not letters");
+    assert!(!rtl("Maya מריה") && rtl("מריה Maya"), "the first letter that has a direction says it");
+    assert!(!rtl("") && !rtl("123"));
+}
+
+#[test]
+fn a_hebrew_or_arabic_cover_says_it_is_right_to_left_where_a_font_for_it_exists() {
+    for name in ["מריה", "مريم"] {
+        let Some(c) = cover(name) else {
+            eprintln!("SKIPPED: no font with {name} on this machine");
+            continue;
+        };
+        assert!(c.rtl);
+    }
+    assert!(!cover("Maya").unwrap().rtl);
+}

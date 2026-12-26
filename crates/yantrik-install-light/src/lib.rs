@@ -4,6 +4,10 @@
 //! picture with the river's own light and says the line under it. The installer only owns a thread that calls
 //! [`Light::frame`] twelve times a second and hands the bytes and the line to the screen. Nothing here reads a clock.
 
+pub mod arrange;
+pub mod brake;
+pub mod gate;
+pub mod ink;
 pub mod pace;
 
 use pace::{Left, Pace, Spoken};
@@ -15,14 +19,20 @@ pub const FRAMES_A_SECOND: f32 = 12.0;
 /// One grain to a point of the word, as in the sketch.
 const GRAINS: usize = 20_000;
 
-/// The size of the picture for a window `w` by `h` pixels: the window's own, between 640 by 400 and 1920 by 1080 so that the
-/// load stays small on a big screen and the picture is not tiny on a small one, and 1280 by 800 when the window has no size
-/// yet. The screen shows it covering the window.
+/// The most the picture is drawn at, and the least: the window's own size between them, so that the load stays the same on a big
+/// screen and the picture is not tiny on a small one. The screen scales it to cover the window.
+pub const MOST: (u32, u32) = (1280, 800);
+pub const LEAST: (u32, u32) = (640, 400);
+
+/// The size of the picture for a window `w` by `h` pixels: the window's own, at most 1280 by 800 (a bigger window is the same
+/// picture, in the window's shape, scaled by the screen), at least 640 by 400, and 1280 by 800 when the window has no size yet.
 pub fn size_for(w: u32, h: u32) -> (usize, usize) {
     if w == 0 || h == 0 {
-        return (1280, 800);
+        return (MOST.0 as usize, MOST.1 as usize);
     }
-    ((w as usize).clamp(640, 1920), (h as usize).clamp(400, 1080))
+    let down = (MOST.0 as f32 / w as f32).min(MOST.1 as f32 / h as f32).min(1.0);
+    let (sw, sh) = if down < 1.0 { ((w as f32 * down).round() as u32, (h as f32 * down).round() as u32) } else { (w, h) };
+    (sw.max(LEAST.0) as usize, sh.max(LEAST.1) as usize)
 }
 
 pub struct Light {
@@ -36,6 +46,8 @@ pub struct Light {
     t: f32,
     elapsed: f32,
     failed_for: Option<f32>,
+    /// Reduce motion and no name to write: the river stands still too.
+    still: bool,
     percent: i32,
     out: Vec<u8>,
 }
@@ -46,11 +58,12 @@ impl Light {
     pub fn new(typed: &str, w: usize, h: usize, reduce_motion: bool) -> Light {
         let word = yantrik_written::Shaper::new()
             .cover(typed, w, h)
-            .and_then(|c| Written::new(&Cover { w: c.w, h: c.h, data: &c.data, per_width: c.per_width }, 11));
+            .and_then(|c| Written::new_in(&Cover { w: c.w, h: c.h, data: &c.data, per_width: c.per_width }, 11, c.rtl));
         let mut writing = word.map(Writing::new);
         if let Some(wr) = &mut writing {
             wr.set_reduce_motion(reduce_motion);
         }
+        let still = reduce_motion && writing.is_none();
         let river = River::new(w, h, GRAINS);
         let (w, h) = river.size();
         Light {
@@ -64,6 +77,7 @@ impl Light {
             t: 3.0,
             elapsed: 0.0,
             failed_for: None,
+            still,
             percent: 0,
             out: vec![0; w * h * 4],
         }
@@ -80,7 +94,9 @@ impl Light {
     /// Time has gone by `dt` seconds; the installer is at `percent`, or has failed. The picture, RGBA, four bytes a pixel.
     pub fn frame(&mut self, dt: f32, percent: i32, failed: bool) -> &[u8] {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        self.t += dt;
+        if !self.still {
+            self.t += dt;
+        }
         self.elapsed += dt;
         if failed {
             let gone = self.failed_for.unwrap_or(0.0) + dt;
@@ -159,6 +175,16 @@ impl Light {
     }
 
     /// The second: the percentage, what is happening and the time left; empty at the end.
+    /// What follows the percentage in [`Light::line`]: what is happening and the time left; empty at the end. The screen puts it
+    /// after the installer's own number.
+    pub fn tail(&self) -> String {
+        if self.done() {
+            String::new()
+        } else {
+            pace::tail(self.percent, self.left.shown())
+        }
+    }
+
     pub fn line(&self) -> String {
         if self.done() {
             String::new()

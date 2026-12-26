@@ -136,6 +136,13 @@ impl Written {
     /// The points of a word, from a picture of it: most on the edge of the letters (a drawn line of light), some inside,
     /// each with its place along the way. `None` when the picture has no ink.
     pub fn new(cover: &Cover, seed: u32) -> Option<Written> {
+        Written::new_in(cover, seed, false)
+    }
+
+    /// The same, written from the right when `rtl` (Hebrew, Arabic): the first grains to leave the band are the word's
+    /// rightmost, and the front of the writing, with Reduce motion too, goes from right to left. With `false` it is [`Written::new`]
+    /// to the grain.
+    pub fn new_in(cover: &Cover, seed: u32, rtl: bool) -> Option<Written> {
         let (w, h) = (cover.w, cover.h);
         if w == 0 || h == 0 || cover.data.len() != w * h || !(cover.per_width > 0.0) || !cover.data.iter().any(|&b| b > 127) {
             return None;
@@ -189,7 +196,8 @@ impl Written {
                 let bell = (hash(k, s ^ 4) + hash(k, s ^ 5) + hash(k, s ^ 6) + hash(k, s ^ 7) - 2.0) * 1.732;
                 let spread = hash(k, s ^ 8).powi(6) * 0.12;
                 // A turn is over a [`FRONT`] before the end, so that the last grain is in its place when the share is 1.
-                let turn = ((dx - x0) / span * 0.86 + bell * 0.035 + 0.07 + spread).clamp(0.01, 0.985) * (1.0 - FRONT);
+                let along = if rtl { x1 - dx } else { dx - x0 };
+                let turn = (along / span * 0.86 + bell * 0.035 + 0.07 + spread).clamp(0.01, 0.985) * (1.0 - FRONT);
                 let spray = hash(k, s ^ 16) < SPRAY;
                 // Dust stands a little off the letters, loosely, and is not on them at the end.
                 let (dx, dy) = if spray { (dx + (hash(k, s ^ 17) - 0.5) * 0.012, dy + (hash(k, s ^ 18) - 0.5) * 0.012) } else { (dx, dy) };

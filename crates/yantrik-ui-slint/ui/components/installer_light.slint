@@ -5,54 +5,77 @@
 // no accessible role: the line changes every second and would be read out at every change.
 import { Theme } from "theme.slint";
 
-// What the shell's thread hands the screen (wire/installer_light.rs): the picture, its two lines, and the one text a screen
-// reader is told. `on` is set only when the light has started; while it is, steps 4 and 5 of the installer are this.
+// What the shell's thread hands the screen (wire/installer_light.rs): the picture, what follows the percentage on the second
+// line, and the one text a screen reader is told. `on` is set only when the first picture is on the screen, and goes off when
+// the thread ends or no new picture comes for 3 s (crates/yantrik-install-light, gate.rs): while it is on, steps 4 and 5 of
+// the installer are this, and when it is off they are the plain progress. The title and the percentage are not the thread's:
+// they are this file's own, from the installer's number, whether the light is on or not.
+export struct InstallArrangement {
+    title-y: length,
+    shift: length,
+}
+
 export global InstallLightState {
     in-out property <bool> on: false;
     in-out property <image> picture;
-    in-out property <string> title: "";
-    in-out property <string> line: "";
+    // Never set: what the picture is when it is let go.
+    in property <image> empty;
+    in-out property <string> tail: "";
     in-out property <string> spoken: "";
     // The name stands whole and nothing moves: the Installed screen, and its countdown, wait for this.
     in-out property <bool> whole: false;
+    // The install is done and the name is being brought to its end: the title is "Welcome".
+    in-out property <bool> done: false;
     // How much of the first line is shown, 0 to 1: "Welcome. Your computer is ready." comes in with the name's swell.
     in-out property <float> title-opacity: 1.0;
+    // The words on the light are always light (the picture is always dark), whatever the theme is: crates/yantrik-install-light
+    // (ink.rs) holds each to 4.5 to 1 on the brightest ground behind it.
+    out property <color> ink: #f4f7fb;
+    out property <color> ink-dim: #d2dbe6;
+    out property <color> ink-note: #ffdca4;
+    // Where the title stands and how far the light moves up when the Installed screen's words come up to it
+    // (crates/yantrik-install-light, arrange.rs): the screen's height, the title's, and where the words begin.
+    pure callback arrange(length, length, length) -> InstallArrangement;
 }
 
 export component InstallLight inherits Rectangle {
-    property <image> light: InstallLightState.picture;
-    property <string> title: InstallLightState.title;
-    property <string> line: InstallLightState.line;
+    // The installer's own number: the percentage is always true.
+    in property <int> progress;
+    // Where the Installed screen's words begin, in the window; 0 when there are none.
+    in property <length> words-top: 0px;
     property <string> spoken: InstallLightState.spoken;
+    property <InstallArrangement> placed: InstallLightState.arrange(root.height, titles.preferred-height, root.words-top > 0px ? root.words-top : root.height);
 
     background: Theme.bg-deep;
     accessible-role: text;
     accessible-label: root.spoken;
 
     Image {
+        y: -root.placed.shift;
         width: 100%;
-        height: 100%;
-        source: root.light;
+        height: parent.height + root.placed.shift;
+        source: InstallLightState.picture;
         image-fit: cover;
         accessible-role: none;
     }
 
-    // Under the name and its reflection; the Installed screen's own controls are below these.
-    VerticalLayout {
-        y: parent.height * 0.72;
+    // Under the name and its reflection; the Installed screen's own words are below these.
+    titles := VerticalLayout {
+        y: root.placed.title-y;
         width: 100%;
+        height: self.preferred-height;
         spacing: Theme.sp-1;
         Text {
-            text: root.title;
-            color: Theme.text-primary;
+            text: InstallLightState.done && root.progress >= 100 ? "Welcome. Your computer is ready." : "Making this computer yours";
+            color: InstallLightState.ink;
             font-size: Theme.fs-body;
             horizontal-alignment: center;
             opacity: InstallLightState.title-opacity;
             accessible-role: none;
         }
         Text {
-            text: root.line;
-            color: Theme.text-dim;
+            text: InstallLightState.done ? "" : root.progress + "%" + (InstallLightState.tail != "" ? " · " + InstallLightState.tail : "");
+            color: InstallLightState.ink-dim;
             font-size: Theme.fs-caption;
             horizontal-alignment: center;
             accessible-role: none;

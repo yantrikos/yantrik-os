@@ -22,6 +22,8 @@ pub const LEAST_HEIGHT: f32 = 60.0;
 /// The biggest letters, as a part of the picture's height (300 on 800, the sketch's).
 pub const BIGGEST: f32 = 0.375;
 /// The cover is drawn this many times finer than the picture, so that the edge of a letter is a line.
+/// The ink is no taller than this part of the picture's height: height is limited like width.
+pub const TALLEST: f32 = 0.5;
 pub const FINE: f32 = 2.0;
 
 /// The stroke of a letter, as a part of the height of a capital: the lightest face the design tokens have is Inter Regular,
@@ -38,6 +40,8 @@ pub struct Cover {
     pub data: Vec<u8>,
     /// How many pixels of the cover are as wide as the whole picture it will stand in.
     pub per_width: f32,
+    /// Written from right to left (Hebrew, Arabic): the writing begins at the right.
+    pub rtl: bool,
 }
 
 /// `data` (`w` by `h`, one byte a pixel) with `radius` pixels taken from every edge: a stroke is `2 x radius` thinner, the
@@ -144,11 +148,19 @@ pub fn lighten(data: &[u8], w: usize, h: usize, size: f32) -> Vec<u8> {
     thin(data, w, h, radius)
 }
 
-/// What is looked at of what was typed: trimmed, spaces made single, at most [`MOST_CHARS`] characters; nothing typed is
-/// [`FALLBACK`].
-pub fn clean(typed: &str) -> String {
+/// What is looked at of what was typed: trimmed, spaces made single; nothing typed is [`FALLBACK`].
+pub fn tidy(typed: &str) -> String {
     let one: String = typed.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut: String = one.chars().take(MOST_CHARS).collect();
+    if one.is_empty() {
+        FALLBACK.to_string()
+    } else {
+        one
+    }
+}
+
+/// [`tidy`], cut at [`MOST_CHARS`] characters.
+pub fn clean(typed: &str) -> String {
+    let cut: String = tidy(typed).chars().take(MOST_CHARS).collect();
     let cut = cut.trim().to_string();
     if cut.is_empty() {
         FALLBACK.to_string()
@@ -157,15 +169,56 @@ pub fn clean(typed: &str) -> String {
     }
 }
 
-/// The words to try, in order: the whole name, then the first name alone (when there is one).
-pub fn words(typed: &str) -> Vec<String> {
-    let all = clean(typed);
-    let first = all.split(' ').next().unwrap_or(&all).to_string();
-    if first == all {
-        vec![all]
-    } else {
-        vec![all, first]
+/// The most marks (accents and the like) a letter carries in a name: three are a language, a pile is not a name.
+pub const MOST_MARKS: usize = 4;
+
+/// A word that can be drawn as it is: no longer than [`MOST_CHARS`], no letter under a pile of marks.
+fn drawable(word: &str) -> bool {
+    let (mut run, mut worst) = (0usize, 0usize);
+    for c in word.chars() {
+        run = if is_mark(c) { run + 1 } else { 0 };
+        worst = worst.max(run);
     }
+    word.chars().count() <= MOST_CHARS && worst <= MOST_MARKS
+}
+
+/// Combining marks: the blocks the text engine stacks on the letter before.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32, 0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7
+        | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED
+        | 0x0900..=0x0903 | 0x093A..=0x094F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
+        | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// The words to try, in order: the whole name, then the first word alone. A name that would be cut (too many letters, or a
+/// letter under a pile of marks) is its first word; a first word that is itself too much leaves nothing to try, and the
+/// screen shows the plain progress.
+pub fn words(typed: &str) -> Vec<String> {
+    let all = tidy(typed);
+    let first = all.split(' ').next().unwrap_or(&all).to_string();
+    match (drawable(&all), drawable(&first)) {
+        (true, _) if first == all => vec![all],
+        (true, _) => vec![all, first],
+        (false, true) => vec![first],
+        (false, false) => vec![],
+    }
+}
+
+/// The name is written from right to left: its first letter that has a direction is Hebrew or Arabic (or Syriac, Thaana, N'Ko).
+pub fn rtl(word: &str) -> bool {
+    for c in word.chars() {
+        match c as u32 {
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF => {
+                // Marks, the direction marks and digits among them have none of their own.
+                if c.is_alphabetic() && !is_mark(c) {
+                    return true;
+                }
+            }
+            _ if c.is_alphabetic() => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// How the letters were measured: the ink's width and height in picture pixels at a size, or `None` when a glyph is missing.
@@ -176,12 +229,12 @@ pub type Measure<'a> = dyn FnMut(&str, f32) -> Option<(f32, f32)> + 'a;
 /// [`LEAST_HEIGHT`] gives way to the first name alone. `None` when a letter is missing (no light for a wrong name).
 pub fn choose(typed: &str, w: f32, h: f32, measure: &mut Measure) -> Option<(String, f32)> {
     let tries = words(typed);
-    let last = tries.len() - 1;
+    let last = tries.len().checked_sub(1)?;
     for (k, word) in tries.iter().enumerate() {
         let mut size = h * BIGGEST;
         loop {
             let (ink_w, ink_h) = measure(word, size)?;
-            if ink_w <= w * WIDEST {
+            if ink_w <= w * WIDEST && ink_h <= h * TALLEST {
                 // Too small to read as light: the first name is tried, unless this is all there is.
                 if ink_h >= LEAST_HEIGHT || k == last {
                     return Some((word.clone(), size));
