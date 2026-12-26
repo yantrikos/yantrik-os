@@ -1,9 +1,8 @@
 """Encrypted starts on existing installations (#1994). Called by yantrik-update.
 
-Keep hard links to the working image and menu on the same ext4 /boot.
-Publish the checked menu FIRST. Until the second rename both entries start
-the old image. Then the normal name starts the new one and the second entry
-still uses the retained inode. Recovery never consumes either backup.
+Publish the previous entry in GRUB's custom.cfg before replacing the image.
+The generated grub.cfg is never edited. Only the previous entry carries a
+trial identifier. Keep its kernel and image until a later boot settles it.
 """
 import contextlib
 import fcntl
@@ -23,6 +22,14 @@ SCRIPTS = ("scripts/init-top/00-yantrik-quiet-keys", "scripts/panic/yantrik-quie
 # The only non-package scripts on nightly 4761, installed by stage-boot-unlock.sh.
 STOCK = {"hooks/yantrik-unlock": "e68b0f3e7410926ddaa2abccbca0eacea98a79039616182a5d09ce7eabba4cac",
          "scripts/local-bottom/yantrik-unlock": "e2ad0208d39db72e9980dc6e9fe4c828ad274ddf79ce8ca9edf811940c1c2704"}
+# Earlier stock revisions from 5–16 October. Never accept arbitrary files.
+HOOKS = {STOCK["hooks/yantrik-unlock"],
+         "34cb5ef624204a82dfa40b98d85508874ec258e106c0f62bdc9189ec5bd1b554",
+         "f8c1b1377e13dd17ba7372a52305f2879dd2a81392e79ee740420e5fdbc6d41b",
+         "7c058072f6f822136a4ab8c1c59fafeb8ff918a35108ead8ac261ddc6fb501f7"}
+BOTTOMS = {STOCK["scripts/local-bottom/yantrik-unlock"],
+           "3de89aac81941bcbae6f0b056d8c16d9f80933e0374cb2a06d4cd9a0159a3d65",
+           "adb7ceeb276082098ceafa1ad6c15fbfd895038532cc369934b8a8e37084b28d"}
 ASK = "usr/lib/yantrik/boot-unlock/askpass"
 BUSY = "Another update is in progress. The disk password change can wait."
 CUSTOM = "Your custom start settings were left alone."
@@ -88,8 +95,9 @@ def package_locks(db):
         require(not any((db / "updates").glob("[0-9]*")), BUSY)
         require(not (db / "triggers/Unincorp").read_bytes().strip(), BUSY)
         state = run("dpkg-query", "-W", "-f=${db:Status-Status} ${Triggers-Pending}${Triggers-Awaited}\n",
-                    "initramfs-tools", "initramfs-tools-core", "linux-image-" + os.uname().release)
-        require([s.strip() for s in state.splitlines()] == ["installed"] * 3, BUSY)
+                    "initramfs-tools", "initramfs-tools-core", "linux-image-*")
+        states = [s.strip() for s in state.splitlines()]
+        require(states.count("installed") >= 3 and set(states) <= {"installed", "config-files", "not-installed"}, BUSY)
         yield
 
 
@@ -118,7 +126,8 @@ def stock_config(root, conf, quiet, uid):
             key = str(path.relative_to(conf))
             seen.add(key)
             if key in STOCK:
-                require(digest(path) == STOCK[key] and path.stat().st_mode & 0o111)
+                known = HOOKS if key.startswith("hooks/") else BOTTOMS
+                require(digest(path) in known and path.stat().st_mode & 0o111)
             elif key in SCRIPTS:
                 require(path.read_bytes() == quiet and stat.S_IMODE(path.stat().st_mode) == 0o755)
             elif key != "modules":
@@ -141,13 +150,15 @@ def verify(image, size, quiet, tmp):
     require(re.search(r"^yantrik-root\s+.*keyscript=/" + ASK + r"(?:,|\s|$)",
                       (main / "cryptroot/crypttab").read_text(), re.M), FAILED)
     require("Theme=yantrik" in (main / "etc/plymouth/plymouthd.conf").read_text().splitlines(), FAILED)
+    if quiet is None:  # A rebuilt rollback must no longer include our scripts.
+        require(not any((main / name).exists() for name in SCRIPTS), FAILED)
+        return
     for name in SCRIPTS:
         p = main / name
         require(not p.is_symlink() and p.read_bytes() == quiet and stat.S_IMODE(p.stat().st_mode) == 0o755, FAILED)
 
 
-def trial_menu(menu, kernel, token):
-    # Keep the generated search, root=, microcode and console arguments.
+def first_entry(menu):
     first = re.search(r"^(?:submenu|menuentry) .*$", menu, re.M)
     require(first and first[0].startswith("menuentry ") and first[0].endswith("{"))
     end = re.search(r"^}[ \t]*$", menu[first.end():], re.M)
@@ -155,13 +166,36 @@ def trial_menu(menu, kernel, token):
     body = menu[first.end():first.end() + end.start()]
     linux = re.findall(r"^[ \t]*linux[ \t]+.*$", body, re.M)
     init = re.findall(r"^[ \t]*initrd[ \t]+.*$", body, re.M)
-    require(len(linux) == len(init) == 1 and linux[0].split()[1:2] == ["/vmlinuz-" + kernel])
-    image = "/initrd.img-" + kernel
-    require(init[0].split()[-1] == image and " root=" in linux[0])
-    trial = body.replace(linux[0], linux[0] + " " + token)
-    back = body.replace(init[0], init[0].rstrip()[:-len(image)] + "/.yantrik-quiet/previous")
-    return (menu[:first.start()] + "set timeout_style=menu\nset timeout=5\n" + first[0] + trial +
-            "}\nmenuentry 'Yantrik OS (previous start)' {" + back + menu[first.end() + end.start():])
+    require(len(linux) == len(init) == 1 and " root=" in linux[0])
+    match = re.match(r"\s*linux\s+/vmlinuz-([\w.+-]+)\s", linux[0])
+    require(match and init[0].split()[-1] == "/initrd.img-" + match[1])
+    return match[1], body, linux[0], init[0]
+
+
+def trial_menu(menu, kernel, token):
+    # Debian sources custom.cfg after the generated entries. GRUB's fallback
+    # uses a zero-based number. Count top-level items, not submenu children,
+    # and repeat the firmware entry's runtime condition on EFI.
+    source = re.search(r"^\s*source\s+[^\n]*/custom\.cfg\s*$", menu, re.M)
+    require(source)
+    before = menu[:source.start()]
+    count = sum(1 for line in before.splitlines() if line.startswith(("submenu ", "menuentry "))
+                and "'uefi-firmware'" not in line)
+    require(count)
+    fallback = f"set fallback={count}\n"
+    if "'uefi-firmware'" in before:
+        if "fwsetup --is-supported" in before:
+            fallback += f"if fwsetup --is-supported; then set fallback={count + 1}; fi\n"
+        else:
+            fallback = f"set fallback={count + 1}\n"
+    version, body, linux, init = first_entry(menu)
+    require(version == kernel)
+    # Keep the generated partition search, root=, microcode and console arguments.
+    old = linux.replace("/vmlinuz-" + kernel, "/.yantrik-quiet/kernel", 1)
+    body = body.replace(linux, old + " " + token)
+    body = body.replace(init, init.rstrip()[:-len("/initrd.img-" + kernel)] + "/.yantrik-quiet/previous")
+    return ("set timeout_style=menu\nset timeout=2\n" + fallback +
+            "menuentry 'Yantrik OS (previous start)' {" + body + "}\n")
 
 
 class Update:
@@ -169,6 +203,7 @@ class Update:
         self.root, self.kernel, self.uid = root, kernel, uid
         self.boot = root / "boot"
         self.menu = self.boot / "grub/grub.cfg"
+        self.custom = self.menu.with_name("custom.cfg")
         self.image = self.boot / ("initrd.img-" + kernel)
         self.conf = root / "etc/initramfs-tools"
         self.work = self.boot / ".yantrik-quiet"
@@ -178,7 +213,7 @@ class Update:
     def encrypted_root(self):
         return (self.root / "dev/mapper/yantrik-root").stat().st_rdev == self.root.stat().st_dev
 
-    def eligible(self):
+    def encrypted(self):
         root = self.root
         require((root / "sys/firmware/efi").is_dir(), "This computer uses the older way to start. Nothing changed.")
         vendor = root / "sys/class/dmi/id/sys_vendor"
@@ -190,8 +225,15 @@ class Update:
                 "This computer does not use the Yantrik disk password. Nothing changed.")
         require(self.encrypted_root())
         require(run("findmnt", "-n", "-M", "/boot", "-o", "FSTYPE").strip() == "ext4")
+        require(self.boot.stat().st_dev != root.stat().st_dev)
+        for p in (self.boot, self.menu.parent, self.menu):
+            require(p.resolve() == p and p.stat().st_uid == self.uid and not p.stat().st_mode & 0o022)
+
+    def eligible(self):
+        root = self.root
+        require(not os.path.lexists(self.custom))
         require("GRUB_DEFAULT=0" in (root / "etc/default/grub").read_text().splitlines())
-        for p in (self.boot, self.menu.parent, self.menu, self.image, self.boot / ("vmlinuz-" + self.kernel), self.conf):
+        for p in (self.image, self.boot / ("vmlinuz-" + self.kernel), self.conf):
             require(p.resolve() == p and p.stat().st_uid == self.uid and not p.stat().st_mode & 0o022)
         require(self.menu.is_file() and self.image.is_file() and self.image.stat().st_size > 0)
         require(not any(self.boot.glob("initrd.img-*.new")), BUSY)
@@ -199,7 +241,7 @@ class Update:
     def clear_stage(self):
         # The staging name is reserved. Never recursively delete a directory
         # just because it has this name, even under root's /boot.
-        names = {"original", "previous", "menu", "new", "state", "restore"}
+        names = {"kernel", "previous", "menu", "new", "state", "restore", "reverting"}
         files = list(self.stage.iterdir())
         require(all(p.name in names and stat.S_ISREG(p.lstat().st_mode) for p in files))
         for p in files:
@@ -207,30 +249,45 @@ class Update:
         self.stage.rmdir()
         sync(self.boot)
 
-    def apply(self, quiet, finish_only=False):
-        self.eligible()
-        present = stock_config(self.root, self.conf, quiet, self.uid)
+    def checkpoint(self):
+        # GRUB reads ext4 without replaying the journal. Run both operations
+        # in one child so terminating the updater cannot skip the thaw.
+        require(self.root == Path("/") and os.geteuid() == 0)
+        run("/bin/sh", "-c", "trap '' HUP INT TERM; /usr/sbin/fsfreeze -f /boot && "
+            "{ /usr/sbin/fsfreeze -u /boot || /usr/sbin/fsfreeze -u /boot; }")
+
+    def publish_boot(self, src, dest):
+        publish(src, dest)
+        self.checkpoint()
+
+    def failed(self, kernel, quiet_hash):
+        key = hashlib.sha256((kernel + ":" + quiet_hash).encode()).hexdigest()
+        return self.root / "var/lib" / ("yantrik-quiet-failed-" + key)
+
+    def apply(self, quiet, finish_only=False, undo=False):
+        # An open trial belongs to the previous build. Complete it even if
+        # packages, the current kernel or our own payload have since changed.
         for d in (self.work, self.stage):
             require(not d.is_symlink() and (not d.exists() or
                     (d.is_dir() and d.stat().st_uid == self.uid and stat.S_IMODE(d.stat().st_mode) == 0o700)))
         if self.stage.exists():
             self.clear_stage()
         if self.work.exists():
-            return self.finish(quiet)
-        if finish_only:
-            return "There is no disk password change waiting."
-        if present:
-            require(len(present) == 2)
-            return "The early disk password protection is already installed."
+            return self.finish(abort=undo)
+        if finish_only or undo or self.failed(self.kernel, hashlib.sha256(quiet).hexdigest()).exists():
+            return ""
+        self.eligible()
+        if stock_config(self.root, self.conf, quiet, self.uid):
+            return ""
         size = self.image.stat().st_size
         require(shutil.disk_usage(self.boot).free >= size * 12 // 10 + 32 * 1024**2,
                 "There is too little space to change how this computer starts.")
-        token = "yantrik.quiet_trial=" + uuid.uuid4().hex
+        token = "yantrik.previous=" + uuid.uuid4().hex
         menu = trial_menu(self.menu.read_text(), self.kernel, token)
         stage = self.stage
         stage.mkdir(mode=0o700)
         try:
-            for p, name in ((self.image, "previous"), (self.menu, "original")):
+            for p, name in ((self.image, "previous"), (self.boot / ("vmlinuz-" + self.kernel), "kernel")):
                 os.link(p, stage / name)
             step("backup")
             install(stage / "menu", menu.encode(), stat.S_IMODE(self.menu.stat().st_mode))
@@ -247,12 +304,12 @@ class Update:
                 step("build")
                 verify(image, size, quiet, Path(tmp))
                 step("verify")
-            state = dict(kernel=self.kernel, boot=self.boot_id, token=token, image=digest(image),
+            state = dict(kernel=self.kernel, boot=self.boot_id, token=token,
                          menu=digest(stage / "menu"), quiet=hashlib.sha256(quiet).hexdigest())
             install(stage / "state", json.dumps(state).encode(), 0o600)
             sync(image)
             sync(stage / "menu")
-            publish(stage, self.work)
+            self.publish_boot(stage, self.work)
             step("journal")
             temp = self.conf.parent / ("." + token)
             for name, checkpoint in zip(SCRIPTS, ("init-top", "panic")):
@@ -262,68 +319,102 @@ class Update:
                 install(temp, quiet, 0o755)
                 publish(temp, dest)
                 step(checkpoint)
-            publish(self.work / "menu", self.menu)
+            # Do not clobber a local custom.cfg created during the build.
+            os.link(self.work / "menu", self.custom)
+            sync(self.custom.parent)
+            self.checkpoint()
             step("publish-menu")
-            publish(self.work / "new", self.image)
+            self.publish_boot(self.work / "new", self.image)
             step("publish-image")
             return "Your disk password will stay hidden if you start typing a little early."
         except Exception:
             if self.work.exists():
-                self.finish(quiet, abort=True)
+                self.finish(abort=True)
             elif stage.exists():
                 self.clear_stage()
             raise
 
-    def finish(self, quiet, abort=False):
+    def restore_image(self, state):
+        # A package may have rebuilt the default or installed another kernel.
+        # Never put this kernel's image beside a different kernel.
+        kernel = first_entry(self.menu.read_text())[0]
+        dest = self.boot / ("initrd.img-" + kernel)
+        previous = self.work / "previous"
+        tmp = self.work / "restore"
+        tmp.unlink(missing_ok=True)
+        if kernel == state["kernel"] and digest(self.boot / ("vmlinuz-" + kernel)) == digest(self.work / "kernel"):
+            if not dest.is_symlink() and dest.exists() and dest.samefile(previous):
+                return
+            os.link(previous, tmp)
+        else:
+            size = dest.stat().st_size
+            require(shutil.disk_usage(self.boot).free >= size * 12 // 10 + 32 * 1024**2)
+            run("mkinitramfs", "-o", tmp, kernel)
+            tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
+            with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
+                verify(tmp, size, None, Path(scratch))
+        self.publish_boot(tmp, dest)
+        step("restore-image")
+
+    def finish(self, abort=False):
         work = self.work
         state = json.loads((work / "state").read_text())
-        require(state["kernel"] == self.kernel and state["quiet"] == hashlib.sha256(quiet).hexdigest())
-        require(re.fullmatch(r"yantrik\.quiet_trial=[0-9a-f]{32}", state["token"]))
-        old, original = work / "previous", work / "original"
-        require(self.menu.samefile(original) or digest(self.menu) == state["menu"])
-        new = not self.image.samefile(old)
-        require(not new or digest(self.image) == state["image"])
-        if new and not abort:
-            if self.boot_id == state["boot"]:
-                return "The previous start option will stay until you restart."
-            if state["token"] in (self.root / "proc/cmdline").read_text().split():
-                run("systemctl", "is-active", "--quiet", "multi-user.target")
-            else:
-                abort = True  # the previous entry was used
-        else:
-            abort = True
-        # Retain the backup names even if recovery itself loses power.
-        for p, dest in ((old, self.image), (original, self.menu)):
-            if dest.samefile(p) or (p == old and not abort):
-                continue
-            tmp = work / "restore"
-            tmp.unlink(missing_ok=True)
-            os.link(p, tmp)
-            publish(tmp, dest)
-        if abort:
+        require(re.fullmatch(r"yantrik\.previous=[0-9a-f]{32}", state["token"]))
+        previous = state["token"] in (self.root / "proc/cmdline").read_text().split()
+        incomplete = (work / "new").exists()
+        reverting = work / "reverting"
+        if previous and not incomplete:
+            failed = self.failed(state["kernel"], state["quiet"])
+            if not failed.exists():
+                install(failed, b"", 0o600)
+                sync(failed.parent)
+        if abort or previous or incomplete or reverting.exists():
+            if not reverting.exists():
+                install(reverting, b"", 0o600)
+                sync(work)
+                self.checkpoint()
             (self.conf.parent / ("." + state["token"])).unlink(missing_ok=True)
             for name in SCRIPTS:
                 dest = self.conf / name
-                if dest.exists():
-                    require(dest.read_bytes() == quiet)
-                    dest.unlink()
-                    sync(dest.parent)
-        publish(work, self.stage)
+                if dest.parent.resolve() == dest.parent and not dest.is_symlink() and dest.is_file():
+                    if digest(dest) == state["quiet"]:
+                        dest.unlink()
+                        sync(dest.parent)
+            self.restore_image(state)
+            result = "Your previous disk password screen is back. Wait for the box before typing."
+        else:
+            if self.boot_id == state["boot"]:
+                return ""
+            run("systemctl", "is-active", "--quiet", "multi-user.target")
+            result = "The new disk password screen started successfully."
+        # Never remove a custom menu somebody else put there. A cut after
+        # unlinking ours still leaves a complete generated menu and image.
+        if not self.custom.is_symlink() and self.custom.is_file() and digest(self.custom) == state["menu"]:
+            self.custom.unlink()
+            sync(self.custom.parent)
+            self.checkpoint()
+        step("retire-entry")
+        self.publish_boot(work, self.stage)
+        step("retire-backup")
         self.clear_stage()
-        return FAILED if abort else "The new disk password screen started successfully."
+        return result
 
 
 def main():
-    try:
-        require(os.geteuid() == 0)
-        with package_locks(Path("/var/lib/dpkg")):
-            return Update(Path("/"), os.uname().release, 0).apply(
-                Path(__file__).with_name("quiet-keys").read_bytes(), finish_only="--finish-only" in sys.argv)
-    except Skip as e:
-        return str(e)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-        return FAILED
+    require(os.geteuid() == 0)
+    update = Update(Path("/"), os.uname().release, 0)
+    update.encrypted()
+    with package_locks(Path("/var/lib/dpkg")):
+        return update.apply(Path(__file__).with_name("quiet-keys").read_bytes(),
+                            finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv)
 
 
 if __name__ == "__main__":
-    print(main())
+    try:
+        result = main()
+        if result:
+            print(result)
+    except (Skip, OSError, subprocess.SubprocessError, ValueError, KeyError):
+        # Skips leave no notice. A rollback must not lose the helper while a
+        # trial is open, so its caller needs a failure status to stop on.
+        sys.exit(1)

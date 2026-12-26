@@ -1093,6 +1093,7 @@ restart_verify_here() { # <backup>
   end_stale_switcher
   restart_old_mind
   clear_restart_waiting
+  reconcile_quiet_keys || true
 }
 
 # `restart-verify`: the unit's own command. Only ever started by restart_session_verified (it
@@ -1171,6 +1172,7 @@ verify_pending_run() {
   # 120 s: a cold login (disk, the lock screen, the first paint) is slower than a restart's 30.
   if wait_for_shell "$runtime" 120; then
     clear_restart_waiting
+    reconcile_quiet_keys || true
     say "Build $git, the one this session started, answers; nothing to restart."
     return 0
   fi
@@ -1284,7 +1286,6 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_chromium_flags || true
     reconcile_chromium_firstrun || true
     reconcile_serial_console || true
-    reconcile_quiet_keys || true
     reconcile_registries || true
     reconcile_podman_socket || true
     reconcile_session_start || true
@@ -1304,6 +1305,9 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     # Keys an earlier update left behind (#854); the running shell is this build.
     refresh_session_chrome || true
     end_stale_switcher
+    if [ "$PREFIX" = /opt/yantrik ] && ! restart_is_waiting "$local_git" && wait_for_shell "$(session_runtime_dir)" 1; then
+      reconcile_quiet_keys || true
+    fi
     return 0
   fi
 
@@ -2020,6 +2024,11 @@ restore_backup() {
   if tree_is_roots && [ -d "$backup/share" ] && [ -n "$(find "$backup/share" \( ! -user root -o \( ! -type l -perm /022 \) \) -print -quit 2>/dev/null)" ]; then
     warn "backup $backup/share is not root's alone to write; refusing to restore from it"
     return 1
+  fi
+  # A previous bundle may have neither the helper nor the session trigger.
+  # Settle the trial while its verified helper is still available.
+  if [ "$PREFIX" = /opt/yantrik ] && [ -d /boot/.yantrik-quiet ]; then
+    reconcile_quiet_keys --undo || fail "The previous start option is still needed. Try the rollback again later."
   fi
   while IFS= read -r f; do
     local base; base="$(basename "$f")"
@@ -4100,21 +4109,18 @@ stop_serial_getty_loop() {
   fi
 }
 
-# Only the two copies of quiet-keys go into initramfs-tools (#1994). Both
-# inputs must still match the bundle before root executes or installs them.
+# The two inputs must still match the installed bundle. Start only after
+# the desktop health check, never in a pre-restart reconcile (#1994).
 reconcile_quiet_keys() {
-  [ "$PREFIX" = /opt/yantrik ] && [ "$(id -u)" = 0 ] && tree_is_roots || return 0
+  [ "$PREFIX" = /opt/yantrik ] && [ "$(id -u)" = 0 ] || return 0
+  tree_is_roots || return 1
   local file result
   for file in quiet_keys_update.py quiet-keys; do
-    if [ -L "$SHARE_DIR" ] || [ -L "$SHARE_DIR/$file" ] || [ ! -f "$SHARE_DIR/$file" ] \
-       || ! root_file_ok "$file" "$SHARE_DIR/$file"; then
-      info "The disk password update could not be checked. Nothing changed."
-      return 0
-    fi
+    [ ! -L "$SHARE_DIR" ] && [ ! -L "$SHARE_DIR/$file" ] && [ -f "$SHARE_DIR/$file" ] \
+      && root_file_ok "$file" "$SHARE_DIR/$file" || return 1
   done
-  result="$(/usr/bin/python3 -I -S -B "$SHARE_DIR/quiet_keys_update.py" "$@" 2>/dev/null)" \
-    || result="The disk password update could not finish. Wait for the password box before typing."
-  info "$result"
+  result="$(/usr/bin/python3 -I -S -B "$SHARE_DIR/quiet_keys_update.py" "$@" 2>/dev/null)" || return 1
+  if [ -n "$result" ]; then info "$result"; fi
 }
 
 reconcile_serial_console() {
@@ -5844,7 +5850,6 @@ cmd_reconcile() {
   reconcile_chromium_flags
   reconcile_chromium_firstrun
   reconcile_serial_console
-  reconcile_quiet_keys || true
   reconcile_sudo_rule
   reconcile_minds
   reconcile_workshops
