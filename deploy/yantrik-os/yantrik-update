@@ -1187,6 +1187,7 @@ verify_pending_run() {
 
 cmd_verify_pending() {
   elevate "$@"
+  if [ -d /boot/.yantrik-quiet ]; then reconcile_quiet_keys --finish-only || true; fi
   # A session that starts on an installed build nobody restarted into (the person said "Later", or --no-restart).
   restart_old_mind
   restart_is_waiting "$(installed_git)" || return 0
@@ -1283,6 +1284,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_chromium_flags || true
     reconcile_chromium_firstrun || true
     reconcile_serial_console || true
+    reconcile_quiet_keys || true
     reconcile_registries || true
     reconcile_podman_socket || true
     reconcile_session_start || true
@@ -4098,6 +4100,23 @@ stop_serial_getty_loop() {
   fi
 }
 
+# Only the two copies of quiet-keys go into initramfs-tools (#1994). Both
+# inputs must still match the bundle before root executes or installs them.
+reconcile_quiet_keys() {
+  [ "$PREFIX" = /opt/yantrik ] && [ "$(id -u)" = 0 ] && tree_is_roots || return 0
+  local file result
+  for file in quiet_keys_update.py quiet-keys; do
+    if [ -L "$SHARE_DIR" ] || [ -L "$SHARE_DIR/$file" ] || [ ! -f "$SHARE_DIR/$file" ] \
+       || ! root_file_ok "$file" "$SHARE_DIR/$file"; then
+      info "The disk password update could not be checked. Nothing changed."
+      return 0
+    fi
+  done
+  result="$(/usr/bin/python3 -I -S -B "$SHARE_DIR/quiet_keys_update.py" "$@" 2>/dev/null)" \
+    || result="The disk password update could not finish. Wait for the password box before typing."
+  info "$result"
+}
+
 reconcile_serial_console() {
   [ "$(id -u)" = 0 ] || return 0
   tree_is_roots || return 0
@@ -5825,6 +5844,7 @@ cmd_reconcile() {
   reconcile_chromium_flags
   reconcile_chromium_firstrun
   reconcile_serial_console
+  reconcile_quiet_keys || true
   reconcile_sudo_rule
   reconcile_minds
   reconcile_workshops

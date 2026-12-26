@@ -409,6 +409,10 @@ cp "$PROJECT_ROOT/config/tmpfiles.d/yantrik-workshops.conf" "$ROOT/share/tmpfile
 sh "$SCRIPT_DIR/stage-grub-theme.sh" "$ROOT/share/grub-theme" >/dev/null \
   || fail "the boot menu's theme did not stage (stage-grub-theme.sh needs grub-mkfont and fonts-dejavu-core) — an update would leave an old machine's menu unthemed"
 echo "   + share/grub-theme (the boot menu's theme and fonts)"
+
+# The existing encrypted install gets this one script from boot-unlock.
+install -m 0644 "$SCRIPT_DIR/boot-unlock/quiet-keys" "$SCRIPT_DIR/quiet_keys_update.py" "$ROOT/share/" \
+  || fail "the disk password update could not be staged"
 # The Debian packages every Yantrik machine has (#854): the list the image installs, which
 # `yantrik-update` reads after an apply to install whatever an older machine lacks. Root acts on
 # it (apt), so it is hash-listed below like everything else root installs from share/.
@@ -438,7 +442,7 @@ fi
 # share/; the updater installs nothing as root whose hash is not in it (#419).
 # An empty directory among these leaves its glob as it is, and sha256sum fails the build; only
 # debs/ may be empty (a build without the patched labwc), so it is listed on its own.
-(cd "$ROOT/share" && sha256sum packages.list root-helpers.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* session/* labwc/rc.xml labwc/menu.xml labwc/autostart \
+(cd "$ROOT/share" && sha256sum packages.list quiet-keys quiet_keys_update.py root-helpers.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* session/* labwc/rc.xml labwc/menu.xml labwc/autostart \
    && { ! compgen -G 'debs/*.deb' >/dev/null || sha256sum debs/*.deb; }) > "$ROOT/bin/yantrik-root-files.sha256"
 [ "$(wc -l < "$ROOT/bin/yantrik-root-files.sha256")" -ge 4 ] || fail "the root-files list is short: $(cat "$ROOT/bin/yantrik-root-files.sha256")"
 # A helper in the bundle with no hash here is refused by every machine, and the updater then removes its installed copy (#1269).
