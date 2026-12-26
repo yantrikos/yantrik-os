@@ -103,12 +103,13 @@ LEFT_OUT = "(cut to make room: %d characters of an old call; its result says wha
 _S = r"(?:\s|\\[nrt])"
 _NOT_WHOLE = re.compile((r"\bcut_+to_+make_+room_*:_*(?:lines_+left_+of_+)?(?:\d|\.\.\.|…)|"
                          r"\(_*cut_*:_*(?:this_+answer_+was_+)?(?:\d[\d.,]*|\.\.\.|…)_+(?:more_+characters|bytes)|"
-                         r"\b\d[\d.,]{2,}_+more_+characters\b").replace("_", _S))
+                         # Begins only where a number does: from every comma of a long table it would take minutes.
+                         r"(?<![\d.,])\d[\d.,]{3,}_+more_+characters\b").replace("_", _S), re.I)
 BREAKS_OFF = ("not run: this call holds a note of the desktop's, \"(cut … characters …)\". It stands where an old call or a long result is "
               "shown to you shortened, and running this would have put the note in place of the rest. If an earlier call wrote the text and "
               "did not fail, the whole of it is where it was written: read it there. Then give the text in full, or change only the part "
               "you mean. To look for such a note in a file, leave out its number.")
-MOST_COPIES = 3               # of such calls in one turn; then it ends, for a model that repeats this will go on repeating it
+MOST_COPIES = 3               # replies in a row with only such calls; then the turn ends, for it will go on repeating this
 NOT_WHOLE_ENDS = "(stopped: %d of my steps held only a part of a text, so none of them was run. Ask again, in smaller parts.)"
 # The desktop's model gateway (#673), where a turn's picked `<account>/<model>` can be sent.
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
@@ -632,6 +633,7 @@ class PlainLoop(Handler):
 
     def _run_tools(self, turn: Turn, calls: List[Dict[str, str]]) -> None:
         messages = self.history
+        copied = ran = False
         for call in calls:
             try:
                 args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
@@ -656,7 +658,7 @@ class PlainLoop(Handler):
                 turn.tool_end(call["id"], False, "not run: the arguments were not valid JSON")
                 continue
             if self._holds_a_note(args, turn):
-                self._copies += 1
+                copied = True
                 messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": BREAKS_OFF})
                 turn.tool_start(call["id"], call["name"], "", args, trail=False)
                 turn.tool_end(call["id"], False, "not run: its text was not whole")
@@ -671,10 +673,12 @@ class PlainLoop(Handler):
                 })
                 turn.tool_end(call["id"], False, "not run: stopped")
                 continue
+            ran = True
             text, is_error = self.tools.call(call["name"], args)
             messages.append(self._result(call["id"], call["name"], text, is_error))
             self._refused = self._refused or bool(no_of(messages[-1]["content"]))
             self._settle(turn, call["id"], text, is_error)
+        self._copies = 0 if ran else self._copies + copied
 
     def _holds_a_note(self, args: Dict[str, Any], turn: Turn) -> bool:
         """Is a note of ours for a shortened text in this call, and not one the person wrote in this chat?"""

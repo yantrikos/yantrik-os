@@ -895,7 +895,7 @@ class Thrift(OwnThoughts):
         note = capped("read_text", whole)[-32:]
         self.assertIn("183000 more characters)", note)
         near = [note.replace("183000", "183,000"), note.replace(" ", "\n"), note.replace(" ", "  "), note.strip("(…) "), note.replace("183000", "..."),
-                "# ... 183000 more characters unchanged ...", "cut to make room: 900 characters"]
+                "# ... 183000 more characters unchanged ...", "cut to make room: 900 characters", "(Cut to make room: 900 characters"]
         for text in notes + near:
             with self.subTest(text=text[-70:]):
                 opener, loop, recorder = self.writes(text)
@@ -904,7 +904,7 @@ class Thrift(OwnThoughts):
                 self.assertIn("not run: its text was not whole", repr(vars(recorder)))
 
     def test_ordinary_texts_are_written(self):
-        for text in ("The plate (cut: 12 mm deep) fits.", "Use at least 8 more characters.", "We cut to make room for the piano.", "3 more characters to go",
+        for text in ("The plate (cut: 12 mm deep) fits.", "Use at least 8 more characters.", "Please write 500 more characters about the garden.", "We cut to make room for the piano.", "3 more characters to go",
                      "print('(cut: %d more characters)' % n)", "grep -r 'more characters)' .", pathlib.Path(plain_loop.__file__).read_text(encoding="utf-8")):
             with self.subTest(text=text[:60]):
                 self.assertEqual(len(self.writes(text)[1].tools.calls), 1)
@@ -919,6 +919,22 @@ class Thrift(OwnThoughts):
         opener, loop, recorder = self.writes(*["(cut: 6100 more characters)"] * 9)
         self.assertEqual((len(opener.requests), loop.tools.calls), (plain_loop.MOST_COPIES, []))
         self.assertIn("none of them was run", said(recorder))
+
+    def test_a_slip_that_was_mended_is_not_held_against_it(self):
+        slip, good = "(cut: 6100 more characters)", "the whole text"
+        opener, loop, recorder = self.writes(*[slip, good] * 5)
+        self.assertEqual((len(loop.tools.calls), len(opener.requests)), (5, 11))
+        at_once = [frame({"tool_calls": [{"index": i, "id": "c%d" % i, "type": "function", "function": {
+            "name": "read_page", "arguments": json.dumps({"text": slip})}} for i in range(4)]}), DONE]
+        opener, loop = self.make([at_once, call_frames("read_page", {"text": good}, "c9"), text_frames("done")])
+        loop.answer(recording_turn("make it longer")[0])
+        self.assertEqual((len(loop.tools.calls), len(opener.requests)), (1, 3), "it is told, and can mend it")
+
+    def test_a_long_table_does_not_hold_everything_up(self):
+        began = time.monotonic()
+        for junk in ("1,2,3," * 17_000, "9" * 100_000, "1.5 " * 25_000, "(cut " * 20_000, "cut to make " * 8_000, "\\n" * 50_000, "12,345 more " * 8_000):
+            plain_loop._NOT_WHOLE.search(json.dumps({"text": junk}))
+        self.assertLess(time.monotonic() - began, 2)
 
     def test_what_we_say_of_an_old_call_is_true_however_it_ended(self):
         for words in (plain_loop.LEFT_OUT, plain_loop.BREAKS_OFF):
