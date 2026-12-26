@@ -205,6 +205,8 @@ fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
     let probe = result.component("Probe").unwrap().create().unwrap();
     probe.show().unwrap();
     arranged_by_rust(&probe);
+    // Where the lines stand when they have settled: no glide (#2010) to find them half way (the glide's own time is in the crate).
+    probe.set_global_property("InstallLightState", "glide-ms", Value::Number(0.0)).unwrap();
     probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
     probe.set_property("step", Value::Number(5.0)).unwrap();
     let note = "The disk's firmware could not be told to start Yantrik first. Choose Yantrik OS in the boot menu (F12, Esc or Option) after the restart.";
