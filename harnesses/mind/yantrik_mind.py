@@ -260,6 +260,7 @@ class MindFront(PlainLoop):
 
     label = "mind"
     trim_headroom = 0.25  # room for two full command results and their calls
+    keeps_thoughts = True
 
     def __init__(self, config: FrontConfig, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:

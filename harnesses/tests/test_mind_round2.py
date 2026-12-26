@@ -562,6 +562,92 @@ class MindHistory(unittest.TestCase):
         self.fewer_rewrites(count=160, budget=20000, result=180)
 
 
+class Refusing(Opener):
+    """An `Opener` whose script can also hold a refusal: (code, body)."""
+
+    def __call__(self, request, timeout=None):
+        if self.script and isinstance(self.script[0], tuple):
+            self.requests.append(json.loads(request.data))
+            code, body = self.script.pop(0)
+            raise urllib.error.HTTPError(Config.endpoint, code, "no", {}, io.BytesIO(body))
+        return super().__call__(request, timeout)
+
+
+class OwnThoughts(unittest.TestCase):
+    """#1956: within a turn the model is given its own thinking back, with the calls it led to."""
+
+    class Keeps(PlainLoop):
+        keeps_thoughts = True
+
+        def _system(self):
+            return "SYS"
+
+    def test_the_mind_does(self):
+        self.assertTrue(yantrik_mind.MindFront.keeps_thoughts)
+
+    def make(self, script, kind=None):
+        opener = Refusing(script)
+        return opener, (kind or self.Keeps)(Config(), Tools(size=10), log=lambda m: None, opener=opener)
+
+    def step(self, thought, i=0):
+        return [frame({"reasoning_content": t}) for t in thought] + calls_frames(1, i)[0]
+
+    def thoughts(self, request):
+        return [m.get("reasoning_content") for m in request["messages"] if m.get("role") == "assistant"]
+
+    def test_the_next_step_knows_why_the_last_was_taken(self):
+        opener, loop = self.make([self.step(["the flags ", "first"]), self.step(["then the patch"], 1), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(self.thoughts(opener.requests[1]), ["the flags first"])
+        self.assertEqual(self.thoughts(opener.requests[2]), ["the flags first", "then the patch"])
+
+    def test_it_ends_with_the_turn(self):
+        opener, loop = self.make([self.step(["why"]), text_frames("done"), text_frames("hello")])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertNotIn("reasoning_content", json.dumps(loop.messages))
+        loop.answer(recording_turn("and now?")[0])
+        self.assertNotIn("reasoning_content", json.dumps(opener.requests[2]))
+
+    def test_it_ends_with_a_turn_that_fails(self):
+        opener, loop = self.make([self.step(["why"]), (401, b"broken")])
+        with self.assertRaises(ProviderError):
+            loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(self.thoughts(opener.requests[1]), ["why"])
+        self.assertNotIn("reasoning_content", json.dumps(loop.messages))
+
+    def test_a_key_in_two_pieces_does_not_come_back(self):
+        opener, loop = self.make([self.step(["the key is " + SECRET[:9], SECRET[9:]]), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertTrue(self.thoughts(opener.requests[1])[0].startswith("the key is "))
+        self.assertNotIn(SECRET, json.dumps(opener.requests[1]))
+
+    def test_only_the_end_of_a_long_one(self):
+        opener, loop = self.make([self.step(["x" * 30_000 + "so run make"]), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        kept = self.thoughts(opener.requests[1])[0]
+        self.assertEqual(len(kept), plain_loop.MAX_THOUGHT_CHARS)
+        self.assertTrue(kept.endswith("so run make"))
+
+    def test_a_provider_that_does_not_take_it_is_asked_without_it_from_then_on(self):
+        no = (400, b"property 'reasoning_content' is unsupported")
+        opener, loop = self.make([self.step(["why"]), no, self.step(["and then"], 1), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual([self.thoughts(r) for r in opener.requests], [[], ["why"], [None], [None, None]])
+
+    def test_a_refusal_for_another_reason_is_still_told(self):
+        opener, loop = self.make([self.step(["why"]), (400, b"no such model"), (400, b"no such model")])
+        with self.assertRaises(ProviderError):
+            loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_other_loops_are_as_they_were(self):
+        class Loop(self.Keeps):
+            keeps_thoughts = PlainLoop.keeps_thoughts
+        opener, loop = self.make([self.step(["why"]), text_frames("done")], Loop)
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(self.thoughts(opener.requests[1]), [None])
+
+
 class PlainLoopCases(LoopCases, unittest.TestCase):
     def make(self, opener, tools):
         class Loop(PlainLoop):

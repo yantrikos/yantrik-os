@@ -80,6 +80,7 @@ CUT_MARKER = "… (cut: "
 MAX_REPLY_CHARS = 200_000     # the words of one reply
 MAX_ARGS_CHARS = 100_000      # the arguments of one tool call
 MAX_LINE = 1 << 20            # one line of the stream
+MAX_THOUGHT_CHARS = 8_000     # what is kept of the thinking before one step: its end, where it says what to do and why
 MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
 # No tool of the desktop takes arguments nested deeper than this; a deeper one is a model gone wrong.
 MAX_DEPTH = 24
@@ -221,6 +222,9 @@ class PlainLoop(Handler):
     label = "plain"
     # The share of the budget a cut in a long turn also frees, so that the next few requests only add to what was sent.
     trim_headroom = 0.0
+    # Whether the model is given its own thinking of this turn back, with the calls it led to (#1956). Without it a model
+    # sees what it did and never why, and works in tiny steps that forget what they were for.
+    keeps_thoughts = False
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -236,6 +240,9 @@ class PlainLoop(Handler):
         self._refused = False
         # Which model answered last: another one may hold more.
         self._answered_by = ""
+        # What the model thought before the calls of its last reply; and whether its provider takes that back.
+        self._thought = ""
+        self._thoughts_refused = False
         # Whether the last reply ended because the model had no room for more of it.
         self._ran_out = False
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
@@ -304,6 +311,8 @@ class PlainLoop(Handler):
         try:
             self._answer(turn, messages)
         finally:
+            # Thinking belongs to the turn it was for: the next one, perhaps by another model, never sees it.
+            self._forget_thoughts(messages)
             # Whatever ended the turn, no call is left without its result, or the reverse.
             self._pair(messages)
             self._local.messages = None
@@ -341,6 +350,8 @@ class PlainLoop(Handler):
                                   "arguments": redact(c["arguments"], self.config.secrets)}}
                     for c in calls
                 ]
+                if self._thought:
+                    message["reasoning_content"] = self._thought
             messages.append(message)
             if not calls:
                 push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
@@ -431,6 +442,11 @@ class PlainLoop(Handler):
         return {"role": "tool", "tool_call_id": call_id, "name": name,
                 "content": ("failed: " + text) if is_error else text}
 
+    @staticmethod
+    def _forget_thoughts(messages: List[Dict[str, Any]]) -> bool:
+        """Takes the thinking out of these messages. Whether there was any."""
+        return any([m.pop("reasoning_content", None) is not None for m in messages])
+
     # ── one request ─────────────────────────────────────────────────────
 
     def _payload(self, schemas: List[Dict[str, Any]],
@@ -498,6 +514,11 @@ class PlainLoop(Handler):
             sentence = self._http_sentence(exc)
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
+            if exc.code in (400, 422) and self._forget_thoughts(self.history):
+                # Not every provider takes its model's thinking back. This chat goes on without it.
+                self._thoughts_refused = True
+                self.log("the model's provider does not take its thinking back; asked again without it")
+                return self._stream(turn, schemas, tool_choice)
             if exc.code in BUSY and not self._told_why:
                 raise Busy(sentence) from None
             raise ProviderError(sentence) from None
@@ -511,6 +532,8 @@ class PlainLoop(Handler):
                 shown_host(self.config.host, self.gateway_hosts()), int(self.config.request_timeout))) from None
 
         content = ""
+        thoughts: List[str] = []
+        self._thought = ""
         pending: Dict[Any, Dict[str, str]] = {}
         order: List[Any] = []
         usage: Optional[Dict[str, Any]] = None
@@ -564,10 +587,11 @@ class PlainLoop(Handler):
                     # Reasoning is the model talking to itself. It is not the answer, and in the
                     # text it reads as the mind rambling — so it goes beside the answer as a
                     # `thinking` event, which the pane folds away. `reasoning_content` is
-                    # DeepSeek's field name for it.
+                    # DeepSeek's field name for it, and the one a model at home reads it back from.
                     thought = delta.get("reasoning_content")
                     if thought:
                         turn.thinking(redact(thought, self.config.secrets))
+                        thoughts.append(str(thought))
                     piece = delta.get("content")
                     if piece:
                         # Redacted before it is shown AND before it is stored: a model that
@@ -635,6 +659,9 @@ class PlainLoop(Handler):
             calls = []
             turn.emit(("\n\n" if turn.said_anything else "")
                       + "(the reply was %s, so what it asked for was not done. Ask again.)" % cut)
+        if calls and self.keeps_thoughts and not self._thoughts_refused:
+            # Whole before it is redacted: a key can come in two pieces.
+            self._thought = redact("".join(thoughts), self.config.secrets)[-MAX_THOUGHT_CHARS:]
         return content, calls
 
     def _http_sentence(self, exc: urllib.error.HTTPError) -> str:
