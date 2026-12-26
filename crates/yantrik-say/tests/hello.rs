@@ -217,7 +217,7 @@ fn undo_of_a_note_is_the_take_back_notes_made_and_nothing_else() {
         assert_eq!(lane::made_take_back(&made, &bad), None, "{bad}");
     }
     let world = Desk::new();
-    let Answer::Do { steps, done, undo } = answer("make a note called Groceries with milk", &world) else { panic!() };
+    let Answer::Do { steps, done, undo } = answer("make a note called Groceries with milk, eggs", &world) else { panic!() };
     let plan = lane::Plan { steps, done: done.clone(), undo };
     let outcome = lane::Outcome::Done { said: done, made: Some(serde_json::json!({ "id": "note-1.md", "key": key })) };
     assert_eq!(lane::undo_for(&plan, &outcome), vec![step("notes", "take_back_note", serde_json::json!({ "id": "note-1.md", "key": key }))]);

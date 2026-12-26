@@ -44,7 +44,10 @@ fn the_library_is_whole_or_none() {
 
 #[test]
 fn a_library_that_cannot_be_read_whole_is_none() {
-    assert!(library(std::path::Path::new("/nonexistent/yantrik-say/notes")).is_none());
+    // A folder that is not there is an empty list (see the test of that); one that is a file is not a library.
+    let f = dir("not-a-folder").join("a-file");
+    fs::write(&f, "x").unwrap();
+    assert!(library(&f).is_none());
     // A file that is not text: one note unread, and the list is not the library.
     let d = dir("unreadable");
     fs::write(d.join("a.md"), "# Alpha\n").unwrap();
