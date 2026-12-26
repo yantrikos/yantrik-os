@@ -736,12 +736,24 @@ export component FirstRunScreen inherits Rectangle {
                 // ── 2. Who should do the thinking? ──────────────────────────────────
                 if root.step == 2 : VerticalLayout {
                     spacing: 12px;
-                    Text {
-                        text: "Who should do the thinking?";
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-page;
-                        font-weight: 600;
-                        wrap: word-wrap;
+                    // "Not now" is an answer, and it is at the top beside the title, where it is seen without scrolling at 800x600
+                    // as at 1280x800. It leads straight to the desktop: no checks, no list of minds, nothing amber (#1989).
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: "Who should do the thinking?";
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-page;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        FrButton {
+                            link: true;
+                            label: "Not now";
+                            clicked => { root.chosen-id = ""; root.finished(); }
+                        }
                     }
                     Text {
                         text: "Choose one. You can add others later.";
@@ -763,6 +775,8 @@ export component FirstRunScreen inherits Rectangle {
                     // Above the cards, because what it finds is put first among them.
                     if root.connect-mode == "" && root.nearby-status != "found" : VerticalLayout {
                         spacing: 4px;
+                        // Room under the line, so that it does not run into the first card (#1989).
+                        padding-bottom: 12px;
                         HorizontalLayout {
                             alignment: start;
                             FrButton {
@@ -998,16 +1012,8 @@ export component FirstRunScreen inherits Rectangle {
                         }
                     }
                     HorizontalLayout {
-                        alignment: space-between;
+                        alignment: end;
                         padding-top: 12px;
-                        FrButton {
-                            link: true;
-                            label: "Not now";
-                            clicked => {
-                                if root.in-installer { root.finished(); }
-                                else { root.chosen-id = ""; root.step = 4; root.start-checks(); }
-                            }
-                        }
                         FrButton {
                             primary: true;
                             label: "Continue";

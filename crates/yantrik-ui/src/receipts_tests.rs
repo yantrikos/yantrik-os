@@ -35,6 +35,27 @@ fn a_line_is_taken_back_only_by_the_press_built_from_what_notes_answered() {
     assert_eq!(TakeBack::for_a_line(&extra).unwrap().args(), &json!({ "id": "note-1.md", "key": key(), "added": "x\n" }));
 }
 
+/// #1989: the press that takes back a note the lane made is Notes' own `take_back_note`, built only from what Notes answered.
+#[test]
+fn a_note_made_is_taken_back_only_by_the_press_built_from_what_notes_answered() {
+    let args = json!({ "id": "note-1.md", "key": key() });
+    let press = TakeBack::for_a_note(&args).expect("a take-back of a note");
+    assert_eq!((press.app(), press.action()), ("notes", "take_back_note"));
+    assert_eq!(press.args(), &args);
+    for (what, bad) in [
+        ("no key", json!({ "id": "note-1.md" })),
+        ("a key that is not hex", json!({ "id": "note-1.md", "key": "zz".repeat(32) })),
+        ("a short key", json!({ "id": "note-1.md", "key": "ab" })),
+        ("a path for a file name", json!({ "id": "../x.md", "key": key() })),
+        ("a hidden file", json!({ "id": ".trash", "key": key() })),
+        ("no id", json!({ "key": key() })),
+    ] {
+        assert_eq!(TakeBack::for_a_note(&bad), None, "{what}");
+    }
+    let extra = json!({ "id": "note-1.md", "key": key(), "added": "x\n", "command": "rm" });
+    assert_eq!(TakeBack::for_a_note(&extra).unwrap().args(), &args, "only the two Notes made");
+}
+
 /// The key the app made: 64 hex characters.
 fn key() -> String {
     "ab".repeat(32)

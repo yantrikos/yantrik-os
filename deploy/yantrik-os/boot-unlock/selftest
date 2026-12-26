@@ -83,7 +83,7 @@ check "the password is written nowhere, after a fallback either" '! grep -rqF "b
 # The source itself: the keyscript never captures, stores or logs what is typed.
 check "the keyscript holds nothing typed (no read, tee, capture or redirect of the answer)" \
     '! grep -nE "(^|[^a-z])read |tee |\\\$\\((plymouth|\"\\\$CONSOLE_ASKPASS\")|ask-for-password[^|;]*(>|\\|)|logger|echo .*PASS" "$HERE/askpass"'
-for f in local-bottom consume enrol initramfs-hook; do
+for f in local-bottom consume enrol initramfs-hook quiet-keys; do
     check "$f never touches a password prompt" '! grep -nE "ask-for-password|askpass \"|cryptsetup open|--key-file" "$HERE/$f"'
 done
 
@@ -405,6 +405,8 @@ root="$T/rootfs"
 $SH "$HERE/../stage-boot-unlock.sh" "$root" >/dev/null
 check "the stage puts every piece where crypttab, initramfs-tools, systemd and plymouth look" \
     '[ -x "$root/usr/lib/yantrik/boot-unlock/askpass" ] && [ -x "$root/etc/initramfs-tools/hooks/yantrik-unlock" ] && [ -x "$root/etc/initramfs-tools/scripts/local-bottom/yantrik-unlock" ] && [ "$(stat -c %a "$root/usr/lib/yantrik/boot-unlock/consume")" = 700 ] && [ -L "$root/etc/systemd/system/sockets.target.wants/yantrik-boot-unlock.socket" ] && [ -f "$root/etc/systemd/system/yantrik-boot-unlock-expire.service" ] && [ -L "$root/etc/systemd/system/multi-user.target.wants/yantrik-boot-unlock-expire.service" ] && [ -f "$root/usr/share/plymouth/themes/yantrik/yantrik.script" ] && cmp -s "$HERE/theme/field.png" "$root/usr/share/plymouth/themes/yantrik/field.png"'
+check "no key is shown before the password field is there: first of the init-top scripts, and a rescue shell gets its echo back" \
+    '[ -x "$root/etc/initramfs-tools/scripts/init-top/00-yantrik-quiet-keys" ] && [ -x "$root/etc/initramfs-tools/scripts/panic/yantrik-quiet-keys" ] && $SH "$HERE/quiet-keys" selftest >/dev/null'
 check "the stage puts the splash where plymouth and systemd look" \
     'cmp -s "$HERE/theme/emblem.png" "$root/usr/share/plymouth/themes/yantrik/emblem.png" && [ -x "$root/usr/lib/yantrik/boot-unlock/splash" ] && cmp -s "$HERE/splash.d/yantrik-splash-release.service" "$root/etc/systemd/system/yantrik-splash-release.service" && cmp -s "$HERE/splash.d/yantrik-splash-handoff.service" "$root/etc/systemd/system/yantrik-splash-handoff.service" && cmp -s "$HERE/splash.d/plymouth-quit.conf" "$root/etc/systemd/system/plymouth-quit.service.d/yantrik-splash.conf" && grep -qx "ExecStart=/bin/true" "$root/etc/systemd/system/plymouth-quit-wait.service.d/yantrik-splash.conf"'
 check "the stage gives consoles opened after boot their cursor" 'cmp -s "$HERE/splash.d/cursor.conf" "$root/etc/tmpfiles.d/yantrik-splash-cursor.conf"'

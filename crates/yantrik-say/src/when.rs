@@ -35,6 +35,100 @@ pub fn day_only(words: &[&str], now: NaiveDateTime) -> Option<NaiveDate> {
     }
 }
 
+fn month(word: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    MONTHS.iter().position(|m| *m == word).map(|i| i as u32 + 1)
+}
+
+fn day_of_month(word: &str) -> Option<u32> {
+    (matches!(word.len(), 1 | 2)
+        && word.bytes().all(|b| b.is_ascii_digit())
+        && !word.starts_with('0'))
+    .then(|| word.parse().ok())?
+}
+
+fn year(word: &str) -> Option<i32> {
+    (word.len() == 4 && word.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| word.parse().ok().filter(|y| (2000..=2100).contains(y)))?
+}
+
+/// A date said whole: `25 december`, `december 25`, either with a year, or `2027-01-01`. Without a year it is the next
+/// time that date comes (today counts); one that does not exist (30 February) is none. A day and a month are always said.
+pub fn date_said(words: &[&str], today: NaiveDate) -> Option<NaiveDate> {
+    use chrono::Datelike;
+    let ((day, mon), yr) = match words {
+        [a, b] => (day_of_month(a).zip(month(b)).or(day_of_month(b).zip(month(a)))?, None),
+        [a, b, y] => (day_of_month(a).zip(month(b)).or(day_of_month(b).zip(month(a)))?, Some(year(y)?)),
+        [iso] => {
+            let mut parts = iso.split('-');
+            let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+            if parts.next().is_some() || m.len() != 2 || d.len() != 2 {
+                return None;
+            }
+            return NaiveDate::from_ymd_opt(year(y)?, m.parse().ok()?, d.parse().ok()?);
+        }
+        _ => return None,
+    };
+    match yr {
+        Some(y) => NaiveDate::from_ymd_opt(y, mon, day),
+        None => (today.year()..today.year() + 5)
+            .filter_map(|y| NaiveDate::from_ymd_opt(y, mon, day))
+            .find(|d| *d >= today),
+    }
+}
+
+/// A time of day said whole: `3 pm`, `3pm`, `3:30 pm`, or in 24 hours with a colon (`15:00`, `09:30`). A bare `3` could be either half
+/// of the day and is none.
+pub fn time_said(words: &[&str]) -> Option<chrono::NaiveTime> {
+    let (digits, pm) = match words {
+        [w] => match (w.strip_suffix("am"), w.strip_suffix("pm")) {
+            (Some(d), _) => (d, Some(false)),
+            (_, Some(d)) => (d, Some(true)),
+            _ => (*w, None),
+        },
+        [w, "am"] => (*w, Some(false)),
+        [w, "pm"] => (*w, Some(true)),
+        _ => return None,
+    };
+    let (h, m) = digits
+        .split_once(':')
+        .map_or((digits, None), |(h, m)| (h, Some(m)));
+    let minute = match m {
+        None => 0,
+        Some(m) if m.len() == 2 && m.bytes().all(|b| b.is_ascii_digit()) => {
+            m.parse::<u32>().ok().filter(|m| *m < 60)?
+        }
+        Some(_) => return None,
+    };
+    if h.is_empty() || h.len() > 2 || !h.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hour: u32 = h.parse().ok()?;
+    let hour = match pm {
+        Some(pm) if (1..=12).contains(&hour) && !h.starts_with('0') => {
+            hour % 12 + if pm { 12 } else { 0 }
+        }
+        Some(_) => return None,
+        // 24 hours only with a colon, and not for an hour that could be either half.
+        None if m.is_some() && (hour >= 13 || h.starts_with('0')) && hour < 24 => hour,
+        None => return None,
+    };
+    chrono::NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

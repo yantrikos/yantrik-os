@@ -8,6 +8,10 @@
 # unless `background_color` says otherwise; the theme's terminal box is drawn under that fill and
 # does not show. On the OVMF film that was a black rectangle over the menu's ground (#820).
 #
+# With the menu hidden (a machine that has only Yantrik OS on it) nothing repaints that window
+# afterwards, and a colour alone left it black for the whole load, up to 7 s (25 Dec 2026). So the
+# colour is see-through (the 0 at the end), as Ubuntu writes it, and the window is cleared once.
+#
 # build-debian-iso.sh puts this file in the image, so every installed machine has it and
 # update-grub writes it after 00_header, which has set gfxterm and the theme by then. It writes
 # nothing for a menu without the theme (GRUB_THEME unset or missing, or no gfxterm), so a plain
@@ -23,6 +27,7 @@ esac
 cat <<'EOF'
 if [ "x${theme}" != x ]; then
   insmod gfxterm_background
-  background_color "#0e1018"
+  background_color 14,16,24,0
+  clear
 fi
 EOF

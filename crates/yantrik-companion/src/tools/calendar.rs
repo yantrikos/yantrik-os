@@ -74,15 +74,14 @@ impl Calendars {
     ///
     /// Reading comes from the service either way. This only makes sure the service has been told
     /// about anything that was added at Google since the last pull. With no account configured it
-    /// does not even open the companion's database: there is nothing to record.
-    fn pull(&self, ctx: &ToolContext, from: chrono::NaiveDate, to: chrono::NaiveDate, force: bool) -> sync::Sync {
+    /// does nothing: there is nothing to record.
+    fn pull(&self, from: chrono::NaiveDate, to: chrono::NaiveDate, force: bool) -> sync::Sync {
         if !self.google() {
             return sync::Sync::default();
         }
         sync::pull(
             &self.accounts,
             self.preferred.as_deref(),
-            &ctx.db.conn(),
             self.backend.as_ref(),
             from,
             to,
@@ -296,9 +295,9 @@ impl Tool for CalendarTodayTool {
         })
     }
 
-    fn execute(&self, ctx: &ToolContext, _args: &serde_json::Value) -> String {
+    fn execute(&self, _ctx: &ToolContext, _args: &serde_json::Value) -> String {
         let today = stamps::today();
-        let pulled = self.cal.pull(ctx, today, today, false);
+        let pulled = self.cal.pull(today, today, false);
         self.run(sync_note(&pulled))
     }
 }
@@ -373,7 +372,7 @@ impl Tool for CalendarListEventsTool {
         })
     }
 
-    fn execute(&self, ctx: &ToolContext, args: &serde_json::Value) -> String {
+    fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
         // The window is worked out twice: here, loosely, for the range to sync, and strictly in
         // `run` for the range to read and the arguments to refuse. That keeps `run` needing
         // nothing but the arguments and a calendar.
@@ -389,7 +388,7 @@ impl Tool for CalendarListEventsTool {
             .and_then(parse_day)
             .unwrap_or_else(|| from + chrono::Duration::days(7));
         // A search wants what is there now, so it does not wait out the sync's freshness window.
-        let pulled = self.cal.pull(ctx, from, to.max(from), args.get("query").is_some());
+        let pulled = self.cal.pull(from, to.max(from), args.get("query").is_some());
         self.run(args, sync_note(&pulled))
     }
 }

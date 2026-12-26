@@ -358,4 +358,10 @@ PY
   # shellcheck source=deploy/yantrik-os/yantrik-update-selftest-harnesses.sh
   # shellcheck disable=SC1090
   [ -r "$hu_selftest" ] && { . "$hu_selftest"; selftest_harness_units; }
+
+  # The person's own folders in their home, handed back when root made them.
+  local hd_selftest; hd_selftest="$(dirname "$SELF_PATH")/yantrik-update-selftest-home.sh"
+  # shellcheck source=deploy/yantrik-os/yantrik-update-selftest-home.sh
+  # shellcheck disable=SC1090
+  [ -r "$hd_selftest" ] && { . "$hd_selftest"; selftest_home_dirs; }
 }

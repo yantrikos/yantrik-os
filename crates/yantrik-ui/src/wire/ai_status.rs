@@ -168,6 +168,14 @@ pub(crate) fn companion_has_provider() -> bool {
     })
 }
 
+/// Which mind there is, in the words the plain commands use (#1989): none set up (only when the built-in is the one answering,
+/// nothing is there to think with and no provider was ever removed), one set up (or answering from beside the built-in), or one that
+/// was removed. `chat.rs` and the composer's line read it, so they cannot say two things.
+pub(crate) fn mind_now() -> yantrik_say::no_mind::Mind {
+    let builtin_answering = super::harness::host().map_or(true, |h| h.active_id() == super::harness::BUILTIN_ID);
+    yantrik_say::no_mind::Mind::of(builtin_answering, companion_has_provider(), crate::provider_handoff::companion::is_stopped())
+}
+
 /// The stopped card, offering config.yaml's own address and model.
 pub(crate) fn way_back_card() -> AIStatusData {
     let (url, model) = config_target();

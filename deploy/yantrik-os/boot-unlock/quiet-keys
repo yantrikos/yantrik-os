@@ -1,0 +1,42 @@
+#!/bin/sh
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# yantrik-quiet-keys — what is typed before the password field is there is not shown
+# ═══════════════════════════════════════════════════════════════════════════════════════
+#
+# Installed twice by stage-boot-unlock.sh: as an initramfs-tools init-top script, and as a panic
+# script. The kernel's console writes every key it gets on the screen until a program says
+# otherwise, and plymouth says so only when it draws. Somebody who knows the machine types the
+# disk's password a second early, and it stood at the top of the screen in plain letters
+# (a fresh install, filmed, 25 Dec 2026). So the echo goes off with the first script of the boot.
+#
+# The prompts keep working: plymouth and cryptsetup's own askpass draw their dots themselves, and
+# both put the console back the way they found it. A rescue shell (panic) gets its echo back first.
+#
+#   yantrik-quiet-keys            (as init-top or panic runs it: told apart by its folder)
+#   yantrik-quiet-keys selftest
+case "${1:-}" in prereqs) echo ""; exit 0 ;; esac
+
+# "echo" for the folder of panic scripts, "-echo" for every other.
+word_for() { # this script's path
+    case "$1" in */panic/*) echo echo ;; *) echo -echo ;; esac
+}
+
+if [ "${1:-}" = selftest ]; then
+    [ "$(word_for /scripts/init-top/yantrik-quiet-keys)" = -echo ] || { echo "FAIL init-top turns the echo off"; exit 1; }
+    [ "$(word_for /scripts/panic/yantrik-quiet-keys)" = echo ] || { echo "FAIL a rescue shell gets it back"; exit 1; }
+    echo "yantrik-quiet-keys selftest: all passed"
+    exit 0
+fi
+
+word="$(word_for "$0")"
+for tty in /dev/console /dev/tty1; do
+    [ -c "$tty" ] || continue
+    stty "$word" < "$tty" 2>/dev/null || busybox stty "$word" < "$tty" 2>/dev/null
+done
+# The few keys that came before this script ran are taken off the screen. Only on a quiet start:
+# somebody who asked for every boot message keeps them.
+if [ "$word" = -echo ] && grep -qw quiet /proc/cmdline 2>/dev/null; then
+    [ -c /dev/tty1 ] && printf '\033[H\033[2J' > /dev/tty1 2>/dev/null
+fi
+# Never the reason a machine does not start.
+exit 0

@@ -316,7 +316,8 @@ fn a_cut_at_any_byte_leaves_only_whole_events_and_then_one_clean_error() {
     for at in 0..stream.len() {
         let (mut w, note, tx, _) = watch(5_000, 5_000, true);
         tx.send(Some(stream[..at].to_vec())).unwrap();
-        tx.send(None).unwrap();
+        // Nothing at all (at 0) is already the end of the stream: its reader may have gone.
+        let _ = tx.send(None);
         let text = rest(&mut w);
         assert!(text.ends_with(CUT_EVENT), "at {at}: {text}");
         let events: Vec<&str> = text.split("\n\n").filter(|e| !e.is_empty()).collect();

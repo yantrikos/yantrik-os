@@ -69,6 +69,10 @@ cmd_check() {
   return "$bad"
 }
 
+# perception-service gets no capabilities here, although the chown below takes them away: this also runs
+# on machines whose tree was the person's until now, and the file could be one of theirs. Whoever knows
+# where the file comes from gives them: an installer, right after this, and every update.
+
 # The fallback: the blanket rule gone, everything root's and written by root alone, then the
 # account given back what it keeps, private to it. No sudo rule is written here: the updater is
 # that rule's one author. `-R` never follows a link, and the hand-back names only real

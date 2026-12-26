@@ -114,6 +114,16 @@ impl TakeBack {
         let added_ok = !added.is_empty() && added.len() <= 4000;
         (key_ok && id_ok && added_ok).then(|| Self { app: "notes".into(), action: "take_back_line".into(), args: json!({ "id": id, "key": key, "added": added }) })
     }
+    /// The press that takes back the one note the direct lane made (#1989): Notes' own `take_back_note`, with the note's file
+    /// name and the key Notes made for exactly that note. As [`TakeBack::for_a_line`]: a key that is not hex, a file name that is a
+    /// path, or nothing is no press, and nothing but those two arguments is carried.
+    pub fn for_a_note(args: &Value) -> Option<Self> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str);
+        let (id, key) = (text("id")?, text("key")?);
+        let key_ok = key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+        let id_ok = !id.is_empty() && id.len() <= 200 && !id.contains(['/', '\\']) && !id.starts_with('.');
+        (key_ok && id_ok).then(|| Self { app: "notes".into(), action: "take_back_note".into(), args: json!({ "id": id, "key": key }) })
+    }
     pub fn app(&self) -> &str {
         &self.app
     }

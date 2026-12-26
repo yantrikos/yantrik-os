@@ -138,6 +138,9 @@ pub(crate) fn publish(ui: &App) {
             yantrik_offline::composer_line(&exact, &crate::assistant_words::destination_line(&exact), yantrik_offline::is_offline())
         })
         .unwrap_or_default();
+    // No mind is set up: nothing is sent anywhere, and the composer says so instead of "Not known where ... sends your words"
+    // (#1989). Only then: with one set up the destination is what is known of it, or nothing.
+    let destination = yantrik_say::no_mind::composer_destination(super::ai_status::mind_now(), &destination);
     if ui.get_lens_destination() != destination.as_str() {
         ui.set_lens_destination(destination.into());
     }
