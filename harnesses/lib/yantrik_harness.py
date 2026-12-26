@@ -1794,7 +1794,7 @@ class McpTools:
                                         if timeout is None else timeout))
         except McpError as exc:
             if method == "yantrik/callUnasked":
-                return "REFUSED: command review unavailable.", True
+                return "The bridge did not confirm the result. The command may have run. Do not retry.", True
             return (str(exc), True)
         parts = result.get("content") or []
         text = "".join(str(p.get("text") or "") for p in parts

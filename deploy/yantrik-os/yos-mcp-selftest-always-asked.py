@@ -150,14 +150,15 @@ def review_checks():
             state["mind_mode"]["mode"] = "ask"
             mcp.serve_call(2, tool, args, "yantrik/callUnasked")
         check("RPC returns a boolean and a hard stop after a mode change",
-              replies[0] == {"would_run": True} and replies[1]["content"][0]["text"].startswith("REFUSED:"))
-        check("mode changed after probe, dispatch refused", dispatch().startswith("REFUSED") and not sent and not cards)
+              replies[0] == {"would_run": True} and replies[1]["isError"]
+              and replies[1]["content"][0]["text"].startswith("NOT RUN:"))
+        check("mode changed after probe, dispatch skipped", dispatch().startswith("NOT RUN:") and not sent and not cards)
         check("ask cannot be probed as runnable", not allowed())
         state["mind_mode"]["mode"] = "bypass_all"
         with patch.object(mcp, "shell_call", return_value=(None, "unsupported")):
-            check("old or unavailable shell refuses both", not allowed() and dispatch().startswith("REFUSED") and not sent)
+            check("old or unavailable shell refuses both", not allowed() and dispatch().startswith("NOT RUN:") and not sent)
         with patch.object(mcp, "shell_call", return_value=({"status": "would_run"}, None)):
-            check("a probe answer never serves as a dispatch decision", dispatch().startswith("REFUSED") and not sent)
+            check("a probe answer never serves as a dispatch decision", dispatch().startswith("NOT RUN:") and not sent)
         with patch.object(mcp, "shell_state", return_value={}):
             check("missing policy refuses", not allowed())
         with patch.object(mcp, "private_now", return_value=True):

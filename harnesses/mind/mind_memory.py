@@ -486,7 +486,7 @@ class MindTools:
     def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
         dispatch = getattr(self.desktop, "call_unasked", None)
         if dispatch is None:
-            return "REFUSED: command review unavailable.", True
+            return "NOT RUN: command review unavailable.", True
         self._read = True
         if self._door is not None:
             self._door.read = True

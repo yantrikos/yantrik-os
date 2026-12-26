@@ -34,7 +34,9 @@ class McpToolsTests(unittest.TestCase):
         args = {"command": "printf sample"}
         self.assertFalse(tools.would_run("run_command", args))
         message, error = tools.call_unasked("run_command", args)
-        self.assertTrue(error and message.startswith("REFUSED:"))
+        self.assertTrue(error)
+        self.assertIn("may have run", message)
+        self.assertFalse(message.startswith("REFUSED"))
         self.assertEqual(seen, ["yantrik/wouldRun", "yantrik/callUnasked"])
 
     def test_a_real_tool_error_is_still_the_tools_answer(self):

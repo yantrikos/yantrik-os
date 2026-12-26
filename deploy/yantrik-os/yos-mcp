@@ -3372,7 +3372,8 @@ def _guard_act(args, wire=None):
     # action that cannot ask, even if the shell changed mode after our read.
     review = getattr(_CALL, "review", None)
     if review:
-        denied = ("This check needs a decision from the person. Stop here.", None, None, None)
+        # A skipped review must not become a lasting rule refusal in the working chat.
+        denied = (StartAnswer("NOT RUN: could not confirm this would run without a card.", True), None, None, None)
         if (verdict != "run" or unreadable or _CALL.unread or machine is None
                 or wire != "shell" or action not in ("agent_run", "agent_job")):
             return denied
@@ -4478,9 +4479,7 @@ def serve_call(msg_id, tool, arguments, method="tools/call"):
             return
         if method == "yantrik/callUnasked":
             ok, outcome = review_command(tool, arguments, False)
-            text, is_error, meta = outcome if ok else ("REFUSED: command review unavailable.", True, None)
-            if text.startswith("REFUSED"):
-                text = "REFUSED: the review command did not run. Stop here."
+            text, is_error, meta = outcome if ok else ("NOT RUN: command review unavailable.", True, None)
         else:
             text, is_error, meta = call_tool(tool, arguments)
     except Exception as e:  # a malformed argument must not take the server down
