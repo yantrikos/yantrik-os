@@ -43,15 +43,32 @@ here is that page (converted from the `.ppm`). The stills have no names: the app
 Typed, not spoken. No mind, no model, no network, no socket. What is not found is said, never filled in.
 
 - **`crates/yantrik-trip`** (pure: records in, a trip out, no clock, no disk): `find(said, records, now)`. From what was typed ("the
-  Bangalore trip", "trip to New Delhi", "our Goa holiday") it takes the name as written; from the calendar events that name it (in
-  title or location) the span (an event of several days is the span, else first to last with no more than 3 days between them;
-  from now on, else the nearest past one within 60 days); the places in order (an event's location down to its town, or a whole-day
-  event whose title is the place; the name itself for days nothing better is known for; at most 7, Home at both ends only with
-  travel on the first and last day); and the things (notes whose title names it or whose text does so twice, files whose name
-  does; at most 12; each at the event or date it names, else the place it names, else the first day). A note or a file never makes
-  a place or a date. The sentence says only what was counted ("Ten days, three places. No notes or files for Coorg yet."), never
-  "booked". No dates: `NoDates`, with the notes and files found. A town that is also a word (Nice, Reading, Bath) is found only
-  as a whole word with a capital, in a location or in a title about travel.
+  Bangalore trip", "trip to the Maldives", "our Goa holiday") it takes the name as written ("New York City" is looked for as "New
+  York"; "bank holiday", "don't trip" and "I am not going on the Bangalore trip" name no trip); from the calendar events that name
+  it (in title or location) the span (a whole-day event, or one of 24 hours or more, is the span: a night flight that ends the
+  next morning is not; else first to last of single events with no more than 3 days between them; from now on, else the nearest
+  past one within 60 days); the places in order; and the things.
+  - **A place** is the town of an event's location: split at commas, words with digits and empty parts dropped, then while more
+    than one part is left the last is dropped if it is a country, a known state or province (India, US, Canada, Australia, UK,
+    Germany; not New York) or two to three capitals, and then such a code at the end of what is left ("Sydney NSW"): "Mysore,
+    Karnataka, India" is Mysore. A link is no place, and neither is a location with no comma that has a word of a call or a
+    room (Zoom, Meet, Teams, Webex, Phone, Call, Online, Office, Home, Room, TBD). A whole-day title is a place only when
+    a note, a file, a location or the trip's own title names it too, or it is a town of `yantrik-towns` ("Coorg" is; "Good
+    Friday" and "Rent Due" are not). For days nothing better is known for, the trip's own name stands. At most 7 (Home at both ends only
+    with travel on the first and last day).
+  - **Counted by name:** Bangalore, Mysore, Coorg, Bangalore is three places, not four (the picture still has four stops).
+  - **A thing** is a note whose title names the trip or a place, or whose text does so twice, or a file whose name does. It
+    hangs at the picture's own place: the event or date it names, else the place it names, else the place that has the trip's
+    name, else the first. Its moment on the way is the picture's (`yantrik_river::moment_at`, from `Trip::along`), never the
+    calendar's day count: Home and the first place share a day. At most 12 in all and 4 at one place; the rest are counted and
+    said with the place ("and 3 more").
+  - **The sentence** says only what was counted: "Ten days, three places. No notes or files for Coorg yet." A place is lacking
+    when no note or file found names it, drawn or not; never "booked". No dates: `NoDates`, with the notes and files found. A
+    town that is also a word (Nice, Reading, Bath) is found only as a whole word with a capital, in a location or in a title about
+    travel. The search is linear: 1,000 events, 400 long notes and 5,000 files take well under 200 ms (its tests measure it).
+  - **`crates/yantrik-towns`** is the one list of towns people travel to (data and `is_town`), for whoever needs to know that a
+    word is a place. The installer's city list (`installer_cities`, #1989) lives on `feat/1989-city`, not on this branch; it
+    can use this crate once both are merged.
 - **The pipe** (`yantrik-resident-wire`, `docs` in `trip.rs` and `host.rs`): app to shell `{"v":1,"say":"look","text":"..."}` (at
   most 200 characters, at most one a second); shell to app `looking` at once, then `trip` (places with name, days and dates in
   words; things with name, kind, moment; an opaque `open` number for each; the sentence) or `nothing` (a line, and the notes and
@@ -62,19 +79,25 @@ Typed, not spoken. No mind, no model, no network, no socket. What is not found i
   forget the numbers.
 - **The shell** (`crates/yantrik-ui/src/resident_host.rs`, thin): the calendar from 60 days back to 400 ahead by the reader that is
   there; notes by `yantrik_say::library`; file names (`yantrik_resident_wire::files`) in Documents, Downloads, Desktop and Pictures,
-  3 levels deep, no hidden ones, no links followed, at most 5,000, on the thread that answers a look, never the one that draws.
+  3 levels deep, no hidden ones, no links followed (a root that is a link is not entered), at most 5,000 and at most 2 s (said when it
+  stopped), on the thread that answers a look, never the one that draws.
   A source that could not be read, or was cut, is said in the sentence. Nothing of the words, names or paths is logged.
 - **In the app**: typing a letter or `/` opens one line at the bottom ("What are you planning?"); while it is open g, t, b, Home and
   the arrows are the line's; Enter looks, Esc closes it. The light lets go at once and goes to the trip when the answer is there,
-  never before 1.2 s; nothing found flows home and the line says why, with the notes and files found in the list to open. In the
+  never before 1.2 s; nothing found flows home and the line says why, with the notes and files found in the list to open. The line is
+  the line's from everywhere: with the list focused, letters, the space and Enter belong to it once it is open. In the
   trip: the name large, the sentence beside it, names as in part 1b; the list has the places and things in order; Enter (the lantern
   nearest the eye, else the place under it), a click on a lantern, or a row of the list opens it; Esc, Backspace on an empty line or
   Home flows back to today. The corner says what the keys do now, and each thing it says is true. `YANTRIK_RESIDENT_SCENES` and the
-  hidden `g`, `t`, `b` are gone.
+  hidden `g`, `t`, `b` are gone. When the pipe closes on a trip the picture and its words stay as they are (no clock is said).
 
 `cargo run --release -p yantrik-river --example become -- out/ 1280 800 20000 --records trip.json [--say "the Bangalore trip"]`
 draws the trip `yantrik-trip` finds in a records file (`{"today", "events", "notes", "files"}`, see the example's header), so any trip can
-be photographed.
+be photographed; with a records file the sheet has a third row, that trip at rest with the eye at the start, a third of the way,
+two thirds, and at the end. `contact-sheet.png` is made with `records.json` here (Home, flights, a Bangalore trip, dinner at
+Karavalli, a stay in Whitefield, the Mysore Palace, Coorg; two notes and two files): "Ten days, three places. No notes or files for
+Coorg yet.", the tickets over Mysore, three papers at Bangalore standing apart.
+Lanterns at one place stand apart along the way and at different heights, each on its own thread, none outside the picture.
 
 ## Cost
 
