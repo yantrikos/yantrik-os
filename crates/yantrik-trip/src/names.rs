@@ -73,16 +73,17 @@ impl Needle {
         if m == 0 || c.len() < m {
             return 0;
         }
-        let first = self.folded[0];
+        let first = self.folded[0] as u32;
         let n = c.len();
         let mut found = 0;
         let mut i = 0;
+        let (word, cap, mask) = (1u32 << 21, 1u32 << 22, 0x1F_FFFFu32);
         while i + m <= n {
-            if c[i].0 == first
-                && (i == 0 || !c[i - 1].1)
-                && (i + m == n || !c[i + m].1)
-                && (!self.ambiguous || c[i].2)
-                && (1..m).all(|k| c[i + k].0 == self.folded[k])
+            if c[i] & mask == first
+                && (i == 0 || c[i - 1] & word == 0)
+                && (i + m == n || c[i + m] & word == 0)
+                && (!self.ambiguous || c[i] & cap != 0)
+                && (1..m).all(|k| c[i + k] & mask == self.folded[k] as u32)
             {
                 found += 1;
                 i += m;
@@ -96,14 +97,81 @@ impl Needle {
 
 /// A text prepared once for looking up several names in it.
 pub struct Text {
-    /// Each character folded, with what a match needs to know of it: is it part of a word, is it a capital.
-    chars: Vec<(char, bool, bool)>,
+    /// Each character folded, with what a match needs to know of it: is it part of a word (bit 21), is it a capital (bit 22).
+    /// One number each: a long text is half the size, and a note of twenty thousand characters stays out of the allocator's
+    /// large blocks.
+    chars: Vec<u32>,
 }
 
 impl Text {
     pub fn new(text: &str) -> Text {
-        Text { chars: text.chars().take(MAX_CHARS).map(|c| (fold(c), word_char(c), c.is_uppercase())).collect() }
+        let mut chars = Vec::with_capacity(text.len().min(MAX_CHARS));
+        chars.extend(text.chars().take(MAX_CHARS).map(|c| fold(c) as u32 | (u32::from(word_char(c)) << 21) | (u32::from(c.is_uppercase()) << 22)));
+        Text { chars }
     }
+
+    /// The words of the text as a small filter (one pass, nothing allocated): a word that is not in it is not in the text; one that
+    /// is, may be. To know that a text has all the words of a title before it is looked through for the title.
+    pub fn words(&self) -> Words {
+        let mut bits = [0u64; WORD_BITS / 64];
+        let mut h: Option<u64> = None;
+        for &packed in &self.chars {
+            let (c, is_word) = (unpack(packed), packed >> 21 & 1 == 1);
+            match (is_word, h) {
+                (true, cur) => h = Some(mix(cur.unwrap_or(FNV), c)),
+                (false, Some(done)) => {
+                    Words::set(&mut bits, done);
+                    h = None;
+                }
+                (false, None) => {}
+            }
+        }
+        if let Some(done) = h {
+            Words::set(&mut bits, done);
+        }
+        Words { bits }
+    }
+}
+
+const FNV: u64 = 0xcbf2_9ce4_8422_2325;
+const WORD_BITS: usize = 8192;
+
+/// See [`Text::words`].
+pub struct Words {
+    bits: [u64; WORD_BITS / 64],
+}
+
+impl Words {
+    fn set(bits: &mut [u64; WORD_BITS / 64], word: u64) {
+        let at = (word >> 20) as usize % WORD_BITS;
+        bits[at / 64] |= 1 << (at % 64);
+    }
+
+    pub fn may_have(&self, word: u64) -> bool {
+        let at = (word >> 20) as usize % WORD_BITS;
+        self.bits[at / 64] >> (at % 64) & 1 == 1
+    }
+
+    /// The words of both.
+    pub fn with(mut self, other: &Words) -> Words {
+        for (a, b) in self.bits.iter_mut().zip(&other.bits) {
+            *a |= b;
+        }
+        self
+    }
+}
+
+fn unpack(packed: u32) -> char {
+    char::from_u32(packed & 0x1F_FFFF).unwrap_or(' ')
+}
+
+fn mix(h: u64, c: char) -> u64 {
+    (h ^ u64::from(c as u32)).wrapping_mul(0x0100_0000_01b3)
+}
+
+/// The number [`Text::word_set`] gives a word (written in any case; accents are folded here).
+pub fn word_number(word: &str) -> u64 {
+    fold_text(word).chars().fold(FNV, mix)
 }
 
 /// Whether a text has a word that makes it about travel.

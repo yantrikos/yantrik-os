@@ -5,11 +5,11 @@ fn d(y: i64, m: i64, day: i64) -> Day {
 }
 
 fn ev(title: &str, location: &str, from: Day, to: Day) -> Event {
-    Event { title: title.into(), location: location.into(), start: Some(from), end: Some(to), all_day: false }
+    Event { title: title.into(), location: location.into(), start: Some(from), end: Some(to), all_day: false, long: to > from }
 }
 
 fn whole(title: &str, from: Day, to: Day) -> Event {
-    Event { title: title.into(), location: String::new(), start: Some(from), end: Some(to), all_day: true }
+    Event { title: title.into(), location: String::new(), start: Some(from), end: Some(to), all_day: true, long: true }
 }
 
 fn note(title: &str, text: &str) -> Note {
@@ -317,7 +317,7 @@ fn home_and_the_places_together_are_at_most_seven() {
     let t = trip(run("the Tour trip", &events, &[], &[], now()));
     assert_eq!(t.places.len(), 7);
     assert!(t.places[0].home && t.places[6].home);
-    assert_eq!(t.more_places, 4, "nine places found, five drawn between the two homes");
+    assert_eq!(t.more_places, 3, "eight different places found, five drawn between the two homes");
 }
 
 #[test]
@@ -425,10 +425,10 @@ fn a_thing_has_its_moment_the_event_it_names_else_the_place_else_the_first_day()
     assert_eq!(day(2), d(2027, 2, 10), "the first day");
     assert_eq!(day(3), d(2027, 2, 11), "the date it names");
     assert_eq!(day(4), d(2027, 2, 13), "the date it names, in words");
-    let m = |i: usize| t.things.iter().find(|x| x.of == Of::Note(i)).unwrap().moment;
-    assert_eq!(m(2), 0.0);
-    assert!((m(0) - 1.0).abs() < 1e-6);
-    assert!((m(3) - 0.25).abs() < 1e-6);
+    let at = |i: usize| t.things.iter().find(|x| x.of == Of::Note(i)).unwrap().place;
+    assert_eq!(t.places[at(0)].name, "Bangalore");
+    assert_eq!(t.places[at(1)].name, "Mysore");
+    assert_eq!(t.places[at(2)].name, "Bangalore");
 }
 
 #[test]
@@ -449,8 +449,8 @@ fn a_note_or_a_file_never_makes_a_place_or_a_date() {
 
 #[test]
 fn at_most_twelve_things_are_drawn_and_the_rest_counted() {
-    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 12))];
-    let notes: Vec<Note> = (0..15).map(|i| note(&format!("Bangalore {i}"), "")).collect();
+    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 12)), ev("Palace", "Mysore", d(2027, 2, 11), d(2027, 2, 11)), ev("Walk", "Coorg", d(2027, 2, 12), d(2027, 2, 12))];
+    let notes: Vec<Note> = (0..15).map(|i| note(&format!("{} {i}", ["Bangalore", "Mysore", "Coorg"][i % 3]), "")).collect();
     let t = trip(run("the Bangalore trip", &events, &notes, &[file("Bangalore.pdf"), file("Bangalore tickets.pdf")], now()));
     assert_eq!(t.things.len(), 12);
     assert_eq!(t.more_things, 5);
@@ -458,8 +458,8 @@ fn at_most_twelve_things_are_drawn_and_the_rest_counted() {
 
 #[test]
 fn newer_files_are_kept_when_there_are_too_many() {
-    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 12))];
-    let files: Vec<File> = (0..14).map(|i| File { name: format!("Bangalore {i}.pdf"), changed: i }).collect();
+    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 12)), ev("Palace", "Mysore", d(2027, 2, 11), d(2027, 2, 11)), ev("Walk", "Coorg", d(2027, 2, 12), d(2027, 2, 12))];
+    let files: Vec<File> = (0..14).map(|i| File { name: format!("{} {i}.pdf", ["Bangalore", "Mysore", "Coorg"][i as usize % 3]), changed: i }).collect();
     let t = trip(run("the Bangalore trip", &events, &[], &files, now()));
     let kept: Vec<usize> = t.things.iter().map(|x| match x.of { Of::File(i) => i, _ => 99 }).collect();
     assert!(kept.contains(&13) && kept.contains(&2) && !kept.contains(&0) && !kept.contains(&1), "{kept:?}");
@@ -500,7 +500,7 @@ fn the_sentence_for_one_day() {
 
 #[test]
 fn an_event_that_cannot_be_read_is_said() {
-    let bad = Event { title: "Bangalore trip".into(), location: String::new(), start: None, end: None, all_day: false };
+    let bad = Event { title: "Bangalore trip".into(), location: String::new(), start: None, end: None, all_day: false, long: false };
     let events = [bad.clone(), ev("Bangalore dinner", "", d(2027, 2, 10), d(2027, 2, 10))];
     let t = trip(run("the Bangalore trip", &events, &[], &[], now()));
     assert_eq!(t.unread, 1);
@@ -566,13 +566,14 @@ fn nothing_in_the_sentence_or_the_names_is_made_up() {
 }
 
 #[test]
-fn for_the_picture_gives_days_and_moments() {
+fn for_the_picture_gives_days_and_where_each_thing_hangs() {
     let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 12))];
     let t = trip(run("the Bangalore trip", &events, &[note("Bangalore", "")], &[file("Bangalore.pdf")], now()));
     let (days, things) = t.for_picture();
     assert_eq!(days, vec![3.0]);
     assert_eq!(things.len(), 2);
-    assert!(things.iter().any(|(_, note)| *note) && things.iter().any(|(_, note)| !*note));
+    assert!(things.iter().any(|(_, _, note)| *note) && things.iter().any(|(_, _, note)| !*note));
+    assert!(things.iter().all(|(place, within, _)| *place == 0 && (0.0..=1.0).contains(within)));
 }
 
 #[test]
@@ -580,4 +581,209 @@ fn whether_a_sentence_names_a_trip_is_known_without_any_record() {
     assert!(names_a_trip("the Bangalore trip"));
     assert!(!names_a_trip("what is on today"));
     assert!(!names_a_trip("trip"));
+}
+
+// ── part 2b: the trip says only what is true ──
+
+fn brief_events() -> Vec<Event> {
+    vec![
+        ev("Flight to Bangalore", "", d(2027, 1, 9), d(2027, 1, 9)),
+        whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 18)),
+        ev("Dinner", "Karavalli, Bangalore", d(2027, 1, 10), d(2027, 1, 10)),
+        ev("Stay", "Whitefield, Bangalore 560066, India", d(2027, 1, 11), d(2027, 1, 13)),
+        ev("Mysore Palace", "Mysore Palace, Mysore", d(2027, 1, 14), d(2027, 1, 14)),
+        whole("Coorg", d(2027, 1, 15), d(2027, 1, 17)),
+        ev("Flight home", "", d(2027, 1, 18), d(2027, 1, 18)),
+    ]
+}
+
+fn brief() -> Trip {
+    let notes = [note("Packing for Bangalore", "socks"), note("Notes for Ravi", "Bangalore is hot. Bring water to Bangalore.")];
+    let files = [file("Mysore palace tickets.pdf"), file("Bangalore boarding pass.pdf")];
+    trip(run("the Bangalore trip", &brief_events(), &notes, &files, now()))
+}
+
+#[test]
+fn the_records_of_the_review_say_what_is_true() {
+    let t = brief();
+    assert_eq!(t.sentence, "Ten days, three places. No notes or files for Coorg yet.");
+    assert_eq!(names(&t), ["Home", "Bangalore", "Mysore", "Coorg", "Bangalore", "Home"]);
+}
+
+#[test]
+fn a_place_is_lacking_by_what_a_title_or_name_names_not_by_the_day_it_hangs_on() {
+    // Both papers name Bangalore and hang on a day of Mysore: Bangalore is not lacking.
+    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 14)), ev("Palace", "Mysore", d(2027, 2, 12), d(2027, 2, 12))];
+    let notes = [note("Bangalore", "on 12 Feb")];
+    let files = [file("Bangalore.pdf")];
+    let t = trip(run("the Bangalore trip", &events, &notes, &files, now()));
+    assert!(t.sentence.contains("No notes or files for Mysore yet."), "{}", t.sentence);
+    assert!(!t.sentence.contains("for Bangalore"), "{}", t.sentence);
+    // And one more than is drawn still counts.
+    let many: Vec<File> = (0..20).map(|i| file(&format!("Bangalore {i}.pdf"))).collect();
+    let t = trip(run("the Bangalore trip", &events, &[], &many, now()));
+    assert!(!t.sentence.contains("for Bangalore"), "{}", t.sentence);
+}
+
+#[test]
+fn a_place_is_counted_once_by_its_name() {
+    let t = brief();
+    assert!(t.sentence.starts_with("Ten days, three places."), "{}", t.sentence);
+    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 13)), ev("Dinner", "Hotel, Mysore", d(2027, 2, 11), d(2027, 2, 11)), ev("Dinner", "Hotel, Coorg", d(2027, 2, 12), d(2027, 2, 12))];
+    let t = trip(run("the Bangalore trip", &events, &[], &[], now()));
+    assert_eq!(names(&t), ["Bangalore", "Mysore", "Coorg", "Bangalore"]);
+    assert!(t.sentence.starts_with("Four days, three places."), "{}", t.sentence);
+}
+
+#[test]
+fn a_location_that_is_no_place_nobody_travels_to_is_none() {
+    let cases: &[(&str, Option<&str>)] = &[
+        ("https://zoom.us/j/123456", None),
+        ("http://meet.google.com/abc-defg", None),
+        ("www.example.com/room", None),
+        ("Zoom", None),
+        ("Google Meet", None),
+        ("Microsoft Teams", None),
+        ("Webex", None),
+        ("Phone", None),
+        ("Call", None),
+        ("Online", None),
+        ("Office", None),
+        ("Home", None),
+        ("Conference Room 4", None),
+        ("Meeting Room", None),
+        ("TBD", None),
+        ("Office, Bangalore", Some("Bangalore")),
+        ("Mysore, Karnataka, India", Some("Mysore")),
+        ("Whitefield, Bangalore 560066, India", Some("Bangalore")),
+        ("Sydney NSW", Some("Sydney")),
+        ("Sydney NSW, Australia", Some("Sydney")),
+        ("Austin, TX", Some("Austin")),
+        ("Portland, OR, USA", Some("Portland")),
+        ("New York", Some("New York")),
+        ("New York, NY", Some("New York")),
+        ("Toronto, Ontario, Canada", Some("Toronto")),
+        ("Munich, Bavaria, Germany", Some("Munich")),
+        ("Leeds, England, UK", Some("Leeds")),
+        ("221B Baker Street, London, UK", Some("London")),
+        ("Karnataka, India", Some("Karnataka")),
+        ("Mysore", Some("Mysore")),
+        ("Lalitha Mahal, Mysore", Some("Mysore")),
+        ("12 MG Road, Bangalore 560001", Some("Bangalore")),
+        ("560001", None),
+        ("", None),
+    ];
+    for (loc, want) in cases {
+        assert_eq!(crate::places::town(loc).as_deref(), *want, "{loc}");
+    }
+}
+
+#[test]
+fn a_whole_day_title_is_a_place_only_when_something_else_names_it_or_it_is_a_known_town() {
+    let span = whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 14));
+    for title in ["Good Friday", "Rent Due", "Team Offsite", "Pay Taxes"] {
+        let events = [span.clone(), whole(title, d(2027, 2, 11), d(2027, 2, 11))];
+        let t = trip(run("the Bangalore trip", &events, &[], &[], now()));
+        assert_eq!(names(&t), ["Bangalore"], "{title}");
+    }
+    // The same titles, when a note or a file names them, or a location does, are places.
+    let events = [span.clone(), whole("Hampi", d(2027, 2, 11), d(2027, 2, 12))];
+    assert_eq!(names(&trip(run("the Bangalore trip", &events, &[], &[], now()))), ["Bangalore", "Hampi", "Bangalore"], "a known town");
+    let events = [span.clone(), whole("Kudremukh", d(2027, 2, 11), d(2027, 2, 12))];
+    assert_eq!(names(&trip(run("the Bangalore trip", &events, &[], &[], now()))), ["Bangalore"], "unknown");
+    assert_eq!(names(&trip(run("the Bangalore trip", &events, &[note("Kudremukh trek", "")], &[], now()))), ["Bangalore", "Kudremukh", "Bangalore"], "a note names it");
+    assert_eq!(names(&trip(run("the Bangalore trip", &events, &[], &[file("Kudremukh permit.pdf")], now()))), ["Bangalore", "Kudremukh", "Bangalore"], "a file names it");
+    let with_location = [span.clone(), whole("Kudremukh", d(2027, 2, 11), d(2027, 2, 12)), ev("Stay", "Camp, Kudremukh", d(2027, 2, 13), d(2027, 2, 13))];
+    assert!(names(&trip(run("the Bangalore trip", &with_location, &[], &[], now()))).contains(&"Kudremukh"), "a location names it");
+    let own_title = [whole("Bangalore and Kudremukh trip", d(2027, 2, 10), d(2027, 2, 14)), whole("Kudremukh", d(2027, 2, 11), d(2027, 2, 12))];
+    assert!(names(&trip(run("the Bangalore trip", &own_title, &[], &[], now()))).contains(&"Kudremukh"), "the trip's own title names it");
+}
+
+#[test]
+fn a_span_is_a_whole_day_event_or_one_of_twenty_four_hours() {
+    // A night flight touches two days: it is not the trip.
+    let night = Event { title: "Night flight to Goa".into(), location: String::new(), start: Some(d(2027, 2, 10)), end: Some(d(2027, 2, 11)), all_day: false, long: false };
+    let later = ev("Dinner in Goa", "Goa", d(2027, 2, 12), d(2027, 2, 12));
+    let t = trip(run("the Goa trip", &[night.clone(), later], &[], &[], now()));
+    assert_eq!((t.from, t.to), (d(2027, 2, 10), d(2027, 2, 12)), "joined as single days, not taken as a span of its own");
+    let lone = trip(run("the Goa trip", &[night.clone()], &[], &[], now()));
+    assert_eq!((lone.from, lone.to), (d(2027, 2, 10), d(2027, 2, 11)));
+    let far = ev("Dinner in Goa", "Goa", d(2027, 2, 20), d(2027, 2, 20));
+    let t = trip(run("the Goa trip", &[night.clone(), far.clone()], &[], &[], now()));
+    assert_eq!(t.to, d(2027, 2, 11), "the dinner nine days on is not within three days of the flight");
+    let long = Event { long: true, ..night };
+    let t = trip(run("the Goa trip", &[long, far], &[], &[], now()));
+    assert_eq!((t.from, t.to), (d(2027, 2, 10), d(2027, 2, 11)));
+    // The calendar's own text: 24 hours or more is long, less is not.
+    assert!(event_from("Villa in Goa", "", "2027-02-10T10:00:00", "2027-02-11T10:00:00", false).long);
+    assert!(!event_from("Night flight", "", "2027-02-10T22:00:00", "2027-02-11T03:00:00", false).long);
+    assert!(event_from("Goa", "", "2027-02-10", "2027-02-12", true).long);
+}
+
+#[test]
+fn a_paper_hangs_at_the_picture_s_own_place_not_the_calendar_s_day() {
+    let t = brief();
+    let hangs = |name: &str| {
+        let th = t.things.iter().find(|x| x.name.starts_with(name)).unwrap();
+        (t.places[th.place].name.clone(), th.place)
+    };
+    // The tickets name the Mysore Palace event of the 14th; Mysore is the third stop of six, Coorg the fourth.
+    assert_eq!(hangs("Mysore palace tickets"), ("Mysore".to_string(), 2));
+    // A paper that names only the trip hangs at the place of that name, not at Home and not on the first day of the calendar.
+    assert_eq!(hangs("Bangalore boarding pass").0, "Bangalore");
+    assert_eq!(hangs("Packing for Bangalore").0, "Bangalore");
+    assert!(t.things.iter().all(|x| !t.places[x.place].home), "nothing hangs over Home");
+    assert!(t.things.iter().all(|x| (0.0..=1.0).contains(&x.within)));
+}
+
+#[test]
+fn at_most_four_hang_at_a_place_and_the_rest_are_said_with_it() {
+    let events = [whole("Bangalore trip", d(2027, 2, 10), d(2027, 2, 12)), ev("Palace", "Mysore", d(2027, 2, 12), d(2027, 2, 12))];
+    let files: Vec<File> = (0..7).map(|i| file(&format!("Mysore ticket {i}.pdf"))).collect();
+    let t = trip(run("the Bangalore trip", &events, &[], &files, now()));
+    let at = t.places.iter().position(|p| p.name == "Mysore").unwrap();
+    assert_eq!(t.things.iter().filter(|x| x.place == at).count(), 4);
+    assert_eq!(t.places[at].more, 3);
+    assert_eq!(t.more_things, 3);
+    assert!(t.places.iter().enumerate().all(|(i, p)| i == at || p.more == 0));
+}
+
+#[test]
+fn the_name_is_found_in_the_ways_it_is_written() {
+    let maldives = [whole("Maldives trip", d(2027, 2, 10), d(2027, 2, 14))];
+    assert_eq!(trip(run("trip to the Maldives", &maldives, &[], &[], now())).from, d(2027, 2, 10));
+    let york = [whole("New York", d(2027, 2, 10), d(2027, 2, 14))];
+    assert_eq!(trip(run("the New York City trip", &york, &[], &[], now())).from, d(2027, 2, 10));
+    assert_eq!(trip(run("trip to New York City", &york, &[], &[], now())).from, d(2027, 2, 10));
+    for said in ["bank holiday", "the bank holiday", "don't trip", "I don't want a trip", "not going to Bangalore", "I am not going on the Bangalore trip", "public holiday"] {
+        assert!(matches!(run(said, &[], &[], &[], now()), Found::NotATrip), "{said}");
+        assert!(!names_a_trip(said), "{said}");
+    }
+}
+
+#[test]
+fn a_search_over_a_thousand_events_and_four_hundred_long_notes_is_linear() {
+    let events: Vec<Event> = (0..1000).map(|i| ev(&format!("Meeting {i}"), "Room 4", d(2027, 1, 1) + (i % 300), d(2027, 1, 1) + (i % 300))).chain([whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 18))]).collect();
+    let text = "word ".repeat(4000);
+    let notes: Vec<Note> = (0..400).map(|i| note(&format!("Note {i}"), &text)).collect();
+    let files: Vec<File> = (0..5000).map(|i| file(&format!("file {i}.pdf"))).collect();
+    let began = std::time::Instant::now();
+    let _ = run("the Bangalore trip", &events, &notes, &files, now());
+    eprintln!("a thousand events, four hundred long notes, five thousand files: {:?}", began.elapsed());
+    assert!(began.elapsed() < std::time::Duration::from_millis(200), "{:?}", began.elapsed());
+}
+
+#[test]
+fn the_worst_case_for_the_search_is_linear_too() {
+    // A thousand events in the span, and four hundred long notes that all name the trip and repeat the words of the events.
+    let mut events: Vec<Event> = (0..1000).map(|i| ev(&format!("Meeting {i}"), "Room 4", d(2027, 1, 9) + (i % 10), d(2027, 1, 9) + (i % 10))).collect();
+    events.push(whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 18)));
+    let text = "meeting Bangalore ".repeat(1200);
+    let notes: Vec<Note> = (0..400).map(|i| note(&format!("Bangalore notes {i}"), &text)).collect();
+    let began = std::time::Instant::now();
+    let t = trip(run("the Bangalore trip", &events, &notes, &[], now()));
+    eprintln!("worst case: {:?}", began.elapsed());
+    // Not the reviewer's case (above, under 200 ms) but the worst one: it only has to stay out of the squares.
+    assert!(began.elapsed() < std::time::Duration::from_millis(500), "{:?}", began.elapsed());
+    assert_eq!(t.things.len(), crate::MOST_AT_A_PLACE, "four at the one place");
 }

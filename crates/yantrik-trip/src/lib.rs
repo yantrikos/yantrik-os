@@ -27,6 +27,8 @@ pub struct Event {
     pub start: Option<Day>,
     pub end: Option<Day>,
     pub all_day: bool,
+    /// It lasts 24 hours or more. A night flight that ends the next morning does not: it touches two days and is not a span.
+    pub long: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +55,8 @@ pub struct Records<'a> {
 pub const MOST_PLACES: usize = 7;
 /// At most this many things are drawn; more are counted.
 pub const MOST_THINGS: usize = 12;
+/// At most this many things hang at one place; the rest are said with it.
+pub const MOST_AT_A_PLACE: usize = 4;
 /// The nearest past trip is taken only if it ended no longer ago than this.
 pub const PAST_DAYS: Day = 60;
 /// Events that name it and are no more than this many days apart are one trip.
@@ -81,6 +85,8 @@ pub struct Place {
     pub home: bool,
     /// The event it came from, to open the Calendar.
     pub event: Option<usize>,
+    /// Notes and files that name this place and are not drawn (at most [`MOST_AT_A_PLACE`] are), to be said with it.
+    pub more: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,9 +94,13 @@ pub struct Thing {
     pub name: String,
     pub kind: Kind,
     pub of: Of,
-    /// Its day, and its moment on the way: 0 to 1.
+    /// Its day.
     pub day: Day,
-    pub moment: f32,
+    /// The place of the picture it hangs at (an index into `Trip::places`), and how far through that place's days it is, 0 to 1.
+    /// Where that is on the way is the picture's to say (`Trip::along`): the days of a place and the days of the calendar are
+    /// not the same count (Home and the first place share a day).
+    pub place: usize,
+    pub within: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,9 +148,10 @@ pub fn find(said: &str, records: &Records, now: Day) -> Found {
 }
 
 impl Trip {
-    /// What the picture is made of: days for each place, in order, and for each thing its moment and whether it is a note.
-    pub fn for_picture(&self) -> (Vec<f32>, Vec<(f32, bool)>) {
-        (self.places.iter().map(|p| p.days as f32).collect(), self.things.iter().map(|t| (t.moment, t.kind == Kind::Note)).collect())
+    /// What the picture is made of: the days of each place, in order, and for each thing its place, how far through it, and
+    /// whether it is a note. The moment on the way is the picture's (`yantrik_river::trip::moment_at`).
+    pub fn for_picture(&self) -> (Vec<f32>, Vec<(usize, f32, bool)>) {
+        (self.places.iter().map(|p| p.days as f32).collect(), self.things.iter().map(|t| (t.place, t.within, t.kind == Kind::Note)).collect())
     }
 }
 

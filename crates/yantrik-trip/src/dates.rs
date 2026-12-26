@@ -46,6 +46,7 @@ pub fn parse_day(s: &str) -> Option<Day> {
 /// A calendar entry from the service's own text. An entry that ends exactly at midnight ends the day before (an all-day
 /// event is sent that way); an entry whose start cannot be read has no days, and is counted by whoever has it.
 pub fn event_from(title: &str, location: &str, start: &str, end: &str, all_day: bool) -> Event {
+    let long = all_day || minutes_of(start).zip(minutes_of(end)).is_some_and(|(a, b)| b - a >= 24 * 60);
     let first = parse_day(start);
     let last = parse_day(end).map(|e| {
         let at_midnight = end.trim().get(10..).is_some_and(|t| t.starts_with('T') && t[1..].starts_with("00:00"));
@@ -56,7 +57,15 @@ pub fn event_from(title: &str, location: &str, start: &str, end: &str, all_day: 
         (Some(f), None) => Some(f),
         _ => None,
     };
-    Event { title: title.into(), location: location.into(), start: first, end: end.filter(|_| first.is_some()), all_day }
+    Event { title: title.into(), location: location.into(), start: first, end: end.filter(|_| first.is_some()), all_day, long }
+}
+
+/// Minutes since 1970-01-01 of an ISO timestamp (a date alone is its midnight).
+fn minutes_of(s: &str) -> Option<i64> {
+    let day = parse_day(s)?;
+    let time = s.trim().get(10..).and_then(|t| t.strip_prefix('T').or_else(|| t.strip_prefix(' '))).unwrap_or("");
+    let n = |r: std::ops::Range<usize>| time.get(r).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+    Some(day * 1440 + n(0..2) * 60 + n(3..5))
 }
 
 /// "9 Jan", "9 to 13 Jan", "30 Jan to 2 Feb"; the years only when it crosses one.
@@ -76,14 +85,18 @@ pub fn say_range(a: Day, b: Day) -> String {
 }
 
 fn month_of(word: &str) -> Option<i64> {
-    let w = word.to_lowercase();
-    if w.len() < 3 {
+    let w = word;
+    if w.len() < 3 || w.len() > 9 || !w.as_bytes()[0].is_ascii_alphabetic() {
         return None;
     }
-    FULL.iter().position(|f| *f == w || (w.len() == 3 && f.starts_with(w.as_str())) || (w == "sept" && *f == "september")).map(|i| i as i64 + 1)
+    FULL.iter().position(|f| f.eq_ignore_ascii_case(w) || (w.len() == 3 && f[..3].eq_ignore_ascii_case(w)) || (w.eq_ignore_ascii_case("sept") && *f == "september")).map(|i| i as i64 + 1)
 }
 
 fn day_number(word: &str) -> Option<i64> {
+    // A day begins with a digit: most words do not, and are let go at once.
+    if !word.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
     let t = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let suffix = &word[t.len()..];
     if !(suffix.is_empty() || matches!(suffix.to_lowercase().as_str(), "st" | "nd" | "rd" | "th")) || t.is_empty() || t.len() > 2 {
@@ -97,6 +110,10 @@ fn day_number(word: &str) -> Option<i64> {
 pub fn named_days(text: &str, from: Day, to: Day) -> Vec<Day> {
     let years = [civil(from).0, civil(to).0];
     let mut found: Vec<Day> = Vec::new();
+    // A date has a digit in it: most notes have none, and are not read twice for it.
+    if !text.bytes().any(|b| b.is_ascii_digit()) {
+        return found;
+    }
     let mut keep = |y: i64, m: i64, d: i64| {
         if valid(y, m, d) {
             let day = date(y, m, d);
@@ -105,14 +122,14 @@ pub fn named_days(text: &str, from: Day, to: Day) -> Vec<Day> {
             }
         }
     };
-    let chars: Vec<char> = text.chars().take(crate::names::MAX_CHARS).collect();
-    // ISO dates.
+    let flat: String = text.chars().take(crate::names::MAX_CHARS).collect();
+    // ISO dates: ten bytes, all of them ASCII.
+    let b = flat.as_bytes();
     let mut i = 0;
-    while i + 10 <= chars.len() {
-        let w = &chars[i..i + 10];
-        if w[4] == '-' && w[7] == '-' && w.iter().enumerate().all(|(k, c)| matches!(k, 4 | 7) || c.is_ascii_digit()) {
-            let s: String = w.iter().collect();
-            let n = |r: std::ops::Range<usize>| s[r].parse::<i64>().unwrap_or(0);
+    while i + 10 <= b.len() {
+        let w = &b[i..i + 10];
+        if w[4] == b'-' && w[7] == b'-' && w.iter().enumerate().all(|(k, c)| matches!(k, 4 | 7) || c.is_ascii_digit()) {
+            let n = |r: std::ops::Range<usize>| flat[i + r.start..i + r.end].parse::<i64>().unwrap_or(0);
             keep(n(0..4), n(5..7), n(8..10));
             i += 10;
         } else {
@@ -120,11 +137,11 @@ pub fn named_days(text: &str, from: Day, to: Day) -> Vec<Day> {
         }
     }
     // "13 Feb", "13th February", "Feb 13".
-    let words: Vec<String> = chars.split(|c| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.iter().collect()).collect();
+    let words: Vec<&str> = flat.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     for pair in words.windows(2) {
-        let (day, month) = match (day_number(&pair[0]), month_of(&pair[1])) {
+        let (day, month) = match (day_number(pair[0]), month_of(pair[1])) {
             (Some(d), Some(m)) => (d, m),
-            _ => match (month_of(&pair[0]), day_number(&pair[1])) {
+            _ => match (month_of(pair[0]), day_number(pair[1])) {
                 (Some(m), Some(d)) => (d, m),
                 _ => continue,
             },

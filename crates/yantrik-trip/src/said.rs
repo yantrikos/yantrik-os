@@ -12,6 +12,15 @@ const FILLER: &[&str] = &[
 /// Words after "trip to X" that end the name.
 const STOP: &[&str] = &["please", "now", "again", "thanks", "thank", "and", "with", "next", "this", "last", "in", "on", "for", "today"];
 
+/// Words before the keyword that make it no trip: "bank holiday", "public holiday".
+const NOT_TRIPS: &[&str] = &["bank", "public", "national", "school", "religious", "federal", "statutory"];
+
+/// Words that say it is not going to happen, or is not wanted.
+const NOT: &[&str] = &["not", "no", "never", "don't", "dont", "don’t", "doesn't", "doesnt", "didn't", "didnt", "won't", "wont", "can't", "cant", "cannot", "without", "cancel", "cancelled", "canceled", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt"];
+
+/// Words that begin a name and are not part of it: "trip to the Maldives".
+const ARTICLES: &[&str] = &["the", "a", "an", "my", "our", "your", "their"];
+
 const MOST_WORDS: usize = 4;
 
 fn clean(token: &str) -> &str {
@@ -27,13 +36,20 @@ fn is_word(token: &str, list: &[&str]) -> bool {
 pub fn name_of(said: &str) -> Option<String> {
     let tokens: Vec<&str> = said.split_whitespace().take(40).map(clean).filter(|t| !t.is_empty()).collect();
     let k = tokens.iter().position(|t| is_word(t, KEYWORDS))?;
+    // A trip that is not going to happen is no trip; "don't trip" is a verb.
+    if tokens.iter().any(|t| is_word(t, NOT)) {
+        return None;
+    }
     let name: Vec<&str> = if tokens.get(k + 1).is_some_and(|t| is_word(t, &["to"])) {
-        tokens[k + 2..].iter().copied().take_while(|t| !is_word(t, STOP)).take(MOST_WORDS).collect()
+        tokens[k + 2..].iter().copied().skip_while(|t| is_word(t, ARTICLES)).take_while(|t| !is_word(t, STOP)).take(MOST_WORDS).collect()
     } else {
         let mut back: Vec<&str> = tokens[..k].iter().rev().copied().take_while(|t| !is_word(t, FILLER)).take(MOST_WORDS).collect();
         back.reverse();
         back
     };
+    if name.first().is_some_and(|t| is_word(t, NOT_TRIPS)) && name.len() == 1 {
+        return None;
+    }
     let name = tidy(&name.join(" "));
     let first = name.chars().next()?;
     if !first.is_alphabetic() {
