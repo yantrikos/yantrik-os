@@ -348,7 +348,7 @@ class Starts(unittest.TestCase):
         put(self.u.boot / "vmlinuz-v2")
         self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
         other = self.u.boot / "initrd.img-v2"
-        put(other, b"X" * len(self.before))
+        put(other, b"truncated")
         self.u.apply(QUIET, finish_only=True)
         self.assertTrue(self.u.custom.exists())
         self.assertEqual(self.u.image.read_bytes(), self.before)
@@ -493,6 +493,26 @@ quiet_start_notice "$1"
                                          env=dict(PATH=os.environ["PATH"], XDG_STATE_HOME=str(self.root)))
         self.assertEqual(len(result.splitlines()), 2)
         self.assertTrue(result.startswith("week\nThis computer still starts with its older kernel."))
+
+    def test_rejected_rebuild_leaves_no_partial_image(self):
+        self.u.apply(QUIET)
+        self.boot_choice()
+        self.choose_previous()
+        put(self.u.boot / "vmlinuz-v2")
+        self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
+        dest = self.u.boot / "initrd.img-v2"
+        put(dest, b"short")
+        with patch.object(self, "archive", return_value=b"too small"), self.assertRaises(q.Skip):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertFalse((self.u.work / "restore").exists())
+        self.assertEqual(dest.read_bytes(), b"short")
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        dest.unlink()
+        self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(dest.is_file())
+        self.assertTrue(self.u.custom.is_file())
+        self.assertEqual(self.boot_choice(), "0")
 
     def test_cut_while_rebuilding_for_another_kernel(self):
         for checkpoint in ("restore-image", "record-rebuild", "arm-rebuild"):

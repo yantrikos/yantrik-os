@@ -437,9 +437,10 @@ class Update:
         # has to start once before we can let go of the known-good pair.
         dest = self.boot / ("initrd.img-" + kernel)
         binary = self.boot / ("vmlinuz-" + kernel)
-        require(binary.is_file() and not binary.is_symlink() and dest.is_file() and not dest.is_symlink())
+        require(binary.is_file() and not binary.is_symlink() and not dest.is_symlink()
+                and (not dest.exists() or dest.is_file()))
         rebuilt = self.work / "rebuilt"
-        if rebuilt.exists():
+        if rebuilt.exists() and dest.is_file():
             record = json.loads(rebuilt.read_text())
             if (record["kernel"] == kernel and record["binary"] == digest(binary)
                     and record["image"] == digest(dest)):
@@ -449,13 +450,19 @@ class Update:
                 confirm_start()
                 return True
 
-        size = dest.stat().st_size
+        # The new default may be truncated or gone. Only the retained
+        # image has a meaningful size for the space and verification checks.
+        size = previous.stat().st_size
         require(shutil.disk_usage(self.boot).free >= size * 12 // 10 + 32 * 1024**2)
-        run("mkinitramfs", "-o", tmp, kernel)
-        tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
-        with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
-            verify(tmp, size, None, Path(scratch))
-        self.publish_boot(tmp, dest)
+        try:
+            run("mkinitramfs", "-o", tmp, kernel)
+            mode = dest if dest.exists() else previous
+            tmp.chmod(stat.S_IMODE(mode.stat().st_mode))
+            with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
+                verify(tmp, size, None, Path(scratch))
+            self.publish_boot(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
         step("restore-image")
         record = dict(boot=self.boot_id, kernel=kernel, binary=digest(binary), image=digest(dest))
         scratch = self.work / "record"
