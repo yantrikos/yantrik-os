@@ -263,7 +263,6 @@ impl Accounts for Shell {
             } else {
                 Sharing::Share
             },
-            provider_type: "custom".into(),
             provider: "fixture".into(),
             tight: false,
         })

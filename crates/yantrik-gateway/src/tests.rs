@@ -52,7 +52,6 @@ impl Accounts for Fake {
             reasoning,
             local,
             sharing: if local { Sharing::Share } else { self.cloud },
-            provider_type: "custom".into(),
             provider: format!("{account} provider"), tight: false,
         })
     }
@@ -332,6 +331,19 @@ fn shared_private_context_goes_to_the_account_unchanged() {
     assert_eq!(sent[0].2["messages"][0]["content"], "you live in Pune", "nothing stripped");
     let call = g.log.last_for("mind").unwrap();
     assert_eq!((call.account.as_str(), call.lane_for.as_deref()), ("cloud", None));
+}
+
+#[test]
+fn history_follows_the_resolved_pick_but_does_not_cross_into_a_private_lane() {
+    let (g, echo, pi, mind) = gateway_with(Fake { private_mode: false, cloud: Sharing::Lane, lane: Some("home/qwen3:8b") });
+    let prior = json!({"role":"assistant","content":"prior","reasoning_content":"a","reasoning":"b"});
+    for (token, model) in [(&pi, "picked"), (&mind, "cloud/gpt-oss-120b")] {
+        let body = json!({"model":model, "messages":[prior, {"role":"user","content":"hi"}]});
+        assert_eq!(answer(&g, &request("POST", "/v1/chat/completions", Some(token), body)).0, 200);
+    }
+    let sent = echo.sent.lock().unwrap();
+    assert_eq!(sent[0].2["messages"][0], prior);
+    assert_eq!(sent[1].2["messages"][0], json!({"role":"assistant","content":"prior"}));
 }
 
 #[test]

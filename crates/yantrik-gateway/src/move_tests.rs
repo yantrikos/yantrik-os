@@ -178,6 +178,44 @@ fn groq_spent_for_the_day_and_kilo_with_room_is_answered_by_kilo_before_anything
 }
 
 #[test]
+fn an_account_change_before_the_first_send_leaves_both_kinds_of_reasoning_behind() {
+    let r = rig();
+    spend(&r, 1, "cloud", 200_000);
+    let extra = json!({"messages":[{"role":"assistant","content":"ok","reasoning":"a","reasoning_content":"b"}]});
+    said_moved(&ask(&r, &r.pi, extra, false), &r);
+    assert_eq!(r.up.bodies.lock().unwrap()[0].1["messages"][0], json!({"role":"assistant","content":"ok"}));
+}
+
+#[test]
+fn a_home_outage_does_not_send_thinking_or_the_local_budget_to_the_cloud() {
+    let r = rig();
+    r.up.set("home", &[Out::Down]);
+    let prior = json!({"role":"assistant","content":"ok","reasoning":"a","reasoning_content":"b"});
+    let extra = json!({"model":"home/qwen3:8b", "thinking_budget_tokens":3000,
+                       "messages":[prior, {"role":"user","content":"hi"}]});
+    let a = ask(&r, &r.pi, extra, false);
+    // A local outage cannot switch to the cloud, even with auto-switch on.
+    assert_eq!(a.status, 502, "{}", a.body);
+    let bodies = r.up.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].1["messages"][0], prior);
+    assert_eq!(bodies[0].1["thinking_budget_tokens"], 3000);
+}
+
+#[test]
+fn an_outage_between_cloud_accounts_keeps_the_answer_but_drops_thinking() {
+    let r = rig();
+    r.up.set("cloud", &[Out::Down]);
+    let prior = json!({"role":"assistant","content":"ok","reasoning":"a","reasoning_content":"b"});
+    let a = ask(&r, &r.pi, json!({"messages":[prior, {"role":"user","content":"hi"}]}), false);
+    said_moved(&a, &r);
+    let bodies = r.up.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].1["messages"][0], prior);
+    assert_eq!(bodies[1].1["messages"][0], json!({"role":"assistant","content":"ok"}));
+}
+
+#[test]
 fn an_account_that_says_the_day_is_spent_moves_the_call_before_the_first_byte() {
     let r = rig();
     r.up.set("cloud", &[Out::Said(429, SPENT)]);

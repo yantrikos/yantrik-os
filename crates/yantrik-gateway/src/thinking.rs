@@ -179,7 +179,7 @@ mod rewrite_tests {
     use yantrik_ml::model_caps::{Effort, Reasoning};
 
     fn target(reasoning: Reasoning) -> Target {
-        Target { account: "a".into(), model: "m".into(), base_url: "http://x".into(), key: None, reasoning, efforts: vec![], local: false, sharing: Sharing::Share, provider_type: "custom".into(), provider: "A".into(), tight: false }
+        Target { account: "a".into(), model: "m".into(), base_url: "http://x".into(), key: None, reasoning, efforts: vec![], local: false, sharing: Sharing::Share, provider: "A".into(), tight: false }
     }
 
     #[test]
