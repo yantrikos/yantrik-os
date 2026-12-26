@@ -189,3 +189,59 @@ pub fn tidy(s: &str) -> String {
     let words: Vec<&str> = one.split_whitespace().collect();
     words.join(" ").chars().take(40).collect::<String>().trim().to_string()
 }
+
+/// Cities that have an old name and a new one, each group one place, the first of each its key.
+const SAME_CITY: &[&[&str]] = &[&["bangalore", "bengaluru"], &["mumbai", "bombay"], &["chennai", "madras"], &["kolkata", "calcutta"], &["mysore", "mysuru"]];
+
+/// What a place is called to tell places apart: whole words, any case, accents folded; "New York City" is "New York"; the old and
+/// the new name of a city are one (Bangalore and Bengaluru). Only for comparing: a place is shown as the person's own event writes it.
+pub fn place_key(name: &str) -> String {
+    let one = fold_text(name).split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = match one.strip_suffix(" city") {
+        Some(rest) if !rest.is_empty() => rest.to_string(),
+        _ => one,
+    };
+    SAME_CITY.iter().find(|group| group.contains(&one.as_str())).map_or(one, |group| group[0].to_string())
+}
+
+/// Whether two names are one place.
+pub fn same_place(a: &str, b: &str) -> bool {
+    place_key(a) == place_key(b)
+}
+
+/// Every way a place is written: its own name, and the other name of a city that has two (Bangalore and Bengaluru). To look for a
+/// place in events, where "Oklahoma City" is looked for before "Oklahoma".
+pub fn variants(name: &str) -> Vec<String> {
+    let own = name.trim().to_string();
+    let mut out = vec![own];
+    if let Some(group) = SAME_CITY.iter().find(|g| g.contains(&place_key(name).as_str())) {
+        for other in group.iter() {
+            if !out.iter().any(|o| fold_text(o) == *other) {
+                out.push((*other).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// [`variants`], each also without its "City": what a paper calls a place ("New York food" for New York City). The short name is in
+/// every text the full one is in, so it is the one looked for; nothing is counted twice.
+pub fn paper_variants(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in variants(name) {
+        let short = match fold_text(&v).strip_suffix(" city") {
+            Some(rest) if !rest.is_empty() => v.trim().chars().take(rest.chars().count()).collect::<String>(),
+            _ => v,
+        };
+        if !out.iter().any(|o| fold_text(o) == fold_text(&short)) {
+            out.push(short);
+        }
+    }
+    out
+}
+
+/// A needle for each spelling of a place.
+pub fn needles_for(name: &str, paper: bool) -> Vec<Needle> {
+    let spellings = if paper { paper_variants(name) } else { variants(name) };
+    spellings.iter().map(|s| Needle::new(s)).collect()
+}

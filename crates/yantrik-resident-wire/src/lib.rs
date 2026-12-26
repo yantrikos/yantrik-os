@@ -16,6 +16,7 @@ pub mod reader;
 pub mod said;
 pub mod shell;
 pub mod trip;
+pub mod worker;
 mod wire;
 
 /// A line is never longer than this (bytes, without its newline).

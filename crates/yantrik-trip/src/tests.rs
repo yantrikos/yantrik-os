@@ -787,3 +787,141 @@ fn the_worst_case_for_the_search_is_linear_too() {
     assert!(began.elapsed() < std::time::Duration::from_millis(500), "{:?}", began.elapsed());
     assert_eq!(t.things.len(), crate::MOST_AT_A_PLACE, "four at the one place");
 }
+
+// ── review of 67dd5fd35: two wrong sentences, and the places they stand on ──
+
+/// A note is found when its text names the trip's places twice in all, and so it counts for each place it names, once or twice.
+#[test]
+fn a_note_found_by_two_places_counts_for_both_of_them() {
+    let events = [whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 13)), ev("Coorg stay", "Coorg, Karnataka", d(2027, 1, 10), d(2027, 1, 11))];
+    let notes = [note("Both", "Coorg and Bangalore once each")];
+    let t = trip(run("the Bangalore trip", &events, &notes, &[], now()));
+    assert!(names(&t).contains(&"Coorg"), "{:?}", names(&t));
+    assert!(!t.sentence.contains("No notes or files"), "{}", t.sentence);
+    assert_eq!(t.things.len(), 1, "the note hangs once");
+}
+
+/// ... but a note that names one place once is not found at all: the rule for being found is as it was.
+#[test]
+fn a_note_that_names_one_place_once_is_not_found() {
+    let events = [whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 13)), ev("Coorg stay", "Coorg, Karnataka", d(2027, 1, 10), d(2027, 1, 11))];
+    let t = trip(run("the Bangalore trip", &events, &[note("Coorg", "once Coorg")], &[], now()));
+    assert_eq!(t.things.len(), 1, "its title names a place: that is found");
+    let t = trip(run("the Bangalore trip", &events, &[note("Packing", "Coorg only once")], &[], now()));
+    assert!(t.things.is_empty(), "{:?}", t.things);
+}
+
+/// The full name is looked for first, the short one only when nothing has the full: "Oklahoma City" is not any "Oklahoma".
+#[test]
+fn the_full_name_of_a_city_is_searched_before_the_short_one() {
+    let events = [ev("Call with Oklahoma office", "", d(2027, 1, 2), d(2027, 1, 2)), whole("Oklahoma City trip", d(2027, 1, 9), d(2027, 1, 12))];
+    let t = trip(run("trip to Oklahoma City", &events, &[], &[], now()));
+    assert_eq!((t.from, t.to), (d(2027, 1, 9), d(2027, 1, 12)), "{}", t.sentence);
+    assert!(t.sentence.starts_with("Four days"), "{}", t.sentence);
+    // "Mexico City" is not caught by "New Mexico" when the person has a Mexico City trip.
+    let events = [whole("New Mexico hike", d(2027, 1, 3), d(2027, 1, 5)), whole("Mexico City trip", d(2027, 1, 20), d(2027, 1, 22))];
+    let t = trip(run("trip to Mexico City", &events, &[], &[], now()));
+    assert_eq!((t.from, t.to), (d(2027, 1, 20), d(2027, 1, 22)));
+    // With nothing at the full name, the short one still finds it, as before.
+    let events = [whole("New York trip", d(2027, 1, 9), d(2027, 1, 12))];
+    assert_eq!(trip(run("trip to New York City", &events, &[], &[], now())).from, d(2027, 1, 9));
+}
+
+/// "New York City" and "New York" are one place.
+#[test]
+fn the_city_and_its_short_name_are_one_place() {
+    let events = [whole("New York City trip", d(2027, 1, 9), d(2027, 1, 12)), ev("Lunch", "New York, NY 10001, USA", d(2027, 1, 10), d(2027, 1, 10))];
+    let t = trip(run("the New York City trip", &events, &[], &[], now()));
+    assert_eq!(names(&t).len(), 1, "{:?}", names(&t));
+    assert_eq!(t.places[0].days, 4);
+    assert_eq!(t.more_places, 0);
+}
+
+/// One city of two names is one place, shown as the person's own event writes it.
+#[test]
+fn the_old_and_the_new_names_of_a_city_are_one_place() {
+    for (said, other, written) in [("Bangalore", "Bengaluru, Karnataka", "Bengaluru"), ("Mumbai", "Bombay", "Bombay"), ("Chennai", "Madras", "Madras"), ("Kolkata", "Calcutta, West Bengal", "Calcutta"), ("Mysore", "Mysuru", "Mysuru")] {
+        let events = [whole(&format!("{said} trip"), d(2027, 1, 9), d(2027, 1, 13)), ev("Dinner", other, d(2027, 1, 10), d(2027, 1, 10))];
+        let t = trip(run(&format!("the {said} trip"), &events, &[], &[], now()));
+        assert_eq!(names(&t), vec![written], "{said}");
+        assert_eq!(t.places[0].days, 5, "{said}");
+    }
+    // ... and two places that merely share a first letter are two.
+    let events = [whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 13)), ev("Dinner", "Mysuru", d(2027, 1, 10), d(2027, 1, 10))];
+    assert!(names(&trip(run("the Bangalore trip", &events, &[], &[], now()))).len() >= 2);
+}
+
+/// The town of a location: "Washington, DC" is a city and the part before it is not the town.
+#[test]
+fn washington_dc_is_washington_and_online_is_no_place() {
+    assert_eq!(places::town("Smithsonian, Washington, DC").as_deref(), Some("Washington"));
+    assert_eq!(places::town("Washington, DC").as_deref(), Some("Washington"));
+    assert_eq!(places::town("Seattle, Washington, USA").as_deref(), Some("Seattle"));
+    assert_eq!(places::town("Mysore Palace, Mysore, Karnataka, India").as_deref(), Some("Mysore"));
+    assert_eq!(places::town("New York, NY 10001, USA").as_deref(), Some("New York"));
+    for none in ["Online", "online", "Online, India", "Zoom, Online", "Meeting room, Online"] {
+        assert_eq!(places::town(none), None, "{none}");
+    }
+    // A whole-day title "Online" is no place either.
+    let events = [whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 13)), whole("Online", d(2027, 1, 10), d(2027, 1, 11))];
+    assert_eq!(names(&trip(run("the Bangalore trip", &events, &[note("x", "Online online")], &[], now()))), vec!["Bangalore"]);
+}
+
+// ── a place carries every spelling it has, and papers and events are searched by each ──
+
+/// The trip found by its full name ("New York City") has a note that says "New York": found, and it counts.
+#[test]
+fn a_note_that_has_the_short_name_of_the_city_is_found_and_counts() {
+    let events = [whole("New York City trip", d(2027, 1, 9), d(2027, 1, 12))];
+    let t = trip(run("the New York City trip", &events, &[note("New York food", "where to eat")], &[], now()));
+    assert_eq!(t.things.len(), 1, "{:?}", t.things);
+    assert!(!t.sentence.contains("No notes or files"), "{}", t.sentence);
+}
+
+/// Bangalore, Coorg, then lunch in "Bengaluru, India": a note "Bengaluru guide" counts for Bangalore; only Coorg is lacking.
+#[test]
+fn a_note_with_the_other_name_of_a_city_counts_for_it() {
+    let events = [
+        whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 13)),
+        ev("Coorg stay", "Coorg, Karnataka", d(2027, 1, 10), d(2027, 1, 11)),
+        ev("Lunch", "Bengaluru, India", d(2027, 1, 12), d(2027, 1, 12)),
+    ];
+    let t = trip(run("the Bangalore trip", &events, &[note("Bengaluru guide", "buses and coffee")], &[], now()));
+    assert_eq!(t.things.len(), 1);
+    assert!(t.sentence.contains("for Coorg yet"), "{}", t.sentence);
+    assert!(!t.sentence.contains("Bangalore yet") && !t.sentence.contains("Bengaluru yet") && !t.sentence.contains("Bangalore and"), "{}", t.sentence);
+    // ... and an event that says Bengaluru is the trip's too, whichever is said.
+    let events = [ev("Bengaluru offsite", "Bengaluru", d(2027, 1, 9), d(2027, 1, 13))];
+    assert_eq!(trip(run("the Bangalore trip", &events, &[], &[], now())).from, d(2027, 1, 9));
+}
+
+/// The full name has only a past date: the short name is tried too, and January is the trip.
+#[test]
+fn a_past_dinner_does_not_hide_the_coming_trip_of_the_short_name() {
+    let events = [ev("Dinner", "New York City", d(2026, 12, 1), d(2026, 12, 1)), whole("New York trip", d(2027, 1, 9), d(2027, 1, 12))];
+    assert_eq!(trip(run("trip to New York City", &events, &[], &[], now())).from, d(2027, 1, 9));
+    // With nothing coming, the past one is still the trip, as before.
+    let events = [ev("Dinner", "New York City", d(2026, 12, 20), d(2026, 12, 20))];
+    assert_eq!(trip(run("trip to New York City", &events, &[], &[], now())).from, d(2026, 12, 20));
+}
+
+#[test]
+fn washington_dc_with_dots_is_washington() {
+    assert_eq!(places::town("Washington, D.C.").as_deref(), Some("Washington"));
+    assert_eq!(places::town("Smithsonian, Washington, D.C.").as_deref(), Some("Washington"));
+    assert_eq!(places::town("Smithsonian, Washington, D.C., USA").as_deref(), Some("Washington"));
+}
+
+/// An event found by the short name alone needs a travel word, a whole day or a location: a call is no trip.
+#[test]
+fn a_call_that_has_the_short_name_is_no_trip() {
+    let call = ev("Call with Oklahoma office", "", d(2027, 1, 12), d(2027, 1, 12));
+    assert!(matches!(run("trip to Oklahoma City", &[call.clone()], &[], &[], now()), Found::NoDates(_)));
+    for (event, what) in [
+        (whole("Oklahoma", d(2027, 1, 12), d(2027, 1, 14)), "a whole day"),
+        (ev("Dinner", "Oklahoma, USA", d(2027, 1, 12), d(2027, 1, 12)), "a location"),
+        (ev("Oklahoma flight", "", d(2027, 1, 12), d(2027, 1, 12)), "a travel word"),
+    ] {
+        assert!(matches!(run("trip to Oklahoma City", &[event], &[], &[], now()), Found::Trip(_)), "{what}");
+    }
+}

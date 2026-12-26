@@ -1,6 +1,6 @@
 //! The places of a trip, in order, from the events inside its span.
 
-use crate::names::{fold_text, tidy, word_char};
+use crate::names::{fold_text, same_place, tidy, word_char};
 use crate::{Day, Event, Place};
 
 const COUNTRIES: &[&str] = &[
@@ -9,13 +9,16 @@ const COUNTRIES: &[&str] = &[
 
 /// Words in a title that make it no place.
 const NOT_PLACES: &[&str] = &[
-    "birthday", "holiday", "holidays", "trip", "trips", "vacation", "flight", "flights", "meeting", "leave", "office", "home", "travel", "weekend", "hotel", "stay", "train", "bus", "drive", "dinner", "lunch", "breakfast", "party", "wedding", "anniversary", "conference", "reminder", "busy", "off", "out", "work", "day", "days", "appointment", "visit", "call", "review", "class", "festival", "diwali", "christmas", "easter", "eid", "holi",
+    "online", "birthday", "holiday", "holidays", "trip", "trips", "vacation", "flight", "flights", "meeting", "leave", "office", "home", "travel", "weekend", "hotel", "stay", "train", "bus", "drive", "dinner", "lunch", "breakfast", "party", "wedding", "anniversary", "conference", "reminder", "busy", "off", "out", "work", "day", "days", "appointment", "visit", "call", "review", "class", "festival", "diwali", "christmas", "easter", "eid", "holi",
 ];
 
 const TRAVEL: &[&str] = &["flight", "flights", "fly", "flying", "train", "trains", "bus", "buses", "drive", "driving"];
 
 /// Words that make a location with no comma no place anybody travels to: where a call is held, or a room.
 const NOT_ADDRESSES: &[&str] = &["zoom", "meet", "teams", "webex", "phone", "call", "online", "office", "home", "room", "tbd", "skype", "hangout", "hangouts", "virtual", "remote", "video"];
+
+/// What a part of a location may be and still be no place: where a call is held. (Not "office", "home" or "room": those are in a town.)
+const NOT_THERE: &[&str] = &["zoom", "meet", "teams", "webex", "phone", "call", "online", "tbd", "skype", "hangout", "hangouts", "virtual", "remote", "video"];
 
 /// States and provinces of India, the United States (without New York, which is a city too), Canada, Australia, the United
 /// Kingdom and Germany: the part of an address that comes after the town and says nothing of where to go.
@@ -40,7 +43,7 @@ fn is_link(location: &str) -> bool {
 fn is_tail(part: &str) -> bool {
     let low = fold_text(part);
     let code = (2..=3).contains(&part.chars().count()) && part.chars().all(|c| c.is_alphabetic() && c.is_uppercase());
-    code || COUNTRIES.contains(&low.as_str()) || STATES.contains(&low.as_str())
+    code || low == "d.c." || COUNTRIES.contains(&low.as_str()) || STATES.contains(&low.as_str())
 }
 
 /// The town of a location: the part before a country, a state or province and a code, with no number in it ("Mysore Palace,
@@ -60,7 +63,11 @@ pub fn town(location: &str) -> Option<String> {
         .filter(|part| !part.is_empty())
         .collect();
     while parts.len() > 1 && parts.last().is_some_and(|p| is_tail(p)) {
-        parts.pop();
+        let tail = parts.pop().unwrap_or_default();
+        // "Smithsonian, Washington, DC": what stands before DC is the city, though Washington is a state too.
+        if matches!(fold_text(&tail).as_str(), "dc" | "d.c.") {
+            break;
+        }
     }
     let last = parts.pop()?;
     // "Sydney NSW": a code at the end of what is left.
@@ -69,7 +76,7 @@ pub fn town(location: &str) -> Option<String> {
         Some((code, rest)) if !rest.is_empty() && (2..=3).contains(&code.chars().count()) && code.chars().all(|c| c.is_alphabetic() && c.is_uppercase()) => rest.join(" "),
         _ => last.clone(),
     };
-    Some(town).filter(|t| !t.is_empty())
+    Some(town).filter(|t| !t.is_empty() && !NOT_THERE.contains(&fold_text(t).as_str()))
 }
 
 /// A whole-day title that is a place: "Coorg", "Coorg (3 days)".
@@ -136,7 +143,7 @@ pub fn build(name: &str, key: &str, events: &[Event], inside: &[usize], from: Da
                 if whole { title_place(&e.title).filter(|t| !is_trip_title(t, key) && is_place(t, &mut |p| named_too(p, i))) } else { None }
             });
             if let Some(found) = found {
-                if !today.iter().any(|(n, _)| fold_text(n) == fold_text(&found)) {
+                if !today.iter().any(|(n, _)| same_place(n, &found)) {
                     today.push((found, Some(i)));
                 }
             }
@@ -146,7 +153,12 @@ pub fn build(name: &str, key: &str, events: &[Event], inside: &[usize], from: Da
         }
         for (place, event) in today {
             match places.last_mut() {
-                Some(last) if fold_text(&last.name) == fold_text(&place) && !last.home && day <= last.to + 1 => {
+                Some(last) if same_place(&last.name, &place) && !last.home && day <= last.to + 1 => {
+                    // The spelling is the person's own event's, not the name that stood for a day nothing named.
+                    if last.event.is_none() && event.is_some() {
+                        last.name = place;
+                        last.event = event;
+                    }
                     if day > last.to {
                         last.days += 1;
                         last.to = day;
