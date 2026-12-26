@@ -2061,7 +2061,7 @@ restore_backup() {
   # The desktop must come back even when apt is holding the package
   # locks. Leave the updater its matching files to finish on a later run.
   local keep_quiet=0
-  rm -f "$UPDATE_STATE_DIR/quiet-start-pending"
+  rm -f "$PREFIX/update-state/quiet-start-pending"
   if quiet_trial_open && ! reconcile_quiet_keys --undo; then
     keep_quiet=1
     warn "Restoring the desktop now. The disk password screen will be restored later."
@@ -7059,8 +7059,10 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   echo current > "$qb/new/share/quiet-keys"
   echo helper > "$qb/new/share/quiet_keys_update.py"
   echo dropped > "$qb/new/share/obsolete"
-  ( PREFIX="$qb/new"; BIN_DIR="$PREFIX/bin"; SHARE_DIR="$PREFIX/share"; UPDATE_STATE_DIR="$PREFIX/state"
+  ( PREFIX="$qb/new"; BIN_DIR="$PREFIX/bin"; SHARE_DIR="$PREFIX/share"; UPDATE_STATE_DIR="$PREFIX/update-state"
     MIND_FRONT_MARK="$UPDATE_STATE_DIR/mark"; UPDATE_KEYS_DIR="$SHARE_DIR/update-keys"; BUILD_FILE="$PREFIX/BUILD"
+    mkdir -p "$UPDATE_STATE_DIR"
+    echo current > "$UPDATE_STATE_DIR/quiet-start-pending"
     quiet_trial_open() { return 0; }
     stop_mind_view_browsers() { :; }
     tree_is_roots() { return 1; }
@@ -7073,6 +7075,7 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     reconcile_quiet_keys --finish-only && [ ! -e "$UPDATE_STATE_DIR/quiet-undo-pending" ] && touch "$qb/done"
   ) || true
   is "a busy undo still restores the desktop and theme" "old old" "$(cat "$qb/new/bin/yantrik-ui") $(cat "$qb/new/share/theme")"
+  is "rollback cancels the verified build's queued first try" "gone" "$([ ! -e "$qb/new/update-state/quiet-start-pending" ] && echo gone)"
   is "only the current helper and script remain beside the old share" "current helper gone" \
     "$(cat "$qb/new/share/quiet-keys") $(cat "$qb/new/share/quiet_keys_update.py") $([ ! -e "$qb/new/share/obsolete" ] && echo gone)"
   is "the deferred operation remains an undo at the next login" "--undo --undo done" \
