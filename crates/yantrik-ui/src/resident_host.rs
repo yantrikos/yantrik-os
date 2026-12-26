@@ -182,6 +182,11 @@ pub fn may_show() -> bool {
     current_guard() == Guard::Open
 }
 
+/// What the line says for a trip that was said: its own line when Resident was told, else that it could not be opened just now.
+pub fn said_a_trip(said: &str, line: String) -> String {
+    if go(said) { line } else { "Resident could not be opened just now.".to_string() }
+}
+
 /// A trip said somewhere else than in Resident (the Ask field, a held key): Resident goes to it (#1985). The person's own words
 /// go on the Resident's pipe and nowhere else: never a command line, a file or a log. A Resident that is running is told and
 /// brought to the front; otherwise it is started (as the person's own launch is, with the pipe) and told as soon as its pipe is
