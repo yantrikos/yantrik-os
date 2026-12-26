@@ -136,8 +136,11 @@ def stock_config(root, conf, quiet, uid):
     return seen.intersection(SCRIPTS)
 
 
-def verify(image, size, quiet, tmp):
-    require(size > 0 and 8 * size <= 10 * image.stat().st_size <= 12 * size, FAILED)
+def near(image, size):
+    return size > 0 and 8 * size <= 10 * image.stat().st_size <= 12 * size
+
+
+def verify_contents(image, quiet_hash, tmp, allow_clean=False):
     out = tmp / "unpacked"
     run("unmkinitramfs", image, out)
     main = out / "main" if (out / "main").is_dir() else out
@@ -145,17 +148,20 @@ def verify(image, size, quiet, tmp):
                  "scripts/local-bottom/yantrik-unlock", "usr/bin/loadkeys", "usr/bin/plymouth",
                  "usr/sbin/plymouthd", "usr/share/plymouth/themes/yantrik/yantrik.script",
                  "usr/share/plymouth/themes/yantrik/field.png", "usr/lib/*/plymouth/label*.so",
-                 "usr/lib/*/plymouth/script.so", "etc/console-setup/cached_*.kmap"):
+                 "usr/lib/*/plymouth/script.so", "etc/console-setup/cached_*.kmap", "etc/plymouth/plymouthd.conf"):
         require(any(p.is_file() and p.stat().st_size for p in main.glob(name)), FAILED)
     require(re.search(r"^yantrik-root\s+.*keyscript=/" + ASK + r"(?:,|\s|$)",
                       (main / "cryptroot/crypttab").read_text(), re.M), FAILED)
     require("Theme=yantrik" in (main / "etc/plymouth/plymouthd.conf").read_text().splitlines(), FAILED)
-    if quiet is None:  # A rebuilt rollback must no longer include our scripts.
-        require(not any((main / name).exists() for name in SCRIPTS), FAILED)
+    # The installed image may predate the scripts. A rollback must omit both.
+    if not any(os.path.lexists(main / name) for name in SCRIPTS):
+        require(quiet_hash is None or allow_clean, FAILED)
         return
+    require(quiet_hash is not None, FAILED)
     for name in SCRIPTS:
         p = main / name
-        require(not p.is_symlink() and p.read_bytes() == quiet and stat.S_IMODE(p.stat().st_mode) == 0o755, FAILED)
+        require(not p.is_symlink() and p.is_file() and digest(p) == quiet_hash
+                and stat.S_IMODE(p.stat().st_mode) == 0o755, FAILED)
 
 
 def confirm_start():
@@ -199,7 +205,7 @@ def trial_menu(menu, kernel, token):
         else:
             fallback = f"set fallback={count + 1}\n"
     version, body, linux, init = first_entry(menu)
-    require(version == kernel)
+    require(version == kernel, BUSY)
     # Keep the generated partition search, root=, microcode and console arguments.
     old = linux.replace("/vmlinuz-" + kernel, "/.yantrik-quiet/kernel", 1)
     body = body.replace(linux, old + " " + token)
@@ -296,10 +302,41 @@ class Update:
         require(self.selection() == before, BUSY)
         self.publish_boot(tmp, self.env)
 
+    def repair_environment(self):
+        # Only repair a missing or corrupt block before trying a rebuilt
+        # default. Never reset a valid choice, follow a link or retry a boot.
+        def snapshot():
+            try:
+                st = self.env.lstat()
+            except FileNotFoundError:
+                return None
+            require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                    st.st_uid == self.uid and not st.st_mode & 0o022)
+            return st.st_ino, st.st_ctime_ns, st.st_size
+
+        before = snapshot()
+        if before is not None:
+            try:
+                if self.selection() or before[2] == 1024:
+                    return
+            except (subprocess.CalledProcessError, ValueError):
+                pass
+        fd, name = tempfile.mkstemp(dir=self.env.parent, prefix=".yantrik-grubenv-")
+        os.close(fd)
+        tmp = Path(name)
+        try:
+            run("grub-editenv", tmp, "create")
+            require(tmp.stat().st_size == 1024 and not run("grub-editenv", tmp, "list").strip())
+            require(snapshot() == before, BUSY)
+            self.publish_boot(tmp, self.env)
+        finally:
+            tmp.unlink(missing_ok=True)
+        step("repair-env")
+
     def clear_stage(self):
         # The staging name is reserved. Never recursively delete a directory
         # just because it has this name, even under root's /boot.
-        names = {"kernel", "previous", "menu", "new", "state", "restore", "reverting", "env", "rebuilt", "record"}
+        names = {"kernel", "previous", "menu", "new", "state", "restore", "reverting", "env", "rebuilt", "record", "rejected"}
         files = list(self.stage.iterdir())
         require(all(p.name in names and stat.S_ISREG(p.lstat().st_mode) for p in files))
         for p in files:
@@ -322,11 +359,26 @@ class Update:
         key = hashlib.sha256((kernel + ":" + quiet_hash).encode()).hexdigest()
         return self.root / "var/lib" / ("yantrik-quiet-failed-" + key)
 
+    def pending_failure(self, kernel, quiet_hash):
+        return self.boot / ("." + self.failed(kernel, quiet_hash).name)
+
     def remember_failure(self, kernel, quiet_hash):
         failed = self.failed(kernel, quiet_hash)
-        if not failed.exists():
-            install(failed, b"", 0o600)
+        # /var and /boot are separate filesystems. A full /var must
+        # never block restoration. Keep just the same empty mark on /boot
+        # until another attempt with this kernel and script can move it.
+        pending = self.pending_failure(kernel, quiet_hash)
+        try:
+            if not failed.exists():
+                install(failed, b"", 0o600)
             sync(failed.parent)
+        except OSError:
+            with contextlib.suppress(OSError):
+                install(pending, b"", 0o600)
+                sync(self.boot)
+            return
+        with contextlib.suppress(OSError):
+            pending.unlink(missing_ok=True)
 
     @contextlib.contextmanager
     def remember_errors(self, kernel, quiet_hash):
@@ -336,7 +388,32 @@ class Update:
             self.remember_failure(kernel, quiet_hash)
             raise
 
-    def apply(self, quiet, finish_only=False, undo=False):
+    def require_scratch(self):
+        # The builder and unpacker can free their scratch files before
+        # we see a failure. Defer before starting either build.
+        require(shutil.disk_usage(self.root / "var/tmp").free >= 1024**3, BUSY)
+
+    def already_installed(self, quiet):
+        # A finished installation needs no package query. Never skip a
+        # trial or interrupted transaction, even if both scripts are there.
+        if os.path.lexists(self.work) or os.path.lexists(self.stage):
+            return False
+        for name in SCRIPTS:
+            path = self.conf / name
+            if path.resolve() != path or not path.is_file() or path.read_bytes() != quiet:
+                return False
+        return True
+
+    def check_request(self, fd):
+        if fd is None:
+            return
+        # The retry worker holds the original request open and locked.
+        # Rollback or a new install can unlink it while mkinitramfs runs.
+        request = self.root / "opt/yantrik/update-state/quiet-start-pending"
+        require(request.exists() and os.path.samestat(request.lstat(), os.fstat(fd)))
+
+    def apply(self, quiet, finish_only=False, undo=False, request_fd=None):
+        self.check_request(request_fd)
         # An open trial belongs to the previous build. Complete it even if
         # packages, the current kernel or our own payload have since changed.
         for d in (self.work, self.stage):
@@ -347,6 +424,9 @@ class Update:
         if self.work.exists():
             return self.finish(abort=undo)
         quiet_hash = hashlib.sha256(quiet).hexdigest()
+        if os.path.lexists(self.pending_failure(self.kernel, quiet_hash)):
+            self.remember_failure(self.kernel, quiet_hash)
+            return ""
         if finish_only or undo or self.failed(self.kernel, quiet_hash).exists():
             return ""
         self.eligible()
@@ -358,6 +438,7 @@ class Update:
         token = "yantrik.previous=" + uuid.uuid4().hex
         menu = trial_menu(self.menu.read_text(), self.kernel, token)
         require(not self.selection(), BUSY)
+        self.require_scratch()
         with self.remember_errors(self.kernel, quiet_hash):
             self.checkpoint()
         stage = self.stage
@@ -380,14 +461,19 @@ class Update:
                 image.chmod(stat.S_IMODE(self.image.stat().st_mode))
                 step("build")
                 with self.remember_errors(self.kernel, quiet_hash):
-                    verify(image, size, quiet, Path(tmp))
+                    require(near(image, size), FAILED)
+                    verify_contents(image, quiet_hash, Path(tmp))
                 step("verify")
-            state = dict(kernel=self.kernel, boot=self.boot_id, token=token,
+            state = dict(kernel=self.kernel, boot=self.boot_id, token=token, image=digest(image),
                          menu=digest(stage / "menu"), quiet=quiet_hash)
             install(stage / "state", json.dumps(state).encode(), 0o600)
             sync(image)
             sync(stage / "menu")
+            self.check_request(request_fd)
             self.publish_boot(stage, self.work)
+            # Close the gap between the last check and the rename. From
+            # here on rollback sees an open trial and requests undo.
+            self.check_request(request_fd)
             step("journal")
             temp = self.conf.parent / ("." + token)
             for name, checkpoint in zip(SCRIPTS, ("init-top", "panic")):
@@ -440,26 +526,50 @@ class Update:
         require(binary.is_file() and not binary.is_symlink() and not dest.is_symlink()
                 and (not dest.exists() or dest.is_file()))
         rebuilt = self.work / "rebuilt"
+        inputs = dict(kernel=kernel, binary=digest(binary), image=digest(dest) if dest.exists() else None)
         if rebuilt.exists() and dest.is_file():
             record = json.loads(rebuilt.read_text())
-            if (record["kernel"] == kernel and record["binary"] == digest(binary)
-                    and record["image"] == digest(dest)):
+            if all(record[k] == v for k, v in inputs.items()):
                 if (self.boot_id == record["boot"] or self.kernel != kernel or
                         state["token"] in (self.root / "proc/cmdline").read_text().split()):
                     return False
                 confirm_start()
                 return True
 
-        # The new default may be truncated or gone. Only the retained
-        # image has a meaningful size for the space and verification checks.
+        # A different firmware set can change the size substantially.
+        # A missing or truncated default must never set the size floor.
         size = previous.stat().st_size
         require(shutil.disk_usage(self.boot).free >= size * 12 // 10 + 32 * 1024**2)
+        rejected = self.work / "rejected"
+        status = self.root / "var/lib/dpkg/status"
+        if status.exists():
+            inputs["packages"] = status.stat().st_mtime_ns
+        key = json.dumps(inputs, sort_keys=True).encode()
+        require(not rejected.exists() or rejected.read_bytes() != key, FAILED)
+        self.require_scratch()
+        if self.owns_menu(state):
+            self.repair_environment()
         try:
             run("mkinitramfs", "-o", tmp, kernel)
             mode = dest if dest.exists() else previous
             tmp.chmod(stat.S_IMODE(mode.stat().st_mode))
+            if not near(tmp, size):
+                require(dest.is_file() and near(tmp, dest.stat().st_size), FAILED)
+                with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
+                    verify_contents(dest, state["quiet"], Path(scratch), allow_clean=True)
             with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
-                verify(tmp, size, None, Path(scratch))
+                verify_contents(tmp, None, Path(scratch))
+        except (Skip, subprocess.CalledProcessError):
+            # Do not repeat the same rejected build on every login.
+            # A builder or unpacker that ran out of space can recover
+            # without the package database or either image changing.
+            if min(shutil.disk_usage(p).free for p in (self.boot, self.root / "var/tmp")) < 32 * 1024**2:
+                raise
+            rejected.unlink(missing_ok=True)
+            install(rejected, key, 0o600)
+            sync(self.work)
+            raise
+        else:
             self.publish_boot(tmp, dest)
         finally:
             tmp.unlink(missing_ok=True)
@@ -486,7 +596,7 @@ class Update:
         previous = state["token"] in (self.root / "proc/cmdline").read_text().split()
         incomplete = (work / "new").exists()
         reverting = work / "reverting"
-        if previous and not incomplete:
+        if (previous and not incomplete) or os.path.lexists(self.pending_failure(state["kernel"], state["quiet"])):
             self.remember_failure(state["kernel"], state["quiet"])
         if abort or previous or incomplete or reverting.exists():
             if not reverting.exists():
@@ -505,9 +615,26 @@ class Update:
             result = "Your previous disk password screen is back. Wait for the box before typing."
         else:
             kernel = first_entry(self.menu.read_text())[0]
-            if self.boot_id == state["boot"] or self.kernel != kernel:
+            if self.kernel != kernel:
                 return ""
-            if not all((self.boot / (p + kernel)).is_file() for p in ("vmlinuz-", "initrd.img-")):
+            image = self.boot / ("initrd.img-" + kernel)
+            if not (self.boot / ("vmlinuz-" + kernel)).is_file() or image.is_symlink() or not image.is_file():
+                return ""
+            # A package may replace even the running kernel's image while
+            # login waits for dpkg. Keep the original rollback pair and
+            # give the changed image its own later start. Older journals
+            # without a digest must meet the same requirement.
+            current = digest(image)
+            if current != state.get("image") or kernel != state.get("image_kernel", state["kernel"]):
+                state.update(boot=self.boot_id, image=current, image_kernel=kernel)
+                record = work / "record"
+                record.unlink(missing_ok=True)
+                install(record, json.dumps(state).encode(), 0o600)
+                self.publish_boot(record, work / "state")
+                if self.owns_menu(state) and not self.selection():
+                    self.one_shot(state["token"], True)
+                return ""
+            if self.boot_id == state["boot"]:
                 return ""
             confirm_start()
             result = "The new disk password screen started successfully."
@@ -532,9 +659,13 @@ def main():
     require(os.geteuid() == 0)
     update = Update(Path("/"), os.uname().release, 0)
     update.encrypted()
+    quiet = Path(__file__).with_name("quiet-keys").read_bytes()
+    if update.already_installed(quiet):
+        return ""
     with package_locks(Path("/var/lib/dpkg")):
-        result = update.apply(Path(__file__).with_name("quiet-keys").read_bytes(),
-                              finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv)
+        result = update.apply(quiet,
+                              finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv,
+                              request_fd=7 if "--retry" in sys.argv else None)
         if "--undo" in sys.argv and update.work.exists():
             raise Skip(BUSY)
         return result
