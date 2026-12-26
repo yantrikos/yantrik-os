@@ -531,9 +531,9 @@ class PlainLoop(Handler):
             return THOUGHT_ENOUGH if self._thought else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
-        if self.diligent and diligence.works_with_files(self._called) and not self._refused and not diligence.waits(content):
+        if self.diligent and diligence.works_with_files(self._called) and not self._refused and not diligence.leaves_it_open(content):
             said = [str(m.get("content")) for m in self.history if m.get("role") == "user"]
-            if (self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said)
+            if (not diligence.waits(content) and self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said)
                     and not diligence.has_spoken_of(self._wanted, content)):
                 return diligence.never_made(self._wanted)
             if (self._made or self._changed) and diligence.says_untried(content) and diligence.UNTRIED not in said:
@@ -565,9 +565,11 @@ class PlainLoop(Handler):
                 self._changed.append({"function": {"name": c["name"], "arguments": arguments}})
 
     def _worth_a_look(self, turn: Turn, step: int, looks: int, content: str) -> bool:
-        """Finished work of several steps that made or changed files, with nobody's no in it and nothing left to the person."""
-        return (self.looks_twice and step >= 3 and looks < 2 and bool(self._changed or self._made)
-                and not self._refused and not self._ran_out and not turn.cancelled.is_set() and not diligence.waits(content))
+        """Finished work that made or changed files, of several steps or a program, with nobody's no in it and nothing that waits for
+        the person. (Of 96 bench runs 13 finished without a look, for a program written in two steps or a polite last sentence.)"""
+        return (self.looks_twice and looks < 2 and bool(self._changed or self._made)
+                and (step >= 3 or diligence.is_a_program(self._changed, self._made))
+                and not self._refused and not self._ran_out and not turn.cancelled.is_set() and not diligence.leaves_it_open(content))
 
     def _second_look(self, turn: Turn, schemas: List[Dict[str, Any]]) -> str:
         """What the same model finds wrong when it knows only the request; "" for nothing. It has the same tools, and every

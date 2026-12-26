@@ -48,6 +48,27 @@ def waits(words: str) -> bool:
     return bool(_WAITING.search(words.strip()[-240:]))
 
 
+# A politeness at the end of finished work: more is offered, or help should it fail. Nothing waits for an answer to it.
+_OFFER = re.compile(
+    r"\bsay the word\b|\bjust (?:say|ask|tell me|let me know)\b|\bwant me to\b|\bwould you like\b|\bhappy to\b|\blet me know if\b"
+    r"|\bif (?:you(?:['’]d| would)? (?:like|want|rather|prefer|need|run|see|hit|try|find)|(?:some|any)thing (?:fails|breaks|goes wrong)|it (?:fails|breaks))\b", re.I)
+
+
+def leaves_it_open(words: str) -> bool:
+    """Whether finished work still waits for the person, its offers left out: whether to look at it a second time, or to have an
+    untried thing tried. Both change nothing of theirs, so a question that is only an offer may be answered after them."""
+    end = words.strip()[-240:]
+    return waits(" ".join(s for s in re.split(r"(?<=[.!?])\s+", end) if not _OFFER.search(s)))
+
+
+_PROGRAM = re.compile(r"[\w-]\.(?:py|js|mjs|ts|tsx|jsx|sh|bash|c|h|cc|cpp|rs|go|java|kt|rb|php|pl|lua|r|sql|hs|ml|jl|swift|v|asm|s)\b", re.I)
+
+
+def is_a_program(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> bool:
+    """Whether what was made or changed is a program: something that can be wrong however quickly it was written."""
+    return any(_PROGRAM.search(n) for n in names) or any(_PROGRAM.search(str(c["function"].get("arguments"))) for c in calls)
+
+
 def works_with_files(calls: Sequence[str]) -> bool:
     """Whether this turn is work with commands or files, and not an everyday request: by the names of the tools it called."""
     return any(name.startswith("run_") or name == "change_file" for name in calls)
