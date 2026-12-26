@@ -515,6 +515,46 @@ class LoopCases:
         self.assertNotIn(SECRET, events + said(recorder), "cards and the answer")
 
 
+class MindHistory(unittest.TestCase):
+    def replay(self, kind, count=32, budget=HISTORY_BUDGET_CHARS):
+        loop = kind(Config(), Tools(), log=lambda m: None)
+        loop.budget = budget
+        refused = "REFUSED: " + "the desktop declined " * 24
+        messages = [{"role": "user", "content": "fix the build"}]
+        snapshots = []
+        for i in range(count):
+            call_id = str(i)
+            messages.extend([
+                {"role": "assistant", "tool_calls": [{"id": call_id}], "content": ""},
+                {"role": "tool", "tool_call_id": call_id, "name": "run_command",
+                 "content": refused if i == 0 else "line %d " % i + "x" * 3900},
+            ])
+            latest = messages[-1]["content"]
+            loop._trim(messages)
+            self.assertEqual(messages[0]["content"], "fix the build")
+            self.assertEqual(messages[2]["content"], refused)
+            self.assertEqual(messages[-1]["content"], latest)
+            self.assertTrue(paired(messages))
+            self.assertEqual(loop.budget, budget)
+            snapshots.append([m["content"] for m in messages])
+        return snapshots
+
+    def test_more_unchanged_prefixes_after_the_first_full_request(self):
+        before = self.replay(PlainLoop)
+        after = self.replay(yantrik_mind.MindFront)
+
+        def rewrites(trace):
+            return [i for i in range(1, len(trace)) if trace[i][:-2] != trace[i - 1]]
+
+        first = rewrites(before)[0]
+        self.assertEqual(after[:first], before[:first])
+        self.assertEqual(rewrites(after)[0], first)
+        self.assertLess(len(rewrites(after)), len(rewrites(before)) / 2)
+
+    def test_small_contexts_keep_their_evidence(self):
+        self.assertEqual(self.replay(PlainLoop, 10, 16000), self.replay(yantrik_mind.MindFront, 10, 16000))
+
+
 class PlainLoopCases(LoopCases, unittest.TestCase):
     def make(self, opener, tools):
         class Loop(PlainLoop):

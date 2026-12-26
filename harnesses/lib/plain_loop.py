@@ -219,6 +219,7 @@ class PlainLoop(Handler):
     concurrent = False
     # What the log lines and the User-Agent call this loop's harness.
     label = "plain"
+    trim_headroom = 0
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -715,12 +716,19 @@ class PlainLoop(Handler):
 
         # 2. This turn's old tool results, shortened in place.
         if size() > self.budget:
+            # Editing an early result can invalidate almost the entire cached prompt.
+            # When a full-size history overflows, optionally shorten several old results
+            # together. Never drop an extra turn or exchange to make that space, and
+            # keep all the evidence we can when the provider already made us shrink.
+            target = self.budget
+            if self.budget == HISTORY_BUDGET_CHARS:
+                target -= self.trim_headroom
             exchanges = self._exchanges(messages, current())
             for first, last in exchanges[:-1]:
                 for m in messages[first + 1:last]:
                     if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK and not no_of(m["content"]):
                         m["content"] = "(cut to make room: %d characters of an earlier result)" % len(m["content"])
-                if size() <= self.budget:
+                if size() <= target:
                     return
 
         # 3. This turn's old exchanges, whole, but the last.

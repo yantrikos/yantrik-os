@@ -39,7 +39,7 @@ if str(_HERE) not in sys.path:
 from yantrik_harness import (  # noqa: E402
     AGENT_TOKEN_ENV, EVERYDAY_LINE, FILES_LINE, Harness, McpTools, PerConversation, Turn,
 )
-from plain_loop import GATEWAY_HOSTS, PlainLoop, ProviderError, redact  # noqa: E402
+from plain_loop import GATEWAY_HOSTS, HISTORY_BUDGET_CHARS, PlainLoop, ProviderError, redact  # noqa: E402
 import mind_memory  # noqa: E402
 
 VERSION = "1.0"
@@ -259,6 +259,7 @@ class MindFront(PlainLoop):
     """The Mind's loop: the shared plain loop, the Mind's prompt, and nothing hooked in."""
 
     label = "mind"
+    trim_headroom = HISTORY_BUDGET_CHARS // 4  # room for two full command results and their calls
 
     def __init__(self, config: FrontConfig, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
