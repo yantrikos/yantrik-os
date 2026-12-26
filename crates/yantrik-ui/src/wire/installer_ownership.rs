@@ -225,7 +225,7 @@ mod tests {
         let install = include_str!("installer.rs").split_once("fn install_to_target(").unwrap().1.split_once("\n}\n").unwrap().0;
         let mark = install.find("installer_unpack::ON_THIS_DISK").expect("it is marked");
         assert_eq!(install.matches("installer_unpack::ON_THIS_DISK").count(), 1);
-        assert!(mark > install.rfind("update-initramfs").unwrap() && mark < install.find("Installation complete!").unwrap());
+        assert!(mark > install.rfind("update-initramfs").unwrap() && mark < install.find("Writing everything to the disk...").unwrap());
     }
 
     /// The same two capabilities as the updater and the image give, and nothing else gets any.

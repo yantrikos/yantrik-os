@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn a_failed_initramfs_fails_the_install_whether_or_not_the_root_is_encrypted() {
         let installer = include_str!("installer.rs");
-        let step = installer.split_once("Preparing the system to start...").unwrap().1.split_once("Installation complete!").unwrap().0;
+        let step = installer.split_once("Preparing the system to start...").unwrap().1.split_once("Writing everything to the disk...").unwrap().0;
         assert!(!step.contains("let _ ="), "no failure is let go: {step}");
         assert!(step.contains("installer_disk::INITRAMFS_FAILED.to_string()") && step.contains(")?;"));
         let plain = INITRAMFS_FAILED.to_lowercase();
