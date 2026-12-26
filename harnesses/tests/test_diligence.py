@@ -38,33 +38,17 @@ class Hands:
 
 
 class Rules(unittest.TestCase):
-    def test_which_files_are_asked_for(self):
-        for text, files in (
-                ("Convert /app/src/program.cbl to Python and save it as /app/program.py.", ["/app/program.py"]),
-                ("Put the best move into /app/move.txt, one per line.", ["/app/move.txt"]),
-                ("Write a file called my_warrior.red that beats the others.", ["my_warrior.red"]),
-                ("Read data.csv and tell me the sum.", []),
-                ("The build fails. Fix it.", []),
-                ("Create the page from https://example.org/a/b.html please", []),
-                ("Write to me at torch.distributed.P2POp", [])):
-            self.assertEqual(diligence.asked_files(text), files, text)
-
-    def test_a_question_about_a_file_is_no_order_to_write_it(self):
-        for text in ("Is there a file named todo.md?", "Is the stored config.json valid?", "Find the file called report.pdf and tell me its size",
-                     "Show me the output of run.sh", "Delete the file called old.txt", "What does main.py do?", "Can you check whether the created log.txt is empty?",
-                     "Rename notes.txt so that it is called plan.txt", "Does the build of app.js work", "Tell me why the generated index.html is blank",
-                     "My script is called sync.py. It fails.", "The installer put a file called setup.log on the desktop. Is that right?"):
-            self.assertEqual(diligence.asked_files(text), [], text)
-
-    def test_an_order_is_one_in_any_place_of_its_sentence(self):
-        for text, name in (("Convert the sheet and save it as out.csv", "out.csv"), ("The result should be written to /srv/out.json.", "/srv/out.json"),
-                           ("Put the function in a file called `/app/run.py` so that it can be imported.", "/app/run.py"),
-                           ("Look at the logs. Then write a summary to summary.md", "summary.md"), ("Install it to /usr/local/bin/pmars", "/usr/local/bin/pmars")):
-            self.assertEqual(diligence.asked_files(text), [name], text)
-
     def test_a_file_a_command_has_read_is_there(self):
         self.assertEqual(diligence.was_read(["config.json"], '{"command": "cat config.json"}', "exit code 0 after 0.1 s\n\n{}"), ["config.json"])
         self.assertEqual(diligence.was_read(["config.json"], '{"command": "cat config.json"}', "exit code 1 after 0.1 s\n\ncat: config.json: No such file or directory"), [])
+
+    def test_the_words_of_a_file_do_not_say_that_it_is_missing(self):
+        text = "exit code 0 after 0.1 s\n\ndef find(x):\n    raise KeyError('not found')  # cannot happen"
+        self.assertEqual(diligence.was_read(["main.py"], '{"command": "cat main.py"}', text), ["main.py"])
+
+    def test_a_reminder_can_do_no_harm(self):
+        for words in (diligence.nothing_yet(["a.py"], 9, 300), diligence.never_made(["a.py"])):
+            self.assertTrue(words.endswith("change nothing and say so."), words)
 
     def test_words_that_leave_it_to_the_person(self):
         for words in ("Let me know which folder to use.", "Please tell me the name of the file.", "I need the password to go on.", "Please provide the path.",
@@ -76,7 +60,6 @@ class Rules(unittest.TestCase):
     def test_a_long_paste_does_not_hold_it_up(self):
         began = time.monotonic()
         for junk in ("0123456789abcdef" * 12_500, "a" * 200_000, "word " * 40_000, "a.b" * 60_000, "/x" * 90_000):
-            diligence.asked_files("Write out.txt from this: " + junk)
             diligence.says_untried(junk), diligence.waits(junk), diligence.makes(junk, ["a.txt"]), diligence.changes_files("run_command", junk)
         self.assertLess(time.monotonic() - began, 3)
 
@@ -287,7 +270,11 @@ class InTheLoop(unittest.TestCase):
             opener, _, loop = self.make([act(i) for i in range(9)] + [text_frames(last)], kind=self.Twice)
             loop.answer(recording_turn(request)[0])
             self.assertEqual(len(opener.requests), 10, request)
-        self.assertEqual(diligence.asked_files("Write a note about example.com"), [])
+
+    def test_a_file_that_is_there_already_is_left_to_them(self):
+        opener, _, loop = self.make(self.looks(1) + [text_frames("plan.md exists already; I did not touch it.")])
+        loop.answer(recording_turn("Write a note called plan.md")[0])
+        self.assertEqual(len(opener.requests), 2)
 
     def test_a_question_about_their_file_gets_its_answer_and_no_more(self):
         for request in ("Is there a file named todo.md?", "Is the stored config.json valid?", "Find the file called report.pdf and tell me its size"):

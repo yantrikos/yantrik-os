@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import diligence
+import orders
 from yantrik_harness import Handler, Turn, summary_line, tool_target
 
 # Roughly 60k characters of history, ~15k tokens, before old turns start being dropped. A cheap
@@ -424,7 +425,7 @@ class PlainLoop(Handler):
 
         pushes = looks = 0
         began, words, due = time.monotonic(), 0, (diligence.FIRST_STEPS, diligence.FIRST_SECONDS)
-        self._wanted = diligence.asked_files(turn.text) if self.diligent and schemas else []
+        self._wanted = orders.asked_files(turn.text) if self.diligent and schemas else []
         self._made, self._changed, self._called = [], [], []
         for step in range(self.config.max_steps):
             if turn.cancelled.is_set():
@@ -491,7 +492,8 @@ class PlainLoop(Handler):
         # never after a no, or beside a question to the person.
         if self.diligent and diligence.works_with_files(self._called) and not self._refused and not diligence.waits(content):
             said = [str(m.get("content")) for m in self.history if m.get("role") == "user"]
-            if self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said):
+            if (self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said)
+                    and not diligence.has_spoken_of(self._wanted, content)):
                 return diligence.never_made(self._wanted)
             if (self._made or self._changed) and diligence.says_untried(content) and diligence.UNTRIED not in said:
                 return diligence.UNTRIED

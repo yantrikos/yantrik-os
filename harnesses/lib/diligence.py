@@ -1,5 +1,5 @@
 """What a careful worker does without being told (#1956): something whole stands early, nothing is called done that was
-never tried, and the finished work is looked at once with fresh eyes.
+never tried, and the finished work is looked at once with fresh eyes. Which files a request asks for: `orders.asked_files`.
 
 Rules over words, no model in them. `plain_loop.PlainLoop` asks them for a mind that is `diligent`.
 """
@@ -15,34 +15,18 @@ from typing import Any, Dict, List, Sequence
 FIRST_STEPS, FIRST_SECONDS = 8, 240
 AGAIN_STEPS, AGAIN_SECONDS, MOST_WORDS = 10, 300, 3
 
-MOST_READ = 12_000     # of a request: what is asked for stands in its first pages, and a pasted log is not searched for it
 DESK = "[from the desktop, not the person] "
 NOTHING_YET = DESK + "What was asked for is not there yet: "
 NEVER_MADE = DESK + "You are ending, and this was asked for and never written: "
+# The request was read by a rule, and a rule can be wrong: a wrong reading must cost a sentence and never a file.
+UNLESS = "If it is there already, or they never asked for it, change nothing and say so."
 UNTRIED = (DESK + "By your own words this was not run. Try it for real before you end. What is missing for that can often be had without "
            "changing this machine for good: a virtual environment, a temporary folder, a small test program of your own. If it truly cannot "
            "be tried, say what you did to try.")
 LAST_TRIAL = DESK + "That was the last trial. Say HOLDS or FAILS now, and after FAILS what you saw."
 
-_LINK = re.compile(r"\b[a-z][a-z0-9+.-]{1,12}://\S+", re.I)
-_FILE = re.compile(r"(?<![\w:/.+-])(~?/?(?:[\w.+-]+/)*[\w][\w.+-]*\.(?:[a-z][a-z0-9]{0,5}|[A-Z]{1,4})|/(?:[\w.+-]+/)+[\w.+-]+)(?![\w/])")
-# An order to make something stands at the beginning of a clause ("..., and save it as x"): "the installer put x there",
-# "the stored x" and "the output of x" are none. Or it is said that the thing is to be.
-_CLAUSE = (r"(?:^|[,;:(]\s*|\b(?:and|then|to|please|you|now|also|first|finally|next|just|instead|should|must|will|or|by)\s+)"
-           r"(?:please\s+|then\s+|also\s+|just\s+)?")
-_MAKES = re.compile(_CLAUSE + r"(?:create|write|rewrite|save|put|implement|produce|generate|output|build|install|store|place|make|export|name|"
-                    r"call|construct|design|develop|draw|render|add|creating|writing|saving|putting|producing|generating)\b"
-                    r"|\b(?:should|must|shall|will|needs? to|has to|have to|is to|are to) be (?:\w+ )?(?:created|written|saved|put|produced|"
-                    r"generated|installed|stored|placed|made|compiled|called|named|located|in|at)\b", re.I)
-# Of these the first name is what it is made from: only what follows a "to" or an "as" is to be made.
-_TURNS = re.compile(_CLAUSE + r"(?:convert|compile|translate|port|turn|rename|copy|move|print|record|dump|extract)\b(?=.*\b(?:to|into|as)\s+\W*$)", re.I | re.S)
-# A question, or an order that is about a file and not for one.
-_ASKS = re.compile(r"^\W*(?:is|are|was|were|does|do|did|has|have|had|can|could|would|will|which|what|what's|whats|where|where's|who|whose|why|how|"
-                   r"when|find|search|look|show|open|read|list|delete|remove|tell|explain|summari[sz]e|check|count|compare|describe|rename|move|"
-                   r"print|cat|view|display)\b", re.I)
-_ENDS = re.compile(r"(?<=[.!?])\s+|\n\s*\n|\n\s*[-*\d]")
-_READS = re.compile(r"\b(?:read|reads|from|given|provided|using|uses?|input|reference|modify|like|existing|exists|contains?|inside|see)\b", re.I)
 _WRITES = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bsed -i|\s-o\s|open\(|write|touch|\"(?:content|new|text)\"")
+_LEFT = re.compile(r"\b(?:already|exists?|is there|unchanged|untouched|as it (?:is|was)|did(?: not|n['’]t) (?:touch|change|write))\b", re.I)
 _MISSING = re.compile(r"no such file|not found|cannot|can't|does not exist", re.I)
 _UNTRIED = re.compile(
     r"\b(?:could|can|was|am|were)(?: not|n[’']t) (?:be |able to |actually |fully )*(?:run|test|verif|execut|compil|try|check)\w*"
@@ -50,8 +34,6 @@ _UNTRIED = re.compile(
     r"|\bwithout (?:being able to |actually )?(?:run|test|execut)\w*|\bno (?:python|compiler|interpreter|runtime)\b", re.I)
 
 
-# A web address is no file: "example.com" in a request is not to be written.
-_SITE = re.compile(r"[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|ai|edu|gov|info|co|in|uk|de|eu|fr)", re.I)
 # Its last words wait for the person: a question, or a word that says so.
 _WAITING = re.compile(
     r"\?|\b(?:tell|let|show|give|send) me (?!know if\b)(?:know )?(?:the|your|a|which|what|whether|where|when|how|who)\b"
@@ -71,35 +53,15 @@ def works_with_files(calls: Sequence[str]) -> bool:
     return any(name.startswith("run_") or name == "change_file" for name in calls)
 
 
-def asked_files(request: str) -> List[str]:
-    """The files the request asks to be made, four at most: a name right after a word of making in its sentence, and not after
-    one of reading ("convert a.cbl", "from data.csv")."""
-    text = _LINK.sub(" ", request[:MOST_READ])
-    found: List[str] = []
-    for m in _FILE.finditer(text):
-        # Its sentence, so far as it goes: what it opens with, and whether it ends as a question.
-        begins = max([e.end() for e in _ENDS.finditer(text, max(0, m.start() - 600), m.start())] or [max(0, m.start() - 600)])
-        ends = _ENDS.search(text, m.end())
-        sentence = text[begins:ends.start() if ends else m.end() + 300]
-        if sentence.rstrip().endswith("?") or _ASKS.match(sentence):
-            continue
-        near = text[max(begins, m.start() - 160):m.start()].lstrip()
-        makes = [x.start() for x in _MAKES.finditer(near)] + [x.start() for x in _TURNS.finditer(near)]
-        reads = [x.start() for x in _READS.finditer(near)]
-        name = m.group(1).rstrip(".")
-        if makes and (not reads or max(makes) > reads[-1]) and name not in found and not _SITE.fullmatch(name):
-            found.append(name)
-    return found[:4]
-
-
 def makes(arguments: str, names: Sequence[str]) -> bool:
     """Whether this call writes one of them, as far as its arguments tell."""
     return bool(_WRITES.search(arguments)) and any(n.rsplit("/", 1)[-1] in arguments for n in names)
 
 
 def was_read(names: Sequence[str], arguments: str, result: str) -> List[str]:
-    """Those of them this command named and found: a file that can be read is there already."""
-    if _MISSING.search(result) or re.match(r"exit code (?!0\b)", result):
+    """Those of them this command named and found: a file that can be read is there already. A command that ended badly may have
+    missed it; the text of a file that was read says nothing about that, whatever words are in it."""
+    if re.match(r"(?:failed|refused|exit code (?!0\b))", result):
         return []
     return [n for n in names if n.rsplit("/", 1)[-1] in arguments]
 
@@ -129,12 +91,16 @@ def _how_long(seconds: float) -> str:
 
 def nothing_yet(names: Sequence[str], steps: int, seconds: float) -> str:
     return (NOTHING_YET + ", ".join(names) + ". This is step %d, %s in. Write a first whole version of it now, simple, with your best guess "
-            "where you are unsure, so that something stands. Try it, and then make it better." % (steps, _how_long(seconds)))
+            "where you are unsure, so that something stands. Try it, and then make it better. %s" % (steps, _how_long(seconds), UNLESS))
 
 
 def never_made(names: Sequence[str]) -> str:
-    return (NEVER_MADE + ", ".join(names) + ". Write the best version you can now, even if it is not complete, and say what it lacks. "
-            "If it is there under another name, say so.")
+    return (NEVER_MADE + ", ".join(names) + ". Write the best version you can now, even if it is not complete, and say what it lacks. " + UNLESS)
+
+
+def has_spoken_of(names: Sequence[str], words: str) -> bool:
+    """Whether its last words say that one of them is there already, or was left as it is."""
+    return bool(_LEFT.search(words)) and any(n.rsplit("/", 1)[-1] in words for n in names)
 
 
 # ── fresh eyes ──────────────────────────────────────────────────────────
