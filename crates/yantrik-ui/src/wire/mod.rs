@@ -40,7 +40,7 @@ mod app_grid;
 /// The launcher's search and its Running section.
 pub mod launcher;
 pub mod dep_check;
-mod callbacks;
+pub(crate) mod callbacks;
 mod call_retry;
 /// How long the Memory screen waits before it says the memories are busy.
 mod memory_wait;
