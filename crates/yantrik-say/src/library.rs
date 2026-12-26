@@ -134,3 +134,9 @@ fn place(s: &str, to_local: &dyn Fn(&str) -> Option<NaiveDateTime>) -> Option<Na
 mod tests {
     include!("library_tests.rs");
 }
+
+/// The folders at the top of `home`: real folders (not links), not hidden. Whole or `None`. A home that is not there has none.
+pub fn folders_in(home: &Path) -> Option<Vec<String>> {
+    let _ = home;
+    None
+}
