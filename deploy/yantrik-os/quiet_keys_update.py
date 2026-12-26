@@ -179,6 +179,9 @@ def trial_menu(menu, kernel, token):
     source = re.search(r"^\s*source\s+[^\n]*/custom\.cfg\s*$", menu, re.M)
     require(source)
     before = menu[:source.start()]
+    # Only arm a menu whose header consumes next_entry before custom.cfg.
+    require(re.search(r'^\s*set default="\$\{next_entry\}"\s+set next_entry=\s+'
+                      r'save_env next_entry\s+set boot_once=true\s*$', before, re.M))
     count = sum(1 for line in before.splitlines() if line.startswith(("submenu ", "menuentry "))
                 and "'uefi-firmware'" not in line)
     require(count)
@@ -194,8 +197,24 @@ def trial_menu(menu, kernel, token):
     old = linux.replace("/vmlinuz-" + kernel, "/.yantrik-quiet/kernel", 1)
     body = body.replace(linux, old + " " + token)
     body = body.replace(init, init.rstrip()[:-len("/initrd.img-" + kernel)] + "/.yantrik-quiet/previous")
+    # Give only this transaction one attempt. The header clears next_entry
+    # in memory even when save_env fails. Re-read the block before trusting
+    # it, or an unwritable disk could loop on the broken image forever.
+    selector = trial_id(token)
     return ("set timeout_style=menu\nset timeout=2\n" + fallback +
-            "menuentry 'Yantrik OS (previous start)' {" + body + "}\n")
+            'if [ "$boot_once" != true ]; then\n'
+            '    set default=yantrik-previous\n'
+            f'elif [ "$default" = {selector} ]; then\n'
+            '    set default=yantrik-previous\n'
+            '    if load_env next_entry; then\n'
+            '        if [ -z "$next_entry" ]; then set default=0; fi\n'
+            '    fi\n'
+            'fi\n'
+            "menuentry 'Yantrik OS (previous start)' --id yantrik-previous {" + body + "}\n")
+
+
+def trial_id(token):
+    return "yantrik-try-" + token.split("=")[1]
 
 
 class Update:
@@ -203,6 +222,7 @@ class Update:
         self.root, self.kernel, self.uid = root, kernel, uid
         self.boot = root / "boot"
         self.menu = self.boot / "grub/grub.cfg"
+        self.env = self.menu.with_name("grubenv")
         self.custom = self.menu.with_name("custom.cfg")
         self.image = self.boot / ("initrd.img-" + kernel)
         self.conf = root / "etc/initramfs-tools"
@@ -238,10 +258,34 @@ class Update:
         require(self.menu.is_file() and self.image.is_file() and self.image.stat().st_size > 0)
         require(not any(self.boot.glob("initrd.img-*.new")), BUSY)
 
+    def selection(self):
+        require(self.env.resolve() == self.env and self.env.is_file() and
+                self.env.stat().st_uid == self.uid and not self.env.stat().st_mode & 0o022)
+        values = dict(line.split("=", 1) for line in run("grub-editenv", self.env, "list").splitlines())
+        require(not values.get("prev_saved_entry") and not values.get("initrdfail"))
+        return values.get("next_entry", "")
+
+    def one_shot(self, token, arm):
+        selector = trial_id(token)
+        before = self.selection()
+        if arm:
+            require(not before, BUSY)
+        elif before != selector:
+            return  # Never cancel another updater's choice.
+        tmp = self.work / "env"
+        tmp.unlink(missing_ok=True)
+        shutil.copy2(self.env, tmp)
+        if arm:
+            run("grub-editenv", tmp, "set", "next_entry=" + selector)
+        else:
+            run("grub-editenv", tmp, "unset", "next_entry")
+        require(self.selection() == before, BUSY)
+        self.publish_boot(tmp, self.env)
+
     def clear_stage(self):
         # The staging name is reserved. Never recursively delete a directory
         # just because it has this name, even under root's /boot.
-        names = {"kernel", "previous", "menu", "new", "state", "restore", "reverting"}
+        names = {"kernel", "previous", "menu", "new", "state", "restore", "reverting", "env", "rebuilt", "record"}
         files = list(self.stage.iterdir())
         require(all(p.name in names and stat.S_ISREG(p.lstat().st_mode) for p in files))
         for p in files:
@@ -264,6 +308,20 @@ class Update:
         key = hashlib.sha256((kernel + ":" + quiet_hash).encode()).hexdigest()
         return self.root / "var/lib" / ("yantrik-quiet-failed-" + key)
 
+    def remember_failure(self, kernel, quiet_hash):
+        failed = self.failed(kernel, quiet_hash)
+        if not failed.exists():
+            install(failed, b"", 0o600)
+            sync(failed.parent)
+
+    @contextlib.contextmanager
+    def remember_errors(self, kernel, quiet_hash):
+        try:
+            yield
+        except (Skip, OSError, subprocess.SubprocessError, ValueError):
+            self.remember_failure(kernel, quiet_hash)
+            raise
+
     def apply(self, quiet, finish_only=False, undo=False):
         # An open trial belongs to the previous build. Complete it even if
         # packages, the current kernel or our own payload have since changed.
@@ -274,7 +332,8 @@ class Update:
             self.clear_stage()
         if self.work.exists():
             return self.finish(abort=undo)
-        if finish_only or undo or self.failed(self.kernel, hashlib.sha256(quiet).hexdigest()).exists():
+        quiet_hash = hashlib.sha256(quiet).hexdigest()
+        if finish_only or undo or self.failed(self.kernel, quiet_hash).exists():
             return ""
         self.eligible()
         if stock_config(self.root, self.conf, quiet, self.uid):
@@ -284,6 +343,9 @@ class Update:
                 "There is too little space to change how this computer starts.")
         token = "yantrik.previous=" + uuid.uuid4().hex
         menu = trial_menu(self.menu.read_text(), self.kernel, token)
+        require(not self.selection(), BUSY)
+        with self.remember_errors(self.kernel, quiet_hash):
+            self.checkpoint()
         stage = self.stage
         stage.mkdir(mode=0o700)
         try:
@@ -302,10 +364,11 @@ class Update:
                 run("mkinitramfs", "-d", conf, "-o", image, self.kernel)
                 image.chmod(stat.S_IMODE(self.image.stat().st_mode))
                 step("build")
-                verify(image, size, quiet, Path(tmp))
+                with self.remember_errors(self.kernel, quiet_hash):
+                    verify(image, size, quiet, Path(tmp))
                 step("verify")
             state = dict(kernel=self.kernel, boot=self.boot_id, token=token,
-                         menu=digest(stage / "menu"), quiet=hashlib.sha256(quiet).hexdigest())
+                         menu=digest(stage / "menu"), quiet=quiet_hash)
             install(stage / "state", json.dumps(state).encode(), 0o600)
             sync(image)
             sync(stage / "menu")
@@ -326,7 +389,9 @@ class Update:
             step("publish-menu")
             self.publish_boot(self.work / "new", self.image)
             step("publish-image")
-            return "Your disk password will stay hidden if you start typing a little early."
+            self.one_shot(token, True)
+            step("arm")
+            return "Early typing will stay hidden. If the computer does not start, switch it off and on again."
         except Exception:
             if self.work.exists():
                 self.finish(abort=True)
@@ -338,36 +403,69 @@ class Update:
         # A package may have rebuilt the default or installed another kernel.
         # Never put this kernel's image beside a different kernel.
         kernel = first_entry(self.menu.read_text())[0]
-        dest = self.boot / ("initrd.img-" + kernel)
+        original = state["kernel"]
+        retained = self.work / "kernel"
+        old_kernel = self.boot / ("vmlinuz-" + original)
         previous = self.work / "previous"
         tmp = self.work / "restore"
         tmp.unlink(missing_ok=True)
-        if kernel == state["kernel"] and digest(self.boot / ("vmlinuz-" + kernel)) == digest(self.work / "kernel"):
-            if not dest.is_symlink() and dest.exists() and dest.samefile(previous):
-                return
-            os.link(previous, tmp)
-        else:
-            size = dest.stat().st_size
-            require(shutil.disk_usage(self.boot).free >= size * 12 // 10 + 32 * 1024**2)
-            run("mkinitramfs", "-o", tmp, kernel)
-            tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
-            with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
-                verify(tmp, size, None, Path(scratch))
+        if old_kernel.is_file() and not old_kernel.is_symlink() and digest(old_kernel) == digest(retained):
+            old_image = self.boot / ("initrd.img-" + original)
+            if old_image.is_symlink() or not old_image.exists() or not old_image.samefile(previous):
+                os.link(previous, tmp)
+                self.publish_boot(tmp, old_image)
+                step("restore-image")
+            if kernel == original:
+                return True
+
+        # The installed default is another pair. Even a verified rebuild
+        # has to start once before we can let go of the known-good pair.
+        dest = self.boot / ("initrd.img-" + kernel)
+        binary = self.boot / ("vmlinuz-" + kernel)
+        require(binary.is_file() and not binary.is_symlink() and dest.is_file() and not dest.is_symlink())
+        rebuilt = self.work / "rebuilt"
+        if rebuilt.exists():
+            record = json.loads(rebuilt.read_text())
+            if (record["kernel"] == kernel and record["binary"] == digest(binary)
+                    and record["image"] == digest(dest)):
+                if (self.boot_id == record["boot"] or self.kernel != kernel or
+                        state["token"] in (self.root / "proc/cmdline").read_text().split()):
+                    return False
+                run("systemctl", "is-active", "--quiet", "multi-user.target")
+                return True
+
+        size = dest.stat().st_size
+        require(shutil.disk_usage(self.boot).free >= size * 12 // 10 + 32 * 1024**2)
+        run("mkinitramfs", "-o", tmp, kernel)
+        tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
+        with tempfile.TemporaryDirectory(dir=self.root / "var/tmp") as scratch:
+            verify(tmp, size, None, Path(scratch))
         self.publish_boot(tmp, dest)
         step("restore-image")
+        record = dict(boot=self.boot_id, kernel=kernel, binary=digest(binary), image=digest(dest))
+        scratch = self.work / "record"
+        scratch.unlink(missing_ok=True)
+        install(scratch, json.dumps(record).encode(), 0o600)
+        self.publish_boot(scratch, rebuilt)
+        step("record-rebuild")
+        if self.owns_menu(state) and not self.selection():
+            self.one_shot(state["token"], True)
+            step("arm-rebuild")
+        return False
+
+    def owns_menu(self, state):
+        return not self.custom.is_symlink() and self.custom.is_file() and digest(self.custom) == state["menu"]
 
     def finish(self, abort=False):
         work = self.work
         state = json.loads((work / "state").read_text())
         require(re.fullmatch(r"yantrik\.previous=[0-9a-f]{32}", state["token"]))
+        require(re.fullmatch(r"[\w.+-]+", state["kernel"]))
         previous = state["token"] in (self.root / "proc/cmdline").read_text().split()
         incomplete = (work / "new").exists()
         reverting = work / "reverting"
         if previous and not incomplete:
-            failed = self.failed(state["kernel"], state["quiet"])
-            if not failed.exists():
-                install(failed, b"", 0o600)
-                sync(failed.parent)
+            self.remember_failure(state["kernel"], state["quiet"])
         if abort or previous or incomplete or reverting.exists():
             if not reverting.exists():
                 install(reverting, b"", 0o600)
@@ -380,19 +478,27 @@ class Update:
                     if digest(dest) == state["quiet"]:
                         dest.unlink()
                         sync(dest.parent)
-            self.restore_image(state)
+            if not self.restore_image(state):
+                return ""
             result = "Your previous disk password screen is back. Wait for the box before typing."
         else:
-            if self.boot_id == state["boot"]:
+            kernel = first_entry(self.menu.read_text())[0]
+            if self.boot_id == state["boot"] or self.kernel != kernel:
+                return ""
+            if not all((self.boot / (p + kernel)).is_file() for p in ("vmlinuz-", "initrd.img-")):
                 return ""
             run("systemctl", "is-active", "--quiet", "multi-user.target")
             result = "The new disk password screen started successfully."
         # Never remove a custom menu somebody else put there. A cut after
         # unlinking ours still leaves a complete generated menu and image.
-        if not self.custom.is_symlink() and self.custom.is_file() and digest(self.custom) == state["menu"]:
+        self.one_shot(state["token"], False)
+        if self.owns_menu(state):
             self.custom.unlink()
             sync(self.custom.parent)
             self.checkpoint()
+        elif os.path.lexists(self.custom) and not (incomplete and not (work / "menu").samefile(self.custom)):
+            # An edited copy may still refer to both retained files.
+            return ""
         step("retire-entry")
         self.publish_boot(work, self.stage)
         step("retire-backup")
@@ -405,8 +511,11 @@ def main():
     update = Update(Path("/"), os.uname().release, 0)
     update.encrypted()
     with package_locks(Path("/var/lib/dpkg")):
-        return update.apply(Path(__file__).with_name("quiet-keys").read_bytes(),
-                            finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv)
+        result = update.apply(Path(__file__).with_name("quiet-keys").read_bytes(),
+                              finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv)
+        if "--undo" in sys.argv and update.work.exists():
+            raise Skip(BUSY)
+        return result
 
 
 if __name__ == "__main__":
@@ -415,6 +524,5 @@ if __name__ == "__main__":
         if result:
             print(result)
     except (Skip, OSError, subprocess.SubprocessError, ValueError, KeyError):
-        # Skips leave no notice. A rollback must not lose the helper while a
-        # trial is open, so its caller needs a failure status to stop on.
+        # The updater can retry a deferred undo after the desktop rollback.
         sys.exit(1)

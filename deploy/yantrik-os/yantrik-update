@@ -1377,6 +1377,12 @@ done by accident — to do it on purpose: yantrik-update apply --allow-downgrade
   [ "$n" -ge 10 ] || fail "the bundle has only $n binaries — that is not a whole OS, refusing"
   info "$n binaries staged"
 
+  # An older release might replace even the updater. Before any swap,
+  # settle the trial if the incoming bundle cannot look after it.
+  if quiet_trial_open && { [ ! -f "$root/share/quiet_keys_update.py" ] || [ ! -f "$root/share/quiet-keys" ]; }; then
+    reconcile_quiet_keys --undo || fail "The previous start option is still needed. Try this build again later."
+  fi
+
   # ── Back up what is there now, so a bad build is recoverable ──
   #
   # And throw the old ones away, which this did not do.
@@ -2025,10 +2031,12 @@ restore_backup() {
     warn "backup $backup/share is not root's alone to write; refusing to restore from it"
     return 1
   fi
-  # A previous bundle may have neither the helper nor the session trigger.
-  # Settle the trial while its verified helper is still available.
-  if [ "$PREFIX" = /opt/yantrik ] && [ -d /boot/.yantrik-quiet ]; then
-    reconcile_quiet_keys --undo || fail "The previous start option is still needed. Try the rollback again later."
+  # The desktop must come back even when apt is holding the package
+  # locks. Leave the updater its matching files to finish on a later run.
+  local keep_quiet=0
+  if quiet_trial_open && ! reconcile_quiet_keys --undo; then
+    keep_quiet=1
+    warn "Restoring the desktop now. The disk password screen will be restored later."
   fi
   while IFS= read -r f; do
     local base; base="$(basename "$f")"
@@ -2049,8 +2057,15 @@ restore_backup() {
       rm -rf "$keys_now"
       mv "$UPDATE_KEYS_DIR" "$keys_now" || keys_now=""
     fi
-    rm -rf "$SHARE_DIR"
-    cp -a "$backup/share" "$SHARE_DIR"
+    if [ "$keep_quiet" = 1 ] && [ -d "$SHARE_DIR" ] && [ ! -L "$SHARE_DIR" ]; then
+      # Leave both in place even across an interruption. Exclude the same
+      # names from the backup. Only the installed hash list is trusted.
+      find "$SHARE_DIR" -mindepth 1 -maxdepth 1 ! -name quiet_keys_update.py ! -name quiet-keys -exec rm -rf -- {} +
+      find "$backup/share" -mindepth 1 -maxdepth 1 ! -name quiet_keys_update.py ! -name quiet-keys -exec cp -a -t "$SHARE_DIR" -- {} +
+    else
+      rm -rf "$SHARE_DIR"
+      cp -a "$backup/share" "$SHARE_DIR"
+    fi
     if [ -n "$keys_now" ]; then
       rm -rf "$UPDATE_KEYS_DIR"
       mv "$keys_now" "$UPDATE_KEYS_DIR"
@@ -4109,9 +4124,25 @@ stop_serial_getty_loop() {
   fi
 }
 
+quiet_trial_open() { [ "$PREFIX" = /opt/yantrik ] && [ -d /boot/.yantrik-quiet ]; }
+
+# An old session still calls verify-pending for the rollback's Mind mark.
+# A later apply also retries. Never confirm a trial we promised to undo.
+reconcile_quiet_keys() {
+  local pending="$UPDATE_STATE_DIR/quiet-undo-pending"
+  if [ "${1:-}" = --undo ]; then
+    mkdir -p "$UPDATE_STATE_DIR" && : > "$pending" || return 1
+  fi
+  if [ -f "$pending" ]; then
+    run_quiet_keys --undo && rm -f "$pending"
+  else
+    run_quiet_keys "$@"
+  fi
+}
+
 # The two inputs must still match the installed bundle. Start only after
 # the desktop health check, never in a pre-restart reconcile (#1994).
-reconcile_quiet_keys() {
+run_quiet_keys() {
   [ "$PREFIX" = /opt/yantrik ] && [ "$(id -u)" = 0 ] || return 0
   tree_is_roots || return 1
   local file result
@@ -6934,6 +6965,36 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     "$(printf '%s\n' "$rvh" | grep -A4 -F 'restart_and_verify "$1"' | grep -F end_stale_switcher)"
   t "rollback ends it after the restart" 'end_stale_switcher' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
+  # A busy package manager must not prevent a desktop rollback (#1994).
+  local qb="$root/quiet-rollback"
+  mkdir -p "$qb"/{old,new}/{bin,share}
+  echo old > "$qb/old/bin/yantrik-ui"
+  echo old > "$qb/old/share/theme"
+  echo old > "$qb/old/share/quiet-keys"
+  echo current > "$qb/new/share/quiet-keys"
+  echo helper > "$qb/new/share/quiet_keys_update.py"
+  echo dropped > "$qb/new/share/obsolete"
+  ( PREFIX="$qb/new"; BIN_DIR="$PREFIX/bin"; SHARE_DIR="$PREFIX/share"; UPDATE_STATE_DIR="$PREFIX/state"
+    MIND_FRONT_MARK="$UPDATE_STATE_DIR/mark"; UPDATE_KEYS_DIR="$SHARE_DIR/update-keys"; BUILD_FILE="$PREFIX/BUILD"
+    quiet_trial_open() { return 0; }
+    stop_mind_view_browsers() { :; }
+    tree_is_roots() { return 1; }
+    stamp_version_file() { :; }
+    installed_version() { echo old; }
+    run_quiet_keys() { echo "$1" >> "$qb/attempts"; return 1; }
+    restore_backup "$qb/old" > "$qb/out" 2>&1 || exit 1
+    [ -f "$UPDATE_STATE_DIR/quiet-undo-pending" ] && [ -f "$MIND_FRONT_MARK" ] || exit 1
+    run_quiet_keys() { echo "$1" >> "$qb/attempts"; }
+    reconcile_quiet_keys --finish-only && [ ! -e "$UPDATE_STATE_DIR/quiet-undo-pending" ] && touch "$qb/done"
+  ) || true
+  is "a busy undo still restores the desktop and theme" "old old" "$(cat "$qb/new/bin/yantrik-ui") $(cat "$qb/new/share/theme")"
+  is "only the current helper and script remain beside the old share" "current helper gone" \
+    "$(cat "$qb/new/share/quiet-keys") $(cat "$qb/new/share/quiet_keys_update.py") $([ ! -e "$qb/new/share/obsolete" ] && echo gone)"
+  is "the deferred operation remains an undo at the next login" "--undo --undo done" \
+    "$(paste -sd ' ' "$qb/attempts") $([ -f "$qb/done" ] && echo done)"
+  t "a bundle without the helper must settle the trial before installing" 'reconcile_quiet_keys --undo || fail' \
+    "$(sed -n '/^cmd_apply()/,/^  prune_backups/p' "$SELF_PATH")"
+
   # The Mind runs the build that is installed, not the one it started with (walk of 24 December 2026).
   local mf="$root/mind-front" part
   mkdir -p "$mf"/{new,old}/bin "$mf"/{new,old}/share/harnesses/{mind,lib/install}
