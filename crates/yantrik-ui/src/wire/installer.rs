@@ -659,8 +659,6 @@ fn install_to_target(
     // Configure GRUB defaults. The kernel's line is installer_unlock's: the pre-boot screen on an
     // encrypted install, and the quiet that keeps kernel lines off the password prompt.
     let _ = sudo_write(&format!("{mount_dir}/etc/default/grub"), &grub_defaults(layout.encrypted(), themed, layout.in_partition || layout.keeps_macos));
-    // What the installer's own disc looks for, to start this system instead of itself again.
-    let _ = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n");
 
     progress(85, "Updating GRUB configuration...");
     // grub-mkconfig names the root by UUID only once udev has made its /dev/disk/by-uuid link,
@@ -716,6 +714,10 @@ fn install_to_target(
         installer_disk::verify_initramfs(mount_dir)?;
     }
 
+    // What the installer's own disc looks for, to start this system instead of itself again. The last
+    // thing written: an install that failed on the way leaves no mark, or the disc would start a
+    // system that is not whole (Codex's review of #1996).
+    let _ = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n");
     progress(100, "Installation complete!");
     // How it starts, beside macOS or another system's boot loader, is something to read too.
     let notes: Vec<String> = ownership_note.into_iter().chain(boot_note).collect();

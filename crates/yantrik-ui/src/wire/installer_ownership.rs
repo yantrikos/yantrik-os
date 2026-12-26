@@ -72,7 +72,10 @@ pub(super) fn secure_target(mount_dir: &str, owner: &str) -> Result<Option<Strin
 
     if migrated.is_ok() {
         match strays(mount_dir) {
-            Ok(found) if found.is_empty() => return Ok(None),
+            Ok(found) if found.is_empty() => {
+                give_perception_back(mount_dir);
+                return Ok(None);
+            }
             Ok(found) => tracing::warn!(left_open = %found, "the updater left part of /opt/yantrik open; locking it down"),
             Err(e) => tracing::warn!(error = %e, "could not check /opt/yantrik after the updater; locking it down"),
         }
@@ -100,8 +103,10 @@ pub(super) fn secure_target(mount_dir: &str, owner: &str) -> Result<Option<Strin
 
 /// The one program with capabilities of its own (perception-service: it drops them before it serves).
 /// The kernel takes them away when a file changes owner, and the lockdown's chown is the last to do
-/// so: a fresh install watched with PSI alone until its first update (25 Dec 2026). The updater does
-/// the same after its own chown (grant_perception). Never the reason an install fails.
+/// so: a fresh install watched with PSI alone until its first update (25 Dec 2026). Given here, on both
+/// ways out, and not by the updater's migrate-ownership: that also runs on old machines, where the
+/// person could have replaced the file; here the tree is the image's, copied a minute ago. Never the
+/// reason an install fails.
 fn give_perception_back(mount_dir: &str) {
     let args: Vec<String> = perception_grant();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -202,6 +207,25 @@ mod tests {
 
     fn position(commands: &[Vec<String>], wanted: &[&str]) -> Option<usize> {
         commands.iter().position(|c| c == wanted)
+    }
+
+    /// Given on both ways out of `secure_target`: when the updater did it all, and after the installer's own lock-down.
+    #[test]
+    fn perception_is_given_its_capabilities_on_both_ways_out() {
+        let code = include_str!("installer_ownership.rs").split_once("pub(super) fn secure_target(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert_eq!(code.matches("give_perception_back(mount_dir);").count(), 2);
+        let quick = code.split_once("found.is_empty() => {").expect("the quick way out").1;
+        assert!(quick.find("give_perception_back(mount_dir);").unwrap() < quick.find("return Ok(None);").unwrap());
+        assert!(code.rfind("give_perception_back(mount_dir);").unwrap() > code.find("lockdown_commands(").unwrap(), "after the last chown");
+    }
+
+    /// The disk is marked for the installer's disc only when the install is whole.
+    #[test]
+    fn the_disk_is_marked_last() {
+        let install = include_str!("installer.rs").split_once("fn install_to_target(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let mark = install.find("installer_unpack::ON_THIS_DISK").expect("it is marked");
+        assert_eq!(install.matches("installer_unpack::ON_THIS_DISK").count(), 1);
+        assert!(mark > install.rfind("update-initramfs").unwrap() && mark < install.find("Installation complete!").unwrap());
     }
 
     /// The same two capabilities as the updater and the image give, and nothing else gets any.
