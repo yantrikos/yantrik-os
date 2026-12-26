@@ -643,7 +643,7 @@ impl World for ShellWorld {
 
     /// Whether a mind is set up and can think: the desktop answers a sentence it does not do itself, or says there is no mind.
     fn a_mind_can_think(&self) -> bool {
-        crate::wire::ai_status::companion_has_provider()
+        crate::wire::ai_status::mind_now() != yantrik_say::no_mind::Mind::NoneSetUp
     }
 
     fn volume_line_before(&self) -> bool {

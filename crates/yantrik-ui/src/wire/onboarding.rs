@@ -1395,6 +1395,10 @@ fn retry_pick(ui: &App) {
 /// thinking?", where "Not now" is still an answer and leads back to the desktop. Only the person's own press gets here (the line's
 /// button; `say_lane::wire`), and nothing is chosen for them.
 pub fn open_chooser(ui: &App) {
+    // The live system's screen 2 is the disk installer: there is no chooser to open, and the button is not offered (`chat.rs`).
+    if !yantrik_say::no_mind::button_offered(ui.get_onboard_installer_mode()) {
+        return;
+    }
     ui.set_fr_step(2);
     ui.set_current_screen(FIRST_RUN_SCREEN);
     ui.invoke_navigate(FIRST_RUN_SCREEN);

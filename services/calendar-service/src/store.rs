@@ -533,6 +533,15 @@ mod bounds_tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("it hung")
     }
 
+    /// A new account has no calendar folder yet: that is an empty, whole calendar, not one that could not be read.
+    #[test]
+    fn a_store_whose_folder_does_not_exist_yet_is_empty_and_whole() {
+        let store = EventStore::new(std::env::temp_dir().join(format!("yantrik-cal-never-made-{}", std::process::id())));
+        assert_eq!(store.list(&range()).unwrap().len(), 0);
+        assert_eq!(store.gaps().unwrap(), CalendarGaps::default());
+        assert_eq!(store.revision().events, 0);
+    }
+
     #[test]
     fn a_whole_store_is_listed_and_counted_whole() {
         let d = dir("whole");
