@@ -48,15 +48,28 @@ export component InstallLight inherits Rectangle {
     in property <length> words-top: 0px;
     property <string> spoken: InstallLightState.spoken;
     property <InstallArrangement> placed: InstallLightState.arrange(root.height, titles.preferred-height, root.words-top > 0px ? root.words-top : root.height);
+    // Where the light and its lines really go: set only when the arrangement is another one. An animation begins again each time
+    // what it follows is looked at anew, also from a value to the same value, and while it runs the window is drawn without a
+    // pause. The words' height is in the arrangement, so that was at every percent (#2010).
+    property <length> title-y;
+    property <length> shift;
+    init => {
+        root.title-y = root.placed.title-y;
+        root.shift = root.placed.shift;
+    }
+    changed placed => {
+        root.title-y = root.placed.title-y;
+        root.shift = root.placed.shift;
+    }
 
     background: Theme.bg-deep;
     accessible-role: text;
     accessible-label: root.spoken;
 
     Image {
-        y: -root.placed.shift;
+        y: -root.shift;
         width: 100%;
-        height: parent.height + root.placed.shift;
+        height: parent.height + root.shift;
         source: InstallLightState.picture;
         image-fit: cover;
         accessible-role: none;
@@ -68,7 +81,7 @@ export component InstallLight inherits Rectangle {
 
     // Under the name and its reflection; the Installed screen's own words are below these.
     titles := VerticalLayout {
-        y: root.placed.title-y;
+        y: root.title-y;
         width: 100%;
         height: self.preferred-height;
         spacing: Theme.sp-1;
