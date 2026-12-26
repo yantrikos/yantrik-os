@@ -116,7 +116,7 @@ fn the_look_is_found_on_a_thread_of_its_own_with_the_guard_asked_again_and_nothi
     let host = read("crates/yantrik-ui/src/resident_host.rs");
     let code = code(&host);
     // A look is found on a thread of its own, one at a time.
-    assert!(code.contains("name(\"yos-resident-trip\".into())") && code.contains("w.running = true;") && code.contains("w.pending = Some((look, text));"), "one worker; the newest look replaces one that waits");
+    assert!(code.contains("name(\"yos-resident-trip\".into())") && code.contains("worker::offer(&WORKER, Look {") && code.contains("worker.take()"), "one worker; the newest look replaces one that waits, each with its own host and pipe");
     // The records are read only for a sentence that names a trip, and only while Open.
     let find = &code[code.find("fn find_for(").expect("find_for")..];
     let find = &find[..find.find("pub fn attach(").expect("its end")];

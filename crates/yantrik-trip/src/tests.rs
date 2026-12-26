@@ -817,7 +817,7 @@ fn the_full_name_of_a_city_is_searched_before_the_short_one() {
     let events = [ev("Call with Oklahoma office", "", d(2027, 1, 2), d(2027, 1, 2)), whole("Oklahoma City trip", d(2027, 1, 9), d(2027, 1, 12))];
     let t = trip(run("trip to Oklahoma City", &events, &[], &[], now()));
     assert_eq!((t.from, t.to), (d(2027, 1, 9), d(2027, 1, 12)), "{}", t.sentence);
-    assert!(t.sentence.starts_with("4 days"), "{}", t.sentence);
+    assert!(t.sentence.starts_with("Four days"), "{}", t.sentence);
     // "Mexico City" is not caught by "New Mexico" when the person has a Mexico City trip.
     let events = [whole("New Mexico hike", d(2027, 1, 3), d(2027, 1, 5)), whole("Mexico City trip", d(2027, 1, 20), d(2027, 1, 22))];
     let t = trip(run("trip to Mexico City", &events, &[], &[], now()));
