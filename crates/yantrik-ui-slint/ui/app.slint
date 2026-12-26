@@ -24,7 +24,7 @@ import { BootScreen, BootStage } from "boot.slint";
 // is no longer mounted.
 import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind } from "onboarding_first_run.slint";
 export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
-import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement, InstallClock, InstallReturn } from "installer.slint";
+import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement, InstallClock, InstallReturn, InstallReturnRule } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
@@ -316,6 +316,8 @@ export component App inherits Window {
     }
     changed current-screen => {
         root.screen-shown(root.current-screen);
+        // Been back to the installer: a failure there is seen.
+        if root.current-screen == 2 { root.install-failure-seen = true; }
         root.mind-menu-open = false;
         root.minds-panel-open = false;
         root.mind-menu-confirming = false;
@@ -1436,6 +1438,10 @@ export component App inherits Window {
     in-out property <int> onboard-install-settle-s: 0;
     in property <string> onboard-install-media-hint: "If the installer is on a USB drive or a disc, take it out once the screen goes dark.";
     in-out property <bool> onboard-installing: false;
+    // An install that did not finish and has not been looked at: the way back says so until the person has been on the installer's screen.
+    property <bool> install-failure-seen: false;
+    property <bool> install-failure-unseen: root.onboard-install-error != "" && !root.install-failure-seen && !root.onboard-installing && root.onboard-phase < 4;
+    changed onboard-install-error => { root.install-failure-seen = root.current-screen == 2; }
 
     callback onboard-install-to-disk(/* username */ string, /* password */ string,
                                      /* full_name */ string, /* hostname */ string,
@@ -1745,6 +1751,8 @@ export component App inherits Window {
 
         // The install's clock runs whatever screen is shown (#2022): it brings "installed" and the restart.
         if root.onboard-installer-mode : InstallClock {
+            // Only the installer's screen counts down to the restart; a provider screen over it is not it.
+            on-screen: root.current-screen == 2 && !root.fr-in-installer;
             step <=> root.onboard-phase;
             install-progress: root.onboard-install-progress;
             install-note: root.onboard-install-note;
@@ -3093,17 +3101,22 @@ export component App inherits Window {
         // and the taskbar, as they were on the desktop: the bars stay clickable above the dim.
         // Not on boot, onboarding, lock or login, where the bar is not drawn either.
         // The way back to the installer's screen for a person who left it during an install (#2022).
-        InstallReturn {
+        // It exists only while it is shown: an invisible control is still reachable by its accessible action, from behind the lock too.
+        if InstallReturnRule.shown(root.onboard-installer-mode, root.onboard-installing, root.onboard-phase, root.install-failure-unseen, root.current-screen) : InstallReturn {
             installer-mode: root.onboard-installer-mode;
             installing: root.onboard-installing;
             step: root.onboard-phase;
             screen: root.current-screen;
             install-progress: root.onboard-install-progress;
+            failed: root.install-failure-unseen;
             x: (parent.width - self.width) / 2;
             y: 40px;
             open => {
-                root.current-screen = 2;
-                root.navigate(2);
+                // Checked again where the screen is set: nothing from lock, login or boot lands on screen 2.
+                if InstallReturnRule.shown(root.onboard-installer-mode, root.onboard-installing, root.onboard-phase, root.install-failure-unseen, root.current-screen) {
+                    root.current-screen = 2;
+                    root.navigate(2);
+                }
             }
         }
 

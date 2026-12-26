@@ -420,7 +420,7 @@ fn installed_summary(phase: i32, installing: bool, note: &str) -> Option<String>
         return None;
     }
     Some(if note.is_empty() {
-        "Yantrik installer — installed, restarting".into()
+        "Yantrik installer — installed, restarting when the installer's screen has counted down".into()
     } else {
         format!("Yantrik installer — installed, waiting for a restart: {note}")
     })
@@ -694,7 +694,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     "erases_disk": into.is_none(),
                     "encrypted": ui.get_onboard_encrypt(),
                     "watch": "describe the shell and read installer.progress and installer.status; \
-                              the machine restarts by itself about ten seconds after it finishes",
+                              the machine restarts by itself about ten seconds after the installer's screen shows it finished, \
+                              and not while another screen is shown; installer_reboot restarts it at once",
                 }))
             },
         )
@@ -784,7 +785,7 @@ mod tests {
     fn the_gap_before_installed_says_what_installed_says_note_included() {
         let note = "Choose Yantrik OS in the boot menu.";
         for installing in [false, true] {
-            assert_eq!(installed_summary(step::INSTALLED, installing, ""), Some("Yantrik installer — installed, restarting".into()));
+            assert_eq!(installed_summary(step::INSTALLED, installing, ""), Some("Yantrik installer — installed, restarting when the installer's screen has counted down".into()));
             assert_eq!(
                 installed_summary(step::INSTALLED, installing, note),
                 Some(format!("Yantrik installer — installed, waiting for a restart: {note}"))

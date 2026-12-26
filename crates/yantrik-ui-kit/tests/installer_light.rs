@@ -376,6 +376,7 @@ fn the_clock_runs_when_the_installers_screen_is_not_there() {
             in-out property <int> restart-in: 10;
             in-out property <int> reboots: 0;
             InstallClock {
+                on-screen: true;
                 step <=> root.step;
                 install-progress <=> root.progress;
                 install-note <=> root.note;
@@ -424,6 +425,74 @@ fn the_clock_runs_when_the_installers_screen_is_not_there() {
     assert_eq!(number("reboots"), 1, "and only once");
 }
 
+/// The countdown runs only while the installer's screen is shown (#2022, end 2): a person who left it to write or browse is not
+/// restarted under their hands. "Installed" is still reached on any screen; the count stands still elsewhere, and back on the
+/// screen it begins at the full 10, and Wait still holds it.
+#[test]
+fn the_countdown_runs_only_while_the_installers_screen_is_shown() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let src = r#"
+        import { InstallClock, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export component Probe inherits Window {
+            in-out property <int> step: 4;
+            in-out property <bool> on-screen: false;
+            in-out property <bool> held;
+            in-out property <int> restart-in: 10;
+            in-out property <int> reboots: 0;
+            InstallClock {
+                on-screen <=> root.on-screen;
+                step <=> root.step;
+                install-progress: 100;
+                restart-held <=> root.held;
+                restart-in <=> root.restart-in;
+                reboot => { root.reboots += 1; }
+            }
+        }"#;
+    let probe = compiled(src, "installer-elsewhere-probe.slint");
+    probe.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(W, H));
+    let number = |name: &str| match probe.get_property(name).unwrap() {
+        Value::Number(n) => n as i32,
+        v => panic!("{v:?}"),
+    };
+    let wait = |seconds: f32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds);
+        while std::time::Instant::now() < end {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    probe.set_global_property("InstallLightState", "on", Value::Bool(false)).unwrap();
+    // On the desktop: installed is reached, and then the count stands still, and no restart is asked for. (Two minutes in the
+    // spec; the clock is one timer, so a stretch of seconds says the same and does not hold the suite for two minutes.)
+    wait(1.3);
+    assert_eq!(number("step"), 5, "installed is reached on any screen");
+    wait(6.0);
+    assert_eq!(number("restart-in"), 10, "the count stands still elsewhere");
+    assert_eq!(number("reboots"), 0, "and no restart is asked for");
+    // Back on the installer's screen: it starts at the full 10.
+    probe.set_property("on-screen", Value::Bool(true)).unwrap();
+    wait(2.3);
+    let counting = number("restart-in");
+    assert!((6..10).contains(&counting), "it counts on the screen, from 10: {counting}");
+    // Leaving stops it, and coming back begins again at 10, not where it was.
+    probe.set_property("on-screen", Value::Bool(false)).unwrap();
+    wait(2.3);
+    assert_eq!(number("restart-in"), 10, "leaving puts the count back to the full 10");
+    probe.set_property("on-screen", Value::Bool(true)).unwrap();
+    wait(0.3);
+    assert_eq!(number("restart-in"), 10, "and it begins there");
+    // Wait still holds it.
+    wait(1.3);
+    probe.set_property("held", Value::Bool(true)).unwrap();
+    let held_at = number("restart-in");
+    wait(2.3);
+    assert_eq!(number("restart-in"), held_at, "Wait holds the restart");
+    assert_eq!(number("reboots"), 0);
+}
+
 /// The installer's screen draws the clock's numbers and does not move them: alone, 100 % leaves it on "installing".
 #[test]
 fn the_installers_screen_alone_moves_nothing() {
@@ -451,30 +520,37 @@ fn the_installers_screen_alone_moves_nothing() {
     assert_eq!(probe.get_property("step").unwrap(), Value::Number(4.0), "the clock is not in the screen");
 }
 
+const RETURN_PROBE: &str = r#"
+    import { InstallReturn, InstallReturnRule } from "installer.slint";
+    export component Probe inherits Window {
+        in-out property <bool> installer-mode: true;
+        in-out property <bool> installing: true;
+        in-out property <int> step: 4;
+        in-out property <int> screen: 1;
+        in-out property <int> progress: 38;
+        in-out property <bool> failed: false;
+        in-out property <int> opened: 0;
+        // As app.slint has it: there at all only while it is shown.
+        out property <bool> shown: InstallReturnRule.shown(root.installer-mode, root.installing, root.step, root.failed, root.screen);
+        if root.shown : r := InstallReturn {
+            installing: root.installing; step: root.step; screen: root.screen; install-progress: root.progress;
+            failed: root.failed; installer-mode: root.installer-mode;
+            open => { root.opened += 1; }
+        }
+    }"#;
+
+fn flag(p: &ComponentInstance, name: &str) -> bool {
+    p.get_property(name).unwrap() == Value::Bool(true)
+}
+
 /// A person who left the installer's screen during an install gets back to it (#2022): a pill over the other screens, only while
 /// there is an install to get back to, and never over the lock, the login, the boot or the installer itself.
 #[test]
 fn a_way_back_to_the_installer_is_there_while_it_installs_and_only_then() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let _ = slint::platform::set_platform(Box::new(P(window.clone())));
-    let src = r#"
-        import { InstallReturn } from "installer.slint";
-        export component Probe inherits Window {
-            in-out property <bool> installer-mode: true;
-            in-out property <bool> installing: true;
-            in-out property <int> step: 4;
-            in-out property <int> screen: 1;
-            in-out property <int> progress: 38;
-            in-out property <int> opened: 0;
-            r := InstallReturn {
-                installer-mode: root.installer-mode; installing: root.installing; step: root.step;
-                screen: root.screen; install-progress: root.progress;
-                open => { root.opened += 1; }
-            }
-            out property <bool> shown <=> r.shown;
-        }"#;
-    let probe = compiled(src, "installer-return-probe.slint");
-    let shown = |p: &ComponentInstance| p.get_property("shown").unwrap() == Value::Bool(true);
+    let probe = compiled(RETURN_PROBE, "installer-return-probe.slint");
+    let shown = |p: &ComponentInstance| flag(p, "shown");
     assert!(shown(&probe), "installing, on the desktop");
     probe.set_property("installing", Value::Bool(false)).unwrap();
     assert!(shown(&probe), "installed (step 4 or 5), not yet restarted");
@@ -486,10 +562,95 @@ fn a_way_back_to_the_installer_is_there_while_it_installs_and_only_then() {
     }
     probe.set_property("screen", Value::Number(7.0)).unwrap();
     assert!(shown(&probe), "over Settings as well");
-    // Nothing to get back to: the form, an install that failed (back on the review), or no installer at all.
+    // Nothing to get back to: the form, or no installer at all. (A failed install is the next test.)
     probe.set_property("step", Value::Number(3.0)).unwrap();
     assert!(!shown(&probe), "the form is no install");
     probe.set_property("step", Value::Number(5.0)).unwrap();
     probe.set_property("installer-mode", Value::Bool(false)).unwrap();
     assert!(!shown(&probe), "an installed machine has no installer to return to");
+}
+
+/// The pill is not there to be pressed from behind the lock (#2022, end 2): over the boot, the login and the lock it does not exist,
+/// so no accessible action can reach it; and where it does exist, pressing it from those screens does nothing either.
+#[test]
+fn the_way_back_cannot_be_used_from_behind_the_lock() {
+    use i_slint_backend_testing::ElementHandle;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let probe = compiled(RETURN_PROBE, "installer-lock-probe.slint");
+    probe.show().unwrap();
+    let pill = |p: &ComponentInstance| ElementHandle::find_by_element_id(p, "Probe::r").next();
+    assert!(pill(&probe).is_some(), "on the desktop it is there");
+    for screen in [0, 3, 32] {
+        probe.set_property("screen", Value::Number(screen as f64)).unwrap();
+        assert!(pill(&probe).is_none(), "no pill behind screen {screen}: nothing to call");
+    }
+    // Un-gated, as a probe of the control alone: its own action checks the screen once more.
+    let alone = r#"
+        import { InstallReturn } from "installer.slint";
+        export component Probe inherits Window {
+            in-out property <int> screen: 1;
+            in-out property <int> opened: 0;
+            r := InstallReturn {
+                installer-mode: true; installing: true; step: 4; screen: root.screen; install-progress: 10; failed: false;
+                open => { root.opened += 1; }
+            }
+        }"#;
+    let alone = compiled(alone, "installer-lock-alone-probe.slint");
+    alone.show().unwrap();
+    let press = |p: &ComponentInstance| ElementHandle::find_by_element_id(p, "Probe::r").next().expect("the control").invoke_accessible_default_action();
+    for screen in [0, 3, 32, 2] {
+        alone.set_property("screen", Value::Number(screen as f64)).unwrap();
+        press(&alone);
+        assert_eq!(alone.get_property("opened").unwrap(), Value::Number(0.0), "pressed on screen {screen}: nothing opens");
+    }
+    alone.set_property("screen", Value::Number(1.0)).unwrap();
+    press(&alone);
+    assert_eq!(alone.get_property("opened").unwrap(), Value::Number(1.0), "on the desktop it opens");
+}
+
+/// What the pill says (#2022, end 2): installed and waiting for the person, or a failure they have not yet been back to see.
+#[test]
+fn the_way_back_says_what_there_is_to_come_back_to() {
+    use i_slint_backend_testing::ElementHandle;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let probe = compiled(RETURN_PROBE, "installer-words-probe.slint");
+    probe.show().unwrap();
+    let words = |p: &ComponentInstance| ElementHandle::find_by_element_id(p, "Probe::r").next().map(|e| e.accessible_label().unwrap_or_default().to_string());
+    assert_eq!(words(&probe).as_deref(), Some("Installing Yantrik OS, 38% · back to the installer"));
+    probe.set_property("installing", Value::Bool(false)).unwrap();
+    probe.set_property("step", Value::Number(5.0)).unwrap();
+    assert_eq!(words(&probe).as_deref(), Some("Installed · restart when you are ready"));
+    // The install failed while the person was elsewhere: the review is back, and the pill says so until they have been back.
+    probe.set_property("step", Value::Number(3.0)).unwrap();
+    assert_eq!(words(&probe), None, "a form with no failure has no pill");
+    probe.set_property("failed", Value::Bool(true)).unwrap();
+    assert_eq!(words(&probe).as_deref(), Some("The install did not finish · back to the installer"));
+    probe.set_property("failed", Value::Bool(false)).unwrap();
+    assert_eq!(words(&probe), None, "once they have been back it is gone");
+}
+
+/// The pill is reached and pressed with the keyboard, and shows the kit's focus ring (#2022, end 2).
+#[test]
+fn the_way_back_is_a_keyboard_control() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::{Key, WindowEvent};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let probe = compiled(RETURN_PROBE, "installer-keys-probe.slint");
+    probe.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(W, H));
+    let ring = || ElementHandle::find_by_element_id(&probe, "InstallReturn::ring").next().map(|e| e.computed_opacity());
+    assert!(ring().map_or(true, |o| o < 0.01), "no ring before the keyboard is on it");
+    // Tab from nothing reaches it: it is the one thing in the window that takes focus.
+    window.dispatch_event(WindowEvent::KeyPressed { text: Key::Tab.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: Key::Tab.into() });
+    slint::platform::update_timers_and_animations();
+    assert!(ring().is_some_and(|o| o > 0.99), "Tab reaches it and the ring is drawn");
+    for key in ["\n", " "] {
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    }
+    assert_eq!(probe.get_property("opened").unwrap(), Value::Number(2.0), "Enter and Space press it");
 }
