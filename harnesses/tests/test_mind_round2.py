@@ -747,8 +747,7 @@ class Thrift(OwnThoughts):
     """#1956: a home model writes some 28 tokens a second and holds 32,768. What it thinks is limited and never thrown away,
     and what must leave its memory leaves its gist."""
 
-    LENGTH = frame({}, finish="length") if "finish" in frame.__code__.co_varnames else \
-        'data: {"choices": [{"delta": {}, "finish_reason": "length"}]}\n\n'
+    LENGTH = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
 
     class Keeps(OwnThoughts.Keeps):
         thinks_at_most = 100
