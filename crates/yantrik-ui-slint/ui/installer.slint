@@ -286,6 +286,85 @@ component SegmentBlock inherits Rectangle {
     }
 }
 
+/// One clock for the install: the elapsed time, the step to "installed" when the installer reports 100, and the countdown to the
+/// restart. It lives where it always runs (app.slint, whenever there is an installer), not in InstallerScreen, which is there only
+/// while screen 2 is shown: after Super+D a good install stayed at "installed, about to restart" for good (#2022). It ticks once a
+/// second and only while there is something to count; the old wizard redrew a particle field sixty times a second on machines that
+/// were, as often as not, rendering in software.
+export component InstallClock inherits Rectangle {
+    in-out property <int> step;
+    in property <int> install-progress;
+    in property <string> install-note;
+    in-out property <int> elapsed-s: 0;
+    in-out property <int> restart-in: 10;
+    in-out property <bool> restart-held: false;
+    in-out property <int> settle-s: 0;
+    callback reboot();
+    width: 0px;
+    height: 0px;
+
+    Timer {
+        interval: 1s;
+        running: root.step == 4
+            || (root.step == 5 && !root.restart-held && root.install-note == "" && root.restart-in > 0);
+        triggered => {
+            if root.step == 4 {
+                root.elapsed-s += 1;
+                if root.install-progress >= 100 {
+                    // The name in light is written first (#1989): the Installed screen, and its countdown, begin when the
+                    // name is whole; the light itself brings it to the end within 5 s and 1.2 s more, and this holds
+                    // nobody's restart for longer than 8 s whatever the light does.
+                    root.settle-s += 1;
+                    if !InstallLightState.on || InstallLightState.whole || root.settle-s >= 8 {
+                        root.restart-in = 10;
+                        root.step = 5;
+                    }
+                }
+            } else if root.step == 5 {
+                root.restart-in -= 1;
+                if root.restart-in <= 0 {
+                    root.reboot();
+                }
+            }
+        }
+    }
+}
+
+/// The way back to the installer's screen for a person who left it during an install (#2022): over the other screens while there
+/// is an install to get back to (it runs, or it has ended well and only the restart is left), and never over the installer itself,
+/// the lock, the login or the boot. An install that failed is back on the review, a step of the form, and shows nothing.
+export component InstallReturn inherits Rectangle {
+    in property <bool> installer-mode;
+    in property <bool> installing;
+    in property <int> step;
+    in property <int> screen;
+    in property <int> install-progress;
+    callback open();
+    out property <bool> shown: root.installer-mode && (root.installing || root.step >= 4)
+        && root.screen != 0 && root.screen != 2 && root.screen != 3 && root.screen != 32;
+
+    visible: root.shown;
+    width: label.preferred-width + 2 * Theme.sp-4;
+    height: label.preferred-height + 2 * Theme.sp-2;
+    border-radius: self.height / 2;
+    background: Theme.bg-deep;
+    border-width: 1px;
+    border-color: Theme.text-secondary;
+    accessible-role: button;
+    accessible-label: label.text;
+    accessible-action-default => { root.open(); }
+    label := Text {
+        text: root.step >= 5 ? "Yantrik is installed · back to the installer"
+            : root.step == 4 && root.install-progress >= 100 ? "Yantrik is installed · back to the installer"
+            : "Installing Yantrik OS, " + root.install-progress + "% · back to the installer";
+        color: Theme.text-primary;
+        font-size: Theme.fs-caption;
+    }
+    TouchArea {
+        clicked => { root.open(); }
+    }
+}
+
 export component InstallerScreen inherits Rectangle {
     // See the header for what each number is. `in-out` because the shell publishes the
     // installer on its control surface and an agent moves it the way a person would.
@@ -439,11 +518,12 @@ export component InstallerScreen inherits Rectangle {
     }
 
     // Seconds since Install was pressed, and until the automatic restart.
-    property <int> elapsed-s: 0;
-    property <int> restart-in: 10;
-    property <bool> restart-held: false;
+    // The numbers are the clock's (InstallClock), kept outside of this screen: it is gone from the window when the person leaves it.
+    in-out property <int> elapsed-s: 0;
+    in-out property <int> restart-in: 10;
+    in-out property <bool> restart-held: false;
     // Seconds the installer has said 100 and the Installed screen has not come yet (the light is still writing).
-    property <int> settle-s: 0;
+    in-out property <int> settle-s: 0;
     // Where the Installed screen's words begin, in the window (0: not on that screen): the light and its lines keep above it.
     property <length> words-top: 0px;
 
@@ -470,36 +550,6 @@ export component InstallerScreen inherits Rectangle {
         if root.step < 4 {
             InstallLightState.picture = InstallLightState.empty;
             root.words-top = 0px;
-        }
-    }
-
-    // One clock for the install: the elapsed time, the step to "installed" when the installer
-    // reports 100, and the countdown to the restart. It ticks once a second and only while
-    // there is something to count; the old wizard redrew a particle field sixty times a second
-    // on machines that were, as often as not, rendering in software.
-    Timer {
-        interval: 1s;
-        running: root.step == 4
-            || (root.step == 5 && !root.restart-held && root.install-note == "" && root.restart-in > 0);
-        triggered => {
-            if root.step == 4 {
-                root.elapsed-s += 1;
-                if root.install-progress >= 100 {
-                    // The name in light is written first (#1989): the Installed screen, and its countdown, begin when the
-                    // name is whole; the light itself brings it to the end within 5 s and 1.2 s more, and this holds
-                    // nobody's restart for longer than 8 s whatever the light does.
-                    root.settle-s += 1;
-                    if !InstallLightState.on || InstallLightState.whole || root.settle-s >= 8 {
-                        root.restart-in = 10;
-                        root.step = 5;
-                    }
-                }
-            } else if root.step == 5 {
-                root.restart-in -= 1;
-                if root.restart-in <= 0 {
-                    root.reboot();
-                }
-            }
         }
     }
 

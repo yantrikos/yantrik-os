@@ -24,7 +24,7 @@ import { BootScreen, BootStage } from "boot.slint";
 // is no longer mounted.
 import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind } from "onboarding_first_run.slint";
 export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
-import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement } from "installer.slint";
+import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement, InstallClock, InstallReturn } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
@@ -1429,6 +1429,11 @@ export component App inherits Window {
     in-out property <string> onboard-install-error: "";
     // Set by a finished install the person must read before the restart (wire/installer.rs).
     in-out property <string> onboard-install-note: "";
+    // The install's clock (InstallClock), here and not in the installer's screen: that is only there while screen 2 is shown.
+    in-out property <int> onboard-install-elapsed-s: 0;
+    in-out property <int> onboard-restart-in: 10;
+    in-out property <bool> onboard-restart-held: false;
+    in-out property <int> onboard-install-settle-s: 0;
     in property <string> onboard-install-media-hint: "If the installer is on a USB drive or a disc, take it out once the screen goes dark.";
     in-out property <bool> onboard-installing: false;
 
@@ -1738,6 +1743,18 @@ export component App inherits Window {
             }
         }
 
+        // The install's clock runs whatever screen is shown (#2022): it brings "installed" and the restart.
+        if root.onboard-installer-mode : InstallClock {
+            step <=> root.onboard-phase;
+            install-progress: root.onboard-install-progress;
+            install-note: root.onboard-install-note;
+            elapsed-s <=> root.onboard-install-elapsed-s;
+            restart-in <=> root.onboard-restart-in;
+            restart-held <=> root.onboard-restart-held;
+            settle-s <=> root.onboard-install-settle-s;
+            reboot => { root.onboard-install-reboot(); }
+        }
+
         // The installer (live ISO booted to install): four screens, then the install (#400).
         if current-screen == 2 && root.onboard-installer-mode : InstallerScreen {
             width: 100%; height: 100%;
@@ -1786,6 +1803,10 @@ export component App inherits Window {
             install-status <=> root.onboard-install-status;
             install-error <=> root.onboard-install-error;
             install-note <=> root.onboard-install-note;
+            elapsed-s <=> root.onboard-install-elapsed-s;
+            restart-in <=> root.onboard-restart-in;
+            restart-held <=> root.onboard-restart-held;
+            settle-s <=> root.onboard-install-settle-s;
             media-hint: root.onboard-install-media-hint;
             install-to-disk(username, password, full-name, hostname, keyboard, timezone, disk, encrypt) => {
                 root.onboard-install-to-disk(username, password, full-name, hostname, keyboard, timezone, disk, encrypt);
@@ -3071,6 +3092,21 @@ export component App inherits Window {
         // from every other screen the bar's buttons set a flag that drew nothing. Before the bar
         // and the taskbar, as they were on the desktop: the bars stay clickable above the dim.
         // Not on boot, onboarding, lock or login, where the bar is not drawn either.
+        // The way back to the installer's screen for a person who left it during an install (#2022).
+        InstallReturn {
+            installer-mode: root.onboard-installer-mode;
+            installing: root.onboard-installing;
+            step: root.onboard-phase;
+            screen: root.current-screen;
+            install-progress: root.onboard-install-progress;
+            x: (parent.width - self.width) / 2;
+            y: 40px;
+            open => {
+                root.current-screen = 2;
+                root.navigate(2);
+            }
+        }
+
         if current-screen != 0 && current-screen != 2 && current-screen != 3 && current-screen != 32 : ShellOverlays {
             width: 100%;
             height: parent.height;

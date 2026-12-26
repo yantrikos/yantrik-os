@@ -155,12 +155,21 @@ fn the_installed_screen_waits_for_the_name_and_never_for_more_than_eight_seconds
     // One platform per process: the other test in this file sets it first when it runs first.
     let _ = slint::platform::set_platform(Box::new(P(window.clone())));
     let src = r#"
-        import { InstallerScreen, InstallLightState } from "installer.slint";
+        import { InstallerScreen, InstallClock, InstallLightState } from "installer.slint";
         export { InstallLightState }
         export component Probe inherits Window {
             in-out property <int> step <=> screen.step;
             in-out property <int> progress <=> screen.install-progress;
             screen := InstallerScreen { width: parent.width; height: parent.height; }
+            InstallClock {
+                step <=> screen.step;
+                install-progress: screen.install-progress;
+                install-note: screen.install-note;
+                restart-in <=> screen.restart-in;
+                restart-held <=> screen.restart-held;
+                settle-s <=> screen.settle-s;
+                elapsed-s <=> screen.elapsed-s;
+            }
         }"#;
     let probe = compiled(src, "installer-wait-probe.slint");
     probe.show().unwrap();
@@ -347,4 +356,140 @@ fn nothing_is_written_across_the_title_while_it_glides() {
     slint::platform::update_timers_and_animations();
     let advice = ElementHandle::find_by_element_id(&probe, "InstallerScreen::advice").next().expect("the advice");
     assert!(advice.computed_opacity() > 0.99);
+}
+
+/// The clock that moves "installing" to "installed" and counts down to the restart does not live in the installer's screen (#2022):
+/// that exists only while screen 2 is shown, and after Super+D a good install stayed at "installed, about to restart" for good.
+/// Here there is no screen at all, and the clock does all of it.
+#[test]
+fn the_clock_runs_when_the_installers_screen_is_not_there() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let src = r#"
+        import { InstallClock, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export component Probe inherits Window {
+            in-out property <int> step: 4;
+            in-out property <int> progress: 100;
+            in-out property <string> note;
+            in-out property <bool> held;
+            in-out property <int> restart-in: 10;
+            in-out property <int> reboots: 0;
+            InstallClock {
+                step <=> root.step;
+                install-progress <=> root.progress;
+                install-note <=> root.note;
+                restart-held <=> root.held;
+                restart-in <=> root.restart-in;
+                reboot => { root.reboots += 1; }
+            }
+        }"#;
+    let probe = compiled(src, "installer-clock-probe.slint");
+    probe.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(W, H));
+    let number = |name: &str| match probe.get_property(name).unwrap() {
+        Value::Number(n) => n as i32,
+        v => panic!("{v:?}"),
+    };
+    let wait = |seconds: f32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds);
+        while std::time::Instant::now() < end {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    probe.set_global_property("InstallLightState", "on", Value::Bool(false)).unwrap();
+    // 100 %: the Installed screen comes, and its countdown begins at 10.
+    wait(1.3);
+    assert_eq!(number("step"), 5, "installing becomes installed with no screen to count");
+    assert_eq!(number("restart-in"), 10, "the countdown begins when the step is installed");
+    // Counting down; Wait holds it, and so does a note.
+    wait(1.2);
+    assert!(number("restart-in") < 10, "the countdown runs");
+    probe.set_property("held", Value::Bool(true)).unwrap();
+    let held_at = number("restart-in");
+    wait(1.3);
+    assert_eq!(number("restart-in"), held_at, "Wait holds the restart");
+    assert_eq!(number("reboots"), 0);
+    probe.set_property("held", Value::Bool(false)).unwrap();
+    probe.set_property("note", Value::String("Choose Yantrik OS in the boot menu.".into())).unwrap();
+    wait(1.3);
+    assert_eq!(number("restart-in"), held_at, "a note holds the restart");
+    probe.set_property("note", Value::String("".into())).unwrap();
+    // At the end of it the restart is asked for, once.
+    probe.set_property("restart-in", Value::Number(1.0)).unwrap();
+    wait(1.4);
+    assert_eq!(number("reboots"), 1, "the restart is asked for when the count ends");
+    wait(1.3);
+    assert_eq!(number("reboots"), 1, "and only once");
+}
+
+/// The installer's screen draws the clock's numbers and does not move them: alone, 100 % leaves it on "installing".
+#[test]
+fn the_installers_screen_alone_moves_nothing() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let src = r#"
+        import { InstallerScreen, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export component Probe inherits Window {
+            in-out property <int> step <=> screen.step;
+            in-out property <int> progress <=> screen.install-progress;
+            screen := InstallerScreen { width: parent.width; height: parent.height; }
+        }"#;
+    let probe = compiled(src, "installer-alone-probe.slint");
+    probe.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(W, H));
+    probe.set_global_property("InstallLightState", "on", Value::Bool(false)).unwrap();
+    probe.set_property("step", Value::Number(4.0)).unwrap();
+    probe.set_property("progress", Value::Number(100.0)).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(2300);
+    while std::time::Instant::now() < end {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(probe.get_property("step").unwrap(), Value::Number(4.0), "the clock is not in the screen");
+}
+
+/// A person who left the installer's screen during an install gets back to it (#2022): a pill over the other screens, only while
+/// there is an install to get back to, and never over the lock, the login, the boot or the installer itself.
+#[test]
+fn a_way_back_to_the_installer_is_there_while_it_installs_and_only_then() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let src = r#"
+        import { InstallReturn } from "installer.slint";
+        export component Probe inherits Window {
+            in-out property <bool> installer-mode: true;
+            in-out property <bool> installing: true;
+            in-out property <int> step: 4;
+            in-out property <int> screen: 1;
+            in-out property <int> progress: 38;
+            in-out property <int> opened: 0;
+            r := InstallReturn {
+                installer-mode: root.installer-mode; installing: root.installing; step: root.step;
+                screen: root.screen; install-progress: root.progress;
+                open => { root.opened += 1; }
+            }
+            out property <bool> shown <=> r.shown;
+        }"#;
+    let probe = compiled(src, "installer-return-probe.slint");
+    let shown = |p: &ComponentInstance| p.get_property("shown").unwrap() == Value::Bool(true);
+    assert!(shown(&probe), "installing, on the desktop");
+    probe.set_property("installing", Value::Bool(false)).unwrap();
+    assert!(shown(&probe), "installed (step 4 or 5), not yet restarted");
+    probe.set_property("step", Value::Number(5.0)).unwrap();
+    assert!(shown(&probe));
+    for screen in [2, 3, 32, 0] {
+        probe.set_property("screen", Value::Number(screen as f64)).unwrap();
+        assert!(!shown(&probe), "not over screen {screen}");
+    }
+    probe.set_property("screen", Value::Number(7.0)).unwrap();
+    assert!(shown(&probe), "over Settings as well");
+    // Nothing to get back to: the form, an install that failed (back on the review), or no installer at all.
+    probe.set_property("step", Value::Number(3.0)).unwrap();
+    assert!(!shown(&probe), "the form is no install");
+    probe.set_property("step", Value::Number(5.0)).unwrap();
+    probe.set_property("installer-mode", Value::Bool(false)).unwrap();
+    assert!(!shown(&probe), "an installed machine has no installer to return to");
 }
