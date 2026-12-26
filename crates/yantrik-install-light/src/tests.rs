@@ -330,8 +330,12 @@ fn the_names_glide_is_the_crates_and_none_with_reduce_motion() {
     assert!(w.contains("glide::millis(reduced)"), "the shell does not decide the time");
     let light = slint("components/installer_light.slint");
     assert!(light.contains("in-out property <int> glide-ms"));
-    assert_eq!(light.matches("duration: InstallLightState.glide-ms * 1ms;").count(), 2, "the picture and the lines glide together");
-    assert!(light.contains("easing: ease-in-out;"));
+    assert_eq!(light.matches("duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;").count(), 2, "the picture and the lines glide together");
+    assert!(light.contains("easing: Motion.glide-ease;"));
+    // The tokens hold the crate's numbers.
+    let tokens = std::fs::read_to_string(format!("{}/../yantrik-design-tokens/slint/theme.slint", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(tokens.contains(&format!("<duration> glide: {}ms;", crate::glide::millis(false))));
+    assert!(tokens.contains("<easing> glide-ease: cubic-bezier(0.42, 0, 0.58, 1);"));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //
 // A screen reader is given one thing, `spoken`, which changes only each tenth of the way. The picture and the lines carry
 // no accessible role: the line changes every second and would be read out at every change.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 
 // What the shell's thread hands the screen (wire/installer_light.rs): the picture, what follows the percentage on the second
 // line, and the one text a screen reader is told. `on` is set only when the first picture is on the screen, and goes off when
@@ -61,8 +61,8 @@ export component InstallLight inherits Rectangle {
         image-fit: cover;
         accessible-role: none;
         animate y, height {
-            duration: InstallLightState.glide-ms * 1ms;
-            easing: ease-in-out;
+            duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;
+            easing: Motion.glide-ease;
         }
     }
 
@@ -73,8 +73,8 @@ export component InstallLight inherits Rectangle {
         height: self.preferred-height;
         spacing: Theme.sp-1;
         animate y {
-            duration: InstallLightState.glide-ms * 1ms;
-            easing: ease-in-out;
+            duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;
+            easing: Motion.glide-ease;
         }
         Text {
             text: InstallLightState.done && root.progress >= 100 ? "Welcome. Your computer is ready." : "Making this computer yours";
