@@ -431,6 +431,69 @@ load_env() {
         self.assertEqual(self.builds, 0)
         self.assertTrue(self.marker().exists())
 
+    def test_recovery_with_damaged_grubenv(self):
+        for damage in ("missing", "empty", "bad", "link"):
+            with self.subTest(damage=damage):
+                self.u.apply(QUIET)
+                self.choose_previous()
+                self.u.env.unlink()
+                target = self.root / "other"
+                put(target, b"do not change")
+                if damage == "link":
+                    self.u.env.symlink_to(target)
+                elif damage != "missing":
+                    put(self.u.env, b"" if damage == "empty" else b"damaged")
+                self.u.apply(QUIET, finish_only=True)
+                self.assertEqual(target.read_bytes(), b"do not change")
+                self.assertEqual(self.u.env.is_symlink(), damage == "link")
+                self.assertEqual(self.u.env.exists(), damage != "missing")
+                self.u.env.unlink(missing_ok=True)
+                REAL("grub-editenv", self.u.env, "create")
+                self.original()
+                self.marker().unlink()
+
+    def test_failed_builder_is_remembered(self):
+        with patch.object(self, "archive", side_effect=subprocess.CalledProcessError(1, "mkinitramfs")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            self.u.apply(QUIET)
+        self.u.apply(QUIET)
+        self.assertEqual(self.builds, 1)
+        self.original()
+
+    def test_starting_system_is_retryable(self):
+        self.u.apply(QUIET)
+        self.u.boot_id = "later"
+        def starting(name, *args):
+            if name == "systemctl":
+                raise subprocess.CalledProcessError(3, name)
+            return self.command(name, *args)
+        with patch.object(q, "run", starting), self.assertRaisesRegex(q.Skip, q.BUSY):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(self.u.custom.exists())
+        self.u.apply(QUIET, finish_only=True)
+        self.assertFalse(self.u.work.exists())
+
+    def test_notice_only_once_after_a_week(self):
+        session = (HERE / "yantrik-session").read_text()
+        start = session.index("quiet_start_notice()")
+        function = session[start:session.index("\n}", start) + 2]
+        self.u.work.mkdir()
+        program = function + """
+yos() { echo "$2"; }
+stat() { echo 100; }
+date() { echo "$now"; }
+now=604899
+quiet_start_notice "$1"
+echo week
+now=604900
+quiet_start_notice "$1"
+quiet_start_notice "$1"
+"""
+        result = subprocess.check_output(["sh", "-c", program, "test", self.u.work], text=True,
+                                         env=dict(PATH=os.environ["PATH"], XDG_STATE_HOME=str(self.root)))
+        self.assertEqual(len(result.splitlines()), 2)
+        self.assertTrue(result.startswith("week\nThis computer still starts with its older kernel."))
+
     def test_cut_while_rebuilding_for_another_kernel(self):
         for checkpoint in ("restore-image", "record-rebuild", "arm-rebuild"):
             def cut(name):

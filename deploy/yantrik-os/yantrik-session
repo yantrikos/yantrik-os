@@ -152,13 +152,34 @@ fi
 # "Restore pages?" (#1504). The unit sends SIGTERM to this script alone (KillMode=mixed); it asks the
 # browser to close and waits (yantrik-shell quit-apps), and only then stops the compositor.
 #
+# A week with the recovery entry still installed merits one notice per
+# trial. The session can stat the directory without reading root's files.
+quiet_start_notice() {
+  [ -d "$1" ] && [ ! -L "$1" ] || return 0
+  born=$(stat -c %W "$1") || return 0
+  [ "$born" -gt 0 ] || born=$(stat -c %Y "$1") || return 0
+  [ "$(( $(date +%s) - born ))" -ge 604800 ] || return 0
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/yantrik"
+  mkdir -p "$state" || return 0
+  mark="$state/older-start-$born"
+  mkdir "$mark" 2>/dev/null || return 0
+  yos notify "This computer still starts with its older kernel. Finish pending updates and restart. If this continues, contact support." \
+    || rmdir "$mark"
+}
+
 # An update that was installed while windows were open did not restart this session (#1676). This is
 # the first start of it, so it is where the new build is checked: `verify-pending` rolls back to the
 # backup the install took if the shell does not answer. It also restarts a Yantrik Mind that still runs the code
 # of the build before (`mind-front-changed`, also left by --no-restart). Neither: it does nothing.
 # A trial disk password screen also waits for this login to confirm which entry started.
 if { [ -f /opt/yantrik/update-state/restart-waiting ] || [ -d /boot/.yantrik-quiet ] || [ -f /opt/yantrik/update-state/mind-front-changed ]; } && [ -x /opt/yantrik/bin/yantrik-update ]; then
-  ( sudo -n /opt/yantrik/bin/yantrik-update verify-pending </dev/null >/dev/null 2>&1 & ) || true
+  (
+    sudo -n /opt/yantrik/bin/yantrik-update verify-pending || true
+    if [ -d /boot/.yantrik-quiet ]; then
+      sleep 30
+      quiet_start_notice /boot/.yantrik-quiet
+    fi
+  ) </dev/null >/dev/null 2>&1 &
 fi
 
 # session-tail begin (the selftest runs this section against a fake compositor)

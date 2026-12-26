@@ -158,6 +158,13 @@ def verify(image, size, quiet, tmp):
         require(not p.is_symlink() and p.read_bytes() == quiet and stat.S_IMODE(p.stat().st_mode) == 0o755, FAILED)
 
 
+def confirm_start():
+    try:
+        run("systemctl", "is-active", "--quiet", "multi-user.target")
+    except subprocess.CalledProcessError:
+        raise Skip(BUSY)
+
+
 def first_entry(menu):
     first = re.search(r"^(?:submenu|menuentry) .*$", menu, re.M)
     require(first and first[0].startswith("menuentry ") and first[0].endswith("{"))
@@ -267,7 +274,14 @@ class Update:
 
     def one_shot(self, token, arm):
         selector = trial_id(token)
-        before = self.selection()
+        try:
+            before = self.selection()
+        except (Skip, OSError, subprocess.SubprocessError, ValueError):
+            if arm:
+                raise
+            # A missing or malformed block cannot select a valid trial.
+            # Retiring the menu removes the only use of our private ID.
+            return
         if arm:
             require(not before, BUSY)
         elif before != selector:
@@ -361,7 +375,8 @@ class Update:
                     (conf / name).parent.mkdir(exist_ok=True)
                     install(conf / name, quiet, 0o755)
                 image = stage / "new"
-                run("mkinitramfs", "-d", conf, "-o", image, self.kernel)
+                with self.remember_errors(self.kernel, quiet_hash):
+                    run("mkinitramfs", "-d", conf, "-o", image, self.kernel)
                 image.chmod(stat.S_IMODE(self.image.stat().st_mode))
                 step("build")
                 with self.remember_errors(self.kernel, quiet_hash):
@@ -431,7 +446,7 @@ class Update:
                 if (self.boot_id == record["boot"] or self.kernel != kernel or
                         state["token"] in (self.root / "proc/cmdline").read_text().split()):
                     return False
-                run("systemctl", "is-active", "--quiet", "multi-user.target")
+                confirm_start()
                 return True
 
         size = dest.stat().st_size
@@ -487,7 +502,7 @@ class Update:
                 return ""
             if not all((self.boot / (p + kernel)).is_file() for p in ("vmlinuz-", "initrd.img-")):
                 return ""
-            run("systemctl", "is-active", "--quiet", "multi-user.target")
+            confirm_start()
             result = "The new disk password screen started successfully."
         # Never remove a custom menu somebody else put there. A cut after
         # unlinking ours still leaves a complete generated menu and image.
@@ -523,6 +538,9 @@ if __name__ == "__main__":
         result = main()
         if result:
             print(result)
-    except (Skip, OSError, subprocess.SubprocessError, ValueError, KeyError):
+    except Skip as error:
+        # A session may retry transient conditions after releasing the locks.
+        sys.exit(75 if str(error) == BUSY else 1)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         # The updater can retry a deferred undo after the desktop rollback.
         sys.exit(1)
