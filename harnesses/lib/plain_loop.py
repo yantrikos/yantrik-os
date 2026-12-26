@@ -80,7 +80,8 @@ CUT_MARKER = "… (cut: "
 MAX_REPLY_CHARS = 200_000     # the words of one reply
 MAX_ARGS_CHARS = 100_000      # the arguments of one tool call
 MAX_LINE = 1 << 20            # one line of the stream
-MAX_THOUGHT_CHARS = 8_000     # what is kept of the thinking before one step: its end, where it says what to do and why
+MAX_THOUGHT_CHARS = 8_000     # what is kept of the thinking before one step, as it is sent: its end, with what to do and why
+THOUGHTS_SHARE = 0.25         # of a full history, what all the kept thinking may take from the results
 MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
 # No tool of the desktop takes arguments nested deeper than this; a deeper one is a model gone wrong.
 MAX_DEPTH = 24
@@ -135,6 +136,7 @@ class TooLong(ProviderError):
 
 class Busy(ProviderError):
     """The server may answer if it is asked again in a moment."""
+    broke = False       # it failed on the request (500), rather than being busy
 
 
 def capped(name: str, text: str, cap: int = TOOL_RESULT_CAP) -> str:
@@ -170,6 +172,14 @@ def _accrete(current: str, fragment: str) -> str:
         return current
     return current + fragment
 
+
+
+def _end_of(thought: str, room: int = MAX_THOUGHT_CHARS) -> str:
+    """The end of it that takes at most `room` characters as it is sent, where a letter outside ASCII takes six."""
+    kept = thought[-room:]
+    while kept and len(json.dumps(kept)) - 2 > room:
+        kept = kept[len(kept) - len(kept) * room // len(json.dumps(kept)):]
+    return kept
 
 
 def _too_deep(value: Any, limit: int = MAX_DEPTH) -> bool:
@@ -267,6 +277,7 @@ class PlainLoop(Handler):
     def reset(self) -> None:
         self.messages = []
         self.budget = HISTORY_BUDGET_CHARS
+        self._thoughts_refused = False
 
     def close(self) -> None:
         """The conversation is over: its bridge to the desktop's tools goes with it."""
@@ -475,20 +486,28 @@ class PlainLoop(Handler):
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
-        waits, whole, before = list(WAITS), self.budget, None
+        waits, whole, before, without = list(WAITS), self.budget, None, False
         for left in range(SHRINKS + len(WAITS), -1, -1):
             try:
-                return self._stream(turn, schemas, tool_choice)
-            except Busy:
+                answered = self._stream(turn, schemas, tool_choice)
+                if without:
+                    self._thought, self._thoughts_refused = "", True
+                return answered
+            except Busy as busy:
                 if not waits or turn.cancelled.wait(waits.pop(0)):
                     raise
+                if not waits and busy.broke:
+                    # The last try: a server can also break on the thinking it was sent back.
+                    without = self._forget_thoughts(self.history)
             except TooLong:
                 messages = self.history
                 weighed = sum(len(json.dumps(m)) for m in messages)
                 before = copy.deepcopy(messages) if before is None else before
                 self.budget = max(LEAST_BUDGET_CHARS, int(min(self.budget, weighed) * SHRINK))
                 self._trim(messages)
-                if not left or sum(len(json.dumps(m)) for m in messages) >= weighed:
+                smaller = sum(len(json.dumps(m)) for m in messages) < weighed
+                # When nothing else gave way, the thinking does, the newest too.
+                if not left or not (smaller or self._forget_thoughts(messages)):
                     self.budget, messages[:] = whole, before        # it was not the history: the chat keeps its memory
                     raise
                 self.log("the model holds less than it was sent; the history is kept under %d characters now" % self.budget)
@@ -515,12 +534,17 @@ class PlainLoop(Handler):
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
             if exc.code in (400, 422) and self._forget_thoughts(self.history):
-                # Not every provider takes its model's thinking back. This chat goes on without it.
-                self._thoughts_refused = True
-                self.log("the model's provider does not take its thinking back; asked again without it")
-                return self._stream(turn, schemas, tool_choice)
+                if turn.cancelled.is_set():
+                    return "", []
+                # Not every provider takes its model's thinking back. If that was it, this chat goes on without.
+                self.log("asked again without the model's own thinking")
+                answered = self._stream(turn, schemas, tool_choice)
+                self._thought, self._thoughts_refused = "", True
+                return answered
             if exc.code in BUSY and not self._told_why:
-                raise Busy(sentence) from None
+                busy = Busy(sentence)
+                busy.broke = exc.code == 500
+                raise busy from None
             raise ProviderError(sentence) from None
         except urllib.error.URLError as exc:
             raise ProviderError(redact(
@@ -632,6 +656,7 @@ class PlainLoop(Handler):
 
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
+            self._forget_thoughts(self.history)         # they were another model's
         self._answered_by = model
         if usage is not None:
             turn.usage(model=model, input_tokens=_tokens(usage.get("prompt_tokens")),
@@ -661,7 +686,7 @@ class PlainLoop(Handler):
                       + "(the reply was %s, so what it asked for was not done. Ask again.)" % cut)
         if calls and self.keeps_thoughts and not self._thoughts_refused:
             # Whole before it is redacted: a key can come in two pieces.
-            self._thought = redact("".join(thoughts), self.config.secrets)[-MAX_THOUGHT_CHARS:]
+            self._thought = _end_of(redact("".join(thoughts), self.config.secrets))
         return content, calls
 
     def _http_sentence(self, exc: urllib.error.HTTPError) -> str:
@@ -741,6 +766,15 @@ class PlainLoop(Handler):
                 break
             end = next((i for i in range(1, start + 1) if messages[i].get("role") == "user"), start)
             del messages[:end]
+
+        # The kept thinking, oldest first, down to its share: it never takes the room of the results it was about.
+        if size() > self.budget:
+            thinking = [m for m in messages if m.get("reasoning_content")]
+            taken = sum(len(json.dumps(m["reasoning_content"])) for m in thinking)
+            for m in thinking:
+                if taken <= self.budget * THOUGHTS_SHARE:
+                    break
+                taken -= len(json.dumps(m.pop("reasoning_content")))
 
         # Any change near the start makes the model read the whole request again, so one cut makes room for several steps
         # (#1956: at the limit nearly every step was read from its beginning). Whatever the budget is by now, and for whole

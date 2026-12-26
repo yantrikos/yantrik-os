@@ -647,11 +647,81 @@ class OwnThoughts(unittest.TestCase):
         loop.answer(recording_turn("fix it")[0])
         self.assertEqual([self.thoughts(r) for r in opener.requests], [[], ["why"], [None], [None, None]])
 
-    def test_a_refusal_for_another_reason_is_still_told(self):
-        opener, loop = self.make([self.step(["why"]), (400, b"no such model"), (400, b"no such model")])
+    def test_a_refusal_for_another_reason_is_still_told_and_teaches_nothing(self):
+        opener, loop = self.make([self.step(["why"]), (400, b"bad image"), (400, b"bad image"), self.step(["and then"], 1), text_frames("done")])
         with self.assertRaises(ProviderError):
             loop.answer(recording_turn("fix it")[0])
         self.assertEqual(len(opener.requests), 3)
+        loop.answer(recording_turn("again")[0])
+        self.assertIn("and then", self.thoughts(opener.requests[4]))
+
+    def test_a_new_chat_tries_again(self):
+        opener, loop = self.make([self.step(["why"]), (400, b"no"), text_frames("done"), self.step(["and then"], 1), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        loop.reset()
+        loop.answer(recording_turn("another")[0])
+        self.assertEqual(self.thoughts(opener.requests[4]), ["and then"])
+
+    def test_stopped_meanwhile_it_is_not_asked_again(self):
+        turn = recording_turn("fix it")[0]
+        opener, loop = self.make([self.step(["why"]), (400, b"no"), text_frames("done")])
+        plain, seen = opener.__call__, []
+
+        def stop_at_the_second(request, timeout=None):
+            seen.append(1)
+            if len(seen) == 2:
+                turn.cancelled.set()
+            return plain(request, timeout)
+        loop._open = stop_at_the_second
+        loop.answer(turn)
+        self.assertEqual(len(seen), 2)
+
+    def test_a_server_that_breaks_on_it_gets_its_last_try_without(self):
+        with mock.patch.object(plain_loop, "WAITS", (0, 0)):
+            opener, loop = self.make([self.step(["why"]), (500, b"x"), (500, b"x"), self.step(["and then"], 1), text_frames("done")])
+            loop.answer(recording_turn("fix it")[0])
+        self.assertEqual([self.thoughts(r) for r in opener.requests], [[], ["why"], ["why"], [None], [None, None]])
+
+    def test_another_model_does_not_get_it(self):
+        def by(model, frames):
+            return [f if f == DONE else "data: " + json.dumps(dict(json.loads(f[6:]), model=model)) + "\n\n" for f in frames]
+        opener, loop = self.make([by("home", self.step(["the first"])), by("cloud", self.step(["the second"], 1)), by("cloud", text_frames("done"))])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(self.thoughts(opener.requests[2]), [None, "the second"])
+
+    def test_it_does_not_take_the_room_of_the_results(self):
+        def after(thought):
+            opener, loop = self.make([])
+            messages = [{"role": "user", "content": "fix it"}]
+            for i in range(13):
+                call = {"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "function": {"name": "run_command", "arguments": "{}"}}]}
+                if thought:
+                    call["reasoning_content"] = plain_loop._end_of(thought)
+                messages += [call, {"role": "tool", "tool_call_id": str(i), "name": "run_command", "content": "x" * 5900}]
+                loop._trim(messages)
+            self.assertTrue(paired(messages))
+            return sum(m["role"] == "tool" for m in messages), sum(len(m["content"]) == 5900 for m in messages if m["role"] == "tool")
+        steps, whole = after("")
+        for thought in ("a" * 2000, "a" * 8000, "\u0915" * 3000, "\u0915" * 8000):
+            some, left = after(thought)
+            self.assertEqual(some, steps)
+            self.assertGreaterEqual(left, whole * 0.7)
+
+    def test_its_length_is_what_it_takes_when_sent(self):
+        for text in ("a" * 9000, "\u0915" * 9000, "a\u0915\U0001f600\n" * 3000):
+            kept = plain_loop._end_of(text + "so run make")
+            self.assertTrue(kept.endswith("so run make"))
+            self.assertLessEqual(len(json.dumps(kept)) - 2, plain_loop.MAX_THOUGHT_CHARS)
+            self.assertGreater(len(json.dumps(kept)), plain_loop.MAX_THOUGHT_CHARS * 0.9)
+
+    def test_a_model_that_holds_little_still_gets_an_answer(self):
+        # A long one never leaves; a short one goes when nothing else gives way.
+        for thought, refused, sent in (("x" * 8000, [], [[], [None]]),
+                                       ("x" * 1000, [(400, b"the prompt is too long")], [[], ["x" * 1000], [None]])):
+            opener, loop = self.make([self.step([thought])] + refused + [text_frames("done")])
+            loop.budget = plain_loop.LEAST_BUDGET_CHARS
+            loop.answer(recording_turn("fix it")[0])
+            self.assertEqual([self.thoughts(r) for r in opener.requests], sent)
 
     def test_other_loops_are_as_they_were(self):
         class Loop(self.Keeps):
