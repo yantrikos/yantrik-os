@@ -168,6 +168,7 @@ impl Accounts for Provider {
             reasoning: Reasoning::None,
             efforts: vec![],
             provider: "script".into(),
+            provider_type: "custom".into(),
             tight: false,
         })
     }
