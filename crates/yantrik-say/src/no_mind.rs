@@ -43,14 +43,20 @@ impl Mind {
     /// From the facts the shell has. "None set up" is said only when the built-in is the one answering (a mind attached beside it
     /// answers for itself), nothing is there to think with, and no provider was removed (that is a loss, not a beginning).
     pub fn of(builtin_answering: bool, has_something_to_think_with: bool, removed: bool) -> Mind {
-        Mind::from_fact(has_something_to_think_with)
+        if !builtin_answering || has_something_to_think_with {
+            Mind::SetUp
+        } else if removed {
+            Mind::Removed
+        } else {
+            Mind::NoneSetUp
+        }
     }
 }
 
 /// Whether the button that opens the chooser of minds is offered. On the live system screen 2 is the disk installer, not a chooser:
 /// the sentence is still said, with no button.
 pub fn button_offered(live_installer: bool) -> bool {
-    true
+    !live_installer
 }
 
 /// What the reply's place shows for a sentence the desktop does not do itself: `Some` only while no mind is set up.

@@ -22,7 +22,10 @@ pub(crate) const PATTERNS: &[&str] = &[
     "show [me] what is in [my|the] {f} [folder]",
     "what's in [my|the] {f} [folder]",
     "what is in [my|the] {f} [folder]",
-    "show [me] [my|the] {f} [folder]",
+    // "show the desktop" is a window gesture: a folder needs "my", "folder", "files in" or "what's in".
+    "show [me] my {f} [folder]",
+    "show [me] [the] {f} folder",
+    "show [me] [the] files in [my|the] {f} [folder]",
     "open [my|the] {f} [folder]",
 ];
 

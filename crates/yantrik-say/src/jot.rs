@@ -75,6 +75,11 @@ fn make(title: &str, items: &[String], world: &dyn World) -> Answer {
         }
         return Answer::Tell(format!("There is already a note called \u{201c}{title}\u{201d}.\nSay \u{201c}open the note {title}\u{201d} to see it."));
     }
+    // One thing with no comma may be a request ("Poem with three verses", "Meeting with dana"): with a mind it is the mind's to read;
+    // without one, the note is made with that one line.
+    if items.len() == 1 && world.a_mind_can_think() {
+        return Answer::NotMine;
+    }
     let body: String = items.iter().map(|i| format!("- {i}\n")).collect();
     let mut args = json!({ "title": title });
     if !body.is_empty() {

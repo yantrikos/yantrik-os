@@ -117,6 +117,12 @@ pub fn note_title(text: &str) -> bool {
 /// there was a comma ("milk, eggs and bread" is three; "salt and pepper" is one). Each is a plain item ([`list_item`]: lower case, no
 /// name, no time, nothing pointed at); a single "and" inside one item is allowed when no comma was said. `None` when anything is not.
 pub fn note_items(text: &str) -> Option<Vec<String>> {
+    // A comma between two digits is a thousands mark or a decimal comma, not a separator: "1,200" is one number. Such a sentence is
+    // not read here at all.
+    let bytes = text.as_bytes();
+    if (1..bytes.len().saturating_sub(1)).any(|i| bytes[i] == b',' && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit()) {
+        return None;
+    }
     let parts: Vec<&str> = text.split(',').map(str::trim).collect();
     if parts.iter().any(|p| p.is_empty()) {
         return None;

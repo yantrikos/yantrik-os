@@ -20,6 +20,10 @@ pub fn plain(step: &Step, raw: &str) -> String {
         let name = step.args["name"].as_str().unwrap_or(step.app);
         crate::lane::app_label(name)
     };
+    if r.contains(NOT_SAVED) && (step.app, step.action) == ("notes", "new_note") {
+        let title = step.args["title"].as_str().unwrap_or("that note");
+        return format!("I could not save {title}. It is open in Notes, not yet on the disk.");
+    }
     if r.contains(NOT_SAVED) {
         return "It is in the note, but could not be saved.".into();
     }

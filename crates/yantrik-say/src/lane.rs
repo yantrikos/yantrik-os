@@ -279,10 +279,11 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
     rx.recv_timeout(budget).unwrap_or(Verdict::ToMind)
 }
 
-/// Whether a step that went through is also saved: an append is "added" only when Notes answers `matches_disk: true`
+/// Whether a step that went through is also saved: an append or a new note is "done" only when Notes answers `matches_disk: true`
 /// (the file holds the text). Any other step has nothing to say about it.
 pub fn saved(step: &Step, reply: &serde_json::Value) -> bool {
-    if (step.app, step.action) != ("notes", "append") {
+    // An append is "added", and a new note "made", only when the file holds it.
+    if !matches!((step.app, step.action), ("notes", "append" | "new_note")) {
         return true;
     }
     let answer = reply.get("result").filter(|r| r.is_object()).unwrap_or(reply);
