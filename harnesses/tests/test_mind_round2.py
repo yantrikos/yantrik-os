@@ -591,6 +591,7 @@ class OwnThoughts(unittest.TestCase):
 
     class Keeps(PlainLoop):
         keeps_thoughts = True
+        trim_headroom = yantrik_mind.MindFront.trim_headroom
 
         def _system(self):
             return "SYS"
@@ -706,6 +707,18 @@ class OwnThoughts(unittest.TestCase):
             some, left = after(thought)
             self.assertEqual(some, steps)
             self.assertGreaterEqual(left, whole * 0.7)
+
+    def test_it_is_cut_seldom(self):
+        loop, messages, last, changed = self.make([])[1], [{"role": "user", "content": "fix it"}], [], 0
+        for i in range(160):
+            messages += [{"role": "assistant", "content": "", "reasoning_content": "t" * 2000,
+                          "tool_calls": [{"id": str(i), "function": {"name": "run_command", "arguments": "{}"}}]},
+                         {"role": "tool", "tool_call_id": str(i), "name": "run_command", "content": "x" * 180}]
+            loop._trim(messages)
+            now = [json.dumps(m) for m in messages]
+            changed += now[:len(last)] != last
+            last = now
+        self.assertLess(changed, 20, "half as often as when only the share itself is freed")
 
     def test_its_length_is_what_it_takes_when_sent(self):
         for text in ("a" * 9000, "\u0915" * 9000, "a\u0915\U0001f600\n" * 3000):

@@ -656,7 +656,8 @@ class PlainLoop(Handler):
 
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
-            self._forget_thoughts(self.history)         # they were another model's
+            self._forget_thoughts(self.history)         # they were another model's, and so was a refusal of them
+            self._thoughts_refused = False
         self._answered_by = model
         if usage is not None:
             turn.usage(model=model, input_tokens=_tokens(usage.get("prompt_tokens")),
@@ -767,14 +768,16 @@ class PlainLoop(Handler):
             end = next((i for i in range(1, start + 1) if messages[i].get("role") == "user"), start)
             del messages[:end]
 
-        # The kept thinking, oldest first, down to its share: it never takes the room of the results it was about.
+        # The kept thinking, oldest first: it never takes the room of the results it was about. Over its share it goes down
+        # to half of that, for the reason below.
         if size() > self.budget:
             thinking = [m for m in messages if m.get("reasoning_content")]
             taken = sum(len(json.dumps(m["reasoning_content"])) for m in thinking)
-            for m in thinking:
-                if taken <= self.budget * THOUGHTS_SHARE:
-                    break
-                taken -= len(json.dumps(m.pop("reasoning_content")))
+            if taken > self.budget * THOUGHTS_SHARE:
+                for m in thinking:
+                    if taken <= self.budget * THOUGHTS_SHARE / 2:
+                        break
+                    taken -= len(json.dumps(m.pop("reasoning_content")))
 
         # Any change near the start makes the model read the whole request again, so one cut makes room for several steps
         # (#1956: at the limit nearly every step was read from its beginning). Whatever the budget is by now, and for whole
