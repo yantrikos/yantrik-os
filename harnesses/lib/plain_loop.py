@@ -219,7 +219,8 @@ class PlainLoop(Handler):
     concurrent = False
     # What the log lines and the User-Agent call this loop's harness.
     label = "plain"
-    trim_headroom = 0
+    # The share of the budget a cut in a long turn also frees, so that the next few requests only add to what was sent.
+    trim_headroom = 0.0
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -714,15 +715,13 @@ class PlainLoop(Handler):
             end = next((i for i in range(1, start + 1) if messages[i].get("role") == "user"), start)
             del messages[:end]
 
+        # Any change near the start makes the model read the whole request again, so one cut makes room for several steps
+        # (#1956: at the limit nearly every step was read from its beginning). Whatever the budget is by now, and for whole
+        # exchanges too: the longest turns are the ones a model's own limit has shrunk, and are made of small results.
+        target = int(self.budget * (1 - self.trim_headroom)) if size() > self.budget else self.budget
+
         # 2. This turn's old tool results, shortened in place.
         if size() > self.budget:
-            # Editing an early result can invalidate almost the entire cached prompt.
-            # When a full-size history overflows, optionally shorten several old results
-            # together. Never drop an extra turn or exchange to make that space, and
-            # keep all the evidence we can when the provider already made us shrink.
-            target = self.budget
-            if self.budget == HISTORY_BUDGET_CHARS:
-                target -= self.trim_headroom
             exchanges = self._exchanges(messages, current())
             for first, last in exchanges[:-1]:
                 for m in messages[first + 1:last]:
@@ -732,7 +731,7 @@ class PlainLoop(Handler):
                     return
 
         # 3. This turn's old exchanges, whole, but the last.
-        while size() > self.budget:
+        while size() > target:
             exchanges = self._exchanges(messages, current())
             if len(exchanges) < 2:
                 break

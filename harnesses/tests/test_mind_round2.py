@@ -516,7 +516,7 @@ class LoopCases:
 
 
 class MindHistory(unittest.TestCase):
-    def replay(self, kind, count=32, budget=HISTORY_BUDGET_CHARS):
+    def replay(self, kind, count=32, budget=HISTORY_BUDGET_CHARS, result=3900):
         loop = kind(Config(), Tools(), log=lambda m: None)
         loop.budget = budget
         refused = "REFUSED: " + "the desktop declined " * 24
@@ -525,34 +525,41 @@ class MindHistory(unittest.TestCase):
         for i in range(count):
             call_id = str(i)
             messages.extend([
-                {"role": "assistant", "tool_calls": [{"id": call_id}], "content": ""},
+                {"role": "assistant", "tool_calls": [{"id": call_id, "function": {"name": "run_command", "arguments": "{}"}}], "content": ""},
                 {"role": "tool", "tool_call_id": call_id, "name": "run_command",
-                 "content": refused if i == 0 else "line %d " % i + "x" * 3900},
+                 "content": refused if i == 0 else "line %d " % i + "x" * result},
             ])
             latest = messages[-1]["content"]
             loop._trim(messages)
             self.assertEqual(messages[0]["content"], "fix the build")
-            self.assertEqual(messages[2]["content"], refused)
+            # The no itself, or once its exchange is gone the line beside the request that keeps it.
+            self.assertTrue(messages[2]["content"] == refused or messages[1]["content"].startswith(plain_loop.STILL_NO))
             self.assertEqual(messages[-1]["content"], latest)
             self.assertTrue(paired(messages))
             self.assertEqual(loop.budget, budget)
             snapshots.append([m["content"] for m in messages])
         return snapshots
 
-    def test_more_unchanged_prefixes_after_the_first_full_request(self):
-        before = self.replay(PlainLoop)
-        after = self.replay(yantrik_mind.MindFront)
+    def fewer_rewrites(self, **how):
+        before = self.replay(PlainLoop, **how)
+        after = self.replay(yantrik_mind.MindFront, **how)
 
         def rewrites(trace):
             return [i for i in range(1, len(trace)) if trace[i][:-2] != trace[i - 1]]
 
         first = rewrites(before)[0]
-        self.assertEqual(after[:first], before[:first])
+        self.assertEqual(after[:first], before[:first], "nothing is cut before the budget is reached")
         self.assertEqual(rewrites(after)[0], first)
         self.assertLess(len(rewrites(after)), len(rewrites(before)) / 2)
 
-    def test_small_contexts_keep_their_evidence(self):
-        self.assertEqual(self.replay(PlainLoop, 10, 16000), self.replay(yantrik_mind.MindFront, 10, 16000))
+    def test_more_unchanged_prefixes_after_the_first_full_request(self):
+        self.fewer_rewrites()
+
+    def test_the_same_when_the_model_holds_less(self):
+        self.fewer_rewrites(budget=41726)
+
+    def test_the_same_when_every_result_is_too_small_to_shorten(self):
+        self.fewer_rewrites(count=160, budget=20000, result=180)
 
 
 class PlainLoopCases(LoopCases, unittest.TestCase):
