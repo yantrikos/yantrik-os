@@ -147,7 +147,7 @@ jobs:
       - name: Clippy
         run: |
           set -o pipefail
-          if .github/heavy-build.sh cargo clippy --workspace --locked -- --cap-lints warn 2>&1 | tee "$RUNNER_TEMP/clippy.log"; then
+          if .github/heavy-build.sh cargo clippy --color never --workspace --locked -- --cap-lints warn 2>&1 | tee "$RUNNER_TEMP/clippy.log"; then
             exit 0
           fi
           if grep -qE '^error(\[E[0-9]+\])?: ' "$RUNNER_TEMP/clippy.log" && ! grep -qE 'signal: 9|SIGKILL' "$RUNNER_TEMP/clippy.log"; then
