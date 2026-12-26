@@ -1666,18 +1666,42 @@ set menu_color_highlight=white/blue
 insmod part_gpt
 insmod part_msdos
 insmod ext2
-insmod search_fs_file
-set on_disk=""
-if search --no-floppy --file --set=on_disk /yantrik-on-this-disk; then
-    set on_disk_menu=/grub/grub.cfg
-elif search --no-floppy --file --set=on_disk /boot/yantrik-on-this-disk; then
-    set on_disk_menu=/boot/grub/grub.cfg
+insmod regexp
+# Every partition is looked at, not the first one that answers: a computer may hold two Yantrik installs, and the first found may be
+# the old one. One entry for each. With one, it is the default and starts by itself; with more, nothing starts by itself (timeout -1)
+# and each entry says which disk, counted in the order they were found. The first pass only counts, so that the menu's timeout is
+# known before it is drawn. No unreadable partition stops the loop: a test of a file on one GRUB cannot read is simply false.
+set on_disk_seen=""
+for on_disk_p in (*,*); do
+    if [ -f "$on_disk_p/yantrik-on-this-disk" -o -f "$on_disk_p/boot/yantrik-on-this-disk" ]; then
+        set on_disk_seen="${on_disk_seen}x"
+    fi
+done
+set on_disk_many=""
+if regexp 'xx' "$on_disk_seen"; then
+    set on_disk_many=1
+    set timeout=-1
 fi
-if [ -n "$on_disk" ]; then
-    menuentry "Start Yantrik OS from this computer" {
-        configfile ($on_disk)$on_disk_menu
-    }
-fi
+set on_disk_nums="1 2 3 4 5 6 7 8 9"
+for on_disk_p in (*,*); do
+    set on_disk_cfg=""
+    # The installer writes the name into the installed /boot: a partition of its own on an encrypted disk, a folder otherwise.
+    if [ -f "$on_disk_p/yantrik-on-this-disk" ]; then
+        set on_disk_cfg=/grub/grub.cfg
+    elif [ -f "$on_disk_p/boot/yantrik-on-this-disk" ]; then
+        set on_disk_cfg=/boot/grub/grub.cfg
+    fi
+    if [ -n "$on_disk_cfg" ]; then
+        regexp --set=1:on_disk_n --set=2:on_disk_nums '^([0-9]+) ?(.*)$' "$on_disk_nums"
+        set on_disk_name="Start Yantrik OS from this computer"
+        if [ -n "$on_disk_many" ]; then
+            set on_disk_name="Start Yantrik OS from this computer (disk $on_disk_n)"
+        fi
+        menuentry "$on_disk_name" "$on_disk_p" "$on_disk_cfg" {
+            configfile "$2$3"
+        }
+    fi
+done
 
 menuentry "Install Yantrik OS" {
     set gfxpayload=keep
