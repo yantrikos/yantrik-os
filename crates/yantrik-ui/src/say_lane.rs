@@ -291,7 +291,7 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                 }
                 let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
                 // A reading answers a question: the person may want the mind's answer to it instead.
-                let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: Some(own_words.to_string()), opens: None });
+                let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: a_mind_can_think().then(|| own_words.to_string()), opens: None });
             }
         }
         // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
@@ -325,6 +325,11 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
             let _ = tx.send(Msg::Line { text: lane::line(&outcome), undo, volume, asked: None, opens });
         }
     }
+}
+
+/// Whether there is a mind to ask. "Ask the Mind instead" is not offered where there is none.
+fn a_mind_can_think() -> bool {
+    crate::wire::ai_status::mind_now() != yantrik_say::no_mind::Mind::NoneSetUp
 }
 
 /// The short line, said aloud (#1945). What may be said is decided in `yantrik_say::heard::aloud`.
@@ -643,7 +648,7 @@ impl World for ShellWorld {
 
     /// Whether a mind is set up and can think: the desktop answers a sentence it does not do itself, or says there is no mind.
     fn a_mind_can_think(&self) -> bool {
-        crate::wire::ai_status::mind_now() != yantrik_say::no_mind::Mind::NoneSetUp
+        a_mind_can_think()
     }
 
     fn volume_line_before(&self) -> bool {
@@ -1104,7 +1109,7 @@ mod tests {
     #[test]
     fn an_answer_can_be_asked_of_the_mind_instead_and_the_world_knows_what_the_conversation_was() {
         let code = code();
-        assert!(code.contains("asked: Some(own_words.to_string())"), "a reading carries the person's words");
+        assert!(code.contains("asked: a_mind_can_think().then(|| own_words.to_string())"), "a reading carries the person's words, where there is a mind to ask");
         assert!(code.contains("steps: Vec::new(), done: String::new()"), "an answer has no step to add");
         assert!(include_str!("streaming.rs").contains("r == crate::say_lane::ASKED_LINK"), "a mind's stream cannot set it");
         assert!(include_str!("../../yantrik-ui-slint/ui/components/chat_message.slint").contains("root.data.run == \"say:asked\""));

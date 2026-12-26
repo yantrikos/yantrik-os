@@ -104,6 +104,7 @@ pub const ENTRIES: &[Entry] = &[
     // data
     apps(Data, "notes", "notes-service vault, which Notes shows and edits", "notes"),
     apps(Data, "calendar", "calendar-service events, read by notifications-service", "calendar"),
+    other(Data, "calendar-pulled.json", "companion: which days of Google Calendar were pulled, and when (#1987)"),
     other(Data, "notifications.json", "notifications-service"),
     other(Data, "notices.json", "notifications-service (legacy)"),
     other(Data, "notices-archive.jsonl", "notifications-service"),
