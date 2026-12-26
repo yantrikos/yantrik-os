@@ -277,7 +277,7 @@ fn in_the_trip_the_name_is_large_the_sentence_beside_it_and_the_list_has_the_pla
     let (m, _) = on_a_trip();
     let w = m.words();
     assert_eq!((w.time.as_str(), w.sentence.as_str()), ("Bangalore", "Five days, three places. No notes or files for Mysore yet."));
-    assert!(!w.at_now);
+    assert!(w.at_now, "the large name is in the gold of the clock (the window colours `time` by this word)");
     assert_eq!(
         m.list(),
         vec![

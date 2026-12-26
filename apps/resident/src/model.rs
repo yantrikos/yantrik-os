@@ -749,7 +749,8 @@ impl Model {
     pub fn words(&self) -> Words {
         // On a trip: its name, large, and its sentence beside it.
         if let (true, Some(v), Link::Live | Link::Closed) = (self.on_a_trip(), &self.trip, self.link) {
-            return Words { time: v.shown.name.clone(), sentence: v.shown.sentence.clone(), at_now: false };
+            // The name is in the gold of the clock: the window colours `time` gold by this word.
+            return Words { time: v.shown.name.clone(), sentence: v.shown.sentence.clone(), at_now: true };
         }
         if self.link == Link::Live {
             if self.looking.is_some() {
