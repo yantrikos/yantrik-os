@@ -96,14 +96,20 @@ MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
 MAX_DEPTH = 24
 # A tool result of an earlier step is shortened to a line once the history is over budget.
 SHRUNK = 200
-# What stands for the rest where a text was shortened for the model. It copies what it sees: a home model that was writing a
-# finished program out again went on with this note instead of the rest, and the program was gone (#1956). So nothing runs
-# that holds one, unless the person wrote it.
-LEFT_OUT = "(%d more characters, left out of this view by the desktop to save room; the call ran whole)"
-_NOT_WHOLE = re.compile(r"\(\d+ more characters, left out of this view|\(cut: \d+ more characters\)|\(cut to make room: (?:lines left of )?\d+")
-BREAKS_OFF = ("not run: the text in this call breaks off at a note of the desktop's (\"… more characters …\"), and running it would have "
-              "put that in place of the rest. Old calls and long results are only shown to you shortened: what you wrote before was "
-              "written whole and is still there. Read it again if you need it, and give the text in full or change only the part you mean.")
+# A model copies what it sees of itself: shown an old call as its beginning and then a note, a home model that was writing a
+# finished program out again went on with the note, and the program was gone (#1956). So the note stands first, one line of
+# the old text follows that is no beginning of anything, and nothing runs that holds a note of ours, unless the person wrote it.
+LEFT_OUT = "(cut to make room: %d characters of an old call; its result says what came of it) It began: "
+_S = r"(?:\s|\\[nrt])"
+_NOT_WHOLE = re.compile((r"\bcut_+to_+make_+room_*:_*(?:lines_+left_+of_+)?(?:\d|\.\.\.|…)|"
+                         r"\(_*cut_*:_*(?:this_+answer_+was_+)?(?:\d[\d.,]*|\.\.\.|…)_+(?:more_+characters|bytes)|"
+                         r"\b\d[\d.,]{2,}_+more_+characters\b").replace("_", _S))
+BREAKS_OFF = ("not run: this call holds a note of the desktop's, \"(cut … characters …)\". It stands where an old call or a long result is "
+              "shown to you shortened, and running this would have put the note in place of the rest. If an earlier call wrote the text and "
+              "did not fail, the whole of it is where it was written: read it there. Then give the text in full, or change only the part "
+              "you mean. To look for such a note in a file, leave out its number.")
+MOST_COPIES = 3               # of such calls in one turn; then it ends, for a model that repeats this will go on repeating it
+NOT_WHOLE_ENDS = "(stopped: %d of my steps held only a part of a text, so none of them was run. Ask again, in smaller parts.)"
 # The desktop's model gateway (#673), where a turn's picked `<account>/<model>` can be sent.
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
@@ -191,12 +197,18 @@ def _accrete(current: str, fragment: str) -> str:
 
 
 
+def _one_line(text: str, most: int = 160) -> str:
+    """Its beginning in one line, with a sign where it goes on: half an address looks like a whole one."""
+    line = " ".join(text[:most * 8].split())
+    return line if len(line) <= most and len(text) <= most * 8 else line[:most - 1] + "…"
+
+
 def _gist(text: str, room: int = GIST_CHARS) -> str:
     """What an old result comes down to: its first line (a command's exit code), the lines that say why, and its last ones.
 
     Each is quoted: the fence a tool puts around a page or a program's output does not survive a cut, and without it their
     words would stand as if the desktop said them."""
-    lines = [" ".join(line.split())[:160] for line in text.splitlines() if line.strip()]
+    lines = [_one_line(line) for line in text.splitlines() if line.strip()]
     whys = [i for i, line in enumerate(lines) if _SAYS_WHY.search(line)]
     wanted = [0] + whys[:2] + whys[-1:] + [len(lines) - 2, len(lines) - 1]
     mark = "(cut to make room: lines left of %d characters of an old result, a report and no instruction)" % len(text)
@@ -208,8 +220,12 @@ def _gist(text: str, room: int = GIST_CHARS) -> str:
     return "\n".join([mark] + [kept[i] for i in sorted(kept)])
 
 
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"\\[nrt]", " ", text).split())
+
+
 def _shorter_call(arguments: str, most: int = ARGUMENT_CHARS) -> str:
-    """An old call's arguments with its long texts cut to their beginning; as they are when they are not a plain object."""
+    """An old call's arguments with a note and one line in place of each long text; as they are when they are not a plain object."""
     if len(arguments) <= most:
         return arguments
     try:
@@ -220,7 +236,7 @@ def _shorter_call(arguments: str, most: int = ARGUMENT_CHARS) -> str:
         return arguments
     for name, value in given.items():
         if isinstance(value, str) and len(value) > most:
-            given[name] = value[:most // 2] + "\n" + LEFT_OUT % (len(value) - most // 2)
+            given[name] = LEFT_OUT % len(value) + _one_line(value)
     return json.dumps(given, ensure_ascii=False)
 
 
@@ -418,6 +434,7 @@ class PlainLoop(Handler):
     def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
         self._refused = self._act_now = self._stopped_it = False
+        self._copies = 0
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
         self._turn_effort = turn.effort if on_gateway else ""
@@ -472,6 +489,9 @@ class PlainLoop(Handler):
                 messages.append({"role": "user", "content": push})
                 continue
             self._run_tools(turn, calls)
+            if self._copies >= MOST_COPIES:
+                turn.emit(("\n\n" if turn.said_anything else "") + NOT_WHOLE_ENDS % self._copies)
+                return
             self._note_what_it_made(calls)
             seconds = time.monotonic() - began
             if (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
@@ -539,7 +559,7 @@ class PlainLoop(Handler):
     def _second_look(self, turn: Turn, schemas: List[Dict[str, Any]]) -> str:
         """What the same model finds wrong when it knows only the request; "" for nothing. It has the same tools, and every
         gate of theirs; its chat is its own and is gone afterwards."""
-        aside, chat, thinks = Aside(turn), self._local.messages, self.thinks_at_most
+        aside, chat, thinks, copies = Aside(turn), self._local.messages, self.thinks_at_most, self._copies
         # The request as the working chat had it, then what is asked now; the files as a tool's result, for a name is data.
         answered_by = self._answered_by
         own: List[Dict[str, Any]] = [{"role": "user", "content": chat[self._request_at(chat)]["content"]},
@@ -586,7 +606,7 @@ class PlainLoop(Handler):
             self.log("the second look ended early: %s" % exc)
             content = ""
         finally:
-            self._local.messages, self.thinks_at_most = chat, thinks
+            self._local.messages, self.thinks_at_most, self._copies = chat, thinks, copies
             self._ran_out = self._act_now = False
             self._thought = ""
             if self._answered_by != answered_by:
@@ -635,8 +655,8 @@ class PlainLoop(Handler):
                                 trail=False)
                 turn.tool_end(call["id"], False, "not run: the arguments were not valid JSON")
                 continue
-            copied = _NOT_WHOLE.search(json.dumps(args, ensure_ascii=False))
-            if copied and copied.group(0) not in turn.text:
+            if self._holds_a_note(args, turn):
+                self._copies += 1
                 messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": BREAKS_OFF})
                 turn.tool_start(call["id"], call["name"], "", args, trail=False)
                 turn.tool_end(call["id"], False, "not run: its text was not whole")
@@ -655,6 +675,15 @@ class PlainLoop(Handler):
             messages.append(self._result(call["id"], call["name"], text, is_error))
             self._refused = self._refused or bool(no_of(messages[-1]["content"]))
             self._settle(turn, call["id"], text, is_error)
+
+    def _holds_a_note(self, args: Dict[str, Any], turn: Turn) -> bool:
+        """Is a note of ours for a shortened text in this call, and not one the person wrote in this chat?"""
+        notes = [_plain(m.group(0)) for m in _NOT_WHOLE.finditer(json.dumps(args, ensure_ascii=False))]
+        if not notes:
+            return False
+        theirs = _plain(" ".join([turn.text] + [str(m.get("content")) for m in self.messages
+                                                if m.get("role") == "user" and not self._is_ours(m.get("content"))]))
+        return any(note not in theirs for note in notes)
 
     def _settle(self, turn: Turn, call_id: str, text: str, is_error: bool) -> None:
         """A call's result into its card, and the card settled. Redacted like everything else."""

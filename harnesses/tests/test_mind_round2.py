@@ -867,33 +867,68 @@ class Thrift(OwnThoughts):
         for odd in ("", "\n\n", "x" * 9000, "क" * 9000, "error\n" * 4000):
             self.assertLessEqual(len(plain_loop._gist(odd)), plain_loop.GIST_CHARS)
 
-    def test_a_long_argument_keeps_its_beginning_and_stays_a_call(self):
+    def test_a_long_argument_leaves_a_line_and_stays_a_call(self):
         call = json.dumps({"command": "cat > /app/solve.py <<'EOF'\n" + "print(1)\n" * 900, "wait_seconds": 60})
         shorter = json.loads(plain_loop._shorter_call(call))
-        self.assertTrue(shorter["command"].startswith("cat > /app/solve.py <<'EOF'"))
-        self.assertLess(len(shorter["command"]), 400)
+        self.assertTrue(shorter["command"].startswith("(cut to make room: 8128 characters of an old call"))
+        self.assertIn("cat > /app/solve.py <<'EOF' print(1)", shorter["command"])
+        self.assertNotIn("\n", shorter["command"], "a beginning in the text's own lines is one that can be gone on with")
+        self.assertLess(len(shorter["command"]), 300)
         self.assertEqual(shorter["wait_seconds"], 60)
-        for as_it_is in ("{}", "not json " * 200, json.dumps(["x" * 900]), json.dumps({"command": "ls"})):
+        for as_it_is in ("{}", "not json " * 200, json.dumps(["x" * 900]), json.dumps({"command": "ls"}), json.dumps(shorter)):
             self.assertEqual(plain_loop._shorter_call(as_it_is), as_it_is)
 
+    def writes(self, *texts, request="make the report longer", before=()):
+        """What becomes of calls with these texts: the loop, its requests, and what the person was shown."""
+        opener, loop = self.make([text_frames("ok") for _ in before] + [call_frames("read_page", {"text": t}, "c%d" % i) for i, t in enumerate(texts)]
+                                 + [text_frames("done")])
+        for text in before:
+            loop.answer(recording_turn(text)[0])
+        turn, recorder = recording_turn(request)
+        loop.answer(turn)
+        return opener, loop, recorder
+
     def test_a_shortened_text_is_never_written_over_the_whole_one(self):
-        shown = json.loads(plain_loop._shorter_call(json.dumps({"text": "a line of the report\n" * 90})))["text"]
-        read = capped("read_text", "a line of the report\n" * 9000)
-        for text in (shown, read, "(cut to make room: 900 characters of an earlier result)", plain_loop._gist("fine, " * 900)):
-            opener, loop = self.make([call_frames("read_page", {"text": text}), text_frames("done")])
-            turn, recorder = recording_turn("make the report longer")
-            loop.answer(turn)
-            self.assertEqual(loop.tools.calls, [], text[-90:])
-            self.assertEqual(opener.requests[1]["messages"][-1]["content"], plain_loop.BREAKS_OFF)
-            self.assertIn("not run: its text was not whole", repr(vars(recorder)))
+        whole = "a line of the report\n" * 9000
+        notes = [json.loads(plain_loop._shorter_call(json.dumps({"text": whole})))["text"], capped("read_text", whole), plain_loop._gist(whole),
+                 "(cut to make room: 900 characters of an earlier result)", "(cut: this answer was 90000 bytes and 6000 are shown, the rest left out)"]
+        note = capped("read_text", whole)[-32:]
+        self.assertIn("183000 more characters)", note)
+        near = [note.replace("183000", "183,000"), note.replace(" ", "\n"), note.replace(" ", "  "), note.strip("(…) "), note.replace("183000", "..."),
+                "# ... 183000 more characters unchanged ...", "cut to make room: 900 characters"]
+        for text in notes + near:
+            with self.subTest(text=text[-70:]):
+                opener, loop, recorder = self.writes(text)
+                self.assertEqual(loop.tools.calls, [])
+                self.assertEqual(opener.requests[1]["messages"][-1]["content"], plain_loop.BREAKS_OFF)
+                self.assertIn("not run: its text was not whole", repr(vars(recorder)))
+
+    def test_ordinary_texts_are_written(self):
+        for text in ("The plate (cut: 12 mm deep) fits.", "Use at least 8 more characters.", "We cut to make room for the piano.", "3 more characters to go",
+                     "print('(cut: %d more characters)' % n)", "grep -r 'more characters)' .", pathlib.Path(plain_loop.__file__).read_text(encoding="utf-8")):
+            with self.subTest(text=text[:60]):
+                self.assertEqual(len(self.writes(text)[1].tools.calls), 1)
 
     def test_the_person_may_write_such_a_note_themselves(self):
-        note = plain_loop.LEFT_OUT % 12
-        loop = self.make([call_frames("read_page", {"text": note}), text_frames("done")])[1]
-        loop.answer(recording_turn("Find the file that says " + note)[0])
-        self.assertEqual(len(loop.tools.calls), 1)
-        source = pathlib.Path(plain_loop.__file__).read_text(encoding="utf-8")
-        self.assertIsNone(plain_loop._NOT_WHOLE.search(source), "whoever works on this loop can write it")
+        note, other = "(cut: 6100 more characters)", "(cut: 7200 more characters)"
+        self.assertEqual(len(self.writes(note, request="Find the file that says " + note)[1].tools.calls), 1)
+        self.assertEqual(len(self.writes(note, request="yes, do that", before=["Take out the " + note])[1].tools.calls), 1)
+        self.assertEqual(self.writes(note + " and " + other, request="Find " + note)[1].tools.calls, [], "theirs first, and then one of ours")
+
+    def test_a_model_that_goes_on_copying_is_let_go(self):
+        opener, loop, recorder = self.writes(*["(cut: 6100 more characters)"] * 9)
+        self.assertEqual((len(opener.requests), loop.tools.calls), (plain_loop.MOST_COPIES, []))
+        self.assertIn("none of them was run", said(recorder))
+
+    def test_what_we_say_of_an_old_call_is_true_however_it_ended(self):
+        for words in (plain_loop.LEFT_OUT, plain_loop.BREAKS_OFF):
+            self.assertNotIn("ran whole", words)
+        self.assertIn("its result says what came of it", plain_loop.LEFT_OUT)
+        self.assertIn("If an earlier call wrote the text and did not fail", plain_loop.BREAKS_OFF)
+
+    def test_half_an_address_does_not_look_like_a_whole_one(self):
+        gist = plain_loop._gist("ok\n" * 300 + "see https://example.com/" + "a" * 300)
+        self.assertTrue(gist.endswith("…"), gist[-40:])
 
     def test_old_steps_leave_their_gist_and_the_newest_stays_whole(self):
         loop = self.make([])[1]
@@ -914,7 +949,7 @@ class Thrift(OwnThoughts):
         self.assertGreater(len(results["15"]), 4000)
         calls = [c for m in messages for c in m.get("tool_calls") or []]
         self.assertEqual(len(calls), 16, "no step is lost")
-        self.assertTrue(all(json.loads(c["function"]["arguments"])["command"].startswith("make step") for c in calls))
+        self.assertTrue(all("make step%s #" % c["id"] in json.loads(c["function"]["arguments"])["command"] for c in calls))
         self.assertGreater(len(calls[-1]["function"]["arguments"]), 1500)
 
 
