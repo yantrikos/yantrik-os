@@ -207,6 +207,7 @@ impl Gateway {
             !daily.is_none() && !daily.takes(&self.holds.day.today(&daily.key(&target.account, &target.model), daily.end), crate::day::MIN_ANSWER)
         };
         let mut body = pristine.clone();
+        body::account_history(&mut body, &target.account, &lane.account);
         let effort = body::rewrite(&mut body, &lane)?;
         body::drop_params(&mut body, body::known_refused(&lane));
         if let Some(map) = body.as_object_mut() {

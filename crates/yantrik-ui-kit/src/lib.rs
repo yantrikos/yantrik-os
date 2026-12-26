@@ -15,6 +15,7 @@ pub mod brand;
 pub mod deeds;
 pub mod header_layout;
 pub mod lock_shared;
+pub mod picture;
 pub mod reply;
 pub mod scaffold_layout;
 

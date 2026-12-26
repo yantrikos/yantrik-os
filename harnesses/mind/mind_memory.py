@@ -479,6 +479,19 @@ class MindTools:
         self._conversation = MAIN_CHAT
         self._read = False
 
+    def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
+        probe = getattr(self.desktop, "would_run", None)
+        return probe is not None and probe(name, arguments) is True
+
+    def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
+        dispatch = getattr(self.desktop, "call_unasked", None)
+        if dispatch is None:
+            return "NOT RUN: command review unavailable.", True
+        self._read = True
+        if self._door is not None:
+            self._door.read = True
+        return dispatch(name, arguments)
+
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
         self._read = False

@@ -457,14 +457,22 @@ fn the_keyboard_is_counted_only_while_the_window_is_active() {
     // then says the river has it. The window is not the active one, so the app does not have it, and does not draw.
     let (app, _) = over_the_list();
     let base = app.timers_armed();
+    // Slint tells of a change at its next turn, which a test takes itself: without it, this passed only when another
+    // test on the same UI thread took one in between.
+    let active = |on: bool| {
+        app.ui(move |ui| {
+            ui.global::<crate::WindowChrome>().set_active(on);
+            slint::platform::update_timers_and_animations();
+        })
+    };
     assert_ne!(app.model(|m| m.pace()), crate::model::Pace::Still, "active and open: it flows");
-    app.ui(|ui| ui.global::<crate::WindowChrome>().set_active(false));
+    active(false);
     assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still, "not the active window: covered");
     app.run(Command::Choose(3));
     app.run(Command::Wheel(-60.0));
     app.ui(|_| slint::platform::update_timers_and_animations());
     assert_eq!(app.model(|m| m.pace()), crate::model::Pace::Still, "the button came and went behind another window: still covered");
-    app.ui(|ui| ui.global::<crate::WindowChrome>().set_active(true));
+    active(true);
     assert_ne!(app.model(|m| m.pace()), crate::model::Pace::Still, "active again: it flows");
     assert_eq!(app.timers_armed(), base, "and the timer is the one it had");
 }

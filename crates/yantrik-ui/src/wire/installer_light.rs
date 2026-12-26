@@ -11,7 +11,7 @@
 //! the light stops (the thread ends or panics, no picture for 3 s after its rest, shaping that hangs for 20 s, the machine is
 //! too slow for it, no name that can be written). One light at a time: what an older light says on the screen is ignored.
 
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -247,7 +247,7 @@ impl Env for Thread {
 
     fn show(&mut self, shot: &Shot) -> bool {
         let (w, h) = self.size;
-        let pixels = shot.pixels.map(|p| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(p, w as u32, h as u32));
+        let pixels = shot.pixels.map(|p| yantrik_ui_kit::picture::prepare(p, w as u32, h as u32));
         let (words, failed, finished) = (shot.words.clone(), shot.failed, shot.finished);
         let (weak, shared, id) = (self.weak.clone(), self.shared.clone(), self.id);
         self.shared.screen.handover.sent();
@@ -265,7 +265,7 @@ impl Env for Thread {
                     } else if on {
                         let state = ui.global::<InstallLightState>();
                         if let Some(pixels) = pixels {
-                            state.set_picture(Image::from_rgba8(pixels));
+                            state.set_picture(pixels.into_image());
                         }
                         state.set_tail(words.tail.into());
                         state.set_spoken(words.spoken.into());
