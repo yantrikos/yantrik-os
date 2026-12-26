@@ -241,6 +241,12 @@ pub fn layout_choices(detected: &str) -> Vec<(String, String)> {
     out
 }
 
+/// A layout's name for the Review: what comes before the dash. The picker keeps the whole line
+/// ("English (US) — also most keyboards in India"); the summary has room for the name only.
+pub fn layout_short(label: &str) -> &str {
+    label.split_once(" — ").map_or(label, |(name, _)| name)
+}
+
 /// The layout an arrow key moves the picker to from `current`: `step` places down the list, up
 /// when negative, stopping at either end. A current layout the list does not have moves to the
 /// first, so the keys always land somewhere the person can see.
@@ -334,6 +340,16 @@ pub fn root_by_device(grub_cfg: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_review_names_a_layout_without_the_note_after_the_dash() {
+        assert_eq!(layout_short("English (US) — also most keyboards in India"), "English (US)");
+        assert_eq!(layout_short("German"), "German");
+        assert_eq!(layout_short(""), "");
+        for (_, label) in COMMON_LAYOUTS {
+            assert!(!layout_short(label).contains('—'), "{label}");
+        }
+    }
 
     #[test]
     fn the_arrow_keys_step_through_the_layouts_and_stop_at_the_ends() {

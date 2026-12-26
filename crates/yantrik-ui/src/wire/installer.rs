@@ -232,7 +232,8 @@ fn wire_rules(ui: &App) {
             .collect();
         slint::ModelRc::new(slint::VecModel::from(found))
     });
-    ui.on_installer_zone_display(|zone| crate::installer_cities::describe_on_system(&zone).into());
+    ui.on_installer_zone_display(|zone, label| crate::installer_cities::describe_on_system(&zone, &label).into());
+    ui.on_installer_layout_short(|label| installer_rules::layout_short(&label).into());
     ui.on_installer_is_macos_disk(|disk, list| installer_rules::disk_in_list(&disk, &list));
     ui.on_installer_target_listed(|target, list| installer_rules::disk_in_list(&target, &list));
     ui.on_installer_layout_after(|choices, current, step| {
