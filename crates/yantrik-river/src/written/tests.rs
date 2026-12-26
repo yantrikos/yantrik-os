@@ -244,21 +244,31 @@ fn a_picture_of_it_is_the_name_coming_up_out_of_the_river() {
     let mut river = River::new(320, 200, 20_000);
     let mut out = vec![0u8; 320 * 200 * 4];
     let eye = Eye::on(600.0);
-    let letters = |share: f32, river: &mut River, out: &mut Vec<u8>| {
+    let draw = |share: f32, river: &mut River, out: &mut Vec<u8>| {
         let stage = Stage::new(Scene::written(written().with_share(share)));
         river.draw_scene(&stage, &day, eye, 5.0, out);
-        // The light of the pixels where the rings stand (the middle band of the picture, 37 % down).
+    };
+    let green = |out: &[u8], x0: usize, x1: usize, y0: usize, y1: usize| -> (u64, u8) {
         let mut sum = 0u64;
-        for y in 66..82 {
-            for x in 80..240 {
-                sum += out[(y * 320 + x) * 4 + 1] as u64;
+        let mut top = 0u8;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let g = out[(y * 320 + x) * 4 + 1];
+                sum += g as u64;
+                top = top.max(g);
             }
         }
-        sum
+        (sum, top)
     };
-    let none = letters(0.0, &mut river, &mut out);
-    let all = letters(1.0, &mut river, &mut out);
-    assert!(all > none + none / 5, "the name is lit where the river was dim: {none} -> {all}");
+    // The rings stand in the middle band of the picture (37 % down); the band of dust fills the upper part before the turn.
+    draw(0.0, &mut river, &mut out);
+    let (dust_before, _) = green(&out, 0, 320, 0, 40);
+    let (_, ring_before) = green(&out, 135, 185, 66, 82);
+    draw(1.0, &mut river, &mut out);
+    let (dust_after, _) = green(&out, 0, 320, 0, 40);
+    let (_, ring_after) = green(&out, 135, 185, 66, 82);
+    assert!(dust_after * 4 < dust_before * 3, "the band of dust is all in the letters at the end: {dust_before} -> {dust_after}");
+    assert!(ring_after > 150 && ring_after > ring_before, "the letters are lit: {ring_before} -> {ring_after}");
     assert_eq!(Scene::written(written()).land(), 0.0);
     assert!(!Scene::written(written()).is_river());
 }
