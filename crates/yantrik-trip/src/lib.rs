@@ -14,6 +14,7 @@ mod words;
 
 pub use dates::{civil, date, event_from, parse_day, say_range};
 pub use names::fold_text;
+pub use said::{name_of, phrase_name};
 
 /// Days are whole days since 1970-01-01, on the person's own calendar.
 pub type Day = i64;

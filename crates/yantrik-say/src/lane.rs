@@ -158,6 +158,7 @@ pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     crate::remind::shape(&words)
         || crate::jot::shape(&words, now)
         || crate::folder::shape(&words, now)
+        || yantrik_trip::phrase_name(said).is_some()
         || crate::every_pattern().any(|p| !crate::pattern::fits(p, &words, now).is_empty() || plain.as_ref().is_some_and(|w| !crate::pattern::fits(p, w, now).is_empty()))
 }
 
@@ -206,6 +207,9 @@ pub enum Verdict {
     Say(String),
     /// Show this line first, with Add; nothing is written until the person presses it (#1971).
     Confirm(Offer),
+    /// A trip, said (#1985): Resident opens at it, with the person's own words on its pipe and nothing sent to a mind. `line` is
+    /// what the panel says ("Here is Bangalore."). Typed words and a sure held key only.
+    Trip { said: String, line: String },
     /// Do this.
     Do(Plan),
 }
@@ -229,21 +233,27 @@ pub struct Plan {
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
 /// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
 pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, false, true)
+    read_with(said, world, budget, false, true, false)
 }
 
 /// [`read`], for words that came from `origin`: a line to confirm (#1971) is for what was **typed** only. Spoken
 /// words, a tapped card, a program and the queue never get one: those sentences are the mind's, as they were.
 pub fn read_for(origin: Origin, said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, matches!(origin, Origin::Typed), matches!(origin, Origin::Typed))
+    // A trip said is the person's own typed words or a sure held-key utterance: never a mind's, a program's, a card's or the queue's.
+    let trip = matches!(origin, Origin::Typed | Origin::Pressed(_));
+    read_with(said, world, budget, matches!(origin, Origin::Typed), matches!(origin, Origin::Typed), trip)
 }
 
-fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool, more: bool) -> Verdict {
+fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool, more: bool, trip: bool) -> Verdict {
     let (tx, rx) = mpsc::channel();
     let said = said.to_string();
     let spawned = std::thread::Builder::new().name("say-read".into()).spawn(move || {
         let verdict = match crate::answer_with(&said, world.as_ref(), more) {
-            Answer::NotMine => Verdict::ToMind,
+            // Any other lane's sentence has been read first: a trip is only what nothing else claims.
+            Answer::NotMine => match trip.then(|| crate::trip::read(&said, world.as_ref())).flatten() {
+                Some(p) => Verdict::Trip { said: said.trim().to_string(), line: p.line },
+                None => Verdict::ToMind,
+            },
             // Shown first, for typed words only; nothing is done until the person presses Add.
             Answer::Confirm { .. } if !may_confirm => Verdict::ToMind,
             Answer::Confirm { shown, detail, steps, done, undo } => {

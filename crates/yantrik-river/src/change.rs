@@ -58,11 +58,21 @@ pub struct Stage {
     home: Scene,
     flight: Option<Flight>,
     reduce_motion: bool,
+    /// The window was opened for a trip: the light began at the window's edges and has not yet become its first scene. The way in
+    /// is one movement of [`QUICK`], whether or not it waited in a gathering.
+    arriving: bool,
 }
 
 impl Stage {
     pub fn new(scene: Scene) -> Stage {
-        Stage { home: scene.clone(), to: scene, flight: None, reduce_motion: false }
+        // The edges are only the way in: the way back from a trip that came from them is today.
+        let arriving = scene.is_edges();
+        Stage { home: if arriving { Scene::river() } else { scene.clone() }, to: scene, flight: None, reduce_motion: false, arriving }
+    }
+
+    /// The window was opened for a trip and the light has not yet become it.
+    pub fn arriving(&self) -> bool {
+        self.arriving
     }
 
     /// The scene it is, or is going to be.
@@ -127,11 +137,16 @@ impl Stage {
                 return;
             }
             // Gathering is only the wait before something: the way back from what comes of it is to where it was before.
-            if !back && !self.to.is_gathering() {
+            if !back && !self.to.is_gathering() && !self.to.is_edges() {
                 self.home = self.to.clone();
             }
         }
-        let seconds = if self.reduce_motion { CROSS_FADE } else { seconds_for(&from, &to) };
+        // Coming in from the edges the light is one movement, from wherever it is, to the first scene.
+        let way_in = self.arriving && !to.is_gathering() && !to.is_edges();
+        let seconds = if self.reduce_motion { CROSS_FADE } else if way_in { QUICK } else { seconds_for(&from, &to) };
+        if way_in || back {
+            self.arriving = false;
+        }
         if back {
             self.home = to.clone();
         }

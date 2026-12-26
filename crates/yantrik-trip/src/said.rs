@@ -32,21 +32,28 @@ fn is_word(token: &str, list: &[&str]) -> bool {
     list.contains(&low.as_str())
 }
 
-/// The name of the trip in `said`: "the Bangalore trip", "trip to New Delhi", "our Goa holiday". `None` when it names no trip.
-pub fn name_of(said: &str) -> Option<String> {
+/// The tokens of `said`, where the keyword is, and which of them are the name (`from..to`).
+fn parts(said: &str) -> Option<(Vec<&str>, std::ops::Range<usize>)> {
     let tokens: Vec<&str> = said.split_whitespace().take(40).map(clean).filter(|t| !t.is_empty()).collect();
     let k = tokens.iter().position(|t| is_word(t, KEYWORDS))?;
     // A trip that is not going to happen is no trip; "don't trip" is a verb.
     if tokens.iter().any(|t| is_word(t, NOT)) {
         return None;
     }
-    let name: Vec<&str> = if tokens.get(k + 1).is_some_and(|t| is_word(t, &["to"])) {
-        tokens[k + 2..].iter().copied().skip_while(|t| is_word(t, ARTICLES)).take_while(|t| !is_word(t, STOP)).take(MOST_WORDS).collect()
+    let range = if tokens.get(k + 1).is_some_and(|t| is_word(t, &["to"])) {
+        let from = k + 2 + tokens[k + 2..].iter().take_while(|t| is_word(t, ARTICLES)).count();
+        from..from + tokens[from..].iter().take_while(|t| !is_word(t, STOP)).take(MOST_WORDS).count()
     } else {
-        let mut back: Vec<&str> = tokens[..k].iter().rev().copied().take_while(|t| !is_word(t, FILLER)).take(MOST_WORDS).collect();
-        back.reverse();
-        back
+        let len = tokens[..k].iter().rev().take_while(|t| !is_word(t, FILLER)).take(MOST_WORDS).count();
+        k - len..k
     };
+    Some((tokens, range))
+}
+
+/// The name of the trip in `said`: "the Bangalore trip", "trip to New Delhi", "our Goa holiday". `None` when it names no trip.
+pub fn name_of(said: &str) -> Option<String> {
+    let (tokens, range) = parts(said)?;
+    let name = &tokens[range];
     if name.first().is_some_and(|t| is_word(t, NOT_TRIPS)) && name.len() == 1 {
         return None;
     }
@@ -60,4 +67,22 @@ pub fn name_of(said: &str) -> Option<String> {
         return None;
     }
     Some(name)
+}
+
+/// The most words of a sentence that is only a trip said ("I'm planning the Bangalore trip": five).
+const MOST_PHRASE: usize = 9;
+
+/// The name of the trip when `said` is **only** that: the name, the keyword and the words that come before a name
+/// (`FILLER`), on one line. Anything else said with it ("send the Bangalore trip to Ravi", "remind me about the trip
+/// tomorrow") is a message to someone, and not this.
+pub fn phrase_name(said: &str) -> Option<String> {
+    if said.contains(['\n', '\r']) {
+        return None;
+    }
+    let (tokens, range) = parts(said)?;
+    let only = tokens.len() <= MOST_PHRASE && tokens.iter().enumerate().all(|(i, t)| range.contains(&i) || is_word(t, FILLER) || is_word(t, KEYWORDS));
+    if !only {
+        return None;
+    }
+    name_of(said)
 }

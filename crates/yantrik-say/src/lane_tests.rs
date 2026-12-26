@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::RefCell;
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -606,4 +607,94 @@ fn a_made_note_is_said_only_when_it_is_saved() {
     // The older sentence for an add stays as it was.
     let add = Step { app: "notes", action: "append", args: serde_json::json!({ "title": "Shopping", "text": "milk\n" }) };
     assert_eq!(crate::failure::plain(&add, crate::failure::NOT_SAVED), "It is in the note, but could not be saved.");
+}
+
+// ── #1985: the sentence works wherever the person is ──
+
+/// A world with Resident switched on (or not) and a calendar that names a Bangalore trip (or not). It counts how often the
+/// calendar is read: nothing is read for a sentence that is not about a trip.
+struct Trips {
+    on: bool,
+    named: bool,
+    read: AtomicU32,
+}
+
+impl Trips {
+    fn with(on: bool, named: bool) -> Arc<Trips> {
+        Arc::new(Trips { on, named, read: AtomicU32::new(0) })
+    }
+}
+
+impl World for Trips {
+    fn now(&self) -> NaiveDateTime { Fast.now() }
+    fn apps(&self) -> Option<Vec<(String, String)>> { Fast.apps() }
+    fn notes(&self) -> Option<Vec<String>> { Fast.notes() }
+    fn note_text(&self, t: &str) -> Option<String> { Fast.note_text(t) }
+    fn events(&self) -> Option<Vec<Event>> { Fast.events() }
+    fn volume(&self) -> Option<i64> { Fast.volume() }
+    fn resident_on(&self) -> bool { self.on }
+    fn trip_events(&self) -> Option<Vec<yantrik_trip::Event>> {
+        self.read.fetch_add(1, Ordering::SeqCst);
+        let day = |m, d| yantrik_trip::date(2027, m, d);
+        Some(if self.named {
+            vec![yantrik_trip::Event { title: "Bangalore trip".into(), location: String::new(), start: Some(day(1, 9)), end: Some(day(1, 12)), all_day: true, long: true }]
+        } else {
+            vec![yantrik_trip::Event { title: "Dentist".into(), location: String::new(), start: Some(day(1, 9)), end: Some(day(1, 9)), all_day: false, long: false }]
+        })
+    }
+}
+
+fn trip_said(origin: Origin, said: &str, w: Arc<Trips>) -> Verdict {
+    read_for(origin, said, w, READING_BUDGET)
+}
+
+#[test]
+fn a_trip_said_with_resident_on_and_a_calendar_that_names_it_is_the_instant_lane() {
+    let v = trip_said(Origin::Typed, "I'm planning the Bangalore trip", Trips::with(true, true));
+    assert_eq!(v, Verdict::Trip { said: "I'm planning the Bangalore trip".into(), line: "Here is Bangalore.".into() });
+    // Held key: the same.
+    let Verdict::Trip { line, .. } = trip_said(Origin::Pressed(sure()), "The Bangalore trip", Trips::with(true, true)) else { panic!("a held key says it too") };
+    assert_eq!(line, "Here is Bangalore.");
+}
+
+#[test]
+fn without_resident_or_without_an_event_that_names_it_the_mind_has_it_as_before() {
+    assert_eq!(trip_said(Origin::Typed, "the Bangalore trip", Trips::with(false, true)), Verdict::ToMind, "Resident is off");
+    assert_eq!(trip_said(Origin::Typed, "the Bangalore trip", Trips::with(true, false)), Verdict::ToMind, "no event names it");
+}
+
+/// Who may ask is not loosened: only the person's own typed or held-key words open a trip.
+#[test]
+fn a_mind_a_program_a_card_or_the_queue_cannot_open_a_trip() {
+    for origin in [Origin::Spoken, Origin::Tapped, Origin::Program, Origin::Queued] {
+        let w = Trips::with(true, true);
+        assert_eq!(trip_said(origin, "the Bangalore trip", w.clone()), Verdict::ToMind, "{origin:?}");
+        assert_eq!(w.read.load(Ordering::SeqCst), 0, "{origin:?}: nothing is read for it");
+    }
+    assert!(!may_ask(&Source { origin: Origin::Program, ..typed() }, "the Bangalore trip"));
+    assert!(!may_ask(&Source { switch_on: false, ..typed() }, "the Bangalore trip"), "Settings: plain commands off");
+}
+
+#[test]
+fn a_message_that_has_a_trip_in_it_is_the_minds_and_the_calendar_is_not_read_for_it() {
+    for said in ["send the Bangalore trip to Ravi", "remind me about the Bangalore trip tomorrow", "mute the sound", "open notes", "I am not going on the Bangalore trip", "the \"Bangalore trip\""] {
+        let w = Trips::with(true, true);
+        assert!(!matches!(trip_said(Origin::Typed, said, w.clone()), Verdict::Trip { .. }), "{said}");
+        assert_eq!(w.read.load(Ordering::SeqCst), 0, "{said}: the calendar is not read");
+    }
+}
+
+#[test]
+fn the_other_instant_phrases_keep_their_place() {
+    let w = Trips::with(true, true);
+    assert!(matches!(trip_said(Origin::Typed, "open notes", w), Verdict::Do(_)));
+}
+
+#[test]
+fn a_trip_said_is_worth_reading_the_calendar_for_and_other_words_are_not() {
+    let now = Fast.now();
+    assert!(could_be("I'm planning the Bangalore trip", now));
+    assert!(could_be("trip to the Maldives", now));
+    assert!(!could_be("send the Bangalore trip to Ravi", now));
+    assert!(!could_be("how was your weekend", now));
 }

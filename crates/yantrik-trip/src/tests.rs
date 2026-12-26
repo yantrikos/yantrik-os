@@ -925,3 +925,36 @@ fn a_call_that_has_the_short_name_is_no_trip() {
         assert!(matches!(run("trip to Oklahoma City", &[event], &[], &[], now()), Found::Trip(_)), "{what}");
     }
 }
+
+// ── #1985 part 3: the sentence that is only a trip, said from anywhere ──
+
+#[test]
+fn only_a_trip_said_is_a_phrase_for_the_instant_lane() {
+    for (said, name) in [
+        ("I'm planning the Bangalore trip", "Bangalore"),
+        ("the Bangalore trip", "Bangalore"),
+        ("show me the Bangalore trip", "Bangalore"),
+        ("trip to the Maldives", "Maldives"),
+        ("our Goa holiday", "Goa"),
+        ("What's the Bangalore trip?", "Bangalore"),
+    ] {
+        assert_eq!(phrase_name(said).as_deref(), Some(name), "{said}");
+    }
+}
+
+#[test]
+fn a_message_that_has_a_trip_in_it_is_not_a_phrase() {
+    for said in [
+        "send the Bangalore trip to Ravi",
+        "write me an itinerary for the Bangalore trip and email it to Dana",
+        "remind me about the Bangalore trip tomorrow",
+        "I am not going on the Bangalore trip",
+        "the bank holiday",
+        "don't trip",
+        "",
+        "the Bangalore trip\nand then the Goa trip",
+        "plan the Bangalore trip, book flights, find hotels and tell me the weather there",
+    ] {
+        assert_eq!(phrase_name(said), None, "{said:?}");
+    }
+}
