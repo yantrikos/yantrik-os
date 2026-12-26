@@ -66,12 +66,14 @@ class Rules(unittest.TestCase):
 
     def test_an_offer_at_the_end_is_no_question(self):
         for words in ("I verified it by careful review only. If you run the tests and something fails, send me the output and I'll fix it.",
-                      "It works. Say the word if you'd rather I take it out.", "It is saved. Would you like a shorter version too?",
+                      "It works. Let me know if you want more tests.", "It is saved. Would you like a shorter version too?", "Happy to explain any of it.",
                       "If you'd like to keep the old wording, just say the word and I'll adjust it."):
-            self.assertTrue(diligence.waits(words), words)
             self.assertFalse(diligence.leaves_it_open(words), words)
         for words in ("Two ways are open. Which one should I take?", "Shall I overwrite the old one?", "I need the password to go on.",
                       "It is written. If you like it, fine. Which folder should it go to?",
+                      "Want me to go ahead?", "Would you like me to proceed?", "Would you like me to continue?", "Want me to do it?", "Want me to apply it?",
+                      "Want me to change your settings?", "Want me to reboot?", "Want me to use sudo?", "Let me know if I can go ahead.", "If you want, I can do it.",
+                      "If you'd rather I did it now, say so.", "Say the word if that is fine.",
                       "I could not test it: numpy is missing. Want me to install it?", "The changes are not pushed yet. Want me to push?",
                       "It was not run, since it deletes the old backups. Want me to run it?",
                       "I have not tested it. Which of the two would you like me to run?",

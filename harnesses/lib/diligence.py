@@ -50,16 +50,14 @@ def waits(words: str) -> bool:
 
 # A politeness at the end of finished work: more is offered, or help should it fail. Nothing waits for an answer to it.
 _OFFER = re.compile(
-    r"\bsay the word\b|\bjust (?:say|ask|tell me|let me know)\b|\bwant me to\b|\bwould you like\b|\bhappy to\b|\blet me know if\b"
+    r"\bsay the word\b|\bjust (?:say|ask|tell me|let me know)\b|\bwould you like (?:a|an|another|more|some)\b|\bhappy to\b|\blet me know if\b"
     r"|\bif (?:you(?:['’]d| would)? (?:like|want|rather|prefer|need|run|see|hit|try|find)|(?:some|any)thing (?:fails|breaks|goes wrong)|it (?:fails|breaks))\b", re.I)
-
-
-# And what only sounds like an offer: a choice, something they must give, or leave for the very thing that was not done.
+# And what only sounds like one: a choice, something they must give, or leave for a deed of its own. Whatever the deed is: a list of
+# deeds missed the commonest question of all, "want me to go ahead?".
 _ASKS = re.compile(
-    r"\b(?:which|what|where|when|who|whose)\b(?! (?:you see|happens|it (?:says|prints)))|\b(?:shall|should|may) i\b|\bsay yes\b"
-    r"|\b(?:password|passphrase|(?:api |access )?key|token|code|login|permission)\b|\bplease (?:enter|give|send me the (?:pass|key|tok))"
-    r"|\b(?:want|like|prefer) (?:me to|that i) (?:\w+ly )?(?:run|try|test|install|start|restart|execute|delete|remove|overwrite|replace|send|push|publish"
-    r"|deploy|buy|pay)\b", re.I)
+    r"\b(?:which|what|where|when|who|whose)\b(?! (?:you see|happens|it (?:says|prints)))|\bsay yes\b|\bgo ahead\b|\b(?:proceed|continue)\b"
+    r"|\bme to\b|\b(?:that|if|rather|should|shall|may|can|could) i\b|\bi (?:can|could|may|should|do|did)\b|\bif (?:that|this|it) is (?:fine|ok|okay|all right)\b"
+    r"|\b(?:password|passphrase|(?:api |access )?key|token|code|login|permission)\b|\bplease (?:enter|give|send me the (?:pass|key|tok))", re.I)
 
 
 def leaves_it_open(words: str) -> bool:
