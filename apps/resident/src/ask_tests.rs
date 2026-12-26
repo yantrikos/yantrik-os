@@ -721,3 +721,34 @@ fn with_reduce_motion_the_way_in_is_one_cross_fade() {
     assert!(spent <= 0.5, "{spent}");
     assert!(m.scene().land() > 0.0);
 }
+
+// ── #1985: the land costs twice the river, and is drawn less often ──
+
+#[test]
+fn the_timer_of_a_land_is_slower_and_the_rivers_is_as_it_was() {
+    let (mut m, _) = live();
+    m.idle_for(1.0);
+    assert_eq!(m.period_ms(), Some(100), "the river drifts 10 a second, as it did");
+    m.key("left", false);
+    assert_eq!(m.period_ms(), Some(1000 / 24), "and moves 24 a second");
+    ask(&mut m, "the Bangalore trip");
+    assert_eq!(m.period_ms(), Some(50), "the light letting go for a trip is a change of shape: 20 a second, from the first picture");
+    m.heard(Heard::Trip(trip()));
+    settle(&mut m, 0.2);
+    m.advance(1.3);
+    m.draw();
+    assert!(m.flying(), "on its way to the land");
+    assert_eq!(m.period_ms(), Some(50), "flying into a land: 20 a second");
+    settle(&mut m, 10.0);
+    m.idle_for(2.0);
+    assert_eq!(m.pace(), Pace::Drifting);
+    assert_eq!(m.period_ms(), Some(125), "the land drifting: 8 a second");
+    m.key("right", false);
+    assert_eq!(m.period_ms(), Some(50), "travelling along it: 20 a second");
+    m.key("escape", false);
+    m.draw();
+    assert_eq!(m.period_ms(), Some(50), "and on the way home it is still a land until it is the river");
+    settle(&mut m, 10.0);
+    m.idle_for(2.0);
+    assert_eq!(m.period_ms(), Some(100), "home: the river as it was");
+}

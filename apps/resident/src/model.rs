@@ -191,6 +191,8 @@ pub struct Model {
     said: Say,
     pub(crate) last_tick: Option<Instant>,
     pub(crate) armed: Option<Pace>,
+    /// Whether the timer was armed for a land (`on_land`): it is armed again when that changes.
+    pub(crate) armed_land: bool,
 }
 
 const REACH_MINUTES: f32 = 20.0;
@@ -239,6 +241,7 @@ impl Model {
             said,
             last_tick: None,
             armed: None,
+            armed_land: false,
         }
     }
 
@@ -632,6 +635,17 @@ impl Model {
     /// The person is travelling (a step a moment ago), or a knot is coming closer.
     fn moving(&self) -> bool {
         self.since_travel < crate::pace::TRAVEL_HOLD || (self.target_distance() - self.distance).abs() > 0.002
+    }
+
+    /// The picture is a land (a trip), or the light is changing shape for one: a land costs twice what the river does, and is drawn
+    /// less often. The river, resting, drifting or travelling, is drawn as it was.
+    pub fn on_land(&self) -> bool {
+        self.stage.moving() || self.stage.land() > 0.0 || self.stage.scene().land() > 0.0
+    }
+
+    /// The timer's period for the pace there is now: the river's as it was, a land's slower (`pace::LAND_MOVING_MS`).
+    pub fn period_ms(&self) -> Option<u64> {
+        self.pace().period_ms_on(self.on_land())
     }
 
     pub fn pace(&self) -> Pace {

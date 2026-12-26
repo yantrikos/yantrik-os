@@ -293,11 +293,16 @@ impl River {
         if stage.reduce_motion() {
             return [from().map(|w| w.lit(1.0 - p)), to().map(|(w, _)| w.lit(p)).filter(|_| p > 0.0)];
         }
-        let (Some(a), Some((b, order))) = (from(), to()) else { return [None, None] };
+        let Some((b, order)) = to() else { return [None, None] };
         // A land is laid out from the near end to the far end, and its grains rise and fall into place.
         let q = change_local(p, i, flight.seed, order);
+        // A grain that has arrived is not worked out where it came from: that is most of them, for the last half of the flight.
+        if q >= 1.0 {
+            return [Some(b), None];
+        }
+        let Some(a) = from() else { return [None, None] };
         let rise = if order.is_some() { 1.0 } else { 0.0 };
-        [Some(if q <= 0.0 { a } else if q >= 1.0 { b } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f, rise) }), None]
+        [Some(if q <= 0.0 { a } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f, rise) }), None]
     }
 
     pub fn size(&self) -> (usize, usize) {

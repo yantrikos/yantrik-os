@@ -31,3 +31,39 @@ fn today_s_river_is_the_same_to_the_pixel() {
     assert_eq!(got, GOLD);
 }
 const GOLD: [u64; 3] = [1813290955273169153, 2667673021193404387, 32975245958462528];
+
+// ── #1985: the cost of the land came down with the stills unchanged ──
+
+fn trip() -> Trip {
+    let thing = |at, note| Thing { at, note };
+    Trip::new(vec![1.0, 5.0, 1.6, 2.6, 1.0], vec![thing(0.17, false), thing(0.30, true), thing(0.42, true), thing(0.60, true), thing(0.90, false)])
+}
+
+/// The land at rest and in flight, at three places of the eye, as it was drawn before it was made cheaper: not one pixel moves.
+#[test]
+fn the_land_is_drawn_to_the_pixel_as_it_was() {
+    let d = day();
+    let mut r = River::new(320, 200, 12_000);
+    let mut out = vec![0; 320 * 200 * 4];
+    let mut got = vec![];
+    let rest = Stage::new(Scene::trip(trip()));
+    for (at, t) in [(0.0f32, 4.0f32), (700.0, 5.0), (1439.0, 6.0)] {
+        r.draw_scene(&rest, &d, Eye::on(at), t, &mut out);
+        got.push(hash(&out));
+    }
+    let mut flight = Stage::new(Scene::river());
+    r.go(&mut flight, Scene::trip(trip()), &d, Eye::on(0.0), 4.0, 2);
+    for step in 0..30 {
+        flight.advance(0.05);
+        if step % 10 == 9 {
+            r.draw_scene(&flight, &d, Eye::on(0.0), 4.0 + step as f32 * 0.05, &mut out);
+            got.push(hash(&out));
+        }
+    }
+    let edges = Stage::new(Scene::edges());
+    r.draw_scene(&edges, &d, Eye::on(900.0), 4.0, &mut out);
+    got.push(hash(&out));
+    println!("{got:?}");
+    assert_eq!(got, LAND_GOLD);
+}
+const LAND_GOLD: [u64; 7] = [363876716278443117, 14655247143431345209, 10347781247570027501, 11638808462823043967, 12261449460913466960, 3389071767892800358, 18072242093385339577];

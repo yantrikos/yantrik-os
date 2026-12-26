@@ -92,11 +92,11 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Resident>) -> Re
 
 /// The timer runs only at the pace the model has: none at all when still.
 fn follow_pace(m: &mut Model, fx: &mut Effects<Resident>) {
-    let pace = m.pace();
-    if m.armed == Some(pace) {
+    let (pace, land) = (m.pace(), m.on_land());
+    if m.armed == Some(pace) && (m.armed_land == land || pace == Pace::Still) {
         return;
     }
-    match pace.period_ms() {
+    match m.period_ms() {
         Some(ms) => {
             fx.every(TICK, Duration::from_millis(ms), Command::Tick);
             if m.armed.map_or(true, |p| p == Pace::Still) {
@@ -106,4 +106,5 @@ fn follow_pace(m: &mut Model, fx: &mut Effects<Resident>) {
         None => fx.stop_timer(TICK),
     }
     m.armed = Some(pace);
+    m.armed_land = land;
 }
