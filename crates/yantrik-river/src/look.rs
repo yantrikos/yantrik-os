@@ -57,6 +57,8 @@ pub(crate) struct Frame<'a> {
     lens: f32,
     now: f32,
     knots: Vec<Knot>,
+    /// The camera of each trip this picture shows (at most the one it leaves and the one it goes to), made once: see [`Frame::view_for`].
+    views: std::cell::RefCell<Vec<(usize, crate::trip::View)>>,
 }
 
 impl<'a> Frame<'a> {
@@ -80,7 +82,18 @@ impl<'a> Frame<'a> {
             lens: size.1 as f32 * 1.05,
             now: place(day.now),
             knots: day.moments.iter().map(knot).collect(),
+            views: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// The camera of the trip `key` names (its address), made by `make` the first time this picture asks and kept for the rest.
+    pub fn view_for(&self, key: usize, make: impl FnOnce() -> crate::trip::View) -> crate::trip::View {
+        if let Some((_, v)) = self.views.borrow().iter().find(|(k, _)| *k == key) {
+            return *v;
+        }
+        let v = make();
+        self.views.borrow_mut().push((key, v));
+        v
     }
 
     /// Where the lens puts a place in the world: x and y on the picture, and how far in front of the eye it is.

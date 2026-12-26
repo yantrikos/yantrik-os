@@ -350,3 +350,25 @@ fn an_event_that_began_before_today_says_so_on_the_wire_and_nothing_else_does() 
     assert!(!f.carried[at("Standup")] && !f.carried[at("Offsite")]);
     assert_eq!(f.carried.len(), f.lines.len());
 }
+
+// ── #1985 round 2 ──
+
+#[test]
+fn the_end_of_private_mode_is_told_before_a_go_so_that_a_trip_said_at_once_is_not_lost() {
+    let mut h = Host::new();
+    let built = build(&recs(), 600.0, Guard::Open);
+    let private = h.lines(1, Guard::Private, &built, &|_| true);
+    assert_eq!(private.len(), 1);
+    let crate::host::Asked::Look { live, looking, .. } = h.go("the Bangalore trip", 2_000, Guard::Open) else { panic!("a go") };
+    let live = live.expect("Private was the last thing told: `live` goes first");
+    assert_eq!(heard(&live), Heard::Live);
+    assert!(looking.contains(r#""say":"go""#));
+    // Told once: the day after it does not say it again.
+    let day = h.lines(40, Guard::Open, &built, &|_| true);
+    assert_eq!(day.len(), 1, "{day:?}");
+    assert_ne!(heard(&day[0]), Heard::Live);
+    // And nothing is said when Private was not the last thing told.
+    let crate::host::Asked::Look { live, .. } = h.go("the Goa trip", 9_000, Guard::Open) else { panic!() };
+    assert_eq!(live, None);
+}
+

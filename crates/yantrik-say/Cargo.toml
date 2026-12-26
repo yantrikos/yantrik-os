@@ -9,3 +9,5 @@ description = "Everyday commands with no AI: the person's sentence as the exact 
 [dependencies]
 serde_json = { workspace = true }
 chrono = { workspace = true }
+# Pure too: what a trip is called, found in events that are handed in (#1985).
+yantrik-trip = { path = "../yantrik-trip" }

@@ -55,6 +55,11 @@ impl Line {
 
     /// A line that says only what it is and, maybe, the number of the look it is about.
     pub(crate) fn is_bare_but_look(&self) -> bool {
+        self.is_bare_but_look_and_text() && self.text.is_none()
+    }
+
+    /// A line that says only what it is and, maybe, the number of a look and words.
+    pub(crate) fn is_bare_but_look_and_text(&self) -> bool {
         self.calm.is_none()
             && self.seq.is_none()
             && self.now.is_none()
@@ -69,7 +74,6 @@ impl Line {
             && self.more_places.is_none()
             && self.more_things.is_none()
             && self.line.is_none()
-            && self.text.is_none()
     }
 }
 

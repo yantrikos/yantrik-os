@@ -19,13 +19,26 @@ pub const TRAVEL_HOLD: f32 = 1.0;
 
 impl Pace {
     pub fn period_ms(self) -> Option<u64> {
-        match self {
-            Pace::Moving => Some(1000 / 24),
-            Pace::Drifting => Some(100),
-            Pace::Still => None,
+        self.period_ms_on(false)
+    }
+
+    /// The period when the picture is a land (a trip), or on its way to or from one.
+    pub fn period_ms_on(self, land: bool) -> Option<u64> {
+        match (self, land) {
+            (Pace::Moving, false) => Some(1000 / 24),
+            (Pace::Moving, true) => Some(LAND_MOVING_MS),
+            (Pace::Drifting, false) => Some(100),
+            (Pace::Drifting, true) => Some(LAND_DRIFTING_MS),
+            (Pace::Still, _) => None,
         }
     }
 }
+
+/// How often a land (a trip) is drawn: slower than the river, which is as it was. The picture of a land costs twice what the river does,
+/// and what moves on it is slow (the eye along the way, the camera's drift), so it is drawn 20 a second while it moves and 8 while it
+/// drifts. A still of it is the same whatever the pace.
+pub const LAND_MOVING_MS: u64 = 50;
+pub const LAND_DRIFTING_MS: u64 = 125;
 
 /// The rule. `moving`: the person is travelling, or a knot is coming closer. `idle`: seconds since the last touch.
 pub fn pace_for(moving: bool, idle: f32) -> Pace {
@@ -53,6 +66,16 @@ mod tests {
         assert_eq!(Pace::Moving.period_ms(), Some(41));
         assert_eq!(Pace::Drifting.period_ms(), Some(100));
         assert_eq!(Pace::Still.period_ms(), None, "no timer at all");
+    }
+
+    #[test]
+    fn a_land_is_drawn_twenty_a_second_while_it_moves_and_eight_while_it_drifts_and_the_river_as_it_was() {
+        assert_eq!(Pace::Moving.period_ms_on(false), Some(41), "the river: as it was");
+        assert_eq!(Pace::Drifting.period_ms_on(false), Some(100), "the river: as it was");
+        assert_eq!(Pace::Moving.period_ms_on(true), Some(50));
+        assert_eq!(Pace::Drifting.period_ms_on(true), Some(125));
+        assert_eq!(Pace::Still.period_ms_on(true), None);
+        assert_eq!(Pace::Moving.period_ms(), Pace::Moving.period_ms_on(false));
     }
 
     #[test]

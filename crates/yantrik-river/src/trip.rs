@@ -202,7 +202,8 @@ impl Trip {
 
     /// What grain `i` of `n` wants, and how far down the way (0 near, 1 far) it ends up, for the order they land in.
     pub(crate) fn want(&self, i: usize, n: usize, g: &Grain, f: &Frame) -> (Want, f32) {
-        let v = View::new(self, f.w, f.h, f.eye, f.t);
+        // The camera is the same for every grain of a picture: made once for the picture, not for each of twenty thousand grains.
+        let v = f.view_for(self as *const Trip as usize, || View::new(self, f.w, f.h, f.eye, f.t));
         let u = (i as f32 + 0.5) / n.max(1) as f32;
         let place = |p: [f32; 3], light: f32, colour: [f32; 3], halo: f32| {
             let (x, y, z) = v.project(p);
@@ -348,7 +349,8 @@ impl Focus {
 }
 
 /// The camera, for one picture: up in the air over the land, drifting a little, and going along the trip with the eye.
-struct View {
+#[derive(Clone, Copy)]
+pub(crate) struct View {
     w: f32,
     h: f32,
     lens: f32,

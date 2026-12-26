@@ -46,7 +46,7 @@ fn open_host() -> Host {
 fn a_look_is_accepted_when_open_at_most_once_a_second_and_at_most_200_characters() {
     let mut h = open_host();
     let line = r#"{"v":1,"say":"look","look":5,"text":"the Bangalore trip"}"#;
-    let Asked::Look { look, text, looking } = h.asked(line, 5_000, Guard::Open) else { panic!("a look") };
+    let Asked::Look { look, text, looking, .. } = h.asked(line, 5_000, Guard::Open) else { panic!("a look") };
     assert_eq!((look, text.as_str()), (5, "the Bangalore trip"));
     assert_eq!(heard(&looking), Heard::Looking(5), "said at once, with its number");
     assert!(matches!(h.asked(line, 5_500, Guard::Open), Asked::Nothing), "not twice in a second");
@@ -354,4 +354,167 @@ fn a_place_says_how_many_more_hang_there_and_a_lantern_is_over_the_pictures_own_
         assert!((th.moment - yantrik_river::Trip::new(days.clone(), vec![]).along(1)).abs() <= 0.16, "{}", th.moment);
     }
     assert!(!lines[0].contains("secret-folder"));
+}
+
+// ── #1985: the sentence works wherever the person is: the shell says "go" ──
+
+use crate::going::Going;
+use crate::host::GO_LOOKS_FROM;
+
+#[test]
+fn go_is_one_line_with_the_look_and_the_words_and_nothing_else_and_the_app_reads_it_back() {
+    let mut h = Host::new();
+    let Asked::Look { look, text, looking, .. } = h.go("I'm planning the Bangalore trip", 10_000, Guard::Open) else { panic!("a go") };
+    assert!(look >= GO_LOOKS_FROM, "numbered apart from the looks the app asks for");
+    assert_eq!(text, "I'm planning the Bangalore trip");
+    assert!(!looking.contains('\n') && looking.len() < 400);
+    assert!(looking.contains(r#""say":"go""#), "{looking}");
+    assert_eq!(heard(&looking), Heard::Go { look, text: "I'm planning the Bangalore trip".into() });
+}
+
+#[test]
+fn a_go_is_taken_only_when_open_one_line_a_second_and_at_most_200_characters_on_one_line() {
+    let mut h = Host::new();
+    for guard in [Guard::Private, Guard::Locked] {
+        assert!(matches!(h.go("the Bangalore trip", 5_000, guard), Asked::Nothing), "{guard:?}");
+    }
+    assert!(matches!(h.go("the Bangalore trip", 5_000, Guard::Open), Asked::Look { .. }));
+    assert!(matches!(h.go("the Goa trip", 5_500, Guard::Open), Asked::Nothing), "not twice in a second");
+    assert!(matches!(h.go("the Goa trip", 6_000, Guard::Open), Asked::Look { .. }));
+    for bad in ["", "   ", "line\none", "a\rb", &"a".repeat(201)] {
+        assert!(matches!(h.go(bad, 60_000, Guard::Open), Asked::Nothing), "{bad:?}");
+    }
+    assert!(matches!(h.go(&"a".repeat(200), 90_000, Guard::Open), Asked::Look { .. }));
+}
+
+#[test]
+fn what_is_found_for_a_go_is_written_for_that_go_and_for_no_other() {
+    let mut h = Host::new();
+    let Asked::Look { look, .. } = h.go("the Bangalore trip", 5_000, Guard::Open) else { panic!() };
+    let lines = h.reply(look, Guard::Open, &|| Guard::Open, &found(), &path_of);
+    assert!(matches!(heard(&lines[0]), Heard::Trip(t) if t.look == look), "the trip answers the go's own number");
+    let Asked::Look { look: second, .. } = h.go("the Goa trip", 7_000, Guard::Open) else { panic!() };
+    assert_ne!(look, second);
+    assert!(h.reply(look, Guard::Open, &|| Guard::Open, &found(), &path_of).is_empty(), "the first go was replaced by the second");
+}
+
+#[test]
+fn a_go_after_private_mode_or_with_anything_else_in_it_is_dropped_by_the_app() {
+    let go = r#"{"v":1,"say":"go","look":9,"text":"the Bangalore trip"}"#;
+    assert!(matches!(heard(go), Heard::Go { look: 9, .. }));
+    for bad in [
+        r#"{"v":1,"say":"go","look":9}"#,
+        r#"{"v":1,"say":"go","text":"the Bangalore trip"}"#,
+        r#"{"v":1,"say":"go","look":9,"text":"  "}"#,
+        r#"{"v":1,"say":"go","look":9,"text":"x","name":"y"}"#,
+        r#"{"v":1,"say":"go","look":9,"text":"x","seq":3}"#,
+    ] {
+        assert!(matches!(heard(bad), Heard::Dropped(Dropped::Shape)), "{bad}");
+    }
+    let long = format!(r#"{{"v":1,"say":"go","look":9,"text":"{}"}}"#, "a".repeat(201));
+    assert!(matches!(heard(&long), Heard::Dropped(Dropped::Shape)));
+    let both = format!("{}\n{go}\n", r#"{"v":1,"say":"private"}"#).into_bytes();
+    let mut r = Reader::new(both.as_slice());
+    assert_eq!(r.next_heard(), Heard::Private);
+    assert!(matches!(r.next_heard(), Heard::Dropped(Dropped::AfterPrivate)), "a go after Private mode is not taken");
+}
+
+#[test]
+fn the_words_wait_for_a_resident_that_is_starting_once_and_not_for_long() {
+    let mut g = Going::default();
+    assert_eq!(g.take(0, 0), None);
+    g.ask(100, "the Bangalore trip", 0);
+    assert_eq!(g.take(105, 0).as_deref(), Some("the Bangalore trip"));
+    assert_eq!(g.take(105, 0), None, "once");
+    g.ask(100, "the Bangalore trip", 0);
+    assert_eq!(g.take(100 + crate::going::WAITS_SECONDS + 1, 0), None, "a Resident that never came is not waited for");
+    g.ask(200, "the Bangalore trip", 0);
+    g.ask(201, "the Goa trip", 0);
+    assert_eq!(g.take(202, 0).as_deref(), Some("the Goa trip"), "the newest replaces");
+    g.ask(300, "the Goa trip", 0);
+    g.forget();
+    assert_eq!(g.take(301, 0), None, "Private mode and the lock forget it");
+}
+
+#[test]
+fn the_words_that_wait_are_never_in_a_log() {
+    let mut g = Going::default();
+    g.ask(1, "the Bangalore trip", 0);
+    assert!(!format!("{g:?}").contains("Bangalore"));
+}
+
+#[test]
+fn what_is_said_is_not_printed_by_debug() {
+    let heard = Heard::Go { look: 3, text: "my secret Bangalore trip".into() };
+    let asked = Asked::Look { look: 3, text: "my secret Bangalore trip".into(), looking: "{\"looking\":3}".into(), live: None };
+    for shown in [format!("{heard:?}"), format!("{heard:#?}"), format!("{asked:?}"), format!("{asked:#?}")] {
+        assert!(!shown.contains("secret") && !shown.contains("Bangalore"), "{shown}");
+        assert!(shown.contains('3'), "the number of the look is still said: {shown}");
+    }
+    assert!(format!("{heard:?}").contains("Go") && format!("{asked:?}").contains("Look"));
+}
+
+// ── #1985 round 2: a lock or Private drops the words that wait; "live" before "go"; a go that came to nothing says so ──
+
+use crate::epoch::Epoch;
+use crate::went::{why, Why};
+
+#[test]
+fn the_epoch_rises_at_every_lock_and_every_change_of_private_and_at_nothing_else() {
+    let e = Epoch::new();
+    let then = e.now();
+    assert!(e.is_current(then));
+    e.observe(Guard::Open);
+    assert!(e.is_current(then), "the first look at Open is no change");
+    e.observe(Guard::Open);
+    assert!(e.is_current(then), "Open again is no change");
+    e.observe(Guard::Locked);
+    assert!(!e.is_current(then), "a lock");
+    let then = e.now();
+    e.observe(Guard::Locked);
+    assert!(e.is_current(then), "still locked is no change");
+    e.observe(Guard::Open);
+    e.observe(Guard::Private);
+    e.observe(Guard::Open);
+    assert!(!e.is_current(then));
+    // A change seen by the shell's own hook, however quick, counts: locked and unlocked between two looks.
+    let then = e.now();
+    e.rise();
+    e.rise();
+    assert!(!e.is_current(then));
+}
+
+#[test]
+fn words_that_waited_through_a_lock_or_private_mode_are_not_given_out() {
+    let e = Epoch::new();
+    let mut g = Going::default();
+    g.ask(100, "the Bangalore trip", e.now());
+    e.rise(); // locked and unlocked in a second
+    assert_eq!(g.take(101, e.now()), None, "the old trip is not gone to when Resident is opened from the dock");
+    g.ask(200, "the Goa trip", e.now());
+    assert_eq!(g.take(201, e.now()).as_deref(), Some("the Goa trip"), "words asked after it are fine");
+}
+
+#[test]
+fn a_look_under_way_is_not_answered_after_a_lock_or_private_mode_even_a_quick_one() {
+    let e = Epoch::new();
+    let at = e.now();
+    assert!(e.is_current(at), "the worker asks before it reads and again before it writes");
+    e.rise();
+    assert!(!e.is_current(at));
+}
+
+#[test]
+fn a_go_that_came_to_nothing_says_what_is_so_in_one_plain_line_with_no_word_of_the_person() {
+    assert_eq!(why(false, false), Why::Missing);
+    assert_eq!(why(true, false), Why::NoPipe);
+    assert_eq!(why(true, true), Why::NotOurs);
+    assert_eq!(why(false, true), Why::NotOurs, "a Resident that is there is there, whatever else");
+    let lines: Vec<&str> = [Why::Missing, Why::NoPipe, Why::NotOurs, Why::Shut, Why::Again].iter().map(|w| w.line()).collect();
+    for line in &lines {
+        assert!(!line.contains('\n') && line.ends_with('.') && line.len() < 90, "{line}");
+        assert!(!line.contains("Here is"), "no trip is said that did not happen: {line}");
+        assert!(line.contains("Resident"), "{line}");
+    }
+    assert_eq!(lines.iter().collect::<std::collections::HashSet<_>>().len(), 5, "each says what is so");
 }

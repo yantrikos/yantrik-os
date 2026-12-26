@@ -9,13 +9,16 @@
 //! `host` is the shell's half (when to write, what to write, what a number means); `reader` is the app's half.
 //! Neither opens a file, a socket or a window, so every rule is tested here.
 
+pub mod epoch;
 pub mod files;
+pub mod going;
 pub mod host;
 pub mod lines;
 pub mod reader;
 pub mod said;
 pub mod shell;
 pub mod trip;
+pub mod went;
 pub mod worker;
 mod wire;
 

@@ -12,3 +12,6 @@ description = "The day drawn as a river of light, on the processor alone"
 yantrik-trip = { path = "../yantrik-trip" }
 serde_json = { workspace = true }
 yantrik-written = { path = "../yantrik-written" }
+# For the film: the stills are written as PNG and the words are drawn with the design's own font.
+png = "0.18"
+ab_glyph = "0.2"
