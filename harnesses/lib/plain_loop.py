@@ -28,6 +28,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import circles
 import diligence
 import orders
 from yantrik_harness import Handler, Turn, summary_line, tool_target
@@ -453,6 +454,7 @@ class PlainLoop(Handler):
         began, words, due = time.monotonic(), 0, (diligence.FIRST_STEPS, diligence.FIRST_SECONDS)
         self._wanted = orders.asked_files(turn.text) if self.diligent and schemas else []
         self._made, self._changed, self._called = [], [], []
+        rounds = circles.Circles()
         for step in range(self.config.max_steps):
             if turn.cancelled.is_set():
                 turn.emit(("\n\n" if turn.said_anything else "") + "(stopped.)")
@@ -489,13 +491,23 @@ class PlainLoop(Handler):
                 self.log("the model stopped without being done; pushed (%d)" % pushes)
                 messages.append({"role": "user", "content": push})
                 continue
+            asked = time.monotonic()
             self._run_tools(turn, calls)
+            told = {m.get("tool_call_id"): str(m.get("content")) for m in messages[-len(calls):]}
+            row = rounds.step([(c["name"], c["arguments"], told.get(c["id"], "")) for c in calls], time.monotonic() - asked)
             if self._copies >= MOST_COPIES:
                 turn.emit(("\n\n" if turn.said_anything else "") + NOT_WHOLE_ENDS % self._copies)
                 return
+            if row >= circles.END_AT and not turn.cancelled.is_set():
+                self.log("going round in circles, ended at step %d" % (step + 1))
+                turn.emit(("\n\n" if turn.said_anything else "") + circles.ENDS % row)
+                return
             self._note_what_it_made(calls)
             seconds = time.monotonic() - began
-            if (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
+            if row == circles.SAY_AT and not turn.cancelled.is_set():
+                self.log("going round in circles, told at step %d" % (step + 1))
+                messages.append({"role": "user", "content": circles.GOES_ROUND % row})
+            elif (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
                     and words < diligence.MOST_WORDS and (step + 1 >= due[0] or seconds >= due[1])):
                 words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)
                 self.log("nothing of what was asked for is there yet, at step %d" % (step + 1))
@@ -1019,7 +1031,7 @@ class PlainLoop(Handler):
     @staticmethod
     def _is_ours(said: Any) -> bool:
         """A word the loop put in itself, and that a reply is to answer."""
-        return said in PUSHES or str(said).startswith(diligence.STARTS)
+        return said in PUSHES or str(said).startswith(diligence.STARTS + (circles.TOLD,))
 
     def _trim(self, messages: Optional[List[Dict[str, Any]]] = None) -> None:
         """Keep the history within its budget without ever losing what the person asked.
