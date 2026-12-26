@@ -294,6 +294,8 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                 let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: a_mind_can_think().then(|| own_words.to_string()), opens: None });
             }
         }
+        // A trip said (#1985): Resident goes to it, with the words on its pipe only (`resident_host::said_a_trip`); no mind is asked.
+        Verdict::Trip { said, line } => if claim.act() { let _ = tx.send(Msg::Line { text: lane::line(&lane::Outcome::Done { said: crate::resident_host::said_a_trip(&said, line), made: None }), undo: Vec::new(), volume: false, asked: a_mind_can_think().then(|| own_words.to_string()), opens: None }); },
         // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
         Verdict::Confirm(offer) => {
             if claim.act() {
@@ -654,6 +656,9 @@ impl World for ShellWorld {
     fn volume_line_before(&self) -> bool {
         self.talk.volume_line
     }
+
+    fn resident_on(&self) -> bool { crate::resident_host::may_show() }
+    fn trip_events(&self) -> Option<Vec<yantrik_trip::Event>> { crate::resident_host::calendar_for_trips() }
 
     fn volume(&self) -> Option<i64> {
         yantrik_os::audio::read().map(|a| i64::from(a.volume_pct))

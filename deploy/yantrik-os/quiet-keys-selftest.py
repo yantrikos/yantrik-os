@@ -1,0 +1,602 @@
+"""Unprivileged fake machine, real files, GRUB syntax and compressed cpio."""
+import gzip
+import hashlib
+import os
+import random
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import quiet_keys_update as q
+
+HERE = Path(__file__).resolve().parent
+QUIET = (HERE / "boot-unlock/quiet-keys").read_bytes()
+MENU = """if [ "$next_entry" ]; then
+    set default="${next_entry}"
+    set next_entry=
+    save_env next_entry
+    set boot_once=true
+else
+    set default="0"
+fi
+menuentry 'Yantrik OS' --class linux {
+    search --fs-uuid --set=root abc
+    linux /vmlinuz-k root=/dev/mapper/yantrik-root ro splash
+    initrd /intel-ucode.img /initrd.img-k
+}
+submenu 'More' {
+    menuentry 'Recovery' {
+        echo hello
+    }
+}
+source $prefix/custom.cfg
+"""
+MEMBERS = ("etc/plymouth/plymouthd.conf", "usr/lib/yantrik/boot-unlock/askpass", "usr/sbin/cryptsetup", "usr/lib/cryptsetup/askpass",
+           "usr/bin/loadkeys", "usr/bin/plymouth", "usr/sbin/plymouthd", "usr/lib/x/plymouth/script.so",
+           "usr/lib/x/plymouth/label-pango.so", "etc/console-setup/cached_de.kmap", "cryptroot/crypttab",
+           "scripts/local-bottom/yantrik-unlock", "usr/share/plymouth/themes/yantrik/yantrik.script",
+           "usr/share/plymouth/themes/yantrik/field.png", *q.SCRIPTS)
+STEPS = ("backup", "menu", "build", "verify", "journal", "init-top", "panic", "publish-menu", "publish-image", "arm")
+REAL = q.run
+
+
+class Cut(BaseException):
+    """Like loss of power, bypass Update's ordinary exception cleanup."""
+
+
+def put(path, data=b"stock\n"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+class Starts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = self.root / "var/lib/dpkg"
+        for name in ("lock", "lock-frontend", "triggers/Unincorp"):
+            put(self.db / name, b"")
+        for name in ("sys/firmware/efi", "var/tmp", "etc/initramfs-tools/scripts/panic",
+                     "etc/initramfs-tools/scripts/init-top"):
+            (self.root / name).mkdir(parents=True)
+        put(self.root / "proc/sys/kernel/random/boot_id", b"one")
+        put(self.root / "etc/default/grub", b"GRUB_DEFAULT=0\n")
+        put(self.root / "etc/crypttab", b"yantrik-root UUID=abc none luks,initramfs,keyscript=/usr/lib/yantrik/boot-unlock/askpass\n")
+        put(self.root / "usr/share/initramfs-tools/modules", b"### comment\nstock\n")
+        self.u = q.Update(self.root, "k", os.getuid())
+        self.u.encrypted_root = lambda: True
+        self.checkpoints = []
+        self.u.checkpoint = lambda: self.checkpoints.append("synced")
+        put(self.root / "proc/cmdline", b"root=/dev/mapper/yantrik-root")
+        put(self.u.menu, MENU.encode())
+        REAL("grub-editenv", self.u.env, "create")
+        put(self.u.boot / "vmlinuz-k")
+        for name in ("modules", "initramfs.conf", "update-initramfs.conf"):
+            put(self.u.conf / name)
+        for name, src in zip(q.STOCK, ("initramfs-hook", "local-bottom")):
+            put(self.u.conf / name, (HERE / "boot-unlock" / src).read_bytes())
+            (self.u.conf / name).chmod(0o755)
+        self.files = self.root / "archive"
+        # Real images dwarf the two scripts. Keep the same 20% guard on these small archives.
+        put(self.files / "usr/lib/modules/payload", random.Random(42).randbytes(16384))
+        for member in MEMBERS:
+            put(self.files / member, b"yantrik-root")
+        put(self.files / "etc/plymouth/plymouthd.conf", b"[Daemon]\nTheme=yantrik\n")
+        put(self.files / "cryptroot/crypttab", (self.root / "etc/crypttab").read_bytes())
+        self.absent = None
+        self.status = "installed\n" * 3
+        self.builds = 0
+        for name in q.SCRIPTS:
+            (self.files / name).write_bytes(QUIET)
+            (self.files / name).chmod(0o755)
+        self.before = b"O" * len(self.archive())
+        put(self.u.image, self.before)
+        self.enterContext(patch.object(q, "run", self.command))
+
+    def archive(self):
+        names = "\n".join(sorted(str(p.relative_to(self.files)) for p in self.files.rglob("*")
+                                  if str(p.relative_to(self.files)) != self.absent))
+        return gzip.compress(subprocess.check_output(["cpio", "--quiet", "-o", "-H", "newc"],
+                                                   cwd=self.files, input=(names + "\n").encode()))
+
+    def command(self, name, *args):
+        if name == "dpkg-query":
+            if "Conffiles" not in args[-1]:
+                return self.status
+            h = hashlib.md5(b"stock\n", usedforsecurity=False).hexdigest()
+            return "".join(" /etc/initramfs-tools/%s %s\n" % (n, h) for n in ("initramfs.conf", "update-initramfs.conf"))
+        if name == "findmnt":
+            return "ext4"
+        if name == "systemctl":
+            return ""
+        if name == "mkinitramfs":
+            self.builds += 1
+            if args[0] == "-o":
+                for path in q.SCRIPTS:
+                    self.assertFalse((self.u.conf / path).exists())
+                    (self.files / path).unlink(missing_ok=True)
+                args[1].write_bytes(self.archive())
+            else:
+                for path in q.SCRIPTS:
+                    shutil.copy2(args[1] / path, self.files / path)
+                args[3].write_bytes(self.archive())
+            return ""
+        self.assertIn(name, ("unmkinitramfs", "grub-script-check", "grub-editenv"))
+        return REAL(name, *args)
+
+    def original(self):
+        self.assertEqual(self.u.image.read_bytes(), self.before)
+        self.assertEqual(self.u.menu.read_text(), MENU)
+        self.assertFalse(self.u.work.exists())
+        self.assertFalse(self.u.stage.exists())
+        self.assertEqual(self.u.selection(), "")
+        self.assertFalse(self.u.custom.exists())
+        for n in q.SCRIPTS:
+            self.assertFalse((self.u.conf / n).exists())
+
+    def test_failed_operations_undo_the_update(self):
+        for name in STEPS:
+            with self.subTest(name=name), patch.dict(os.environ, YANTRIK_QUIET_KEYS_FAIL_AT=name):
+                with self.assertRaisesRegex(OSError, name):
+                    self.u.apply(QUIET)
+                self.original()
+
+    def test_power_cut(self):
+        for checkpoint in STEPS:
+            def cut(name):
+                if name == checkpoint:
+                    raise Cut()
+            with self.subTest(step=checkpoint):
+                with patch.object(q, "step", cut), self.assertRaises(Cut):
+                    self.u.apply(QUIET)
+                trial = checkpoint in ("publish-menu", "publish-image", "arm")
+                self.assertEqual(self.u.menu.read_text(), MENU)
+                self.assertEqual(self.u.custom.exists(), trial)
+                if trial:
+                    self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+                    self.assertIn("initrd /intel-ucode.img /.yantrik-quiet/previous", self.u.custom.read_text())
+                self.assertEqual(self.u.image.read_bytes() != self.before, checkpoint in ("publish-image", "arm"))
+                if self.u.work.exists():
+                    self.u.boot_id += "x"
+                    if checkpoint in ("publish-image", "arm"):
+                        self.choose_previous()
+                    self.u.apply(QUIET)
+                else:
+                    with patch.dict(os.environ, YANTRIK_QUIET_KEYS_FAIL_AT="backup"), self.assertRaises(OSError):
+                        self.u.apply(QUIET)
+                self.original()
+                self.marker().unlink(missing_ok=True)
+
+    def marker(self):
+        return self.u.failed("k", hashlib.sha256(QUIET).hexdigest())
+
+    def test_only_a_confirmed_start_retires_the_previous_entry(self):
+        self.u.apply(QUIET)
+        for name in q.SCRIPTS:
+            p = self.u.conf / name
+            self.assertEqual(p.read_bytes(), QUIET)
+            self.assertEqual(p.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.u.menu.read_text(), MENU)
+        custom = self.u.custom.read_text()
+        self.assertIn("linux /.yantrik-quiet/kernel root=/dev/mapper/yantrik-root ro splash yantrik.previous=", custom)
+        self.assertIn("set fallback=2", custom)
+        self.assertIn("set timeout=2", custom)
+        self.assertEqual(len(self.checkpoints), 5)
+        self.assertEqual(self.u.apply(QUIET), "")
+        self.assertTrue(self.u.work.exists())
+        self.u.boot_id = "two"
+        with patch.object(q, "run", side_effect=lambda name, *a: self.command(name, *a) if name != "systemctl"
+                          else self.fail_start()), self.assertRaises(OSError):
+            self.u.apply(QUIET)
+        self.assertTrue(self.u.work.exists())
+        self.u.apply(QUIET)
+        self.assertFalse(self.u.work.exists())
+        self.assertNotEqual(self.u.image.read_bytes(), self.before)
+        self.assertEqual(self.u.menu.read_text(), MENU)
+        self.u.apply(QUIET)
+        self.assertEqual(self.builds, 1)
+
+    def fail_start(self):
+        raise OSError()
+
+    def test_each_required_member(self):
+        for self.absent in MEMBERS:
+            with self.subTest(path=self.absent), self.assertRaises((OSError, q.Skip)):
+                self.u.apply(QUIET)
+            self.original()
+            self.assertEqual(self.u.apply(QUIET), "")
+            self.marker().unlink()
+
+    def test_bad_image_and_wrong_size(self):
+        for data in (b"", b"x" * len(self.before), b"x" * (2 * len(self.before))):
+            with patch.object(self, "archive", return_value=data), self.assertRaises((q.Skip, subprocess.CalledProcessError)):
+                self.u.apply(QUIET)
+            self.original()
+            self.marker().unlink()
+
+    def test_skip(self):
+        for path, value in (("etc/crypttab", b""), ("sys/class/dmi/id/sys_vendor", b"Apple Inc."),
+                            ("etc/initramfs-tools/modules", b"manual"), ("etc/initramfs-tools/hooks/extra", b"edit"),
+                            ("etc/initramfs-tools/initramfs.conf", b"manual"), ("boot/grub/grub.cfg", b"no menu")):
+            p = self.root / path
+            was = p.read_bytes() if p.exists() else None
+            put(p, value)
+            with self.subTest(path=path), self.assertRaises(q.Skip):
+                if path.startswith(("sys/", "etc/crypttab")):
+                    self.u.encrypted()
+                else:
+                    self.u.apply(QUIET)
+            self.assertEqual(p.read_bytes(), value)
+            if was is None:
+                p.unlink()
+            else:
+                p.write_bytes(was)
+        with patch.object(shutil, "disk_usage") as usage, self.assertRaises(q.Skip):
+            usage.return_value.free = 100
+            self.u.apply(QUIET)
+        (self.root / "sys/firmware/efi").rmdir()
+        with self.assertRaises(q.Skip):
+            self.u.encrypted()
+        self.original()
+        self.assertEqual(self.builds, 0)
+
+    def test_session_cleanup_never_starts_an_update(self):
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 0)
+        self.original()
+
+    def test_staging_collision_and_changed_menu_are_preserved(self):
+        self.u.stage.mkdir(mode=0o700)
+        put(self.u.stage / "someone-elses")
+        with self.assertRaises(q.Skip):
+            self.u.apply(QUIET)
+        self.assertTrue((self.u.stage / "someone-elses").is_file())
+        (self.u.stage / "someone-elses").unlink()
+        self.u.apply(QUIET)
+        changed = self.u.custom.read_text() + "# changed by the administrator\n"
+        self.u.custom.unlink()
+        self.u.custom.write_text(changed)
+        self.u.boot_id = "later"
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.u.custom.read_text(), changed)
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+        self.assertTrue((self.u.work / "kernel").is_file())
+
+    def choose_previous(self):
+        self.u.boot_id += "next"
+        line = next(l for l in self.u.custom.read_text().splitlines() if "yantrik.previous=" in l)
+        put(self.root / "proc/cmdline", line.encode())
+
+    def test_firmware_position_and_grub_rebuild(self):
+        menu = MENU.replace("source", "if fwsetup --is-supported; then\n"
+                            "    menuentry 'Firmware' --id 'uefi-firmware' { fwsetup; }\nfi\nsource")
+        self.u.menu.write_text(menu)
+        self.u.apply(QUIET)
+        custom = self.u.custom.read_text()
+        self.assertIn("set fallback=2", custom)
+        self.assertIn("if fwsetup --is-supported; then set fallback=3; fi", custom)
+        self.u.menu.write_text("# regenerated\n" + menu)
+        self.choose_previous()
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.u.menu.read_text(), "# regenerated\n" + menu)
+        self.assertEqual(self.u.image.read_bytes(), self.before)
+
+    def test_custom_menu_created_during_build(self):
+        def race(name):
+            if name == "verify":
+                put(self.u.custom, b"somebody else's entry")
+        with patch.object(q, "step", race), self.assertRaises(FileExistsError):
+            self.u.apply(QUIET)
+        self.assertEqual(self.u.custom.read_bytes(), b"somebody else's entry")
+        self.u.custom.unlink()
+        self.original()
+
+    def test_unowned_custom_menu_and_missing_source(self):
+        put(self.u.custom, b"mine")
+        with self.assertRaises(q.Skip):
+            self.u.apply(QUIET)
+        self.assertEqual(self.u.custom.read_bytes(), b"mine")
+        self.u.custom.unlink()
+        self.u.menu.write_text(MENU.replace("source", "# source"))
+        with self.assertRaises(q.Skip):
+            self.u.apply(QUIET)
+        self.assertEqual(self.builds, 0)
+
+    def test_updated_grub_kernel_payload_and_configuration_during_trial(self):
+        self.u.apply(QUIET)
+        updated = MENU.replace("-k ", "-other ").replace("img-k\n", "img-other\n")
+        self.u.menu.write_text(updated)
+        self.u.image.write_bytes(b"rebuilt")
+        put(self.u.conf / "conf.d/addition")
+        put(self.u.boot / "initrd.img-other")
+        put(self.u.boot / "vmlinuz-other")
+        self.u.kernel = "other"
+        self.u.boot_id = "new"
+        self.u.apply(b"a later build", finish_only=True)
+        self.assertEqual(self.u.menu.read_text(), updated)
+        self.assertFalse(self.u.work.exists() or self.u.custom.exists())
+        self.assertEqual(self.u.image.read_bytes(), b"rebuilt")
+
+    def test_previous_after_rebuild_and_new_package_records_failure(self):
+        self.u.apply(QUIET)
+        self.u.image.write_bytes(b"broken default")
+        self.choose_previous()
+        extra = self.u.conf / "conf.d/extra"
+        put(extra)
+        self.u.apply(b"a different build", finish_only=True)
+        self.original()
+        self.assertTrue(extra.is_file())
+        extra.unlink()
+        self.assertEqual(self.u.apply(QUIET), "")
+        self.assertEqual(self.builds, 1)
+        self.original()
+
+    def test_rollback_during_same_boot(self):
+        self.u.apply(QUIET)
+        self.u.apply(QUIET, undo=True)
+        self.original()
+        self.assertFalse(self.u.failed("k", hashlib.sha256(QUIET).hexdigest()).exists())
+
+    def test_new_default_is_rebuilt_without_the_scripts(self):
+        self.u.apply(QUIET)
+        self.assertEqual(self.boot_choice(), "0")
+        self.choose_previous()
+        put(self.u.boot / "vmlinuz-v2")
+        self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
+        other = self.u.boot / "initrd.img-v2"
+        put(other, b"truncated")
+        self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(self.u.custom.exists())
+        self.assertEqual(self.u.image.read_bytes(), self.before)
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+        self.assertNotEqual(other.read_bytes(), self.before)
+        self.assertEqual(self.boot_choice(), "0")
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.choose_previous()
+        self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(self.u.work.exists())
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.u.kernel = "v2"
+        self.u.boot_id = "later"
+        put(self.root / "proc/cmdline")
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 2)
+        self.assertFalse(self.u.work.exists() or self.u.custom.exists())
+
+    def boot_choice(self, writable=True, readable=True):
+        # Exercise the generated conditionals in sh, substituting the GRUB
+        # commands with a real temporary environment block or a failed I/O.
+        header = MENU.split("menuentry")[0]
+        custom = self.u.custom.read_text().split("menuentry")[0]
+        program = """
+grub_set() { export "$1"; }
+save_env() { [ "$writable" = yes ] && grub-editenv "$block" unset next_entry; }
+load_env() {
+    [ "$readable" = yes ] || return 1
+    next_entry="$(grub-editenv "$block" list | sed -n 's/^next_entry=//p')"
+}
+""" + (header + custom).replace("set ", "grub_set ") + 'echo "$default"'
+        return subprocess.check_output(["sh", "-c", program], text=True,
+            env=dict(PATH=os.environ["PATH"], next_entry=self.u.selection(), block=str(self.u.env),
+                     writable="yes" if writable else "no", readable="yes" if readable else "no")).strip()
+
+    def test_one_shot_and_unwritable_block(self):
+        REAL("grub-editenv", self.u.env, "set", "saved_entry=mine")
+        self.u.apply(QUIET)
+        self.assertTrue(self.u.selection().startswith("yantrik-try-"))
+        for _ in range(2):
+            self.assertEqual(self.boot_choice(writable=False), "yantrik-previous")
+        self.u.image.unlink()
+        self.assertEqual(self.boot_choice(), "0")
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.choose_previous()
+        self.u.apply(QUIET, finish_only=True)
+        self.original()
+        self.assertIn("saved_entry=mine", REAL("grub-editenv", self.u.env, "list"))
+
+    def test_readback_failure(self):
+        self.u.apply(QUIET)
+        self.assertEqual(self.boot_choice(readable=False), "yantrik-previous")
+
+    def test_foreign_one_shot(self):
+        REAL("grub-editenv", self.u.env, "set", "next_entry=mine")
+        with self.assertRaises(q.Skip):
+            self.u.apply(QUIET)
+        self.assertEqual(self.builds, 0)
+        self.assertEqual(self.u.selection(), "mine")
+        REAL("grub-editenv", self.u.env, "unset", "next_entry")
+        self.u.apply(QUIET)
+        REAL("grub-editenv", self.u.env, "set", "next_entry=mine")
+        self.assertEqual(self.boot_choice(writable=False), "mine")
+        self.u.apply(QUIET, undo=True)
+        self.assertEqual(self.u.selection(), "mine")
+
+    def test_advanced_options_cannot_confirm(self):
+        self.u.apply(QUIET)
+        self.u.boot_id = "older"
+        self.u.kernel = "older"
+        self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(self.u.custom.is_file())
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+
+    def test_freeze_failure_is_remembered(self):
+        with patch.object(self.u, "checkpoint", side_effect=OSError), self.assertRaises(OSError):
+            self.u.apply(QUIET)
+        self.u.apply(QUIET)
+        self.original()
+        self.assertEqual(self.builds, 0)
+        self.assertTrue(self.marker().exists())
+
+    def test_recovery_with_damaged_grubenv(self):
+        for damage in ("missing", "empty", "bad", "link"):
+            with self.subTest(damage=damage):
+                self.u.apply(QUIET)
+                self.choose_previous()
+                self.u.env.unlink()
+                target = self.root / "other"
+                put(target, b"do not change")
+                if damage == "link":
+                    self.u.env.symlink_to(target)
+                elif damage != "missing":
+                    put(self.u.env, b"" if damage == "empty" else b"damaged")
+                self.u.apply(QUIET, finish_only=True)
+                self.assertEqual(target.read_bytes(), b"do not change")
+                self.assertEqual(self.u.env.is_symlink(), damage == "link")
+                self.assertEqual(self.u.env.exists(), damage != "missing")
+                self.u.env.unlink(missing_ok=True)
+                REAL("grub-editenv", self.u.env, "create")
+                self.original()
+                self.marker().unlink()
+
+    def test_failed_builder_is_remembered(self):
+        with patch.object(self, "archive", side_effect=subprocess.CalledProcessError(1, "mkinitramfs")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            self.u.apply(QUIET)
+        self.u.apply(QUIET)
+        self.assertEqual(self.builds, 1)
+        self.original()
+
+    def test_starting_system_is_retryable(self):
+        self.u.apply(QUIET)
+        self.u.boot_id = "later"
+        def starting(name, *args):
+            if name == "systemctl":
+                raise subprocess.CalledProcessError(3, name)
+            return self.command(name, *args)
+        with patch.object(q, "run", starting), self.assertRaisesRegex(q.Skip, q.BUSY):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(self.u.custom.exists())
+        self.u.apply(QUIET, finish_only=True)
+        self.assertFalse(self.u.work.exists())
+
+    def test_notice_only_once_after_a_week(self):
+        session = (HERE / "yantrik-session").read_text()
+        start = session.index("quiet_start_notice()")
+        function = session[start:session.index("\n}", start) + 2]
+        self.u.work.mkdir()
+        program = function + """
+yos() { echo "$2"; }
+stat() { echo 100; }
+date() { echo "$now"; }
+now=604899
+quiet_start_notice "$1"
+echo week
+now=604900
+quiet_start_notice "$1"
+quiet_start_notice "$1"
+"""
+        result = subprocess.check_output(["sh", "-c", program, "test", self.u.work], text=True,
+                                         env=dict(PATH=os.environ["PATH"], XDG_STATE_HOME=str(self.root)))
+        self.assertEqual(len(result.splitlines()), 2)
+        self.assertTrue(result.startswith("week\nThis computer still starts with its older kernel."))
+
+    def test_rejected_rebuild_leaves_no_partial_image(self):
+        self.u.apply(QUIET)
+        self.boot_choice()
+        self.choose_previous()
+        put(self.u.boot / "vmlinuz-v2")
+        self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
+        dest = self.u.boot / "initrd.img-v2"
+        put(dest, b"short")
+        with patch.object(self, "archive", return_value=b"too small"), self.assertRaises(q.Skip):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertFalse((self.u.work / "restore").exists())
+        self.assertEqual(dest.read_bytes(), b"short")
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        dest.unlink()
+        self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(dest.is_file())
+        self.assertTrue(self.u.custom.is_file())
+        self.assertEqual(self.boot_choice(), "0")
+
+    def test_cut_while_rebuilding_for_another_kernel(self):
+        for checkpoint in ("restore-image", "record-rebuild", "arm-rebuild"):
+            def cut(name):
+                if name == checkpoint:
+                    raise Cut()
+            with self.subTest(step=checkpoint):
+                self.u.apply(QUIET)
+                self.assertEqual(self.boot_choice(), "0")
+                self.choose_previous()
+                put(self.u.boot / "vmlinuz-v2")
+                put(self.u.boot / "initrd.img-v2", self.before)
+                self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
+                with patch.object(q, "step", cut), self.assertRaises(Cut):
+                    self.u.apply(QUIET, finish_only=True)
+                self.assertTrue(self.u.custom.is_file())
+                self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+                self.assertEqual(self.boot_choice(), "0" if checkpoint == "arm-rebuild" else "yantrik-previous")
+                self.choose_previous()
+                self.u.apply(QUIET, finish_only=True)
+                self.assertTrue(self.u.work.exists())
+                self.u.kernel = "v2"
+                self.u.boot_id += "ok"
+                put(self.root / "proc/cmdline")
+                self.u.apply(QUIET, finish_only=True)
+                self.u.kernel = "k"
+                self.u.menu.write_text(MENU)
+                self.marker().unlink()
+                self.original()
+
+    def test_cut_while_going_back(self):
+        for checkpoint in ("restore-image", "retire-entry", "retire-backup"):
+            def cut(name):
+                if name == checkpoint:
+                    raise Cut()
+            with self.subTest(step=checkpoint):
+                self.u.apply(QUIET)
+                with patch.object(q, "step", cut), self.assertRaises(Cut):
+                    self.u.apply(QUIET, undo=True)
+                self.assertEqual(self.u.image.read_bytes(), self.before)
+                self.u.apply(QUIET, finish_only=True)
+                self.original()
+
+    def test_symlink_or_changed_hook_is_left_alone(self):
+        hook = self.u.conf / "hooks/yantrik-unlock"
+        hook.write_bytes(b"custom")
+        with self.assertRaises(q.Skip):
+            self.u.apply(QUIET)
+        self.assertEqual(hook.read_bytes(), b"custom")
+        hook.unlink()
+        hook.symlink_to(HERE / "boot-unlock/initramfs-hook")
+        with self.assertRaises(q.Skip):
+            self.u.apply(QUIET)
+        self.assertTrue(hook.is_symlink())
+        self.original()
+
+    def test_lock_contention(self):
+        for name in ("lock", "lock-frontend"):
+            child = subprocess.Popen(["python3", "-c",
+                "import fcntl,sys; f=open(sys.argv[1],'r+'); fcntl.lockf(f,fcntl.LOCK_EX); "
+                "print('ready',flush=True); input()", self.db / name], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            with child:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                try:
+                    with self.assertRaisesRegex(q.Skip, q.BUSY), q.package_locks(self.db):
+                        self.fail()
+                finally:
+                    child.communicate(input=b"\n")
+
+    def test_pending_and_busy(self):
+        with q.package_locks(self.db):
+            for name in ("lock", "lock-frontend"):
+                r = subprocess.run(["python3", "-c", "import fcntl,sys; f=open(sys.argv[1],'r+'); "
+                                    "fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB)", self.db / name],
+                                   stderr=subprocess.PIPE)
+                self.assertIn(b"BlockingIOError", r.stderr)
+        self.status = "installed\ntriggers-pending update-initramfs\ninstalled\n"
+        with self.assertRaisesRegex(q.Skip, q.BUSY), q.package_locks(self.db):
+            self.fail()
+        self.status = "installed\n" * 3
+        put(self.db / "triggers/Unincorp")
+        with self.assertRaisesRegex(q.Skip, q.BUSY), q.package_locks(self.db):
+            self.fail()
+
+
+if __name__ == "__main__":
+    unittest.main()

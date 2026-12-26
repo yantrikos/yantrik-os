@@ -1,0 +1,9 @@
+[package]
+name = "yantrik-install-light"
+version = "0.1.0"
+edition = "2021"
+description = "What the installer's wait is: the person's name in light, the pace it is written at and the one line under it (#1989)"
+
+[dependencies]
+yantrik-river = { path = "../yantrik-river" }
+yantrik-written = { path = "../yantrik-written" }

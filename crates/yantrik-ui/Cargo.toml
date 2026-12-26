@@ -30,6 +30,7 @@ yantrik-os = { workspace = true }
 yantrik-say = { workspace = true }
 # Resident (#1946): the day the shell writes into the app, and its rules.
 yantrik-river = { workspace = true }
+yantrik-install-light = { workspace = true }
 yantrik-resident-wire = { workspace = true }
 yantrik-trip = { workspace = true }
 yantrik-ui-slint = { path = "../yantrik-ui-slint" }

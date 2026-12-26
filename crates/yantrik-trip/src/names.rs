@@ -68,15 +68,32 @@ impl Needle {
     }
 
     pub fn count_in(&self, t: &Text) -> usize {
+        let (mut found, mut at) = (0, 0);
+        while let Some(i) = self.find_from(t, at) {
+            found += 1;
+            at = i + self.folded.len();
+        }
+        found
+    }
+
+    /// The name as `text` writes it: the first place it is found, with the letters it has there ("bangalore" is "Bangalore" in
+    /// "Bangalore trip").
+    pub fn written(&self, text: &str) -> Option<String> {
+        let i = self.find_from(&Text::new(text), 0)?;
+        Some(text.chars().skip(i).take(self.folded.len()).collect())
+    }
+
+    /// Where, from `from` on, the name is a whole word of the text (a capital when the name is also a word, and not the end of a
+    /// longer name that is another place: "York" is not "New York").
+    fn find_from(&self, t: &Text, from: usize) -> Option<usize> {
         let m = self.folded.len();
         let c = &t.chars;
         if m == 0 || c.len() < m {
-            return 0;
+            return None;
         }
         let first = self.folded[0] as u32;
         let n = c.len();
-        let mut found = 0;
-        let mut i = 0;
+        let mut i = from;
         let (word, cap, mask) = (1u32 << 21, 1u32 << 22, 0x1F_FFFFu32);
         while i + m <= n {
             if c[i] & mask == first
@@ -84,16 +101,35 @@ impl Needle {
                 && (i + m == n || c[i + m] & word == 0)
                 && (!self.ambiguous || c[i] & cap != 0)
                 && (1..m).all(|k| c[i + k] & mask == self.folded[k] as u32)
+                && !self.ends_another_place(c, i)
             {
-                found += 1;
-                i += m;
-            } else {
-                i += 1;
+                return Some(i);
             }
+            i += 1;
         }
-        found
+        None
+    }
+
+    /// Whether the word before the match makes it the end of another place's name ("New" before "York").
+    fn ends_another_place(&self, c: &[u32], i: usize) -> bool {
+        let (word, mask) = (1u32 << 21, 0x1F_FFFFu32);
+        if i < 2 || self.folded.contains(&' ') || c[i - 1] & word != 0 {
+            return false;
+        }
+        let end = i - 1;
+        let mut start = end;
+        while start > 0 && c[start - 1] & word != 0 {
+            start -= 1;
+        }
+        let before: String = c[start..end].iter().map(|p| char::from_u32(p & mask).unwrap_or(' ')).collect();
+        let this: String = self.folded.iter().collect();
+        end > start && DIFFERENT_FROM.iter().any(|(a, b)| *a == before && *b == this)
     }
 }
+
+/// A word that is a place of its own and also the end of the name of another: "York" and "New York" are two places, and so are
+/// Orleans and New Orleans, Mexico and New Mexico. (New Delhi is Delhi's own name for the same place, and is not here.)
+const DIFFERENT_FROM: &[(&str, &str)] = &[("new", "york"), ("new", "orleans"), ("new", "mexico"), ("new", "jersey"), ("new", "hampshire"), ("new", "zealand"), ("new", "england")];
 
 /// A text prepared once for looking up several names in it.
 pub struct Text {
@@ -190,6 +226,10 @@ pub fn tidy(s: &str) -> String {
     words.join(" ").chars().take(40).collect::<String>().trim().to_string()
 }
 
+/// The names that are said without "City", and only these: "New York City" is "New York", while "Oklahoma City" is not "Oklahoma"
+/// and "Salt Lake City" is not "Salt Lake". Folded.
+pub const SHORT_WITHOUT_CITY: &[&str] = &["new york"];
+
 /// Cities that have an old name and a new one, each group one place, the first of each its key.
 const SAME_CITY: &[&[&str]] = &[&["bangalore", "bengaluru"], &["mumbai", "bombay"], &["chennai", "madras"], &["kolkata", "calcutta"], &["mysore", "mysuru"]];
 
@@ -198,7 +238,7 @@ const SAME_CITY: &[&[&str]] = &[&["bangalore", "bengaluru"], &["mumbai", "bombay
 pub fn place_key(name: &str) -> String {
     let one = fold_text(name).split_whitespace().collect::<Vec<_>>().join(" ");
     let one = match one.strip_suffix(" city") {
-        Some(rest) if !rest.is_empty() => rest.to_string(),
+        Some(rest) if SHORT_WITHOUT_CITY.contains(&rest) => rest.to_string(),
         _ => one,
     };
     SAME_CITY.iter().find(|group| group.contains(&one.as_str())).map_or(one, |group| group[0].to_string())
@@ -230,7 +270,7 @@ pub fn paper_variants(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for v in variants(name) {
         let short = match fold_text(&v).strip_suffix(" city") {
-            Some(rest) if !rest.is_empty() => v.trim().chars().take(rest.chars().count()).collect::<String>(),
+            Some(rest) if SHORT_WITHOUT_CITY.contains(&rest) => v.trim().chars().take(rest.chars().count()).collect::<String>(),
             _ => v,
         };
         if !out.iter().any(|o| fold_text(o) == fold_text(&short)) {

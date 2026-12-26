@@ -75,6 +75,7 @@ pub fn person_set_private(on: bool) -> std::io::Result<()> {
     privacy::publish(on, now())?;
     ON.store(on, Ordering::SeqCst);
     CHANGES.fetch_add(1, Ordering::SeqCst);
+    crate::resident_host::guard_changed();
     if on {
         crate::gateway::cancel_all();
         crate::voice::disarm();

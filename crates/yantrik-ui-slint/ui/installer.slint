@@ -22,7 +22,8 @@ import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { PillButton, OnboardField } from "components/onboard_kit.slint";
 import { KeyReach, LinkText, TimezoneRow, CityChoice } from "components/installer_timezone.slint";
-export { CityChoice }
+import { InstallLight, InstallLightState, InstallArrangement } from "components/installer_light.slint";
+export { CityChoice, InstallLightState, InstallArrangement }
 
 export struct InstallerDisk {
     name: string,       // kernel name, e.g. "sda" — what the installer is handed
@@ -441,6 +442,10 @@ export component InstallerScreen inherits Rectangle {
     property <int> elapsed-s: 0;
     property <int> restart-in: 10;
     property <bool> restart-held: false;
+    // Seconds the installer has said 100 and the Installed screen has not come yet (the light is still writing).
+    property <int> settle-s: 0;
+    // Where the Installed screen's words begin, in the window (0: not on that screen): the light and its lines keep above it.
+    property <length> words-top: 0px;
 
     // A username follows the name until the person writes their own, and the computer's name
     // follows the username the same way. Written as change handlers rather than bindings so
@@ -460,6 +465,14 @@ export component InstallerScreen inherits Rectangle {
     background: Theme.bg-deep;
     clip: true;
 
+    // The last picture goes when the Installed screen is left (it is a picture of 4 MB); the screen is the plain one again.
+    changed step => {
+        if root.step < 4 {
+            InstallLightState.picture = InstallLightState.empty;
+            root.words-top = 0px;
+        }
+    }
+
     // One clock for the install: the elapsed time, the step to "installed" when the installer
     // reports 100, and the countdown to the restart. It ticks once a second and only while
     // there is something to count; the old wizard redrew a particle field sixty times a second
@@ -472,8 +485,14 @@ export component InstallerScreen inherits Rectangle {
             if root.step == 4 {
                 root.elapsed-s += 1;
                 if root.install-progress >= 100 {
-                    root.restart-in = 10;
-                    root.step = 5;
+                    // The name in light is written first (#1989): the Installed screen, and its countdown, begin when the
+                    // name is whole; the light itself brings it to the end within 5 s and 1.2 s more, and this holds
+                    // nobody's restart for longer than 8 s whatever the light does.
+                    root.settle-s += 1;
+                    if !InstallLightState.on || InstallLightState.whole || root.settle-s >= 8 {
+                        root.restart-in = 10;
+                        root.step = 5;
+                    }
                 }
             } else if root.step == 5 {
                 root.restart-in -= 1;
@@ -491,6 +510,14 @@ export component InstallerScreen inherits Rectangle {
         background: @radial-gradient(circle, Theme.accent.transparentize(93%) 0%, Theme.bg-deep.transparentize(100%) 55%);
     }
 
+    // The wait as the person's name in light (#1989): while it is on, steps 4 and 5 are the picture and its two lines.
+    if InstallLightState.on && root.step >= 4 : InstallLight {
+        width: 100%;
+        height: 100%;
+        progress: root.install-progress;
+        words-top: root.step == 5 ? root.words-top : 0px;
+    }
+
     flick := Flickable {
         width: 100%;
         height: 100%;
@@ -499,7 +526,8 @@ export component InstallerScreen inherits Rectangle {
         body := VerticalLayout {
             width: flick.width;
             height: flick.viewport-height;
-            alignment: center;
+            // The Installed screen's controls stand at the bottom, under the light's lines.
+            alignment: InstallLightState.on && root.step == 5 ? LayoutAlignment.end : LayoutAlignment.center;
             padding: Theme.sp-6;
             spacing: Theme.sp-5;
 
@@ -514,6 +542,7 @@ export component InstallerScreen inherits Rectangle {
             }
 
             Text {
+                visible: !(InstallLightState.on && root.step >= 4);
                 text: root.step == 0 ? "Yantrik OS"
                     : root.step == 1 ? "About you"
                     : root.step == 2 ? "Where to install"
@@ -1447,7 +1476,7 @@ export component InstallerScreen inherits Rectangle {
             }
 
             // ── 4 · Installing ───────────────────────────────────
-            if root.step == 4 : HorizontalLayout {
+            if root.step == 4 && !InstallLightState.on : HorizontalLayout {
                 alignment: center;
                 VerticalLayout {
                     width: 400px;
@@ -1516,11 +1545,17 @@ export component InstallerScreen inherits Rectangle {
             // ── 5 · Installed ────────────────────────────────────
             if root.step == 5 : HorizontalLayout {
                 alignment: center;
-                VerticalLayout {
+                words := VerticalLayout {
                     width: 400px;
                     spacing: Theme.sp-4;
+                    // The words have a place of their own: the light and its lines keep above their top. `top` is a binding on where
+                    // they are in the window, so that it follows a resize of the window too (the layout's own y and height
+                    // do not change then).
+                    property <length> top: self.absolute-position.y;
+                    changed top => { root.words-top = self.top; }
+                    init => { root.words-top = self.top; }
 
-                    HorizontalLayout {
+                    if !InstallLightState.on : HorizontalLayout {
                         alignment: center;
                         Icon { commands: Icons.check; size: 28px; tint: Theme.color-success; }
                     }
@@ -1528,13 +1563,13 @@ export component InstallerScreen inherits Rectangle {
                     Text {
                         text: root.media-hint;
                         wrap: word-wrap;
-                        color: Theme.text-secondary;
+                        color: InstallLightState.on ? InstallLightState.ink-dim : Theme.text-secondary;
                         font-size: Theme.fs-body;
                         horizontal-alignment: center;
                     }
                     if root.install-note != "" : Text {
                         text: root.install-note;
-                        color: Theme.amber;
+                        color: InstallLightState.on ? InstallLightState.ink-note : Theme.amber;
                         font-size: Theme.fs-caption;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -1542,7 +1577,7 @@ export component InstallerScreen inherits Rectangle {
                     Text {
                         text: root.restart-held || root.install-note != "" ? "Restart when you are ready."
                             : "Restarting in " + root.restart-in + " s…";
-                        color: Theme.text-primary;
+                        color: InstallLightState.on ? InstallLightState.ink : Theme.text-primary;
                         font-size: Theme.fs-body;
                         font-weight: 500;
                         horizontal-alignment: center;

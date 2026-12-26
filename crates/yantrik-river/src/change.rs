@@ -6,6 +6,7 @@
 //! what it began from. Turning back, or choosing another goal, begins a new flight from where the grains are.
 
 use crate::form::Scene;
+use crate::glass::Look;
 use crate::look::{hash, tangent, Frame, Want};
 use crate::mix;
 
@@ -42,6 +43,8 @@ pub(crate) struct Flight {
     pub seconds: f32,
     /// How much of the picture was a land when it began.
     pub land_from: f32,
+    /// How the light was gathered into a picture when it began.
+    pub look_from: Look,
 }
 
 impl Flight {
@@ -58,11 +61,21 @@ pub struct Stage {
     home: Scene,
     flight: Option<Flight>,
     reduce_motion: bool,
+    /// The window was opened for a trip: the light began at the window's edges and has not yet become its first scene. The way in
+    /// is one movement of [`QUICK`], whether or not it waited in a gathering.
+    arriving: bool,
 }
 
 impl Stage {
     pub fn new(scene: Scene) -> Stage {
-        Stage { home: scene.clone(), to: scene, flight: None, reduce_motion: false }
+        // The edges are only the way in: the way back from a trip that came from them is today.
+        let arriving = scene.is_edges();
+        Stage { home: if arriving { Scene::river() } else { scene.clone() }, to: scene, flight: None, reduce_motion: false, arriving }
+    }
+
+    /// The window was opened for a trip and the light has not yet become it.
+    pub fn arriving(&self) -> bool {
+        self.arriving
     }
 
     /// The scene it is, or is going to be.
@@ -88,6 +101,15 @@ impl Stage {
         match &self.flight {
             Some(f) => f.land_from + (self.to.land() - f.land_from) * ease(f.progress()),
             None => self.to.land(),
+        }
+    }
+
+    /// How the light is gathered into a picture now: today's for the river and the trip, the name's own for the name, and
+    /// from one to the other along a flight.
+    pub fn look(&self) -> Look {
+        match &self.flight {
+            Some(f) => Look::mix(f.look_from, self.to.look(), ease(f.progress())),
+            None => self.to.look(),
         }
     }
 
@@ -122,21 +144,27 @@ impl Stage {
     /// Start a flight to `to` from `from`. `back`: it is the way home, so home stays where it was.
     pub(crate) fn begin(&mut self, to: Scene, from: Source, seed: u32, back: bool) {
         let land_from = self.land();
+        let look_from = self.look();
         if self.flight.is_none() {
             if from == Source::Scene(to.clone()) {
                 return;
             }
             // Gathering is only the wait before something: the way back from what comes of it is to where it was before.
-            if !back && !self.to.is_gathering() {
+            if !back && !self.to.is_gathering() && !self.to.is_edges() {
                 self.home = self.to.clone();
             }
         }
-        let seconds = if self.reduce_motion { CROSS_FADE } else { seconds_for(&from, &to) };
+        // Coming in from the edges the light is one movement, from wherever it is, to the first scene.
+        let way_in = self.arriving && !to.is_gathering() && !to.is_edges();
+        let seconds = if self.reduce_motion { CROSS_FADE } else if way_in { QUICK } else { seconds_for(&from, &to) };
+        if way_in || back {
+            self.arriving = false;
+        }
         if back {
             self.home = to.clone();
         }
         self.to = to;
-        self.flight = Some(Flight { from, seed, elapsed: 0.0, seconds, land_from });
+        self.flight = Some(Flight { from, seed, elapsed: 0.0, seconds, land_from, look_from });
     }
 }
 

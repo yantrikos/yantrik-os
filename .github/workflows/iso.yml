@@ -260,7 +260,9 @@ jobs:
         # scratch disk lets the peak spill instead of ending the run.
         run: |
           sudo swapoff -a || true
-          sudo fallocate -l 12G /mnt/yantrik-swap
+          # 24 GB: the generated UI crate alone took 25.7 GB of memory and swap on 26 Dec, beside another crate all
+          # 28 there were, and the build crawled until its time was up.
+          sudo fallocate -l 24G /mnt/yantrik-swap
           sudo chmod 600 /mnt/yantrik-swap
           sudo mkswap /mnt/yantrik-swap > /dev/null
           sudo swapon /mnt/yantrik-swap
@@ -286,13 +288,14 @@ jobs:
           key: iso-release-v1
           cache-on-failure: true
 
-      # #1234: the scheduled run of 14 Nov lost its runner in this step at full parallelism. The
-      # generated UI crate (rustc ~15 GB, see Cargo.toml's profile note) is built first, alone,
-      # and every heavy compile runs under heavy-build.sh's memory cap so the runner's agent survives it.
-      - name: Build the generated UI crate alone (release)
-        run: .github/heavy-build.sh cargo build --release -p yantrik-ui-slint --locked -j 1
-
+      # The generated UI crate holds one rustc of 25 GB and more (Cargo.toml's profile note), so nothing big may run
+      # beside it, and every heavy compile runs under heavy-build.sh's memory cap so the runner's agent survives it
+      # (#1234). It was built alone first, but `-p` gives its dependencies other features than `--workspace` does: the
+      # next step built it a second time, with yantrik-ui beside it. So it is built once, here, and without pipelining
+      # yantrik-ui waits until it is whole.
       - name: Build the workspace (release)
+        env:
+          CARGO_BUILD_PIPELINING: "false"
         run: .github/heavy-build.sh cargo build --release --workspace --locked -j 2
 
       # labwc with the window switcher renderer (#872): the reviewed patch on the labwc trixie

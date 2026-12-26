@@ -29,6 +29,7 @@ pub mod confirm;
 pub mod heard;
 pub mod folder;
 pub mod jot;
+pub mod trip;
 pub mod lookout;
 pub mod no_mind;
 pub mod offers;
@@ -196,6 +197,16 @@ pub trait World {
     /// plain is never answered as if there were none.
     fn a_mind_can_think(&self) -> bool {
         true
+    }
+    /// Whether Resident may be shown the person's day right now: switched on in Settings, and neither Private mode nor the lock
+    /// is on (#1985). The default is no: silence, so that a trip is the mind's wherever nothing says otherwise.
+    fn resident_on(&self) -> bool {
+        false
+    }
+    /// The calendar as a trip is looked for in it: 60 days back to 400 ahead, whole or `None`. Read only for a sentence that is
+    /// nothing but a trip said ([`yantrik_trip::phrase_name`]) and only where [`World::resident_on`].
+    fn trip_events(&self) -> Option<Vec<yantrik_trip::Event>> {
+        None
     }
 }
 
