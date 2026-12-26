@@ -738,6 +738,8 @@ mod tests {
         for what in ["home_folders::make_once", "session_notice::post_once", "update_restart::ask_if_waiting"] {
             assert!(open.contains(what) && callbacks.matches(what).count() == 1, "{what}");
         }
+        let (slept, asked, said) = (open.find("sleep(settle)").unwrap(), open.find("!crate::session_lock::is_locked()").unwrap(), open.find("say();").unwrap());
+        assert!(slept < asked && asked < said, "looked at after the wait: a notice behind the lock is a notice nobody saw");
     }
 
     #[test]

@@ -190,13 +190,20 @@ fn screen_after_unlock(before: i32, setup_waiting: bool) -> i32 {
 pub(crate) fn the_desktop_is_open(settle: std::time::Duration) {
     // The standard home folders, the first time (#1569). At once: Files and the first request want them.
     std::thread::spawn(crate::home_folders::make_once);
-    std::thread::spawn(move || {
-        std::thread::sleep(settle);
-        // The one notice an update leaves about the desktop's start (#548), shown once.
-        crate::session_notice::post_once();
-        // An update installed while windows were open waits for the person's word (#1676): said once.
-        crate::update_restart::ask_if_waiting();
-    });
+    // Locked again while they waited: the unlock says them. A notice posted now would be marked as shown
+    // behind the lock (Codex's review of #1996). Each on a thread of its own: one that hangs keeps nobody.
+    let when_open = move |say: fn()| {
+        std::thread::spawn(move || {
+            std::thread::sleep(settle);
+            if !crate::session_lock::is_locked() {
+                say();
+            }
+        });
+    };
+    // The one notice an update leaves about the desktop's start (#548), shown once.
+    when_open(crate::session_notice::post_once);
+    // An update installed while windows were open waits for the person's word (#1676): said once.
+    when_open(crate::update_restart::ask_if_waiting);
 }
 
 fn unlocked(

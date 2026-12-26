@@ -612,7 +612,7 @@ fn install_to_target(
     progress(73, "Removing live-boot packages...");
     // Each removal would make the start-up image again, and the last step makes it once more, with
     // everything in it: about 40 s of waiting for images nobody starts from. Held back here.
-    let held = installer_unpack::hold_initramfs(mount_dir);
+    let held = installer_unpack::hold_initramfs(mount_dir)?;
     let _ = chroot_cmd(mount_dir, &["apt-get", "remove", "-y", "--purge",
         "live-boot", "live-config", "live-config-systemd"]);
     let _ = chroot_cmd(mount_dir, &["apt-get", "autoremove", "-y"]);
@@ -1248,7 +1248,9 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
     let mut out = child.stdout.take().ok_or("rsync gave us no output to read")?;
     let mut buf = [0u8; 4096];
     let mut field = String::new();
-    let mut last = if unpacked { END - 5 } else { START };
+    // Where the copy's own part of the bar begins: only its end when the image is all there.
+    let from = if unpacked == installer_unpack::Unpacked::All { END - 5 } else { START };
+    let mut last = from;
     loop {
         let read = match out.read(&mut buf) {
             Ok(0) => break,
@@ -1260,7 +1262,6 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
             // returns; splitting on newlines alone would yield one enormous line at the end.
             if byte == b'\r' || byte == b'\n' {
                 if let Some(percent) = rsync_percent(&field) {
-                    let from = if unpacked { END - 5 } else { START };
                     let mapped = from + (percent * (END - from)) / 100;
                     // Only ever forwards: rsync's figure can twitch backwards near the end and
                     // a bar that retreats reads as something going wrong.
@@ -1285,6 +1286,10 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
         } else {
             format!("rsync failed: {detail}")
         });
+    }
+    for args in installer_unpack::settings_by_content(mount_dir) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_cmd("rsync", &args)?;
     }
     Ok(())
 }
