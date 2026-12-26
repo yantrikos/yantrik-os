@@ -32,7 +32,7 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
         let (w, h) = m.picture_size();
         if m.pixels().len() == w * h * 4 && m.draws_a_river() {
             // The river is opaque: the one shared way (#2004) drops its alpha, and Slint stores the pixels instead of blending them.
-            ui.set_picture(yantrik_paint::hand_over(m.pixels(), w as u32, h as u32));
+            ui.set_picture(yantrik_ui_kit::picture::hand_over(m.pixels(), w as u32, h as u32));
             ui.set_has_picture(true);
         } else {
             ui.set_has_picture(false);

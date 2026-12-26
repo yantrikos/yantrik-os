@@ -1,14 +1,13 @@
-use super::*;
+//! `yantrik_ui_kit::picture` against Slint's real software renderer (#2004). Its own test binary: it sets Slint's platform.
+#[path = "common/ways.rs"]
+mod ways;
+
+use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use ways::{drop_alpha, image, premultiply, Way};
+use yantrik_ui_kit::picture::{hand_over, prepare, Prepared};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
 use std::rc::Rc;
-
-#[test]
-fn opaque_is_every_alpha_255() {
-    assert!(is_opaque(&[1, 2, 3, 255, 4, 5, 6, 255]));
-    assert!(!is_opaque(&[1, 2, 3, 255, 4, 5, 6, 254]));
-    assert!(is_opaque(&[]));
-}
 
 #[test]
 fn dropping_the_alpha_keeps_the_colour() {
@@ -29,6 +28,12 @@ fn premultiplying_scales_the_colour_by_the_alpha() {
 fn prepared_is_opaque_only_when_every_alpha_is_255() {
     assert!(matches!(prepare(&[1, 2, 3, 255], 1, 1), Prepared::Opaque(_)));
     assert!(matches!(prepare(&[1, 2, 3, 254], 1, 1), Prepared::Straight(_)));
+}
+
+#[test]
+#[should_panic(expected = "bytes of RGBA")]
+fn a_wrong_length_is_not_a_black_picture() {
+    prepare(&[1, 2, 3, 255, 4, 5, 6, 255], 2, 2);
 }
 
 #[test]
@@ -113,6 +118,6 @@ fn an_opaque_picture_is_painted_the_same_when_it_is_scaled() {
 fn a_picture_with_a_see_through_corner_is_painted_as_it_was() {
     let (w, h) = (48, 32);
     let rgba = sample(w, h, |x, y| if x < 8 && y < 8 { 90 } else { 255 });
-    assert!(!is_opaque(&rgba));
+    assert!(matches!(prepare(&rgba, w, h), Prepared::Straight(_)));
     assert_eq!(painted(hand_over(&rgba, w, h), w, h), painted(image(&rgba, w, h, Way::Straight), w, h));
 }

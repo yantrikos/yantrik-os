@@ -17,7 +17,6 @@ path = "src/main.rs"
 yantrik-app = { workspace = true }
 yantrik-river = { path = "../../crates/yantrik-river" }
 yantrik-resident-wire = { path = "../../crates/yantrik-resident-wire" }
-yantrik-paint = { path = "../../crates/yantrik-paint" }
 yantrik-design-tokens = { workspace = true }
 yantrik-ui-kit = { workspace = true }
 slint = { workspace = true }

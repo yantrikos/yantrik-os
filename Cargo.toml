@@ -17,8 +17,6 @@ members = [
     "crates/yantrik-version",
     "crates/yantrik-shell-core",
     "crates/yantrik-ui-kit",
-    # How one full-window picture is handed to the software renderer (#2004).
-    "crates/yantrik-paint",
     "crates/yantrik-ui-slint",
     "crates/yantrik-written",
     "crates/yantrik-install-light",
