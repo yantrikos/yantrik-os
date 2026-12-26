@@ -13,7 +13,7 @@ use super::installer::chroot_cmd;
 /// installed system. Empty for a name or a path that is not plain: the account name is a name, and the path has no `..`, no empty
 /// part and no leading slash, so nothing outside the person's home can be named.
 pub(super) fn folders_on_the_way(username: &str, under_home: &str) -> Vec<String> {
-    let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\', '\0']);
+    let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', '\0']);
     if !plain(username) || under_home.is_empty() || !under_home.split('/').all(plain) {
         return Vec::new();
     }
