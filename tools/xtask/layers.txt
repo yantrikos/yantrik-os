@@ -25,6 +25,7 @@ L0  crates/yantrik-say
 L0  crates/yantrik-river
 L0  crates/yantrik-written
 L0  crates/yantrik-install-light
+L0  crates/yantrik-towns
 L0  crates/yantrik-trip
 L0  crates/yantrik-resident-wire
 L0  crates/yantrik-bench

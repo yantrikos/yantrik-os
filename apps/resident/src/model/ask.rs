@@ -35,6 +35,8 @@ impl Model {
             "Looking · Esc to stop".into()
         } else if self.on_a_trip() && live {
             "Enter to open · Esc for today · type to ask again".into()
+        } else if self.on_a_trip() {
+            "Esc for today".into()
         } else if live {
             "Type to plan a trip · Esc for the desktop".into()
         } else {
@@ -119,11 +121,12 @@ impl Model {
         }
         let ms = self.now_ms();
         match self.out.look(&text, ms) {
-            Some(line) => {
+            Some((look, line)) => {
                 (self.said)(line);
                 self.typing = None;
                 self.found = None;
-                self.looking = Some(Looking { since: 0.0, answer: None });
+                // A new look replaces the one before it: what comes back for that one is dropped.
+                self.looking = Some(Looking { look, since: 0.0, answer: None });
                 self.asked = Some(Ask::Go(Scene::gathering()));
                 self.follows = true;
             }
@@ -131,10 +134,11 @@ impl Model {
         }
     }
 
-    /// The shell answered: it is taken when it has been 1.2 s, and not before.
-    pub(super) fn answered(&mut self, answer: Answer) {
+    /// The shell answered look number `look`: it is taken when it has been 1.2 s, and not before, and only for the look the
+    /// person is waiting for. An answer with another number is for one they have left (Esc, and another asked).
+    pub(super) fn answered(&mut self, look: u64, answer: Answer) {
         if let Some(l) = self.looking.as_mut() {
-            if l.answer.is_none() {
+            if l.look == look && l.answer.is_none() {
                 l.answer = Some(answer);
             }
         }
@@ -157,7 +161,11 @@ impl Model {
             Answer::Trip(shown) => {
                 let (days, things) = shown.for_picture();
                 let trip = Trip::new(days, things.into_iter().map(|(at, note)| Thing { at, note }).collect());
-                let names = TripNames { places: shown.places.iter().map(|p| (p.name.clone(), p.dates.clone())).collect(), things: shown.things.iter().map(|t| t.name.clone()).collect() };
+                let names = TripNames {
+                    places: shown.places.iter().map(|p| (p.name.clone(), p.dates.clone())).collect(),
+                    more: shown.places.iter().map(|p| p.more as usize).collect(),
+                    things: shown.things.iter().map(|t| t.name.clone()).collect(),
+                };
                 self.follows = false;
                 self.selected = None;
                 self.eye_at = 0.0;
@@ -210,9 +218,11 @@ impl Model {
     pub(super) fn open_near(&mut self) {
         let Some(v) = &self.trip else { return };
         let along = self.eye_at / 1439.0;
-        let lamp = v.shown.things.iter().filter(|t| (t.moment - along).abs() <= 0.08).min_by(|a, b| (a.moment - along).abs().total_cmp(&(b.moment - along).abs()));
+        // The lantern is where the picture has put it (a little aside when several hang at one place), not where it was first asked.
+        let at = |k: usize| if k < v.trip.things() { v.trip.lamp_at(k) } else { v.shown.things[k].moment };
+        let lamp = (0..v.shown.things.len()).filter(|k| (at(*k) - along).abs() <= 0.08).min_by(|a, b| (at(*a) - along).abs().total_cmp(&(at(*b) - along).abs()));
         let (seq, open) = match lamp {
-            Some(t) => (v.shown.seq, t.open),
+            Some(k) => (v.shown.seq, v.shown.things[k].open),
             None => match v.trip.nearest(along).and_then(|p| v.shown.places.get(p)) {
                 Some(p) => (v.shown.seq, p.open),
                 None => return,
@@ -254,7 +264,7 @@ impl Model {
         } else if l.since >= LOOK_AT_MOST {
             self.looking = None;
             self.notice = String::new();
-            self.found = Some(NothingShown { seq: 0, line: "The desktop did not answer.".into(), things: Vec::new() });
+            self.found = Some(NothingShown { look: 0, seq: 0, line: "The desktop did not answer.".into(), things: Vec::new() });
             self.follows = true;
             self.asked = Some(Ask::Go(Scene::river()));
         }

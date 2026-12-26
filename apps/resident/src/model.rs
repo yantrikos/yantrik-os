@@ -63,6 +63,8 @@ struct Entry {
 
 /// A look the shell has been asked for: how long ago, and what came back.
 struct Looking {
+    /// The number of this look: an answer with another number is for a look the person has left.
+    look: u64,
     since: f32,
     answer: Option<Answer>,
 }
@@ -348,10 +350,10 @@ impl Model {
                 self.hide();
                 self.awaiting_live = true;
             }
-            Heard::Looking => {}
+            Heard::Looking(_) => {}
             Heard::Trip(_) | Heard::Nothing(_) if self.awaiting_live || self.own_private => {}
-            Heard::Trip(t) => self.answered(Answer::Trip(t)),
-            Heard::Nothing(n) => self.answered(Answer::Nothing(n)),
+            Heard::Trip(t) => self.answered(t.look, Answer::Trip(t)),
+            Heard::Nothing(n) => self.answered(n.look, Answer::Nothing(n)),
             // The shell put the trip away (the lock): the picture goes home, and what was waiting for is not waited for.
             Heard::River => {
                 self.looking = None;
@@ -629,11 +631,14 @@ impl Model {
     }
 
     pub fn pace(&self) -> Pace {
-        if !self.draws_a_river() || !self.focused || matches!(self.link, Link::Closed | Link::Waiting) {
+        if !self.draws_a_river() || !self.focused || self.link == Link::Waiting {
+            return Pace::Still;
+        }
+        if self.link == Link::Closed && !self.flying() {
             return Pace::Still;
         }
         // A change of shape is drawn 24 a second even for Reduce motion, whose whole change is 200 ms long.
-        if (self.flying() || self.looking.is_some()) && self.link == Link::Live {
+        if (self.flying() || self.looking.is_some()) && self.link == Link::Live || self.flying() && self.link == Link::Closed {
             return Pace::Moving;
         }
         if self.reduce_motion {
@@ -706,7 +711,8 @@ impl Model {
     // ── words ──
 
     pub fn list(&self) -> Vec<(String, String)> {
-        if self.link == Link::Live {
+        // A trip stays as it is when the pipe closes: the picture and its words are the person's, with nobody to write again.
+        if matches!(self.link, Link::Live | Link::Closed) {
             if let (true, Some(v)) = (self.on_a_trip(), &self.trip) {
                 let kind = |k: &str| if k == "note" { "Note" } else { "File" };
                 return v.shown.places.iter().map(|p| (p.dates.clone(), p.name.clone())).chain(v.shown.things.iter().map(|t| (kind(&t.kind).to_string(), t.name.clone()))).collect();
@@ -724,7 +730,7 @@ impl Model {
 
     pub fn words(&self) -> Words {
         // On a trip: its name, large, and its sentence beside it.
-        if let (true, Some(v), Link::Live) = (self.on_a_trip(), &self.trip, self.link) {
+        if let (true, Some(v), Link::Live | Link::Closed) = (self.on_a_trip(), &self.trip, self.link) {
             return Words { time: v.shown.name.clone(), sentence: v.shown.sentence.clone(), at_now: false };
         }
         if self.link == Link::Live {
@@ -787,7 +793,7 @@ impl Model {
     pub fn labels(&self) -> Vec<Label> {
         // On a trip the names are put on only when the light has settled.
         if let (true, Some(v)) = (self.on_a_trip(), &self.trip) {
-            let settled = !self.flying() && self.stage.scene().land() >= 1.0 && self.link == Link::Live;
+            let settled = !self.flying() && self.stage.scene().land() >= 1.0 && matches!(self.link, Link::Live | Link::Closed);
             return if settled { trip_labels(&v.trip, &v.names, self.picture_size(), self.eye(), self.seconds) } else { Vec::new() };
         }
         match (&self.frame, self.link) {

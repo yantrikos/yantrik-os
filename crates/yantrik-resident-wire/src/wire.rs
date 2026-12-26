@@ -41,11 +41,20 @@ pub(crate) struct Line {
     /// What the person typed (app to shell).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The number of a look: the app numbers each look it asks for and the shell says it again with everything it answers,
+    /// so that an answer for a look the person has left is never taken for the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u64>,
 }
 
 impl Line {
     /// A line that says only what it is: nothing of a day, a trip or a word rides on it.
     pub(crate) fn is_bare(&self) -> bool {
+        self.look.is_none() && self.is_bare_but_look()
+    }
+
+    /// A line that says only what it is and, maybe, the number of the look it is about.
+    pub(crate) fn is_bare_but_look(&self) -> bool {
         self.calm.is_none()
             && self.seq.is_none()
             && self.now.is_none()

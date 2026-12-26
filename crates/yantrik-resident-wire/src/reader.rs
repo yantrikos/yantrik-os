@@ -86,8 +86,8 @@ pub enum Heard {
     Dropped(Dropped),
     /// The pipe closed: nobody will write again.
     Closed,
-    /// The shell has heard what the person typed and is looking (#1985).
-    Looking,
+    /// The shell has heard what the person typed and is looking, for look number so-and-so (#1985).
+    Looking(u64),
     /// What was typed is a trip.
     Trip(TripShown),
     /// What was typed is not one the records have: a sentence, and what to open.
@@ -183,9 +183,10 @@ impl<R: Read> Reader<R> {
                     Heard::Dropped(Dropped::Shape)
                 }
             }
-            "looking" | "river" if !line.is_bare() => Heard::Dropped(Dropped::Shape),
+            "river" if !line.is_bare() => Heard::Dropped(Dropped::Shape),
+            "looking" if !line.is_bare_but_look() || line.look.is_none() => Heard::Dropped(Dropped::Shape),
             "looking" if self.private => Heard::Dropped(Dropped::AfterPrivate),
-            "looking" => Heard::Looking,
+            "looking" => Heard::Looking(line.look.unwrap_or(0)),
             "river" => Heard::River,
             "trip" | "nothing" if self.private => Heard::Dropped(Dropped::AfterPrivate),
             "trip" => read_trip(line).map_or_else(Heard::Dropped, Heard::Trip),

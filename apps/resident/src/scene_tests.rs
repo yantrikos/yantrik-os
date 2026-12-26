@@ -10,6 +10,8 @@ fn from_one_to_seven_places_no_name_is_on_another_and_none_is_outside_the_pictur
         let trip = Trip::new(days, (0..24).map(|k| Thing { at: k as f32 / 23.0, note: k % 2 == 0 }).collect());
         let names = TripNames {
             places: (0..n).map(|i| (format!("Somewhere long {i}"), "9 to 13 Jan".to_string())).collect(),
+            // Some places have more hanging at them than are drawn: said with the place, and still no name on another.
+            more: (0..n).map(|i| i % 3 * 2).collect(),
             things: (0..24).map(|k| format!("Booking number {k}")).collect(),
         };
         for (w, h) in [(1280, 800), (640, 400)] {

@@ -154,6 +154,9 @@ export component ResidentApp inherits Window {
             }
             changed has-focus => { if (self.has-focus) { self.go(root.list-start); } }
             key-pressed(e) => {
+                // While the line is open every key is the line's, wherever the keyboard is: letters, the space and Enter
+                // come up to the scope around everything, which gives them to it.
+                if (root.typing) { return reject; }
                 if (e.text == Key.UpArrow) { self.go(self.current - 1); return accept; }
                 if (e.text == Key.DownArrow) { self.go(self.current + 1); return accept; }
                 if ((e.text == Key.Return || e.text == " ") && root.rows.length > 0) { root.choose(self.current); return accept; }

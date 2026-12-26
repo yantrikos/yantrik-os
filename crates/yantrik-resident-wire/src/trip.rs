@@ -26,6 +26,9 @@ pub struct PlaceLine {
     #[serde(default, skip_serializing_if = "is_no")]
     pub home: bool,
     pub open: u32,
+    /// Notes and files found for this place that are not drawn: said with it ("and 3 more").
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -41,9 +44,15 @@ fn is_no(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// A trip as the app holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TripShown {
+    /// The look it answers.
+    pub look: u64,
     pub seq: u64,
     pub name: String,
     pub sentence: String,
@@ -56,6 +65,8 @@ pub struct TripShown {
 /// What was found instead of a trip: a sentence and the notes and files that name it, to open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NothingShown {
+    /// The look it answers.
+    pub look: u64,
     pub seq: u64,
     pub line: String,
     pub things: Vec<ThingLine>,
@@ -75,8 +86,8 @@ fn kind_word(k: Kind) -> &'static str {
     }
 }
 
-fn thing_line(t: &Thing, open: u32) -> ThingLine {
-    ThingLine { name: tidy(&t.name, MAX_LINE_CHARS), kind: kind_word(t.kind).into(), moment: if t.moment.is_finite() { t.moment.clamp(0.0, 1.0) } else { 0.0 }, open }
+fn thing_line(t: &Thing, moment: f32, open: u32) -> ThingLine {
+    ThingLine { name: tidy(&t.name, MAX_LINE_CHARS), kind: kind_word(t.kind).into(), moment: if moment.is_finite() { moment.clamp(0.0, 1.0) } else { 0.0 }, open }
 }
 
 fn opening_of(t: &Thing, path_of: &dyn Fn(yantrik_trip::Of) -> Option<std::path::PathBuf>) -> Option<Opening> {
@@ -87,7 +98,9 @@ fn opening_of(t: &Thing, path_of: &dyn Fn(yantrik_trip::Of) -> Option<std::path:
 }
 
 /// The line for a trip, and what each number in it opens. Numbers go first to the places (the Calendar), then to the things.
-pub fn trip_line(seq: u64, trip: &Trip, path_of: &dyn Fn(yantrik_trip::Of) -> Option<std::path::PathBuf>) -> (String, Vec<Opening>) {
+/// A thing's moment on the way is the picture's own (`yantrik_river::moment_at`): over the place it hangs at.
+pub fn trip_line(look: u64, seq: u64, trip: &Trip, path_of: &dyn Fn(yantrik_trip::Of) -> Option<std::path::PathBuf>) -> (String, Vec<Opening>) {
+    let days: Vec<f32> = trip.places.iter().take(MOST_PLACES).map(|p| p.days.clamp(1, MOST_DAYS) as f32).collect();
     let mut opens: Vec<Opening> = Vec::new();
     let places: Vec<PlaceLine> = trip
         .places
@@ -95,7 +108,7 @@ pub fn trip_line(seq: u64, trip: &Trip, path_of: &dyn Fn(yantrik_trip::Of) -> Op
         .take(MOST_PLACES)
         .map(|p| {
             opens.push(Opening::Calendar);
-            PlaceLine { name: tidy(&p.name, MAX_LINE_CHARS), days: p.days.clamp(1, MOST_DAYS), dates: say_range(p.from, p.to), home: p.home, open: opens.len() as u32 - 1 }
+            PlaceLine { name: tidy(&p.name, MAX_LINE_CHARS), days: p.days.clamp(1, MOST_DAYS), dates: say_range(p.from, p.to), home: p.home, open: opens.len() as u32 - 1, more: p.more.min(u32::MAX as usize) as u32 }
         })
         .collect();
     let mut things: Vec<ThingLine> = Vec::new();
@@ -103,12 +116,13 @@ pub fn trip_line(seq: u64, trip: &Trip, path_of: &dyn Fn(yantrik_trip::Of) -> Op
         // A file whose path cannot be given is not offered: nothing could open it.
         if let Some(o) = opening_of(t, path_of) {
             opens.push(o);
-            things.push(thing_line(t, opens.len() as u32 - 1));
+            things.push(thing_line(t, yantrik_river::moment_at(&days, t.place, t.within), opens.len() as u32 - 1));
         }
     }
     let line = Line {
         v: VERSION,
         say: "trip".into(),
+        look: Some(look),
         seq: Some(seq),
         name: Some(tidy(&trip.name, MAX_LINE_CHARS)),
         sentence: Some(tidy(&trip.sentence, MAX_LINE_CHARS * 2)),
@@ -122,16 +136,16 @@ pub fn trip_line(seq: u64, trip: &Trip, path_of: &dyn Fn(yantrik_trip::Of) -> Op
 }
 
 /// The line for what was found instead of a trip: a sentence, and the notes and files found to open.
-pub fn nothing_line(seq: u64, said: &str, found: &[Thing], path_of: &dyn Fn(yantrik_trip::Of) -> Option<std::path::PathBuf>) -> (String, Vec<Opening>) {
+pub fn nothing_line(look: u64, seq: u64, said: &str, found: &[Thing], path_of: &dyn Fn(yantrik_trip::Of) -> Option<std::path::PathBuf>) -> (String, Vec<Opening>) {
     let mut opens: Vec<Opening> = Vec::new();
     let mut things: Vec<ThingLine> = Vec::new();
     for t in found.iter().take(MOST_THINGS) {
         if let Some(o) = opening_of(t, path_of) {
             opens.push(o);
-            things.push(thing_line(t, opens.len() as u32 - 1));
+            things.push(thing_line(t, 0.0, opens.len() as u32 - 1));
         }
     }
-    let line = Line { v: VERSION, say: "nothing".into(), seq: Some(seq), line: Some(tidy(said, MAX_LINE_CHARS * 2)), things: Some(things), ..Line::default() };
+    let line = Line { v: VERSION, say: "nothing".into(), look: Some(look), seq: Some(seq), line: Some(tidy(said, MAX_LINE_CHARS * 2)), things: Some(things), ..Line::default() };
     (encode(&line), opens)
 }
 
@@ -142,7 +156,7 @@ fn encode(line: &Line) -> String {
 /// The app's side: a trip in shape, or why not.
 pub(crate) fn read_trip(line: Line) -> Result<TripShown, crate::reader::Dropped> {
     use crate::reader::Dropped::{Shape, TooManyKnots};
-    let (Some(seq), Some(name), Some(sentence), Some(places), Some(things)) = (line.seq, line.name, line.sentence, line.places, line.things) else { return Err(Shape) };
+    let (Some(look), Some(seq), Some(name), Some(sentence), Some(places), Some(things)) = (line.look, line.seq, line.name, line.sentence, line.places, line.things) else { return Err(Shape) };
     if places.len() > MOST_PLACES || things.len() > MOST_THINGS {
         return Err(TooManyKnots);
     }
@@ -151,12 +165,12 @@ pub(crate) fn read_trip(line: Line) -> Result<TripShown, crate::reader::Dropped>
     }
     let things = clean_things(things)?;
     let places = places.into_iter().map(|p| PlaceLine { name: tidy(&p.name, MAX_LINE_CHARS), dates: tidy(&p.dates, MAX_LINE_CHARS), ..p }).collect();
-    Ok(TripShown { seq, name: tidy(&name, MAX_LINE_CHARS), sentence: tidy(&sentence, MAX_LINE_CHARS * 2), places, things, more_places: line.more_places.unwrap_or(0), more_things: line.more_things.unwrap_or(0) })
+    Ok(TripShown { look, seq, name: tidy(&name, MAX_LINE_CHARS), sentence: tidy(&sentence, MAX_LINE_CHARS * 2), places, things, more_places: line.more_places.unwrap_or(0), more_things: line.more_things.unwrap_or(0) })
 }
 
 pub(crate) fn read_nothing(line: Line) -> Result<NothingShown, crate::reader::Dropped> {
     use crate::reader::Dropped::{Shape, TooManyKnots};
-    let (Some(seq), Some(said)) = (line.seq, line.line) else { return Err(Shape) };
+    let (Some(look), Some(seq), Some(said)) = (line.look, line.seq, line.line) else { return Err(Shape) };
     let things = line.things.unwrap_or_default();
     if things.len() > MOST_THINGS {
         return Err(TooManyKnots);
@@ -164,7 +178,7 @@ pub(crate) fn read_nothing(line: Line) -> Result<NothingShown, crate::reader::Dr
     if said.trim().is_empty() || line.name.is_some() || line.places.is_some() {
         return Err(Shape);
     }
-    Ok(NothingShown { seq, line: tidy(&said, MAX_LINE_CHARS * 2), things: clean_things(things)? })
+    Ok(NothingShown { look, seq, line: tidy(&said, MAX_LINE_CHARS * 2), things: clean_things(things)? })
 }
 
 fn clean_things(things: Vec<ThingLine>) -> Result<Vec<ThingLine>, crate::reader::Dropped> {
@@ -181,6 +195,8 @@ pub struct Sources {
     pub notes_unread: bool,
     /// There were more files than are looked through.
     pub files_cut: bool,
+    /// The walk over the folders was stopped after its time ([`crate::files::WALK_SECONDS`]).
+    pub files_slow: bool,
 }
 
 /// `found`, with a sentence for each source that was not whole.
@@ -194,6 +210,9 @@ pub fn with_sources(found: yantrik_trip::Found, s: &Sources) -> yantrik_trip::Fo
     }
     if s.files_cut {
         said.push("Only the first 5,000 files were looked through.");
+    }
+    if s.files_slow {
+        said.push("Looking through the files took too long, so only some of them were looked through.");
     }
     let add = |text: &mut String| {
         for w in &said {

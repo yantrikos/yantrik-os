@@ -12234,8 +12234,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-towns"
+version = "0.1.0"
+
+[[package]]
 name = "yantrik-trip"
 version = "0.1.0"
+dependencies = [
+ "yantrik-towns",
+]
 
 [[package]]
 name = "yantrik-ui"

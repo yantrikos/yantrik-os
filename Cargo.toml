@@ -73,6 +73,7 @@ members = [
     "crates/yantrik-river",
     # A trip out of the person's own calendar, notes and files: pure (#1985).
     "crates/yantrik-trip",
+    "crates/yantrik-towns",
     "crates/yantrik-resident-wire",
     # The desktop's icons: what ~/Desktop holds, where each sits, thumbnails and the archive (#1030).
     "crates/yantrik-bench",

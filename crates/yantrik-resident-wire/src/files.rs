@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use yantrik_trip::File;
 
 pub const MOST_FILES: usize = 5000;
+/// The walk over the folders stops after this long, and says so.
+pub const WALK_SECONDS: u64 = 2;
 pub const DEPTH: usize = 3;
 /// A note's text is read only this far: a trip looks no further than its first characters.
 pub const NOTE_BYTES: u64 = 80 * 1024;
@@ -15,21 +17,42 @@ pub struct Walked {
     pub files: Vec<(PathBuf, File)>,
     /// There were more than [`MOST_FILES`]: the rest were not looked at.
     pub cut: bool,
+    /// The walk took [`WALK_SECONDS`] and was stopped: the rest were not looked at.
+    pub slow: bool,
 }
 
 pub fn walk(roots: &[PathBuf]) -> Walked {
-    walk_most(roots, MOST_FILES)
+    walk_within(roots, MOST_FILES, std::time::Duration::from_secs(WALK_SECONDS))
 }
 
 pub fn walk_most(roots: &[PathBuf], most: usize) -> Walked {
-    let mut out = Walked { files: Vec::new(), cut: false };
+    walk_within(roots, most, std::time::Duration::from_secs(WALK_SECONDS))
+}
+
+/// The walk, for at most `most` files and at most `budget`: it is looked at before each folder is opened.
+pub fn walk_within(roots: &[PathBuf], most: usize, budget: std::time::Duration) -> Walked {
+    let began = std::time::Instant::now();
+    let mut out = Walked { files: Vec::new(), cut: false, slow: false };
     for root in roots {
+        // A root that is itself a link is not followed: where it leads is not the person's folder.
+        if !std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_dir()) {
+            continue;
+        }
         let mut stack: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
+            if began.elapsed() >= budget {
+                out.slow = true;
+                return out;
+            }
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
             entries.sort_by_key(|e| e.file_name());
             for entry in entries {
+                // A folder of a hundred thousand names is no reason to keep the person waiting.
+                if began.elapsed() >= budget {
+                    out.slow = true;
+                    return out;
+                }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') {
                     continue;
