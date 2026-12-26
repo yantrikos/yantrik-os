@@ -60,7 +60,7 @@ pub fn button_offered(live_installer: bool) -> bool {
 }
 
 /// What the reply's place shows for a sentence the desktop does not do itself: `Some` only while no mind is set up.
-pub fn answer_for(mind: Mind) -> Option<&'static str> {
+pub fn calm_for(mind: Mind) -> Option<&'static str> {
     (mind == Mind::NoneSetUp).then_some(ANSWER)
 }
 
@@ -80,8 +80,8 @@ mod tests {
 
     #[test]
     fn with_no_mind_the_reply_is_one_calm_sentence_and_with_one_there_is_none() {
-        assert_eq!(answer_for(Mind::from_fact(false)), Some("I can do that once you choose a mind."));
-        assert_eq!(answer_for(Mind::from_fact(true)), None, "a mind that was set up keeps its own sentences");
+        assert_eq!(calm_for(Mind::from_fact(false)), Some("I can do that once you choose a mind."));
+        assert_eq!(calm_for(Mind::from_fact(true)), None, "a mind that was set up keeps its own sentences");
     }
 
     #[test]
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(Mind::of(false, false, false), Mind::SetUp);
         // A provider that was removed is a loss: the older sentences, never "once you choose a mind", never "nothing leaves".
         assert_eq!(Mind::of(true, false, true), Mind::Removed);
-        assert_eq!(answer_for(Mind::of(true, false, true)), None);
+        assert_eq!(calm_for(Mind::of(true, false, true)), None);
         assert_eq!(composer_destination(Mind::of(true, false, true), ""), "");
         assert_eq!(composer_destination(Mind::of(false, false, false), "Answered online"), "Answered online");
     }

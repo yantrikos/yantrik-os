@@ -293,7 +293,7 @@ fn hand_over(
         // reply's place, with the one button that opens the chooser (#1989). Nothing failed and nothing is sent anywhere: no
         // amber bar, no retry, no first-run failure. (A mind that was set up and lost its model is not this: it has its own words.)
         let mind = super::ai_status::mind_now();
-        if let Some(calm) = yantrik_say::no_mind::answer_for(mind) {
+        if let Some(calm) = yantrik_say::no_mind::calm_for(mind) {
             // On the live system screen 2 is the disk installer, not a chooser of minds: the sentence is said, with no button.
             let live = ui_weak.upgrade().is_some_and(|ui| ui.get_onboard_installer_mode());
             let link = if yantrik_say::no_mind::button_offered(live) { crate::say_lane::MIND_LINK } else { "" };
