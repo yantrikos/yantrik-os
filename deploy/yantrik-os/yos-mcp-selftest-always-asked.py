@@ -105,4 +105,76 @@ for script in ("build-release.sh", "deploy-to-vm.sh"):
     check("%s ships yos_always_asked.py" % script, "yos_always_asked.py" in open(os.path.join(HERE, script)).read())
 check("the bridge holds no second list of the shell's always-asked actions",
       "allow_background_research" not in open(os.path.join(HERE, "yos-mcp")).read())
+# The second look probes and dispatches separately. Neither is allowed
+# to reach the interactive approval path, even if the desktop changed.
+from unittest.mock import patch
+
+def review_checks():
+    state = {"mind_mode": {"mode": "bypass_all", "kinds_not_declared": ["shell"]},
+             "tool_permission": "dangerous"}
+    calls, sent, cards = [], [], []
+    tool = mcp.AGENT_BY_NAME["run_command"]
+    args = {"command": "printf sample"}
+    def shell(name, payload, timeout=None):
+        calls.append((name, payload))
+        if name == "check_command":
+            return ({"status": "not_needed" if payload["dispatch"] else "would_run"}, None)
+        return {}, None
+
+    def no_card(*a, **kw):
+        cards.append(a)
+        raise AssertionError("unexpected card")
+
+    def fake_yos(argv, *a, **kw):
+        import subprocess
+        if "act" in argv:
+            sent.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    def allowed():
+        return mcp.review_command(tool, args, True)[0]
+
+    def dispatch():
+        return mcp.review_command(tool, args, False)[1][0]
+
+    with patch.multiple(mcp, AGENT_TOKEN="test", private_now=lambda: False, refresh_agent_token=lambda: None,
+                        shell_state=lambda: state, action_detail=lambda *a: ("sensitive", NO_SENTENCE),
+                        requester_name=lambda *a: "test", own_agent=lambda: "test", shell_call=shell,
+                        ask_the_person=no_card, yos=fake_yos, run_yos=fake_yos, in_process=lambda *a: None,
+                        effective_args=lambda a: a["args"], carries_private=lambda *a: "", CEILING_SET=False):
+        check("review probe is read only", allowed() and not sent and [c[0] for c in calls if c[0] != "taint_scope"] == ["check_command"]
+              and calls[-1][1]["dispatch"] is False, calls)
+        replies = []
+        with patch.object(mcp, "reply", side_effect=lambda _, result: replies.append(result)):
+            mcp.serve_call(1, tool, args, "yantrik/wouldRun")
+            state["mind_mode"]["mode"] = "ask"
+            mcp.serve_call(2, tool, args, "yantrik/callUnasked")
+        check("RPC returns a boolean and a hard stop after a mode change",
+              replies[0] == {"would_run": True} and replies[1]["isError"]
+              and replies[1]["content"][0]["text"].startswith("NOT RUN:"))
+        check("mode changed after probe, dispatch skipped", dispatch().startswith("NOT RUN:") and not sent and not cards)
+        check("ask cannot be probed as runnable", not allowed())
+        state["mind_mode"]["mode"] = "bypass_all"
+        with patch.object(mcp, "shell_call", return_value=(None, "unsupported")):
+            check("old or unavailable shell refuses both", not allowed() and dispatch().startswith("NOT RUN:") and not sent)
+        with patch.object(mcp, "shell_call", return_value=({"status": "would_run"}, None)):
+            check("a probe answer never serves as a dispatch decision", dispatch().startswith("NOT RUN:") and not sent)
+        with patch.object(mcp, "shell_state", return_value={}):
+            check("missing policy refuses", not allowed())
+        with patch.object(mcp, "private_now", return_value=True):
+            check("private mode refuses", not allowed() and not mcp.review_command(tool, args, False)[0])
+        with patch.multiple(mcp, CEILING_SET=True, CEILING="safe"):
+            check("the harness cap still applies", not allowed())
+        check("a reviewer cannot ask for unrelated tools", not mcp.review_command(mcp.BY_NAME["os_act"], args, False)[0])
+        check("no empty command", not mcp.review_command(tool, {}, True)[0])
+        check("no malformed command", not mcp.review_command(tool, {"command": 7}, True)[0])
+        with patch.object(mcp, "AGENT_TOKEN", ""):
+            check("no detached review", not allowed())
+        check("per-worker flag reset", mcp._CALL.review is None)
+        dispatch()
+        check("dispatch consulted the shell again and ran once without asking",
+              any(name == "check_command" and data["dispatch"] for name, data in calls)
+              and len([argv for argv in sent if "agent_run" in argv and "--no-ask" in argv]) == 1 and not cards, (calls, sent))
+
+review_checks()
 sys.exit(1 if FAILED else 0)

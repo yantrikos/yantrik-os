@@ -88,8 +88,28 @@ const REQUEST_APPROVAL_NEXT: &str =
 /// context (the agent token and the kernel's account of the caller are the call's, as they are
 /// read by `who_is_asking`). Must run on the UI thread, inside the dispatch it answers.
 pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
+    decide_request(args, request_ui, RequestKind::Interactive)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RequestKind {
+    Interactive,
+    Check,
+    Unasked,
+}
+
+// Only the interactive action can ever create a card. A preflight
+// produces no grant, reservation, or audit record for an unexecuted act.
+fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind: RequestKind) -> Result<serde_json::Value, String> {
         let app = required(args, "app")?;
         let action = required(args, "action")?;
+        if kind != RequestKind::Interactive && (app != "shell" || !matches!(action.as_str(), "agent_run" | "agent_job")) {
+            return Err("Only a command in the agent's own terminal or its status can be checked.".into());
+        }
+        let caller = crate::control_agent_terminal::calling_agent();
+        if kind != RequestKind::Interactive && !matches!(&caller, Some(Ok(_))) {
+            return Err("Only a verified agent may check its own command.".into());
+        }
         let grade = required(args, "grade")?;
         let parsed = args_value(args.get("args_json"))?;
         let purpose = text(args.get("purpose"));
@@ -121,7 +141,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
         // act its reach refuses — its door would refuse it whatever the person pressed.
         // Held on the arguments the card would be bound to, since one act is decided by
         // them: a role may open an app its reach names (#195).
-        if let Some(Ok(agent)) = crate::control_agent_terminal::calling_agent() {
+        if let Some(Ok(agent)) = caller {
             crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
         }
 
@@ -194,6 +214,9 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
             // the card is noise, which is the failure this whole design is built around.
             // Who answered (mode, session rule, standing rule) is said in `answered`
             // (`approval_answer`); nothing a caller sends sets it.
+            crate::mind_mode::Decision::Run { .. } if kind == RequestKind::Check => {
+                return Ok(serde_json::json!({"status": "would_run"}));
+            }
             crate::mind_mode::Decision::Run { unasked } => {
                 let answer = crate::approval_answer::not_needed(&asking_agent, &app, &action, &grade, declared);
                 // The shell writes the line itself, with the whole arguments (#1353); a
@@ -205,6 +228,9 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
                     crate::unasked_audit::at_decision(mode, &requester, &who_is_asking(&requester), &app, &action, &parsed, &grade).map_err(|e| format!("not run: {e}"))?;
                 }
                 return Ok(answer);
+            }
+            crate::mind_mode::Decision::Ask if kind != RequestKind::Interactive => {
+                return Err("This command would need a card.".into());
             }
             crate::mind_mode::Decision::Ask => {}
         }
@@ -313,6 +339,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
 /// Add the three approval actions to the shell's surface.
 pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     let request_ui = ui.as_weak();
+    let check_ui = ui.as_weak();
     let status_ui = ui.as_weak();
     let consume_ui = ui.as_weak();
     let mode_ui = ui.as_weak();
@@ -321,6 +348,28 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     let menu_ui = ui.as_weak();
 
     surface
+        .action(
+            // A separate name is essential. An older shell that ignored an
+            // optional flag on request_approval could still open a card.
+            Action::new("check_command", "Check an agent command against the current rules without asking or granting anything. At dispatch, check again and record the unasked decision.")
+                .risk("safe")
+                .arg(Param::text("app"))
+                .arg(Param::text("action"))
+                .arg(Param::text("grade"))
+                .arg(Param::object("args_json"))
+                .arg(Param::text("purpose").optional())
+                .arg(Param::text("requester").optional())
+                .arg(Param::flag("tainted").optional())
+                .arg(Param::flag("dispatch").optional()),
+            move |args| {
+                let kind = if args.get("dispatch").and_then(serde_json::Value::as_bool) == Some(true) {
+                    RequestKind::Unasked
+                } else {
+                    RequestKind::Check
+                };
+                decide_request(args, &check_ui, kind)
+            },
+        )
         .action(
             // `safe`, and the description says what makes it safe: asking is not deciding.
             //
@@ -2279,6 +2328,15 @@ fn kind_of(value: &serde_json::Value) -> &'static str {
 
 #[cfg(test)]
 mod control_approvals_tests {
+    #[test]
+    fn an_unattached_caller_cannot_probe_or_record_a_command() {
+        let args = serde_json::json!({"app":"shell","action":"agent_run","grade":"sensitive","args_json":{"command":"pwd"}});
+        for kind in [super::RequestKind::Check, super::RequestKind::Unasked] {
+            let error = super::decide_request(&args, &slint::Weak::default(), kind).unwrap_err();
+            assert!(error.contains("verified agent"), "{error}");
+        }
+    }
+
     #[test]
     fn the_card_names_only_the_bound_window() {
         for (app, label) in [("terminal#2", "Mind Terminal window #2"), ("terminal", "Your Terminal window"), ("shell", "Desktop shell"), ("notes", "")] {

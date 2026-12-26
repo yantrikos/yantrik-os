@@ -63,6 +63,9 @@ crates/yantrik-ui/src/control_agents.rs :: show_agent
 
 # crates/yantrik-ui/src/control_approvals.rs: cards: ask for, check and spend a grant the person gave, show or close the mode menu. `record_unasked_action` is refused to the companion by app_guard::REFUSED; `set_approvals_off_for_test` only removes power (it refuses cards); its handler refuses a mind (`never_ask::may_switch`), and that it reads the built-in companion as one is NOT checked: flagged for the next review
 crates/yantrik-ui/src/control_approvals.rs :: approval_status
+# check_command only evaluates a verified agent's command. No card, grant or execution.
+# Dispatch records the decision. app_guard::REFUSED bars the companion from both forms.
+crates/yantrik-ui/src/control_approvals.rs :: check_command
 crates/yantrik-ui/src/control_approvals.rs :: close_mind_menu
 crates/yantrik-ui/src/control_approvals.rs :: consume_approval
 crates/yantrik-ui/src/control_approvals.rs :: record_unasked_action
