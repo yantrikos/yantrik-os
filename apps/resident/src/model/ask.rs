@@ -126,12 +126,29 @@ impl Model {
                 self.typing = None;
                 self.found = None;
                 // A new look replaces the one before it: what comes back for that one is dropped.
-                self.looking = Some(Looking { look, since: 0.0, answer: None });
+                self.looking = Some(Looking { look, since: 0.0, answer: None, sent: false });
                 self.asked = Some(Ask::Go(Scene::gathering()));
                 self.follows = true;
             }
             None => self.notice = "One moment, then Enter again.".to_string(),
         }
+    }
+
+    /// The shell says a trip was said somewhere else (#1985): the light lets go at once, for look number `look`, which the shell is
+    /// already finding. Nothing is typed twice and nothing is asked of the shell. A window that has drawn nothing yet starts at
+    /// the window's edges and comes in as one movement, so that it never shows today's river first.
+    pub(super) fn sent_to_a_trip(&mut self, look: u64) {
+        let first = self.pixels.is_empty() && self.river.is_none() && !self.stage.moving() && self.trip.is_none();
+        if first {
+            self.stage = Stage::new(Scene::edges());
+            self.stage.set_reduce_motion(self.reduce_motion);
+        }
+        self.typing = None;
+        self.found = None;
+        self.selected = None;
+        self.follows = true;
+        self.looking = Some(Looking { look, since: 0.0, answer: None, sent: true });
+        self.asked = Some(Ask::Go(Scene::gathering()));
     }
 
     /// The shell answered look number `look`: it is taken when it has been 1.2 s, and not before, and only for the look the
@@ -259,7 +276,9 @@ impl Model {
     pub(super) fn wait(&mut self, dt: f32) {
         let Some(l) = self.looking.as_mut() else { return };
         l.since += dt;
-        if l.since >= LOOK_AT_LEAST && l.answer.is_some() {
+        // A look the person typed waits 1.2 s, so that the eye can follow the light letting go; one the shell sent has no such wait.
+        let least = if l.sent { 0.0 } else { LOOK_AT_LEAST };
+        if l.since >= least && l.answer.is_some() {
             self.land();
         } else if l.since >= LOOK_AT_MOST {
             self.looking = None;

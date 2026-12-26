@@ -6,7 +6,9 @@
 //! and its slowness. A trip is the one form that is a place of its own (see [`crate::trip`]).
 
 use crate::look::{hash, water, Frame, Want};
+use crate::glass::Look;
 use crate::trip::Trip;
+use crate::written::Written;
 use crate::{mix, Grain};
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -19,8 +21,13 @@ pub enum Form {
     River,
     /// A slow turning cloud: what the light does while something is being looked up.
     Gathering,
+    /// The light at the edges of the window: where it waits when a window is opened for a trip, so that it never shows
+    /// today's river first and then changes (#1985).
+    Edges,
     /// What the light becomes: one land at night, a city for each place, the days a river between them.
     Trip(Trip),
+    /// The name in light: the grains come to rest in the letters of a name, as far as the install is (#1989).
+    Written(Written),
 }
 
 /// A place on the picture, as fractions of its width and height.
@@ -68,14 +75,41 @@ impl Scene {
         Scene::new(vec![Part { form: Form::Gathering, share: 1.0, rect: Rect { x: 0.2, y: 0.06, w: 0.6, h: 0.50 } }])
     }
 
+    /// The grains at the window's edges, all round: the way in for a window opened for a trip.
+    pub fn edges() -> Scene {
+        Scene::new(vec![Part { form: Form::Edges, share: 1.0, rect: Rect::WHOLE }])
+    }
+
     /// A trip: the whole picture is its land.
     pub fn trip(trip: Trip) -> Scene {
         Scene::new(vec![Part { form: Form::Trip(trip), share: 1.0, rect: Rect::WHOLE }])
     }
 
+    /// The name in light: the whole picture is its band of dust and its letters.
+    pub fn written(written: Written) -> Scene {
+        Scene::new(vec![Part { form: Form::Written(written), share: 1.0, rect: Rect::WHOLE }])
+    }
+
     /// How much of the picture is a trip's land, 0 to 1: the sky, and no water, are the land's.
     pub fn land(&self) -> f32 {
         self.parts.iter().filter(|p| matches!(p.form, Form::Trip(_))).map(|p| p.share).sum()
+    }
+
+    /// How the light of this scene is gathered into a picture: the name's own when it is the name, else today's.
+    pub fn look(&self) -> Look {
+        self.parts.iter().filter(|p| matches!(p.form, Form::Written(_))).fold(Look::TODAY, |l, p| match &p.form {
+            // The line at the water's edge comes with the first letter.
+            Form::Written(w) => Look::mix(l, Look { line: Look::NAME.line * w.appeared(), ..Look::NAME }, p.share),
+            _ => l,
+        })
+    }
+
+    /// What grain `i` of `n` shows in the water, when the scene is the name: its own place upside down. `None` for the rest.
+    pub(crate) fn mirror(&self, i: usize, n: usize, f: &Frame) -> Option<Want> {
+        match &self.part_of(i, n).form {
+            Form::Written(w) => w.mirror(i, f),
+            _ => None,
+        }
     }
 
     pub fn parts(&self) -> &[Part] {
@@ -90,6 +124,11 @@ impl Scene {
     /// Whether this is only the gathering, the wait before a scene.
     pub fn is_gathering(&self) -> bool {
         matches!(self.parts.as_slice(), [Part { form: Form::Gathering, .. }])
+    }
+
+    /// Whether this is only the light at the window's edges, the wait before a window's first scene.
+    pub fn is_edges(&self) -> bool {
+        matches!(self.parts.as_slice(), [Part { form: Form::Edges, .. }])
     }
 
     /// Which part grain `i` of `n` belongs to: the grains are shared out in order, so the numbers never change.
@@ -119,6 +158,8 @@ impl Scene {
         Some(match &part.form {
             Form::River => return f.river(g).map(|w| (w, None)),
             Form::Gathering => (gathering(g, i, f, &area), None),
+            Form::Written(w) => (w.want(i, g, f), None),
+            Form::Edges => (edges(g, i, f), None),
             Form::Trip(trip) => {
                 let (w, order) = trip.want(i, n, g, f);
                 (w, Some(order))
@@ -165,4 +206,23 @@ fn gathering(g: &Grain, i: usize, f: &Frame, a: &Area) -> Want {
     let edge = 1.0 - smooth((rho - 0.55) / 0.45);
     let light = g.light * f.share * (0.30 + 0.30 * heart) * (0.35 + 0.65 * edge) * (0.9 + 0.1 * (f.t * 0.6 + hash(i, 7) * TAU).sin());
     at_pixel(f, x, y, s * r * 0.9, colour, light, 0.05 * heart)
+}
+
+/// The light all round the edge of the picture, a little inside it, breathing very slowly: a grain is on one of the four sides
+/// by the length of that side, and stands between 2% and 9% of the picture's height from it.
+fn edges(g: &Grain, i: usize, f: &Frame) -> Want {
+    let (w, h) = (f.w, f.h);
+    let along = hash(i, 11) * 2.0 * (w + h);
+    let inset = h * (0.02 + 0.07 * hash(i, 12).powf(1.6)) * (1.0 + 0.08 * (f.t * 0.5 + hash(i, 13) * TAU).sin());
+    let (x, y) = if along < w {
+        (along, inset)
+    } else if along < w + h {
+        (w - inset, along - w)
+    } else if along < 2.0 * w + h {
+        (along - w - h, h - inset)
+    } else {
+        (inset, along - 2.0 * w - h)
+    };
+    let light = g.light * f.share * 0.34 * (0.85 + 0.15 * (f.t * 0.6 + hash(i, 14) * TAU).sin());
+    at_pixel(f, x.clamp(2.0, w - 3.0), y.clamp(2.0, h - 3.0), (hash(i, 15) - 0.5) * 0.9, water(g), light, 0.0)
 }

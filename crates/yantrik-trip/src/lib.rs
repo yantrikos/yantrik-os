@@ -7,6 +7,7 @@
 mod dates;
 mod names;
 mod places;
+mod phrase;
 mod said;
 mod span;
 mod things;
@@ -14,6 +15,8 @@ mod words;
 
 pub use dates::{civil, date, event_from, parse_day, say_range};
 pub use names::fold_text;
+pub use phrase::phrase_name;
+pub use said::name_of;
 
 /// Days are whole days since 1970-01-01, on the person's own calendar.
 pub type Day = i64;

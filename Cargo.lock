@@ -11639,6 +11639,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-install-light"
+version = "0.1.0"
+dependencies = [
+ "yantrik-river",
+ "yantrik-written",
+]
+
+[[package]]
 name = "yantrik-install-target"
 version = "0.1.0"
 dependencies = [
@@ -11980,8 +11988,11 @@ dependencies = [
 name = "yantrik-river"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
+ "png",
  "serde_json",
  "yantrik-trip",
+ "yantrik-written",
 ]
 
 [[package]]
@@ -11997,6 +12008,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde_json",
+ "yantrik-trip",
 ]
 
 [[package]]
@@ -12286,6 +12298,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-gateway",
  "yantrik-harness",
+ "yantrik-install-light",
  "yantrik-install-target",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
@@ -12319,6 +12332,7 @@ dependencies = [
  "slint-interpreter",
  "url",
  "yantrik-design-tokens",
+ "yantrik-install-light",
 ]
 
 [[package]]
@@ -12373,6 +12387,15 @@ dependencies = [
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-shell-core",
+]
+
+[[package]]
+name = "yantrik-written"
+version = "0.1.0"
+dependencies = [
+ "fontique",
+ "parley",
+ "swash",
 ]
 
 [[package]]

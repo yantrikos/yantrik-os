@@ -7,7 +7,11 @@ description = "The day drawn as a river of light, on the processor alone"
 # No dependencies: a day in, pixels out.
 [dependencies]
 
-# Only for the example, which can draw the trip found in a records file.
+# Only for the examples: the trip found in a records file, and the name as a picture.
 [dev-dependencies]
 yantrik-trip = { path = "../yantrik-trip" }
 serde_json = { workspace = true }
+yantrik-written = { path = "../yantrik-written" }
+# For the film: the stills are written as PNG and the words are drawn with the design's own font.
+png = "0.18"
+ab_glyph = "0.2"

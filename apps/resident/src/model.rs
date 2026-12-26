@@ -67,6 +67,8 @@ struct Looking {
     look: u64,
     since: f32,
     answer: Option<Answer>,
+    /// The shell sent the light (a trip said somewhere else): the person is not watching it let go, so the answer is taken at once.
+    sent: bool,
 }
 
 enum Answer {
@@ -189,6 +191,8 @@ pub struct Model {
     said: Say,
     pub(crate) last_tick: Option<Instant>,
     pub(crate) armed: Option<Pace>,
+    /// Whether the timer was armed for a land (`on_land`): it is armed again when that changes.
+    pub(crate) armed_land: bool,
 }
 
 const REACH_MINUTES: f32 = 20.0;
@@ -237,6 +241,7 @@ impl Model {
             said,
             last_tick: None,
             armed: None,
+            armed_land: false,
         }
     }
 
@@ -351,6 +356,8 @@ impl Model {
                 self.awaiting_live = true;
             }
             Heard::Looking(_) => {}
+            Heard::Go { .. } if self.awaiting_live || self.own_private || self.link == Link::NoPipe => {}
+            Heard::Go { look, .. } => self.sent_to_a_trip(look),
             Heard::Trip(_) | Heard::Nothing(_) if self.awaiting_live || self.own_private => {}
             Heard::Trip(t) => self.answered(t.look, Answer::Trip(t)),
             Heard::Nothing(n) => self.answered(n.look, Answer::Nothing(n)),
@@ -630,6 +637,17 @@ impl Model {
         self.since_travel < crate::pace::TRAVEL_HOLD || (self.target_distance() - self.distance).abs() > 0.002
     }
 
+    /// The picture is a land (a trip), or the light is changing shape for one: a land costs twice what the river does, and is drawn
+    /// less often. The river, resting, drifting or travelling, is drawn as it was.
+    pub fn on_land(&self) -> bool {
+        self.stage.moving() || self.stage.land() > 0.0 || self.stage.scene().land() > 0.0
+    }
+
+    /// The timer's period for the pace there is now: the river's as it was, a land's slower (`pace::LAND_MOVING_MS`).
+    pub fn period_ms(&self) -> Option<u64> {
+        self.pace().period_ms_on(self.on_land())
+    }
+
     pub fn pace(&self) -> Pace {
         if !self.draws_a_river() || !self.focused || self.link == Link::Waiting {
             return Pace::Still;
@@ -731,7 +749,8 @@ impl Model {
     pub fn words(&self) -> Words {
         // On a trip: its name, large, and its sentence beside it.
         if let (true, Some(v), Link::Live | Link::Closed) = (self.on_a_trip(), &self.trip, self.link) {
-            return Words { time: v.shown.name.clone(), sentence: v.shown.sentence.clone(), at_now: false };
+            // The name is in the gold of the clock: the window colours `time` gold by this word.
+            return Words { time: v.shown.name.clone(), sentence: v.shown.sentence.clone(), at_now: true };
         }
         if self.link == Link::Live {
             if self.looking.is_some() {
