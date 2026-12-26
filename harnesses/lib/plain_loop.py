@@ -493,20 +493,20 @@ class PlainLoop(Handler):
                 continue
             asked = time.monotonic()
             self._run_tools(turn, calls)
-            told = {m.get("tool_call_id"): str(m.get("content")) for m in messages[-len(calls):]}
-            row = rounds.step([(c["name"], c["arguments"], told.get(c["id"], "")) for c in calls], time.monotonic() - asked)
+            took, here = time.monotonic() - asked, circles.in_chat(messages[self._request_at(messages):])
+            circle = rounds.step(here[:-len(calls)], here[-len(calls):], took)
             if self._copies >= MOST_COPIES:
                 turn.emit(("\n\n" if turn.said_anything else "") + NOT_WHOLE_ENDS % self._copies)
                 return
-            if row >= circles.END_AT and not turn.cancelled.is_set():
+            if circle == "end" and not turn.cancelled.is_set():
                 self.log("going round in circles, ended at step %d" % (step + 1))
-                turn.emit(("\n\n" if turn.said_anything else "") + circles.ENDS % row)
+                turn.emit(("\n\n" if turn.said_anything else "") + circles.ENDS % rounds.steps)
                 return
             self._note_what_it_made(calls)
             seconds = time.monotonic() - began
-            if row == circles.SAY_AT and not turn.cancelled.is_set():
+            if circle == "say" and not turn.cancelled.is_set():
                 self.log("going round in circles, told at step %d" % (step + 1))
-                messages.append({"role": "user", "content": circles.GOES_ROUND % row})
+                messages.append({"role": "user", "content": (circles.REFUSED if self._refused else circles.GOES_ROUND) % rounds.steps})
             elif (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
                     and words < diligence.MOST_WORDS and (step + 1 >= due[0] or seconds >= due[1])):
                 words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)

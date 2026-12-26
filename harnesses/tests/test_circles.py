@@ -15,8 +15,21 @@ from circles import Circles
 
 
 def rows(steps, seconds=0.1):
-    c = Circles()
-    return [c.step(s, seconds) for s in steps]
+    """How many steps in a row brought nothing new, after each; all of them stay in the chat."""
+    c, before, out = Circles(), [], []
+    for s in steps:
+        c.step(before, s, seconds)
+        before = before + s
+        out.append(c.steps)
+    return out
+
+
+def verdicts(steps, seconds=0.1):
+    c, before, out = Circles(), [], []
+    for s in steps:
+        out.append(c.step(before, s, seconds))
+        before = before + s
+    return out
 
 
 LS = ("run_command", '{"command": "ls"}', "exit code 0 after 0.1 s, in /app.\n\na.py")
@@ -44,9 +57,34 @@ class Rule(unittest.TestCase):
     def test_waiting_is_no_circle(self):
         waits = ("command_status", '{"job": "a1"}', "still running after 9m 10s (job a1).\n\n")
         self.assertEqual(rows([[waits]] * 30), [0] * 30)
-        runs_on = ("run_command", "{}", "still running after 10 s (job a1).")
+        runs_on = ("run_command", "{}", "The command is still running, as job a1.")
         self.assertEqual(rows([[runs_on]] * 5), [0] * 5)
-        self.assertEqual(rows([[LS]] * 5, seconds=20), [0] * 5, "a step that took its time may be waiting for something")
+        sleeps = ("run_command", '{"command": "sleep 10; ls out"}', "exit code 2 after 10 s\n\nno such file")
+        self.assertEqual(verdicts([[sleeps]] * 200, seconds=10), [""] * 200, "it was told to wait like this")
+
+    def test_a_slow_step_counts_a_third(self):
+        self.assertEqual(verdicts([[RUN]] * 40, seconds=6).index("end"), 30)
+
+    def test_what_had_to_leave_the_chat_may_be_read_again(self):
+        c = Circles()
+        c.step([], [LS], 0.1)
+        for _ in range(20):
+            self.assertEqual(c.step([(LS[0], LS[1], "(cut to make room: lines left of 9000 characters)")], [LS], 0.1), "")
+
+    def test_deeds_on_the_desktop_are_repeated_on_purpose(self):
+        key = ("os_act", '{"app": "music", "action": "louder"}', "accepted: True")
+        self.assertEqual([v for v in verdicts([[key]] * 12) if v], [])
+        self.assertEqual(verdicts([[key]] * 40).index("end"), circles.DEEDS_END_AT)
+        failed = (key[0], key[1], "failed: no such app")
+        self.assertEqual(verdicts([[failed]] * 40).index("end"), circles.END_AT, "a deed that fails is none")
+
+    def test_a_space_more_is_the_same_call(self):
+        once, again = (("run_command", c, LS[2]) for c in ('{"command": "ls -l /app"}', '{ "command":  "ls  -l /app" }'))
+        self.assertEqual(rows([[once], [again]]), [0, 1])
+
+    def test_a_time_in_another_tools_answer_is_news(self):
+        left = [("os_describe", "{}", "%d min left" % n) for n in (4, 3)]
+        self.assertEqual(rows([[x] for x in left]), [0, 0])
 
     def test_waiting_in_between_does_not_hide_a_circle(self):
         waits = ("command_status", '{"job": "a1"}', "still running after 9m (job a1).")
@@ -83,6 +121,22 @@ class Loop(unittest.TestCase):
         self.assertEqual(len(loop.tools.calls), circles.END_AT + 1)
         self.assertIn(circles.ENDS % circles.END_AT, words)
         self.assertTrue(round2.paired(loop.messages))
+
+    def test_after_a_no_it_is_not_told_to_find_another_way(self):
+        opener, loop = self.make([call_frames("read_page", {"p": 1}, "c%d" % i) for i in range(5)] + [text_frames("it was refused")])
+        loop.tools.text = "REFUSED: the person said no"
+        loop.answer(recording_turn("tidy")[0])
+        told = [m["content"] for m in opener.requests[-1]["messages"] if str(m.get("content")).startswith(circles.TOLD)]
+        self.assertEqual(told, [circles.REFUSED % circles.SAY_AT])
+
+    def test_a_long_piece_of_work_may_read_its_files_twice(self):
+        pages = [call_frames("read_page", {"p": i % 14}, "c%d" % i) for i in range(28)]
+        opener, loop = self.make(pages + [text_frames("done")])
+        loop.tools.size, loop.budget = 7000, 30_000
+        turn, recorder = recording_turn("compare them all")
+        loop.answer(turn)
+        self.assertEqual(len(loop.tools.calls), 28)
+        self.assertIn("done", said(recorder))
 
     def test_many_steps_that_bring_something_are_let_go_on(self):
         opener, loop = self.make([call_frames("read_page", {"p": i}, "c%d" % i) for i in range(150)] + [text_frames("done")])
