@@ -717,7 +717,9 @@ fn install_to_target(
     // What the installer's own disc looks for, to start this system instead of itself again. The last
     // thing written: an install that failed on the way leaves no mark, or the disc would start a
     // system that is not whole (Codex's review of #1996).
-    let _ = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n");
+    if let Err(e) = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n") {
+        tracing::warn!(error = %e, "Installer: the disk is not marked; with the disc left in, the installer starts again");
+    }
     progress(100, "Installation complete!");
     // How it starts, beside macOS or another system's boot loader, is something to read too.
     let notes: Vec<String> = ownership_note.into_iter().chain(boot_note).collect();
