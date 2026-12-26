@@ -16,12 +16,15 @@ struct Machine {
     out_at: Option<f32>,
     waiting: bool,
     painted: Option<f32>,
+    /// The UI thread is stuck: it takes a picture only this long after it was sent.
+    stuck: f32,
+    sent_at: f32,
     shots: Vec<(f32, bool)>,
 }
 
 impl Machine {
     fn new(cpu_per: f32, wall_per: f32, paint: f32, until: f32) -> Machine {
-        Machine { wall: 0.0, cpu: 0.0, cpu_per, wall_per, paint, until, percent: Box::new(|t| (t / 2.0).min(90.0) as i32), lamp: Lamp::new(), out_at: None, waiting: false, painted: None, shots: vec![] }
+        Machine { wall: 0.0, cpu: 0.0, cpu_per, wall_per, paint, until, percent: Box::new(|t| (t / 2.0).min(90.0) as i32), lamp: Lamp::new(), out_at: None, waiting: false, painted: None, stuck: 0.0, sent_at: 0.0, shots: vec![] }
     }
 
     fn elapse(&mut self, wall: f32, cpu: f32) {
@@ -63,6 +66,10 @@ impl Env for Machine {
         if !self.waiting {
             return false;
         }
+        // The first picture is taken at once (the lamp is on); the second finds the UI thread stuck, the rest do not.
+        if self.shots.len() == 2 && self.wall - self.sent_at < self.stuck {
+            return true;
+        }
         // The screen takes the picture and paints it.
         self.elapse(self.paint, 0.0);
         self.lamp.picture(self.wall);
@@ -74,6 +81,7 @@ impl Env for Machine {
         self.elapse(self.wall_per, self.cpu_per);
         self.lamp.posted(self.wall);
         self.waiting = true;
+        self.sent_at = self.wall;
         self.shots.push((self.wall, shot.pixels.is_some()));
         true
     }
@@ -174,4 +182,23 @@ fn a_light_that_is_told_to_stop_stops_before_the_next_picture() {
     let mut m = Machine::new(0.01, 0.01, 0.01, 0.0);
     assert_eq!(drive(&mut light(false), &mut m), End::Told);
     assert_eq!(m.pictures(), 0);
+}
+
+#[test]
+fn with_a_stuck_ui_thread_one_picture_waits_for_as_long_as_it_takes_and_no_second_is_handed_over() {
+    // The UI thread takes the second picture 40 s late: nothing is sent behind it (it was a new 4 MB picture every 2 s).
+    let mut m = Machine::new(0.014, 0.014, 0.054, 30.0);
+    m.stuck = 40.0;
+    assert_eq!(drive(&mut light(false), &mut m), End::Told);
+    assert_eq!(m.pictures(), 2, "{} pictures, the last at {:?}", m.pictures(), m.shots.last());
+    assert!(m.wall >= 30.0 && m.out_at.is_none(), "{} {:?}", m.wall, m.out_at);
+}
+
+#[test]
+fn and_the_light_goes_on_when_the_ui_thread_is_free_again() {
+    let mut m = Machine::new(0.014, 0.014, 0.054, 60.0);
+    m.stuck = 10.0;
+    assert_eq!(drive(&mut light(false), &mut m), End::Told);
+    assert!(m.out_at.is_none(), "{:?}", m.out_at);
+    assert!(m.pictures() > 20, "{}", m.pictures());
 }

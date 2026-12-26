@@ -510,6 +510,14 @@ export component InstallerScreen inherits Rectangle {
         background: @radial-gradient(circle, Theme.accent.transparentize(93%) 0%, Theme.bg-deep.transparentize(100%) 55%);
     }
 
+    // The pointer is the arrow all through the install (#2010): the button that made it a hand is gone, and a pointer that has
+    // not moved keeps the cursor of what was under it. Under the screen's own controls, which keep theirs.
+    if root.step >= 4 : TouchArea {
+        mouse-cursor: default;
+        width: 100%;
+        height: 100%;
+    }
+
     // The wait as the person's name in light (#1989): while it is on, steps 4 and 5 are the picture and its two lines.
     if InstallLightState.on && root.step >= 4 : InstallLight {
         width: 100%;

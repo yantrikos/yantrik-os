@@ -28,6 +28,9 @@ export global InstallLightState {
     in-out property <bool> done: false;
     // How much of the first line is shown, 0 to 1: "Welcome. Your computer is ready." comes in with the name's swell.
     in-out property <float> title-opacity: 1.0;
+    // How long the name takes to glide when the Installed screen's words come and move it up (crates/yantrik-install-light,
+    // glide.rs): 600 ms, and 0 with Reduce motion, which is a plain change.
+    in-out property <int> glide-ms: 600;
     // The words on the light are always light (the picture is always dark), whatever the theme is: crates/yantrik-install-light
     // (ink.rs) holds each to 4.5 to 1 on the brightest ground behind it.
     out property <color> ink: Theme.light-ink;
@@ -57,6 +60,10 @@ export component InstallLight inherits Rectangle {
         source: InstallLightState.picture;
         image-fit: cover;
         accessible-role: none;
+        animate y, height {
+            duration: InstallLightState.glide-ms * 1ms;
+            easing: ease-in-out;
+        }
     }
 
     // Under the name and its reflection; the Installed screen's own words are below these.
@@ -65,6 +72,10 @@ export component InstallLight inherits Rectangle {
         width: 100%;
         height: self.preferred-height;
         spacing: Theme.sp-1;
+        animate y {
+            duration: InstallLightState.glide-ms * 1ms;
+            easing: ease-in-out;
+        }
         Text {
             text: InstallLightState.done && root.progress >= 100 ? "Welcome. Your computer is ready." : "Making this computer yours";
             color: InstallLightState.ink;

@@ -286,3 +286,20 @@ a second while it moves and 8 while it drifts, where the river is 24 and 10 (`pa
 it is the same whatever the pace. The pictures are unchanged: the stills of the land at rest and in flight are hashed in
 `crates/yantrik-river/tests/today.rs` from the code before, and today's river is hashed there as it always was. Copying the picture to
 the window is 0.3 ms: not a suspect. A smoother `smooth` was tried and was slower; it is not in.
+
+Polish 1 (#2010). Every decision is in `yantrik-install-light`; `wire/installer_light.rs` and the `.slint` files only lend and show.
+
+- **The brake sees the painting on every renderer.** The installer's disc uses Slint's software renderer, which refuses the rendering
+  notifier, so the UI thread's 54 ms a picture were not counted (11.8 pictures a second and 63 % of a core, against 3.8 and 20 % when
+  told). The notifier is gone. Each time the UI thread takes a picture it reads its own processor clock (`CLOCK_THREAD_CPUTIME_ID`);
+  what it used since the last picture is the cost (`screen::Meter`), on any renderer. It is the UI thread's whole use between two
+  pictures, so it counts a little more than the painting, never less; the first picture has none to count from.
+- **The name glides.** When the Installed screen's words come, the title and the picture go up (about 30 px at 1280 x 800) over 0.6 s,
+  `ease-in-out`, with the swell; with Reduce motion a plain change (`glide::millis`, set as `InstallLightState.glide-ms`).
+- **A picture at a time.** The light waits, without a limit, until the UI thread has taken the last picture (`screen::Handover`): the 2 s
+  after which another 4 MB picture was handed over to a stuck UI thread are gone.
+- **The helper thread's half is in the sum.** The river's helper thread reads its own clock around its half of the drawing
+  (`River::helper_cpu`, told once); the light adds it to its own thread's time (`brake::worked`). The pictures are not touched.
+- **The pointer** is the arrow all through the install: a `TouchArea` with `mouse-cursor: default` under the screen's controls while the
+  step is 4 or more, so the hand of "Erase disk and install" is not left behind.
+- Stills at rest, today's river and the trip are unchanged to the pixel (the river's and the light's tests that hash them pass).

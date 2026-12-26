@@ -11989,6 +11989,7 @@ name = "yantrik-river"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "libc",
  "png",
  "serde_json",
  "yantrik-trip",
