@@ -89,6 +89,21 @@ impl Writer {
     }
 }
 
+/// Display names can be changed. Match the actual endpoint, including subdomains,
+/// without treating a lookalike suffix or a path component as the provider.
+fn needs_slot(to: &Target) -> bool {
+    let Ok(uri) = to.base_url.parse::<ureq::http::Uri>() else { return false };
+    let Some(host) = uri.host() else { return false };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let at = |domain: &str| host.strip_suffix(domain).is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'));
+    if ["deepseek.com", "moonshot.ai", "moonshot.cn", "kimi.com"].into_iter().any(at) {
+        return true;
+    }
+    !to.local
+        && yantrik_ml::model_caps::family(&to.model).starts_with("deepseek")
+        && !["groq.com", "mistral.ai", "cerebras.ai", "sambanova.ai"].into_iter().any(at)
+}
+
 impl Gateway {
     /// Even on a second fallback, only return known thinking to its writer. Unknown
     /// history stays only on a direct request to an unforwarded home model.
@@ -96,29 +111,23 @@ impl Gateway {
         let home = to.local && !self.accounts.forwards_elsewhere(to);
         let origin = Origin { account: to.account.as_str().into(), home };
         let mut writer = Writer { history: self.holds.history.clone(), question: None, origin };
-        let family = yantrik_ml::model_caps::family(&to.model);
-        let needs_slot = (family.starts_with("deepseek") || family.starts_with("kimi"))
-            && !matches!(to.provider.to_ascii_lowercase().as_str(), "groq" | "mistral" | "cerebras");
+        let needs_slot = needs_slot(to);
         let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else { return writer };
         for message in messages.iter_mut().filter_map(Value::as_object_mut) {
             if message.get("role").and_then(Value::as_str) == Some("user") {
                 writer.question = message.get("content").map(fingerprint);
             }
             let keep = |piece: &Value| writer.allows(piece, home && from == to.account);
-            // Hermes uses whitespace to keep a tool turn valid. Preserve caller placeholders,
-            // and supply one when a DeepSeek or Kimi assistant loses its private field.
+            // Hermes uses whitespace to keep a tool turn valid. Do not carry its
+            // placeholder on a move to a provider that does not need the field.
             let had_slot = message.contains_key("reasoning_content");
             for key in FIELDS {
-                if message.get(key).is_some_and(|piece| !piece.as_str().is_some_and(|s| s.trim().is_empty()) && !keep(piece)) {
+                let Some(piece) = message.get(key) else { continue };
+                let filler = piece.as_str().is_some_and(|s| s.trim().is_empty());
+                let allowed = if filler { from == to.account || needs_slot } else { keep(piece) };
+                if !allowed {
                     message.remove(key);
                 }
-            }
-            if needs_slot
-                && message.get("role").and_then(Value::as_str) == Some("assistant")
-                && (had_slot || message.contains_key("tool_calls"))
-                && !message.contains_key("reasoning_content")
-            {
-                message.insert("reasoning_content".into(), Value::String(" ".into()));
             }
             let details = "reasoning_details";
             if let Some(value) = message.get_mut(details) {
@@ -138,6 +147,17 @@ impl Gateway {
                 if had_parts && parts.is_empty() {
                     message.insert("content".into(), Value::String(String::new()));
                 }
+            }
+            // Decide after filtering every representation. Some endpoints reject
+            // reasoning_content alongside an existing reasoning field.
+            if needs_slot
+                && message.get("role").and_then(Value::as_str) == Some("assistant")
+                && (had_slot || message.contains_key("tool_calls"))
+                && !FIELDS.iter().any(|key| message.contains_key(*key))
+                && !message.contains_key(details)
+                && !message.get("content").and_then(Value::as_array).is_some_and(|parts| parts.iter().any(thinking))
+            {
+                message.insert("reasoning_content".into(), Value::String(" ".into()));
             }
         }
         writer

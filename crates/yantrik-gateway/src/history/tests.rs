@@ -181,15 +181,25 @@ fn a_second_fall_returns_the_first_answers_thinking_only_to_its_writer() {
 #[test]
 fn only_the_models_that_need_a_slot_get_a_replacement_on_a_pick_or_move() {
     let r = rig(Opts::default());
-    for (model, provider, needs) in [
-        ("deepseek-chat", "DeepSeek", true),
-        ("moonshotai/kimi-k2.5", "Kilo", true),
-        ("kimi-k2", "Groq", false),
-        ("mistral-large", "Mistral", false),
-        ("gpt-oss-120b", "Cerebras", false),
+    for (model, provider, host, needs) in [
+        ("alias", "Personal", "api.deepseek.com", true),
+        ("alias", "Work", "api.Moonshot.ai:443", true),
+        ("alias", "Work", "moonshot.cn", true),
+        ("kimi-k2.5", "Mine", "api.kimi.com", true),
+        ("deepseek/deepseek-chat", "Gateway", "gateway.example", true),
+        ("moonshotai/kimi-k2.5", "Kilo", "gateway.example", false),
+        ("kimi-k2", "Groq (free)", "api.groq.com", false),
+        ("deepseek-r1", "Groq (free)", "api.groq.com", false),
+        ("deepseek-r1", "Mistral AI", "api.mistral.ai", false),
+        ("deepseek-r1", "Cerebras", "api.cerebras.ai", false),
+        ("deepseek-r1", "SambaNova", "api.sambanova.ai", false),
+        ("alias", "DeepSeek", "deepseek.com.example.org", false),
+        ("alias", "DeepSeek", "notdeepseek.com", false),
+        ("alias", "DeepSeek", "example.org/api.deepseek.com", false),
     ] {
         let mut target = r.g.accounts.target("cloud", model).unwrap();
         target.provider = provider.into();
+        target.base_url = format!("https://{host}/v1");
         for from in ["cloud", "home"] {
             let mut body = json!({"messages":[prior(), {"role":"assistant","reasoning_content":" \t "},
                 {"role":"assistant","reasoning_text":"private","content":[{"type":"thinking","thinking":"private"}]},
@@ -200,10 +210,30 @@ fn only_the_models_that_need_a_slot_get_a_replacement_on_a_pick_or_move() {
                 expected["reasoning_content"] = json!(" ");
             }
             assert_eq!(body["messages"][0], expected);
-            assert_eq!(body["messages"][1]["reasoning_content"], " \t ");
+            if from == "cloud" || needs {
+                assert_eq!(body["messages"][1]["reasoning_content"], " \t ");
+            } else {
+                assert!(body["messages"][1].get("reasoning_content").is_none());
+            }
             assert_eq!(body["messages"][2], json!({"role":"assistant","content":""}));
             assert_eq!(body["messages"][3], json!({"role":"user","content":"ok"}));
         }
+    }
+    assert!(!needs_slot(&r.g.accounts.target("home", "deepseek-r1").unwrap()));
+}
+
+#[test]
+fn no_placeholder_beside_another_form_of_thinking() {
+    let r = rig(Opts::default());
+    let target = r.g.accounts.target("cloud", "deepseek-chat").unwrap();
+    r.up.set("cloud", &[Out::Said(200, JSON)]);
+    send(&r, "cloud/deepseek-chat", "a", None, false);
+    for key in ["reasoning", "reasoning_details", "content"] {
+        let mut answer = visible();
+        answer[key] = prior()[key].take();
+        let mut body = json!({"messages":[{"role":"user","content":"a"},answer]});
+        r.g.account_history(&mut body, "cloud", &target);
+        assert_eq!(body["messages"][1], answer);
     }
 }
 
