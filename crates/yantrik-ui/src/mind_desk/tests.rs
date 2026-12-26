@@ -51,6 +51,7 @@ fn agent(mind: &str, conversation: &str, state: State, touched: u64, cards: Vec<
         retry: None,
         seq: touched,
         touched,
+        heard: None,
         next_turn: 2,
     }
 }

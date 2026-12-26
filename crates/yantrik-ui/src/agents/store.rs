@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -213,6 +214,7 @@ impl Store {
                     retry: None,
                     seq,
                     touched: now,
+                    heard: None,
                     next_turn: 1,
                 });
                 let last = self.agents.len() - 1;
@@ -332,6 +334,7 @@ impl Store {
             return;
         };
         append(&mut turn.items, cap(delta), false);
+        agent.heard = Some(Instant::now());
         if matches!(agent.state, State::Idle | State::Done | State::Failed | State::Stopping | State::Stopped | State::StoppedWaiting) {
             set_state(agent, State::Thinking, now);
         }
@@ -344,8 +347,10 @@ impl Store {
         let Some(i) = self.index(id) else { return };
         let now = self.now();
         let agent = &mut self.agents[i];
-        if let Err(line) = apply(agent, event, provenance, now) {
-            refuse(agent, line);
+        match apply(agent, event, provenance, now) {
+            Ok(()) if provenance == Provenance::Reported => agent.heard = Some(Instant::now()),
+            Ok(()) => {}
+            Err(line) => refuse(agent, line),
         }
         self.mark(i);
     }
@@ -421,6 +426,7 @@ impl Store {
             self.mark(i);
             return;
         };
+        agent.heard = Some(Instant::now());
         if turn.events {
             return;
         }
@@ -446,6 +452,9 @@ impl Store {
         let i = self.known(id);
         let now = self.now();
         let agent = &mut self.agents[i];
+        if of_open_turn(agent, job) {
+            agent.heard = Some(Instant::now());
+        }
         let args = serde_json::json!({ "command": command, "cwd": cwd });
         match find_card(agent, job, Provenance::Verified) {
             // Its output — or, for a command quicker than the call that started it, its end — got
@@ -471,10 +480,19 @@ impl Store {
         let now = self.now();
         let agent = &mut self.agents[i];
         let bytes = &bytes[..bytes.len().min(EVENT_CAP)];
+        let ours = of_open_turn(agent, job);
         match find_card(agent, job, Provenance::Verified) {
-            Some(card) if card.running() => card.push_output(Stream::Terminal, bytes),
+            Some(card) if card.running() => {
+                card.push_output(Stream::Terminal, bytes);
+                if ours {
+                    agent.heard = Some(Instant::now());
+                }
+            }
             Some(_) => refuse(agent, format!("terminal bytes for `{job}` — the command had already ended")),
             None => {
+                if ours {
+                    agent.heard = Some(Instant::now());
+                }
                 let mut card = Card::new(job, "agent_run", "", serde_json::json!({}), Provenance::Verified, now);
                 card.output.push(Stream::Terminal, bytes);
                 turn_for_verified(agent, now).items.push(Item::Card(card));
@@ -492,6 +510,9 @@ impl Store {
         let i = self.known(id);
         let now = self.now();
         let agent = &mut self.agents[i];
+        if of_open_turn(agent, job) {
+            agent.heard = Some(Instant::now());
+        }
         if let Some(card) = find_card(agent, job, Provenance::Verified) {
             if card.args.get("command").is_none() && !command.is_empty() {
                 card.args = serde_json::json!({ "command": command });
@@ -1218,6 +1239,14 @@ fn turn_for_verified(agent: &mut Agent, now: u64) -> &mut Turn {
 /// The card an event names: in the open turn, or — for the shell's own commands, which outlive
 /// their turn — anywhere in the session. Never across provenance: a harness cannot write into a
 /// card the shell owns by guessing its id, and the other way round.
+/// Whether the command `job` belongs to the agent's open turn: its card is in that turn, or it has none
+/// yet. A background job of an earlier turn, and anything with no turn open, is not.
+fn of_open_turn(agent: &Agent, job: &str) -> bool {
+    let Some(open) = agent.turns.last().filter(|t| t.open()) else { return false };
+    let has = |t: &Turn| t.items.iter().any(|i| matches!(i, Item::Card(c) if c.call == job && c.provenance == Provenance::Verified));
+    has(open) || !agent.turns.iter().any(|t| has(t))
+}
+
 fn find_card<'a>(agent: &'a mut Agent, call: &str, provenance: Provenance) -> Option<&'a mut Card> {
     let open = agent.turns.last().is_some_and(Turn::open);
     let turns: Vec<usize> = match (provenance, open) {
@@ -1790,6 +1819,7 @@ fn parse(text: &str, now: u64) -> Option<Agent> {
         retry: None,
         seq: 0,
         touched: record.touched,
+        heard: None,
         next_turn: record.next_turn,
     };
     for line in lines {
@@ -2838,5 +2868,93 @@ mod tests {
         assert_eq!(s.agent(&hermes).unwrap().state, State::WaitingForYou);
         s.jobs_waiting(&[]);
         assert_eq!(s.agent(&hermes).unwrap().state, State::Idle, "no turn, no card, nothing to go back to");
+    }
+
+    // ── What came from the mind (`heard`), which a turn's liveness reads (#2020) ──
+
+    #[test]
+    fn what_comes_from_the_mind_is_heard_and_nothing_else_is() {
+        let (mut s, clock) = store();
+        let pi = id("pi:heard");
+        s.open_turn(&pi, "go");
+        assert_eq!(s.agent(&pi).unwrap().heard, None, "the person's own words are not the mind's");
+        s.text(&pi, "Looking.");
+        let word = s.agent(&pi).unwrap().heard.expect("a word");
+        s.event(&pi, &start("t1", "read", json!({})), Provenance::Reported);
+        let call = s.agent(&pi).unwrap().heard.unwrap();
+        assert!(call >= word, "a tool's start");
+        // The shell changing the row moves `touched`, not `heard`.
+        clock.fetch_add(60, Ordering::SeqCst);
+        s.note(&pi, "Stop asked");
+        s.set_state(&pi, State::WaitingForYou);
+        s.poke();
+        assert_eq!(s.agent(&pi).unwrap().heard, Some(call));
+        assert_eq!(s.agent(&pi).unwrap().touched, 1_790_000_060);
+    }
+
+    #[test]
+    fn a_quiet_call_that_offers_try_again_is_not_the_mind_working() {
+        let (mut s, _) = store();
+        let pi = id("pi:quiet");
+        s.open_turn(&pi, "go");
+        let offers = std::collections::HashMap::from([(pi.clone(), "retry".to_string())]);
+        let lines = std::collections::HashMap::from([(pi.clone(), "No reply for 40 seconds.".to_string())]);
+        s.sync_waits(&[], &offers, &lines);
+        assert_eq!(s.agent(&pi).unwrap().retry.as_deref(), Some("No reply for 40 seconds."), "the row says so");
+        let lines = std::collections::HashMap::from([(pi.clone(), "No reply for 41 seconds.".to_string())]);
+        s.sync_waits(&[], &offers, &lines);
+        assert_eq!(s.agent(&pi).unwrap().heard, None, "and the mind has said nothing");
+    }
+
+    #[test]
+    fn a_refused_event_and_a_word_with_no_turn_are_not_heard() {
+        let (mut s, _) = store();
+        let pi = id("pi:late");
+        s.open_turn(&pi, "go");
+        s.event(&pi, &start("t1", "read", json!({})), Provenance::Reported);
+        s.close_for_test(&pi);
+        let before = s.agent(&pi).unwrap().heard;
+        s.event(&pi, &output("t1", "late"), Provenance::Reported);
+        s.text(&pi, "late");
+        s.event(&pi, &Event::Status { text: "late".into() }, Provenance::Reported);
+        assert_eq!(s.agent(&pi).unwrap().heard, before, "refused, and counted as refused");
+        assert_eq!(s.agent(&pi).unwrap().refused, 3);
+    }
+
+    #[test]
+    fn a_command_of_this_turn_is_heard_and_a_job_of_an_earlier_turn_is_not() {
+        let (mut s, _) = store();
+        let pi = id("pi:cmd");
+        s.open_turn(&pi, "first");
+        s.command_started(&pi, "job-1", "sleep 9", "/tmp");
+        assert!(s.agent(&pi).unwrap().heard.is_some(), "a command of the open turn");
+        s.close_for_test(&pi);
+        s.open_turn(&pi, "second");
+        let first = s.agent(&pi).unwrap().heard;
+        s.command_output(&pi, "job-1", b"still going");
+        assert_eq!(s.agent(&pi).unwrap().heard, first, "output of a background job of the first turn");
+        s.command_output(&pi, "job-2", b"new");
+        assert!(s.agent(&pi).unwrap().heard > first, "a new command of this turn");
+    }
+
+    #[test]
+    fn a_wall_clock_set_back_does_not_touch_what_was_heard() {
+        let (mut s, clock) = store();
+        let pi = id("pi:back");
+        s.open_turn(&pi, "go");
+        s.text(&pi, "a word");
+        let word = s.agent(&pi).unwrap().heard;
+        clock.fetch_sub(6 * 3600, Ordering::SeqCst);
+        s.note(&pi, "shell line");
+        assert_eq!(s.agent(&pi).unwrap().heard, word, "an Instant, not a unix second");
+    }
+
+    impl Store {
+        /// End `id`'s open turn the way the shell does when the harness says it is done.
+        fn close_for_test(&mut self, id: &AgentId) {
+            let now = self.now();
+            let i = self.index(id).expect("known");
+            settle_turn(&mut self.agents[i], true, now, None);
+        }
     }
 }
