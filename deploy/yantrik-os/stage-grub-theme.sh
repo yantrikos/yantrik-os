@@ -104,6 +104,20 @@ if [ "${1:-}" = selftest ]; then
         on && /background_color/ { if (efi && $0 == want) found = 1; else stray = 1 }
         END { exit !(found && !stray) }' "$cfg" \
         || { echo "FAIL the live menu's terminal is the ground once gfxterm is up, on UEFI only"; exit 1; }
+    # A computer may hold two Yantrik installs, and the first found may be the old one: every partition is looked at, there is one
+    # entry for each, and with more than one nothing starts by itself. The menu is also run for real (grub-two-installs-qemu-test.sh).
+    grep -qx 'insmod regexp' "$cfg" && grep -qx 'for on_disk_p in (\*,\*); do' "$cfg" \
+        || { echo "FAIL the live menu goes over every partition, (*,*)"; exit 1; }
+    [ "$(grep -c '^for on_disk_p in (\*,\*); do$' "$cfg")" = 2 ] || { echo "FAIL one pass counts and one makes the entries"; exit 1; }
+    if grep -q 'search .*yantrik-on-this-disk' "$cfg"; then echo "FAIL no search that stops at the first install"; exit 1; fi
+    grep -q 'regexp .xx. "\$on_disk_seen"' "$cfg" && grep -qx '    set timeout=-1' "$cfg" \
+        || { echo "FAIL with more than one install nothing starts by itself"; exit 1; }
+    [ "$(grep -c 'menuentry "\$on_disk_name"' "$cfg")" = 1 ] && grep -q 'Start Yantrik OS from this computer (disk \$on_disk_n)' "$cfg" \
+        || { echo "FAIL one entry per install, saying which disk when there are several"; exit 1; }
+    [ "$(LC_ALL=C grep -c 'yantrik-on-this-disk' "$cfg")" -ge 3 ] || { echo "FAIL both places the installer writes the name are looked at"; exit 1; }
+    grep -qx '            configfile "$2$3"' "$cfg" || { echo "FAIL the entry starts the disk it was given (in a menuentry $1 is its title)"; exit 1; }
+    if grep -v '^[[:space:]]*#' "$cfg" | LC_ALL=C grep -nP '[^\x00-\x7F]'; then echo "FAIL every line of the live menu that is not a comment is ASCII"; exit 1; fi
+    echo "ok   the live menu starts each Yantrik OS on this computer, and none by itself when there are several"
     grep -qx 'sudo install -m 0755 "$SCRIPT_DIR/grub-ground" "$ROOTFS/etc/grub.d/06_yantrik_ground"' "$HERE/build-debian-iso.sh" \
         || { echo "FAIL the image carries grub-ground as /etc/grub.d/06_yantrik_ground"; exit 1; }
     touch "$T/theme.txt"

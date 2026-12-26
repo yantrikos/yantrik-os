@@ -69,6 +69,20 @@ cmd_check() {
   return "$bad"
 }
 
+# perception-service's two file capabilities. The kernel takes them away when a file changes owner, and the fallback's chown is that:
+# without this a machine locked down here watched with PSI alone until its first update (yantrik-update's grant_perception does the
+# same after its own chown; keep the two in step). Never the reason a lock-down fails.
+grant_perception() {
+  [ -x "$PREFIX/bin/perception-service" ] || return 0
+  if command -v setcap >/dev/null 2>&1; then
+    setcap cap_sys_admin,cap_net_admin=ep "$PREFIX/bin/perception-service" \
+      || say "could not set file capabilities on perception-service; it will watch with PSI only" >&2
+  else
+    say "setcap is not installed (libcap2-bin); perception-service will watch with PSI only" >&2
+  fi
+  return 0
+}
+
 # The fallback: the blanket rule gone, everything root's and written by root alone, then the
 # account given back what it keeps, private to it. No sudo rule is written here: the updater is
 # that rule's one author. `-R` never follows a link, and the hand-back names only real
@@ -76,6 +90,7 @@ cmd_check() {
 lock_down() { # <owner> <group>
   rm -f "$BLANKET" || return 1
   chown -R root:root "$PREFIX" && chmod -R go-w "$PREFIX" || return 1
+  grant_perception
   rm -rf "$PREFIX/logs" || return 1
   if [ -L "$PREFIX/data" ] || { [ -e "$PREFIX/data" ] && [ ! -d "$PREFIX/data" ]; }; then
     rm -f "$PREFIX/data" || return 1

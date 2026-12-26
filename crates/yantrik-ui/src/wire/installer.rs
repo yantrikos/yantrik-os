@@ -13,6 +13,7 @@ use crate::wire::provider_catalogue::{auth_type_for, default_model_for, provider
 use crate::wire::installer_boot;
 use crate::wire::installer_disk;
 use crate::wire::installer_locale;
+use crate::wire::installer_home;
 use crate::wire::installer_ownership;
 use crate::wire::installer_partition;
 use crate::wire::installer_unlock;
@@ -704,11 +705,15 @@ fn install_to_target(
     // encrypted. There a failure is the install's failure, and so is an image that came out
     // without the unlock: the machine would stop at boot with nothing asking for the passphrase.
     progress(93, "Preparing the system to start...");
+    // Without encryption it is just as much the install's failure: an image that did not come out leaves a disk that does not start,
+    // and the person is told so now, in plain words, not at the first boot (the detail is for the log).
+    let args: &[&str] = if layout.encrypted() { &["update-initramfs", "-u", "-k", "all"] } else { &["update-initramfs", "-u"] };
+    chroot_cmd(mount_dir, args).map_err(|why| {
+        tracing::error!(%why, "Installer: update-initramfs failed");
+        installer_disk::INITRAMFS_FAILED.to_string()
+    })?;
     if layout.encrypted() {
-        chroot_cmd(mount_dir, &["update-initramfs", "-u", "-k", "all"])?;
         installer_disk::verify_initramfs(mount_dir)?;
-    } else {
-        let _ = chroot_cmd(mount_dir, &["update-initramfs", "-u"]);
     }
 
     progress(100, "Installation complete!");
@@ -904,6 +909,8 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     let settings_dir = format!("{mount_dir}/home/{username}/.config/yantrik");
     let settings_path = format!("{settings_dir}/settings.yaml");
     let _ = run_cmd("mkdir", &["-p", &settings_dir]);
+    // Made as root, with the folders on the way (`.config`): they are the person's, or no other program can save its settings.
+    installer_home::give_to_person(mount_dir, username, ".config/yantrik");
 
     // ── The wizard's provider, key included, into the user's providers.yaml ──
     // The key goes where Settings keeps provider keys — the person's own

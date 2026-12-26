@@ -746,6 +746,7 @@ cmd_migrate_ownership() {
     chown -h "$owner" "$d"
   done
   reconcile_private_dirs
+  reconcile_home_dirs || true
   for d in "$LOG_DIR" "$PREFIX/data"; do
     chown -R "$owner" "$d"
   done
@@ -1281,6 +1282,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_mind_egress_units || true
     reconcile_mind_units || true
     reconcile_private_dirs || true
+    reconcile_home_dirs || true
     private_config || true
     reconcile_egress_seeds || true
     reconcile_hermes_launcher || true
@@ -5442,6 +5444,37 @@ reconcile_private_dirs() {
   done
 }
 
+# Who owns a path, by name. Its own function so that the selftest can say who.
+path_owner() {
+  stat -c %U -- "$1" 2>/dev/null
+}
+
+# The person's own folders in their home, given back when root made them: an installer that made ~/.config/yantrik as root made
+# ~/.config as root too, and every other program then failed to save its settings (found on a fresh install, 25 Dec 2026). The folder
+# only, never -R and never anything inside; a link is not a folder here (`-L`, and chown -h); the home must itself be a real folder
+# of the person's; and .local/share is only handed over once .local is the person's, so that no folder is handed over in a place the
+# person could not already have put it. Only what is root's; what is the person's already is not touched.
+reconcile_home_dirs() {
+  [ "$(id -u)" = 0 ] || return 0
+  tree_is_roots || return 0
+  local owner home group rel d parent
+  owner="$(desktop_owner)"
+  case "$owner" in
+    ''|root|*[!a-z0-9_-]*) return 0 ;;
+  esac
+  home="$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)"
+  [ -n "$home" ] && [ -d "$home" ] && [ ! -L "$home" ] && [ "$(readlink -f -- "$home")" = "$home" ] || return 0
+  [ "$(path_owner "$home")" = "$owner" ] || return 0
+  group="$(id -gn "$owner" 2>/dev/null)" || return 0
+  for rel in .config .local .local/share .cache; do
+    d="$home/$rel"
+    parent="$(dirname "$d")"
+    [ -d "$d" ] && [ ! -L "$d" ] && [ "$(path_owner "$d")" = root ] || continue
+    [ -d "$parent" ] && [ ! -L "$parent" ] && [ "$(path_owner "$parent")" = "$owner" ] || continue
+    chown -h "$owner:$group" -- "$d" && info "$d is $owner's again"
+  done
+}
+
 # The system units the bundle ships for minds (share/systemd), into /etc/systemd/system, by
 # content like every other root file (#419). Installed, not enabled: a mind's unit is enabled by
 # `migrate-minds`, once what it remembers has moved out of the person's home.
@@ -5705,6 +5738,7 @@ cmd_migrate_minds() {
   # Before the mind runs as an account of its own: from then on a directory anyone can write is
   # one the mind can write.
   reconcile_private_dirs
+  reconcile_home_dirs || true
   private_config
   getent passwd yantrik-mind >/dev/null 2>&1 || fail "there is no mind account; nothing was moved"
   local owner home dst stage pairs placed before="" after=""
@@ -5785,6 +5819,7 @@ cmd_reconcile() {
   reconcile_egress
   reconcile_mind_egress
   reconcile_private_dirs
+  reconcile_home_dirs || true
   private_config
   reconcile_registries
   reconcile_podman_socket

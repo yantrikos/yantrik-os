@@ -278,6 +278,9 @@ pub fn write_system_files(layout: &Layout, mount_dir: &str) -> Result<(), String
     Ok(())
 }
 
+/// What the person reads when the system's start-up image could not be made (encrypted or not): the install did not finish.
+pub const INITRAMFS_FAILED: &str = "The new system could not be made ready to start, so the install did not finish. Try the install again.";
+
 /// Check that each initramfs on the installed /boot opens the root. Without it the machine
 /// installs, reboots, and stops at "cannot find root" with nothing asking for a passphrase.
 pub fn verify_initramfs(mount_dir: &str) -> Result<(), String> {
@@ -445,5 +448,20 @@ mod tests {
         assert_eq!(initramfs_missing(&without("askpass")), Some("the passphrase prompt (askpass)"));
         assert_eq!(initramfs_missing(&without(".kmap")), Some("the keyboard's keymap"));
         assert_eq!(initramfs_missing(&without("loadkeys")), Some("the keyboard's keymap"));
+    }
+
+    /// A failed `update-initramfs` is the install's failure with or without encryption, said in plain words, and never dropped.
+    #[test]
+    fn a_failed_initramfs_fails_the_install_whether_or_not_the_root_is_encrypted() {
+        let installer = include_str!("installer.rs");
+        let step = installer.split_once("Preparing the system to start...").unwrap().1.split_once("Installation complete!").unwrap().0;
+        assert!(!step.contains("let _ ="), "no failure is let go: {step}");
+        assert!(step.contains("installer_disk::INITRAMFS_FAILED.to_string()") && step.contains(")?;"));
+        let plain = INITRAMFS_FAILED.to_lowercase();
+        assert!(!plain.contains("initramfs") && !plain.contains("chroot") && !plain.contains("update-"), "{INITRAMFS_FAILED}");
+        // The terminal installer says the same, and stops.
+        let script = include_str!("../../../../deploy/yantrik-os/yantrik-install.sh");
+        let at = script.split_once("# ── 16. Regenerate initramfs").unwrap().1.split_once("# ── 17.").unwrap().0;
+        assert!(at.contains("if ! chroot \"$M\" update-initramfs -u") && at.contains("exit 1") && !at.contains("|| true"));
     }
 }

@@ -381,7 +381,7 @@ jobs:
       # The release manifest is signed and the updater refuses what is not (#537): made, signed,
       # tampered, replayed and expired here with throwaway keys, and then through `check`.
       - name: The updater verifies the signed manifest
-        run: bash deploy/yantrik-os/yantrik-update-verify-selftest.sh
+        run: bash deploy/yantrik-os/yantrik-update-verify-selftest.sh && bash deploy/yantrik-os/yantrik-lockdown-selftest.sh
 
       - name: The update server's publish path
         run: python3 deploy/yantrik-os/server/publish_selftest.py && python3 deploy/yantrik-os/server/report_selftest.py
