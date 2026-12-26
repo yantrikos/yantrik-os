@@ -267,6 +267,7 @@ class MindFront(PlainLoop):
     thinks_at_most = 3000
     leaves_gist = True
     diligent = True
+    looks_free = True
     # Not here yet: it runs commands of its own, and where each command raises a card that would be cards nobody expects.
     # On when the bridge can say that a call would run without one.
     looks_twice = False

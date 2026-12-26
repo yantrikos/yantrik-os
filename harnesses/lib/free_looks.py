@@ -1,0 +1,29 @@
+"""Looking costs the person nothing, a command does (#2028).
+
+Asked to clean up a folder, the Mind ran `ls` six times out of seven, and a card came up each time for what the desktop tells
+without one. Saying so in its instructions did not change that; handing the command back does. It is handed back once in a
+request, and only where the desktop says that it would ask: sent again, the person is asked as always.
+"""
+
+from __future__ import annotations
+
+import re
+
+HANDED_BACK = ("not run yet: a command needs their yes first, and looking does not. With os_act: app `shell`, files_list path says what a "
+               "folder holds, files_find words, path finds files by name; app `editor`, open path gives the words of a text file. Names are "
+               "often enough to ask what they want. If none of these will do, send the same command again and they are asked.")
+_LOOKS = {"ls", "cat", "head", "tail", "find", "tree", "du", "wc", "file", "stat", "xxd", "less", "more"}
+_BESIDE = {"cd", "pwd", "echo", "printf", "true", "for", "done", "sort"}
+_HARMLESS = re.compile(r"\d?>\s*/dev/null|\d>&\d")
+_DOES_MORE = re.compile(r"[<>`]|\$\(|\s-(?:delete|exec|execdir|ok|okdir|fls|fprint\w*)\b")
+
+
+def only_looks(command: object) -> bool:
+    """Does this command line only show names or contents of files? When in doubt it does not, and runs as it always did."""
+    if not isinstance(command, str):
+        return False
+    command = _HARMLESS.sub(" ", command)
+    if _DOES_MORE.search(command):
+        return False
+    first = [re.sub(r"^(?:do|then)\s+", "", part.strip()).split(None, 1)[0] for part in re.split(r"[;&|\n]+", command) if part.strip()]
+    return any(w in _LOOKS for w in first) and all(w in _LOOKS or w in _BESIDE for w in first)

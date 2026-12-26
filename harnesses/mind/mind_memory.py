@@ -483,6 +483,10 @@ class MindTools:
         probe = getattr(self.desktop, "would_run", None)
         return probe is not None and probe(name, arguments) is True
 
+    def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
+        probe = getattr(self.desktop, "asks_first", None)
+        return probe is not None and probe(name, arguments) is True
+
     def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
         dispatch = getattr(self.desktop, "call_unasked", None)
         if dispatch is None:

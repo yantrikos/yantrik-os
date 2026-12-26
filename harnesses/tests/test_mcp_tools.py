@@ -33,11 +33,12 @@ class McpToolsTests(unittest.TestCase):
         tools._rpc = unsupported
         args = {"command": "printf sample"}
         self.assertFalse(tools.would_run("run_command", args))
+        self.assertFalse(tools.asks_first("run_command", args))
         message, error = tools.call_unasked("run_command", args)
         self.assertTrue(error)
         self.assertIn("may have run", message)
         self.assertFalse(message.startswith("REFUSED"))
-        self.assertEqual(seen, ["yantrik/wouldRun", "yantrik/callUnasked"])
+        self.assertEqual(seen, ["yantrik/wouldRun", "yantrik/wouldRun", "yantrik/callUnasked"])
 
     def test_a_real_tool_error_is_still_the_tools_answer(self):
         tools = tools_for()
@@ -51,6 +52,10 @@ class McpToolsTests(unittest.TestCase):
         for answer in (None, {}, {"would_run": 1}, {"would_run": "true"}, {"would_run": True}):
             tools._rpc = lambda *a, **k: answer
             self.assertIs(tools.would_run("run_command", {"command":"pwd"}), isinstance(answer, dict) and answer.get("would_run") is True)
+        # That a card would come up is said, never concluded from silence.
+        for answer in (None, {}, {"would_run": 0}, {"would_run": "false"}, {"would_run": True}, {"would_run": False}):
+            tools._rpc = lambda *a, **k: answer
+            self.assertIs(tools.asks_first("run_command", {"command": "ls"}), isinstance(answer, dict) and answer.get("would_run") is False)
 
     def test_the_desktop_publishes_its_tools_with_their_real_schemas(self):
         tools = tools_for()
