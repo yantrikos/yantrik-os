@@ -137,7 +137,7 @@ class InTheLoop(unittest.TestCase):
 
     def test_nothing_yet_is_said_after_four_minutes(self):
         opener, _, loop = self.make(self.looks(2) + [text_frames("done")])
-        clock = iter([0.0, 10.0, 250.0] + [260.0] * 20)
+        clock = iter([0.0] + [10.0] * 3 + [250.0] * 3 + [260.0] * 20)      # the loop looks three times in a step
         with mock.patch.object(plain_loop, "time", mock.Mock(monotonic=lambda: next(clock))):
             loop.answer(recording_turn("Write /app/a.py")[0])
         self.assertEqual([any(s.startswith(diligence.NOTHING_YET) for s in self.said(r)) for r in opener.requests[:3]], [False, False, True])
