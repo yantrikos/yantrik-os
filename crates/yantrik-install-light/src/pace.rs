@@ -8,25 +8,39 @@ pub const TELL_AFTER: f32 = 15.0;
 /// second that goes by: the countdown slows, and does not jump.
 pub const MOST_GROWTH: f32 = 0.25;
 
+/// When the install says it is done, whatever is left of the writing is brought to the end within this many seconds: the
+/// person who is waiting to restart is not kept by the picture ("nobody's restart is held longer than 8 s": this, and the swell).
+pub const FINISH_BY: f32 = 5.0;
+
 pub const TITLE: &str = "Making this computer yours";
 pub const WELCOME: &str = "Welcome. Your computer is ready.";
 
-/// The share that is written, eased towards the installer's own at most [`MOST_A_SECOND`], and never ahead of it.
+/// The share that is written, eased towards the installer's own at most [`MOST_A_SECOND`] (more only once the install is done,
+/// to be at the end in [`FINISH_BY`]), and never ahead of it.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Pace {
     shown: f32,
+    /// Seconds the installer has said it is done.
+    full_for: f32,
 }
 
 impl Pace {
     pub fn new() -> Pace {
-        Pace { shown: 0.0 }
+        Pace { shown: 0.0, full_for: 0.0 }
     }
 
     /// `target` is the installer's percentage as 0 to 1. A smaller one than the share shown is not followed backwards.
     pub fn step(&mut self, dt: f32, target: f32) -> f32 {
         let target = if target.is_finite() { target.clamp(0.0, 1.0) } else { 0.0 };
+        let dt = dt.max(0.0);
+        let mut rate = MOST_A_SECOND;
+        if target >= 1.0 {
+            // The install is done: the rest is written in what is left of [`FINISH_BY`], and never slower than usual.
+            self.full_for += dt;
+            rate = rate.max((1.0 - self.shown) / (FINISH_BY - self.full_for).max(dt).max(1e-3));
+        }
         if target > self.shown {
-            self.shown = (self.shown + MOST_A_SECOND * dt.max(0.0)).min(target);
+            self.shown = (self.shown + rate * dt).min(target);
         }
         self.shown
     }

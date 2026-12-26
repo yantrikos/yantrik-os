@@ -315,7 +315,7 @@ impl River {
         assert_eq!(out.len(), self.w * self.h * 4);
         self.wipe();
         self.scatter(stage, day, eye, seconds);
-        self.glow(stage.land(), stage.look(), seconds);
+        self.glow(stage.land(), stage.look());
         self.develop(out);
     }
 
@@ -375,7 +375,7 @@ impl River {
     }
 
     /// `land`: how much the picture is a trip's land, 0 to 1. The land has a night of its own with a horizon, and no water.
-    fn glow(&mut self, land: f32, look: glass::Look, seconds: f32) {
+    fn glow(&mut self, land: f32, look: glass::Look) {
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
         for (y, row) in self.sharp.chunks_exact(self.w).enumerate() {
             let at = (y / 4) * qw;
@@ -396,6 +396,7 @@ impl River {
         if look.wide != [0.0, 0.0] {
             self.widen(look.wide);
         }
+        let cols_sin: Vec<f32> = if look.wave > 0.0 { (0..qw).map(|x| (x as f32 * 0.55).sin()).collect() } else { vec![] };
         for y in 0..qh {
             let deep = (y * 4) as f32 / self.h as f32 - WATER;
             // The night behind it, a little lighter where the water begins.
@@ -413,21 +414,21 @@ impl River {
             let much = if deep > 0.0 { 0.42 * look.water * (1.0 - deep * look.fade).max(0.0) * (1.0 - land) } else { 0.0 };
             let (a, b) = (&self.soft[above * qw..][..qw], &self.soft[(above + 1).min(qh - 1) * qw..][..qw]);
             let own = &self.soft[y * qw..][..qw];
-            // The waves: the reflection is taken from a little to one side, more the deeper it is, and never twice the same.
-            let wave = if look.wave > 0.0 && deep > 0.0 { look.wave * 0.25 } else { 0.0 };
+            // The waves: the reflection is taken from a little to one side, a different way on each row; they stand still, as the
+            // water at the end does.
+            let wave = if look.wave > 0.0 && much > 0.0 { look.wave * 0.25 } else { 0.0 };
+            let (row_a, row_b) = ((y as f32 * 0.9).sin() * 0.6, (y as f32 * 1.7).cos() * 0.4);
             for (x, (lit, shown)) in self.lit[y * qw..][..qw].iter_mut().zip(&mut self.shown[y * qw..][..qw]).enumerate() {
                 let (ax, bx) = if wave > 0.0 {
-                    let at = x as f32 + wave * ((y as f32 * 0.9 + seconds * 0.6).sin() * 0.6 + (x as f32 * 0.55 + y as f32 * 1.7 - seconds * 0.4).sin() * 0.4);
+                    let at = x as f32 + wave * (row_a + row_b * cols_sin[x]);
                     let (i, fr) = (at.floor().clamp(0.0, (qw - 2) as f32) as usize, (at - at.floor()).clamp(0.0, 1.0));
-                    let at = |row: &[[f32; 4]], k: usize| -> [f32; 4] {
-                        let mut v = [0.0; 4];
-                        for c in 0..4 {
-                            v[c] = row[i][c] + (row[i + 1][c] - row[i][c]) * fr;
-                        }
-                        let _ = k;
-                        v
-                    };
-                    (at(a, x), at(b, x))
+                    let mut va = [0.0f32; 4];
+                    let mut vb = [0.0f32; 4];
+                    for c in 0..3 {
+                        va[c] = a[i][c] + (a[i + 1][c] - a[i][c]) * fr;
+                        vb[c] = b[i][c] + (b[i + 1][c] - b[i][c]) * fr;
+                    }
+                    (va, vb)
                 } else {
                     (a[x], b[x])
                 };
@@ -441,20 +442,19 @@ impl River {
         }
     }
 
-    /// The glow again, wider and fainter: the soft picture taken down to 16 and to 64 pixels to a cell, smoothed there and put
-    /// back on it by the parts in `by`.
+    /// The glow again, wider and fainter: the soft picture taken down to 16 pixels to a cell, and again to 64, smoothed there, and
+    /// put back on it by the parts in `by` (the two coarse ones are joined first, so that the picture is only gone over once).
     fn widen(&mut self, by: [f32; 2]) {
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
-        let mut from = (self.soft.clone(), qw, qh);
-        let mut layers = vec![];
-        for _ in 0..2 {
-            let (src, sw, sh) = &from;
+        let coarse = |src: &[[f32; 4]], sw: usize, sh: usize| -> (Vec<[f32; 4]>, usize, usize) {
             let (cw, ch) = (sw.div_ceil(4), sh.div_ceil(4));
             let mut cell = vec![[0.0f32; 4]; cw * ch];
-            for y in 0..*sh {
-                for x in 0..*sw {
-                    for i in 0..4 {
-                        cell[(y / 4) * cw + x / 4][i] += src[y * sw + x][i] / 16.0;
+            // Every other cell each way is enough for a glow this wide.
+            for y in (0..sh).step_by(2) {
+                for x in (0..sw).step_by(2) {
+                    let to = &mut cell[(y / 4) * cw + x / 4];
+                    for i in 0..3 {
+                        to[i] += src[y * sw + x][i] * (1.0 / 4.0);
                     }
                 }
             }
@@ -463,25 +463,48 @@ impl River {
                 smooth(&cell, &mut tmp, cw, ch);
                 smooth(&tmp, &mut cell, cw, ch);
             }
-            layers.push((cell.clone(), cw, ch));
-            from = (cell, cw, ch);
+            (cell, cw, ch)
+        };
+        let (mut near, cw, ch) = coarse(&self.soft, qw, qh);
+        let (far, fw, fh) = coarse(&near, cw, ch);
+        // What each of the 16-pixel cells has of the two: the near one by its part, the far one put over it.
+        for y in 0..ch {
+            let fy = ((y as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (fh - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(fh - 1);
+            for x in 0..cw {
+                let fx = ((x as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (fw - 1) as f32);
+                let (x0, tx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(fw - 1);
+                for i in 0..3 {
+                    let top = far[y0 * fw + x0][i] * (1.0 - tx) + far[y0 * fw + x1][i] * tx;
+                    let bot = far[y1 * fw + x0][i] * (1.0 - tx) + far[y1 * fw + x1][i] * tx;
+                    near[y * cw + x][i] = near[y * cw + x][i] * by[0] + (top * (1.0 - ty) + bot * ty) * by[1] * 2.0;
+                }
+            }
         }
-        for (k, (cell, cw, ch)) in layers.iter().enumerate() {
-            let scale = if k == 0 { 4.0 } else { 16.0 };
-            for y in 0..qh {
-                let fy = ((y as f32 + 0.5) / scale - 0.5).clamp(0.0, (*ch - 1) as f32);
-                let (y0, ty) = (fy as usize, fy.fract());
-                let y1 = (y0 + 1).min(ch - 1);
-                for x in 0..qw {
-                    let fx = ((x as f32 + 0.5) / scale - 0.5).clamp(0.0, (*cw - 1) as f32);
-                    let (x0, tx) = (fx as usize, fx.fract());
-                    let x1 = (x0 + 1).min(cw - 1);
-                    for i in 0..4 {
-                        let top = cell[y0 * cw + x0][i] * (1.0 - tx) + cell[y0 * cw + x1][i] * tx;
-                        let bot = cell[y1 * cw + x0][i] * (1.0 - tx) + cell[y1 * cw + x1][i] * tx;
-                        // Each cell holds the mean of sixteen of the one below it: the light it has is spread, not made.
-                        self.soft[y * qw + x][i] += (top * (1.0 - ty) + bot * ty) * by[k] * 4.0 * scale.sqrt() / 4.0;
-                    }
+        // And over the soft picture, once: the columns' places and parts are the same for every row.
+        let cols: Vec<(usize, usize, f32)> = (0..qw)
+            .map(|x| {
+                let fx = ((x as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (cw - 1) as f32);
+                (fx as usize, (fx as usize + 1).min(cw - 1), fx.fract())
+            })
+            .collect();
+        let mut line = vec![[0.0f32; 4]; cw];
+        for y in 0..qh {
+            let fy = ((y as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (ch - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(ch - 1);
+            // The two coarse rows are blended once for the row, so that each cell has only the one blend along it.
+            for x in 0..cw {
+                for i in 0..3 {
+                    line[x][i] = near[y0 * cw + x][i] * (1.0 - ty) + near[y1 * cw + x][i] * ty;
+                }
+            }
+            let row = &mut self.soft[y * qw..(y + 1) * qw];
+            for (to, &(x0, x1, tx)) in row.iter_mut().zip(&cols) {
+                for i in 0..3 {
+                    to[i] += (line[x0][i] + (line[x1][i] - line[x0][i]) * tx) * 2.0;
                 }
             }
         }

@@ -112,6 +112,26 @@ of the river come to rest in its letters from left to right, exactly as far as t
 (`name_light.py`); `name-sheet.png` ("Maya") and `name-sheet-long.png` ("Maya Venkataraghavan") are this, twelve stills from 0 to
 100 %, written by `cargo run --release -p yantrik-river --example name -- out/ "Maya"` and turned into a PNG by `ppm_to_png.py`.
 `... --example name -- out/ Maya 1280 800 --load` says what a picture costs at the install's pace.
+`name-against-the-sketch.png` is the sketch's 100 % still beside ours at full size (`name_against.py`); `name-sheet-install.png` is an
+install of 90 s (20 % at 10 s, 55 % at 50 s, 75 % at 60 s, 93 % at 65 s, 100 % at 90 s, #1990) played through the installer's own
+`Light` by `cargo run --release -p yantrik-install-light --example install -- out/ Maya`: twelve stills by time, so that the pauses
+and the jumps are seen.
+
+Round 2 (what is different from the first writing):
+
+- **Thin letters:** Inter has no light face, so the cover is thinned (`yantrik_written::thin`, an exact distance from the edge) to a
+  stroke of 7 % of a capital (never by more than half of a stroke a font has already, so that a thin script is not lost).
+- **A line of light, bright and deep:** most grains on the edge (weight to the power 1.8), near white-gold at rest, and the picture
+  of the glow in three radii (`Look::NAME`, `yantrik-river::glass`): close by, about 28 pixels, and widely and faintly out to 100.
+  The ground in the letters stays dark. A scene chooses its `Look`; the river and the trip are `Look::TODAY` and are drawn to the pixel
+  as before (`tests/today.rs`, `tests/trip.rs`).
+- **The water** gives back about a third, broken by small waves that stand still, and is gone before the two lines of text.
+- **100 %:** `bloom` (the name comes up by a third within 0.35 s and settles 8 % above what it was by 1.2 s); 3 % of the grains are
+  dust off the letters that sinks into the water meanwhile; then nothing moves. `Writing::whole` says so. "Welcome. Your computer is
+  ready." comes in with it (`Light::welcome`).
+- **The Installed screen waits for the name:** the countdown of 10 s begins when `Light::whole` (the shell sets `InstallLightState.whole`),
+  the buttons come with it. Once the install says 100 the pace brings what is left of the writing to the end within 5 s (`FINISH_BY`),
+  the swell is 1.2 s, and the screen steps on after 8 s whatever the light does: nobody's restart is held longer than 8 s.
 
 - **The light** (`yantrik-river::written`, pure, seeded, no clock): `Written` is built from a picture of the word (width, height,
   one byte of cover a pixel) and a seed: 20,000 points, most on the edge of the letters, a few inside, each with its turn along the
@@ -119,7 +139,7 @@ of the river come to rest in its letters from left to right, exactly as far as t
   freshly settled are warm for a moment. At 0 there is only the band, at 1 every grain rests and nothing moves. A grain whose turn has
   not come is not touched by the share, so going to a later share never jumps (tested). `Writing` keeps the share and ignores a
   smaller one, and goes back to the band in 1.2 s for an error. Reduce motion: the letters fade in from left to right, no flight.
-  The water and its reflection are the river's own.
+  The water is the river's own, and round 2 changes how much of it the name gives back.
 - **The word as a picture** (`yantrik-written`): shaped by parley (the text engine Slint itself uses), drawn by swash, the design
   tokens' font (Inter) first and the system's fonts after it. Never glyph by glyph by hand. A glyph no font has: no picture. Longest
   side 62 % of the width, smaller letters until it fits, under a height of 60 the first name alone, nothing typed is "Yantrik", at most

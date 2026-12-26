@@ -13,6 +13,10 @@ export global InstallLightState {
     in-out property <string> title: "";
     in-out property <string> line: "";
     in-out property <string> spoken: "";
+    // The name stands whole and nothing moves: the Installed screen, and its countdown, wait for this.
+    in-out property <bool> whole: false;
+    // How much of the first line is shown, 0 to 1: "Welcome. Your computer is ready." comes in with the name's swell.
+    in-out property <float> title-opacity: 1.0;
 }
 
 export component InstallLight inherits Rectangle {
@@ -43,6 +47,7 @@ export component InstallLight inherits Rectangle {
             color: Theme.text-primary;
             font-size: Theme.fs-body;
             horizontal-alignment: center;
+            opacity: InstallLightState.title-opacity;
             accessible-role: none;
         }
         Text {

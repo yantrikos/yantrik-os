@@ -2,7 +2,7 @@
 //!
 //! Everything that decides anything is in `yantrik-install-light` (the pace, the words, the picture) and is tested there;
 //! this file only owns the thread: twelve pictures a second, never on the UI thread, a picture the screen has not taken
-//! yet is skipped, and the thread ends when the name stands whole or the error has taken the light back to dust.
+//! yet is skipped, and the thread ends when the name stands whole and the swell is over or the error has taken the light back to dust.
 
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -45,6 +45,8 @@ pub(super) fn start(ui: &App, name: &str) -> Writing {
         Ok(_) => {
             let state = ui.global::<InstallLightState>();
             state.set_title(yantrik_install_light::pace::TITLE.into());
+            state.set_whole(false);
+            state.set_title_opacity(1.0);
             state.set_on(true);
         }
         Err(e) => tracing::warn!(error = %e, "Installer: the light could not start; the plain progress is shown"),
@@ -74,7 +76,9 @@ fn run(weak: slint::Weak<App>, name: &str, (w, h): (usize, usize), reduced: bool
         let rgba = light.frame(dt, from.percent.load(Ordering::Relaxed), failed);
         let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, w as u32, h as u32);
         let (title, line, spoken) = (light.title().to_string(), light.line(), light.spoken().to_string());
-        let (finished, flag, weak) = (light.done() || light.dust(), waiting.clone(), weak.clone());
+        let (whole, opacity) = (light.whole(), light.title_opacity());
+        // The thread ends when the name is whole (the Installed screen waits for that) or the light is back to dust.
+        let (finished, flag, weak) = (whole || light.dust(), waiting.clone(), weak.clone());
         flag.store(true, Ordering::Release);
         let posted = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
@@ -83,6 +87,8 @@ fn run(weak: slint::Weak<App>, name: &str, (w, h): (usize, usize), reduced: bool
                 state.set_title(title.into());
                 state.set_line(line.into());
                 state.set_spoken(spoken.into());
+                state.set_title_opacity(opacity);
+                state.set_whole(whole);
                 if finished && failed {
                     state.set_on(false);
                 }

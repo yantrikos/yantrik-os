@@ -44,8 +44,8 @@ fn the_line_says_the_percentage_what_is_happening_and_the_time_once_it_can_be_to
 #[test]
 fn at_the_end_the_name_stands_and_the_line_is_welcome() {
     let mut l = Light::new("Maya", 320, 200, false);
-    run(&mut l, 5.0, 100);
-    assert!(!l.done(), "5 s at 4 % a second is not the whole name yet");
+    run(&mut l, 2.0, 100);
+    assert!(!l.done(), "2 s is not the whole name yet");
     run(&mut l, 30.0, 100);
     assert!(l.done());
     assert_eq!(l.title(), "Welcome. Your computer is ready.");
@@ -115,4 +115,65 @@ fn the_picture_is_the_windows_size_within_bounds() {
     assert_eq!(size_for(1366, 768), (1366, 768));
     assert_eq!(size_for(3840, 2160), (1920, 1080));
     assert_eq!(size_for(320, 200), (640, 400));
+}
+
+// Round 2 (#1989).
+
+#[test]
+fn the_name_is_whole_when_the_swell_is_over_and_within_eight_seconds_of_the_install_saying_a_hundred() {
+    // The worst: the install was at 20 % and says 100 at once (the pace has only got to 20 %).
+    let mut l = Light::new("Maya", 160, 100, false);
+    run(&mut l, 60.0, 20);
+    assert!(!l.whole());
+    let mut seconds = 0.0;
+    while !l.whole() {
+        l.frame(1.0 / FRAMES_A_SECOND, 100, false);
+        seconds += 1.0 / FRAMES_A_SECOND;
+        assert!(seconds < 8.0, "held for {seconds} s");
+    }
+    assert!(l.done() && seconds > 1.2, "the swell is part of it: {seconds}");
+    // From 93 % it is soon.
+    let mut l = Light::new("Maya", 160, 100, false);
+    run(&mut l, 30.0, 93);
+    let mut seconds = 0.0;
+    while !l.whole() {
+        l.frame(1.0 / FRAMES_A_SECOND, 100, false);
+        seconds += 1.0 / FRAMES_A_SECOND;
+    }
+    assert!(seconds < 4.5, "{seconds}");
+}
+
+#[test]
+fn welcome_comes_in_with_the_swell_and_not_before() {
+    let mut l = Light::new("Maya", 160, 100, false);
+    run(&mut l, 60.0, 99);
+    assert_eq!(l.welcome(), 0.0);
+    let mut seen = vec![];
+    for _ in 0..60 {
+        l.frame(1.0 / FRAMES_A_SECOND, 100, false);
+        seen.push(l.welcome());
+        if l.whole() {
+            break;
+        }
+    }
+    assert!(seen.windows(2).all(|p| p[1] >= p[0]));
+    assert_eq!(*seen.last().unwrap(), 1.0);
+    assert!(seen.iter().any(|&v| v > 0.0 && v < 1.0), "it comes in, it does not jump");
+}
+
+#[test]
+fn without_a_name_the_screen_is_whole_when_the_pace_gets_there() {
+    let mut l = Light::new("Ma\u{10FFFF}", 160, 100, false);
+    assert!(!l.whole());
+    run(&mut l, 60.0, 100);
+    assert!(l.whole() && l.welcome() == 1.0);
+}
+
+#[test]
+fn an_error_is_not_whole() {
+    let mut l = Light::new("Maya", 160, 100, false);
+    run(&mut l, 60.0, 100);
+    assert!(l.whole());
+    l.frame(0.1, 100, true);
+    assert!(!l.whole());
 }

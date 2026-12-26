@@ -333,6 +333,15 @@ impl Writing {
         self.failed.is_none() && self.written.share >= 1.0 && self.whole >= DUST
     }
 
+    /// How far the swell at the end has got, 0 (the last grain is not in its place) to 1 ([`Writing::whole`]).
+    pub fn settled(&self) -> f32 {
+        if self.failed.is_none() && self.written.share >= 1.0 {
+            self.whole / DUST
+        } else {
+            0.0
+        }
+    }
+
     /// How much brighter the whole name is now than the letters were ([`bloom`]).
     pub fn lift(&self) -> f32 {
         self.written.lift

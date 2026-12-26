@@ -20,7 +20,7 @@ impl Look {
     /// What the river and the trip are drawn with: nothing of this is used.
     pub const TODAY: Look = Look { water: 1.0, fade: 2.1, wave: 0.0, near: 0.022, wide: [0.0, 0.0] };
     /// The name in light: the sketch's three radii, a third of the water, broken, and gone before the lines of text.
-    pub const NAME: Look = Look { water: 0.55, fade: 4.6, wave: 3.2, near: 0.016, wide: [0.08, 0.10] };
+    pub const NAME: Look = Look { water: 0.55, fade: 4.6, wave: 3.2, near: 0.024, wide: [0.08, 0.10] };
 
     /// `a` at 0 to `b` at 1.
     pub fn mix(a: Look, b: Look, f: f32) -> Look {

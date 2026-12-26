@@ -94,6 +94,7 @@ impl Light {
             let shown = self.pace.step(dt, self.percent as f32 / 100.0);
             if let Some(w) = &mut self.writing {
                 w.set_share(shown);
+                w.advance(dt);
             }
             self.left.update(dt, self.percent as f32, self.elapsed);
             let done = self.done();
@@ -115,6 +116,32 @@ impl Light {
     /// The name stands whole and the water is still: nothing moves any more.
     pub fn done(&self) -> bool {
         self.failed_for.is_none() && self.percent >= 100 && self.pace.shown() >= 1.0
+    }
+
+    /// The name is whole and nothing moves: the last grain is in its place, the swell is over and the dust has sunk. With no
+    /// name to write, when the pace has got to the end. The Installed screen waits for this.
+    pub fn whole(&self) -> bool {
+        match &self.writing {
+            Some(w) => w.whole(),
+            None => self.done(),
+        }
+    }
+
+    /// How much of "Welcome. Your computer is ready." is shown, 0 to 1: it comes in with the swell.
+    pub fn welcome(&self) -> f32 {
+        match &self.writing {
+            Some(w) => w.settled(),
+            None => self.done() as i32 as f32,
+        }
+    }
+
+    /// How much of the first line is shown: 1, except that "Welcome." comes in with the swell.
+    pub fn title_opacity(&self) -> f32 {
+        if self.done() {
+            self.welcome()
+        } else {
+            1.0
+        }
     }
 
     /// The error's way back to dust is over.

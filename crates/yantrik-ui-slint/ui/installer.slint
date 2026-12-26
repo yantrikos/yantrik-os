@@ -403,6 +403,8 @@ export component InstallerScreen inherits Rectangle {
     property <int> elapsed-s: 0;
     property <int> restart-in: 10;
     property <bool> restart-held: false;
+    // Seconds the installer has said 100 and the Installed screen has not come yet (the light is still writing).
+    property <int> settle-s: 0;
 
     // A username follows the name until the person writes their own, and the computer's name
     // follows the username the same way. Written as change handlers rather than bindings so
@@ -434,8 +436,14 @@ export component InstallerScreen inherits Rectangle {
             if root.step == 4 {
                 root.elapsed-s += 1;
                 if root.install-progress >= 100 {
-                    root.restart-in = 10;
-                    root.step = 5;
+                    // The name in light is written first (#1989): the Installed screen, and its countdown, begin when the
+                    // name is whole; the light itself brings it to the end within 5 s and 1.2 s more, and this holds
+                    // nobody's restart for longer than 8 s whatever the light does.
+                    root.settle-s += 1;
+                    if !InstallLightState.on || InstallLightState.whole || root.settle-s >= 8 {
+                        root.restart-in = 10;
+                        root.step = 5;
+                    }
                 }
             } else if root.step == 5 {
                 root.restart-in -= 1;

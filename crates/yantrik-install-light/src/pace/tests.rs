@@ -95,3 +95,38 @@ fn a_screen_reader_is_told_each_tenth_and_the_end() {
     assert_eq!(s.at(100, true), WELCOME);
     assert_eq!(s.at(100, true), WELCOME);
 }
+
+// Round 2 (#1989): nobody's restart is held for long by the writing.
+
+#[test]
+fn once_the_install_is_done_the_name_is_whole_within_five_seconds_from_wherever_it_was() {
+    for from in [0.2f32, 0.55, 0.93, 0.99] {
+        let mut p = Pace::new();
+        // The writing is where it was (never faster than 4 % a second to get there).
+        while p.shown() < from {
+            p.step(1.0 / 12.0, from);
+        }
+        let mut seconds = 0.0;
+        while p.shown() < 1.0 {
+            p.step(1.0 / 12.0, 1.0);
+            seconds += 1.0 / 12.0;
+            assert!(seconds <= FINISH_BY + 0.1, "from {from}: {seconds} s and at {}", p.shown());
+        }
+        assert!(p.shown() <= 1.0);
+    }
+}
+
+#[test]
+fn an_install_that_is_still_going_is_never_hurried() {
+    let mut p = Pace::new();
+    let before = p.step(1.0, 0.99);
+    assert!((before - MOST_A_SECOND).abs() < 1e-6);
+    // Done at the pace it had: 93 % to 100 % in two seconds is faster than 4 % a second only when the budget needs it; with
+    // 7 % to go and 5 s, it is not.
+    let mut q = Pace::new();
+    while q.shown() < 0.93 {
+        q.step(1.0 / 12.0, 0.93);
+    }
+    let after = q.step(1.0, 1.0);
+    assert!((after - 0.93 - MOST_A_SECOND).abs() < 1e-3, "the usual pace when it is enough: {after}");
+}

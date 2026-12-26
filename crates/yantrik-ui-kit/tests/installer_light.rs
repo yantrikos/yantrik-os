@@ -89,3 +89,68 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
     let top_all_light = (0..H / 2).all(|y| (W / 4..W * 3 / 4).all(|x| orange(&done, x, y)));
     assert!(top_all_light, "nothing of the Installed screen stands over the name");
 }
+
+/// The Installed screen waits for the writing (#1989): with the light on, 100 % does not bring the Installed screen, and its
+/// countdown of 10 s, until the name is whole; with the light off it is as it was; and the light never holds it past 8 s.
+#[test]
+fn the_installed_screen_waits_for_the_name_and_never_for_more_than_eight_seconds() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    // One platform per process: the other test in this file sets it first when it runs first.
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ui = root.join("crates/yantrik-ui-slint/ui");
+    let mut compiler = Compiler::default();
+    compiler.set_include_paths(vec![ui.clone(), root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
+    let src = r#"
+        import { InstallerScreen, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export component Probe inherits Window {
+            in-out property <int> step <=> screen.step;
+            in-out property <int> progress <=> screen.install-progress;
+            screen := InstallerScreen { width: parent.width; height: parent.height; }
+        }"#;
+    let mut future = Box::pin(compiler.build_from_source(src.into(), ui.join("installer-wait-probe.slint")));
+    let mut cx = Context::from_waker(Waker::noop());
+    let result = loop {
+        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            break result;
+        }
+    };
+    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
+    let probe = result.component("Probe").unwrap().create().unwrap();
+    probe.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(W, H));
+    let step = || match probe.get_property("step").unwrap() {
+        Value::Number(n) => n as i32,
+        v => panic!("{v:?}"),
+    };
+    let wait = |seconds: f32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds);
+        while std::time::Instant::now() < end {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // Light on, the install says 100 %: the name is still being written.
+    probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
+    probe.set_global_property("InstallLightState", "whole", Value::Bool(false)).unwrap();
+    probe.set_property("step", Value::Number(4.0)).unwrap();
+    probe.set_property("progress", Value::Number(100.0)).unwrap();
+    wait(3.3);
+    assert_eq!(step(), 4, "the Installed screen waits while the name is written");
+    // The name is whole: the Installed screen comes, within a second.
+    probe.set_global_property("InstallLightState", "whole", Value::Bool(true)).unwrap();
+    wait(1.3);
+    assert_eq!(step(), 5);
+    // Light off: as it was, the Installed screen comes at once.
+    probe.set_global_property("InstallLightState", "on", Value::Bool(false)).unwrap();
+    probe.set_property("step", Value::Number(4.0)).unwrap();
+    wait(1.3);
+    assert_eq!(step(), 5, "no light, no waiting");
+    // Light on and never whole (a thread that died): not held for more than 8 s of it.
+    probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
+    probe.set_global_property("InstallLightState", "whole", Value::Bool(false)).unwrap();
+    probe.set_property("step", Value::Number(4.0)).unwrap();
+    wait(9.0);
+    assert_eq!(step(), 5, "held at most 8 s");
+}
