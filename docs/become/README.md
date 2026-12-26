@@ -287,7 +287,7 @@ it is the same whatever the pace. The pictures are unchanged: the stills of the 
 `crates/yantrik-river/tests/today.rs` from the code before, and today's river is hashed there as it always was. Copying the picture to
 the window is 0.3 ms: not a suspect. A smoother `smooth` was tried and was slower; it is not in.
 
-Polish 1 (#2010). Every decision is in `yantrik-install-light`; `wire/installer_light.rs` and the `.slint` files only lend and show.
+Polish 1 (#2010; point 6, handing the picture over through `yantrik-paint`, waits for #2006). Every decision is in `yantrik-install-light`; `wire/installer_light.rs` and the `.slint` files only lend and show.
 
 - **The brake sees the painting on every renderer.** The installer's disc uses Slint's software renderer, which refuses the rendering
   notifier, so the UI thread's 54 ms a picture were not counted (11.8 pictures a second and 63 % of a core, against 3.8 and 20 % when
