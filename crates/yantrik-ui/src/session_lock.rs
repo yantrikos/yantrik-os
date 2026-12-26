@@ -725,23 +725,16 @@ mod tests {
     /// as an unlock. It hung on the unlock alone, and an encrypted install had no Documents folder (25 Dec 2026).
     #[test]
     fn a_start_that_is_open_does_what_an_unlock_does() {
-        let start = include_str!("session_lock.rs").split_once("pub fn lock_at_start(").unwrap().1.split_once("
-}
-").unwrap().0;
+        let start = include_str!("session_lock.rs").split_once("pub fn lock_at_start(").unwrap().1.split_once("\n}\n").unwrap().0;
         for way in ["declared_open_at_boot()", "account_says_no_password()", "boot_unlock::signs_in("] {
             let after = start.split_once(way).unwrap_or_else(|| panic!("{way}")).1;
             let until = &after[..after.find("return;").expect("it returns")];
             assert!(until.contains("starts_open();"), "{way}");
         }
         let callbacks = include_str!("wire/callbacks.rs");
-        let unlocked = callbacks.split_once("
-fn unlocked(").unwrap().1.split_once("
-}
-").unwrap().0;
+        let unlocked = callbacks.split_once("\nfn unlocked(").unwrap().1.split_once("\n}\n").unwrap().0;
         assert!(unlocked.contains("the_desktop_is_open("), "and the unlock by the same one");
-        let open = callbacks.split_once("fn the_desktop_is_open(").unwrap().1.split_once("
-}
-").unwrap().0;
+        let open = callbacks.split_once("fn the_desktop_is_open(").unwrap().1.split_once("\n}\n").unwrap().0;
         for what in ["home_folders::make_once", "session_notice::post_once", "update_restart::ask_if_waiting"] {
             assert!(open.contains(what) && callbacks.matches(what).count() == 1, "{what}");
         }
