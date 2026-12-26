@@ -225,6 +225,7 @@ mod tests {
         let install = include_str!("installer.rs").split_once("fn install_to_target(").unwrap().1.split_once("\n}\n").unwrap().0;
         let mark = install.find("installer_unpack::ON_THIS_DISK").expect("it is marked");
         assert_eq!(install.matches("installer_unpack::ON_THIS_DISK").count(), 1);
+        assert!(!install.contains("progress(100"), "100 is said by the caller, when everything is written and with the note (#2018)");
         assert!(mark > install.rfind("update-initramfs").unwrap() && mark < install.find("Writing everything to the disk...").unwrap());
     }
 

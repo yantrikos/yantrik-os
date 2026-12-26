@@ -354,6 +354,19 @@ pub fn state(ui: &App) -> serde_json::Value {
     })
 }
 
+/// Why the wizard cannot be changed, moved or started now: an install runs, or it has ended well. The flag goes off a second or
+/// more before the screen says "installed" (its own clock moves it, and the name in light is written to its end first), and in
+/// that time nothing may read as ready to erase the disk that was just installed. One that failed is back on the review.
+fn not_now(installing: bool, phase: i32) -> Option<&'static str> {
+    if installing {
+        Some("an install is already running")
+    } else if phase >= step::INSTALLING {
+        Some("Yantrik is installed on this computer; it only has to restart")
+    } else {
+        None
+    }
+}
+
 /// The line worth reading first when the machine is sitting in the wizard.
 pub fn summary(ui: &App) -> String {
     let installer = ui.get_onboard_installer_mode();
@@ -377,6 +390,9 @@ pub fn summary(ui: &App) -> String {
             ui.get_onboard_install_progress(),
             ui.get_onboard_install_status()
         );
+    }
+    if ui.get_onboard_phase() == step::INSTALLING {
+        return "Yantrik installer — installed, about to restart".into();
     }
     let step = step_name(true, ui.get_onboard_phase());
     match blocked_by(ui) {
@@ -444,8 +460,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 let ui = set_ui()?;
                 let field = canonical_field(args["field"].as_str().unwrap_or_default());
                 let value = args["value"].as_str().unwrap_or_default().to_string();
-                if ui.get_onboard_installing() {
-                    return Err("an install is running; the form cannot be changed".into());
+                if let Some(why) = not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                    return Err(format!("{why}; the form cannot be changed"));
                 }
 
                 match field.as_str() {
@@ -573,8 +589,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     let names: Vec<&str> = STEPS.iter().map(|(n, _)| *n).collect();
                     format!("no step called `{want}`; there is: {}", names.join(", "))
                 })?;
-                if ui.get_onboard_installing() {
-                    return Err("an install is running; the installer cannot be moved".into());
+                if let Some(why) = not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                    return Err(format!("{why}; the installer cannot be moved"));
                 }
                 ui.set_onboard_phase(phase);
                 // Also the way back from "Try it first": the installer is screen 2, and a
@@ -615,8 +631,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             }),
             move |_| {
                 let ui = install_ui()?;
-                if ui.get_onboard_installing() {
-                    return Err("an install is already running".into());
+                if let Some(why) = not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                    return Err(why.into());
                 }
                 // The form's own checks, run before we promise anything, so a refusal names the
                 // field rather than failing halfway through partitioning.
@@ -687,6 +703,22 @@ mod tests {
         assert_eq!(step_name(false, 4), "checks");
         assert_eq!(step_name(false, 5), "minds");
         assert_eq!(step_name(false, 9), "unknown");
+    }
+
+    /// Between the end of an install and the "installed" screen an agent read "ready to install to sda, erasing it" (#2018).
+    #[test]
+    fn nothing_can_be_started_over_a_system_that_was_just_installed() {
+        for phase in [step::WELCOME, step::YOU, step::DISK, step::REVIEW] {
+            assert_eq!(not_now(false, phase), None);
+            assert!(not_now(true, phase).unwrap().contains("running"));
+        }
+        for phase in [step::INSTALLING, step::INSTALLED] {
+            assert!(not_now(false, phase).unwrap().contains("installed"));
+        }
+        let source = include_str!("control_installer.rs").split_once("#[cfg(test)]").unwrap().0;
+        assert_eq!(source.matches("not_now(ui.get_onboard_installing(), ui.get_onboard_phase())").count(), 3, "the form, the steps, the install");
+        let summary = source.split_once("pub fn summary(").unwrap().1;
+        assert!(summary.find("installed, about to restart").unwrap() < summary.find("ready to install").unwrap());
     }
 
     #[test]

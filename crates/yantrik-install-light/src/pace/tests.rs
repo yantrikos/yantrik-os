@@ -35,6 +35,7 @@ fn the_words_are_the_installers_bands() {
     assert_eq!(phase(55), "setting up your account");
     assert_eq!(phase(73), "installing the bootloader");
     assert_eq!(phase(90), "finishing");
+    assert_eq!(phase(99), "writing everything to the disk");
     assert_eq!(phase(100), "finishing");
 }
 
@@ -52,6 +53,8 @@ fn the_line_is_the_percentage_what_is_happening_and_when_it_can_be_told_the_time
     assert_eq!(line(38, Some(70.0)), "38% · copying the system · about 1 minute left");
     assert_eq!(line(6, None), "6% · preparing the disk");
     assert_eq!(line(250, None), "100% · finishing");
+    assert_eq!(line(73, Some(4.0)), "73% · installing the bootloader", "no time is told after the copy");
+    assert_eq!(line(99, Some(1.0)), "99% · writing everything to the disk");
 }
 
 #[test]
