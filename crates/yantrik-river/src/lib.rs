@@ -6,6 +6,7 @@
 
 const TAU: f32 = std::f32::consts::TAU;
 pub mod change;
+pub mod film;
 pub mod form;
 pub mod made;
 pub mod record;
