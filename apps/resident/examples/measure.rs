@@ -1,6 +1,7 @@
 //! `cargo run --release -p yantrik-resident --example measure`: how much of one core the picture costs while it moves
 //! (24 a second while travelling, 10 while it drifts; 1280 x 800) and while it is still. It drives the real model's drawing, with an invented day that
 //! exists only in this measurement and is never in the app.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yantrik_resident::model::{Link, Model};
@@ -17,7 +18,17 @@ fn cpu_seconds() -> f64 {
 }
 
 fn main() {
-    let mut m = Model::new(Link::Waiting, Arc::new(|_| {}));
+    // What the app writes to the shell is looked at only for the number of its last look: the answers carry it back.
+    let look = Arc::new(AtomicU64::new(0));
+    let wrote = look.clone();
+    let mut m = Model::new(
+        Link::Waiting,
+        Arc::new(move |line: String| {
+            if let Some(n) = line.split("\"look\":").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|d| d.parse().ok()) {
+                wrote.store(n, Ordering::SeqCst);
+            }
+        }),
+    );
     m.set_size(1280, 800);
     m.heard(Heard::Day(Frame {
         seq: 1,
@@ -54,7 +65,8 @@ fn main() {
     run("drifting, 10 a second", 10, 8, &mut m);
     // The light changing shape (#1985), through the real asking: the person types and presses Enter, the light gathers, and when
     // the answer is "nothing" it flows home. A flight after a flight, 24 a second, with nothing in between.
-    let nothing = || Heard::Nothing(NothingShown { seq: 1, line: "I found no dates for Goa.".into(), things: vec![] });
+    let asked = look.clone();
+    let nothing = || Heard::Nothing(NothingShown { look: asked.load(Ordering::SeqCst), seq: 1, line: "I found no dates for Goa.".into(), things: vec![] });
     let (c0, t0) = (cpu_seconds(), Instant::now());
     let (mut next, mut flights) = (Instant::now(), 0);
     while t0.elapsed() < Duration::from_secs(10) {
@@ -74,10 +86,12 @@ fn main() {
     // The light becoming a place (#1985, part 1b): a trip the shell answered with (made up here, in this file only). Flights
     // from the river into the trip and back (24 a second, the picture the person travels in), then the land drifting by itself
     // (10 a second), with the names on it.
-    let place = |n: &str, days, open| PlaceLine { name: n.into(), days, dates: "9 to 13 Jan".into(), home: false, open };
+    let place = |n: &str, days, open| PlaceLine { name: n.into(), days, dates: "9 to 13 Jan".into(), home: false, open, more: 0 };
     let thing = |n: &str, kind: &str, moment, open| ThingLine { name: n.into(), kind: kind.into(), moment, open };
+    let asked = look.clone();
     let answer = || {
         Heard::Trip(TripShown {
+            look: asked.load(Ordering::SeqCst),
             seq: 1,
             name: "Lisbon".into(),
             sentence: "Ten days, five places.".into(),

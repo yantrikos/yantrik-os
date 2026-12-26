@@ -48,7 +48,7 @@ fn type_in(m: &mut Model, s: &str) {
 }
 
 fn place(name: &str, days: u32, dates: &str, open: u32) -> PlaceLine {
-    PlaceLine { name: name.into(), days, dates: dates.into(), home: false, open }
+    PlaceLine { name: name.into(), days, dates: dates.into(), home: false, open, more: 0 }
 }
 
 fn thing(name: &str, kind: &str, moment: f32, open: u32) -> ThingLine {
@@ -57,6 +57,7 @@ fn thing(name: &str, kind: &str, moment: f32, open: u32) -> ThingLine {
 
 fn trip() -> TripShown {
     TripShown {
+        look: 1,
         seq: 7,
         name: "Bangalore".into(),
         sentence: "Five days, three places. No notes or files for Mysore yet.".into(),
@@ -68,7 +69,7 @@ fn trip() -> TripShown {
 }
 
 fn nothing() -> NothingShown {
-    NothingShown { seq: 8, line: "I found no dates for Bangalore. Two notes name it.".into(), things: vec![thing("Ideas", "note", 0.0, 0), thing("Hotels", "note", 0.0, 1)] }
+    NothingShown { look: 1, seq: 8, line: "I found no dates for Bangalore. Two notes name it.".into(), things: vec![thing("Ideas", "note", 0.0, 0), thing("Hotels", "note", 0.0, 1)] }
 }
 
 /// Time passes 100 ms at a time, a picture each, until the light is still or `most` seconds have gone.
@@ -175,7 +176,7 @@ fn enter_writes_one_look_with_what_was_typed_at_most_once_a_second() {
     type_in(&mut m, "the Bangalore trip");
     m.key("enter", false);
     let lines = sent.lock().unwrap().clone();
-    assert_eq!(lines, vec!["{\"v\":1,\"say\":\"look\",\"text\":\"the Bangalore trip\"}\n".to_string()]);
+    assert_eq!(lines, vec!["{\"v\":1,\"say\":\"look\",\"text\":\"the Bangalore trip\",\"look\":1}\n".to_string()]);
     assert!(!m.typing(), "the line closes");
     // Looking: typing is not taken, and Esc stops it.
     assert_eq!(m.text("x"), Keyed::Ignored);
@@ -203,7 +204,7 @@ fn the_river_lets_go_at_once_and_goes_to_the_trip_never_before_one_point_two_sec
     ask(&mut m, "the Bangalore trip");
     assert!(m.flying(), "gathering at once");
     assert_eq!(m.pace(), Pace::Moving);
-    m.heard(Heard::Looking);
+    m.heard(Heard::Looking(1));
     m.heard(Heard::Trip(trip()));
     for _ in 0..11 {
         m.advance(0.1);
@@ -393,7 +394,10 @@ fn a_new_question_in_a_trip_goes_through_the_gathering_to_the_next() {
     m.draw();
     assert_eq!(sent.lock().unwrap().len(), 1);
     assert!(m.looking() && m.flying());
-    m.heard(Heard::Nothing(nothing()));
+    // The second look of this window has the number 2: the answer says so.
+    let mut none = nothing();
+    none.look = 2;
+    m.heard(Heard::Nothing(none));
     let took = settle(&mut m, 10.0);
     assert!(m.scene().is_river(), "nothing found: home ({took}, {:?}, looking {}, flying {})", m.scene().parts().len(), m.looking(), m.flying());
 }
@@ -483,4 +487,104 @@ fn each_hint_is_true() {
     assert_eq!(closed.hint(), "Esc for the desktop");
     assert_eq!(closed.text("a"), Keyed::Ignored);
     assert_eq!(Model::new(Link::Private, Arc::new(|_| {})).hint(), "Esc for the desktop");
+}
+
+// ── part 2b ──
+
+#[test]
+fn a_look_has_a_number_and_an_answer_for_another_is_dropped() {
+    // Bangalore, Esc, then Goa while the shell still looks: the answer for Bangalore is not shown for Goa.
+    let (mut m, sent) = live();
+    ask(&mut m, "the Bangalore trip");
+    assert!(sent.lock().unwrap()[0].contains("\"look\":1"));
+    assert_eq!(m.key("escape", false), Keyed::Handled);
+    assert!(!m.looking());
+    later(2000);
+    type_in(&mut m, "the Goa trip");
+    m.key("enter", false);
+    m.draw();
+    assert!(sent.lock().unwrap()[1].contains("\"look\":2") && sent.lock().unwrap()[1].contains("Goa"));
+    // The shell, still on the first, answers it (number 1, the Bangalore trip): it is not taken.
+    m.heard(Heard::Trip(trip()));
+    for _ in 0..20 {
+        m.advance(0.1);
+        m.draw();
+    }
+    assert!(m.looking(), "still waiting for Goa");
+    assert!(!matches!(m.scene().parts(), [p] if matches!(p.form, Form::Trip(_))));
+    // The answer for Goa is.
+    let mut goa = trip();
+    goa.look = 2;
+    goa.name = "Goa".into();
+    m.heard(Heard::Trip(goa));
+    m.advance(0.1);
+    m.draw();
+    assert!(!m.looking());
+    settle(&mut m, 10.0);
+    assert_eq!(m.words().time, "Goa");
+}
+
+#[test]
+fn an_answer_after_the_look_was_left_is_not_taken_at_all() {
+    let (mut m, _) = live();
+    ask(&mut m, "the Bangalore trip");
+    m.key("escape", false);
+    settle(&mut m, 5.0);
+    m.heard(Heard::Trip(trip()));
+    m.heard(Heard::Nothing(nothing()));
+    for _ in 0..30 {
+        m.advance(0.1);
+        m.draw();
+    }
+    assert!(m.scene().is_river() && !m.looking());
+    assert_ne!(m.words().sentence, nothing().line);
+}
+
+#[test]
+fn a_new_look_replaces_the_old_one_without_waiting_for_it() {
+    let (mut m, sent) = live();
+    ask(&mut m, "the Bangalore trip");
+    m.key("escape", false);
+    later(1500);
+    type_in(&mut m, "the Goa trip");
+    m.key("enter", false);
+    assert!(m.looking());
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn when_the_pipe_closes_on_a_trip_the_picture_and_its_words_stay_and_no_clock_is_said() {
+    let (mut m, _) = on_a_trip();
+    let before = m.words();
+    m.heard(Heard::Closed);
+    let after = m.words();
+    assert_eq!((after.time.as_str(), after.sentence.as_str()), (before.time.as_str(), before.sentence.as_str()));
+    assert_eq!(after.time, "Bangalore");
+    assert!(!after.time.contains(':'), "no 00:00");
+    assert!(!m.list().is_empty() && m.list().iter().any(|(_, name)| name == "Mysore"));
+    assert!(m.spoken().starts_with("Bangalore"));
+    // The way home still flies, though nobody will write again.
+    assert_eq!(m.key("escape", false), Keyed::Handled);
+    assert_eq!(m.pace(), Pace::Moving);
+    settle(&mut m, 10.0);
+    assert!(m.scene().is_river());
+    assert!(m.words().sentence.starts_with("This is how it was at"), "{}", m.words().sentence);
+}
+
+#[test]
+fn enter_on_a_trip_opens_the_lantern_where_the_picture_put_it() {
+    // Three papers at one moment stand apart; the one nearest the eye is the one Enter opens.
+    let (mut m, sent) = live();
+    ask(&mut m, "the Bangalore trip");
+    let mut t = trip();
+    t.things = vec![thing("A", "note", 0.5, 3), thing("B", "file", 0.5, 4), thing("C", "note", 0.5, 5)];
+    m.heard(Heard::Trip(t));
+    settle(&mut m, 10.0);
+    sent.lock().unwrap().clear();
+    later(2000);
+    m.eye_to(0.5 * 1439.0 + 0.05 * 1439.0);
+    m.key("enter", false);
+    let said = sent.lock().unwrap().clone();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("trip 7 "), "{said:?}");
 }

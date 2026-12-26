@@ -16,6 +16,8 @@ const BOX_H: f32 = 0.075;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TripNames {
     pub places: Vec<(String, String)>,
+    /// For each place, how many more notes and files hang there than are drawn: said with it ("and 3 more").
+    pub more: Vec<usize>,
     pub things: Vec<String>,
 }
 
@@ -93,10 +95,17 @@ pub fn trip_labels(trip: &Trip, names: &TripNames, size: (usize, usize), eye: Ey
     for (i, city) in wanted {
         let (name, when, spot) = if city {
             let Some((name, when)) = names.places.get(i) else { continue };
-            (name.trim(), when.trim(), looks.cities[i])
+            // What is not drawn at a place is said with the place.
+            let more = names.more.get(i).copied().unwrap_or(0);
+            let said = match (when.trim(), more) {
+                (w, 0) => w.to_string(),
+                ("", n) => format!("and {n} more"),
+                (w, n) => format!("{w} · and {n} more"),
+            };
+            (name.trim(), said, looks.cities[i])
         } else {
             let Some(name) = names.things.get(i) else { continue };
-            (name.trim(), "", looks.lamps[i])
+            (name.trim(), String::new(), looks.lamps[i])
         };
         if name.is_empty() {
             continue;
@@ -115,7 +124,7 @@ pub fn trip_labels(trip: &Trip, names: &TripNames, size: (usize, usize), eye: Ey
         }
         boxes.push(b);
         let knot = if city { i } else { looks.cities.len() + i };
-        placed.push(Label { knot, x, y: top, time: when.to_string(), name: name.to_string(), warm: !city && trip.thing(i).note });
+        placed.push(Label { knot, x, y: top, time: when, name: name.to_string(), warm: !city && trip.thing(i).note });
         if placed.len() == MOST_ON_A_LAND {
             break;
         }
@@ -177,5 +186,19 @@ mod tests {
         let l = labels(&d, &n, (1280, 800), Eye::on(600.0));
         assert!(l.len() <= MOST);
         assert!(l.iter().all(|l| (0.0..=1.0).contains(&l.x) && (0.0..1.0).contains(&l.y)));
+    }
+
+    #[test]
+    fn what_hangs_at_a_place_and_is_not_drawn_is_said_with_it() {
+        let trip = Trip::new(vec![2.0, 3.0], vec![]);
+        let names = TripNames { places: vec![("Mysore".into(), "12 to 13 Feb".into()), ("Coorg".into(), String::new())], more: vec![3, 1], things: vec![] };
+        let l = trip_labels(&trip, &names, (1280, 800), Eye::on(0.0), 3.0);
+        let mysore = l.iter().find(|l| l.name == "Mysore").expect("named");
+        assert_eq!(mysore.time, "12 to 13 Feb · and 3 more");
+        if let Some(coorg) = l.iter().find(|l| l.name == "Coorg") {
+            assert_eq!(coorg.time, "and 1 more");
+        }
+        let none = trip_labels(&trip, &TripNames { places: names.places.clone(), more: vec![], things: vec![] }, (1280, 800), Eye::on(0.0), 3.0);
+        assert_eq!(none.iter().find(|l| l.name == "Mysore").map(|l| l.time.as_str()), Some("12 to 13 Feb"));
     }
 }

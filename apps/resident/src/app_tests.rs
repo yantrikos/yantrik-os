@@ -548,3 +548,31 @@ fn what_is_typed_and_what_is_found_reach_the_window_but_never_a_mind() {
     app.run(Command::Private(true));
     assert!(!app.ui(|ui| ui.get_typing()) && app.ui(|ui| ui.get_entry_before().is_empty()));
 }
+
+#[test]
+fn with_the_list_focused_letters_the_space_and_enter_belong_to_the_line_once_it_is_open() {
+    use slint::platform::Key;
+    let app = with_keyboard();
+    press(&app, Key::Tab);
+    assert!(app.ui(|ui| ui.get_list_focused()));
+    // A letter opens the line even from the list.
+    press(&app, "g");
+    assert!(app.ui(|ui| ui.get_typing()));
+    assert_eq!(app.ui(|ui| ui.get_entry_before().to_string()), "g");
+    // The space is a space of the line, not a row chosen.
+    let chosen = app.model(|m| m.selected());
+    press(&app, " ");
+    press(&app, "o");
+    press(&app, "a");
+    assert_eq!(app.ui(|ui| ui.get_entry_before().to_string()), "g oa");
+    assert_eq!(app.model(|m| m.selected()), chosen, "no knot was chosen by the space");
+    // The arrows up and down are not the list's while the line is open either.
+    let at = app.ui(|ui| ui.get_list_current());
+    press(&app, Key::UpArrow);
+    assert_eq!(app.ui(|ui| ui.get_list_current()), at);
+    // Enter looks.
+    press(&app, Key::Return);
+    assert!(app.model(|m| m.looking()), "Enter looked");
+    assert!(!app.ui(|ui| ui.get_typing()));
+    assert_eq!(app.model(|m| m.selected()), chosen, "and chose no row");
+}
