@@ -205,14 +205,15 @@ fn a_home_outage_does_not_send_thinking_or_the_local_budget_to_the_cloud() {
 #[test]
 fn an_outage_between_cloud_accounts_keeps_the_answer_but_drops_thinking() {
     let r = rig();
-    r.up.set("cloud", &[Out::Down]);
+    r.up.set("cloud", &[Out::Said(200, r#"{"choices":[{"message":{"reasoning":"a","reasoning_content":"b"}}]}"#), Out::Down]);
+    assert_eq!(ask(&r, &r.pi, json!({}), false).status, 200);
     let prior = json!({"role":"assistant","content":"ok","reasoning":"a","reasoning_content":"b"});
     let a = ask(&r, &r.pi, json!({"messages":[prior, {"role":"user","content":"hi"}]}), false);
     said_moved(&a, &r);
     let bodies = r.up.bodies.lock().unwrap();
-    assert_eq!(bodies.len(), 2);
-    assert_eq!(bodies[0].1["messages"][0], prior);
-    assert_eq!(bodies[1].1["messages"][0], json!({"role":"assistant","content":"ok"}));
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies[1].1["messages"][0], prior);
+    assert_eq!(bodies[2].1["messages"][0], json!({"role":"assistant","content":"ok"}));
 }
 
 #[test]

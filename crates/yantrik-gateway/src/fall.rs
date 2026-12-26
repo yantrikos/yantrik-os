@@ -207,7 +207,7 @@ impl Gateway {
             !daily.is_none() && !daily.takes(&self.holds.day.today(&daily.key(&target.account, &target.model), daily.end), crate::day::MIN_ANSWER)
         };
         let mut body = pristine.clone();
-        body::account_history(&mut body, &target.account, &lane.account);
+        let writer = self.account_history(&mut body, &target.account, &lane);
         let effort = body::rewrite(&mut body, &lane)?;
         body::drop_params(&mut body, body::known_refused(&lane));
         if let Some(map) = body.as_object_mut() {
@@ -259,7 +259,7 @@ impl Gateway {
                 call.account = lane.account.clone();
                 call.model = lane.model.clone();
                 call.effort = effort.map(|e| e.as_str().to_string());
-                Ok(Fall { reply, lane, from_status: cause.status, account_move })
+                Ok(Fall { reply: writer.observe(reply), lane, from_status: cause.status, account_move })
             }
             _ => Err(both_down()),
         }

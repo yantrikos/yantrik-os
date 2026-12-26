@@ -22,22 +22,8 @@ pub fn clamp(asked: Effort, offered: &[Effort]) -> Effort {
     offered.iter().copied().filter(|e| *e <= asked).max().or_else(|| offered.iter().copied().min()).unwrap_or(asked)
 }
 
-/// Keep prior thinking on its original account. The two names occur on
-/// assistant messages from different clients. Leave visible text and tool calls alone.
-pub(crate) fn account_history(body: &mut Value, from: &str, to: &str) {
-    if from == to {
-        return;
-    }
-    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
-            message.remove("reasoning_content");
-            message.remove("reasoning");
-        }
-    }
-}
-
 /// Map a caller's template switch only where it has an equivalent.
-/// A local server can take the raw limit, including a custom endpoint.
+/// A home model without a mapping keeps an explicit off switch as supplied.
 /// Claude's own budget comes from the person's selected effort.
 fn caller_limits(map: &mut Map<String, Value>, target: &Target) -> bool {
     let switch = map.get("chat_template_kwargs").and_then(|kw| kw.get("enable_thinking")).and_then(Value::as_bool);
@@ -45,7 +31,8 @@ fn caller_limits(map: &mut Map<String, Value>, target: &Target) -> bool {
     if !target.local || target.reasoning == Reasoning::AnthropicBudget || off || !map.get("thinking_budget_tokens").is_some_and(Value::is_u64) {
         map.remove("thinking_budget_tokens");
     }
-    if target.reasoning != Reasoning::ChatTemplateThinking {
+    let keep_off = target.local && target.reasoning == Reasoning::None && off;
+    if target.reasoning != Reasoning::ChatTemplateThinking && !keep_off {
         drop_switch(map);
         if let (Reasoning::OllamaThink { levels: false }, Some(enable)) = (target.reasoning, switch) {
             map.insert("think".into(), json!(enable));
@@ -288,15 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_home_server_receives_the_limit_and_both_history_spellings() {
-        let mut b = json!({"thinking_budget_tokens":3000, "messages":[null, {"reasoning":"a","reasoning_content":"b"}]});
-        account_history(&mut b, "a", "a");
+    fn a_custom_home_server_receives_the_limit_or_the_callers_off_switch() {
+        let mut b = json!({"thinking_budget_tokens":3000});
         let dest = Target { local: true, provider: "Custom".into(), ..target(Reasoning::None) };
         rewrite(&mut b, &dest).unwrap();
         assert_eq!(b["thinking_budget_tokens"], 3000);
-        assert_eq!(b["messages"][1], json!({"reasoning":"a","reasoning_content":"b"}));
-        account_history(&mut b, "a", "another");
-        assert_eq!(b["messages"], json!([null,{}]));
+        let mut off = json!({"effort":"high","thinking_budget_tokens":3000,"chat_template_kwargs":{"enable_thinking":false,"keep":1}});
+        rewrite(&mut off, &dest).unwrap();
+        assert_eq!(off["chat_template_kwargs"], json!({"enable_thinking":false,"keep":1}));
+        assert!(off.get("thinking_budget_tokens").is_none());
     }
 
     #[test]
