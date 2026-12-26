@@ -3,6 +3,7 @@ import errno
 import fcntl
 import gzip
 import hashlib
+import json
 import os
 import random
 from pathlib import Path
@@ -205,6 +206,110 @@ class Starts(unittest.TestCase):
     def fail_start(self):
         raise OSError()
 
+    def test_a_replacement_image_needs_its_own_later_start(self):
+        self.u.apply(QUIET)
+        self.assertEqual(self.boot_choice(), "0")
+        self.u.boot_id = "two"
+        # The machine started, but before a busy login could confirm it,
+        # a package replaced the image under the same kernel name.
+        put(self.u.image, b"replacement")
+        self.assertEqual(self.u.apply(QUIET, finish_only=True), "")
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+        self.assertEqual(self.u.apply(QUIET, finish_only=True), "")
+        self.assertEqual(self.boot_choice(), "0")
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.u.boot_id = "three"
+        self.assertIn("successfully", self.u.apply(QUIET, finish_only=True))
+        self.assertFalse(self.u.work.exists())
+
+    def test_only_a_finished_install_skips_the_package_locks(self):
+        self.assertFalse(self.u.already_installed(QUIET))
+        self.u.apply(QUIET)
+        self.assertFalse(self.u.already_installed(QUIET))
+        self.u.boot_id = "two"
+        self.u.apply(QUIET, finish_only=True)
+        self.assertTrue(self.u.already_installed(QUIET))
+        self.assertFalse(self.u.already_installed(b"different"))
+
+    def test_a_legacy_trial_keeps_the_previous_entry_if_the_new_image_fails(self):
+        self.u.apply(QUIET)
+        self.assertEqual(self.boot_choice(), "0")
+        state_file = self.u.work / "state"
+        state = json.loads(state_file.read_text())
+        del state["image"]
+        state_file.write_text(json.dumps(state))
+        self.u.boot_id = "two"
+        self.assertEqual(self.u.apply(QUIET, finish_only=True), "")
+        self.assertEqual(self.boot_choice(), "0")
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.choose_previous()
+        self.u.apply(QUIET, finish_only=True)
+        self.original()
+
+    def test_busy_kernel_update_waits_for_the_new_default(self):
+        self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
+        with self.assertRaisesRegex(q.Skip, q.BUSY):
+            self.u.apply(QUIET)
+        self.assertEqual(self.builds, 0)
+        self.assertFalse(self.marker().exists())
+        put(self.u.boot / "vmlinuz-v2")
+        put(self.u.boot / "initrd.img-v2", self.before)
+        new = q.Update(self.root, "v2", os.getuid())
+        new.checkpoint = self.u.checkpoint
+        self.assertIn("Early typing", new.apply(QUIET))
+
+    def test_scratch_space_is_checked_before_either_build(self):
+        usage = shutil.disk_usage(self.u.boot)
+
+        def space(path):
+            return usage._replace(free=512 * 1024**2) if path == self.root / "var/tmp" else usage
+
+        with patch.object(q.shutil, "disk_usage", space), self.assertRaisesRegex(q.Skip, q.BUSY):
+            self.u.apply(QUIET)
+        self.assertFalse(self.marker().exists())
+        self.assertEqual(self.builds, 0)
+        self.original()
+        self.second_kernel()
+        with patch.object(q.shutil, "disk_usage", space), self.assertRaisesRegex(q.Skip, q.BUSY):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 1)
+        self.assertFalse((self.u.work / "rejected").exists())
+        self.assertTrue(self.u.custom.is_file())
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 2)
+
+    def test_rollback_during_the_worker_build_cannot_open_a_trial(self):
+        pending = self.root / "opt/yantrik/update-state/quiet-start-pending"
+        for replace in (False, True):
+            put(pending, b"current\n")
+
+            def rollback(step):
+                if step == "verify":
+                    pending.unlink()
+                    if replace:
+                        put(pending, b"current\n")
+
+            with pending.open() as request, patch.object(q, "step", rollback), self.assertRaises(q.Skip):
+                self.u.apply(QUIET, request_fd=request.fileno())
+            self.original()
+            self.assertFalse(self.marker().exists())
+            self.assertEqual(pending.exists(), replace)
+
+    def test_request_removed_during_the_journal_rename_is_also_cancelled(self):
+        pending = self.root / "opt/yantrik/update-state/quiet-start-pending"
+        put(pending, b"current\n")
+        publish = self.u.publish_boot
+
+        def rollback(src, dest):
+            if dest == self.u.work:
+                pending.unlink()
+            publish(src, dest)
+
+        with pending.open() as request, patch.object(self.u, "publish_boot", rollback), self.assertRaises(q.Skip):
+            self.u.apply(QUIET, request_fd=request.fileno())
+        self.original()
+        self.assertFalse(self.marker().exists())
+
     def test_each_required_member(self):
         for self.absent in MEMBERS:
             with self.subTest(path=self.absent), self.assertRaises((OSError, q.Skip)):
@@ -318,6 +423,9 @@ class Starts(unittest.TestCase):
         put(self.u.boot / "vmlinuz-other")
         self.u.kernel = "other"
         self.u.boot_id = "new"
+        self.assertEqual(self.u.apply(b"a later build", finish_only=True), "")
+        self.assertTrue(self.u.custom.exists())
+        self.u.boot_id = "confirmed"
         self.u.apply(b"a later build", finish_only=True)
         self.assertEqual(self.u.menu.read_text(), updated)
         self.assertFalse(self.u.work.exists() or self.u.custom.exists())
@@ -695,6 +803,7 @@ for build in first second; do cmd_verify_pending; done
 set -u
 UPDATE_STATE_DIR=$PWD
 SELF_PATH=fake
+YANTRIK_VERIFY_DETACHED=1
 elevate() { :; }
 restart_and_verify() { :; }
 refresh_session_chrome() { :; }
@@ -715,7 +824,10 @@ sleep() {
     if [ "$STOP" = yes ]; then exit 0; fi
 }
 run_quiet_keys() {
-    echo "attempt${1:+ $1}"
+    if [ -n "${1:-}" ]; then
+        [ "$1" = --retry ] && [ quiet-start-pending -ef /proc/self/fd/7 ] || exit 4
+    fi
+    echo attempt
     python3 -I -B -c '
 import sys
 from pathlib import Path
@@ -732,6 +844,12 @@ except q.Skip as error:
         return subprocess.check_output(["bash", "-c", "\n".join(parts) + fake], cwd=self.root,
             env=dict(PATH=os.environ["PATH"], BUILD=build, HERE=str(HERE), RESULT=str(result), STOP="yes" if stop else "no"),
             text=True).splitlines()
+
+    def test_login_dispatches_a_pending_build_outside_the_session(self):
+        put(self.root / "quiet-start-pending", b"current\n")
+        self.assertEqual(self.login("YANTRIK_VERIFY_DETACHED=0 cmd_verify_pending"), ["queued"])
+        self.assertEqual(self.login("cmd_verify_pending"), ["wait 15", "attempt"])
+        self.assertEqual(self.login("YANTRIK_VERIFY_DETACHED=0 cmd_verify_pending"), [])
 
     def test_busy_first_try_and_power_off_while_waiting(self):
         pending = self.root / "quiet-start-pending"

@@ -205,7 +205,7 @@ def trial_menu(menu, kernel, token):
         else:
             fallback = f"set fallback={count + 1}\n"
     version, body, linux, init = first_entry(menu)
-    require(version == kernel)
+    require(version == kernel, BUSY)
     # Keep the generated partition search, root=, microcode and console arguments.
     old = linux.replace("/vmlinuz-" + kernel, "/.yantrik-quiet/kernel", 1)
     body = body.replace(linux, old + " " + token)
@@ -388,7 +388,32 @@ class Update:
             self.remember_failure(kernel, quiet_hash)
             raise
 
-    def apply(self, quiet, finish_only=False, undo=False):
+    def require_scratch(self):
+        # The builder and unpacker can free their scratch files before
+        # we see a failure. Defer before starting either build.
+        require(shutil.disk_usage(self.root / "var/tmp").free >= 1024**3, BUSY)
+
+    def already_installed(self, quiet):
+        # A finished installation needs no package query. Never skip a
+        # trial or interrupted transaction, even if both scripts are there.
+        if os.path.lexists(self.work) or os.path.lexists(self.stage):
+            return False
+        for name in SCRIPTS:
+            path = self.conf / name
+            if path.resolve() != path or not path.is_file() or path.read_bytes() != quiet:
+                return False
+        return True
+
+    def check_request(self, fd):
+        if fd is None:
+            return
+        # The retry worker holds the original request open and locked.
+        # Rollback or a new install can unlink it while mkinitramfs runs.
+        request = self.root / "opt/yantrik/update-state/quiet-start-pending"
+        require(request.exists() and os.path.samestat(request.lstat(), os.fstat(fd)))
+
+    def apply(self, quiet, finish_only=False, undo=False, request_fd=None):
+        self.check_request(request_fd)
         # An open trial belongs to the previous build. Complete it even if
         # packages, the current kernel or our own payload have since changed.
         for d in (self.work, self.stage):
@@ -413,6 +438,7 @@ class Update:
         token = "yantrik.previous=" + uuid.uuid4().hex
         menu = trial_menu(self.menu.read_text(), self.kernel, token)
         require(not self.selection(), BUSY)
+        self.require_scratch()
         with self.remember_errors(self.kernel, quiet_hash):
             self.checkpoint()
         stage = self.stage
@@ -438,12 +464,16 @@ class Update:
                     require(near(image, size), FAILED)
                     verify_contents(image, quiet_hash, Path(tmp))
                 step("verify")
-            state = dict(kernel=self.kernel, boot=self.boot_id, token=token,
+            state = dict(kernel=self.kernel, boot=self.boot_id, token=token, image=digest(image),
                          menu=digest(stage / "menu"), quiet=quiet_hash)
             install(stage / "state", json.dumps(state).encode(), 0o600)
             sync(image)
             sync(stage / "menu")
+            self.check_request(request_fd)
             self.publish_boot(stage, self.work)
+            # Close the gap between the last check and the rename. From
+            # here on rollback sees an open trial and requests undo.
+            self.check_request(request_fd)
             step("journal")
             temp = self.conf.parent / ("." + token)
             for name, checkpoint in zip(SCRIPTS, ("init-top", "panic")):
@@ -516,6 +546,7 @@ class Update:
             inputs["packages"] = status.stat().st_mtime_ns
         key = json.dumps(inputs, sort_keys=True).encode()
         require(not rejected.exists() or rejected.read_bytes() != key, FAILED)
+        self.require_scratch()
         if self.owns_menu(state):
             self.repair_environment()
         try:
@@ -584,9 +615,26 @@ class Update:
             result = "Your previous disk password screen is back. Wait for the box before typing."
         else:
             kernel = first_entry(self.menu.read_text())[0]
-            if self.boot_id == state["boot"] or self.kernel != kernel:
+            if self.kernel != kernel:
                 return ""
-            if not all((self.boot / (p + kernel)).is_file() for p in ("vmlinuz-", "initrd.img-")):
+            image = self.boot / ("initrd.img-" + kernel)
+            if not (self.boot / ("vmlinuz-" + kernel)).is_file() or image.is_symlink() or not image.is_file():
+                return ""
+            # A package may replace even the running kernel's image while
+            # login waits for dpkg. Keep the original rollback pair and
+            # give the changed image its own later start. Older journals
+            # without a digest must meet the same requirement.
+            current = digest(image)
+            if current != state.get("image") or kernel != state.get("image_kernel", state["kernel"]):
+                state.update(boot=self.boot_id, image=current, image_kernel=kernel)
+                record = work / "record"
+                record.unlink(missing_ok=True)
+                install(record, json.dumps(state).encode(), 0o600)
+                self.publish_boot(record, work / "state")
+                if self.owns_menu(state) and not self.selection():
+                    self.one_shot(state["token"], True)
+                return ""
+            if self.boot_id == state["boot"]:
                 return ""
             confirm_start()
             result = "The new disk password screen started successfully."
@@ -611,9 +659,13 @@ def main():
     require(os.geteuid() == 0)
     update = Update(Path("/"), os.uname().release, 0)
     update.encrypted()
+    quiet = Path(__file__).with_name("quiet-keys").read_bytes()
+    if update.already_installed(quiet):
+        return ""
     with package_locks(Path("/var/lib/dpkg")):
-        result = update.apply(Path(__file__).with_name("quiet-keys").read_bytes(),
-                              finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv)
+        result = update.apply(quiet,
+                              finish_only="--finish-only" in sys.argv, undo="--undo" in sys.argv,
+                              request_fd=7 if "--retry" in sys.argv else None)
         if "--undo" in sys.argv and update.work.exists():
             raise Skip(BUSY)
         return result

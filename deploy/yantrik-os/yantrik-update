@@ -1209,11 +1209,12 @@ cmd_verify_pending() {
   if [ "${YANTRIK_QUIET_RETRY:-}" = 1 ]; then retry_quiet_start; return 0; fi
   # A session that starts on an installed build nobody restarted into (the person said "Later", or --no-restart).
   restart_old_mind
+  local boot_only=0
   if ! restart_is_waiting "$(installed_git)"; then
-    retry_quiet_start
-    finish_quiet_keys
-    return 0
+    quiet_trial_open || [ -f "$UPDATE_STATE_DIR/quiet-start-pending" ] || return 0
+    boot_only=1
   fi
+  # A login can also start an image build. Let it finish after logout.
   # Outside the session's own cgroup: rolling back restarts the session, and this process must
   # outlive that restart to check the old build came up.
   if [ "${YANTRIK_VERIFY_DETACHED:-}" != 1 ] && can_sysrun; then
@@ -1221,6 +1222,11 @@ cmd_verify_pending() {
     # verify-pending.lock. The lock alone serializes desktop verification.
     sysrun --unit="yantrik-update-verify-pending-$(cat /proc/sys/kernel/random/uuid)" --collect --no-block --quiet --setenv=YANTRIK_VERIFY_DETACHED=1 \
       ${YANTRIK_PREFIX:+--setenv=YANTRIK_PREFIX="$YANTRIK_PREFIX"} "$SELF_PATH" verify-pending
+    return 0
+  fi
+  if [ "$boot_only" = 1 ]; then
+    retry_quiet_start
+    finish_quiet_keys
     return 0
   fi
   local rc=0
@@ -4203,7 +4209,8 @@ retry_quiet_start() (
     [ "$build" = "$(installed_git)" ] && ! restart_is_waiting "$build" || break
     ! quiet_trial_open && [ ! -f "$UPDATE_STATE_DIR/quiet-undo-pending" ] || break
     rc=0
-    run_quiet_keys || rc=$?
+    # The helper rechecks the locked request on fd 7 just before publishing.
+    run_quiet_keys --retry || rc=$?
     [ "$rc" = 75 ] || break
   done
   if [ "$tries" -lt 20 ] && [ "$pending" -ef /proc/self/fd/7 ]; then
