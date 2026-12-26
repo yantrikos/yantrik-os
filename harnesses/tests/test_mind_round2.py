@@ -558,6 +558,19 @@ class MindHistory(unittest.TestCase):
     def test_the_same_when_the_model_holds_less(self):
         self.fewer_rewrites(budget=41726)
 
+    def test_a_newest_step_that_fills_the_room_does_not_cost_the_others(self):
+        def after(kind, write):
+            loop = kind(Config(), Tools(), log=lambda m: None)
+            messages = [{"role": "user", "content": "write it"}]
+            for i, (asked, text) in enumerate([("{}", "page " + "x" * 5900)] * 6 + [(json.dumps({"command": "y" * write}), "ok")]):
+                messages += [{"role": "assistant", "content": "", "tool_calls": [
+                                 {"id": str(i), "function": {"name": "run_command", "arguments": asked}}]},
+                             {"role": "tool", "tool_call_id": str(i), "name": "run_command", "content": text}]
+            loop._trim(messages)
+            return messages
+        self.assertEqual(after(yantrik_mind.MindFront, 46_000), after(PlainLoop, 46_000))
+        self.assertEqual(sum(m["role"] == "tool" for m in after(yantrik_mind.MindFront, 46_000)), 7)
+
     def test_the_same_when_every_result_is_too_small_to_shorten(self):
         self.fewer_rewrites(count=160, budget=20000, result=180)
 
