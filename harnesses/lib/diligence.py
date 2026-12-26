@@ -22,7 +22,6 @@ UNTRIED = (DESK + "By your own words this was not run. Try it for real before yo
            "changing this machine for good: a virtual environment, a temporary folder, a small test program of your own. If it truly cannot "
            "be tried, say what you did to try.")
 LAST_TRIAL = DESK + "That was the last trial. Say HOLDS or FAILS now, and after FAILS what you saw."
-STARTS = (NOTHING_YET, NEVER_MADE, UNTRIED, LAST_TRIAL)
 
 _LINK = re.compile(r"\w+://\S+")
 _FILE = re.compile(r"(?<![\w:/.+-])(~?/?(?:[\w.+-]+/)*[\w][\w.+-]*\.(?:[a-z][a-z0-9]{0,5}|[A-Z]{1,4})|/(?:[\w.+-]+/)+[\w.+-]+)(?![\w/])")
@@ -36,6 +35,24 @@ _UNTRIED = re.compile(
     r"|\bwithout (?:being able to |actually )?(?:run|test|execut)\w*|\bno (?:python|compiler|interpreter|runtime)\b", re.I)
 
 
+# A web address is no file: "example.com" in a request is not to be written.
+_SITE = re.compile(r"[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|ai|edu|gov|info|co|in|uk|de|eu|fr)", re.I)
+# Its last words wait for the person: a question, or a word that says so.
+_WAITING = re.compile(r"\?|\b(?:tell|let) me (?:which|what|whether|where|when|how)\b|\bwhich (?:one|of (?:the|them|these)) (?:do|should|would)\b"
+                      r"|\bplease (?:choose|confirm|pick|decide|say|approve)\b|\b(?:i'll|i will|i am|i'm) wait(?:ing)?\b|\bwaiting for (?:you|your)\b"
+                      r"|\b(?:shall|should|may) i\b", re.I)
+
+
+def waits(words: str) -> bool:
+    """Whether its last words leave the next step to the person."""
+    return bool(_WAITING.search(words.strip()[-240:]))
+
+
+def works_with_files(calls: Sequence[str]) -> bool:
+    """Whether this turn is work with commands or files, and not an everyday request: by the names of the tools it called."""
+    return any(name.startswith("run_") or name == "change_file" for name in calls)
+
+
 def asked_files(request: str) -> List[str]:
     """The files the request asks to be made, four at most: a name right after a word of making in its sentence, and not after
     one of reading ("convert a.cbl", "from data.csv")."""
@@ -46,7 +63,7 @@ def asked_files(request: str) -> List[str]:
         makes = [x.start() for x in _MAKES.finditer(near)]
         reads = [x.start() for x in _READS.finditer(near)]
         name = m.group(1).rstrip(".")
-        if makes and (not reads or makes[-1] > reads[-1]) and name not in found:
+        if makes and (not reads or makes[-1] > reads[-1]) and name not in found and not _SITE.fullmatch(name):
             found.append(name)
     return found[:4]
 
@@ -96,14 +113,13 @@ LOOK_THINKS = 1500
 HOLDS, FAILS = "HOLDS", "FAILS"
 
 
-def look(request: str, changed: Sequence[str]) -> str:
-    """What the second look is asked. It has never seen the work being done, only what was asked and where to look."""
-    return (DESK + "Someone has just finished the work below and believes it is right. You did not see how. Try to prove them wrong, by running "
-            "it, not by reading it: first exactly what was asked, then the cases it says or implies that are easy to forget (more than the limit, "
-            "none, the wrong order, interrupted half way, another folder, the second time). Join your trials in few commands. Work in a temporary "
-            "folder: change nothing of theirs. When you have one real failure, or have tried what matters, end with one line that begins "
-            + HOLDS + " or " + FAILS + ", and after " + FAILS + " the command, what came out and what was asked for."
-            + ("\n\nThey touched: " + ", ".join(changed) if changed else "") + "\n\nThe work:\n" + request)
+# What the second look is asked, after the request itself. It never sees the work being done, only what was asked and where to look.
+LOOK = (DESK + "Someone has just finished the work asked for above and believes it is right. You did not see how. Try to prove them wrong, by "
+        "running it, not by reading it: first exactly what was asked, then the cases it says or implies that are easy to forget (more than the "
+        "limit, none, the wrong order, interrupted half way, another folder, the second time). Join your trials in few commands. Work in a "
+        "temporary folder: change nothing of theirs. When you have one real failure, or have tried what matters, end with one line that begins "
+        + HOLDS + " or " + FAILS + ", and after " + FAILS + " the command, what came out and what was asked for.")
+STARTS = (NOTHING_YET, NEVER_MADE, UNTRIED, LAST_TRIAL, LOOK)
 
 
 def finding(words: str) -> str:
@@ -115,7 +131,7 @@ def finding(words: str) -> str:
 
 
 def touched(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> List[str]:
-    """The files to look at: those asked for, or the paths of the file tool."""
+    """The files to look at: those asked for, and the paths of the file tool, as data: a name can hold anything."""
     found = list(names)
     for call in calls:
         try:
@@ -124,4 +140,4 @@ def touched(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> List[str]:
             continue
         if isinstance(path, str) and call["function"].get("name") == "change_file" and path not in found:
             found.append(path)
-    return [f for f in found if len(f) <= 200][:8]
+    return [f for f in found if len(f) <= 200 and f.isprintable()][:8]

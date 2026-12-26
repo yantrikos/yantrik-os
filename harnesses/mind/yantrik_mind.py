@@ -267,7 +267,9 @@ class MindFront(PlainLoop):
     thinks_at_most = 3000
     leaves_gist = True
     diligent = True
-    looks_twice = True
+    # Not here yet: it runs commands of its own, and where each command raises a card that would be cards nobody expects.
+    # On when the bridge can say that a call would run without one.
+    looks_twice = False
 
     def __init__(self, config: FrontConfig, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
