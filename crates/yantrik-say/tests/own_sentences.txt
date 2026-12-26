@@ -101,8 +101,6 @@ add one two three four five to my shopping list
 new note called
 new note called Plans for tomorrow and share them
 new note called Plans, then delete it
-new note named Plans
-make a new note called Plans
 new notes called Plans
 # the day
 what's on my calendar

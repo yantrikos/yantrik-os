@@ -4,8 +4,14 @@ mod production_models;
 #[path="../../../crates/yantrik-ui/src/installer_rules.rs"]
 #[allow(dead_code)]
 mod installer_rules;
+// The city search behind the Review's timezone row: the production file, so the row is checked
+// with what the shell runs.
+#[path="../../../crates/yantrik-ui/src/installer_cities.rs"]
+#[allow(dead_code)]
+mod installer_cities;
 mod installer_tests;
 mod installer_timezone_tests;
+mod installer_city_tests;
 mod files_tests;
 mod settings_tests;
 // The lock screen's blur, the production file: the lock scene blurs the same way the shell does.

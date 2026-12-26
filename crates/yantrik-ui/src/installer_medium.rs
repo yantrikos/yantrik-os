@@ -38,7 +38,9 @@ pub fn finish_hint(medium: Medium) -> &'static str {
         Medium::Removable => {
             "Remove the USB drive once the screen goes dark, so the computer starts Yantrik OS and not the installer."
         }
-        Medium::Disc => "The disc comes out as the computer restarts.",
+        // Not "the disc comes out": in a virtual machine the tray closes by itself at the reset. The
+        // disc's own menu starts the installed system first (build-debian-iso.sh).
+        Medium::Disc => "You can leave the disc in: the computer starts Yantrik OS from its own disk now.",
         Medium::Unknown => "If the installer is on a USB drive or a disc, take it out once the screen goes dark.",
     }
 }

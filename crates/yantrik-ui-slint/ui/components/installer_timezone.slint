@@ -3,6 +3,7 @@
 // The installer starts at UTC and asks the network nothing (#1171), so an install clicked straight
 // through would leave a machine in Arkansas five hours out with nobody having been asked. The row
 // is therefore amber and says "Is this your timezone?" until the person answers: Yes, or Change.
+// Change asks for a city, not for `Region/City` (#1989): the matches are installer_cities.rs's.
 
 import { Theme } from "theme.slint";
 import { OnboardField } from "onboard_kit.slint";
@@ -82,12 +83,86 @@ export component LinkText inherits Rectangle {
 }
 
 
+// One place a typed city, big city or country stands for: the IANA zone that is stored, and the
+// words the person reads (installer_cities.rs).
+export struct CityChoice {
+    zone: string,   // "America/Chicago"
+    label: string,  // "Chicago, United States"
+}
+
+// The Review's timezone row. A person says where they are ("Chicago", "Bangalore", "India") and
+// the row finds the zone; what it stores and hands on is still the IANA name, so `can-install`
+// and the control surface see what they always saw.
+//
+// "Change" opens an empty field with the cursor in it and the matches under it. Up and Down move
+// through them, Enter or a click takes one, Escape closes and keeps the old zone. Nothing is
+// complained about while the field is empty or still being typed.
 export component TimezoneRow inherits VerticalLayout {
     in-out property <string> timezone;
+    // What is wrong with the stored zone (never with what is being typed): only an agent or a
+    // failed lookup can leave it wrong, since the field only offers zones that exist.
     in property <string> error;
-    property <bool> editing: false;
-    property <bool> answered: false;
+    // The zone in words and the time there: "Chicago, United States · 16:05". Empty: show the zone.
+    in property <string> display;
+    pure callback matches(string) -> [CityChoice];
+    // Published (in-out, bound by the installer to properties of its own) so the headless UI
+    // checks can see what a person sees: whether the field is open, what was typed, what was found.
+    in-out property <bool> editing: false;
+    in-out property <string> query;
+    in-out property <int> match-count: 0;
+    in-out property <string> first-label;
+    // Answered: a zone was taken, or Yes was pressed. Opening the field does not answer it, nor
+    // does closing it again: the question stays until one of those.
+    in-out property <bool> answered: false;
+    // The words of the place chosen ("Bangalore, India"), and the zone they were chosen for: the
+    // zone alone would say Kolkata. Stale once the zone is changed some other way.
+    in-out property <string> chosen-label;
+    in-out property <string> chosen-zone;
+    // The match marked while the field is open, for the screen to take when Install or Back is
+    // pressed with the field still open: typed text is never lost without a word.
+    in-out property <string> pending-zone;
+    in-out property <string> pending-label;
+    // The row Enter takes: the first until the arrows say otherwise.
+    property <int> pick: 0;
+    // Each bump puts focus back on Change, so Tab carries on from where the field was.
+    property <int> back-to-change: 0;
+    property <[CityChoice]> found: root.matches(root.query);
+    changed found => {
+        root.match-count = root.found.length;
+        root.first-label = root.found.length > 0 ? root.found[0].label : "";
+        root.mark();
+    }
+    changed pick => { root.mark(); }
+    changed editing => { root.mark(); }
     spacing: Theme.sp-3;
+
+    function mark() {
+        if (root.editing && root.found.length > 0) {
+            root.pending-zone = root.found[Math.min(root.pick, root.found.length - 1)].zone;
+            root.pending-label = root.found[Math.min(root.pick, root.found.length - 1)].label;
+        } else {
+            root.pending-zone = "";
+            root.pending-label = "";
+        }
+    }
+    function open() {
+        root.query = "";
+        root.pick = 0;
+        root.editing = true;
+    }
+    function close() {
+        root.editing = false;
+        root.back-to-change += 1;
+    }
+    function take(index: int) {
+        if (index >= 0 && index < root.found.length) {
+            root.timezone = root.found[index].zone;
+            root.chosen-label = root.found[index].label;
+            root.chosen-zone = root.found[index].zone;
+            root.answered = true;
+            root.close();
+        }
+    }
 
     HorizontalLayout {
         spacing: Theme.sp-3;
@@ -99,22 +174,24 @@ export component TimezoneRow inherits VerticalLayout {
             vertical-alignment: center;
         }
         Text {
-            text: root.timezone;
+            text: root.display != "" ? root.display : root.timezone;
             horizontal-stretch: 1;
             color: root.error != "" || !root.answered ? Theme.amber : Theme.text-primary;
             font-size: Theme.fs-body;
             font-weight: 500;
             horizontal-alignment: right;
             vertical-alignment: center;
+            wrap: word-wrap;
         }
         VerticalLayout {
             alignment: center;
             LinkText {
-                text: root.editing ? "Done" : "Change";
+                text: root.editing ? "Cancel" : "Change";
                 strong: true;
+                focusable: true;
+                focus-when: root.back-to-change;
                 clicked => {
-                    root.editing = !root.editing;
-                    root.answered = true;
+                    if (root.editing) { root.close(); } else { root.open(); }
                 }
             }
         }
@@ -135,11 +212,93 @@ export component TimezoneRow inherits VerticalLayout {
             clicked => { root.answered = true; }
         }
     }
-    if root.editing || (root.timezone != "" && root.error != "") : OnboardField {
-        width: 428px;
-        value <=> root.timezone;
-        placeholder: "Region/City, e.g. Europe/Berlin";
-        error: root.error;
-        accepted => { if root.error == "" { root.editing = false; } }
+    if !root.editing && root.error != "" : Text {
+        text: root.error;
+        color: Theme.amber;
+        font-size: Theme.fs-caption;
+        wrap: word-wrap;
+        horizontal-alignment: right;
+    }
+    if root.editing : FocusScope {
+        height: finder.preferred-height;
+        // On the way down, so the arrows and Escape reach the matches before the text field's
+        // own handling of them.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) { root.close(); return accept; }
+            if (event.text == Key.DownArrow) {
+                if (root.pick < root.found.length - 1) { root.pick += 1; }
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                if (root.pick > 0) { root.pick -= 1; }
+                return accept;
+            }
+            reject
+        }
+        finder := VerticalLayout {
+            spacing: Theme.sp-2;
+            OnboardField {
+                width: 428px;
+                value <=> root.query;
+                placeholder: "Your city";
+                placeholder-when-focused: true;
+                accessible-name: "Your city, or the country you are in";
+                init => { self.focus-field(); }
+                edited => { root.pick = 0; }
+                accepted => { root.take(root.pick); }
+                // Tabbing out with a match marked takes it. (Closing the field also ends its
+                // focus; by then `editing` is already false, so that takes nothing.)
+                blurred => { if (root.editing) { root.take(root.pick); } }
+            }
+            if root.found.length > 0 : Rectangle {
+                height: list.preferred-height;
+                border-radius: Theme.r-lg;
+                background: Theme.bg-input;
+                border-width: 1px;
+                border-color: Theme.border-default;
+                list := VerticalLayout {
+                    padding: 4px;
+                    for city[index] in root.found : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.r-md;
+                        background: index == root.pick ? Theme.accent-glow
+                            : touch.has-hover ? Theme.hover-fill : transparent;
+                        accessible-role: button;
+                        accessible-label: city.label;
+                        accessible-action-default => { root.take(index); }
+                        touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.take(index); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: Theme.sp-3;
+                            Text {
+                                text: city.label;
+                                horizontal-stretch: 1;
+                                color: index == root.pick ? Theme.accent : Theme.text-primary;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if index == root.pick : Text {
+                                text: "Enter";
+                                color: Theme.text-dim;
+                                font-size: Theme.fs-caption;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+            if root.query != "" && root.found.length == 0 : Text {
+                width: 428px;
+                text: "No city by that name. Try the nearest big one, or your country. Install waits until there is one.";
+                color: Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
+        }
     }
 }

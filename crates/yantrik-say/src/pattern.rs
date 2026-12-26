@@ -10,6 +10,12 @@ use chrono::NaiveDateTime;
 pub enum Held {
     Number(i64),
     Day(chrono::NaiveDate),
+    /// A date said in full words (#1987), with or without the year.
+    Date(chrono::NaiveDate),
+    /// A time of day said with am or pm, or in 24 hours.
+    Time(chrono::NaiveTime),
+    /// A plain decimal, and a percent.
+    Dec(crate::sum::Dec),
     /// Free words, as typed.
     Text(String),
 }
@@ -37,6 +43,24 @@ impl Fit {
     pub fn day(&self, slot: &str) -> Option<chrono::NaiveDate> {
         match self.get(slot) {
             Some(Held::Day(d)) => Some(*d),
+            _ => None,
+        }
+    }
+    pub fn date(&self, slot: &str) -> Option<chrono::NaiveDate> {
+        match self.get(slot) {
+            Some(Held::Date(d)) => Some(*d),
+            _ => None,
+        }
+    }
+    pub fn time(&self, slot: &str) -> Option<chrono::NaiveTime> {
+        match self.get(slot) {
+            Some(Held::Time(t)) => Some(*t),
+            _ => None,
+        }
+    }
+    pub fn dec(&self, slot: &str) -> Option<crate::sum::Dec> {
+        match self.get(slot) {
+            Some(Held::Dec(d)) => Some(*d),
             _ => None,
         }
     }
@@ -99,6 +123,22 @@ fn hold(slot: &str, words: &[Word], now: NaiveDateTime) -> Option<Held> {
             let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
             when::day_only(&low, now).map(Held::Day)
         }
+        "date" => {
+            let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
+            when::date_said(&low, now.date()).map(Held::Date)
+        }
+        "time" => {
+            let low: Vec<&str> = words.iter().map(|w| w.low.as_str()).collect();
+            when::time_said(&low).map(Held::Time)
+        }
+        "a" | "b" => match words {
+            [w] => crate::sum::Dec::parse(&w.low).map(Held::Dec),
+            _ => None,
+        },
+        "p" => match words {
+            [w] => crate::sum::Dec::parse_percent(&w.low).map(Held::Dec),
+            _ => None,
+        },
         _ => free(words).map(Held::Text),
     }
 }

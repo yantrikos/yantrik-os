@@ -1576,6 +1576,7 @@ mod tests {
         assert!(!whole.contains("finished: exit code"), "nor the parent's notes");
         assert!(first["context"].as_str().map_or(true, |c| !c.contains("notes")), "{first}");
         finish(&first);
+        assert!(settled(&child), "its row heard that the turn ended, or the parent's stop would count it as working");
 
         // The name a person reads works too; a mind that is not attached is said plainly.
         assert!(new_agent(&host, &caller, "Glue", "second").is_ok());

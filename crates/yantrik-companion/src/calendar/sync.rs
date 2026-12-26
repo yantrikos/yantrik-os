@@ -18,21 +18,19 @@
 //! answer" can be told apart from "not in this page of this answer", and that is not built. A
 //! meeting cancelled in Google's web UI stays on this machine's calendar until it is deleted here.
 //!
-//! **One page, one window.** `list_events` asks for at most `max_results` and does not follow
-//! `nextPageToken`, which is how it has always been. A very busy week can come back short.
+//! **Pages.** `list_events_page` asks for 100 events and `pulled::follow_pages` follows `nextPageToken` for up to ten pages. A
+//! window with a token left is not recorded as pulled, so the plain commands do not say "free" over days that may have been cut
+//! short.
 
 use crate::calendar::backend::CalendarBackend;
+use crate::calendar::pulled;
 use crate::calendar::stamps;
 use crate::config::EmailAccountConfig;
 use chrono::{Local, NaiveDate, TimeZone};
 use yantrik_ipc_contracts::calendar::UpsertRemoteEventParams;
 
-/// How stale the last pull may be before another one is worth a network round trip.
-///
-/// Thirty minutes, which is what the SQLite cache used. A calendar tool is called in the middle
-/// of a conversation and the person is waiting; asking Google on every call spends half a second
-/// of that to learn nothing on all but the first.
-const FRESH_FOR_SECS: f64 = 1800.0;
+/// How many events one pull asks Google for. `list_events` does not follow the next page.
+const PAGE: usize = 100;
 
 /// What one pull did.
 #[derive(Debug, Default, Clone)]
@@ -43,38 +41,6 @@ pub struct Sync {
     pub stored: usize,
     /// Why it did not finish, in Google's words or the service's. Absent when it did.
     pub note: Option<String>,
-}
-
-/// Sync bookkeeping, and only that.
-///
-/// This is the one thing left in the companion's database that is about the calendar, and it
-/// holds no events: one row, the instant of the last successful pull. The events themselves live
-/// in `calendar-service` and nothing here lists them.
-fn ensure_state_table(conn: &rusqlite::Connection) {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS calendar_sync_state (
-            key TEXT PRIMARY KEY,
-            at  REAL NOT NULL
-        );",
-    )
-    .ok();
-}
-
-fn last_pull(conn: &rusqlite::Connection) -> f64 {
-    conn.query_row(
-        "SELECT at FROM calendar_sync_state WHERE key = 'google_pulled_at'",
-        [],
-        |row| row.get(0),
-    )
-    .unwrap_or(0.0)
-}
-
-fn record_pull(conn: &rusqlite::Connection, at: f64) {
-    conn.execute(
-        "INSERT OR REPLACE INTO calendar_sync_state (key, at) VALUES ('google_pulled_at', ?1)",
-        rusqlite::params![at],
-    )
-    .ok();
 }
 
 fn now_secs() -> f64 {
@@ -135,7 +101,6 @@ pub fn configured(accounts: &[EmailAccountConfig]) -> bool {
 pub fn pull(
     accounts: &[EmailAccountConfig],
     preferred: Option<&str>,
-    conn: &rusqlite::Connection,
     backend: &dyn CalendarBackend,
     from: NaiveDate,
     to: NaiveDate,
@@ -145,9 +110,12 @@ pub fn pull(
         return Sync::default();
     }
 
-    ensure_state_table(conn);
+    // The gate is by days: a pull of Tuesday does not hold back Wednesday's, and `pulled` keeps which days were covered for the
+    // plain commands, which say "free" only over days that were read.
     let now = now_secs();
-    if !force && now - last_pull(conn) < FRESH_FOR_SECS {
+    let kept = pulled::path();
+    let windows = kept.as_deref().map(pulled::read).unwrap_or_default();
+    if !pulled::needs_pull(&windows, from, to, now, force) {
         return Sync::default();
     }
 
@@ -164,9 +132,12 @@ pub fn pull(
         };
     };
 
-    let remote = match super::list_events(&token, None, Some(&time_min), Some(&time_max), 100, None)
-    {
-        Ok(events) => events,
+    let listed = pulled::follow_pages(
+        |page| super::list_events_page(&token, None, Some(&time_min), Some(&time_max), PAGE, None, page),
+        pulled::MAX_PAGES,
+    );
+    let (remote, whole_window) = match listed {
+        Ok(got) => got,
         Err(e) => return Sync { attempted: true, stored: 0, note: Some(e) },
     };
 
@@ -183,10 +154,18 @@ pub fn pull(
         }
     }
 
-    // Only a pull that reached the service counts as done. Recording the instant after a failure
-    // would hold the gate shut for half an hour over an outage that lasted a second.
-    if refused.is_empty() {
-        record_pull(conn, now);
+    // Only a pull that reached the service, and was the whole window, counts as done. Recording it after a failure would hold
+    // the gate shut for half an hour over an outage that lasted a second; a window Google had more of (a page token left after
+    // the pages followed) is not said to be read.
+    if refused.is_empty() && whole_window {
+        if let Some(kept) = &kept {
+            if let Err(e) = pulled::write(kept, &pulled::with_pulled(windows, from, to, now)) {
+                tracing::warn!(error = %e, "could not keep which days were pulled");
+            }
+        }
+    }
+    if refused.is_empty() && !whole_window {
+        return Sync { attempted: true, stored, note: Some(format!("Google has more than the {} events that were read for these days, so some may be missing.", remote.len())) };
     }
 
     Sync {

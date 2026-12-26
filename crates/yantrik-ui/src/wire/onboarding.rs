@@ -55,6 +55,8 @@ const LOCAL_MODEL_DIR: &str = "/opt/yantrik/models/llm";
 const LOCAL_ENDPOINT: &str = "http://127.0.0.1:8341/v1";
 const THIS_COMPUTER: &str = "this-computer";
 /// Settings, and its Harnesses section (wire/harness.rs), where Add another mind goes.
+/// The first run's screen, which is also the chooser "Choose a mind" opens (#1989).
+const FIRST_RUN_SCREEN: i32 = 2;
 const SETTINGS_SCREEN: i32 = 7;
 const HARNESSES_SECTION: i32 = 8;
 
@@ -1185,6 +1187,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             ui.set_fr_chat(1);
             ui.set_fr_chat_outcome("".into());
             ui.set_fr_chat_failure("".into());
+            lock(&OFFERS_SAID).clear();
+            show_offers_left(&ui);
             hand_over_to_chat(&ui);
             tracing::info!("first run: done, chat opened for the first success");
         }
@@ -1387,6 +1391,19 @@ fn retry_pick(ui: &App) {
     });
 }
 
+/// "Choose a mind", the one button of the calm answer on a machine with no mind (#1989): the first run's "Who should do the
+/// thinking?", where "Not now" is still an answer and leads back to the desktop. Only the person's own press gets here (the line's
+/// button; `say_lane::wire`), and nothing is chosen for them.
+pub fn open_chooser(ui: &App) {
+    // The live system's screen 2 is the disk installer: there is no chooser to open, and the button is not offered (`chat.rs`).
+    if !yantrik_say::no_mind::button_offered(ui.get_onboard_installer_mode()) {
+        return;
+    }
+    ui.set_fr_step(2);
+    ui.set_current_screen(FIRST_RUN_SCREEN);
+    ui.invoke_navigate(FIRST_RUN_SCREEN);
+}
+
 // ── The first success, in the chat ─────────────────────────────────────────────────────────
 
 /// What the chat says when the first reply came from the desktop, not a model.
@@ -1415,6 +1432,19 @@ pub fn first_chat_asked(weak: &slint::Weak<App>, text: &str) {
     *lock(&FIRST_QUESTION) = text.to_string();
     ui.set_fr_chat_outcome("".into());
     ui.set_fr_chat_failure("".into());
+    // One of the first tasks said: the others stay there to press (#1989).
+    lock(&OFFERS_SAID).push(text.to_string());
+    show_offers_left(&ui);
+}
+
+/// What the person has said since the first run's chat opened, for which first tasks are left to offer.
+static OFFERS_SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The first tasks not yet done, on the chat (`yantrik_say::offers::left`, tested in the crate).
+fn show_offers_left(ui: &App) {
+    let said = lock(&OFFERS_SAID).clone();
+    let left: Vec<SharedString> = yantrik_say::offers::left(&crate::lens::FIRST_TASKS, &said).into_iter().map(SharedString::from).collect();
+    ui.set_fr_offers_left(ModelRc::new(VecModel::from(left)));
 }
 
 /// A chat turn ended: `Ok` only for a model's words. While the first run's chat is open, this
