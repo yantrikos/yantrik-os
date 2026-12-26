@@ -66,6 +66,26 @@ pub fn gives_the_day(app_id: &str, bin: &str, path: &Path, by_person: bool) -> O
 /// The reaper's word that `pid` exited.
 pub fn exited(pid: u32) {
     RUNNING.clear(pid);
+    ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| a.pid != pid);
+}
+
+/// A Resident with a pipe the shell started and has not seen exit: what a trip said somewhere else is written to (`go`).
+struct Attached {
+    pid: u32,
+    host: Arc<Mutex<Host>>,
+    to: Arc<Mutex<ChildStdin>>,
+}
+
+static ATTACHED: Mutex<Vec<Attached>> = Mutex::new(Vec::new());
+
+/// The person's words for a trip, while the Resident they are for is being started: in memory, for at most 15 s, given out once.
+/// Never a command line, a file or a log (`yantrik_resident_wire::going`, tested there).
+static GOING: Mutex<yantrik_resident_wire::going::Going> = Mutex::new(yantrik_resident_wire::going::Going::new());
+
+/// Seconds and milliseconds on a steady clock, for the rules of the wire crate (which have no clock of their own).
+fn since_start() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 /// The switch, Private mode and the lock, as the shell has them right now. Resident switched off is the lock: everything that
@@ -141,6 +161,67 @@ fn start_look(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, look: u64, t
     }
 }
 
+/// The calendar as a trip is looked for in it, 60 days back to 400 ahead, and whether it could not be read.
+fn calendar_for_trip() -> (Vec<yantrik_trip::Event>, bool) {
+    let today = Local::now().date_naive();
+    match crate::wire::today::fetch_between(today - chrono::Duration::days(60), today + chrono::Duration::days(400)) {
+        Ok(all) => (all.iter().map(|e| yantrik_trip::event_from(&e.title, e.location.as_deref().unwrap_or(""), &e.start, &e.end, e.is_all_day)).collect(), false),
+        Err(_) => (Vec::new(), true),
+    }
+}
+
+/// The calendar for the instant lane (`World::trip_events`): whole, or `None`.
+pub fn calendar_for_trips() -> Option<Vec<yantrik_trip::Event>> {
+    let (events, unread) = calendar_for_trip();
+    (!unread).then_some(events)
+}
+
+/// Whether Resident may be shown the person's day right now: switched on, and neither Private mode nor the lock is on
+/// (`World::resident_on`).
+pub fn may_show() -> bool {
+    current_guard() == Guard::Open
+}
+
+/// A trip said somewhere else than in Resident (the Ask field, a held key): Resident goes to it (#1985). The person's own words
+/// go on the Resident's pipe and nowhere else: never a command line, a file or a log. A Resident that is running is told and
+/// brought to the front; otherwise it is started (as the person's own launch is, with the pipe) and told as soon as its pipe is
+/// there, before the first day, so that its first picture is already on its way to the trip. `false` when nothing was done.
+pub fn go(said: &str) -> bool {
+    if current_guard() != Guard::Open {
+        return false;
+    }
+    let running = ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).last().map(|a| (a.host.clone(), a.to.clone()));
+    match running {
+        Some((host, to)) => {
+            if !tell(&host, &to, said) {
+                return false;
+            }
+            if !crate::windows::present_app("resident") {
+                tracing::debug!("Resident was told, and its window could not be brought forward");
+            }
+            true
+        }
+        None => {
+            GOING.lock().unwrap_or_else(|e| e.into_inner()).ask(since_start().as_secs(), said);
+            crate::wire::dock::spawn_app_in("resident", "yantrik-resident", &[], None);
+            true
+        }
+    }
+}
+
+/// Tell a Resident to go to the trip `said` names: one line on its pipe (the host's rules: Open only, one a second), then the trip
+/// is found as for any look. `false` when the host did not take it.
+fn tell(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, said: &str) -> bool {
+    let asked = host.lock().unwrap_or_else(|e| e.into_inner()).go(said, since_start().as_millis() as u64, current_guard());
+    match asked {
+        Asked::Look { look, text, looking } => {
+            start_look(host, to, look, text, looking);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// What was typed, found in the person's own calendar (60 days back to 400 ahead), notes and files (`yantrik_resident_wire::files`).
 /// The rules are `yantrik_trip` (tested there); this only reads. The paths of the files are kept to open them, never sent.
 fn find_for(text: &str) -> (yantrik_trip::Found, Vec<PathBuf>) {
@@ -150,10 +231,7 @@ fn find_for(text: &str) -> (yantrik_trip::Found, Vec<PathBuf>) {
     }
     let today = Local::now().date_naive();
     let day = yantrik_trip::date(i64::from(today.year()), i64::from(today.month()), i64::from(today.day()));
-    let (events, calendar_unread) = match crate::wire::today::fetch_between(today - chrono::Duration::days(60), today + chrono::Duration::days(400)) {
-        Ok(all) => (all.iter().map(|e| yantrik_trip::event_from(&e.title, e.location.as_deref().unwrap_or(""), &e.start, &e.end, e.is_all_day)).collect::<Vec<_>>(), false),
-        Err(_) => (Vec::new(), true),
-    };
+    let (events, calendar_unread) = calendar_for_trip();
     let (notes, notes_unread) = match yantrik_say::library::library(&crate::agenda_tick::notes_dir()) {
         Some(all) => (all.iter().map(|n| yantrik_trip::Note { title: n.title.clone(), text: yantrik_resident_wire::files::note_text(&n.path) }).collect::<Vec<_>>(), false),
         None => (Vec::new(), true),
@@ -175,6 +253,7 @@ pub fn attach(child: &mut Child) {
     RUNNING.set(child.id());
     let host = Arc::new(Mutex::new(Host::new()));
     let to = Arc::new(Mutex::new(to));
+    ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).push(Attached { pid: child.id(), host: host.clone(), to: to.clone() });
     let (answering, answering_to) = (host.clone(), to.clone());
     let _ = std::thread::Builder::new().name("yos-resident-answers".into()).spawn(move || {
         let began = Instant::now();
@@ -201,30 +280,37 @@ pub fn attach(child: &mut Child) {
         }
     });
     let started = Instant::now();
-    let _ = std::thread::Builder::new().name("yos-resident-day".into()).spawn(move || loop {
-        if !crate::wire::settings::resident_on() {
-            break;
+    let _ = std::thread::Builder::new().name("yos-resident-day".into()).spawn(move || {
+        // A trip that was said while this Resident was being started: told before the first day.
+        let waiting = GOING.lock().unwrap_or_else(|e| e.into_inner()).take(since_start().as_secs());
+        if let Some(said) = waiting {
+            tell(&host, &to, &said);
         }
-        let guard = current_guard();
-        let now = Local::now();
-        let minute = (now.hour() * 60 + now.minute()) as f32;
-        // The records are read only while the day may be shown: never under Private mode or over the lock screen.
-        let built: Built = match guard {
-            Guard::Open => build(&records(&now), minute, guard),
-            _ => build(&Records { events: Source::Read(vec![]), unread_events: 0, promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }, minute, guard),
-        };
-        // Reading the calendar can take seconds, and Private mode may have begun in them: the host looks again right
-        // before it hands over a line, and the line is written under the same hold on the host.
-        {
-            let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
-            h.set_reduce_motion(crate::wire::motion::read(&crate::wire::motion::state_path()));
-            let lines = h.offer_checked(started.elapsed().as_secs(), guard, &built, &shell::openable, &current_guard);
-            // A closed pipe is the app gone: this thread ends with it.
-            if !write_lines(&to, &lines) {
-                return;
+        loop {
+            if !crate::wire::settings::resident_on() {
+                break;
             }
+            let guard = current_guard();
+            let now = Local::now();
+            let minute = (now.hour() * 60 + now.minute()) as f32;
+            // The records are read only while the day may be shown: never under Private mode or over the lock screen.
+            let built: Built = match guard {
+                Guard::Open => build(&records(&now), minute, guard),
+                _ => build(&Records { events: Source::Read(vec![]), unread_events: 0, promises: Source::Read(vec![]), mail: Source::Read(vec![]), made: Source::Read(vec![]) }, minute, guard),
+            };
+            // Reading the calendar can take seconds, and Private mode may have begun in them: the host looks again right
+            // before it hands over a line, and the line is written under the same hold on the host.
+            {
+                let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
+                h.set_reduce_motion(crate::wire::motion::read(&crate::wire::motion::state_path()));
+                let lines = h.offer_checked(started.elapsed().as_secs(), guard, &built, &shell::openable, &current_guard);
+                // A closed pipe is the app gone: this thread ends with it.
+                if !write_lines(&to, &lines) {
+                    return;
+                }
+            }
+            std::thread::sleep(LOOK_EVERY);
         }
-        std::thread::sleep(LOOK_EVERY);
     });
 }
 

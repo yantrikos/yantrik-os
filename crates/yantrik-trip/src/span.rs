@@ -53,7 +53,7 @@ fn chosen(spans: &[(Day, Day)], now: Day) -> Option<(Day, Day)> {
 pub fn key_of(shown: &str) -> String {
     let words: Vec<&str> = shown.split_whitespace().collect();
     match words.split_last() {
-        Some((last, rest)) if !rest.is_empty() && fold_text(last) == "city" => rest.join(" "),
+        Some((last, rest)) if !rest.is_empty() && fold_text(last) == "city" && crate::names::SHORT_WITHOUT_CITY.contains(&fold_text(&rest.join(" ")).as_str()) => rest.join(" "),
         _ => shown.to_string(),
     }
 }
@@ -82,6 +82,8 @@ fn search(shown: &str, r: &Records, now: Day) -> (String, Vec<usize>, usize) {
         tries.push((short.clone(), true));
     }
     let mut past: Option<(String, Vec<usize>, usize)> = None;
+    // Events with no readable time that name it: said, but they cannot say which trip is coming, so they hide none.
+    let mut unread_before = 0;
     for (key, by_short) in &tries {
         let needles = needles_for(key, false);
         let has = |e: &Event| needles.iter().any(|n| names(e, n));
@@ -92,18 +94,37 @@ fn search(shown: &str, r: &Records, now: Day) -> (String, Vec<usize>, usize) {
             continue;
         }
         let coming = chosen(&groups(r.events, &named), now).is_some_and(|(_, to)| to >= now);
-        if coming || named.is_empty() {
-            return (key.clone(), named, unread);
+        if coming {
+            return (key.clone(), named, unread + unread_before);
         }
-        past.get_or_insert((key.clone(), named, unread));
+        if named.is_empty() {
+            unread_before += unread;
+        }
+        // A trip that is over is kept only until a spelling has one that is coming; one that could not be read gives way to a past one.
+        if past.as_ref().map_or(true, |p| p.1.is_empty() && !named.is_empty()) {
+            past = Some((key.clone(), named, unread));
+        }
     }
-    past.unwrap_or((short, Vec::new(), 0))
+    match past {
+        Some((key, named, unread)) => (key, named, unread.max(unread_before)),
+        None => (short, Vec::new(), 0),
+    }
+}
+
+/// The name as the first of the events that name it writes it, in its title or its location.
+fn written(key: &str, events: &[Event], named: &[usize]) -> Option<String> {
+    let needles = needles_for(key, false);
+    let mut order: Vec<usize> = named.to_vec();
+    order.sort_by_key(|i| events[*i].start);
+    order.iter().find_map(|i| needles.iter().find_map(|n| n.written(&events[*i].title).or_else(|| n.written(&events[*i].location))))
 }
 
 pub fn find(name: &str, r: &Records, now: Day) -> Found {
     let shown = tidy(name);
     let (key, named, unread) = search(&shown, r, now);
     let Some((from, to)) = chosen(&groups(r.events, &named), now) else { return no_dates(&shown, &key, r, unread) };
+    // The name is the calendar's own: "bangalore" typed small is "Bangalore" where the person's event writes it so.
+    let shown = written(&key, r.events, &named).map_or(shown, |w| tidy(&w));
     let inside: Vec<usize> = (0..r.events.len()).filter(|i| matches!((r.events[*i].start, r.events[*i].end), (Some(s), Some(e)) if s <= to && e >= from)).collect();
     // Whether something else of the person's names a whole-day title: a note, a file, a location, the trip's own title.
     let mut asked: HashMap<(String, usize), bool> = HashMap::new();

@@ -374,13 +374,14 @@ fn names_in_devanagari_match_whole() {
 }
 
 #[test]
-fn accents_are_folded_for_matching_and_kept_as_written() {
-    let events = [ev("Voo para Sao Paulo", "", d(2027, 2, 10), d(2027, 2, 10)), ev("Hotel", "Rua X, São Paulo", d(2027, 2, 10), d(2027, 2, 10))];
+fn accents_are_folded_for_matching_and_the_name_is_the_calendars_own() {
+    let events = [ev("Voo para São Paulo", "", d(2027, 2, 10), d(2027, 2, 10)), ev("Hotel", "Rua X, São Paulo", d(2027, 2, 10), d(2027, 2, 10))];
     let t = trip(run("the São Paulo trip", &events, &[], &[], now()));
     assert_eq!(t.name, "São Paulo");
     assert_eq!(t.places[0].name, "São Paulo");
+    // Typed without the accent: the large name is as the calendar writes it (#1985).
     let t = trip(run("the Sao Paulo trip", &events, &[], &[], now()));
-    assert_eq!(t.name, "Sao Paulo", "as the person wrote it");
+    assert_eq!(t.name, "São Paulo");
 }
 
 // ── things ──
@@ -915,14 +916,14 @@ fn washington_dc_with_dots_is_washington() {
 /// An event found by the short name alone needs a travel word, a whole day or a location: a call is no trip.
 #[test]
 fn a_call_that_has_the_short_name_is_no_trip() {
-    let call = ev("Call with Oklahoma office", "", d(2027, 1, 12), d(2027, 1, 12));
-    assert!(matches!(run("trip to Oklahoma City", &[call.clone()], &[], &[], now()), Found::NoDates(_)));
+    let call = ev("Call with New York office", "", d(2027, 1, 12), d(2027, 1, 12));
+    assert!(matches!(run("trip to New York City", &[call.clone()], &[], &[], now()), Found::NoDates(_)));
     for (event, what) in [
-        (whole("Oklahoma", d(2027, 1, 12), d(2027, 1, 14)), "a whole day"),
-        (ev("Dinner", "Oklahoma, USA", d(2027, 1, 12), d(2027, 1, 12)), "a location"),
-        (ev("Oklahoma flight", "", d(2027, 1, 12), d(2027, 1, 12)), "a travel word"),
+        (whole("New York", d(2027, 1, 12), d(2027, 1, 14)), "a whole day"),
+        (ev("Dinner", "New York, USA", d(2027, 1, 12), d(2027, 1, 12)), "a location"),
+        (ev("New York flight", "", d(2027, 1, 12), d(2027, 1, 12)), "a travel word"),
     ] {
-        assert!(matches!(run("trip to Oklahoma City", &[event], &[], &[], now()), Found::Trip(_)), "{what}");
+        assert!(matches!(run("trip to New York City", &[event], &[], &[], now()), Found::Trip(_)), "{what}");
     }
 }
 
@@ -957,4 +958,60 @@ fn a_message_that_has_a_trip_in_it_is_not_a_phrase() {
     ] {
         assert_eq!(phrase_name(said), None, "{said:?}");
     }
+}
+
+// ── #1985 part 3 of "say it from anywhere": names ──
+
+#[test]
+fn the_large_name_is_as_the_calendar_writes_it_and_not_as_it_was_typed() {
+    let events = [whole("Bangalore trip", d(2027, 1, 9), d(2027, 1, 12))];
+    for said in ["the bangalore trip", "the BANGALORE trip", "the Bangalore trip"] {
+        assert_eq!(trip(run(said, &events, &[], &[], now())).name, "Bangalore", "{said}");
+    }
+    // Found in a location, the name is the location's own.
+    let events = [whole("Stay", d(2027, 1, 9), d(2027, 1, 12)), ev("Dinner", "Karavalli, Mysore", d(2027, 1, 10), d(2027, 1, 10))];
+    assert_eq!(trip(run("trip to mysore", &events, &[], &[], now())).name, "Mysore");
+    // The other name of a city: the one the person's own event uses.
+    let events = [whole("Bengaluru trip", d(2027, 1, 9), d(2027, 1, 12))];
+    assert_eq!(trip(run("the bangalore trip", &events, &[], &[], now())).name, "Bengaluru");
+}
+
+#[test]
+fn york_does_not_take_new_york_and_new_york_is_still_new_york() {
+    let new_york = [whole("New York trip", d(2027, 1, 9), d(2027, 1, 12))];
+    assert!(matches!(run("trip to York", &new_york, &[], &[], now()), Found::NoDates(_)), "York is not New York");
+    let both = [whole("New York trip", d(2027, 1, 9), d(2027, 1, 12)), whole("York trip", d(2027, 3, 1), d(2027, 3, 3))];
+    let t = trip(run("trip to York", &both, &[], &[], now()));
+    assert_eq!((t.from, t.name.as_str()), (d(2027, 3, 1), "York"));
+    assert_eq!(trip(run("trip to New York", &both, &[], &[], now())).from, d(2027, 1, 9));
+    // Notes and files too: "New York food" is not about York.
+    let york = [whole("York trip", d(2027, 3, 1), d(2027, 3, 3))];
+    let t = trip(run("trip to York", &york, &[note("New York food", "x"), note("York walls", "x")], &[file("New_York_ticket.pdf")], now()));
+    assert_eq!(t.things.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["York walls"], "{:?}", t.things);
+}
+
+#[test]
+fn the_short_name_without_city_is_for_the_names_that_are_used_so_only() {
+    // Used so: New York City is New York.
+    let events = [whole("New York trip", d(2027, 1, 9), d(2027, 1, 12))];
+    assert_eq!(trip(run("trip to New York City", &events, &[], &[], now())).from, d(2027, 1, 9));
+    // Not used so: nobody's Oklahoma is Oklahoma City, and Salt Lake City is not Salt Lake.
+    let oklahoma = [whole("Oklahoma", d(2027, 1, 12), d(2027, 1, 14))];
+    assert!(matches!(run("trip to Oklahoma City", &oklahoma, &[], &[], now()), Found::NoDates(_)));
+    let salt = [whole("Salt Lake", d(2027, 1, 12), d(2027, 1, 14))];
+    assert!(matches!(run("trip to Salt Lake City", &salt, &[], &[], now()), Found::NoDates(_)));
+    let full = [whole("Oklahoma City trip", d(2027, 1, 12), d(2027, 1, 14))];
+    assert_eq!(trip(run("trip to Oklahoma City", &full, &[], &[], now())).from, d(2027, 1, 12));
+    // As places: "Oklahoma" and "Oklahoma City" are two, "New York" and "New York City" are one.
+    assert!(!names::same_place("Oklahoma", "Oklahoma City"));
+    assert!(names::same_place("New York", "New York City"));
+}
+
+#[test]
+fn an_event_that_could_not_be_read_does_not_hide_a_coming_trip() {
+    let unreadable = Event { title: "New York City dinner".into(), location: String::new(), start: None, end: None, all_day: false, long: false };
+    let events = [unreadable, whole("New York trip", d(2027, 1, 9), d(2027, 1, 12))];
+    let t = trip(run("trip to New York City", &events, &[], &[], now()));
+    assert_eq!(t.from, d(2027, 1, 9));
+    assert!(t.unread >= 1 && t.sentence.contains("could not be read"), "{}", t.sentence);
 }

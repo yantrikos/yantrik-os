@@ -88,6 +88,9 @@ pub enum Heard {
     Closed,
     /// The shell has heard what the person typed and is looking, for look number so-and-so (#1985).
     Looking(u64),
+    /// The person said a trip somewhere else than in the app: the light lets go at once, for this look (#1985). The words are what
+    /// was said, at most 200 characters; the app keeps them nowhere.
+    Go { look: u64, text: String },
     /// What was typed is a trip.
     Trip(TripShown),
     /// What was typed is not one the records have: a sentence, and what to open.
@@ -184,6 +187,9 @@ impl<R: Read> Reader<R> {
                 }
             }
             "river" if !line.is_bare() => Heard::Dropped(Dropped::Shape),
+            "go" if line.look.is_none() || line.text.as_ref().map_or(true, |t| t.trim().is_empty() || t.chars().count() > crate::host::LOOK_CHARS) || !line.is_bare_but_look_and_text() => Heard::Dropped(Dropped::Shape),
+            "go" if self.private => Heard::Dropped(Dropped::AfterPrivate),
+            "go" => Heard::Go { look: line.look.unwrap_or(0), text: line.text.unwrap_or_default() },
             "looking" if !line.is_bare_but_look() || line.look.is_none() => Heard::Dropped(Dropped::Shape),
             "looking" if self.private => Heard::Dropped(Dropped::AfterPrivate),
             "looking" => Heard::Looking(line.look.unwrap_or(0)),

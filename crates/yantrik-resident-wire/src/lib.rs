@@ -10,6 +10,7 @@
 //! Neither opens a file, a socket or a window, so every rule is tested here.
 
 pub mod files;
+pub mod going;
 pub mod host;
 pub mod lines;
 pub mod reader;

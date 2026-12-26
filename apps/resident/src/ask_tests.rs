@@ -588,3 +588,136 @@ fn enter_on_a_trip_opens_the_lantern_where_the_picture_put_it() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("trip 7 "), "{said:?}");
 }
+
+// ── #1985: a trip said from anywhere: the shell says "go" ──
+
+const GO: u64 = (1 << 32) + 1;
+
+fn frame() -> Frame {
+    Frame {
+        seq: 1,
+        day: Day { now: 600.0, flow: [0.3; 96], moments: vec![Moment { at: 540.0, kind: Kind::Meeting, waits: false }] },
+        lines: vec!["Standup.".into()],
+        names: vec!["Standup".into()],
+        ends: vec![None],
+        carried: vec![false],
+        more: vec![String::new()],
+        opens: vec![0],
+        unreadable: vec![],
+        summary: String::new(),
+        reduce_motion: false,
+        openable: vec![true],
+    }
+}
+
+fn went(look: u64) -> Heard {
+    Heard::Go { look, text: "the Bangalore trip".into() }
+}
+
+/// A Resident that has just been started: the pipe is there, nothing is drawn, and the shell says go and then the day.
+fn opened_for_a_trip() -> (Model, Sent) {
+    let sent: Sent = Arc::new(Mutex::new(Vec::new()));
+    let out = sent.clone();
+    let mut m = Model::new(Link::Waiting, Arc::new(move |l: String| out.lock().unwrap().push(l)));
+    m.set_size(320, 200);
+    m.set_clock(Arc::new(|| NOW.with(|n| n.get())));
+    m.heard(went(GO));
+    m.heard(Heard::Day(frame()));
+    (m, sent)
+}
+
+#[test]
+fn a_window_opened_for_a_trip_never_shows_today_s_river_first() {
+    let (mut m, sent) = opened_for_a_trip();
+    assert!(m.looking() && m.flying(), "the light is letting go from the first picture");
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        m.draw();
+        shown.push(m.scene().is_river());
+        m.advance(1.0 / 24.0);
+    }
+    assert!(shown.iter().all(|river| !river), "no picture is the river: {shown:?}");
+    assert!(sent.lock().unwrap().is_empty(), "nothing is typed twice, and nothing is asked of the shell: it is already looking");
+}
+
+#[test]
+fn from_the_go_to_the_names_is_one_movement_of_under_two_seconds() {
+    let (mut m, _) = opened_for_a_trip();
+    m.draw();
+    m.heard(Heard::Trip(TripShown { look: GO, ..trip() }));
+    let (mut spent, mut rivers) = (0.0, 0);
+    while (m.flying() || m.looking()) && spent < 5.0 {
+        m.advance(1.0 / 24.0);
+        m.draw();
+        rivers += m.scene().is_river() as u32;
+        spent += 1.0 / 24.0;
+    }
+    assert!(m.labels().iter().any(|l| l.name.starts_with("Bangalore")), "the names came: {:?}", m.labels().iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert!(spent <= 1.8, "{spent} s from the answer to the names");
+    assert_eq!(rivers, 0);
+    assert_eq!(m.words().time, "Bangalore");
+}
+
+#[test]
+fn a_late_answer_is_met_by_the_gathering_and_then_the_trip_comes_in_one_point_six_seconds() {
+    let (mut m, _) = opened_for_a_trip();
+    for _ in 0..30 {
+        m.advance(1.0 / 24.0);
+        m.draw();
+    }
+    assert!(m.looking(), "still looking");
+    m.heard(Heard::Trip(TripShown { look: GO, ..trip() }));
+    let spent = settle(&mut m, 5.0);
+    assert!(spent <= 1.9, "{spent}");
+    assert!(m.scene().land() > 0.0 && !m.looking());
+}
+
+#[test]
+fn a_running_resident_lets_go_at_once_and_takes_the_answer_at_once() {
+    let (mut m, sent) = live();
+    m.heard(went(GO));
+    assert!(m.looking() && m.flying(), "the river lets go as soon as the shell says go");
+    m.heard(Heard::Trip(TripShown { look: GO, ..trip() }));
+    m.advance(0.05);
+    m.draw();
+    assert!(m.scene().land() > 0.0, "no 1.2 s wait for a trip nobody was looking at the light for");
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_go_after_private_mode_or_with_the_pipe_never_opened_does_nothing() {
+    let (mut m, _) = live();
+    m.heard(Heard::Private);
+    m.heard(went(GO));
+    assert!(!m.looking() && !m.flying());
+    let mut none = Model::new(Link::NoPipe, Arc::new(|_| {}));
+    none.heard(went(GO));
+    assert!(!none.looking());
+}
+
+#[test]
+fn a_go_puts_away_what_was_typed_and_a_newer_go_replaces_it_and_esc_goes_home() {
+    let (mut m, _) = live();
+    m.text("b");
+    assert!(m.typing());
+    m.heard(went(GO));
+    assert!(!m.typing(), "the line the person was typing in is put away: it was for something else");
+    m.heard(went(GO + 1));
+    m.heard(Heard::Trip(TripShown { look: GO, ..trip() }));
+    settle(&mut m, 1.0);
+    assert!(m.looking(), "an answer for the go that was replaced is not taken");
+    assert_eq!(m.key("escape", false), Keyed::Handled);
+    settle(&mut m, 5.0);
+    assert!(m.scene().is_river() && !m.looking());
+}
+
+#[test]
+fn with_reduce_motion_the_way_in_is_one_cross_fade() {
+    let (mut m, _) = live();
+    m.heard(Heard::Day(Frame { seq: 2, reduce_motion: true, ..frame() }));
+    m.heard(went(GO));
+    m.heard(Heard::Trip(TripShown { look: GO, ..trip() }));
+    let spent = settle(&mut m, 5.0);
+    assert!(spent <= 0.5, "{spent}");
+    assert!(m.scene().land() > 0.0);
+}

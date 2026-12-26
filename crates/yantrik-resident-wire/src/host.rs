@@ -26,6 +26,15 @@ impl Handed {
 pub fn looking(look: u64) -> String {
     encode(&Line { v: VERSION, say: "looking".into(), look: Some(look), ..Line::default() })
 }
+/// The numbers of the looks the shell starts itself (a trip said from anywhere) begin here: apart from the ones the app asks for.
+pub const GO_LOOKS_FROM: u64 = 1 << 32;
+
+/// The shell was told a trip in the person's own words, and the Resident is to go to it (#1985): the person's words ride on this
+/// one line, on the pipe and nowhere else, and the app lets the light go at once. Nothing else rides on it.
+pub fn go_line(look: u64, text: &str) -> String {
+    encode(&Line { v: VERSION, say: "go".into(), look: Some(look), text: Some(text.to_string()), ..Line::default() })
+}
+
 /// The shell put the trip away: the picture goes home. Nothing rides on it either.
 pub const RIVER: &str = r#"{"v":1,"say":"river"}"#;
 
@@ -140,6 +149,9 @@ pub struct Host {
     current_look: Option<u64>,
     /// When the numbers to open came in (ms): at most [`OPENS_PER_SECOND`] in a second.
     opened: VecDeque<u64>,
+    /// The last time the shell sent the app to a trip (ms), and the number of the last go.
+    went: Option<u64>,
+    goes: u64,
 }
 
 impl Default for Host {
@@ -150,7 +162,7 @@ impl Default for Host {
 
 impl Host {
     pub fn new() -> Host {
-        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, told_private: false, handed: VecDeque::new(), trip: None, trip_seq: 0, looked: None, current_look: None, opened: VecDeque::new() }
+        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, told_private: false, handed: VecDeque::new(), trip: None, trip_seq: 0, looked: None, current_look: None, opened: VecDeque::new(), went: None, goes: 0 }
     }
 
     /// The line with content to write now (the day, or the one that says Private mode is on), or `None`: the last of
@@ -254,6 +266,22 @@ impl Host {
         self.handed.clear();
         self.mode = None;
         self.last_body.clear();
+    }
+
+    /// The person said a trip somewhere else than in the app (the Ask field, a held key): the app is to go to it. Taken only when
+    /// `guard` is Open, for one line of at most [`LOOK_CHARS`] characters, at most once a second. It is a look like the ones the app
+    /// asks for, with a number of its own: it replaces the look before it, and what the shell finds for it is written for it. The
+    /// line to write is in `looking`; the caller finds the trip as for any look.
+    pub fn go(&mut self, text: &str, now_ms: u64, guard: Guard) -> Asked {
+        let text = text.trim();
+        if guard != Guard::Open || text.is_empty() || text.chars().count() > LOOK_CHARS || text.contains(|c: char| c.is_control()) || self.went.is_some_and(|t| now_ms.saturating_sub(t) < LOOK_EVERY_MS) {
+            return Asked::Nothing;
+        }
+        self.went = Some(now_ms);
+        self.goes += 1;
+        let look = GO_LOOKS_FROM + self.goes;
+        self.current_look = Some(look);
+        Asked::Look { look, text: text.to_string(), looking: go_line(look, text) }
     }
 
     /// What a line the app wrote on its standard output asks. Nothing is taken unless `guard` is Open (Private mode, the lock and

@@ -294,6 +294,15 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                 let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: a_mind_can_think().then(|| own_words.to_string()), opens: None });
             }
         }
+        // A trip said (#1985), typed or with a held key: Resident goes to it, with the person's own words on its pipe and nowhere
+        // else (never a command line, a file or a log). Nothing is sent to a mind. What the line says is the trip's name.
+        Verdict::Trip { said, line } => {
+            if claim.act() {
+                let said_back = if crate::resident_host::go(&said) { line } else { "Resident could not be opened just now.".to_string() };
+                let text = lane::line(&lane::Outcome::Done { said: said_back, made: None });
+                let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: None, opens: None });
+            }
+        }
         // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
         Verdict::Confirm(offer) => {
             if claim.act() {
@@ -653,6 +662,16 @@ impl World for ShellWorld {
 
     fn volume_line_before(&self) -> bool {
         self.talk.volume_line
+    }
+
+    /// Resident switched on, and neither Private mode nor the lock (#1985).
+    fn resident_on(&self) -> bool {
+        crate::resident_host::may_show()
+    }
+
+    /// The calendar a trip is looked for in: 60 days back to 400 ahead (read only for a sentence that is only a trip said).
+    fn trip_events(&self) -> Option<Vec<yantrik_trip::Event>> {
+        crate::resident_host::calendar_for_trips()
     }
 
     fn volume(&self) -> Option<i64> {

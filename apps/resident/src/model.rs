@@ -67,6 +67,8 @@ struct Looking {
     look: u64,
     since: f32,
     answer: Option<Answer>,
+    /// The shell sent the light (a trip said somewhere else): the person is not watching it let go, so the answer is taken at once.
+    sent: bool,
 }
 
 enum Answer {
@@ -351,6 +353,8 @@ impl Model {
                 self.awaiting_live = true;
             }
             Heard::Looking(_) => {}
+            Heard::Go { .. } if self.awaiting_live || self.own_private || self.link == Link::NoPipe => {}
+            Heard::Go { look, .. } => self.sent_to_a_trip(look),
             Heard::Trip(_) | Heard::Nothing(_) if self.awaiting_live || self.own_private => {}
             Heard::Trip(t) => self.answered(t.look, Answer::Trip(t)),
             Heard::Nothing(n) => self.answered(n.look, Answer::Nothing(n)),
