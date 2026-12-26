@@ -733,7 +733,9 @@ fn install_to_target(
     if let Err(e) = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n") {
         tracing::warn!(error = %e, "Installer: the disk is not marked; with the disc left in, the installer starts again");
     }
-    progress(100, "Installation complete!");
+    // Not 100: `release` writes everything to the disk after this, which on a slow one takes longer than the Installed screen
+    // counts down to the restart, and what the person has to read comes with the 100 (the caller sets the two together).
+    progress(99, "Writing everything to the disk...");
     // How it starts, beside macOS or another system's boot loader, is something to read too.
     let notes: Vec<String> = ownership_note.into_iter().chain(boot_note).collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))

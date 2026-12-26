@@ -87,7 +87,12 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
     assert!(orange(&on, 5, 5) && orange(&on, W - 5, 5) && orange(&on, 5, H - 5) && orange(&on, W - 5, H - 5), "the light covers the window");
     // Light off: what it was, no picture.
     assert!(share_orange(&draw(4, false)) < 0.001, "no light when it is off");
-    // The Installed screen with the light on: the picture is behind, and the controls are on top of it near the bottom.
+    // The Installed screen with the light on: the picture is behind, and the controls are on top of it near the bottom. Its words
+    // wait for the title to pass.
+    draw(5, true);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    draw(5, true);
+    std::thread::sleep(std::time::Duration::from_millis(300));
     let done = draw(5, true);
     assert!(share_orange(&done) > 0.5, "the light is behind the Installed screen");
     let bottom_not_light = (H * 3 / 4..H).any(|y| (0..W).any(|x| !orange(&done, x, y)));
@@ -311,7 +316,8 @@ fn nothing_is_written_across_the_title_while_it_glides() {
             });
             let find = |id: &str| ElementHandle::find_by_element_id(&probe, id).next();
             let title = find("InstallLight::titles").expect("the title");
-            let end = title.absolute_position().y + title.size().height;
+            // The first of its two lines: the second is empty when the install is done.
+            let end = title.absolute_position().y + title.size().height / 2.0;
             ["advice", "note", "count"]
                 .into_iter()
                 .filter_map(|id| find(&format!("InstallerScreen::{id}")).map(|e| (id, e.computed_opacity(), end - e.absolute_position().y)))
