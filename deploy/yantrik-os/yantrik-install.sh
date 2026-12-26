@@ -555,7 +555,11 @@ fi
 ok "GRUB installed$($IS_EFI && echo ' (EFI)')"
 
 # ── 16. Regenerate initramfs (without live-boot hooks) ──
-chroot "$M" update-initramfs -u 2>/dev/null || true
+# A failed image is the install's failure (the disk would not start), said plainly; the detail is above it.
+if ! chroot "$M" update-initramfs -u; then
+    echo -e "${R}The new system could not be made ready to start, so the install did not finish. Try the install again.${N}" >&2
+    exit 1
+fi
 
 # ── 17. Cleanup ──
 umount "$M/sys" "$M/proc" "$M/dev" 2>/dev/null || true

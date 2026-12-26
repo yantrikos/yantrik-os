@@ -693,11 +693,15 @@ fn install_to_target(
     // encrypted. There a failure is the install's failure, and so is an image that came out
     // without the unlock: the machine would stop at boot with nothing asking for the passphrase.
     progress(93, "Preparing the system to start...");
+    // Without encryption it is just as much the install's failure: an image that did not come out leaves a disk that does not start,
+    // and the person is told so now, in plain words, not at the first boot (the detail is for the log).
+    let args: &[&str] = if layout.encrypted() { &["update-initramfs", "-u", "-k", "all"] } else { &["update-initramfs", "-u"] };
+    chroot_cmd(mount_dir, args).map_err(|why| {
+        tracing::error!(%why, "Installer: update-initramfs failed");
+        installer_disk::INITRAMFS_FAILED.to_string()
+    })?;
     if layout.encrypted() {
-        chroot_cmd(mount_dir, &["update-initramfs", "-u", "-k", "all"])?;
         installer_disk::verify_initramfs(mount_dir)?;
-    } else {
-        let _ = chroot_cmd(mount_dir, &["update-initramfs", "-u"]);
     }
 
     progress(100, "Installation complete!");
