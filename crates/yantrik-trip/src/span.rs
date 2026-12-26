@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::names::{fold_text, has_trip_word, tidy, Needle, Text};
+use crate::names::{fold_text, has_trip_word, place_key, same_place, tidy, Needle, Text};
 use crate::{places, things, words, Day, Event, Found, Kind, Records, Thing, Trip, Without, GAP_DAYS, MOST_PLACES, PAST_DAYS};
 
 fn names(e: &Event, n: &Needle) -> bool {
@@ -62,7 +62,7 @@ pub fn key_of(shown: &str) -> String {
 fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> usize {
     let mut seen: Vec<String> = Vec::new();
     for n in names {
-        let f = fold_text(n);
+        let f = place_key(n);
         if !seen.contains(&f) {
             seen.push(f);
         }
@@ -70,12 +70,29 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> usize {
     seen.len()
 }
 
+/// The events that name the trip: the full name first ("Oklahoma City"), and the short one ("Oklahoma") only when nothing has the full:
+/// "Call with Oklahoma office" is not the trip, nor is "New Mexico hike" a Mexico City one. With nothing at either, the short name is what
+/// is looked for in notes and files, as it always was. Gives the name looked for, the events that have it and the ones with no readable time.
+fn search(shown: &str, r: &Records) -> (String, Vec<usize>, usize) {
+    let short = key_of(shown);
+    let mut tries = vec![shown.to_string()];
+    if short != shown {
+        tries.push(short.clone());
+    }
+    for key in &tries {
+        let needle = Needle::new(key);
+        let named: Vec<usize> = (0..r.events.len()).filter(|i| r.events[*i].start.is_some() && names(&r.events[*i], &needle)).collect();
+        let unread = r.events.iter().filter(|e| e.start.is_none() && names(e, &needle)).count();
+        if !named.is_empty() || unread > 0 {
+            return (key.clone(), named, unread);
+        }
+    }
+    (short, Vec::new(), 0)
+}
+
 pub fn find(name: &str, r: &Records, now: Day) -> Found {
     let shown = tidy(name);
-    let key = key_of(&shown);
-    let needle = Needle::new(&key);
-    let named: Vec<usize> = (0..r.events.len()).filter(|i| r.events[*i].start.is_some() && names(&r.events[*i], &needle)).collect();
-    let unread = r.events.iter().filter(|e| e.start.is_none() && names(e, &needle)).count();
+    let (key, named, unread) = search(&shown, r);
     let Some((from, to)) = chosen(&groups(r.events, &named), now) else { return no_dates(&shown, &key, r, unread) };
     let inside: Vec<usize> = (0..r.events.len()).filter(|i| matches!((r.events[*i].start, r.events[*i].end), (Some(s), Some(e)) if s <= to && e >= from)).collect();
     // Whether something else of the person's names a whole-day title: a note, a file, a location, the trip's own title.
@@ -104,8 +121,8 @@ pub fn find(name: &str, r: &Records, now: Day) -> Found {
     // Which places nothing names, by what a title or a name says: the things found, drawn or not.
     let mut lacking: Vec<String> = Vec::new();
     for p in &all {
-        let by_name = |h: &things::Hit| things::names_place(h, &p.name) || (fold_text(&p.name) == fold_text(&shown) && things::names_place(h, &key));
-        if !found.iter().any(by_name) && !lacking.iter().any(|n| fold_text(n) == fold_text(&p.name)) {
+        let by_name = |h: &things::Hit| things::names_place(h, &p.name) || (same_place(&p.name, &shown) && things::names_place(h, &key));
+        if !found.iter().any(by_name) && !lacking.iter().any(|n| same_place(n, &p.name)) {
             lacking.push(p.name.clone());
         }
     }

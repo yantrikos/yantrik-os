@@ -1,7 +1,7 @@
 //! The notes and files that name a trip, and the moment each has on the way.
 
 use crate::dates::named_days;
-use crate::names::{fold_text, has_trip_word, tidy, Needle, Text};
+use crate::names::{fold_text, has_trip_word, same_place, tidy, Needle, Text};
 use crate::{Day, Event, File, Kind, Note, Of, Place, Thing, MOST_AT_A_PLACE, MOST_THINGS};
 
 /// A note or file that names the trip: how strongly, and its name as it is shown.
@@ -60,7 +60,8 @@ pub fn hits(trip: &str, places: &[&str], notes: &[Note], files: &[File]) -> Vec<
     out
 }
 
-/// Whether a hit names `place`: its title does, or its text does twice (as for the trip itself). A place that is also a word
+/// Whether a hit names `place`: its title does, or its text does. The hit is found already (its text names the trip and its places twice in
+/// all), so one mention of this place is enough for it to count here. A place that is also a word
 /// (Nice) is named only in a piece about travel.
 pub fn names_place(h: &Hit, place: &str) -> bool {
     let n = Needle::new(place);
@@ -68,7 +69,7 @@ pub fn names_place(h: &Hit, place: &str) -> bool {
     if n.ambiguous() && !travel {
         return false;
     }
-    n.count(&h.title) > 0 || n.count_in(&h.body) >= 2
+    n.count(&h.title) > 0 || n.count_in(&h.body) >= 1
 }
 
 /// Where a hit hangs, in the picture: the stop of `places` and the day. The event or date it names; else the place it names
@@ -91,7 +92,7 @@ fn hang(h: &Hit, trip: &str, key: &str, titles: &Titles, places: &[Place], from:
     if let Some(day) = named_days(&text, from, to).into_iter().min() {
         return (stop_on(day, None), day);
     }
-    let same = |p: &Place, name: &str| fold_text(&p.name) == fold_text(name);
+    let same = |p: &Place, name: &str| same_place(&p.name, name);
     for (k, p) in places.iter().enumerate().filter(|(_, p)| !p.home && !same(p, trip) && !same(p, key)) {
         let n = Needle::new(&p.name);
         if n.count(&h.title) > 0 || n.count_in(&h.body) > 0 {

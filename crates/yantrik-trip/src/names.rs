@@ -189,3 +189,22 @@ pub fn tidy(s: &str) -> String {
     let words: Vec<&str> = one.split_whitespace().collect();
     words.join(" ").chars().take(40).collect::<String>().trim().to_string()
 }
+
+/// Cities that have an old name and a new one, each group one place, the first of each its key.
+const SAME_CITY: &[&[&str]] = &[&["bangalore", "bengaluru"], &["mumbai", "bombay"], &["chennai", "madras"], &["kolkata", "calcutta"], &["mysore", "mysuru"]];
+
+/// What a place is called to tell places apart: whole words, any case, accents folded; "New York City" is "New York"; the old and
+/// the new name of a city are one (Bangalore and Bengaluru). Only for comparing: a place is shown as the person's own event writes it.
+pub fn place_key(name: &str) -> String {
+    let one = fold_text(name).split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = match one.strip_suffix(" city") {
+        Some(rest) if !rest.is_empty() => rest.to_string(),
+        _ => one,
+    };
+    SAME_CITY.iter().find(|group| group.contains(&one.as_str())).map_or(one, |group| group[0].to_string())
+}
+
+/// Whether two names are one place.
+pub fn same_place(a: &str, b: &str) -> bool {
+    place_key(a) == place_key(b)
+}

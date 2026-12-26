@@ -24,13 +24,20 @@ impl<J> Default for Slot<J> {
 
 /// A look is offered. It replaces one that is waiting. `true` when no worker is running: the caller starts one.
 pub fn offer<J>(slot: &Mutex<Slot<J>>, job: J) -> bool {
-    let _ = (slot, job);
-    false
+    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    s.pending = Some(job);
+    if s.running {
+        return false;
+    }
+    s.running = true;
+    true
 }
 
 /// The caller could not start the worker it was told to: nothing runs, and nothing waits.
 pub fn not_started<J>(slot: &Mutex<Slot<J>>) {
-    let _ = slot;
+    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    s.running = false;
+    s.pending = None;
 }
 
 /// The worker's side. It takes looks until none waits; if it ends any other way (a panic), dropping it says nobody runs.
@@ -46,9 +53,23 @@ impl<'a, J> Worker<'a, J> {
 
     /// The next look, or `None` when none waits (then nobody runs, in the same hold, so a look offered a moment later starts a worker).
     pub fn take(&mut self) -> Option<J> {
-        let _ = &self.slot;
-        self.ended = true;
-        None
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let job = s.pending.take();
+        if job.is_none() {
+            s.running = false;
+            self.ended = true;
+        }
+        job
+    }
+}
+
+impl<J> Drop for Worker<'_, J> {
+    /// Ended any way but by finding nothing more (a panic): nobody runs. A worker that ended properly has said so already, and a
+    /// worker started since is not undone.
+    fn drop(&mut self) {
+        if !self.ended {
+            self.slot.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+        }
     }
 }
 

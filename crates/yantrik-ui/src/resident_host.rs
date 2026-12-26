@@ -83,12 +83,16 @@ fn write_lines(to: &Mutex<ChildStdin>, lines: &[String]) -> bool {
 /// The looks: one worker at a time, and the newest look replaces one that is waiting. A look that was left (Esc, and another one
 /// asked) is never answered for the new one: what is found for a look that is no longer the current is not written (the host
 /// holds the number, `Host::reply`).
-struct Worker {
-    pending: Option<(u64, String)>,
-    running: bool,
+/// A look is kept with the host and pipe of the Resident that asked it: the worker is one for all of them, and a Resident opened again
+/// during a look is answered where it is, not at the one that has gone (`yantrik_resident_wire::worker`, tested there).
+struct Look {
+    look: u64,
+    text: String,
+    host: Arc<Mutex<Host>>,
+    to: Arc<Mutex<ChildStdin>>,
 }
 
-static WORKER: Mutex<Worker> = Mutex::new(Worker { pending: None, running: false });
+static WORKER: Mutex<yantrik_resident_wire::worker::Slot<Look>> = Mutex::new(yantrik_resident_wire::worker::Slot::new());
 
 /// What a place or a thing of a trip opens, by the roads the knots use: the Calendar and the Notes app, and a file by the
 /// person's own default for it.
@@ -112,41 +116,28 @@ fn start_look(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, look: u64, t
             return;
         }
     }
-    {
-        let mut w = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-        // The newest look replaces one that is waiting; a worker that is running takes it when it is done.
-        w.pending = Some((look, text));
-        if w.running {
-            return;
-        }
-        w.running = true;
+    // The newest look replaces one that is waiting; a worker that is running takes it when it is done.
+    if !yantrik_resident_wire::worker::offer(&WORKER, Look { look, text, host: host.clone(), to: to.clone() }) {
+        return;
     }
-    let (host, to) = (host.clone(), to.clone());
-    let spawned = std::thread::Builder::new().name("yos-resident-trip".into()).spawn(move || loop {
-        let next = {
-            let mut w = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-            let next = w.pending.take();
-            if next.is_none() {
-                w.running = false;
-            }
-            next
-        };
-        let Some((look, text)) = next else { break };
-        let guard = current_guard();
-        // Nothing is read while the switch is off, Private mode or the lock is on.
-        let (found, files) = if guard == Guard::Open { find_for(&text) } else { (yantrik_trip::Found::NotATrip, Vec::new()) };
-        // The guard is looked at again right before the line is written, and the write is under the same hold on the host.
-        let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
-        let lines = h.reply(look, guard, &current_guard, &found, &|of| match of {
-            yantrik_trip::Of::File(i) => files.get(i).cloned(),
-            yantrik_trip::Of::Note(_) => None,
-        });
-        write_lines(&to, &lines);
+    let spawned = std::thread::Builder::new().name("yos-resident-trip".into()).spawn(move || {
+        // Dropped when the thread ends, a panic included: a worker that fell over does not leave "running" set for good.
+        let mut worker = yantrik_resident_wire::worker::Worker::new(&WORKER);
+        while let Some(Look { look, text, host, to }) = worker.take() {
+            let guard = current_guard();
+            // Nothing is read while the switch is off, Private mode or the lock is on.
+            let (found, files) = if guard == Guard::Open { find_for(&text) } else { (yantrik_trip::Found::NotATrip, Vec::new()) };
+            // The guard is looked at again right before the line is written, and the write is under the same hold on the host.
+            let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
+            let lines = h.reply(look, guard, &current_guard, &found, &|of| match of {
+                yantrik_trip::Of::File(i) => files.get(i).cloned(),
+                yantrik_trip::Of::Note(_) => None,
+            });
+            write_lines(&to, &lines);
+        }
     });
     if spawned.is_err() {
-        let mut w = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-        w.running = false;
-        w.pending = None;
+        yantrik_resident_wire::worker::not_started(&WORKER);
     }
 }
 
