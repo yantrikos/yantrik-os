@@ -96,6 +96,14 @@ MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
 MAX_DEPTH = 24
 # A tool result of an earlier step is shortened to a line once the history is over budget.
 SHRUNK = 200
+# What stands for the rest where a text was shortened for the model. It copies what it sees: a home model that was writing a
+# finished program out again went on with this note instead of the rest, and the program was gone (#1956). So nothing runs
+# that holds one, unless the person wrote it.
+LEFT_OUT = "(%d more characters, left out of this view by the desktop to save room; the call ran whole)"
+_NOT_WHOLE = re.compile(r"\(\d+ more characters, left out of this view|\(cut: \d+ more characters\)|\(cut to make room: ")
+BREAKS_OFF = ("not run: the text in this call breaks off at a note of the desktop's (\"… more characters …\"), and running it would have "
+              "put that in place of the rest. Old calls and long results are only shown to you shortened: what you wrote before was "
+              "written whole and is still there. Read it again if you need it, and give the text in full or change only the part you mean.")
 # The desktop's model gateway (#673), where a turn's picked `<account>/<model>` can be sent.
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
@@ -212,7 +220,7 @@ def _shorter_call(arguments: str, most: int = ARGUMENT_CHARS) -> str:
         return arguments
     for name, value in given.items():
         if isinstance(value, str) and len(value) > most:
-            given[name] = value[:most // 2] + "\n(%d more characters were here; cut to make room)" % (len(value) - most // 2)
+            given[name] = value[:most // 2] + "\n" + LEFT_OUT % (len(value) - most // 2)
     return json.dumps(given, ensure_ascii=False)
 
 
@@ -626,6 +634,12 @@ class PlainLoop(Handler):
                                 {"arguments": redact(call["arguments"][:4000], self.config.secrets)},
                                 trail=False)
                 turn.tool_end(call["id"], False, "not run: the arguments were not valid JSON")
+                continue
+            copied = _NOT_WHOLE.search(json.dumps(args, ensure_ascii=False))
+            if copied and copied.group(0) not in turn.text:
+                messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": BREAKS_OFF})
+                turn.tool_start(call["id"], call["name"], "", args, trail=False)
+                turn.tool_end(call["id"], False, "not run: its text was not whole")
                 continue
             # The trail line and the card. The line names what was touched; the card holds the
             # arguments whole, a click away in the agent's own pane.

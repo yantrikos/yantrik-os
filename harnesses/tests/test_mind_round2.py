@@ -876,6 +876,23 @@ class Thrift(OwnThoughts):
         for as_it_is in ("{}", "not json " * 200, json.dumps(["x" * 900]), json.dumps({"command": "ls"})):
             self.assertEqual(plain_loop._shorter_call(as_it_is), as_it_is)
 
+    def test_a_shortened_text_is_never_written_over_the_whole_one(self):
+        shown = json.loads(plain_loop._shorter_call(json.dumps({"text": "a line of the report\n" * 90})))["text"]
+        read = capped("read_text", "a line of the report\n" * 9000)
+        for text in (shown, read, "(cut to make room: 900 characters of an earlier result)"):
+            opener, loop = self.make([call_frames("read_page", {"text": text}), text_frames("done")])
+            turn, recorder = recording_turn("make the report longer")
+            loop.answer(turn)
+            self.assertEqual(loop.tools.calls, [], text[-90:])
+            self.assertEqual(opener.requests[1]["messages"][-1]["content"], plain_loop.BREAKS_OFF)
+            self.assertIn("not run: its text was not whole", repr(vars(recorder)))
+
+    def test_the_person_may_write_such_a_note_themselves(self):
+        note = plain_loop.LEFT_OUT % 12
+        loop = self.make([call_frames("read_page", {"text": note}), text_frames("done")])[1]
+        loop.answer(recording_turn("Find the file that says " + note)[0])
+        self.assertEqual(len(loop.tools.calls), 1)
+
     def test_old_steps_leave_their_gist_and_the_newest_stays_whole(self):
         loop = self.make([])[1]
         no = "REFUSED: " + "the desktop declined " * 40
