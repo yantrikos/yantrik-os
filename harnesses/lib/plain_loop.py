@@ -22,11 +22,13 @@ import re
 import socket as _socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import diligence
 from yantrik_harness import Handler, Turn, summary_line, tool_target
 
 # Roughly 60k characters of history, ~15k tokens, before old turns start being dropped. A cheap
@@ -254,6 +256,19 @@ def _tokens(value: Any) -> Optional[int]:
 
 
 
+class Aside:
+    """A turn for work beside the answer: the steps are shown as ever, the words go with the thinking."""
+
+    def __init__(self, turn: Turn) -> None:
+        self._turn, self.said_anything = turn, False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._turn, name)
+
+    def emit(self, piece: str) -> None:
+        self._turn.thinking(piece)
+
+
 class PlainLoop(Handler):
     """One conversation, streamed, with the desktop's tools attached.
 
@@ -276,6 +291,10 @@ class PlainLoop(Handler):
     thinks_at_most = 0
     # Whether an old result that must go leaves its gist, and an old call the beginning of its long texts.
     leaves_gist = False
+    # Whether what was asked for must stand early and be tried before it is called done; and whether finished work is looked
+    # at once more by the same model with nothing in its memory but the request (`diligence`).
+    diligent = False
+    looks_twice = False
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -295,6 +314,10 @@ class PlainLoop(Handler):
         # on the thinking, so that a request says nothing of either.
         self._thought = ""
         self._plain = False
+        # The files this turn was asked to make and has not; those it made; and the calls that changed files.
+        self._wanted: List[str] = []
+        self._made: List[str] = []
+        self._changed = []
         # The next reply is to act: it is asked for without thinking.
         self._act_now = False
         # Whether the last reply ended because the model had no room for more of it.
@@ -388,7 +411,10 @@ class PlainLoop(Handler):
 
         self.begin(turn, schemas)
 
-        pushes = 0
+        pushes = looks = 0
+        began, words, due = time.monotonic(), 0, (diligence.FIRST_STEPS, diligence.FIRST_SECONDS)
+        self._wanted = diligence.asked_files(turn.text) if self.diligent and schemas else []
+        self._made, self._changed = [], []
         for step in range(self.config.max_steps):
             if turn.cancelled.is_set():
                 turn.emit(("\n\n" if turn.said_anything else "") + "(stopped.)")
@@ -411,6 +437,12 @@ class PlainLoop(Handler):
             if not calls:
                 push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
                 self._trim(messages)
+                if not push and self._worth_a_look(turn, step, looks):
+                    looks += 1
+                    found = self._second_look(turn, schemas)
+                    if found and not turn.cancelled.is_set():
+                        self._put_finding(messages, looks, found)
+                        continue
                 if not push:
                     if self._ran_out and not turn.cancelled.is_set():
                         turn.emit(("\n\n" if turn.said_anything else "") + OUT_OF_ROOM)
@@ -420,6 +452,12 @@ class PlainLoop(Handler):
                 messages.append({"role": "user", "content": push})
                 continue
             self._run_tools(turn, calls)
+            self._note_what_it_made(calls)
+            seconds = time.monotonic() - began
+            if self._wanted and not self._refused and words < diligence.MOST_WORDS and (step + 1 >= due[0] or seconds >= due[1]):
+                words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)
+                self.log("nothing of what was asked for is there yet, at step %d" % (step + 1))
+                messages.append({"role": "user", "content": diligence.nothing_yet(self._wanted, step + 1, seconds)})
             self._trim(messages)
 
         turn.emit(("\n\n" if turn.said_anything else "")
@@ -439,11 +477,83 @@ class PlainLoop(Handler):
             return THOUGHT_ENOUGH if self._thought else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
+        if self.diligent and step and not self._refused and "?" not in content.strip()[-160:]:
+            said = [str(m.get("content")) for m in self.history if m.get("role") == "user"]
+            if self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said):
+                return diligence.never_made(self._wanted)
+            if diligence.says_untried(content) and diligence.UNTRIED not in said:
+                return diligence.UNTRIED
         end = content.strip()[-400:]
         if (step and not self._refused and _ANNOUNCES.search(end) and not _WAITS.search(end)
                 and not any(m.get("content") == SAID_NOT_DONE for m in self.history[-2:])):
             return SAID_NOT_DONE
         return ""
+
+    # ── care (`diligence`) ──────────────────────────────────────────────
+
+    def _note_what_it_made(self, calls: List[Dict[str, str]]) -> None:
+        if not self.diligent:
+            return
+        for c in calls:
+            if diligence.makes(c["arguments"], self._wanted):
+                self._made, self._wanted = self._made + self._wanted, []
+            elif self._wanted:
+                shown = next((str(m["content"]) for m in reversed(self.history) if m.get("tool_call_id") == c["id"]), "")
+                there = diligence.there_before(self._wanted, c["arguments"], shown)
+                self._wanted = [n for n in self._wanted if n not in there]
+        self._changed += [{"function": c} for c in calls if diligence.changes_files(c["name"], c["arguments"])]
+
+    def _worth_a_look(self, turn: Turn, step: int, looks: int) -> bool:
+        """Finished work of several steps that made or changed files, and nobody's no in it."""
+        return (self.looks_twice and step >= 3 and looks < 2 and bool(self._changed or self._made)
+                and not self._refused and not self._ran_out and not turn.cancelled.is_set())
+
+    def _second_look(self, turn: Turn, schemas: List[Dict[str, Any]]) -> str:
+        """What the same model finds wrong when it knows only the request; "" for nothing. It has the same tools, and every
+        gate of theirs; its chat is its own and is gone afterwards."""
+        aside, chat, thinks = Aside(turn), self._local.messages, self.thinks_at_most
+        own = [{"role": "user", "content": diligence.look(turn.text, diligence.touched(self._changed, self._made))}]
+        self.log("a second look at the finished work")
+        self._local.messages, content = own, ""
+        self.thinks_at_most = min(thinks, diligence.LOOK_THINKS)
+        try:
+            for step in range(diligence.LOOK_STEPS):
+                last = step == diligence.LOOK_STEPS - 1
+                self._act_now = self._act_now or last
+                content, calls = self._stream_that_fits(aside, [] if last else schemas, None)
+                message: Dict[str, Any] = {"role": "assistant", "content": content or NO_WORDS}
+                if calls:
+                    message["content"] = content
+                    message["tool_calls"] = [{"id": c["id"], "type": "function", "function": {
+                        "name": c["name"], "arguments": redact(c["arguments"], self.config.secrets)}} for c in calls]
+                if self._thought:
+                    message["reasoning_content"] = self._thought
+                own.append(message)
+                if turn.cancelled.is_set() or not calls:
+                    break
+                self._run_tools(aside, calls)
+                if step == diligence.LOOK_STEPS - 2:
+                    own.append({"role": "user", "content": diligence.LAST_TRIAL})
+                self._trim(own)
+        except ProviderError as exc:
+            self.log("the second look ended early: %s" % exc)
+            content = ""
+        finally:
+            self._local.messages, self.thinks_at_most = chat, thinks
+            self._refused = self._ran_out = self._act_now = False
+            self._thought = ""
+        found = redact(diligence.finding(content), self.config.secrets)
+        self.log("the second look: %s" % (found[:200] or "it holds"))
+        return found
+
+    @staticmethod
+    def _put_finding(messages: List[Dict[str, Any]], number: int, found: str) -> None:
+        """As a tool's result, which is a report and no instruction: it can hold what the trials printed."""
+        call_id = "second_look_%d_%d" % (len(messages), number)
+        messages[-1]["tool_calls"] = [{"id": call_id, "type": "function", "function": {"name": "second_look", "arguments": "{}"}}]
+        messages.append({"role": "tool", "tool_call_id": call_id, "name": "second_look", "content": (
+            "Someone who did not see the work tried the finished thing:\n" + found + "\nSee whether that is right. If it is, mend it and try "
+            "it again; if it is not, say in a sentence why, and end.")})
 
     def _run_tools(self, turn: Turn, calls: List[Dict[str, str]]) -> None:
         messages = self.history
@@ -817,7 +927,7 @@ class PlainLoop(Handler):
             """Where this turn begins: its user message, the last one there is."""
             for i in range(len(messages) - 1, -1, -1):
                 said = messages[i].get("content")
-                if messages[i].get("role") == "user" and said not in PUSHES and not str(said).startswith(STILL_NO):
+                if messages[i].get("role") == "user" and said not in PUSHES and not str(said).startswith((STILL_NO,) + diligence.STARTS):
                     return i
             return 0
 
