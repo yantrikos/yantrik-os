@@ -568,7 +568,6 @@ class MindHistory(unittest.TestCase):
                              {"role": "tool", "tool_call_id": str(i), "name": "run_command", "content": text}]
             loop._trim(messages)
             return messages
-        self.assertEqual(after(yantrik_mind.MindFront, 46_000), after(PlainLoop, 46_000))
         self.assertEqual(sum(m["role"] == "tool" for m in after(yantrik_mind.MindFront, 46_000)), 7)
 
     def test_the_same_when_every_result_is_too_small_to_shorten(self):
@@ -742,6 +741,105 @@ class OwnThoughts(unittest.TestCase):
         opener, loop = self.make([self.step(["why"]), text_frames("done")], Loop)
         loop.answer(recording_turn("fix it")[0])
         self.assertEqual(self.thoughts(opener.requests[1]), [None])
+
+
+class Thrift(OwnThoughts):
+    """#1956: a home model writes some 28 tokens a second and holds 32,768. What it thinks is limited and never thrown away,
+    and what must leave its memory leaves its gist."""
+
+    LENGTH = frame({}, finish="length") if "finish" in frame.__code__.co_varnames else \
+        'data: {"choices": [{"delta": {}, "finish_reason": "length"}]}\n\n'
+
+    class Keeps(OwnThoughts.Keeps):
+        thinks_at_most = 100
+        leaves_gist = True
+
+    def limits(self, opener):
+        return [(r.get("thinking_budget_tokens"), (r.get("chat_template_kwargs") or {}).get("enable_thinking")) for r in opener.requests]
+
+    def test_the_mind_has_them(self):
+        self.assertEqual((yantrik_mind.MindFront.thinks_at_most, yantrik_mind.MindFront.leaves_gist), (3000, True))
+        self.assertEqual((PlainLoop.thinks_at_most, PlainLoop.leaves_gist), (0, False))
+
+    def test_a_cut_thought_is_handed_back_and_the_next_reply_acts(self):
+        cut = [frame({"reasoning_content": "gates are lines; isqrt first"}), self.LENGTH, DONE]
+        opener, loop = self.make([cut, self.step(["then fib"]), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(self.limits(opener), [(100, None), (None, False), (100, None)])
+        self.assertEqual(self.thoughts(opener.requests[1]), ["gates are lines; isqrt first"])
+        self.assertEqual(opener.requests[1]["messages"][-1]["content"], plain_loop.THOUGHT_ENOUGH)
+        self.assertNotIn(plain_loop.THOUGHT_ENOUGH, [m["content"] for m in opener.requests[0]["messages"]])
+
+    def test_a_server_that_does_not_know_the_limit_is_stopped_here(self):
+        endless = Response([frame({"reasoning_content": "round and round "})] * 5000)
+        opener, loop = self.make([endless, self.step(["so"]), text_frames("done")])
+        turn, events = recording_turn("fix it")[:2]
+        loop.answer(turn)
+        self.assertTrue(endless.closed)
+        self.assertEqual(len(opener.requests), 3)
+        self.assertLess(len(json.dumps(opener.requests[1])), 20_000)
+        self.assertEqual(self.limits(opener)[1], (None, False))
+
+    def test_thinking_beside_an_answer_is_not_cut(self):
+        frames = [frame({"content": "Here is"})] + [frame({"reasoning_content": "hmm " * 20})] * 40 + text_frames(" the answer")
+        opener, loop = self.make([frames])
+        loop.answer(recording_turn("say it")[0])
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(loop.messages[-1]["content"], "Here is the answer")
+
+    def test_a_provider_that_refuses_the_limit_is_asked_without_it_from_then_on(self):
+        opener, loop = self.make([(400, b"Unrecognized request argument: thinking_budget_tokens"), self.step(["why"]), text_frames("done")])
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual(self.limits(opener), [(100, None), (None, None), (None, None)])
+        self.assertEqual(self.thoughts(opener.requests[2]), [None])
+
+    # The two of `OwnThoughts` that count requests: here the limit itself is asked without as well.
+    def test_a_refusal_for_another_reason_is_still_told_and_teaches_nothing(self):
+        opener, loop = self.make([(400, b"bad image"), (400, b"bad image"), text_frames("done")])
+        with self.assertRaises(ProviderError):
+            loop.answer(recording_turn("fix it")[0])
+        loop.answer(recording_turn("again")[0])
+        self.assertEqual(self.limits(opener), [(100, None), (None, None), (100, None)])
+
+    def test_a_gist_says_how_it_ended(self):
+        text = "exit code 2 after 3 s, in /app.\n" + "cc -c a.c\n" * 400 + "a.c:4: error: 'x' undeclared\n" + "cc -c b.c\n" * 400 + "make: *** [all] Error 1\nbye"
+        gist = plain_loop._gist(text)
+        self.assertLessEqual(len(gist), plain_loop.GIST_CHARS)
+        for part in ("exit code 2", "a.c:4: error: 'x' undeclared", "make: *** [all] Error 1", "bye", "%d characters" % len(text)):
+            self.assertIn(part, gist)
+        for odd in ("", "\n\n", "x" * 9000, "क" * 9000, "error\n" * 4000):
+            self.assertLessEqual(len(plain_loop._gist(odd)), plain_loop.GIST_CHARS)
+
+    def test_a_long_argument_keeps_its_beginning_and_stays_a_call(self):
+        call = json.dumps({"command": "cat > /app/solve.py <<'EOF'\n" + "print(1)\n" * 900, "wait_seconds": 60})
+        shorter = json.loads(plain_loop._shorter_call(call))
+        self.assertTrue(shorter["command"].startswith("cat > /app/solve.py <<'EOF'"))
+        self.assertLess(len(shorter["command"]), 400)
+        self.assertEqual(shorter["wait_seconds"], 60)
+        for as_it_is in ("{}", "not json " * 200, json.dumps(["x" * 900]), json.dumps({"command": "ls"})):
+            self.assertEqual(plain_loop._shorter_call(as_it_is), as_it_is)
+
+    def test_old_steps_leave_their_gist_and_the_newest_stays_whole(self):
+        loop = self.make([])[1]
+        no = "REFUSED: " + "the desktop declined " * 40
+        messages = [{"role": "user", "content": "build it"}]
+        for i in range(16):
+            messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "function": {
+                             "name": "run_command", "arguments": json.dumps({"command": "make step%d # " % i + "y" * 1500})}}]},
+                         {"role": "tool", "tool_call_id": str(i), "name": "run_command",
+                          "content": no if i == 0 else "exit code %d after 1 s\n" % i + "x" * 80 + ("\nz" * 2000) + "\nerror: number %d" % i}]
+            loop._trim(messages)
+        self.assertTrue(paired(messages))
+        results = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+        self.assertEqual(results["0"], no, "a refusal is never shortened")
+        self.assertIn("exit code 1 ", results["1"])
+        self.assertIn("error: number 1", results["1"])
+        self.assertLessEqual(len(results["1"]), plain_loop.GIST_CHARS)
+        self.assertGreater(len(results["15"]), 4000)
+        calls = [c for m in messages for c in m.get("tool_calls") or []]
+        self.assertEqual(len(calls), 16, "no step is lost")
+        self.assertTrue(all(json.loads(c["function"]["arguments"])["command"].startswith("make step") for c in calls))
+        self.assertGreater(len(calls[-1]["function"]["arguments"]), 1500)
 
 
 class PlainLoopCases(LoopCases, unittest.TestCase):

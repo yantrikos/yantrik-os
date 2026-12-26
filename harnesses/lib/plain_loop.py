@@ -48,6 +48,9 @@ _TOO_LONG = re.compile(r"context (size|length|window)|exceed_context|maximum con
 # see it. A model at home can think until its room is full and then has none left to act, or announce a step and end.
 THOUGHT_TOO_LONG = ("[from the desktop, not the person] You thought until there was no room left, and nothing was done. "
                     "Decide with what you have: take the next small step with a tool now, or give the answer.")
+# The same when what it thought was kept, and stands before it.
+THOUGHT_ENOUGH = ("[from the desktop, not the person] You have thought long enough, and nothing was done yet. What you worked out is "
+                  "kept. Use it: take the first step with a tool now, in small pieces, or give the answer.")
 GO_ON = ("[from the desktop, not the person] Your reply was cut at its longest. Go on exactly where it stopped. "
          "If you were about to use a tool, call it now, with less in one call.")
 SAID_NOT_DONE = ("[from the desktop, not the person] Your reply ended before the step it names, and no tool was called. If you meant "
@@ -61,7 +64,7 @@ MOST_RULES = 12
 NO_WORDS = "..."
 ANSWER_NOW = ("[from the desktop, not the person] There was no room left for more. Say in a few sentences what was done, what was "
               "refused and what is left. Call no tool.")
-PUSHES = (THOUGHT_TOO_LONG, GO_ON, SAID_NOT_DONE, ANSWER_NOW)
+PUSHES = (THOUGHT_TOO_LONG, THOUGHT_ENOUGH, GO_ON, SAID_NOT_DONE, ANSWER_NOW)
 MAX_PUSHES = 3
 # The last sentence announces work with files and commands: "Now I'll write the C file." Verbs of such work only, and
 # never beside a question, a "not" or a wait: "You said no. I will not delete it." is an answer, and the last word.
@@ -82,6 +85,9 @@ MAX_ARGS_CHARS = 100_000      # the arguments of one tool call
 MAX_LINE = 1 << 20            # one line of the stream
 MAX_THOUGHT_CHARS = 8_000     # what is kept of the thinking before one step, as it is sent: its end, with what to do and why
 THOUGHTS_SHARE = 0.25         # of a full history, what all the kept thinking may take from the results
+GIST_CHARS = 400              # what stays of an old result when room is needed: how it ended, not that it was there
+ARGUMENT_CHARS = 600          # and of one long argument of an old call: a file that was written is on the disk
+_SAYS_WHY = re.compile(r"\b(?:error|errors|fail(?:ed|s|ure|ures)?|undefined|not found|no such|cannot|can't|traceback|exception|fault|denied|refused|killed|mismatch|expected)\b", re.I)
 MAX_STREAM_BYTES = 8 << 20    # the whole of one reply, thinking included
 # No tool of the desktop takes arguments nested deeper than this; a deeper one is a model gone wrong.
 MAX_DEPTH = 24
@@ -174,6 +180,36 @@ def _accrete(current: str, fragment: str) -> str:
 
 
 
+def _gist(text: str, room: int = GIST_CHARS) -> str:
+    """What an old result comes down to: its first line (a command's exit code), the lines that say why, and its last ones."""
+    lines = [" ".join(line.split())[:160] for line in text.splitlines() if line.strip()]
+    whys = [i for i, line in enumerate(lines) if _SAYS_WHY.search(line)]
+    wanted = [0] + whys[:2] + whys[-1:] + [len(lines) - 2, len(lines) - 1]
+    mark = "(cut to make room: this is what mattered in %d characters)" % len(text)
+    kept, left = {}, room - len(mark)
+    for i in wanted:
+        if 0 <= i < len(lines) and i not in kept and len(lines[i]) < left:
+            kept[i] = lines[i]
+            left -= len(lines[i]) + 1
+    return "\n".join([mark] + [kept[i] for i in sorted(kept)])
+
+
+def _shorter_call(arguments: str, most: int = ARGUMENT_CHARS) -> str:
+    """An old call's arguments with its long texts cut to their beginning; as they are when they are not a plain object."""
+    if len(arguments) <= most:
+        return arguments
+    try:
+        given = json.loads(arguments)
+    except (ValueError, RecursionError):
+        return arguments
+    if not isinstance(given, dict):
+        return arguments
+    for name, value in given.items():
+        if isinstance(value, str) and len(value) > most:
+            given[name] = value[:most // 2] + "\n(%d more characters were here; cut to make room)" % (len(value) - most // 2)
+    return json.dumps(given)
+
+
 def _end_of(thought: str, room: int = MAX_THOUGHT_CHARS) -> str:
     """The end of it that takes at most `room` characters as it is sent, where a letter outside ASCII takes six."""
     kept = thought[-room:]
@@ -235,6 +271,11 @@ class PlainLoop(Handler):
     # Whether the model is given its own thinking of this turn back, with the calls it led to (#1956). Without it a model
     # sees what it did and never why, and works in tiny steps that forget what they were for.
     keeps_thoughts = False
+    # The most tokens one step may think, and 0 for no such limit. In runs that came to a good end 99 of 100 steps took
+    # fewer than 3,000, and the median 62; a thought that runs into the end of a reply takes minutes and does nothing (#1956).
+    thinks_at_most = 0
+    # Whether an old result that must go leaves its gist, and an old call the beginning of its long texts.
+    leaves_gist = False
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -250,9 +291,12 @@ class PlainLoop(Handler):
         self._refused = False
         # Which model answered last: another one may hold more.
         self._answered_by = ""
-        # What the model thought before the calls of its last reply; and whether its provider takes that back.
+        # What the model thought before the calls of its last reply; and whether its provider refuses that back, or a limit
+        # on the thinking, so that a request says nothing of either.
         self._thought = ""
-        self._thoughts_refused = False
+        self._plain = False
+        # The next reply is to act: it is asked for without thinking.
+        self._act_now = False
         # Whether the last reply ended because the model had no room for more of it.
         self._ran_out = False
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
@@ -277,7 +321,7 @@ class PlainLoop(Handler):
     def reset(self) -> None:
         self.messages = []
         self.budget = HISTORY_BUDGET_CHARS
-        self._thoughts_refused = False
+        self._plain = self._act_now = False
 
     def close(self) -> None:
         """The conversation is over: its bridge to the desktop's tools goes with it."""
@@ -361,8 +405,8 @@ class PlainLoop(Handler):
                                   "arguments": redact(c["arguments"], self.config.secrets)}}
                     for c in calls
                 ]
-                if self._thought:
-                    message["reasoning_content"] = self._thought
+            if self._thought:
+                message["reasoning_content"] = self._thought
             messages.append(message)
             if not calls:
                 push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
@@ -389,7 +433,10 @@ class PlainLoop(Handler):
         if self._ran_out:
             if self._refused:
                 return ANSWER_NOW
-            return GO_ON if len(content.strip()) > 200 else THOUGHT_TOO_LONG
+            if len(content.strip()) > 200:
+                return GO_ON
+            self._act_now = not self._plain
+            return THOUGHT_ENOUGH if self._thought else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
         end = content.strip()[-400:]
@@ -481,6 +528,10 @@ class PlainLoop(Handler):
             body["max_tokens"] = longest
         if self.config.temperature is not None:
             body["temperature"] = self.config.temperature
+        if self._act_now and not self._plain:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        elif self.thinks_at_most and not self._plain:
+            body["thinking_budget_tokens"] = self.thinks_at_most
         return body
 
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
@@ -489,16 +540,16 @@ class PlainLoop(Handler):
         waits, whole, before, without = list(WAITS), self.budget, None, False
         for left in range(SHRINKS + len(WAITS), -1, -1):
             try:
-                answered = self._stream(turn, schemas, tool_choice)
-                if without:
-                    self._thought, self._thoughts_refused = "", True
-                return answered
+                return self._stream(turn, schemas, tool_choice)
             except Busy as busy:
                 if not waits or turn.cancelled.wait(waits.pop(0)):
+                    if without:
+                        self._plain = False         # that was not it
                     raise
-                if not waits and busy.broke:
-                    # The last try: a server can also break on the thinking it was sent back.
-                    without = self._forget_thoughts(self.history)
+                if not waits and busy.broke and not self._plain:
+                    # The last try: a server can also break on the thinking it was sent back, or on a limit to it.
+                    self._forget_thoughts(self.history)
+                    without = self._plain = True
             except TooLong:
                 messages = self.history
                 weighed = sum(len(json.dumps(m)) for m in messages)
@@ -533,14 +584,19 @@ class PlainLoop(Handler):
             sentence = self._http_sentence(exc)
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
-            if exc.code in (400, 422) and self._forget_thoughts(self.history):
+            if exc.code in (400, 422) and not self._plain and (
+                    self._forget_thoughts(self.history) or self.thinks_at_most or self._act_now):
                 if turn.cancelled.is_set():
                     return "", []
-                # Not every provider takes its model's thinking back. If that was it, this chat goes on without.
-                self.log("asked again without the model's own thinking")
-                answered = self._stream(turn, schemas, tool_choice)
-                self._thought, self._thoughts_refused = "", True
-                return answered
+                # Not every provider takes its model's thinking back, or a limit to it. If that was it, this chat goes on
+                # without either.
+                self.log("asked again without a word about the model's thinking")
+                self._plain = True
+                try:
+                    return self._stream(turn, schemas, tool_choice)
+                except ProviderError:
+                    self._plain = False
+                    raise
             if exc.code in BUSY and not self._told_why:
                 busy = Busy(sentence)
                 busy.broke = exc.code == 500
@@ -557,7 +613,7 @@ class PlainLoop(Handler):
 
         content = ""
         thoughts: List[str] = []
-        self._thought = ""
+        self._thought, self._act_now, enough = "", False, False
         pending: Dict[Any, Dict[str, str]] = {}
         order: List[Any] = []
         usage: Optional[Dict[str, Any]] = None
@@ -616,6 +672,9 @@ class PlainLoop(Handler):
                     if thought:
                         turn.thinking(redact(thought, self.config.secrets))
                         thoughts.append(str(thought))
+                        # A server that does not know the limit thinks on: five characters a token is past it for certain.
+                        enough = bool(self.thinks_at_most) and not content and not order and \
+                            sum(map(len, thoughts)) > 5 * self.thinks_at_most
                     piece = delta.get("content")
                     if piece:
                         # Redacted before it is shown AND before it is stored: a model that
@@ -640,7 +699,9 @@ class PlainLoop(Handler):
                         slot["arguments"] += str(fn.get("arguments") or "")
                         if len(slot["arguments"]) > MAX_ARGS_CHARS:
                             cut = "longer than the limit"
-                if cut:
+                if enough:
+                    finished = by_length = True
+                if cut or enough:
                     break
         except ValueError:
             cut = "longer than the limit"
@@ -657,7 +718,7 @@ class PlainLoop(Handler):
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
             self._forget_thoughts(self.history)         # they were another model's, and so was a refusal of them
-            self._thoughts_refused = False
+            self._plain = False
         self._answered_by = model
         if usage is not None:
             turn.usage(model=model, input_tokens=_tokens(usage.get("prompt_tokens")),
@@ -675,6 +736,9 @@ class PlainLoop(Handler):
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
         self._ran_out = by_length and not cut
+        if self.keeps_thoughts and not self._plain and not cut and (calls or self._ran_out):
+            # Whole before it is redacted: a key can come in two pieces.
+            self._thought = _end_of(redact("".join(thoughts), self.config.secrets))
         if self._ran_out:
             if calls:       # the last one's arguments are a part of them
                 self.log("a reply ran out of room while it asked for %d tool call(s); none was run" % len(calls))
@@ -685,9 +749,6 @@ class PlainLoop(Handler):
             calls = []
             turn.emit(("\n\n" if turn.said_anything else "")
                       + "(the reply was %s, so what it asked for was not done. Ask again.)" % cut)
-        if calls and self.keeps_thoughts and not self._thoughts_refused:
-            # Whole before it is redacted: a key can come in two pieces.
-            self._thought = _end_of(redact("".join(thoughts), self.config.secrets))
         return content, calls
 
     def _http_sentence(self, exc: urllib.error.HTTPError) -> str:
@@ -796,8 +857,12 @@ class PlainLoop(Handler):
             exchanges = self._exchanges(messages, current())
             for first, last in exchanges[:-1]:
                 for m in messages[first + 1:last]:
-                    if m.get("role") == "tool" and len(m.get("content") or "") > SHRUNK and not no_of(m["content"]):
-                        m["content"] = "(cut to make room: %d characters of an earlier result)" % len(m["content"])
+                    if m.get("role") == "tool" and len(m.get("content") or "") > (GIST_CHARS if self.leaves_gist else SHRUNK) and not no_of(m["content"]):
+                        m["content"] = (_gist(m["content"]) if self.leaves_gist else
+                                        "(cut to make room: %d characters of an earlier result)" % len(m["content"]))
+                if self.leaves_gist:
+                    for call in messages[first].get("tool_calls") or []:
+                        call["function"]["arguments"] = _shorter_call(call["function"]["arguments"])
                 if size() <= target:
                     return
 
