@@ -13,6 +13,7 @@ use crate::wire::provider_catalogue::{auth_type_for, default_model_for, provider
 use crate::wire::installer_boot;
 use crate::wire::installer_disk;
 use crate::wire::installer_locale;
+use crate::wire::installer_home;
 use crate::wire::installer_ownership;
 use crate::wire::installer_partition;
 use crate::wire::installer_unlock;
@@ -897,6 +898,8 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     let settings_dir = format!("{mount_dir}/home/{username}/.config/yantrik");
     let settings_path = format!("{settings_dir}/settings.yaml");
     let _ = run_cmd("mkdir", &["-p", &settings_dir]);
+    // Made as root, with the folders on the way (`.config`): they are the person's, or no other program can save its settings.
+    installer_home::give_to_person(mount_dir, username, ".config/yantrik");
 
     // ── The wizard's provider, key included, into the user's providers.yaml ──
     // The key goes where Settings keeps provider keys — the person's own

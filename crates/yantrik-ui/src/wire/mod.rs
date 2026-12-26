@@ -146,6 +146,7 @@ pub mod installer_disk;
 pub mod installer_partition;
 pub mod installer_probe;
 pub mod installer_locale;
+pub mod installer_home;
 pub mod installer_ownership;
 pub mod installer_unlock;
 mod installer_unpack;
