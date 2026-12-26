@@ -44,7 +44,10 @@ fn the_library_is_whole_or_none() {
 
 #[test]
 fn a_library_that_cannot_be_read_whole_is_none() {
-    assert!(library(std::path::Path::new("/nonexistent/yantrik-say/notes")).is_none());
+    // A folder that is not there is an empty list (see the test of that); one that is a file is not a library.
+    let f = dir("not-a-folder").join("a-file");
+    fs::write(&f, "x").unwrap();
+    assert!(library(&f).is_none());
     // A file that is not text: one note unread, and the list is not the library.
     let d = dir("unreadable");
     fs::write(d.join("a.md"), "# Alpha\n").unwrap();
@@ -99,17 +102,17 @@ fn calendar_rows_become_events() {
 #[test]
 fn any_recurrence_attendee_or_remote_calendar_makes_a_move_more_than_a_move() {
     let local = |_: &str| None;
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.recurrence = Some("FREQ=WEEKLY".into());
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.attendees = 1;
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.remote = true;
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
     // An empty rule is no rule, but is not trusted either way: it is read as repeating.
-    let mut r = row("a", "2026-12-29T09:00:00", "x", false);
+    let mut r = row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false);
     r.recurrence = Some(String::new());
     assert!(events_from(&[r], &local).unwrap()[0].shared_or_repeats);
 }
@@ -117,15 +120,96 @@ fn any_recurrence_attendee_or_remote_calendar_makes_a_move_more_than_a_move() {
 #[test]
 fn one_row_that_cannot_be_read_is_no_calendar() {
     let local = |_: &str| None;
-    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "x", false), row("b", "soon", "x", false)], &local).is_none());
-    assert!(events_from(&[row("", "2026-12-29T09:00:00", "x", false)], &local).is_none(), "no id, no move");
-    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "x", false), row("a", "2026-12-30T09:00:00", "x", false)], &local).is_none(), "two of one id");
+    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false), row("b", "soon", "2026-12-29T10:00:00", false)], &local).is_none());
+    assert!(events_from(&[row("", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false)], &local).is_none(), "no id, no move");
+    assert!(events_from(&[row("a", "2026-12-29T09:00:00", "2026-12-29T10:00:00", false), row("a", "2026-12-30T09:00:00", "2026-12-30T10:00:00", false)], &local).is_none(), "two of one id");
 }
 
 #[test]
 fn a_time_with_an_offset_is_read_in_the_machines_own_zone() {
-    let to_local = |s: &str| (s == "2026-12-29T09:00:00Z").then(|| NaiveDate::from_ymd_opt(2026, 12, 29).unwrap().and_hms_opt(14, 30, 0).unwrap());
-    let e = events_from(&[row("a", "2026-12-29T09:00:00Z", "x", false)], &to_local).unwrap();
+    let to_local = |s: &str| matches!(s, "2026-12-29T09:00:00Z" | "2026-12-29T10:00:00Z").then(|| NaiveDate::from_ymd_opt(2026, 12, 29).unwrap().and_hms_opt(14, 30, 0).unwrap());
+    let e = events_from(&[row("a", "2026-12-29T09:00:00Z", "2026-12-29T10:00:00Z", false)], &to_local).unwrap();
     assert_eq!(e[0].time.unwrap().to_string(), "14:30:00");
-    assert!(events_from(&[row("a", "2026-12-29T09:00:00+05:30", "x", false)], &to_local).is_none(), "cannot be placed: not guessed");
+    assert!(events_from(&[row("a", "2026-12-29T09:00:00+05:30", "2026-12-29T10:00:00+05:30", false)], &to_local).is_none(), "cannot be placed: not guessed");
+}
+
+fn day(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+/// The end is read, and an event is on every day it covers (#1987 round 2).
+#[test]
+fn an_event_has_its_end_and_its_last_day() {
+    let local = |_: &str| None;
+    let one = |start: &str, end: &str, all_day: bool| events_from(&[row("a", start, end, all_day)], &local).map(|mut e| e.remove(0));
+    // Over midnight, over the end of a month, over the end of a year.
+    let e = one("2026-12-28T22:00:00", "2026-12-29T07:00:00", false).unwrap();
+    assert_eq!((e.date, e.until), (day("2026-12-28"), day("2026-12-29")));
+    assert_eq!(e.end.unwrap().to_string(), "2026-12-29 07:00:00");
+    let e = one("2027-01-31T22:00:00", "2027-02-01T07:00:00", false).unwrap();
+    assert_eq!(e.until, day("2027-02-01"));
+    let e = one("2026-12-31T15:00:00", "2027-01-02T11:00:00", false).unwrap();
+    assert_eq!(e.until, day("2027-01-02"));
+    assert!(e.is_on(day("2027-01-01")) && e.is_on(day("2026-12-31")) && !e.is_on(day("2027-01-03")) && !e.is_on(day("2026-12-30")));
+    // Until midnight and no more: it is not on the next day.
+    let e = one("2026-12-28T21:00:00", "2026-12-29T00:00:00", false).unwrap();
+    assert_eq!(e.until, day("2026-12-28"));
+    // One that fits in a day is on that day only.
+    let e = one("2026-12-29T09:00:00", "2026-12-29T10:00:00", false).unwrap();
+    assert_eq!(e.until, e.date);
+    // All day: the last day is the end's own (as Calendar draws it, and as the sync stores it), and has no moment.
+    let e = one("2026-12-30", "2027-01-02", true).unwrap();
+    assert_eq!((e.until, e.end), (day("2027-01-02"), None));
+    let e = one("2026-12-30T00:00:00", "2026-12-30T23:59:59", true).unwrap();
+    assert_eq!(e.until, day("2026-12-30"));
+    // A zero-length event is on its day.
+    assert_eq!(one("2026-12-29T09:00:00", "2026-12-29T09:00:00", false).unwrap().until, day("2026-12-29"));
+}
+
+/// An end that cannot be read, or lies before the start, is no calendar: nothing is guessed of how long it lasts.
+#[test]
+fn an_end_that_cannot_be_read_is_no_calendar() {
+    let local = |_: &str| None;
+    for (start, end, all_day) in [
+        ("2026-12-29T09:00:00", "x", false),
+        ("2026-12-29T09:00:00", "", false),
+        ("2026-12-29T09:00:00", "2026-12-29T08:00:00", false),
+        ("2026-12-30", "2026-12-29", true),
+        ("2026-12-30", "soon", true),
+    ] {
+        assert!(events_from(&[row("a", start, end, all_day)], &local).is_none(), "{start} to {end}");
+    }
+}
+
+/// A folder that is not there is an empty list: on a new account there are no notes yet, and nothing is wrong. Any other trouble
+/// reading it stays "not known".
+#[test]
+fn a_folder_that_does_not_exist_is_an_empty_list_and_other_trouble_is_not_known() {
+    let d = dir("missing");
+    assert_eq!(library(&d.join("never-made")).map(|v| v.len()), Some(0), "no notes folder yet");
+    // A file where the folder should be, a folder that cannot be read, and one that goes bad inside are not "empty".
+    fs::write(d.join("a-file"), "x").unwrap();
+    assert!(library(&d.join("a-file")).is_none());
+    // A folder that was in the library and is gone is gone, not unreadable.
+    fs::create_dir_all(d.join("kept")).unwrap();
+    fs::write(d.join("kept").join("a.md"), "# A\n").unwrap();
+    assert_eq!(library(&d).map(|v| v.len()), Some(1));
+}
+
+/// The person's own top folders: a home that does not exist yet has none, and that is a list, not a failure.
+#[test]
+fn a_home_without_folders_has_an_empty_list_of_them() {
+    let d = dir("home");
+    assert_eq!(folders_in(&d.join("no-home")), Some(Vec::new()));
+    assert_eq!(folders_in(&d), Some(Vec::new()));
+    fs::create_dir_all(d.join("Documents")).unwrap();
+    fs::create_dir_all(d.join(".ssh")).unwrap();
+    fs::write(d.join("notes.txt"), "x").unwrap();
+    assert_eq!(folders_in(&d), Some(vec!["Documents".to_string()]), "real folders, not hidden, not files");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&d, d.join("Loop")).unwrap();
+        assert_eq!(folders_in(&d), Some(vec!["Documents".to_string()]), "not a link");
+    }
+    assert_eq!(folders_in(&d.join("notes.txt")), None, "not a folder is not an empty one");
 }

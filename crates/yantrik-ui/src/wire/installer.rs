@@ -13,11 +13,13 @@ use crate::wire::provider_catalogue::{auth_type_for, default_model_for, provider
 use crate::wire::installer_boot;
 use crate::wire::installer_disk;
 use crate::wire::installer_locale;
+use crate::wire::installer_home;
 use crate::wire::installer_ownership;
 use crate::wire::installer_partition;
 use crate::wire::installer_unlock;
+use crate::wire::installer_unpack;
 use crate::wire::settings::{ProviderStore, ProviderStoreEntry};
-use crate::{App, InstallerDisk, KeyboardChoice};
+use crate::{App, CityChoice, InstallerDisk, KeyboardChoice};
 
 mod subids;
 
@@ -223,6 +225,17 @@ fn wire_rules(ui: &App) {
     ui.on_installer_check_timezone(move |tz| {
         problem(installer_rules::timezone_problem(&tz, std::path::Path::new("/usr/share/zoneinfo")))
     });
+    // A city, a big city or a country typed into the Review's timezone row (#1989), and what the
+    // row shows for the zone chosen. What is stored stays the IANA name.
+    ui.on_installer_city_matches(|typed| {
+        let found: Vec<CityChoice> = crate::installer_cities::find_on_system(&typed)
+            .into_iter()
+            .map(|c| CityChoice { zone: c.zone.into(), label: c.label.into() })
+            .collect();
+        slint::ModelRc::new(slint::VecModel::from(found))
+    });
+    ui.on_installer_zone_display(|zone, label| crate::installer_cities::describe_on_system(&zone, &label).into());
+    ui.on_installer_layout_short(|label| installer_rules::layout_short(&label).into());
     ui.on_installer_is_macos_disk(|disk, list| installer_rules::disk_in_list(&disk, &list));
     ui.on_installer_target_listed(|target, list| installer_rules::disk_in_list(&target, &list));
     ui.on_installer_layout_after(|choices, current, step| {
@@ -597,9 +610,14 @@ fn install_to_target(
 
     // ── Step 11: Remove live-boot packages (not needed on installed system) ──
     progress(73, "Removing live-boot packages...");
+    // Each removal would make the start-up image again, and the last step makes it once more, with
+    // everything in it: about 40 s of waiting for images nobody starts from. Held back here.
+    let held = installer_unpack::hold_initramfs(mount_dir);
     let _ = chroot_cmd(mount_dir, &["apt-get", "remove", "-y", "--purge",
         "live-boot", "live-config", "live-config-systemd"]);
     let _ = chroot_cmd(mount_dir, &["apt-get", "autoremove", "-y"]);
+    // Not given back, the last step would make nothing and the machine might not start.
+    held.release()?;
 
     // ── Step 12: Install GRUB ───────────────────────────────────
     progress(75, "Installing bootloader...");
@@ -640,7 +658,9 @@ fn install_to_target(
 
     // Configure GRUB defaults. The kernel's line is installer_unlock's: the pre-boot screen on an
     // encrypted install, and the quiet that keeps kernel lines off the password prompt.
-    let _ = sudo_write(&format!("{mount_dir}/etc/default/grub"), &grub_defaults(layout.encrypted(), themed));
+    let _ = sudo_write(&format!("{mount_dir}/etc/default/grub"), &grub_defaults(layout.encrypted(), themed, layout.in_partition || layout.keeps_macos));
+    // What the installer's own disc looks for, to start this system instead of itself again.
+    let _ = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n");
 
     progress(85, "Updating GRUB configuration...");
     // grub-mkconfig names the root by UUID only once udev has made its /dev/disk/by-uuid link,
@@ -685,11 +705,15 @@ fn install_to_target(
     // encrypted. There a failure is the install's failure, and so is an image that came out
     // without the unlock: the machine would stop at boot with nothing asking for the passphrase.
     progress(93, "Preparing the system to start...");
+    // Without encryption it is just as much the install's failure: an image that did not come out leaves a disk that does not start,
+    // and the person is told so now, in plain words, not at the first boot (the detail is for the log).
+    let args: &[&str] = if layout.encrypted() { &["update-initramfs", "-u", "-k", "all"] } else { &["update-initramfs", "-u"] };
+    chroot_cmd(mount_dir, args).map_err(|why| {
+        tracing::error!(%why, "Installer: update-initramfs failed");
+        installer_disk::INITRAMFS_FAILED.to_string()
+    })?;
     if layout.encrypted() {
-        chroot_cmd(mount_dir, &["update-initramfs", "-u", "-k", "all"])?;
         installer_disk::verify_initramfs(mount_dir)?;
-    } else {
-        let _ = chroot_cmd(mount_dir, &["update-initramfs", "-u"]);
     }
 
     progress(100, "Installation complete!");
@@ -885,6 +909,8 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     let settings_dir = format!("{mount_dir}/home/{username}/.config/yantrik");
     let settings_path = format!("{settings_dir}/settings.yaml");
     let _ = run_cmd("mkdir", &["-p", &settings_dir]);
+    // Made as root, with the folders on the way (`.config`): they are the person's, or no other program can save its settings.
+    installer_home::give_to_person(mount_dir, username, ".config/yantrik");
 
     // ── The wizard's provider, key included, into the user's providers.yaml ──
     // The key goes where Settings keeps provider keys — the person's own
@@ -1191,27 +1217,16 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
 
     progress(START, "Scanning the live system...");
 
+    // The image itself, unpacked by every core at once (installer_unpack.rs). The copy below then
+    // finds nearly everything there already and only makes it equal to the running system.
+    let unpacked = installer_unpack::unpack_image(mount_dir, &|percent| {
+        progress(START + percent * (END - 5 - START) / 100, "Copying system files...");
+    });
+
     let target = format!("{mount_dir}/");
     let mut child = Command::new("sudo")
-        .args([
-            "rsync",
-            "-aAXH",
-            "--info=progress2",
-            "--no-inc-recursive",
-            "--exclude=/proc/*",
-            "--exclude=/sys/*",
-            "--exclude=/dev/*",
-            "--exclude=/run/*",
-            "--exclude=/tmp/*",
-            "--exclude=/mnt/*",
-            "--exclude=/live/*",
-            "--exclude=/cdrom/*",
-            // The EFI partition is mounted there, and installed into a partition it is shared
-            // with macOS or Windows: only installer_boot.rs writes to it (GRUB and the \EFI\BOOT set).
-            "--exclude=/boot/efi/*",
-            "/",
-            &target,
-        ])
+        .args(installer_unpack::rsync(unpacked))
+        .args(["/", &target])
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1231,7 +1246,7 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
     let mut out = child.stdout.take().ok_or("rsync gave us no output to read")?;
     let mut buf = [0u8; 4096];
     let mut field = String::new();
-    let mut last = START;
+    let mut last = if unpacked { END - 5 } else { START };
     loop {
         let read = match out.read(&mut buf) {
             Ok(0) => break,
@@ -1243,7 +1258,8 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
             // returns; splitting on newlines alone would yield one enormous line at the end.
             if byte == b'\r' || byte == b'\n' {
                 if let Some(percent) = rsync_percent(&field) {
-                    let mapped = START + (percent * (END - START)) / 100;
+                    let from = if unpacked { END - 5 } else { START };
+                    let mapped = from + (percent * (END - from)) / 100;
                     // Only ever forwards: rsync's figure can twitch backwards near the end and
                     // a bar that retreats reads as something going wrong.
                     if mapped > last {
@@ -1581,10 +1597,16 @@ fn install_grub_theme(mount_dir: &str) -> bool {
 /// is the mode the person has just seen working, text included when GRUB had no graphics. Between
 /// Enter and the kernel, GRUB's terminal is the ground, not black: the image's
 /// /etc/grub.d/06_yantrik_ground (deploy/yantrik-os/grub-ground).
-fn grub_defaults(encrypted: bool, themed: bool) -> String {
+///
+/// Alone on its disk the machine starts without showing a menu: it said "Yantrik OS GNU/Linux" and
+/// "UEFI Firmware Settings" for four seconds at every start (a fresh install of 4761, 25 Dec 2026),
+/// and there was nothing to choose. Esc in the first second brings it up. Beside another system
+/// (`shares_the_disk`) the menu is the way to that system, and shows for three seconds as before.
+fn grub_defaults(encrypted: bool, themed: bool, shares_the_disk: bool) -> String {
+    let menu = if shares_the_disk { "GRUB_TIMEOUT=3" } else { "GRUB_TIMEOUT=1\nGRUB_TIMEOUT_STYLE=hidden" };
     let theme = if themed { format!("GRUB_THEME=\"{GRUB_THEME_DIR}/theme.txt\"\n") } else { String::new() };
     format!(
-        "GRUB_DEFAULT=0\nGRUB_TIMEOUT=3\nGRUB_DISTRIBUTOR=\"Yantrik OS\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"{}\"\nGRUB_CMDLINE_LINUX=\"console=tty1\"\nGRUB_TERMINAL_INPUT=\"console\"\nGRUB_TERMINAL_OUTPUT=\"gfxterm\"\nGRUB_GFXMODE=auto\nGRUB_GFXPAYLOAD_LINUX=keep\n{theme}",
+        "GRUB_DEFAULT=0\n{menu}\nGRUB_DISTRIBUTOR=\"Yantrik OS\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"{}\"\nGRUB_CMDLINE_LINUX=\"console=tty1\"\nGRUB_TERMINAL_INPUT=\"console\"\nGRUB_TERMINAL_OUTPUT=\"gfxterm\"\nGRUB_GFXMODE=auto\nGRUB_GFXPAYLOAD_LINUX=keep\n{theme}",
         installer_unlock::cmdline_default(encrypted)
     )
 }
@@ -1974,12 +1996,20 @@ mod tests {
 mod grub_defaults_tests {
     use super::{grub_defaults, theme_for_boot};
 
+    #[test]
+    fn the_menu_shows_only_where_there_is_something_to_choose() {
+        let alone = grub_defaults(true, true, false);
+        assert!(alone.contains("GRUB_TIMEOUT_STYLE=hidden\n") && alone.contains("GRUB_TIMEOUT=1\n"), "{alone}");
+        let shared = grub_defaults(true, true, true);
+        assert!(shared.contains("GRUB_TIMEOUT=3\n") && !shared.contains("hidden"), "{shared}");
+    }
+
     /// No serial console on the kernel's line of an installed machine: without a port, systemd's
     /// serial login prompt failed and restarted every ten seconds for as long as it ran.
     #[test]
     fn an_installed_machine_has_no_serial_console_on_its_kernel_line() {
         for encrypted in [false, true] {
-            let text = grub_defaults(encrypted, true);
+            let text = grub_defaults(encrypted, true, false);
             let line = text.lines().find(|l| l.starts_with("GRUB_CMDLINE_LINUX=")).expect("the line");
             assert_eq!(line, "GRUB_CMDLINE_LINUX=\"console=tty1\"", "{text}");
             assert!(!text.contains("ttyS0"), "{text}");
@@ -1991,9 +2021,9 @@ mod grub_defaults_tests {
     /// gfxterm in GRUB's unicode font when it was not: never the firmware console's.
     #[test]
     fn an_installed_machine_draws_its_boot_menu_in_the_theme_when_it_has_one() {
-        let themed = grub_defaults(true, true);
+        let themed = grub_defaults(true, true, false);
         assert!(themed.lines().any(|l| l == "GRUB_THEME=\"/boot/grub/themes/yantrik/theme.txt\""), "{themed}");
-        let plain = grub_defaults(true, false);
+        let plain = grub_defaults(true, false, false);
         assert!(!plain.contains("GRUB_THEME"), "{plain}");
         for text in [themed, plain] {
             // gfxterm alone: a second output (serial) makes GRUB draw its text menu, not the theme.
@@ -2015,7 +2045,7 @@ mod grub_defaults_tests {
     #[test]
     fn an_installed_machine_keeps_grubs_graphics_into_the_splash() {
         for (encrypted, themed) in [(false, false), (false, true), (true, false), (true, true)] {
-            let text = grub_defaults(encrypted, themed);
+            let text = grub_defaults(encrypted, themed, false);
             assert!(text.lines().any(|l| l == "GRUB_GFXPAYLOAD_LINUX=keep"), "{text}");
             let wanted = format!("GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"", super::installer_unlock::cmdline_default(encrypted));
             assert!(text.lines().any(|l| l == wanted), "{text}");
@@ -2035,7 +2065,7 @@ mod grub_defaults_tests {
         assert!(!copied, "and nothing is copied for it");
         assert!(theme_for_boot(true, || true), "a UEFI install is, when the copy works");
         assert!(!theme_for_boot(true, || false), "and is not when it does not");
-        assert!(!grub_defaults(false, theme_for_boot(false, || true)).contains("GRUB_THEME"));
+        assert!(!grub_defaults(false, theme_for_boot(false, || true), false).contains("GRUB_THEME"));
 
         let iso = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/yantrik-os/build-debian-iso.sh"));
         let guard = iso.find("if [ \"${grub_platform}\" = \"efi\" ]; then").expect("the theme's UEFI guard");

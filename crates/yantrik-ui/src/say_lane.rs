@@ -25,16 +25,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::{Days, Local, NaiveDateTime};
+use chrono::{Days, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle, Model, VecModel};
 use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
+use yantrik_companion::calendar::pulled;
 use yantrik_ipc_contracts::calendar::EventsParams;
-use yantrik_say::heard;
+use yantrik_say::{budget, heard};
 use yantrik_say::confirm::{self, Pending, Press};
-use yantrik_say::lane::{self, Claim, Doer, LastLine, Offer, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
+use yantrik_say::lane::{self, Claim, Doer, KeptLine, LastLine, Offer, Origin, Road, Running, Settled, Source, Verdict, READING_BUDGET};
 use yantrik_say::{library, Event, Step, World};
 
 use crate::{streaming, App, MessageData};
@@ -43,9 +44,21 @@ use crate::{streaming, App, MessageData};
 /// stream cannot set it: `streaming`).
 pub const UNDO_LINK: &str = "say:undo";
 
+/// What the line of a note this lane made carries as the message's `run` (#1989): Open and Undo. Reserved like [`UNDO_LINK`]: a
+/// mind's stream cannot set it.
+pub const MADE_LINK: &str = "say:made";
+
+/// What the one calm answer on a machine with no mind carries as the message's `run` (#1989): its one button, "Choose a mind".
+/// Reserved like [`UNDO_LINK`]: a mind's stream cannot set it.
+pub const MIND_LINK: &str = "say:mind";
+
 /// What the line of a reminder or an entry shown first carries as the message's `run`: the two buttons on it
 /// (#1971). Reserved like [`UNDO_LINK`]: a mind's stream cannot set it.
 pub const CONFIRM_LINK: &str = "say:confirm";
+
+/// What the line of an answer to a question carries as the message's `run` (#1987): one button, "Ask the Mind instead", by the
+/// road of the reminder line's (`say:ask`). Reserved like [`UNDO_LINK`]: a mind's stream cannot set it.
+pub const ASKED_LINK: &str = "say:asked";
 
 /// How long after the reading budget the shell waits for the worker before it gives the sentence to
 /// the mind itself. Only a worker that is stuck gets here: the reading gives up at the budget.
@@ -54,16 +67,47 @@ const GRACE: Duration = Duration::from_millis(400);
 /// How long an app has to show its window once it is asked to open.
 const WINDOW_WITHIN: Duration = Duration::from_secs(8);
 
+/// Whether the words being sent now are the ones "Ask the Mind instead" sends, with no files (`lens_queue` marks a queued message by it).
+pub fn sending_bare() -> bool {
+    BARE.with(|b| b.get())
+}
+
+/// Where the config the shell started with is (`None`: it started with none). Told once at start, by `main`.
+static CONFIG_AT: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+
+pub fn config_is_at(path: Option<std::path::PathBuf>) {
+    let _ = CONFIG_AT.set(path);
+}
+
+/// Whether the calendar pulls from Google now, asked when a sentence is read and not once at start: an account added since is an
+/// account. This is the same question the calendar tools were registered with (`calendar.enabled` and an OAuth2 account in
+/// `email.accounts`). Not knowing (no config named, a file that will not read) is as good as an account: the answer is then yes.
+fn google_is_set_up() -> bool {
+    let Some(Some(path)) = CONFIG_AT.get() else { return true };
+    match yantrik_companion::CompanionConfig::from_yaml(path) {
+        Ok(config) => config.calendar.enabled && yantrik_companion::calendar::sync::configured(&config.email.accounts),
+        Err(_) => true,
+    }
+}
+
 thread_local! {
+    /// Set while "Ask the Mind instead" sends the person's words: they go with no files, and if they are queued they stay so.
+    static BARE: Cell<bool> = Cell::new(false);
     /// Which line may be undone: by its row, on the UI thread, which owns the transcript.
     static LAST: RefCell<LastLine> = RefCell::new(LastLine::default());
     /// The words being done now: Enter again on them does nothing.
     static RUNNING: RefCell<Running> = RefCell::new(Running::default());
+    /// The title of the note the last line made, for its Open (#1989): none once another line is shown.
+    static MADE_NOTE: RefCell<Option<String>> = RefCell::new(None);
     /// The one reminder or entry that is shown and not yet added (#1971). Nothing is written until the person's
     /// own press on it.
     static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
     /// The words sent on by "Ask the Mind instead": they go to the mind once, and are not read as a command again.
     static SKIP: RefCell<Option<String>> = RefCell::new(None);
+    /// The last volume line this lane put in the conversation, by its row and its words: "turn it up" is the volume only straight
+    /// after it. A row number alone is not a line (New chat empties the conversation and the rows count again), so the words are
+    /// kept with it and `lane::volume_line_is_last` asks for both.
+    static KEPT: RefCell<Option<KeptLine>> = RefCell::new(None);
     /// How many times Private mode had been changed when the line was shown: any change since, on and off within two
     /// seconds too, puts the line away.
     static PRIVATE_WAS: Cell<u64> = Cell::new(0);
@@ -75,10 +119,36 @@ thread_local! {
 enum Msg {
     /// For the mind, as if the lane did not exist.
     ToMind,
-    /// The line to show under the person's words, and what undoes it (in order; none when nothing can).
-    Line { text: String, undo: Vec<Step> },
+    /// The line to show under the person's words, and what undoes it (in order; none when nothing can). `volume`: it is a
+    /// volume line. `asked`: it answers a question, and these are the person's words, for "Ask the Mind instead".
+    /// `opens`: the title of the note this line made (#1989), for the line's Open.
+    Line { text: String, undo: Vec<Step>, volume: bool, asked: Option<String>, opens: Option<String> },
     /// A reminder or an entry, shown first with Add; nothing is written yet.
     Offer { offer: Offer, said: String },
+}
+
+/// What the lane reads of the conversation, taken on the UI thread before the words are put in it.
+#[derive(Clone, Copy)]
+struct Talk {
+    /// The last line of the conversation is a volume line of this lane.
+    volume_line: bool,
+    /// A mind has spoken in this conversation.
+    mind_spoke: bool,
+}
+
+fn conversation(ui_weak: &slint::Weak<App>) -> Talk {
+    let Some(ui) = ui_weak.upgrade() else { return Talk { volume_line: false, mind_spoke: true } };
+    let messages = ui.get_messages();
+    let rows: Vec<(String, String, bool)> = (0..messages.row_count()).filter_map(|i| messages.row_data(i)).map(|r| (r.role.to_string(), r.content.to_string(), r.is_streaming)).collect();
+    let rows: Vec<lane::Row<'_>> = rows.iter().map(|(role, content, streaming)| lane::Row { role, content, streaming: *streaming }).collect();
+    let volume_line = KEPT.with(|k| lane::volume_line_is_last(k.borrow().as_ref(), &rows));
+    let mind_spoke = rows.iter().any(|r| r.role == "assistant");
+    Talk { volume_line, mind_spoke }
+}
+
+/// A new conversation was begun (New chat): the volume line of the one before is not in it.
+pub fn forget_volume_line() {
+    KEPT.with(|k| *k.borrow_mut() = None);
 }
 
 /// Whether a mind's last message in the conversation asks something, looking back past the desktop's own
@@ -134,10 +204,11 @@ pub fn take(
     if !RUNNING.with(|r| r.borrow_mut().begin(text)) {
         return true;
     }
+    let talk = conversation(ui_weak);
     let claim = Claim::new();
     let (tx, rx) = mpsc::channel::<Msg>();
     let (said, own, weak, held) = (read_as, text.to_string(), ui_weak.clone(), claim.clone());
-    let spawned = std::thread::Builder::new().name("yos-say".into()).spawn(move || work(&said, &own, origin, weak, &held, &tx));
+    let spawned = std::thread::Builder::new().name("yos-say".into()).spawn(move || work(&said, &own, origin, weak, &held, &tx, talk));
     if spawned.is_err() {
         RUNNING.with(|r| r.borrow_mut().end(text));
         return false;
@@ -173,7 +244,7 @@ pub fn take(
                 Msg::ToMind => {
                     line_to_mind();
                 }
-                Msg::Line { text, undo } => show(&ui, &text, undo),
+                Msg::Line { text, undo, volume, asked, opens } => show_line(&ui, &text, undo, volume, asked, opens),
                 Msg::Offer { offer, said } => show_offer(&ui, offer, &said),
             }
             line_ended();
@@ -201,16 +272,16 @@ pub fn take(
 /// The worker: read, decide, and (only after the lane holds the sentence) do.
 ///
 /// `said` is what the lane reads; `own_words` is the person's own words, which a spoken line quotes back.
-fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>) {
+fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim: &Claim, tx: &mpsc::Sender<Msg>, talk: Talk) {
     // Said aloud only because the person spoke, and only by `yantrik_say::heard::aloud`'s rules.
     let by_voice = matches!(origin, Origin::Pressed(_));
-    match lane::read_for(origin, said, Arc::new(ShellWorld), READING_BUDGET) {
+    match lane::read_for(origin, said, Arc::new(ShellWorld { talk }), READING_BUDGET) {
         Verdict::ToMind => {
             let _ = tx.send(Msg::ToMind);
         }
         Verdict::Ask(question) => {
             if claim.act() {
-                let _ = tx.send(Msg::Line { text: question, undo: Vec::new() });
+                let _ = tx.send(Msg::Line { text: question, undo: Vec::new(), volume: false, asked: None, opens: None });
             }
         }
         Verdict::Say(reading) => {
@@ -219,7 +290,8 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                     aloud(&heard::Said::Day(&reading));
                 }
                 let text = lane::line(&lane::Outcome::Done { said: reading, made: None });
-                let _ = tx.send(Msg::Line { text, undo: Vec::new() });
+                // A reading answers a question: the person may want the mind's answer to it instead.
+                let _ = tx.send(Msg::Line { text, undo: Vec::new(), volume: false, asked: a_mind_can_think().then(|| own_words.to_string()), opens: None });
             }
         }
         // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
@@ -247,9 +319,17 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                 }
             }
             tracing::info!(steps = plan.steps.len(), done = matches!(outcome, lane::Outcome::Done { .. }), "plain command done with no AI");
-            let _ = tx.send(Msg::Line { text: lane::line(&outcome), undo });
+            let volume = matches!(outcome, lane::Outcome::Done { .. }) && plan.steps.iter().any(|s| (s.app, s.action) == ("shell", "set_volume"));
+            // A note this line made: its title, for Open (and only if it was made and there is a take-back for it).
+            let opens = (matches!(outcome, lane::Outcome::Done { .. }) && !undo.is_empty()).then(|| lane::made_note_title(&plan).map(str::to_string)).flatten();
+            let _ = tx.send(Msg::Line { text: lane::line(&outcome), undo, volume, asked: None, opens });
         }
     }
+}
+
+/// Whether there is a mind to ask. "Ask the Mind instead" is not offered where there is none.
+fn a_mind_can_think() -> bool {
+    crate::wire::ai_status::mind_now() != yantrik_say::no_mind::Mind::NoneSetUp
 }
 
 /// The short line, said aloud (#1945). What may be said is decided in `yantrik_say::heard::aloud`.
@@ -268,18 +348,38 @@ fn aloud(said: &heard::Said<'_>) {
 
 /// Put the line under the person's words, with "Undo" on it when there is one.
 fn show(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>) {
-    let link = if undo.is_empty() { "" } else { UNDO_LINK };
+    show_line(ui_weak, text, undo, false, None, None);
+}
+
+/// [`show`], for a volume line (the row is kept, for "turn it up") or the answer to a question: that one is open for "Ask the
+/// Mind instead" by the road a reminder line has, and has nothing to Add.
+fn show_line(ui_weak: &slint::Weak<App>, text: &str, undo: Vec<Step>, volume: bool, asked: Option<String>, opens: Option<String>) {
+    let link = if opens.is_some() { MADE_LINK } else if !undo.is_empty() { UNDO_LINK } else if asked.is_some() { ASKED_LINK } else { "" };
+    MADE_NOTE.with(|m| *m.borrow_mut() = opens);
     strip_stale_undo(ui_weak);
+    strip_confirm(ui_weak);
     streaming::offer(ui_weak, None, text, link);
-    if let Some(ui) = ui_weak.upgrade() {
-        let row = ui.get_messages().row_count().saturating_sub(1) as u64;
-        LAST.with(|l| l.borrow_mut().line_added(row, undo));
+    let Some(ui) = ui_weak.upgrade() else { return };
+    let row = ui.get_messages().row_count().saturating_sub(1) as u64;
+    KEPT.with(|k| *k.borrow_mut() = volume.then(|| KeptLine { row, text: text.to_string() }));
+    LAST.with(|l| l.borrow_mut().line_added(row, undo));
+    if let Some(said) = asked {
+        // No step: Add is not for it (`Pending::add` refuses), and the one button asks the mind.
+        let offer = Offer { shown: text.to_string(), detail: String::new(), plan: lane::Plan { steps: Vec::new(), done: String::new(), undo: Vec::new() } };
+        open_line(ui_weak, row, &said, offer);
     }
+}
+
+/// The buttons of an open line (a reminder's, or an answer's) come off it.
+fn strip_confirm(ui_weak: &slint::Weak<App>) {
+    strip_link(ui_weak, CONFIRM_LINK);
+    strip_link(ui_weak, ASKED_LINK);
 }
 
 /// An "Undo" is for the last line only: the one before it loses its button.
 fn strip_stale_undo(ui_weak: &slint::Weak<App>) {
     strip_link(ui_weak, UNDO_LINK);
+    strip_link(ui_weak, MADE_LINK);
 }
 
 /// The buttons of a line that was shown and is not open any more come off it.
@@ -301,12 +401,18 @@ fn strip_link(ui_weak: &slint::Weak<App>, link: &str) {
 /// here or before the person's own press; the crate's `Pending` decides who may press and until when.
 fn show_offer(ui_weak: &slint::Weak<App>, offer: Offer, said: &str) {
     strip_stale_undo(ui_weak);
-    strip_link(ui_weak, CONFIRM_LINK);
+    strip_confirm(ui_weak);
     streaming::offer(ui_weak, None, &offer.shown, CONFIRM_LINK);
     let Some(ui) = ui_weak.upgrade() else { return };
     let row = ui.get_messages().row_count().saturating_sub(1) as u64;
     // A line that was only shown has nothing to undo.
     LAST.with(|l| l.borrow_mut().line_added(row, Vec::new()));
+    forget_volume_line();
+    open_line(ui_weak, row, said, offer);
+}
+
+/// A line is open at `row`: the crate's `Pending` decides who may press and until when, and the watch puts it away.
+fn open_line(ui_weak: &slint::Weak<App>, row: u64, said: &str, offer: Offer) {
     PENDING.with(|p| p.borrow_mut().open(row, said, offer, Instant::now()));
     PRIVATE_WAS.with(|w| w.set(crate::private_mode::changes()));
     let weak = ui_weak.clone();
@@ -330,7 +436,7 @@ fn watch(ui_weak: &slint::Weak<App>) -> bool {
         }
     });
     if gone {
-        strip_link(ui_weak, CONFIRM_LINK);
+        strip_confirm(ui_weak);
     }
     let open = PENDING.with(|p| p.borrow().is_open());
     if !open {
@@ -343,7 +449,7 @@ fn watch(ui_weak: &slint::Weak<App>) -> bool {
 pub fn put_away(ui_weak: &slint::Weak<App>) {
     if PENDING.with(|p| p.borrow().is_open()) {
         PENDING.with(|p| p.borrow_mut().close());
-        strip_link(ui_weak, CONFIRM_LINK);
+        strip_confirm(ui_weak);
     }
 }
 
@@ -359,8 +465,8 @@ fn add(ui_weak: &slint::Weak<App>, press: Press) {
     let rows = ui.get_messages().row_count() as u64;
     let got = PENDING.with(|p| p.borrow_mut().add(press, rows, Instant::now()));
     // An Enter that is not a meant one (held, doubled, or too soon) leaves the line as it was, with its buttons.
-    if !matches!(got, Err(confirm::Refused::EnterTooSoon)) {
-        strip_link(ui_weak, CONFIRM_LINK);
+    if !matches!(got, Err(confirm::Refused::EnterTooSoon | confirm::Refused::NothingToAdd)) {
+        strip_confirm(ui_weak);
     }
     let Ok(offer) = got else { return };
     let weak = ui_weak.clone();
@@ -382,11 +488,19 @@ fn ask_the_mind(ui_weak: &slint::Weak<App>) {
     }
     let rows = ui.get_messages().row_count() as u64;
     let got = PENDING.with(|p| p.borrow_mut().ask_the_mind(Press::Button, rows, Instant::now()));
-    strip_link(ui_weak, CONFIRM_LINK);
+    strip_confirm(ui_weak);
     let Ok(said) = got else { return };
+    // The words go as they were said and nothing else with them: a file picked since the answer was shown is set aside for the
+    // send, and so for the send of the words if they are queued behind a busy mind (`sending_bare`). Then the files are back, and
+    // the chips are drawn again from them (the send redraws them from the empty list).
+    let aside = crate::picker::set_files_aside();
+    BARE.with(|b| b.set(true));
     SKIP.with(|s| *s.borrow_mut() = Some(said.clone()));
     crate::turn_source::from_the_composer(|| ui.invoke_send_message(said.as_str().into()));
     SKIP.with(|s| *s.borrow_mut() = None);
+    BARE.with(|b| b.set(false));
+    drop(aside);
+    crate::picker::files_sent(ui_weak);
 }
 
 /// The "Undo" press on a line, and the presses on a line shown first.
@@ -399,6 +513,29 @@ pub fn wire(ui: &App) {
     ui.on_say_enter_released(move || PENDING.with(|p| p.borrow_mut().enter_released(Instant::now())));
     let weak = ui.as_weak();
     ui.on_say_ask_mind(move || ask_the_mind(&weak));
+    // Open, on the line of a note made: the note's own window, as `open the note` does it. Nothing else is opened from here.
+    let weak = ui.as_weak();
+    ui.on_say_open(move || {
+        let Some(title) = MADE_NOTE.with(|m| m.borrow().clone()) else { return };
+        let ui_weak = weak.clone();
+        let _ = std::thread::Builder::new().name("yos-say-open".into()).spawn(move || {
+            let doer = ShellDoer { ui: ui_weak.clone() };
+            let steps = [
+                Step { app: "notes", action: "open_note", args: serde_json::json!({ "title": title }) },
+                Step { app: "shell", action: "open_app", args: serde_json::json!({ "name": "notes" }) },
+            ];
+            if let Some(why) = steps.iter().find_map(|step| doer.step(step).err()) {
+                tracing::warn!(why = %why, "open the note made by the lane");
+            }
+        });
+    });
+    // The calm answer's one button (#1989): the first run's chooser, where "Who should do the thinking?" is.
+    let weak = ui.as_weak();
+    ui.on_say_choose_mind(move || {
+        if let Some(ui) = weak.upgrade() {
+            crate::wire::onboarding::open_chooser(&ui);
+        }
+    });
     let weak = ui.as_weak();
     ui.on_say_undo(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -431,7 +568,10 @@ pub fn wire(ui: &App) {
 
 /// The machine as it is now. Read on the worker, never the UI thread; each list is whole or `None`.
 /// No window is read and no event is moved: neither is in this step.
-struct ShellWorld;
+struct ShellWorld {
+    /// What the conversation was when the words were sent.
+    talk: Talk,
+}
 
 impl World for ShellWorld {
     fn now(&self) -> NaiveDateTime {
@@ -468,26 +608,51 @@ impl World for ShellWorld {
         with.remove(0).text()
     }
 
-    /// The calendar service, today to 60 days on, with ids. One entry that cannot be read: `None`.
     fn events(&self) -> Option<Vec<Event>> {
-        let today = Local::now().date_naive();
-        let params = EventsParams { start_date: today.to_string(), end_date: today.checked_add_days(Days::new(60))?.to_string() };
-        let rows: Vec<library::Row> = ServiceCalendar
-            .list(&params)
-            .ok()?
-            .into_iter()
-            .map(|e| library::Row {
-                id: e.id,
-                title: e.title,
-                start: e.start,
-                end: e.end,
-                all_day: e.is_all_day,
-                recurrence: e.recurrence,
-                attendees: e.attendees.len(),
-                remote: e.remote_id.is_some(),
-            })
-            .collect();
-        library::events_from(&rows, &|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Local).naive_local()))
+        calendar_events()
+    }
+
+    /// The events only if the calendar service is up already (a check of a title never starts it) **and** answers in
+    /// `budget::AT_HAND`: a service that is up but slow (1.5 s was seen) is no title, and "mute" is not held up by it.
+    fn events_at_hand(&self) -> Option<Vec<Event>> {
+        budget::within(budget::AT_HAND, || yantrik_app_runtime::service::is_up("calendar").then(calendar_events).flatten())
+    }
+
+    /// With a Google account, only days that were pulled in the last 30 minutes (`calendar::pulled`, which the pull writes): the
+    /// store holds Google's events only as far as a pull brought them. Without one, nothing is pulled and every day is read. Not
+    /// knowing whether there is an account is the same as there being one.
+    fn days_pulled(&self, from: NaiveDate, to: NaiveDate) -> bool {
+        if !google_is_set_up() {
+            return true;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        pulled::days_read(pulled::path().as_deref(), from, to, now)
+    }
+
+    /// Whether the listing is the whole calendar: the service counts what it leaves out (`calendar.gaps`: files it could not
+    /// read, events that repeat). A service that does not answer, or does not know the question, is not whole.
+    fn calendar_whole(&self) -> bool {
+        use yantrik_ipc_transport::SyncRpcClient;
+        let Ok(value) = SyncRpcClient::for_service("calendar").call(yantrik_ipc_contracts::calendar::method::GAPS, serde_json::json!({})) else { return false };
+        serde_json::from_value::<yantrik_ipc_contracts::calendar::CalendarGaps>(value).is_ok_and(|g| g.unreadable == 0 && g.repeating == 0)
+    }
+
+    fn mind_has_spoken(&self) -> bool {
+        self.talk.mind_spoke
+    }
+
+    /// The person's own folders at the top of their home (`say_folders`).
+    fn folders(&self) -> Option<Vec<String>> {
+        crate::say_folders::top_folders()
+    }
+
+    /// Whether a mind is set up and can think: the desktop answers a sentence it does not do itself, or says there is no mind.
+    fn a_mind_can_think(&self) -> bool {
+        a_mind_can_think()
+    }
+
+    fn volume_line_before(&self) -> bool {
+        self.talk.volume_line
     }
 
     fn volume(&self) -> Option<i64> {
@@ -510,6 +675,28 @@ impl World for ShellWorld {
     fn dark(&self) -> Option<bool> {
         Some(crate::wire::settings::dark_mode())
     }
+}
+
+/// The calendar service, today to 60 days on, with ids. One entry that cannot be read: `None`.
+fn calendar_events() -> Option<Vec<Event>> {
+    let today = Local::now().date_naive();
+    let params = EventsParams { start_date: today.to_string(), end_date: today.checked_add_days(Days::new(60))?.to_string() };
+    let rows: Vec<library::Row> = ServiceCalendar
+        .list(&params)
+        .ok()?
+        .into_iter()
+        .map(|e| library::Row {
+            id: e.id,
+            title: e.title,
+            start: e.start,
+            end: e.end,
+            all_day: e.is_all_day,
+            recurrence: e.recurrence,
+            attendees: e.attendees.len(),
+            remote: e.remote_id.is_some(),
+        })
+    .collect();
+        library::events_from(&rows, &|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Local).naive_local()))
 }
 
 // ── Doing the steps ─────────────────────────────────────────────────
@@ -554,6 +741,10 @@ impl ShellDoer {
             // The Undo of an added line: Notes' own `take_back_line`, pressed as the shell's own press is
             // (`control_receipts`), never `app.act`, which refuses it to every caller.
             Road::TakeBackLine => crate::control_receipts::take_back_line_now(&step.args).map(|_| Settled::default()),
+            // The Undo of a note made: Notes' own `take_back_note`, pressed as the shell's own press is, never `app.act`.
+            Road::TakeBackNote => crate::control_receipts::take_back_note_now(&step.args).map(|_| Settled::default()),
+            // Files, at one of the person's own folders: its screen, as a press on the folder goes there.
+            Road::FilesGo => shown(self.files_go(step)),
             // The Undo of an added entry: the one event that was made, and only if it is still as it was made.
             Road::DeleteMadeEvent => shown(self.delete_made(step)),
             Road::None => Err("that is not something I do without the mind".to_string()),
@@ -586,6 +777,17 @@ impl ShellDoer {
             confirm::UndoCheck::Changed => Err(confirm::CHANGED_SINCE.to_string()),
             confirm::UndoCheck::Gone => Err(confirm::ALREADY_GONE.to_string()),
         }
+    }
+
+    /// Files at a folder of the person's own: one of their home's top folders by its name, a real folder (not a link to
+    /// somewhere else), not hidden. The screen is the shell's own and so is the move to it: no app is asked and no card is raised.
+    fn files_go(&self, step: &Step) -> Result<String, String> {
+        let go = crate::say_folders::path_of(&Self::arg(step, "name")?)?;
+        on_ui(&self.ui, move |ui| {
+            crate::control_files::ensure_files_screen(ui);
+            ui.invoke_file_navigate_to_path(go.into());
+            Ok(String::new())
+        })
     }
 
     fn arg(step: &Step, key: &str) -> Result<String, String> {
@@ -768,7 +970,7 @@ mod tests {
     fn every_road_the_crate_names_is_done_here() {
         let code = code();
         let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
-        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::DeleteMadeEvent", "Road::None"] {
+        for road in ["Road::Dock", "Road::Shell", "Road::SettingsToggle", "Road::AppAct", "Road::TakeBackLine", "Road::TakeBackNote", "Road::FilesGo", "Road::DeleteMadeEvent", "Road::None"] {
             assert!(doer.contains(road), "{road}");
         }
     }
@@ -900,6 +1102,52 @@ mod tests {
         assert!(app.contains("step.app == \"calendar\"") && app.contains("app_start::ensure(step.app, true)"));
         // What Undo compares is the event read back from the service, and a missing one is said so.
         assert!(code.contains("confirm::read_back(&made, &stored)") && code.contains("confirm::ALREADY_GONE"));
+    }
+
+    /// #1987 round 2: the answer to a question is open for "Ask the Mind instead" alone, by the reminder line's road, and the world
+    /// is told what only the shell knows.
+    #[test]
+    fn an_answer_can_be_asked_of_the_mind_instead_and_the_world_knows_what_the_conversation_was() {
+        let code = code();
+        assert!(code.contains("asked: a_mind_can_think().then(|| own_words.to_string())"), "a reading carries the person's words, where there is a mind to ask");
+        assert!(code.contains("steps: Vec::new(), done: String::new()"), "an answer has no step to add");
+        assert!(include_str!("streaming.rs").contains("r == crate::say_lane::ASKED_LINK"), "a mind's stream cannot set it");
+        assert!(include_str!("../../yantrik-ui-slint/ui/components/chat_message.slint").contains("root.data.run == \"say:asked\""));
+        let world = code.split_once("impl World for ShellWorld").unwrap().1.split_once("\n}\n").unwrap().0.to_string();
+        // Events are at hand only if the service is up already: a title is never worth starting it for.
+        let hand = world.split_once("fn events_at_hand(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(hand.contains("service::is_up(\"calendar\")") && !hand.contains("ServiceCalendar"));
+        assert!(world.contains("method::GAPS") && world.contains("fn mind_has_spoken(") && world.contains("fn volume_line_before("));
+        // "turn it up" is the volume only straight after a volume line of this lane.
+        // ... of this conversation: the row and the words are kept (round 3), and New chat forgets them.
+        assert!(code.contains("lane::volume_line_is_last(k.borrow().as_ref(), &rows)") && !code.contains("VOLUME_ROW"));
+        assert!(code.contains("KeptLine { row, text: text.to_string() }"));
+        assert!(include_str!("wire/chat.rs").contains("crate::say_lane::forget_volume_line()"), "New chat forgets the kept line");
+    }
+
+    /// #1987 round 3: "yes", "nothing" and "next" over Google's calendar need days a pull covered; a slow calendar is no title;
+    /// "Ask the Mind instead" sends the words alone.
+    #[test]
+    fn google_days_a_slow_calendar_and_what_was_picked_after_the_answer() {
+        let code = code();
+        let world = code.split_once("impl World for ShellWorld").unwrap().1.split_once("\n}\n").unwrap().0.to_string();
+        let pulled_days = world.split_once("fn days_pulled(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(pulled_days.contains("pulled::days_read(pulled::path().as_deref(), from, to, now)"));
+        // Only "there is no account" says every day is read; not knowing is as good as an account.
+        assert!(pulled_days.contains("!google_is_set_up()"));
+        let asked = code.split_once("fn google_is_set_up(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(asked.contains("from_yaml(path)") && asked.contains("Err(_) => true") && asked.contains("return true"), "read when asked, and not knowing is an account");
+        let hand = world.split_once("fn events_at_hand(").unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(hand.contains("budget::within(budget::AT_HAND, || yantrik_app_runtime::service::is_up(\"calendar\").then(calendar_events).flatten())"), "the connection check is inside the 50 ms too");
+        let main = include_str!("main.rs");
+        assert!(main.contains("say_lane::config_is_at("), "the shell tells the lane where its config is");
+        let ask = code.split_once("fn ask_the_mind(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let aside = ask.find("crate::picker::set_files_aside()").expect("files picked since are set aside");
+        assert!(aside < ask.find("invoke_send_message").unwrap(), "before the send");
+        // Afterwards the files are back and the chips are drawn from them again; queued words stay bare.
+        let back = ask.find("drop(aside);").expect("the files are put back");
+        assert!(back > ask.find("invoke_send_message").unwrap() && ask[back..].contains("crate::picker::files_sent(ui_weak)"));
+        assert!(ask.contains("BARE.with(|b| b.set(true))") && include_str!("wire/lens_queue.rs").contains("crate::say_lane::sending_bare()"));
     }
 
     #[test]

@@ -1210,6 +1210,8 @@ export component IntentLens inherits Rectangle {
     // What the person typed in the composer and sent: the one door for a plain command (#1931). A card, a
     // starter or a retry says `send-message`, and is never read as a command.
     callback typed-message(string);
+    // One of the first tasks the desktop itself offers, pressed (#1989): sent as it is, and the shell says whether it is one of the three.
+    callback first-task(string);
     // Enter with nothing typed, and the two presses on the desktop's line for a reminder or an entry (#1971).
     callback say-add-enter();
     callback say-enter-released();
@@ -1224,6 +1226,8 @@ export component IntentLens inherits Rectangle {
     // "", "answered", "failed": what the first reply was, from Rust.
     in property <string> first-run-outcome: "";
     in property <string> first-run-failure: "";
+    // The first tasks not yet done: while the empty chat is gone, what is left of them is a row above the composer.
+    in property <[string]> first-run-offers: [];
     callback first-run-done();
     callback first-run-retry();
     // "open in Agents": the Agents screen, with this conversation's agent selected.
@@ -2296,7 +2300,7 @@ export component IntentLens inherits Rectangle {
                         starter(words) => { composer.fill(words); }
                         task(words) => {
                             transcript.jump();
-                            root.send-message(words);
+                            root.first-task(words);
                         }
                         type-chosen => { composer.focus-input(); }
                         talk-chosen => { root.mic-pressed(); }
@@ -2385,6 +2389,37 @@ export component IntentLens inherits Rectangle {
                         font-size: Theme.fs-caption;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                }
+
+                // The first tasks still there to press, once one has been done and the empty chat is gone (#1989): each is sent as it is.
+                if root.first-run && root.messages.length > 0 && root.first-run-offers.length > 0 : VerticalLayout {
+                    spacing: Theme.sp-1;
+                    for offer in root.first-run-offers : Rectangle {
+                        height: offer-text.preferred-height + 14px;
+                        border-radius: Theme.r-md;
+                        background: offer-ta.has-hover ? Theme.hover-fill : transparent;
+                        border-width: offer-fs.has-focus ? Theme.focus-ring-width : 1px;
+                        border-color: offer-fs.has-focus ? Theme.focus-ring : Theme.chat-border;
+                        accessible-role: button;
+                        accessible-label: offer;
+                        accessible-action-default => { root.first-task(offer); }
+                        offer-fs := FocusScope {
+                            key-pressed(event) => {
+                                if (event.text == "\n" || event.text == " ") { if !event.repeat { root.first-task(offer); } return accept; }
+                                reject
+                            }
+                        }
+                        offer-ta := TouchArea { mouse-cursor: pointer; clicked => { root.first-task(offer); } }
+                        offer-text := Text {
+                            x: Theme.sp-3;
+                            width: parent.width - 2 * Theme.sp-3;
+                            text: offer;
+                            color: Theme.chat-text-2;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
                     }
                 }
 

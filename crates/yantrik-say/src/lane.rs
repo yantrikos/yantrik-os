@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use crate::{answer, day_words, Answer, Step, World};
+use crate::{day_words, Answer, Step, World};
 
 /// What the person sees small beside the line.
 pub const NO_AI_USED: &str = "No AI used";
@@ -110,6 +110,22 @@ pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
     question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
 }
 
+/// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
+/// not a line: New chat empties the conversation and the next rows count from none again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptLine {
+    pub row: u64,
+    pub text: String,
+}
+
+/// Whether the last row of the conversation is the volume line that was kept.
+pub fn volume_line_is_last(kept: Option<&KeptLine>, rows: &[Row<'_>]) -> bool {
+    let (Some(kept), Some(last)) = (kept, rows.last()) else { return false };
+    // The row number says where; the role and the words say that it is the same line (New chat, "hi" and an answer land on the
+    // same number), and one still being written is not a line of the desktop's.
+    kept.row + 1 == rows.len() as u64 && last.role == "desktop" && !last.streaming && last.content == kept.text
+}
+
 /// The same words typed again while the first are still being done.
 #[derive(Default)]
 pub struct Running(Vec<String>);
@@ -137,7 +153,12 @@ impl Running {
 /// `true` is only "worth reading the machine for".
 pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(words) = crate::words::split(said) else { return false };
-    crate::remind::shape(&words) || crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
+    // A question mark ends a question about the week (and a folder), and is looked past for those alone.
+    let plain = crate::words::without_question(&words);
+    crate::remind::shape(&words)
+        || crate::jot::shape(&words, now)
+        || crate::folder::shape(&words, now)
+        || crate::every_pattern().any(|p| !crate::pattern::fits(p, &words, now).is_empty() || plain.as_ref().is_some_and(|w| !crate::pattern::fits(p, w, now).is_empty()))
 }
 
 /// What a person calls an app whose id is `notes` or `system-monitor`.
@@ -208,20 +229,20 @@ pub struct Plan {
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
 /// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
 pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, false)
+    read_with(said, world, budget, false, true)
 }
 
 /// [`read`], for words that came from `origin`: a line to confirm (#1971) is for what was **typed** only. Spoken
 /// words, a tapped card, a program and the queue never get one: those sentences are the mind's, as they were.
 pub fn read_for(origin: Origin, said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, matches!(origin, Origin::Typed))
+    read_with(said, world, budget, matches!(origin, Origin::Typed), matches!(origin, Origin::Typed))
 }
 
-fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool) -> Verdict {
+fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool, more: bool) -> Verdict {
     let (tx, rx) = mpsc::channel();
     let said = said.to_string();
     let spawned = std::thread::Builder::new().name("say-read".into()).spawn(move || {
-        let verdict = match answer(&said, world.as_ref()) {
+        let verdict = match crate::answer_with(&said, world.as_ref(), more) {
             Answer::NotMine => Verdict::ToMind,
             // Shown first, for typed words only; nothing is done until the person presses Add.
             Answer::Confirm { .. } if !may_confirm => Verdict::ToMind,
@@ -234,6 +255,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Ask(q) => Verdict::Ask(q),
+            Answer::Tell(text) => Verdict::Say(text),
             Answer::Do { steps, done, undo } => {
                 // One step with no road and nothing is started: the whole sentence is the mind's. An undo
                 // with a step that has no road is no undo at all: a half of one would put back half.
@@ -245,7 +267,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Day(date) => match world.events() {
-                Some(events) => Verdict::Say(day_words(date, world.now(), &events)),
+                Some(events) => day_words(date, world.now(), &events, crate::whole_state(&*world, date, date)).map_or(Verdict::ToMind, Verdict::Say),
                 None => Verdict::ToMind,
             },
         };
@@ -257,10 +279,11 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
     rx.recv_timeout(budget).unwrap_or(Verdict::ToMind)
 }
 
-/// Whether a step that went through is also saved: an append is "added" only when Notes answers `matches_disk: true`
+/// Whether a step that went through is also saved: an append or a new note is "done" only when Notes answers `matches_disk: true`
 /// (the file holds the text). Any other step has nothing to say about it.
 pub fn saved(step: &Step, reply: &serde_json::Value) -> bool {
-    if (step.app, step.action) != ("notes", "append") {
+    // An append is "added", and a new note "made", only when the file holds it.
+    if !matches!((step.app, step.action), ("notes", "append" | "new_note")) {
         return true;
     }
     let answer = reply.get("result").filter(|r| r.is_object()).unwrap_or(reply);
@@ -283,6 +306,11 @@ pub trait Doer {
     fn step(&self, step: &Step) -> Result<Settled, String>;
 }
 
+/// The title of the note a plan makes, for the line's "Open": only a plan whose first step is `notes.new_note`.
+pub fn made_note_title(plan: &Plan) -> Option<&str> {
+    plan.steps.first().filter(|s| (s.app, s.action) == ("notes", "new_note")).and_then(|s| s.args["title"].as_str())
+}
+
 /// The press that takes back what a step did, from the app's own answer to it: only an `append` to a note has
 /// one, and only the press `take_back_line` with the note's file name, the key Notes made and exactly the text
 /// it added. Anything else the app says is not a take-back this lane presses.
@@ -293,6 +321,9 @@ pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_js
     // `app.act` answers `{ accepted, settled, result: <the action's own answer> }`; the action's own answer
     // is read as it is when there is no `result`, as the shell's receipts read it.
     let answer = reply.get("result").filter(|r| r.get("take_back").is_some()).unwrap_or(reply);
+    if step.app == "notes" && step.action == "new_note" {
+        return made_note(answer);
+    }
     if (step.app, step.action) != ("notes", "append") || answer["take_back"]["action"] != "take_back_line" {
         return None;
     }
@@ -303,6 +334,19 @@ pub fn made_take_back(step: &Step, reply: &serde_json::Value) -> Option<serde_js
     let sent = step.args["text"].as_str()?;
     (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && added.ends_with(sent))
         .then(|| serde_json::json!({ "id": id, "key": key, "added": added }))
+}
+
+/// What Notes answered `new_note` with that takes back exactly that note: its file name (a name, never a path) and the key
+/// Notes made, which is hex and 64 long. Nothing else is ever sent back as one.
+fn made_note(answer: &serde_json::Value) -> Option<serde_json::Value> {
+    if answer["take_back"]["action"] != "take_back_note" {
+        return None;
+    }
+    let args = answer["take_back"]["args"].as_object()?;
+    let text = |k: &str| args.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+    let (id, key) = (text("id")?, text("key")?);
+    let a_name = id.len() <= 200 && !id.contains(['/', '\\']) && !id.starts_with('.');
+    (a_name && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| serde_json::json!({ "id": id, "key": key }))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,6 +451,12 @@ pub enum Road {
     /// The app's own take-back of the line it added, pressed as the shell's own press is (never `app.act`,
     /// which refuses it to every caller). Only the undo of an added line has it.
     TakeBackLine,
+    /// The app's own take-back of the note this lane made (#1989): Notes' `take_back_note`, with the note's file name and
+    /// the key Notes made for exactly that note, pressed as the shell's own press is (never `app.act`). Only the undo of a
+    /// note made has it.
+    TakeBackNote,
+    /// Files, opened at one of the person's own folders (#1989): the shell's own screen, as a press on the folder does it.
+    FilesGo,
     /// The calendar's `add_event`, as the person's own press on Add does it (#1971): `app.act` to the calendar, as
     /// the shell. (That is `AppAct`; the Undo of it is this.)
     /// Delete the one event the line made, if it is still as it was made (`confirm::check_undo`), pressed as the
@@ -426,6 +476,11 @@ pub fn route(step: &Step) -> Road {
         ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
         ("notes", "open_note" | "append") => Road::AppAct,
         ("notes", "take_back_line") => Road::TakeBackLine,
+        // A note made, and only taking back the one that was made (#1989). No other new note, no other trash.
+        ("notes", "new_note") => Road::AppAct,
+        ("notes", "take_back_note") => Road::TakeBackNote,
+        // Files, at one of the person's own folders: the shell's screen, as a press on the folder does it.
+        ("files", "go") => Road::FilesGo,
         // Only a new event, and only taking back the one that was made. No change to an event, no other delete.
         ("calendar", "add_event") => Road::AppAct,
         ("calendar", "delete_made_event") => Road::DeleteMadeEvent,

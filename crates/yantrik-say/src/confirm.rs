@@ -43,6 +43,8 @@ pub enum Refused {
     Expired,
     /// Enter with something typed is a new message, not Add.
     ComposerNotEmpty,
+    /// The line open has nothing to add: it only answers a question, and its one button is "Ask the Mind instead". The line stays.
+    NothingToAdd,
     /// Enter before it was let go since the line appeared, or before 800 ms had passed: not a meant press. The
     /// line stays.
     EnterTooSoon,
@@ -123,6 +125,10 @@ impl Pending {
                 }
             }
             Press::Button => {}
+        }
+        // A line that answered a question has no step: Add (and Enter) is not for it, and it is not used up.
+        if self.0.as_ref().is_some_and(|o| o.offer.plan.steps.is_empty()) {
+            return Err(Refused::NothingToAdd);
         }
         self.take_if_ok(rows, now).map(|o| o.offer)
     }

@@ -258,9 +258,13 @@ OpenRouter and NVIDIA NIM. "Show every provider" lists more, and "Advanced" take
 your own. "Look on your network for a model already running" finds one only if you have one. A
 visitor with no account and no local model has no choice on that page except "Not now".
 
-If you choose "Not now", the next page says "Needs attention: it is not set up to think yet", and
-the desktop's ask bar says it does not know where the companion sends your words and offers "Add
-key". The desktop still works.
+If you choose "Not now" (it is beside the page's title), you go straight to the desktop: no checks page,
+no list of minds, nothing marked "Needs attention". The three things the desktop offers there "to see
+it work" are done by the desktop itself, with no account: a note called Groceries with milk, eggs and
+bread (with Open and Undo), this week's calendar, and Files at Documents. Any other sentence that needs
+a mind gets one calm answer, "I can do that once you choose a mind.", with one button, "Choose a mind",
+which opens that first page again; under it, small, what works without one. The ask bar says "Nothing
+leaves this computer" while no mind is set up. The desktop still works.
 
 <!-- SWAP-ON-#1167: this paragraph is true today. A change that puts the free models in first run
 is in progress under #1167. When it lands, replace this one paragraph (and the marked blockquote in

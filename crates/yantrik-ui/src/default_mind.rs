@@ -27,11 +27,10 @@ use crate::wire::settings::DEFAULT_MIND;
 
 /// What the first run and the Hermes row say while it installs.
 pub const SETTING_UP: &str = "Setting up Hermes, your mind, about 4 minutes. It needs the internet.";
-/// What the first run's model step says before Next: that choosing a model also sets Hermes up, and what
-/// that downloads and from where. A download named on the screen that starts it is no secret (Fable,
-/// 11 Nov); the README says the same thing in the same words about the size and the sources.
-pub const BEFORE_NEXT: &str =
-    "Choosing a model also sets up Hermes, your mind: about 3 GB from GitHub and Python's package index.";
+/// What the first run's model step says before Next: that choosing a model also downloads Hermes, what it is for and how big
+/// it is, in words for people who have never heard of a model or a package index (#1989). A download named on the screen that
+/// starts it is no secret (Fable, 11 Nov); the README says where it comes from, in its own words.
+pub const BEFORE_NEXT: &str = "This also downloads Hermes, the assistant that uses it (about 3 GB).";
 /// What the desktop says once, when Hermes takes over, and what the first run says after.
 pub const READY: &str = "Hermes is ready; it answers from now on.";
 /// The row's reason when the internet was not there to install from.
@@ -425,7 +424,7 @@ mod tests {
     fn what_is_shown_before_the_pick_is_the_sentence_and_what_it_says_after_is_the_install() {
         let before = words(&Record::default(), false, None);
         assert_eq!(before, BEFORE_NEXT);
-        assert!(before.contains("3 GB") && before.contains("GitHub") && before.contains("package index"));
+        assert!(before.contains("3 GB") && before.contains("Hermes") && !before.contains("GitHub"), "in words for people, with its size");
         let after = words(&Record { tries: 1, ..Default::default() }, false, None);
         assert_eq!(after, SETTING_UP);
         published(&after);
@@ -520,19 +519,16 @@ mod tests {
     }
 
     /// Round 5, high 2: the model step names the download before Next, and the README names the same
-    /// one, so the screen, the row and the README cannot drift apart.
+    /// one (and, #1989, says where it comes from), so the screen, the row and the README cannot drift apart.
     #[test]
     fn the_model_step_names_the_hermes_download_the_readme_names() {
-        assert_eq!(
-            BEFORE_NEXT,
-            "Choosing a model also sets up Hermes, your mind: about 3 GB from GitHub and Python's package index."
-        );
+        assert_eq!(BEFORE_NEXT, "This also downloads Hermes, the assistant that uses it (about 3 GB).");
+        // The screen says it for people; the README says where it comes from, and the size is the same in both.
         let readme = include_str!("../../../README.md").split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(readme.contains("about 3 GB from GitHub and Python's package index"), "the README does not say what Hermes downloads");
-        assert!(BEFORE_NEXT.contains("about 3 GB from GitHub and Python's package index"));
+        assert!(BEFORE_NEXT.contains("about 3 GB"));
         // The same mind, named the same way, in the sentence before the install and while it runs.
-        let mind = "Hermes, your mind";
-        assert!(BEFORE_NEXT.contains(mind) && SETTING_UP.contains(mind) && DEFAULT_MIND == "hermes");
+        assert!(BEFORE_NEXT.contains("Hermes") && SETTING_UP.contains("Hermes") && DEFAULT_MIND == "hermes");
     }
 
     #[test]

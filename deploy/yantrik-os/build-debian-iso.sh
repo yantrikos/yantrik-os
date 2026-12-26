@@ -170,6 +170,10 @@ step "[1/10] Bootstrapping Debian ${DEBIAN_SUITE} rootfs..."
 
 sudo rm -rf "$WORK_DIR"
 mkdir -p "$ROOTFS" "$ISO_DIR/boot/grub" "$ISO_DIR/live" "$ISO_DIR/install"
+# The image's own "/" is root's. Made by whoever runs this script, it went into the image as the
+# build account's (1001 on the CI runner); the live system's overlay hid that, and an unpacked
+# image would not (25 Dec 2026).
+sudo chown root:root "$ROOTFS"
 
 sudo debootstrap \
     --arch="$ARCH" \
@@ -354,7 +358,7 @@ systemctl --global disable podman.socket 2>/dev/null || true
 
 # ── Utilities (installer essentials) ──
 apt-get install -y -qq \
-    jq parted rsync openssh-server openssl \
+    jq parted rsync squashfs-tools openssh-server openssl \
     dosfstools e2fsprogs grub-efi-amd64-bin grub-pc-bin \
     efibootmgr \
     libpam-modules initramfs-tools || true
@@ -475,6 +479,7 @@ sudo chroot "$ROOTFS" groupadd -f --system yantrik-boot-unlock \
     || fail "could not make group yantrik-boot-unlock — the boot-unlock socket would not start"
 for required in usr/lib/yantrik/boot-unlock/askpass usr/lib/yantrik/boot-unlock/consume \
                 etc/initramfs-tools/hooks/yantrik-unlock etc/initramfs-tools/scripts/local-bottom/yantrik-unlock \
+                etc/initramfs-tools/scripts/init-top/00-yantrik-quiet-keys etc/initramfs-tools/scripts/panic/yantrik-quiet-keys \
                 usr/share/plymouth/themes/yantrik/yantrik.script usr/share/plymouth/themes/yantrik/emblem.png \
                 usr/sbin/plymouthd usr/lib/yantrik/boot-unlock/splash \
                 etc/systemd/system/yantrik-splash-release.service \
@@ -716,10 +721,8 @@ sudo chmod +x "$ROOTFS/opt/yantrik/bin/"*
 # the kernel raises them on exec whoever runs it, the service hands them back before it serves,
 # and no other binary in bin/ carries any. mksquashfs keeps xattrs and yantrik-install.sh copies
 # with rsync -X, so they survive into the image and onto the disk.
-sudo setcap cap_sys_admin,cap_net_admin=ep "$ROOTFS/opt/yantrik/bin/perception-service" \
-    || fail "setcap failed on perception-service"
-sudo getcap "$ROOTFS/opt/yantrik/bin/perception-service" | grep -q cap_sys_admin \
-    || fail "perception-service carries no file capabilities after setcap - the image would ship it blind"
+# Set below, after the folder has changed owner for the last time: the kernel takes a file's
+# capabilities away with its owner, and set here they never reached an image (25 Dec 2026).
 
 # The session's own furniture: compositor config, theme, fonts, desktop entries. `yantrik-session`
 # installs these into the person's session at every login. The image used to leave them out and
@@ -1186,6 +1189,12 @@ sudo chown -R 1000:1000 "$ROOTFS/home/yantrik"
 # Change this line and that migration together.
 sudo chown -R 1000:1000 "$ROOTFS/opt/yantrik"
 
+# perception-service's two capabilities (why: where bin/ is put into the image, above).
+sudo setcap cap_sys_admin,cap_net_admin=ep "$ROOTFS/opt/yantrik/bin/perception-service" \
+    || fail "setcap failed on perception-service"
+sudo getcap "$ROOTFS/opt/yantrik/bin/perception-service" | grep -q cap_sys_admin \
+    || fail "perception-service carries no file capabilities after setcap - the image would ship it blind"
+
 ok "labwc + foot configured"
 
 # ── The session unit (#548) ──
@@ -1528,6 +1537,12 @@ HOME_URL="https://yantrikos.com"
 '     "$INSTALLED_VERSION" | sudo tee "$ROOTFS/etc/os-release" > /dev/null
 [ -z "$DEBIAN_CODENAME" ] || echo "VERSION_CODENAME=$DEBIAN_CODENAME" | sudo tee -a "$ROOTFS/etc/os-release" > /dev/null
 
+# This image's /etc and /var are up to date with its /usr. Without the two stamps systemd rebuilds
+# the linker's cache at every start of the live system: 6.7 s of a 20 s start (25 Dec 2026).
+sudo chroot "$ROOTFS" ldconfig || true
+sudo chroot "$ROOTFS" /usr/lib/systemd/systemd-update-done || true
+sudo test -f "$ROOTFS/etc/.updated" || echo "WARNING: no /etc/.updated in the image: the live system will start about 7 s slower" >&2
+
 # Unmount chroot filesystems
 sudo umount "$ROOTFS/dev/pts" 2>/dev/null || true
 sudo umount "$ROOTFS/dev" 2>/dev/null || true
@@ -1548,8 +1563,10 @@ sudo cp "$INITRD" "$ISO_DIR/live/initrd"
 
 # ── Create squashfs ──
 info "Compressing rootfs (this takes a while)..."
+# zstd, not xz: 8% larger, and unpacked almost three times as fast on one core (4761's image: 31 s
+# against 84 s). Everything the live system reads and all of the install comes through this.
 sudo mksquashfs "$ROOTFS" "$ISO_DIR/live/filesystem.squashfs" \
-    -comp xz -Xbcj x86 -noappend -quiet -xattrs \
+    -comp zstd -Xcompression-level 19 -noappend -quiet -xattrs \
     -e "$ROOTFS/boot/vmlinuz-*" \
     -e "$ROOTFS/boot/initrd.img-*"
 
@@ -1639,6 +1656,53 @@ set menu_color_highlight=white/blue
 # it, and `live-config.nottyautologin` stops live-config's own tty autologin, whose drop-in sorts
 # after the image's and would put back the banner and "login: yantrik (automatic login)". The
 # image's own session unit on tty1 is what starts the desktop.
+#
+# A Yantrik OS that is already on this computer comes first. The installer says "you can leave the
+# disc in", and a virtual machine closes the tray again by itself at the reset: the machine that
+# had just been installed started the installer again (25 Dec 2026). Whoever does want to install
+# again takes the next line; nothing is erased by waiting. The installer writes the name into the
+# installed /boot (installer_unpack.rs), which is a partition of its own on an encrypted disk and a
+# folder otherwise. That system's own menu is read with this disc's GRUB.
+insmod part_gpt
+insmod part_msdos
+insmod ext2
+insmod regexp
+# Every partition is looked at, not the first one that answers: a computer may hold two Yantrik installs, and the first found may be
+# the old one. One entry for each. With one, it is the default and starts by itself; with more, nothing starts by itself (timeout -1)
+# and each entry says which disk, counted in the order they were found. The first pass only counts, so that the menu's timeout is
+# known before it is drawn. No unreadable partition stops the loop: a test of a file on one GRUB cannot read is simply false.
+set on_disk_seen=""
+for on_disk_p in (*,*); do
+    if [ -f "$on_disk_p/yantrik-on-this-disk" -o -f "$on_disk_p/boot/yantrik-on-this-disk" ]; then
+        set on_disk_seen="${on_disk_seen}x"
+    fi
+done
+set on_disk_many=""
+if regexp 'xx' "$on_disk_seen"; then
+    set on_disk_many=1
+    set timeout=-1
+fi
+set on_disk_nums="1 2 3 4 5 6 7 8 9"
+for on_disk_p in (*,*); do
+    set on_disk_cfg=""
+    # The installer writes the name into the installed /boot: a partition of its own on an encrypted disk, a folder otherwise.
+    if [ -f "$on_disk_p/yantrik-on-this-disk" ]; then
+        set on_disk_cfg=/grub/grub.cfg
+    elif [ -f "$on_disk_p/boot/yantrik-on-this-disk" ]; then
+        set on_disk_cfg=/boot/grub/grub.cfg
+    fi
+    if [ -n "$on_disk_cfg" ]; then
+        regexp --set=1:on_disk_n --set=2:on_disk_nums '^([0-9]+) ?(.*)$' "$on_disk_nums"
+        set on_disk_name="Start Yantrik OS from this computer"
+        if [ -n "$on_disk_many" ]; then
+            set on_disk_name="Start Yantrik OS from this computer (disk $on_disk_n)"
+        fi
+        menuentry "$on_disk_name" "$on_disk_p" "$on_disk_cfg" {
+            configfile "$2$3"
+        }
+    fi
+done
+
 menuentry "Install Yantrik OS" {
     set gfxpayload=keep
     linux /live/vmlinuz boot=live yantrik.install=true live-config.username=yantrik live-config.user-fullname=yantrik live-config.nottyautologin console=tty1 console=ttyS0,115200 quiet splash loglevel=3 plymouth.use-simpledrm plymouth.ignore-serial-consoles vt.global_cursor_default=0 vt.default_red=0x0e vt.default_grn=0x11 vt.default_blu=0x17

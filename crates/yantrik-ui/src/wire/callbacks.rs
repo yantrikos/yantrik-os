@@ -183,6 +183,22 @@ fn screen_after_unlock(before: i32, setup_waiting: bool) -> i32 {
     }
 }
 
+/// What waits for the person to be in, whichever way they came: the screen's own unlock, or a start that is open already
+/// (`session_lock::lock_at_start`: the disk's password signed them in, an account with no password, a machine declared open).
+/// It hung on the unlock alone, so on an encrypted machine none of it ran until the screen had been locked once: a fresh
+/// install had no Documents, no Downloads (25 Dec 2026). `settle`: how long the notices wait for the desktop to be up.
+pub(crate) fn the_desktop_is_open(settle: std::time::Duration) {
+    // The standard home folders, the first time (#1569). At once: Files and the first request want them.
+    std::thread::spawn(crate::home_folders::make_once);
+    std::thread::spawn(move || {
+        std::thread::sleep(settle);
+        // The one notice an update leaves about the desktop's start (#548), shown once.
+        crate::session_notice::post_once();
+        // An update installed while windows were open waits for the person's word (#1676): said once.
+        crate::update_restart::ask_if_waiting();
+    });
+}
+
 fn unlocked(
     ui: &App,
     bridge: &std::sync::Arc<crate::bridge::CompanionBridge>,
@@ -198,12 +214,7 @@ fn unlocked(
     ui.invoke_depart_lock();
     ui.set_lock_error("".into());
     tracing::info!("Screen unlocked");
-    // The one notice an update leaves about the desktop's start (#548), shown once, after unlock.
-    std::thread::spawn(crate::session_notice::post_once);
-    // An update installed while windows were open waits for the person's word (#1676): said once.
-    std::thread::spawn(crate::update_restart::ask_if_waiting);
-    // The standard home folders, the first time (#1569).
-    std::thread::spawn(crate::home_folders::make_once);
+    the_desktop_is_open(std::time::Duration::ZERO);
     // The screen is open; now see whether the same keystrokes also open the vault.
     //
     // They usually will: the screen unlocks with the login password (#414), and the login

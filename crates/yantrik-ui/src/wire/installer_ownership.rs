@@ -87,6 +87,7 @@ pub(super) fn secure_target(mount_dir: &str, owner: &str) -> Result<Option<Strin
         Ok(found) => return Err(refuse(mount_dir, format!("still not root's: {found}"))),
         Err(e) => return Err(refuse(mount_dir, e)),
     }
+    give_perception_back(mount_dir);
 
     match migrated {
         Ok(()) => Ok(None),
@@ -95,6 +96,22 @@ pub(super) fn secure_target(mount_dir: &str, owner: &str) -> Result<Option<Strin
             Ok(Some(LOCKED_DOWN_NOTE.to_string()))
         }
     }
+}
+
+/// The one program with capabilities of its own (perception-service: it drops them before it serves).
+/// The kernel takes them away when a file changes owner, and the lockdown's chown is the last to do
+/// so: a fresh install watched with PSI alone until its first update (25 Dec 2026). The updater does
+/// the same after its own chown (grant_perception). Never the reason an install fails.
+fn give_perception_back(mount_dir: &str) {
+    let args: Vec<String> = perception_grant();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(e) = chroot_cmd(mount_dir, &args) {
+        tracing::warn!(error = %e, "perception-service has no capabilities on the installed system; it will watch with PSI only");
+    }
+}
+
+fn perception_grant() -> Vec<String> {
+    owned(&["setcap", "cap_sys_admin,cap_net_admin=ep", "/opt/yantrik/bin/perception-service"])
 }
 
 /// The tree could not be made root's: no password-free rule is left behind, and the install
@@ -185,6 +202,20 @@ mod tests {
 
     fn position(commands: &[Vec<String>], wanted: &[&str]) -> Option<usize> {
         commands.iter().position(|c| c == wanted)
+    }
+
+    /// The same two capabilities as the updater and the image give, and nothing else gets any.
+    #[test]
+    fn perception_gets_the_capabilities_the_updater_gives_it() {
+        let grant = perception_grant();
+        assert_eq!(grant[0], "setcap");
+        for script in [
+            include_str!("../../../../deploy/yantrik-os/yantrik-update"),
+            include_str!("../../../../deploy/yantrik-os/build-debian-iso.sh"),
+        ] {
+            assert!(script.contains(&format!("setcap {} ", grant[1])), "{}", grant[1]);
+        }
+        assert!(grant[2].ends_with("/perception-service"));
     }
 
     #[test]

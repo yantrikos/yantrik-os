@@ -124,6 +124,18 @@ pub fn from_the_composer<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// One of the three first tasks the desktop itself offers, pressed (#1989): sent as the person's own words, so that the desktop does
+/// it at once with no mind, as it says it will. Only a sentence that is **exactly** one of `lens::FIRST_TASKS`, constants written in
+/// this program: the words of a card, a mail, a page or a mind are never one, and a call from the socket is a program whatever it says
+/// (`lane_origin` reads that first). Any other text is sent as it always was. The rules of who may ask the lane are not touched.
+pub fn first_task_pressed<R>(text: &str, f: impl FnOnce() -> R) -> R {
+    if crate::lens::FIRST_TASKS.contains(&text) {
+        from_the_composer(f)
+    } else {
+        f()
+    }
+}
+
 thread_local! {
     /// Set for the length of the send of one press-to-talk transcript that is sure, and never otherwise. It holds
     /// the proof `yantrik_say::heard::judge` makes: there is no flag to set, only that value.
