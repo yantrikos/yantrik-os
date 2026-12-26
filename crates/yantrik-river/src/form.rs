@@ -6,6 +6,7 @@
 //! and its slowness. A trip is the one form that is a place of its own (see [`crate::trip`]).
 
 use crate::look::{hash, water, Frame, Want};
+use crate::glass::Look;
 use crate::trip::Trip;
 use crate::written::Written;
 use crate::{mix, Grain};
@@ -84,6 +85,11 @@ impl Scene {
     /// How much of the picture is a trip's land, 0 to 1: the sky, and no water, are the land's.
     pub fn land(&self) -> f32 {
         self.parts.iter().filter(|p| matches!(p.form, Form::Trip(_))).map(|p| p.share).sum()
+    }
+
+    /// How the light of this scene is gathered into a picture: the name's own when it is the name, else today's.
+    pub fn look(&self) -> Look {
+        self.parts.iter().filter(|p| matches!(p.form, Form::Written(_))).fold(Look::TODAY, |l, p| Look::mix(l, Look::NAME, p.share))
     }
 
     pub fn parts(&self) -> &[Part] {

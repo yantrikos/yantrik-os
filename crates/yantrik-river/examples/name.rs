@@ -63,6 +63,8 @@ fn main() {
         let share = k as f32 / 11.0;
         let mut writing = Writing::new(word.clone());
         writing.set_share(share);
+        // The last still is the name whole: after the swell and the dust.
+        writing.advance(2.0);
         river.draw_scene(&Stage::new(Scene::written(writing.written().clone())), &day, eye, 3.0 + k as f32 * 8.0, &mut out);
         write(format!("{folder}/{k:02}-{:03}.ppm", (share * 100.0).round()), w, h, &out);
         stills.push(out.clone());

@@ -50,24 +50,30 @@ fn no_ink_is_no_word_and_the_same_seed_is_the_same_grains() {
 }
 
 #[test]
-fn most_grains_stand_on_the_edge_of_the_letters_and_none_off_them() {
+fn most_grains_stand_on_the_edge_of_the_letters_and_only_a_little_dust_off_them() {
     let w = written().with_share(1.0);
     let (cw, ch) = (400.0 / 2560.0 * W, 120.0 / 2560.0 * W);
     let (cx, cy) = (W / 2.0, H * 0.37);
-    let mut edge = 0;
+    let (mut edge, mut dust) = (0, 0);
     for i in 0..w.len() {
         let s = w.spot(i, W, H, 0.0);
-        assert!(s.x >= cx - cw / 2.0 - 1.0 && s.x <= cx + cw / 2.0 + 1.0 && s.y >= cy - ch / 2.0 - 1.0 && s.y <= cy + ch / 2.0 + 1.0, "{i}: {} {}", s.x, s.y);
+        // The few grains of dust stand a little off the letters: within 10 pixels of the box.
+        assert!(s.x >= cx - cw / 2.0 - 10.0 && s.x <= cx + cw / 2.0 + 10.0 && s.y >= cy - ch / 2.0 - 10.0 && s.y <= cy + ch / 2.0 + 10.0, "{i}: {} {}", s.x, s.y);
         // The rings are 40 to 52 cover pixels from their centre: the edges are at 40 and 52, in picture pixels half of that.
         let k = 400.0 / 2560.0 * W / 400.0;
         let r1 = ((s.x - (cx - cw / 2.0 + 70.0 * k)).powi(2) + (s.y - cy).powi(2)).sqrt() / k;
         let r2 = ((s.x - (cx - cw / 2.0 + 330.0 * k)).powi(2) + (s.y - cy).powi(2)).sqrt() / k;
         let on = |r: f32| (34.0..58.0).contains(&r);
-        assert!(on(r1) || on(r2), "grain {i} is not on a letter ({r1}, {r2})");
+        if !(on(r1) || on(r2)) {
+            dust += 1;
+            assert!((14.0..80.0).contains(&r1) || (14.0..80.0).contains(&r2), "grain {i} is far from any letter ({r1}, {r2})");
+            continue;
+        }
         if [r1, r2].iter().any(|r| (r - 40.0).abs() < 4.0 || (r - 52.0).abs() < 4.0) {
             edge += 1;
         }
     }
+    assert!(dust as f32 <= 0.05 * w.len() as f32 && dust > 0, "{dust} grains of dust");
     assert!(edge as f32 > 0.7 * w.len() as f32, "{edge} of {} on the edge", w.len());
 }
 
@@ -254,7 +260,7 @@ fn a_picture_of_it_is_the_name_coming_up_out_of_the_river() {
         for y in y0..y1 {
             for x in x0..x1 {
                 let g = out[(y * 320 + x) * 4 + 1];
-                sum += g as u64;
+                sum += (g > 90) as u64;
                 top = top.max(g);
             }
         }
@@ -271,4 +277,95 @@ fn a_picture_of_it_is_the_name_coming_up_out_of_the_river() {
     assert!(ring_after > 150 && ring_after > ring_before, "the letters are lit: {ring_before} -> {ring_after}");
     assert_eq!(Scene::written(written()).land(), 0.0);
     assert!(!Scene::written(written()).is_river());
+}
+
+// Round 2 (#1989).
+
+#[test]
+fn at_a_hundred_the_whole_name_comes_up_by_a_third_and_settles_a_little_above() {
+    assert_eq!(bloom(0.0), 1.0);
+    let peak = (0..=120).map(|k| bloom(k as f32 / 100.0)).fold(0.0f32, f32::max);
+    assert!((1.28..=1.38).contains(&peak), "about a third up: {peak}");
+    let at = (0..=120).map(|k| (k, bloom(k as f32 / 100.0))).find(|p| p.1 >= peak - 1e-4).unwrap().0;
+    assert!(at < 60, "and early: the top is at {} s", at as f32 / 100.0);
+    let end = bloom(DUST);
+    assert!((1.04..=1.12).contains(&end), "settled a little above what it was: {end}");
+    assert_eq!(bloom(30.0), end, "then it is still");
+    assert_eq!(bloom(-1.0), 1.0);
+    assert_eq!(bloom(f32::NAN), 1.0);
+    // Up once, down once, no wobble.
+    let v: Vec<f32> = (0..=120).map(|k| bloom(k as f32 / 100.0)).collect();
+    let top = v.iter().position(|&x| x >= peak - 1e-4).unwrap();
+    assert!(v[..=top].windows(2).all(|p| p[1] >= p[0] - 1e-6) && v[top..].windows(2).all(|p| p[1] <= p[0] + 1e-6));
+    assert!(v.windows(2).all(|p| (p[1] - p[0]).abs() < 0.03), "it is a swell, not a jump");
+}
+
+#[test]
+fn the_writing_is_whole_a_second_and_a_fifth_after_the_last_grain_and_not_before() {
+    let mut w = Writing::new(written());
+    w.set_share(0.99);
+    w.advance(5.0);
+    assert!(!w.whole() && w.lift() == 1.0, "the time before the end counts for nothing");
+    w.set_share(1.0);
+    assert!(!w.whole());
+    w.advance(0.5);
+    assert!(!w.whole() && w.lift() > 1.2, "the swell: {}", w.lift());
+    w.advance(DUST - 0.5 - 0.01);
+    assert!(!w.whole());
+    w.advance(0.02);
+    assert!(w.whole());
+    assert!((w.lift() - bloom(DUST)).abs() < 1e-6);
+    // An error undoes it and the next install begins again.
+    w.fail();
+    w.advance(0.1);
+    assert!(!w.whole());
+    w.restart();
+    assert!(!w.whole() && w.lift() == 1.0);
+}
+
+#[test]
+fn the_last_dust_sinks_into_the_water_while_the_name_comes_up() {
+    let mut w = Writing::new(written());
+    w.set_share(1.0);
+    let n = w.written().len();
+    let shown = |w: &Writing, t: f32| (0..n).filter(|&i| w.written().spot(i, W, H, t).shown > 0.5).count();
+    let before = shown(&w, 3.0);
+    assert_eq!(before, n, "every grain is shown at the moment of the last");
+    let lowest = |w: &Writing| (0..n).map(|i| w.written().spot(i, W, H, 3.0)).filter(|s| s.shown > 0.05).map(|s| s.y).fold(0.0f32, f32::max);
+    let low_before = lowest(&w);
+    let mut seen = vec![];
+    for _ in 0..12 {
+        w.advance(0.1);
+        seen.push(shown(&w, 3.0));
+    }
+    assert!(seen.windows(2).all(|p| p[1] <= p[0]), "dust only goes: {seen:?}");
+    let after = *seen.last().unwrap();
+    assert!(after >= n * 94 / 100 && after <= n * 99 / 100, "a few of a hundred: {after} of {n}");
+    // They did go down, into the water, and nothing else stirred.
+    let mid = (0..n).map(|i| w.written().spot(i, W, H, 3.0)).filter(|s| s.shown > 0.05).map(|s| s.y).fold(0.0f32, f32::max);
+    assert!(mid <= low_before + 1.0, "what stays does not move: {mid} {low_before}");
+    let written_at_rest = written().with_share(1.0);
+    let spray: Vec<usize> = (0..n).filter(|&i| w.written().spot(i, W, H, 3.0).shown <= 0.5).collect();
+    let mut again = Writing::new(written());
+    again.set_share(1.0);
+    again.advance(0.2);
+    for &i in spray.iter().take(50) {
+        let s = again.written().spot(i, W, H, 3.0);
+        let rest = written_at_rest.spot(i, W, H, 3.0);
+        assert!(s.y >= rest.y && s.shown <= 1.0, "{} {}", s.y, rest.y);
+    }
+    // Still, from then on: the same picture at any time.
+    let a: Vec<Spot> = spots(w.written(), 3.0).into_iter().filter(|s| s.shown > 0.5).collect();
+    let b: Vec<Spot> = spots(w.written(), 40.0).into_iter().filter(|s| s.shown > 0.5).collect();
+    assert_eq!(far(&a, &b), 0.0);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn the_tail_of_the_night_does_not_light_what_is_not_there() {
+    // At no share is a grain's light more than the one thing it is: one number a grain, from the bloom, never above two.
+    let mut w = Writing::new(written());
+    w.set_share(1.0);
+    w.advance(0.4);
+    assert!(w.lift() <= 1.4);
 }

@@ -1,6 +1,6 @@
 //! The text engine's part: shape a word, draw its glyphs' outlines into a cover.
 
-use crate::{choose, Cover, FINE};
+use crate::{choose, lighten, Cover, FINE};
 use parley::{FontContext, FontFamily, LayoutContext, PositionedLayoutItem, StyleProperty};
 use swash::scale::{image::Content, Render, ScaleContext, Source};
 use swash::zeno::{Format, Vector};
@@ -41,7 +41,9 @@ impl Shaper {
     pub fn cover(&mut self, typed: &str, w: usize, h: usize) -> Option<Cover> {
         let (word, size) = choose(typed, w as f32, h as f32, &mut |t, s| self.measure(t, s))?;
         let (ink, ..) = self.draw(&word, size * FINE)?;
-        tight(ink, w as f32 * FINE)
+        let mut c = tight(ink, w as f32 * FINE)?;
+        c.data = lighten(&c.data, c.w, c.h, size * FINE);
+        Some(c)
     }
 
     fn measure(&mut self, text: &str, size: f32) -> Option<(f32, f32)> {

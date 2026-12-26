@@ -6,6 +6,7 @@
 //! what it began from. Turning back, or choosing another goal, begins a new flight from where the grains are.
 
 use crate::form::Scene;
+use crate::glass::Look;
 use crate::look::{hash, tangent, Frame, Want};
 use crate::mix;
 
@@ -42,6 +43,8 @@ pub(crate) struct Flight {
     pub seconds: f32,
     /// How much of the picture was a land when it began.
     pub land_from: f32,
+    /// How the light was gathered into a picture when it began.
+    pub look_from: Look,
 }
 
 impl Flight {
@@ -91,6 +94,15 @@ impl Stage {
         }
     }
 
+    /// How the light is gathered into a picture now: today's for the river and the trip, the name's own for the name, and
+    /// from one to the other along a flight.
+    pub fn look(&self) -> Look {
+        match &self.flight {
+            Some(f) => Look::mix(f.look_from, self.to.look(), ease(f.progress())),
+            None => self.to.look(),
+        }
+    }
+
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
     }
@@ -122,6 +134,7 @@ impl Stage {
     /// Start a flight to `to` from `from`. `back`: it is the way home, so home stays where it was.
     pub(crate) fn begin(&mut self, to: Scene, from: Source, seed: u32, back: bool) {
         let land_from = self.land();
+        let look_from = self.look();
         if self.flight.is_none() {
             if from == Source::Scene(to.clone()) {
                 return;
@@ -136,7 +149,7 @@ impl Stage {
             self.home = to.clone();
         }
         self.to = to;
-        self.flight = Some(Flight { from, seed, elapsed: 0.0, seconds, land_from });
+        self.flight = Some(Flight { from, seed, elapsed: 0.0, seconds, land_from, look_from });
     }
 }
 

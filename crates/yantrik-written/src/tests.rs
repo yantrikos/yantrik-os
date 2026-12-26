@@ -121,3 +121,82 @@ fn arabic_is_joined_where_a_font_for_it_exists() {
     let apart: usize = ["م", "ر", "ي", "م"].iter().filter_map(|p| cover(p)).map(|c| c.w).sum();
     assert_ne!(joined.w, apart);
 }
+
+// Round 2 (#1989): the letters are thin, a stroke of about 7 % of the height of a capital.
+
+#[test]
+fn thinning_takes_the_same_from_each_side_of_a_bar_and_keeps_the_ends_round() {
+    // A bar 40 wide and 100 high, in a cover 60 by 120.
+    let (w, h) = (60usize, 120usize);
+    let mut d = vec![0u8; w * h];
+    for y in 10..110 {
+        for x in 10..50 {
+            d[y * w + x] = 255;
+        }
+    }
+    let t = thin(&d, w, h, 12.0);
+    assert_eq!(t.len(), d.len());
+    let row = |y: usize| t[y * w..(y + 1) * w].iter().map(|&b| b as f32 / 255.0).sum::<f32>();
+    assert!((row(60) - 16.0).abs() < 1.0, "40 less 2 x 12 is 16: {}", row(60));
+    assert!(t[60 * w + 30] > 250 && t[60 * w + 18] == 0 && t[60 * w + 42] == 0);
+    // Nothing thinned is not touched, and nothing is ever added.
+    assert_eq!(thin(&d, w, h, 0.0), d);
+    assert!(t.iter().zip(&d).all(|(a, b)| a <= b));
+    // A stroke thinner than the thinning goes, and the picture is not the whole of it gone by a hair: a radius past the
+    // middle of a 40 bar leaves nothing.
+    assert!(thin(&d, w, h, 21.0).iter().all(|&b| b < 128));
+}
+
+/// The width of the ink along the middle row of the first stem of `name`, in picture pixels.
+fn stem(name: &str) -> f32 {
+    let c = Shaper::new().cover(name, 1280, 800).unwrap();
+    let y = c.h / 2;
+    let row: Vec<f32> = c.data[y * c.w..(y + 1) * c.w].iter().map(|&b| b as f32 / 255.0).collect();
+    let first = row.iter().position(|&v| v > 0.5).unwrap();
+    let mut sum = 0.0;
+    for &v in &row[first.saturating_sub(1)..] {
+        if v < 0.02 && sum > 1.0 {
+            break;
+        }
+        sum += v;
+    }
+    sum / FINE
+}
+
+#[test]
+fn the_stem_of_a_letter_is_about_seven_percent_of_a_capital() {
+    // "I" is a bar in Inter. Maya is at 300 pixels: a capital is 0.73 of that.
+    let capital = 0.73 * 300.0;
+    let s = stem("I");
+    assert!((s - STROKE * capital).abs() < 0.015 * capital, "a stem is {s} pixels, wanted {}", STROKE * capital);
+}
+
+#[test]
+fn the_thinning_follows_the_size_of_the_letters() {
+    // A long name is smaller, and so is its stroke.
+    let big = stem("I");
+    let small = {
+        let c = Shaper::new().cover("Maya Venkataraghavan", 1280, 800).unwrap();
+        assert!(c.h < 200);
+        stem_of(&c)
+    };
+    assert!(small < big * 0.8, "{small} against {big}");
+}
+
+fn stem_of(c: &Cover) -> f32 {
+    // The thinnest cover-wide run of ink on the middle row that is not an edge of a curve: the median of the runs.
+    let y = c.h / 2;
+    let row = &c.data[y * c.w..(y + 1) * c.w];
+    let mut runs = vec![];
+    let mut n = 0.0;
+    for &b in row {
+        if b > 127 {
+            n += 1.0;
+        } else if n > 0.0 {
+            runs.push(n / FINE);
+            n = 0.0;
+        }
+    }
+    runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    runs[runs.len() / 2]
+}

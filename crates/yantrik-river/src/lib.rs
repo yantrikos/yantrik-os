@@ -11,6 +11,7 @@ pub mod made;
 pub mod record;
 pub mod trip;
 pub mod words;
+pub mod glass;
 pub mod written;
 mod look;
 use change::{between as change_between, local as change_local, Source};
@@ -314,7 +315,7 @@ impl River {
         assert_eq!(out.len(), self.w * self.h * 4);
         self.wipe();
         self.scatter(stage, day, eye, seconds);
-        self.glow(stage.land());
+        self.glow(stage.land(), stage.look(), seconds);
         self.develop(out);
     }
 
@@ -369,12 +370,12 @@ impl River {
         // The same light over sixteen times the area.
         let (qx, qy) = (px * 0.25, py * 0.25);
         if qx + 2.0 < qw as f32 && qy + 2.0 < qh as f32 {
-            splat(&mut self.soft, qw, qx, qy, c, 0.15 + blur * 0.12 + want.halo);
+            splat(&mut self.soft, qw, qx, qy, c, (0.15 + blur * 0.12 + want.halo).max(0.0));
         }
     }
 
     /// `land`: how much the picture is a trip's land, 0 to 1. The land has a night of its own with a horizon, and no water.
-    fn glow(&mut self, land: f32) {
+    fn glow(&mut self, land: f32, look: glass::Look, seconds: f32) {
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
         for (y, row) in self.sharp.chunks_exact(self.w).enumerate() {
             let at = (y / 4) * qw;
@@ -382,7 +383,7 @@ impl River {
                 if *busy {
                     for c in four {
                         for i in 0..4 {
-                            q[i] += c[i] * 0.022;
+                            q[i] += c[i] * look.near;
                         }
                     }
                 }
@@ -391,6 +392,9 @@ impl River {
         for _ in 0..2 {
             smooth(&self.soft, &mut self.spare, qw, qh);
             smooth(&self.spare, &mut self.soft, qw, qh);
+        }
+        if look.wide != [0.0, 0.0] {
+            self.widen(look.wide);
         }
         for y in 0..qh {
             let deep = (y * 4) as f32 / self.h as f32 - WATER;
@@ -406,15 +410,78 @@ impl River {
             // Still, dark water: the glow again, upside down and fainter the deeper it is.
             let from = ((WATER - deep.max(0.0)) * self.h as f32 * 0.25).max(0.0);
             let (above, f) = ((from as usize).min(qh - 1), from.fract());
-            let much = if deep > 0.0 { 0.42 * (1.0 - deep * 2.1).max(0.0) * (1.0 - land) } else { 0.0 };
+            let much = if deep > 0.0 { 0.42 * look.water * (1.0 - deep * look.fade).max(0.0) * (1.0 - land) } else { 0.0 };
             let (a, b) = (&self.soft[above * qw..][..qw], &self.soft[(above + 1).min(qh - 1) * qw..][..qw]);
             let own = &self.soft[y * qw..][..qw];
+            // The waves: the reflection is taken from a little to one side, more the deeper it is, and never twice the same.
+            let wave = if look.wave > 0.0 && deep > 0.0 { look.wave * 0.25 } else { 0.0 };
             for (x, (lit, shown)) in self.lit[y * qw..][..qw].iter_mut().zip(&mut self.shown[y * qw..][..qw]).enumerate() {
+                let (ax, bx) = if wave > 0.0 {
+                    let at = x as f32 + wave * ((y as f32 * 0.9 + seconds * 0.6).sin() * 0.6 + (x as f32 * 0.55 + y as f32 * 1.7 - seconds * 0.4).sin() * 0.4);
+                    let (i, fr) = (at.floor().clamp(0.0, (qw - 2) as f32) as usize, (at - at.floor()).clamp(0.0, 1.0));
+                    let at = |row: &[[f32; 4]], k: usize| -> [f32; 4] {
+                        let mut v = [0.0; 4];
+                        for c in 0..4 {
+                            v[c] = row[i][c] + (row[i + 1][c] - row[i][c]) * fr;
+                        }
+                        let _ = k;
+                        v
+                    };
+                    (at(a, x), at(b, x))
+                } else {
+                    (a[x], b[x])
+                };
                 for i in 0..4 {
-                    lit[i] = own[x][i] + sky[i] + (a[x][i] + (b[x][i] - a[x][i]) * f) * much;
+                    lit[i] = own[x][i] + sky[i] + (ax[i] + (bx[i] - ax[i]) * f) * much;
                 }
                 for i in 0..3 {
                     shown[i] = (tone(&self.shade, lit[i]) * ONE as f32) as i32;
+                }
+            }
+        }
+    }
+
+    /// The glow again, wider and fainter: the soft picture taken down to 16 and to 64 pixels to a cell, smoothed there and put
+    /// back on it by the parts in `by`.
+    fn widen(&mut self, by: [f32; 2]) {
+        let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
+        let mut from = (self.soft.clone(), qw, qh);
+        let mut layers = vec![];
+        for _ in 0..2 {
+            let (src, sw, sh) = &from;
+            let (cw, ch) = (sw.div_ceil(4), sh.div_ceil(4));
+            let mut cell = vec![[0.0f32; 4]; cw * ch];
+            for y in 0..*sh {
+                for x in 0..*sw {
+                    for i in 0..4 {
+                        cell[(y / 4) * cw + x / 4][i] += src[y * sw + x][i] / 16.0;
+                    }
+                }
+            }
+            let mut tmp = vec![[0.0f32; 4]; cw * ch];
+            for _ in 0..2 {
+                smooth(&cell, &mut tmp, cw, ch);
+                smooth(&tmp, &mut cell, cw, ch);
+            }
+            layers.push((cell.clone(), cw, ch));
+            from = (cell, cw, ch);
+        }
+        for (k, (cell, cw, ch)) in layers.iter().enumerate() {
+            let scale = if k == 0 { 4.0 } else { 16.0 };
+            for y in 0..qh {
+                let fy = ((y as f32 + 0.5) / scale - 0.5).clamp(0.0, (*ch - 1) as f32);
+                let (y0, ty) = (fy as usize, fy.fract());
+                let y1 = (y0 + 1).min(ch - 1);
+                for x in 0..qw {
+                    let fx = ((x as f32 + 0.5) / scale - 0.5).clamp(0.0, (*cw - 1) as f32);
+                    let (x0, tx) = (fx as usize, fx.fract());
+                    let x1 = (x0 + 1).min(cw - 1);
+                    for i in 0..4 {
+                        let top = cell[y0 * cw + x0][i] * (1.0 - tx) + cell[y0 * cw + x1][i] * tx;
+                        let bot = cell[y1 * cw + x0][i] * (1.0 - tx) + cell[y1 * cw + x1][i] * tx;
+                        // Each cell holds the mean of sixteen of the one below it: the light it has is spread, not made.
+                        self.soft[y * qw + x][i] += (top * (1.0 - ty) + bot * ty) * by[k] * 4.0 * scale.sqrt() / 4.0;
+                    }
                 }
             }
         }

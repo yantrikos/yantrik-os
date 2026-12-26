@@ -24,6 +24,12 @@ pub const BIGGEST: f32 = 0.375;
 /// The cover is drawn this many times finer than the picture, so that the edge of a letter is a line.
 pub const FINE: f32 = 2.0;
 
+/// The stroke of a letter, as a part of the height of a capital: the lightest face the design tokens have is Inter Regular,
+/// which is too heavy to be a line of light, so the cover is thinned to this (the sketch's letters are about as thin).
+pub const STROKE: f32 = 0.07;
+/// How high a capital is, as a part of the size of the letters (Inter's, near enough for the others).
+pub const CAPITAL: f32 = 0.73;
+
 /// The picture of a word: one byte of cover to a pixel, as tight as the ink is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cover {
@@ -32,6 +38,110 @@ pub struct Cover {
     pub data: Vec<u8>,
     /// How many pixels of the cover are as wide as the whole picture it will stand in.
     pub per_width: f32,
+}
+
+/// `data` (`w` by `h`, one byte a pixel) with `radius` pixels taken from every edge: a stroke is `2 x radius` thinner, the
+/// ends of strokes stay round, and nothing is ever added. The new edge is soft over a pixel.
+pub fn thin(data: &[u8], w: usize, h: usize, radius: f32) -> Vec<u8> {
+    if radius <= 0.0 || data.len() != w * h {
+        return data.to_vec();
+    }
+    let d = depth(data, w, h);
+    data.iter().zip(&d).map(|(&b, &d)| b.min((255.0 * (d - radius).clamp(0.0, 1.0)) as u8)).collect()
+}
+
+/// How far each pixel is from the nearest pixel that is not ink (under half): 0 outside, 1 on the edge, half a stroke in the
+/// middle of one. Exact (Felzenszwalb and Huttenlocher), a pass along the rows and one along the columns.
+pub fn depth(data: &[u8], w: usize, h: usize) -> Vec<f32> {
+    const FAR: f32 = 1e12;
+    let mut sq: Vec<f32> = data.iter().map(|&b| if b < 128 { 0.0 } else { FAR }).collect();
+    let pass = |line: &mut Vec<f32>| {
+        let n = line.len();
+        let (mut v, mut z) = (vec![0usize; n], vec![0f32; n + 1]);
+        let (mut k, f) = (0usize, line.clone());
+        z[0] = f32::MIN;
+        z[1] = f32::MAX;
+        for q in 1..n {
+            loop {
+                let p = v[k];
+                let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
+                if s <= z[k] && k > 0 {
+                    k -= 1;
+                } else {
+                    if s > z[k] {
+                        k += 1;
+                        v[k] = q;
+                        z[k] = s;
+                        z[k + 1] = f32::MAX;
+                    } else {
+                        v[k] = q;
+                        z[k] = f32::MIN;
+                        z[k + 1] = f32::MAX;
+                    }
+                    break;
+                }
+            }
+        }
+        k = 0;
+        for q in 0..n {
+            while z[k + 1] < q as f32 {
+                k += 1;
+            }
+            let dq = q as f32 - v[k] as f32;
+            line[q] = dq * dq + f[v[k]];
+        }
+    };
+    let mut col = vec![0f32; h];
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = sq[y * w + x];
+        }
+        pass(&mut col);
+        for y in 0..h {
+            sq[y * w + x] = col[y];
+        }
+    }
+    let mut row = vec![0f32; w];
+    for y in 0..h {
+        row.copy_from_slice(&sq[y * w..(y + 1) * w]);
+        pass(&mut row);
+        sq[y * w..(y + 1) * w].copy_from_slice(&row);
+    }
+    sq.iter().map(|&s| if s >= FAR { (w + h) as f32 } else { s.sqrt() }).collect()
+}
+
+/// The half of a stroke that is typical for these letters: the median depth along the ridges of the ink.
+fn half_stroke(data: &[u8], w: usize, h: usize) -> f32 {
+    let d = depth(data, w, h);
+    let mut ridge = vec![];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let v = d[y * w + x];
+            if v < 1.5 {
+                continue;
+            }
+            let along_x = v >= d[y * w + x - 1] && v >= d[y * w + x + 1];
+            let along_y = v >= d[(y - 1) * w + x] && v >= d[(y + 1) * w + x];
+            // The middle of a stroke is a top across it, not along it.
+            if (along_x && v > d[(y - 1) * w + x] && v > d[(y + 1) * w + x]) || (along_y && v > d[y * w + x - 1] && v > d[y * w + x + 1]) {
+                ridge.push(v);
+            }
+        }
+    }
+    if ridge.is_empty() {
+        return 0.0;
+    }
+    ridge.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ridge[ridge.len() / 2]
+}
+
+/// The cover of letters of `size` pixels (the cover's own scale), thinned to [`STROKE`] of a capital; strokes that are thin
+/// already (some fonts a name needs have light faces only) are taken from by at most a half, never to nothing.
+pub fn lighten(data: &[u8], w: usize, h: usize, size: f32) -> Vec<u8> {
+    let half = half_stroke(data, w, h);
+    let want = STROKE * CAPITAL * size / 2.0;
+    let radius = (half - want).clamp(0.0, half * 0.5);
+    thin(data, w, h, radius)
 }
 
 /// What is looked at of what was typed: trimmed, spaces made single, at most [`MOST_CHARS`] characters; nothing typed is
