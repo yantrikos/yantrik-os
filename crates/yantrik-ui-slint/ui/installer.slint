@@ -503,8 +503,9 @@ export component InstallerScreen inherits Rectangle {
         }
     }
 
-    // A still glow rather than the onboarding's particle field, for the same reason.
-    Rectangle {
+    // A still glow rather than the onboarding's particle field, for the same reason. Not drawn while the light is on: the
+    // light covers the window whole, and the renderer would paint the glow all the same (#2004).
+    if !(InstallLightState.on && root.step >= 4) : Rectangle {
         width: 100%;
         height: 100%;
         background: @radial-gradient(circle, Theme.accent.transparentize(93%) 0%, Theme.bg-deep.transparentize(100%) 55%);
