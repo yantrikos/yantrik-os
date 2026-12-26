@@ -2107,6 +2107,8 @@ restore_backup() {
     seal_share
   fi
   [ -f "$backup/BUILD" ] && cp -a "$backup/BUILD" "$BUILD_FILE"
+  # A desktop check could still request the outgoing build until BUILD changed.
+  rm -f "$PREFIX/update-state/quiet-start-pending"
   # The YantrikDB the build had (#677), which apply moved into the backup. Only from a tree root
   # alone could write, as the binaries: a harness install feeds these wheels to pip. A backup
   # taken before the bundle carried memory/ has none, and the one here now stays: the older

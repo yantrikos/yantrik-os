@@ -793,7 +793,7 @@ for build in first second; do cmd_verify_pending; done
     def login(self, action, *, stop=False, result=0, build="current"):
         script = (HERE / "yantrik-update").read_text()
         parts = []
-        for name in ("restart_verify_here", "cmd_verify_pending", "finish_quiet_keys",
+        for name in ("restart_verify_here", "cmd_verify_pending", "finish_quiet_keys", "restore_backup",
                      "start_quiet_keys", "retry_quiet_start", "reconcile_quiet_keys"):
             pos = script.find("\n" + name + "()")
             if pos >= 0:
@@ -903,6 +903,33 @@ restart_verify_here backup
 """)
         self.assertEqual(result, ["locked"])
         self.assertEqual((self.root / "quiet-start-pending").read_text(), "replacement\n")
+
+    def test_direct_request_created_while_rollback_restores_the_binaries(self):
+        self.login("""
+PREFIX=$PWD
+UPDATE_STATE_DIR="$PREFIX/update-state"
+BUILD_FILE="$PREFIX/BUILD"
+mkdir -p backup/bin "$UPDATE_STATE_DIR"
+echo current > "$BUILD_FILE"
+echo old > backup/BUILD
+stop_mind_view_browsers() { :; }
+tree_is_roots() { return 1; }
+installed_git() { cat "$BUILD_FILE"; }
+clear_bin_bytecode() {
+    # The desktop check completes after the first cancellation, while
+    # the current build is still installed. Leave its first attempt busy.
+    start_quiet_keys
+    cat "$UPDATE_STATE_DIR/quiet-start-pending" > during
+}
+run_quiet_keys() { return 75; }
+installed_version() { echo old; }
+stamp_version_file() { :; }
+mark_mind_front() { :; }
+restore_backup backup
+""")
+        self.assertEqual((self.root / "during").read_text(), "current\n")
+        self.assertEqual((self.root / "BUILD").read_text(), "old\n")
+        self.assertFalse((self.root / "update-state/quiet-start-pending").exists())
 
     def test_direct_success_retires_its_request_and_busy_releases_the_lock(self):
         pending = self.root / "quiet-start-pending"
