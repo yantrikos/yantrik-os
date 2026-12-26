@@ -5,7 +5,12 @@
 //! only from an open turn; the companion holds its own work while one is open
 //! (`yantrik_ml::asked`), and Mind View says so ([`paused_words`]).
 //!
-//! A turn that never reports its end is closed after [`MAX_OPEN`], so held work cannot wait forever.
+//! A turn that never reports its end is not held for ever. The companion runs in this process and has
+//! no connection to watch, so its turn is closed after [`MAX_OPEN`]. A harness over the protocol is
+//! watched through the host's own record of it (`Host::list`: any session call, and the heartbeat a
+//! working harness sends every 20 s, keeps it listed; 90 s without one, or its process gone, drops it):
+//! its turn stays open as long as it is listed and is closed at the next tick once it is not, or at
+//! [`MAX_CONNECTED`] for one that stays listed and never ends the turn.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,16 +18,50 @@ use std::time::{Duration, Instant};
 
 use yantrik_gateway::now::{shared, Turn};
 
-/// The longest a turn is held open without its end being reported.
+/// The longest a turn of the companion (no connection to watch) is held open without its end being reported.
 pub const MAX_OPEN: Duration = Duration::from_secs(15 * 60);
 
-static OPEN: Mutex<Option<HashMap<String, (Turn, Instant)>>> = Mutex::new(None);
+/// The longest a turn of a connected harness is held, however alive it looks: a backstop for one that
+/// keeps polling and beating while its work is long over. A turn of 500 steps is far inside it.
+pub const MAX_CONNECTED: Duration = Duration::from_secs(8 * 60 * 60);
+
+/// How long `harness`'s turn may be held at the most.
+fn limit(harness: &str) -> Duration {
+    if harness == crate::wire::harness::BUILTIN_ID {
+        MAX_OPEN
+    } else {
+        MAX_CONNECTED
+    }
+}
+
+/// An open turn of an agent: the gateway's handle, when the person sent, and the harness that owes the answer.
+struct Open {
+    turn: Turn,
+    since: Instant,
+    harness: String,
+}
+
+impl Open {
+    /// Past its limit, or its harness (other than the companion) is not among the `connected` ones.
+    fn over(&self, now: Instant, connected: &[String]) -> bool {
+        now.saturating_duration_since(self.since) >= limit(&self.harness)
+            || (self.harness != crate::wire::harness::BUILTIN_ID && !connected.contains(&self.harness))
+    }
+
+    /// When this turn stopped holding, if it has by `now`: its limit, or `now` when the connection was lost.
+    fn gave_out(&self, now: Instant, connected: &[String]) -> Option<Instant> {
+        let limit_at = self.since + limit(&self.harness);
+        self.over(now, connected).then(|| limit_at.min(now))
+    }
+}
+
+static OPEN: Mutex<Option<HashMap<String, Open>>> = Mutex::new(None);
 
 /// The agents whose open turn (in [`OPEN`]) is one the person typed: the Lens's own words, not a program
 /// on the control socket driving the same callback (#1774). Read only together with [`OPEN`].
 static PERSON_STARTED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 
-/// When the person's last turn ended (or was given up at [`MAX_OPEN`]): the idle lock counts from here.
+/// When the person's last turn ended (or was given up): the idle lock counts from here.
 static LAST_END: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The turns the companion's worker is answering for the person (`turn_source::PersonsTurn`), by id.
@@ -43,10 +82,12 @@ fn begin_at(agent: &str, harness: &str, at: Instant) {
     let expired: Vec<Turn> = {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let map = open.get_or_insert_with(HashMap::new);
-        let stale: Vec<String> = map.iter().filter(|(_, (_, since))| at.saturating_duration_since(*since) >= MAX_OPEN).map(|(k, _)| k.clone()).collect();
-        let mut gone: Vec<Turn> = stale.iter().filter_map(|k| map.remove(k).map(|(t, _)| t)).collect();
+        // Only the limits here: whether a harness is still connected is the tick's to ask ([`expire_stale`]).
+        let stale: Vec<String> = map.iter().filter(|(_, o)| at.saturating_duration_since(o.since) >= limit(&o.harness)).map(|(k, _)| k.clone()).collect();
+        let mut gone: Vec<Turn> = stale.iter().filter_map(|k| map.remove(k).map(|o| o.turn)).collect();
         // A second send before the first ended replaces it: still one turn open for the agent.
-        gone.extend(map.insert(agent.to_string(), (shared().open_turn(harness), at)).map(|(t, _)| t));
+        let open = Open { turn: shared().open_turn(harness), since: at, harness: harness.to_string() };
+        gone.extend(map.insert(agent.to_string(), open).map(|o| o.turn));
         gone
     };
     // Dropped outside the lock: closing wakes held work.
@@ -60,13 +101,13 @@ pub fn mark_person_started(agent: &str) {
 }
 
 /// Whether `agent` has, right now, a turn open that the person started: begun, not ended, not past
-/// [`MAX_OPEN`]. Another agent's, an earlier turn's (ended), or a program's `send_message` is not.
+/// its limit. Another agent's, an earlier turn's (ended), or a program's `send_message` is not.
 pub fn persons_turn_open_for(agent: &str) -> bool {
     persons_turn_open_for_at(agent, Instant::now())
 }
 
 fn persons_turn_open_for_at(agent: &str, now: Instant) -> bool {
-    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).is_some_and(|(_, since)| now.saturating_duration_since(*since) < MAX_OPEN);
+    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).is_some_and(|o| now.saturating_duration_since(o.since) < limit(&o.harness));
     open && PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(agent))
 }
 
@@ -101,23 +142,25 @@ pub fn persons_end(id: u64) {
     }
 }
 
-/// Turns that never reported their end stop at [`MAX_OPEN`] even when no new turn begins: the
-/// system tick calls this. A person's turn of the companion is only forgotten here (its worker
-/// owns the gateway's handle); an agent's turn is closed, which wakes the work held for it.
+/// Turns that never reported their end stop even when no new turn begins: the system tick calls this.
+/// An agent's turn is closed, which wakes the work held for it, once its harness is no longer connected
+/// (the host's list, which holds no one past `PRESENCE_TIMEOUT_SECS` without a sign) or at its limit;
+/// a person's turn of the companion is only forgotten at [`MAX_OPEN`] (its worker owns the gateway's handle).
 pub fn expire_stale() {
-    expire_stale_at(Instant::now());
+    let connected: Vec<String> = crate::wire::harness::host().map(|h| h.list().into_iter().filter(|e| !e.builtin).map(|e| e.id).collect()).unwrap_or_default();
+    expire_stale_at(Instant::now(), &connected);
 }
 
-fn expire_stale_at(now: Instant) {
+fn expire_stale_at(now: Instant, connected: &[String]) {
     let mut gave_out: Option<Instant> = None;
-    let mut note = |began: Instant| gave_out = Some(gave_out.map_or(began + MAX_OPEN, |t| t.max(began + MAX_OPEN)));
+    let mut note = |at: Instant| gave_out = Some(gave_out.map_or(at, |t| t.max(at)));
     let mut closed: Vec<Turn> = Vec::new();
     if let Some(map) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let stale: Vec<String> = map.iter().filter(|(_, (_, b))| now.saturating_duration_since(*b) >= MAX_OPEN).map(|(k, _)| k.clone()).collect();
+        let stale: Vec<String> = map.iter().filter(|(_, o)| o.over(now, connected)).map(|(k, _)| k.clone()).collect();
         for k in stale {
-            if let Some((t, b)) = map.remove(&k) {
-                note(b);
-                closed.push(t);
+            if let Some(o) = map.remove(&k) {
+                note(o.gave_out(now, connected).unwrap_or(now));
+                closed.push(o.turn);
             }
         }
     }
@@ -125,7 +168,7 @@ fn expire_stale_at(now: Instant) {
         map.retain(|_, b| {
             let stale = now.saturating_duration_since(*b) >= MAX_OPEN;
             if stale {
-                note(*b);
+                note(*b + MAX_OPEN);
             }
             !stale
         });
@@ -141,7 +184,7 @@ fn expire_stale_at(now: Instant) {
 /// What the idle lock may count (#1430): a person who asked and waits is idle, not away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
-    /// A turn is open (and younger than [`MAX_OPEN`]): the idle lock does not fire.
+    /// A turn is open (and younger than its limit): the idle lock does not fire.
     Open,
     /// No turn holds it; the idle count starts again at this instant (`None`: no turn since start).
     Since(Option<Instant>),
@@ -150,14 +193,14 @@ pub enum Hold {
 /// Whether an open turn holds off the idle lock at `now`, else where its count restarts.
 pub fn hold_at(now: Instant) -> Hold {
     let mut since_end = *LAST_END.lock().unwrap_or_else(|e| e.into_inner());
-    let open: Vec<Instant> = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.values().map(|(_, b)| *b).collect()).unwrap_or_default();
-    let persons: Vec<Instant> = PERSONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.values().copied().collect()).unwrap_or_default();
-    for began in open.into_iter().chain(persons) {
-        if now.saturating_duration_since(began) < MAX_OPEN {
+    let open: Vec<(Instant, Duration)> = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.values().map(|o| (o.since, limit(&o.harness))).collect()).unwrap_or_default();
+    let persons: Vec<(Instant, Duration)> = PERSONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.values().map(|b| (*b, MAX_OPEN)).collect()).unwrap_or_default();
+    for (began, held_for) in open.into_iter().chain(persons) {
+        if now.saturating_duration_since(began) < held_for {
             return Hold::Open;
         }
-        // Never held past MAX_OPEN: the count restarts where the hold gave out.
-        let gave_out = began + MAX_OPEN;
+        // Never held past its limit: the count restarts where the hold gave out.
+        let gave_out = began + held_for;
         since_end = Some(since_end.map_or(gave_out, |t| t.max(gave_out)));
     }
     Hold::Since(since_end)
@@ -216,13 +259,17 @@ pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     use super::*;
 
+    fn here(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
     #[test]
     fn a_turn_that_never_ends_is_closed_by_the_next_begin_after_the_limit() {
         let _serial = serial();
         let t0 = Instant::now();
         begin_at("turn-now-a:1", "turn-now-h1", t0);
         assert!(shared().is_open_for("turn-now-h1"));
-        begin_at("turn-now-b:1", "turn-now-h2", t0 + MAX_OPEN);
+        begin_at("turn-now-b:1", "turn-now-h2", t0 + MAX_CONNECTED);
         assert!(!shared().is_open_for("turn-now-h1"), "the stale turn was closed");
         assert!(shared().is_open_for("turn-now-h2"));
         end("turn-now-b:1");
@@ -247,16 +294,76 @@ mod tests {
     }
 
     #[test]
-    fn the_hold_never_outlasts_max_open() {
+    fn a_turn_of_an_hour_whose_harness_stays_connected_is_still_open() {
+        let _serial = serial();
+        let t0 = Instant::now();
+        begin_at("turn-now-l:1", "turn-now-hl", t0);
+        mark_person_started("turn-now-l:1");
+        // The tick every few seconds, the harness listed each time (it polls and beats): an hour on.
+        for minute in (1..=60).step_by(7).chain([60]) {
+            expire_stale_at(t0 + Duration::from_secs(minute * 60), &here(&["turn-now-hl"]));
+        }
+        let hour = t0 + Duration::from_secs(3600);
+        assert!(shared().is_open_for("turn-now-hl"), "past MAX_OPEN, the harness still answers");
+        assert_eq!(hold_at(hour), Hold::Open, "so the screen does not lock");
+        assert!(persons_turn_open_for_at("turn-now-l:1", hour), "and the mind may still act for the person");
+        end("turn-now-l:1");
+        assert!(!shared().is_open_for("turn-now-hl"));
+    }
+
+    #[test]
+    fn a_harness_that_dies_in_the_middle_leaves_nothing_held() {
+        let _serial = serial();
+        let t0 = Instant::now();
+        begin_at("turn-now-k:1", "turn-now-hk", t0);
+        mark_person_started("turn-now-k:1");
+        expire_stale_at(t0 + Duration::from_secs(600), &here(&["turn-now-hk"]));
+        assert_eq!(hold_at(t0 + Duration::from_secs(600)), Hold::Open);
+        // Killed: the host drops it from its list after its presence ran out; the next tick sees that.
+        let gone = t0 + Duration::from_secs(1200);
+        expire_stale_at(gone, &here(&[]));
+        assert!(!shared().is_open_for("turn-now-hk"), "the turn is closed, and the held work woken");
+        assert!(!persons_turn_open_for_at("turn-now-k:1", gone));
+        let h = hold_at(gone);
+        assert!(matches!(h, Hold::Since(Some(_))), "{h:?}");
+        assert!(counted_idle(10_000, h, gone + Duration::from_secs(5)).unwrap() <= 5, "the idle count starts where it was noticed");
+        end("turn-now-k:1");
+    }
+
+    #[test]
+    fn a_harness_gone_silent_is_dropped_by_its_presence_and_the_turn_with_it() {
+        let _serial = serial();
+        let t0 = Instant::now();
+        begin_at("turn-now-s:1", "turn-now-hs", t0);
+        // Still listed (its last sign inside the 90 s of `PRESENCE_TIMEOUT_SECS`): held.
+        expire_stale_at(t0 + Duration::from_secs(89), &here(&["turn-now-hs"]));
+        assert!(shared().is_open_for("turn-now-hs"));
+        // Silent past it, the host no longer lists it: the next tick closes the turn.
+        expire_stale_at(t0 + Duration::from_secs(95), &here(&["turn-now-other"]));
+        assert!(!shared().is_open_for("turn-now-hs"));
+    }
+
+    #[test]
+    fn a_connected_harness_is_held_no_longer_than_the_backstop() {
         let _serial = serial();
         let t0 = Instant::now();
         begin_at("turn-now-m:1", "turn-now-hm", t0);
-        assert_eq!(hold_at(t0 + MAX_OPEN - Duration::from_secs(1)), Hold::Open);
-        let late = t0 + MAX_OPEN + Duration::from_secs(10);
+        let before = t0 + MAX_CONNECTED - Duration::from_secs(1);
+        expire_stale_at(before, &here(&["turn-now-hm"]));
+        assert_eq!(hold_at(before), Hold::Open);
+        let late = t0 + MAX_CONNECTED + Duration::from_secs(10);
         let h = hold_at(late);
         assert!(matches!(h, Hold::Since(Some(_))), "{h:?}");
-        assert!(counted_idle(10_000, h, late).unwrap() <= 10, "counts from where the hold gave out");
-        end("turn-now-m:1");
+        assert!(counted_idle(100_000, h, late).unwrap() <= 10, "counts from where the hold gave out");
+        expire_stale_at(late, &here(&["turn-now-hm"]));
+        assert!(!shared().is_open_for("turn-now-hm"), "even a harness that is still listed");
+    }
+
+    #[test]
+    fn the_companion_has_no_connection_to_watch_and_keeps_the_short_limit() {
+        assert_eq!(limit(crate::wire::harness::BUILTIN_ID), MAX_OPEN);
+        assert_eq!(limit("pi"), MAX_CONNECTED);
+        assert!(MAX_OPEN < MAX_CONNECTED);
     }
 
     #[test]
@@ -276,9 +383,13 @@ mod tests {
         let id = persons_begin_at(t0);
         begin_at("turn-now-x:1", "turn-now-hx", t0);
         let late = t0 + MAX_OPEN + Duration::from_secs(5);
-        expire_stale_at(late);
-        assert!(!shared().is_open_for("turn-now-hx"), "the agent's stale turn was closed");
-        assert!(PERSONS.lock().unwrap().as_ref().is_none_or(|m| !m.contains_key(&id)), "and the companion's forgotten");
+        expire_stale_at(late, &here(&["turn-now-hx"]));
+        assert!(shared().is_open_for("turn-now-hx"), "the connected agent's turn is not the companion's");
+        assert!(PERSONS.lock().unwrap().as_ref().is_none_or(|m| !m.contains_key(&id)), "the companion's is forgotten");
+        let h = hold_at(late);
+        assert_eq!(h, Hold::Open, "the agent's turn still holds");
+        expire_stale_at(late, &here(&[]));
+        assert!(!shared().is_open_for("turn-now-hx"), "closed once its harness is gone");
         let h = hold_at(late);
         assert!(matches!(h, Hold::Since(Some(_))), "{h:?}");
         assert!(counted_idle(10_000, h, late).unwrap() <= 5);
