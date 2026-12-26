@@ -1093,7 +1093,7 @@ restart_verify_here() { # <backup>
   end_stale_switcher
   restart_old_mind
   clear_restart_waiting
-  reconcile_quiet_keys || true
+  start_quiet_keys || true
 }
 
 # `restart-verify`: the unit's own command. Only ever started by restart_session_verified (it
@@ -1172,7 +1172,7 @@ verify_pending_run() {
   # 120 s: a cold login (disk, the lock screen, the first paint) is slower than a restart's 30.
   if wait_for_shell "$runtime" 120; then
     clear_restart_waiting
-    reconcile_quiet_keys || true
+    start_quiet_keys || true
     say "Build $git, the one this session started, answers; nothing to restart."
     return 0
   fi
@@ -1206,9 +1206,14 @@ finish_quiet_keys() (
 
 cmd_verify_pending() {
   elevate "$@"
+  if [ "${YANTRIK_QUIET_RETRY:-}" = 1 ]; then retry_quiet_start; return 0; fi
   # A session that starts on an installed build nobody restarted into (the person said "Later", or --no-restart).
   restart_old_mind
-  restart_is_waiting "$(installed_git)" || { finish_quiet_keys; return 0; }
+  if ! restart_is_waiting "$(installed_git)"; then
+    retry_quiet_start
+    finish_quiet_keys
+    return 0
+  fi
   # Outside the session's own cgroup: rolling back restarts the session, and this process must
   # outlive that restart to check the old build came up.
   if [ "${YANTRIK_VERIFY_DETACHED:-}" != 1 ] && can_sysrun; then
@@ -1327,7 +1332,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     refresh_session_chrome || true
     end_stale_switcher
     if [ "$PREFIX" = /opt/yantrik ] && ! restart_is_waiting "$local_git" && wait_for_shell "$(session_runtime_dir)" 1; then
-      reconcile_quiet_keys || true
+      start_quiet_keys || true
     fi
     return 0
   fi
@@ -1488,6 +1493,7 @@ safely. Old backups live in $BACKUP_DIR."
   fi
 
   # ── Swap: install each new binary over the old, atomically per file ──
+  rm -f "$UPDATE_STATE_DIR/quiet-start-pending"
   say "Installing"
   local installed=0
   # The updater itself only moves forward (#419): a bundle without the root-files list is from
@@ -2055,6 +2061,7 @@ restore_backup() {
   # The desktop must come back even when apt is holding the package
   # locks. Leave the updater its matching files to finish on a later run.
   local keep_quiet=0
+  rm -f "$UPDATE_STATE_DIR/quiet-start-pending"
   if quiet_trial_open && ! reconcile_quiet_keys --undo; then
     keep_quiet=1
     warn "Restoring the desktop now. The disk password screen will be restored later."
@@ -4146,6 +4153,63 @@ stop_serial_getty_loop() {
 }
 
 quiet_trial_open() { [ "$PREFIX" = /opt/yantrik ] && [ -d /boot/.yantrik-quiet ]; }
+
+# Only a verified desktop may request a first attempt. A busy package
+# database can outlive both this updater and the session that launched it.
+start_quiet_keys() (
+  local pending="$UPDATE_STATE_DIR/quiet-start-pending" build rc=0 tmp
+  if quiet_trial_open || [ -f "$UPDATE_STATE_DIR/quiet-undo-pending" ]; then
+    reconcile_quiet_keys
+    return
+  fi
+  build="$(installed_git)"
+  if [ ! -f "$pending" ] || [ -L "$pending" ] || [ "$(cat "$pending")" != "$build" ]; then
+    rm -f "$pending"
+    reconcile_quiet_keys || rc=$?
+    [ "$rc" = 75 ] && [ -n "$build" ] || return "$rc"
+    mkdir -p "$UPDATE_STATE_DIR" || return 1
+    tmp="$(mktemp "$pending.XXXXXXXX")" || return 1
+    if ! { printf '%s\n' "$build" > "$tmp" && sync "$tmp" && mv -fT "$tmp" "$pending"; }; then
+      rm -f "$tmp"
+      return 1
+    fi
+    sync "$UPDATE_STATE_DIR" || true
+    info "Another update is busy. The disk password change will be tried again in the background."
+  fi
+  # The worker owns no verifier lock or output pipe. If launch fails,
+  # the next login still sees the durable request.
+  if can_sysrun; then
+    sysrun --collect --quiet --no-block --setenv=YANTRIK_QUIET_RETRY=1 "$SELF_PATH" verify-pending
+  else
+    ( retry_quiet_start ) </dev/null >/dev/null 2>&1 9>&- &
+  fi
+)
+
+# Lock the request itself. A replacement belongs to a different verifier.
+# Leave it in place on shutdown or after the twentieth busy answer.
+retry_quiet_start() (
+  local pending="$UPDATE_STATE_DIR/quiet-start-pending" build tries rc deadline
+  [ -f "$pending" ] && [ ! -L "$pending" ] || return 0
+  exec 7<"$pending" || return 0
+  flock -n 7 || return 0
+  read -r build <&7 || return 0
+  deadline=$((SECONDS + 300))
+  for ((tries=0; tries<20; tries++)); do
+    [ "$pending" -ef /proc/self/fd/7 ] || return 0
+    [ -n "$build" ] && [ "$build" = "$(installed_git)" ] || break
+    [ "$((SECONDS + 15))" -le "$deadline" ] || return 0
+    sleep 15 || return 0
+    [ "$pending" -ef /proc/self/fd/7 ] || return 0
+    [ "$build" = "$(installed_git)" ] && ! restart_is_waiting "$build" || break
+    ! quiet_trial_open && [ ! -f "$UPDATE_STATE_DIR/quiet-undo-pending" ] || break
+    rc=0
+    run_quiet_keys || rc=$?
+    [ "$rc" = 75 ] || break
+  done
+  if [ "$tries" -lt 20 ] && [ "$pending" -ef /proc/self/fd/7 ]; then
+    rm -f "$pending"
+  fi
+)
 
 # An old session still calls verify-pending for the rollback's Mind mark.
 # A later apply also retries. Never confirm a trial we promised to undo.

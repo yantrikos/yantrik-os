@@ -1,5 +1,6 @@
 """Unprivileged fake machine, real files, GRUB syntax and compressed cpio."""
 import errno
+import fcntl
 import gzip
 import hashlib
 import os
@@ -680,6 +681,99 @@ for build in first second; do cmd_verify_pending; done
         output = subprocess.check_output(["bash", "-c", program], cwd=self.root,
                                          env=dict(PATH=os.environ["PATH"], SELF_PATH="fake"), text=True)
         self.assertEqual(output.splitlines(), ["first", "second"])
+
+    def login(self, action, *, stop=False, result=0, build="current"):
+        script = (HERE / "yantrik-update").read_text()
+        parts = []
+        for name in ("restart_verify_here", "cmd_verify_pending", "finish_quiet_keys",
+                     "start_quiet_keys", "retry_quiet_start", "reconcile_quiet_keys"):
+            pos = script.find("\n" + name + "()")
+            if pos >= 0:
+                end = "\n)" if script[pos:].splitlines()[1].endswith("(") else "\n}"
+                parts.append(script[pos:script.index(end, pos) + 2])
+        fake = """
+set -u
+UPDATE_STATE_DIR=$PWD
+SELF_PATH=fake
+elevate() { :; }
+restart_and_verify() { :; }
+refresh_session_chrome() { :; }
+end_stale_switcher() { :; }
+restart_old_mind() { :; }
+clear_restart_waiting() { :; }
+restart_is_waiting() { return 1; }
+installed_git() { echo "$BUILD"; }
+quiet_trial_open() { return 1; }
+info() { echo "$*"; }
+can_sysrun() { return 0; }
+sysrun() {
+    [[ " $* " == *" --no-block "* && "$*" == *"verify-pending" ]] || exit 3
+    echo queued
+}
+sleep() {
+    echo "wait $1"
+    if [ "$STOP" = yes ]; then exit 0; fi
+}
+run_quiet_keys() {
+    echo "attempt${1:+ $1}"
+    python3 -I -B -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import quiet_keys_update as q
+q.run = lambda *args: "installed\\n" * 3
+try:
+    with q.package_locks(Path("var/lib/dpkg")):
+        sys.exit(int(sys.argv[2]))
+except q.Skip as error:
+    sys.exit(75 if str(error) == q.BUSY else 1)' "$HERE" "$RESULT"
+}
+""" + action
+        return subprocess.check_output(["bash", "-c", "\n".join(parts) + fake], cwd=self.root,
+            env=dict(PATH=os.environ["PATH"], BUILD=build, HERE=str(HERE), RESULT=str(result), STOP="yes" if stop else "no"),
+            text=True).splitlines()
+
+    def test_busy_first_try_and_power_off_while_waiting(self):
+        pending = self.root / "quiet-start-pending"
+        with (self.db / "lock").open("r+") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            first = self.login("restart_verify_here backup")
+            self.assertEqual(first.count("attempt"), 1)
+            self.assertIn("queued", first)
+            self.assertEqual(len(first), 3)  # one line to the update log, no wait
+            self.assertTrue(pending.is_file())
+            self.assertEqual(self.login("YANTRIK_QUIET_RETRY=1 cmd_verify_pending", stop=True), ["wait 15"])
+        self.assertTrue(pending.is_file())
+        self.assertIn("/opt/yantrik/update-state/quiet-start-pending", (HERE / "yantrik-session").read_text())
+        self.assertEqual(self.login("cmd_verify_pending"), ["wait 15", "attempt"])
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.login("cmd_verify_pending"), [])
+
+    def test_retry_is_bounded_and_only_for_busy_on_the_same_build(self):
+        pending = self.root / "quiet-start-pending"
+        self.assertEqual(self.login("restart_verify_here backup", result=1), ["attempt"])
+        self.assertFalse(pending.exists())
+        self.login("restart_verify_here backup", result=75)
+        self.assertEqual(self.login("YANTRIK_QUIET_RETRY=1 cmd_verify_pending", result=75),
+                         ["wait 15", "attempt"] * 20)
+        self.assertTrue(pending.is_file())
+        self.assertEqual(self.login("cmd_verify_pending", result=1), ["wait 15", "attempt"])
+        self.assertFalse(pending.exists())
+        self.login("restart_verify_here backup", result=75)
+        self.assertEqual(self.login("cmd_verify_pending", build="changed"), [])
+        self.assertFalse(pending.exists())
+
+    def test_one_retry_worker_and_no_start_during_undo(self):
+        pending = self.root / "quiet-start-pending"
+        self.login("restart_verify_here backup", result=75)
+        with pending.open() as worker:
+            fcntl.flock(worker, fcntl.LOCK_EX)
+            self.assertEqual(self.login("cmd_verify_pending"), [])
+        self.assertTrue(pending.exists())
+        put(self.root / "quiet-undo-pending")
+        self.assertEqual(self.login("YANTRIK_QUIET_RETRY=1 cmd_verify_pending"), ["wait 15"])
+        self.assertFalse(pending.exists())
+        self.assertTrue((self.root / "quiet-undo-pending").exists())
 
     def test_cut_while_rebuilding_for_another_kernel(self):
         for checkpoint in ("restore-image", "record-rebuild", "arm-rebuild"):
