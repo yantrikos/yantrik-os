@@ -718,7 +718,14 @@ class PlainLoop(Handler):
         # Any change near the start makes the model read the whole request again, so one cut makes room for several steps
         # (#1956: at the limit nearly every step was read from its beginning). Whatever the budget is by now, and for whole
         # exchanges too: the longest turns are the ones a model's own limit has shrunk, and are made of small results.
-        target = int(self.budget * (1 - self.trim_headroom)) if size() > self.budget else self.budget
+        target = self.budget
+        if self.trim_headroom and size() > self.budget:
+            roomy, steps = int(self.budget * (1 - self.trim_headroom)), self._exchanges(messages, current())
+            # What no cut can take: the request, and the newest step. Where that alone is more, a deeper cut would lose
+            # every other step and still not get there.
+            stays = sum(len(json.dumps(m)) for m in messages[:steps[0][0]] + messages[steps[-1][0]:]) if steps else 0
+            if stays <= roomy:
+                target = roomy
 
         # 2. This turn's old tool results, shortened in place.
         if size() > self.budget:
@@ -730,7 +737,9 @@ class PlainLoop(Handler):
                 if size() <= target:
                     return
 
-        # 3. This turn's old exchanges, whole, but the last.
+        # 3. This turn's old exchanges, whole, but the last: only when shorter results were not enough.
+        if size() <= self.budget:
+            return
         while size() > target:
             exchanges = self._exchanges(messages, current())
             if len(exchanges) < 2:
