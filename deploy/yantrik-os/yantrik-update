@@ -708,17 +708,28 @@ sudo_rule_text() {
 # apply an older updater is driving: its rollback would run as the user into a root tree.
 # The one binary that needs privilege. `cp` and `mv` do not carry file capabilities, and the kernel
 # takes them away when a file changes owner, so whoever does either calls this afterwards: an update
-# that forgot it would silently downgrade perception to PSI alone, and every fresh install did
-# (migrate-ownership's chown, and the image's; found 25 Dec 2026). The service says so in its own
+# that forgot it would silently downgrade perception to PSI alone. The service says so in its own
 # status, but a person has to look. It drops both before it serves
 # (services/perception-service/src/main.rs).
+#
+# Only for bytes that root has just put there: an update's own, checked against the signed release.
+# NEVER from migrate-ownership: on a machine installed before #397 the whole tree was the person's,
+# so any program of theirs may have replaced this file, and the grant would make it root's equal
+# (Codex's review of #1996). A fresh install gets them from its installer, whose tree is the image's.
 grant_perception() {
   [ -x "$BIN_DIR/perception-service" ] || return 0
+  # In a folder the person can write the file could be another one by now.
+  tree_is_roots || { warn "the tree is not root's; perception-service gets no capabilities and will watch with PSI only"; return 0; }
   if command -v setcap >/dev/null 2>&1; then
     setcap cap_sys_admin,cap_net_admin=ep "$BIN_DIR/perception-service"       || warn "could not set file capabilities on perception-service; it will watch with PSI only"
   else
     warn "setcap is not installed (libcap2-bin); perception-service will watch with PSI only"
   fi
+}
+
+# Whether <installed> is the regular file <bundle's>, byte for byte.
+is_the_bundles() { # <bundle's file> <installed file>
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -f "$2" ] && [ ! -L "$2" ] && cmp -s -- "$1" "$2"
 }
 
 cmd_migrate_ownership() {
@@ -734,7 +745,6 @@ cmd_migrate_ownership() {
     chown -R root:root "$d"
     chmod -R go-w "$d"
   done
-  grant_perception
   for f in "$BUILD_FILE" "$PREFIX/.version" "$CONF"; do
     [ -e "$f" ] && chown root:root "$f" && chmod 0644 "$f"
   done
@@ -1482,7 +1492,11 @@ safely. Old backups live in $BACKUP_DIR."
   done < <(find "$root/bin" -maxdepth 1 -type f)
   info "installed $installed binaries"
 
-  grant_perception
+  # Only when this bundle brought it, and what stands there is what it brought. A bundle without it
+  # leaves the old file, which on an adopted tree could be one the person put there.
+  if is_the_bundles "$root/bin/perception-service" "$BIN_DIR/perception-service"; then
+    grant_perception
+  fi
 
   # ── And everything that is not a binary ──
   #
@@ -6481,11 +6495,19 @@ FAKE
   t "a file deleted from a fresh image is said to be removed by its owner" "removed by its owner" "$iout"
   is "migrate-ownership hands the update-state dir (with the policy marker) back to root" "yes" \
     "$(declare -f cmd_migrate_ownership | grep -qF '"$UPDATE_STATE_DIR"' && echo yes || echo no)"
-  # The kernel takes a file's capabilities away when its owner changes, and cp does not carry them.
-  is "perception gets its two capabilities back after the owner changed, and after an update" "yes" \
-    "$([ "$(declare -f cmd_migrate_ownership | grep -n -m1 'chown -R root:root' | cut -d: -f1)" \
-         -lt "$(declare -f cmd_migrate_ownership | grep -n -m1 'grant_perception' | cut -d: -f1)" ] \
-       && [ "$(grep -c '^ *grant_perception$' "$0")" = 2 ] && echo yes || echo no)"
+  # cp does not carry capabilities, so an update gives perception's back to the bytes it installed; and
+  # nothing else here does: migrate-ownership adopts files the person could have written.
+  is "perception gets its two capabilities from an update, and from nothing else" "yes" \
+    "$(declare -f cmd_apply | grep -q 'grant_perception' && [ "$(grep -c '^ *grant_perception$' "$0")" = 1 ] && echo yes || echo no)"
+  local pf="$root/perception"; mkdir -p "$pf"; printf 'new' > "$pf/bundle"; printf 'new' > "$pf/same"; printf 'old' > "$pf/other"; ln -s "$pf/same" "$pf/link"
+  is "perception: the bundle's own bytes" "yes" "$(is_the_bundles "$pf/bundle" "$pf/same" && echo yes || echo no)"
+  is "perception: a file the bundle did not bring gets nothing" "no" "$(is_the_bundles "$pf/none" "$pf/other" && echo yes || echo no)"
+  is "perception: other bytes than the bundle's get nothing" "no" "$(is_the_bundles "$pf/bundle" "$pf/other" && echo yes || echo no)"
+  is "perception: a link gets nothing" "no" "$(is_the_bundles "$pf/bundle" "$pf/link" && echo yes || echo no)"
+  is "perception: the update asks that before it gives" "yes" \
+    "$(declare -f cmd_apply | grep -A1 'is_the_bundles "$root/bin/perception-service"' | grep -q 'grant_perception' && echo yes || echo no)"
+  is "migrate-ownership gives no file a capability" "no" \
+    "$(declare -f cmd_migrate_ownership | grep -q 'grant_perception\|setcap' && echo yes || echo no)"
   # With sudo -n unavailable the warning says so and does not blame the folder.
   rm -rf "$cp/update-state"; mkdir -m 0755 "$cp/update-state"
   local sout; sout="$( (PREFIX="$cp" UPDATE_STATE_DIR="$cp/update-state" ROOT_UID="$(( $(id -u) + 1 ))"

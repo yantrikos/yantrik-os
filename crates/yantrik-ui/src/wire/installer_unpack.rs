@@ -27,12 +27,30 @@ pub const ON_THIS_DISK: &str = "yantrik-on-this-disk";
 /// installer_boot.rs writes to it (GRUB and the \EFI\BOOT set).
 const NOT_COPIED: [&str; 9] = ["proc", "sys", "dev", "run", "tmp", "mnt", "live", "cdrom", "boot/efi"];
 
-/// Unpack the image onto the disk, saying how far it is (0 to 100). Whether it all arrived: when not
-/// (no image, no unsquashfs, an error on the way) the copy after it does the whole job.
-pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> bool {
+/// What the unpacking left on the disk. Whatever it is, the copy after it does the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unpacked {
+    /// Nothing: there is no image, or `unsquashfs` did not start.
+    Nothing,
+    /// It ended with an error: some files are there, whole ones among them.
+    Some,
+    All,
+}
+
+impl Unpacked {
+    /// Whether files of the image are on the disk, so that the copy must also take away what the live
+    /// session removed. As true after a broken unpacking as after a whole one: a file the live session
+    /// had deleted, written before the error, stayed on the disk (Codex's review of #1996).
+    pub fn any(self) -> bool {
+        self != Unpacked::Nothing
+    }
+}
+
+/// Unpack the image onto the disk, saying how far it is (0 to 100).
+pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> Unpacked {
     if !Path::new(IMAGE).is_file() {
         tracing::warn!("Installer: {IMAGE} is not there; copying the running system file by file");
-        return false;
+        return Unpacked::Nothing;
     }
     let child = Command::new("sudo")
         .arg("unsquashfs")
@@ -46,7 +64,7 @@ pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> bool {
         Ok(child) => child,
         Err(e) => {
             tracing::warn!(error = %e, "Installer: unsquashfs did not start; copying file by file");
-            return false;
+            return Unpacked::Nothing;
         }
     };
     if let Some(mut out) = child.stdout.take() {
@@ -65,10 +83,10 @@ pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> bool {
         }
     }
     match child.wait() {
-        Ok(status) if status.success() => true,
+        Ok(status) if status.success() => Unpacked::All,
         other => {
             tracing::warn!(?other, "Installer: unsquashfs did not finish; the copy after it does the rest");
-            false
+            Unpacked::Some
         }
     }
 }
@@ -87,17 +105,28 @@ fn unsquash_args(mount_dir: &str) -> Vec<String> {
 }
 
 /// `rsync` and its arguments, all but from and to (the program too: it was once left out, and `sudo` got
-/// the arguments). After an unpacked image it also takes away what the live
-/// session removed. Two things that are not in the image stay: ext4's own lost+found, and /boot/efi, which is
-/// the mounted EFI partition (removing its folder failed the whole install, 25 Dec 2026).
-pub fn rsync(unpacked: bool) -> Vec<String> {
+/// the arguments). When anything was unpacked it also takes away what the live session removed. Two things
+/// that are not in the image stay: ext4's own lost+found, and /boot/efi, which is the mounted EFI partition
+/// (removing its folder failed the whole install, 25 Dec 2026).
+pub fn rsync(unpacked: Unpacked) -> Vec<String> {
     let mut args: Vec<String> =
         ["rsync", "-aAXH", "--info=progress2", "--no-inc-recursive"].iter().map(|s| s.to_string()).collect();
     args.extend(NOT_COPIED.iter().map(|d| format!("--exclude=/{d}/*")));
-    if unpacked {
+    if unpacked.any() {
         args.extend(["--delete", "--exclude=lost+found", "--exclude=/boot/efi"].map(String::from));
     }
     args
+}
+
+/// Where a person's or a program's settings are. The copy tells files apart by size and time; a setting
+/// changed in the live session to the same length, with its old time put back, would stay the image's.
+/// These are small, so they are compared by content once more, after the copy.
+const SETTINGS: [&str; 3] = ["etc", "root", "home"];
+
+/// `rsync`'s arguments for that: one list for each folder, each from the running system to the disk. Nothing
+/// is taken away here: the copy before did that.
+pub fn settings_by_content(mount_dir: &str) -> Vec<Vec<String>> {
+    SETTINGS.iter().map(|d| vec!["-aAXH".into(), "--checksum".into(), format!("/{d}/"), format!("{mount_dir}/{d}/")]).collect()
 }
 
 /// One word of `-percentage`: a number from 0 to 100, and nothing else.
@@ -109,16 +138,32 @@ fn percent_word(word: &str) -> Option<i32> {
 /// installed system.
 pub struct Held(Option<(String, String)>);
 
-pub fn hold_initramfs(mount_dir: &str) -> Held {
+/// `Err`: the switch could neither be set nor put back, and nothing may go on as if it were on: an
+/// unencrypted install has no other check of its start-up image.
+pub fn hold_initramfs(mount_dir: &str) -> Result<Held, String> {
     let path = format!("{mount_dir}/etc/initramfs-tools/update-initramfs.conf");
-    let Ok(was) = std::fs::read_to_string(&path) else { return Held(None) };
-    let held = "update_initramfs=no\nbackup_initramfs=no\n";
-    // Half written or not written at all: put back what was there, and go on without the hold.
-    if sudo_write(&path, held).is_err() {
-        let _ = sudo_write(&path, &was);
-        return Held(None);
+    let Ok(was) = std::fs::read_to_string(&path) else { return Ok(Held(None)) };
+    let read = |path: &str| std::fs::read_to_string(path).ok();
+    hold(path, was, &|path, text| sudo_write(path, text), &read)
+}
+
+/// [`hold_initramfs`] with the writing and reading handed in, so that a test can let them fail.
+fn hold(
+    path: String,
+    was: String,
+    write: &dyn Fn(&str, &str) -> Result<(), String>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Result<Held, String> {
+    if write(&path, "update_initramfs=no\nbackup_initramfs=no\n").is_ok() {
+        return Ok(Held(Some((path, was))));
     }
-    Held(Some((path, was)))
+    // Half written or not written at all: put back what was there, see that it is there, and go on
+    // without the hold.
+    let _ = write(&path, &was);
+    if read(&path).as_deref() == Some(was.as_str()) {
+        return Ok(Held(None));
+    }
+    Err(format!("{path} could not be put back"))
 }
 
 impl Held {
@@ -141,7 +186,7 @@ mod tests {
     #[test]
     fn both_ways_leave_the_running_machines_folders_and_the_shared_efi_partition_alone() {
         let unsquash = unsquash_args("/mnt/x");
-        let rsync = rsync(true);
+        let rsync = rsync(Unpacked::All);
         for d in ["proc", "sys", "dev", "run", "tmp", "mnt", "live", "cdrom", "boot/efi"] {
             assert!(unsquash.contains(&format!("{d}/*")), "{d}: {unsquash:?}");
             assert!(rsync.contains(&format!("--exclude=/{d}/*")), "{d}: {rsync:?}");
@@ -155,10 +200,51 @@ mod tests {
             "--exclude=/run/*", "--exclude=/tmp/*", "--exclude=/mnt/*", "--exclude=/live/*", "--exclude=/cdrom/*",
             "--exclude=/boot/efi/*",
         ];
-        assert_eq!(rsync(false), old);
-        let after = rsync(true);
-        assert_eq!(&after[..old.len()], old);
-        assert_eq!(&after[old.len()..], ["--delete", "--exclude=lost+found", "--exclude=/boot/efi"]);
+        assert_eq!(rsync(Unpacked::Nothing), old);
+        // After a broken unpacking as after a whole one: a file the live session deleted may be on the disk.
+        for unpacked in [Unpacked::All, Unpacked::Some] {
+            let after = rsync(unpacked);
+            assert_eq!(&after[..old.len()], old);
+            assert_eq!(&after[old.len()..], ["--delete", "--exclude=lost+found", "--exclude=/boot/efi"], "{unpacked:?}");
+        }
+    }
+
+    #[test]
+    fn settings_are_compared_by_content_and_nothing_is_taken_away_there() {
+        let passes = settings_by_content("/mnt/x");
+        assert_eq!(passes[0], ["-aAXH", "--checksum", "/etc/", "/mnt/x/etc/"]);
+        assert_eq!(passes.len(), 3);
+        assert!(passes.iter().flatten().all(|a| !a.starts_with("--delete")));
+        let copy = include_str!("installer.rs").split_once("fn copy_system(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(copy.contains("installer_unpack::settings_by_content(mount_dir)"), "the installer runs them");
+    }
+
+    /// The switch that keeps the start-up image from being made: never left off without a word.
+    #[test]
+    fn a_hold_that_cannot_be_undone_stops_the_install() {
+        use std::cell::RefCell;
+        let run = |set_works: bool, set_leaves: &str, back_works: bool| {
+            let file = RefCell::new("update_initramfs=yes\n".to_string());
+            let first = RefCell::new(true);
+            let write = |_: &str, text: &str| {
+                let is_first = first.replace(false);
+                if is_first {
+                    *file.borrow_mut() = if set_works { text.to_string() } else { set_leaves.to_string() };
+                    return if set_works { Ok(()) } else { Err("tee".into()) };
+                }
+                if back_works {
+                    *file.borrow_mut() = text.to_string();
+                    return Ok(());
+                }
+                Err("tee".into())
+            };
+            hold("conf".into(), "update_initramfs=yes\n".into(), &write, &|_| Some(file.borrow().clone())).map(|h| h.0.is_some())
+        };
+        assert_eq!(run(true, "", true), Ok(true), "held");
+        assert_eq!(run(false, "update_initramfs=no\n", true), Ok(false), "written, failed, put back: no hold");
+        assert_eq!(run(false, "update_initramfs=yes\n", false), Ok(false), "never written: nothing to put back");
+        assert!(run(false, "update_initramfs=no\n", false).is_err(), "switched off and not put back: the install stops");
+        assert!(run(false, "", false).is_err());
     }
 
     #[test]
