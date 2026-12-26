@@ -32,7 +32,7 @@ SRC="$HERE/boot-unlock"
 LIB=/usr/lib/yantrik/boot-unlock
 THEME=/usr/share/plymouth/themes/yantrik
 
-for f in askpass local-bottom initramfs-hook consume enrol yantrik-boot-unlock.socket \
+for f in askpass quiet-keys local-bottom initramfs-hook consume enrol yantrik-boot-unlock.socket \
          yantrik-boot-unlock@.service yantrik-boot-unlock-expire.service theme/yantrik.plymouth theme/yantrik.script theme/field.png theme/emblem.png \
          splash splash.d/yantrik-splash-release.service splash.d/yantrik-splash-handoff.service splash.d/plymouth-quit.conf \
          splash.d/plymouth-quit-wait.conf splash.d/cursor.conf; do
@@ -58,6 +58,10 @@ put 0700 "$SRC/consume"          "$ROOTFS$LIB/consume"
 put 0700 "$SRC/enrol"            "$ROOTFS$LIB/enrol"
 put 0755 "$SRC/initramfs-hook"   "$ROOTFS/etc/initramfs-tools/hooks/yantrik-unlock"
 put 0755 "$SRC/local-bottom"     "$ROOTFS/etc/initramfs-tools/scripts/local-bottom/yantrik-unlock"
+# No key is shown on the screen before the password field is there; a rescue shell gets the echo back.
+# 00: initramfs-tools runs them by name, and after udev's a second and a half of keys still showed.
+put 0755 "$SRC/quiet-keys"       "$ROOTFS/etc/initramfs-tools/scripts/init-top/00-yantrik-quiet-keys"
+put 0755 "$SRC/quiet-keys"       "$ROOTFS/etc/initramfs-tools/scripts/panic/yantrik-quiet-keys"
 put 0644 "$SRC/yantrik-boot-unlock.socket"   "$ROOTFS/etc/systemd/system/yantrik-boot-unlock.socket"
 put 0644 "$SRC/yantrik-boot-unlock@.service" "$ROOTFS/etc/systemd/system/yantrik-boot-unlock@.service"
 put 0644 "$SRC/yantrik-boot-unlock-expire.service" "$ROOTFS/etc/systemd/system/yantrik-boot-unlock-expire.service"
