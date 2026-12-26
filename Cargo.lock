@@ -11907,6 +11907,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-paint"
+version = "0.1.0"
+dependencies = [
+ "slint",
+]
+
+[[package]]
 name = "yantrik-performance-core-tests"
 version = "0.1.0"
 dependencies = [
