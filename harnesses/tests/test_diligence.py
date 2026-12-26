@@ -51,7 +51,7 @@ class Rules(unittest.TestCase):
             self.assertTrue(words.endswith("change nothing and say so."), words)
 
     def test_trying_it_is_never_on_their_own_things(self):
-        for part in ("only on a copy or on made-up data in a temporary folder", "delete, send or change something of theirs, do not"):
+        for part in ("If you asked them something, leave that to them.", "only on a copy or on made-up data in a temporary folder", "delete, send or change something of theirs, do not"):
             self.assertIn(part, diligence.UNTRIED)
 
     def test_a_command_that_failed_on_the_desktop_has_read_nothing(self):
@@ -71,6 +71,7 @@ class Rules(unittest.TestCase):
             self.assertFalse(diligence.leaves_it_open(words), words)
         for words in ("Two ways are open. Which one should I take?", "Shall I overwrite the old one?", "I need the password to go on.",
                       "It is written. If you like it, fine. Which folder should it go to?",
+                      "I could not run it. Just say the word and I'll run it.", "If you want them gone, say so and I will delete them.",
                       "Want me to go ahead?", "Would you like me to proceed?", "Would you like me to continue?", "Want me to do it?", "Want me to apply it?",
                       "Want me to change your settings?", "Want me to reboot?", "Want me to use sudo?", "Let me know if I can go ahead.", "If you want, I can do it.",
                       "If you'd rather I did it now, say so.", "Say the word if that is fine.",

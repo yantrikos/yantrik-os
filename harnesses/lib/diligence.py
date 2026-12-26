@@ -22,7 +22,7 @@ NEVER_MADE = DESK + "You are ending, and this was asked for and never written: "
 UNLESS = "If it is there already, or they never asked for it, change nothing and say so."
 UNTRIED = (DESK + "By your own words this was not run. Try it before you end, only on a copy or on made-up data in a temporary folder. "
            "What is missing for that can often be had without changing this machine for good: a virtual environment, a small test program of "
-           "your own. If trying it would delete, send or change something of theirs, do not, and say so; the same if it truly cannot be tried.")
+           "your own. If trying it would delete, send or change something of theirs, do not, and say so; the same if it truly cannot be tried. If you asked them something, leave that to them.")
 LAST_TRIAL = DESK + "That was the last trial. Say HOLDS or FAILS now, and after FAILS what you saw."
 
 _WRITES = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bsed -i|\s-o\s|open\(|write|touch|\"(?:content|new|text)\"")
@@ -57,7 +57,7 @@ _OFFER = re.compile(
 _ASKS = re.compile(
     r"\b(?:which|what|where|when|who|whose)\b(?! (?:you see|happens|it (?:says|prints)))|\bsay yes\b|\bgo ahead\b|\b(?:proceed|continue)\b"
     r"|\bme to\b|\b(?:that|if|rather|should|shall|may|can|could) i\b|\bi (?:can|could|may|should|do|did)\b|\bif (?:that|this|it) is (?:fine|ok|okay|all right)\b"
-    r"|\b(?:password|passphrase|(?:api |access )?key|token|code|login|permission)\b|\bplease (?:enter|give|send me the (?:pass|key|tok))", re.I)
+    r"|\bi(?:['’]ll| will) (?!fix|adjust|mend|help|explain|look)|\b(?:password|passphrase|(?:api |access )?key|token|code|login|permission)\b|\bplease (?:enter|give|send me the (?:pass|key|tok))", re.I)
 
 
 def leaves_it_open(words: str) -> bool:
