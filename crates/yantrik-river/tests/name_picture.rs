@@ -58,23 +58,26 @@ fn the_edge_is_near_white_gold_and_the_letters_are_a_line_not_a_filled_shape() {
     let d = yantrik_written::depth(&c.data, c.w, c.h);
     // The brightest places on the letters.
     let mut on: Vec<f32> = vec![];
-    let mut best = [0u8; 3];
+    // The colour of the lit pixels on the letters (a single one may be as white as it gets): their mean.
+    let (mut sum, mut lit) = ([0u32; 3], 0u32);
     for y in 0..c.h {
         for x in 0..c.w {
             if c.data[y * c.w + x] > 127 {
                 let (px, py) = place(&c, x, y);
                 on.push(p.lum(px, py));
-                let v = p.at(px, py);
-                if v[0] as u32 + v[1] as u32 + v[2] as u32 > best.iter().map(|&b| b as u32).sum() {
-                    best = v;
+                if p.lum(px, py) > 200.0 {
+                    let v = p.at(px, py);
+                    (0..3).for_each(|i| sum[i] += v[i] as u32);
+                    lit += 1;
                 }
             }
         }
     }
+    let best = [sum[0] / lit.max(1), sum[1] / lit.max(1), sum[2] / lit.max(1)];
     on.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let top = on[on.len() * 95 / 100];
     assert!(top > 200.0, "the edge of the letters is as bright as the sketch's (200+): {top}");
-    assert!(best[0] > 235 && best[1] > 215 && best[2] > 150 && best[0] >= best[2] + 25, "near white-gold: {best:?}");
+    assert!(lit > 300 && best[0] > 225 && best[1] > 210 && best[2] > 150 && best[0] >= best[2] + 10, "near white-gold: {best:?} over {lit} pixels");
     // Along the middle of a stroke it is dimmer than on its edge: a drawn line, not a filled shape.
     let (mut core, mut edge, mut nc, mut ne) = (0.0, 0.0, 0, 0);
     for y in 0..c.h {
