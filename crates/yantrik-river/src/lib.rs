@@ -12,6 +12,8 @@ pub mod made;
 pub mod record;
 pub mod trip;
 pub mod words;
+pub mod glass;
+pub mod written;
 mod look;
 use change::{between as change_between, local as change_local, Source};
 use look::Frame;
@@ -113,6 +115,8 @@ pub struct River {
     shown: Vec<[i32; 4]>,
     shade: Vec<f32>,
     grit: Vec<i32>,
+    /// The lower half of the picture is drawn on a thread of its own (the system may give none: [`River::without_helper`]).
+    helper: bool,
 }
 
 struct Rng(u32);
@@ -223,6 +227,7 @@ impl River {
             shown: vec![[0; 4]; quarter],
             shade,
             grit,
+            helper: true,
         }
     }
 
@@ -305,6 +310,12 @@ impl River {
         [Some(if q <= 0.0 { a } else { change_between(&a, &b, q, i, flight.seed, f.river_x(g), f, rise) }), None]
     }
 
+    /// Draw on this thread alone, as when the system gives no other one: the same picture, to the pixel.
+    pub fn without_helper(mut self) -> River {
+        self.helper = false;
+        self
+    }
+
     pub fn size(&self) -> (usize, usize) {
         (self.w, self.h)
     }
@@ -319,8 +330,12 @@ impl River {
         assert_eq!(out.len(), self.w * self.h * 4);
         self.wipe();
         self.scatter(stage, day, eye, seconds);
-        self.glow(stage.land());
+        let look = stage.look();
+        self.glow(stage.land(), look);
         self.develop(out);
+        if look.line > 0.0 {
+            self.waterline(look.line, out);
+        }
     }
 
     /// Only what the last picture touched.
@@ -342,6 +357,10 @@ impl River {
         let grains = std::mem::take(&mut self.grains);
         for (i, g) in grains.iter().enumerate() {
             for want in self.layers_of(stage, i, grains.len(), g, &frame).into_iter().flatten() {
+                self.plot(&want, &frame);
+            }
+            // The name's mirror: the same grain, upside down in the water, crisp.
+            if let Some(want) = stage.scene().mirror(i, grains.len(), &frame) {
                 self.plot(&want, &frame);
             }
         }
@@ -374,12 +393,12 @@ impl River {
         // The same light over sixteen times the area.
         let (qx, qy) = (px * 0.25, py * 0.25);
         if qx + 2.0 < qw as f32 && qy + 2.0 < qh as f32 {
-            splat(&mut self.soft, qw, qx, qy, c, 0.15 + blur * 0.12 + want.halo);
+            splat(&mut self.soft, qw, qx, qy, c, (0.15 + blur * 0.12 + want.halo).max(0.0));
         }
     }
 
     /// `land`: how much the picture is a trip's land, 0 to 1. The land has a night of its own with a horizon, and no water.
-    fn glow(&mut self, land: f32) {
+    fn glow(&mut self, land: f32, look: glass::Look) {
         let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
         for (y, row) in self.sharp.chunks_exact(self.w).enumerate() {
             let at = (y / 4) * qw;
@@ -387,7 +406,7 @@ impl River {
                 if *busy {
                     for c in four {
                         for i in 0..4 {
-                            q[i] += c[i] * 0.022;
+                            q[i] += c[i] * look.near;
                         }
                     }
                 }
@@ -397,11 +416,21 @@ impl River {
             smooth(&self.soft, &mut self.spare, qw, qh);
             smooth(&self.spare, &mut self.soft, qw, qh);
         }
+        if look.wide != [0.0, 0.0] {
+            self.widen(look.wide);
+        }
+        let cols_sin: Vec<f32> = if look.wave > 0.0 { (0..qw).map(|x| (x as f32 * 0.55).sin()).collect() } else { vec![] };
         for y in 0..qh {
             let deep = (y * 4) as f32 / self.h as f32 - WATER;
             // The night behind it, a little lighter where the water begins.
             let lift = (-(deep * 4.2).powi(2)).exp();
             let mut sky = [0.0012 + 0.0046 * lift, 0.0022 + 0.0074 * lift, 0.0058 + 0.0150 * lift, 0.0];
+            if look.ground != [[0.0; 3]; 2] {
+                let at = (y * 4) as f32 / self.h as f32;
+                for i in 0..3 {
+                    sky[i] += look.ground[0][i] + (look.ground[1][i] - look.ground[0][i]) * at;
+                }
+            }
             if land > 0.0 {
                 let night = trip::night((y * 4) as f32 / self.h as f32);
                 for i in 0..3 {
@@ -411,15 +440,121 @@ impl River {
             // Still, dark water: the glow again, upside down and fainter the deeper it is.
             let from = ((WATER - deep.max(0.0)) * self.h as f32 * 0.25).max(0.0);
             let (above, f) = ((from as usize).min(qh - 1), from.fract());
-            let much = if deep > 0.0 { 0.42 * (1.0 - deep * 2.1).max(0.0) * (1.0 - land) } else { 0.0 };
+            let much = if deep > 0.0 { 0.42 * look.water * (1.0 - deep * look.fade).max(0.0) * (1.0 - land) } else { 0.0 };
             let (a, b) = (&self.soft[above * qw..][..qw], &self.soft[(above + 1).min(qh - 1) * qw..][..qw]);
             let own = &self.soft[y * qw..][..qw];
+            // The waves: the reflection is taken from a little to one side, a different way on each row; they stand still, as the
+            // water at the end does.
+            let wave = if look.wave > 0.0 && much > 0.0 { look.wave * 0.25 } else { 0.0 };
+            let (row_a, row_b) = ((y as f32 * 0.9).sin() * 0.6, (y as f32 * 1.7).cos() * 0.4);
             for (x, (lit, shown)) in self.lit[y * qw..][..qw].iter_mut().zip(&mut self.shown[y * qw..][..qw]).enumerate() {
+                let (ax, bx) = if wave > 0.0 {
+                    let at = x as f32 + wave * (row_a + row_b * cols_sin[x]);
+                    let (i, fr) = (at.floor().clamp(0.0, (qw - 2) as f32) as usize, (at - at.floor()).clamp(0.0, 1.0));
+                    let mut va = [0.0f32; 4];
+                    let mut vb = [0.0f32; 4];
+                    for c in 0..3 {
+                        va[c] = a[i][c] + (a[i + 1][c] - a[i][c]) * fr;
+                        vb[c] = b[i][c] + (b[i + 1][c] - b[i][c]) * fr;
+                    }
+                    (va, vb)
+                } else {
+                    (a[x], b[x])
+                };
                 for i in 0..4 {
-                    lit[i] = own[x][i] + sky[i] + (a[x][i] + (b[x][i] - a[x][i]) * f) * much;
+                    lit[i] = own[x][i] + sky[i] + (ax[i] + (bx[i] - ax[i]) * f) * much;
                 }
                 for i in 0..3 {
                     shown[i] = (tone(&self.shade, lit[i]) * ONE as f32) as i32;
+                }
+            }
+        }
+    }
+
+    /// The glow again, wider and fainter: the soft picture taken down to 16 pixels to a cell, and again to 64, smoothed there, and
+    /// put back on it by the parts in `by` (the two coarse ones are joined first, so that the picture is only gone over once).
+    fn widen(&mut self, by: [f32; 2]) {
+        let (qw, qh) = (self.w / 4 + 1, self.h / 4 + 1);
+        let coarse = |src: &[[f32; 4]], sw: usize, sh: usize| -> (Vec<[f32; 4]>, usize, usize) {
+            let (cw, ch) = (sw.div_ceil(4), sh.div_ceil(4));
+            let mut cell = vec![[0.0f32; 4]; cw * ch];
+            // Every other cell each way is enough for a glow this wide.
+            for y in (0..sh).step_by(2) {
+                for x in (0..sw).step_by(2) {
+                    let to = &mut cell[(y / 4) * cw + x / 4];
+                    for i in 0..3 {
+                        to[i] += src[y * sw + x][i] * (1.0 / 4.0);
+                    }
+                }
+            }
+            let mut tmp = vec![[0.0f32; 4]; cw * ch];
+            for _ in 0..2 {
+                smooth(&cell, &mut tmp, cw, ch);
+                smooth(&tmp, &mut cell, cw, ch);
+            }
+            (cell, cw, ch)
+        };
+        let (mut near, cw, ch) = coarse(&self.soft, qw, qh);
+        let (far, fw, fh) = coarse(&near, cw, ch);
+        // What each of the 16-pixel cells has of the two: the near one by its part, the far one put over it.
+        for y in 0..ch {
+            let fy = ((y as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (fh - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(fh - 1);
+            for x in 0..cw {
+                let fx = ((x as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (fw - 1) as f32);
+                let (x0, tx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(fw - 1);
+                for i in 0..3 {
+                    let top = far[y0 * fw + x0][i] * (1.0 - tx) + far[y0 * fw + x1][i] * tx;
+                    let bot = far[y1 * fw + x0][i] * (1.0 - tx) + far[y1 * fw + x1][i] * tx;
+                    near[y * cw + x][i] = near[y * cw + x][i] * by[0] + (top * (1.0 - ty) + bot * ty) * by[1] * 2.0;
+                }
+            }
+        }
+        // And over the soft picture, once: the columns' places and parts are the same for every row.
+        let cols: Vec<(usize, usize, f32)> = (0..qw)
+            .map(|x| {
+                let fx = ((x as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (cw - 1) as f32);
+                (fx as usize, (fx as usize + 1).min(cw - 1), fx.fract())
+            })
+            .collect();
+        let mut line = vec![[0.0f32; 4]; cw];
+        for y in 0..qh {
+            let fy = ((y as f32 + 0.5) / 4.0 - 0.5).clamp(0.0, (ch - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(ch - 1);
+            // The two coarse rows are blended once for the row, so that each cell has only the one blend along it.
+            for x in 0..cw {
+                for i in 0..3 {
+                    line[x][i] = near[y0 * cw + x][i] * (1.0 - ty) + near[y1 * cw + x][i] * ty;
+                }
+            }
+            let row = &mut self.soft[y * qw..(y + 1) * qw];
+            for (to, &(x0, x1, tx)) in row.iter_mut().zip(&cols) {
+                for i in 0..3 {
+                    to[i] += (line[x0][i] + (line[x1][i] - line[x0][i]) * tx) * 2.0;
+                }
+            }
+        }
+    }
+
+    /// The thin line where the water begins, `much` of it (0 to 1): one pixel and a little more, faint blue, brightest in the middle
+    /// and gone at both ends. Laid over what is shown, only on the few rows it touches, so that it stays as thin as that.
+    fn waterline(&self, much: f32, out: &mut [u8]) {
+        let wy = self.h as f32 * WATER;
+        let (first, last) = ((wy - 5.0).max(0.0) as usize, ((wy + 5.0) as usize).min(self.h - 1));
+        for y in first..=last {
+            let row = (-(y as f32 - wy).abs() / 1.6).exp() * much;
+            if row < 0.01 {
+                continue;
+            }
+            for (x, px) in out[y * self.w * 4..(y + 1) * self.w * 4].chunks_exact_mut(4).enumerate() {
+                let along = ((x as f32 - self.w as f32 * 0.5) / (self.w as f32 * 0.336)).powi(2);
+                let a = row * (-along).exp();
+                for i in 0..3 {
+                    let v = px[i] as f32;
+                    px[i] = (v + glass::WATERLINE[i] * a * (1.0 - v / 255.0)).min(255.0) as u8;
                 }
             }
         }
@@ -429,9 +564,20 @@ impl River {
     fn develop(&self, out: &mut [u8]) {
         let top = self.h / 2;
         let (a, b) = out.split_at_mut(top * self.w * 4);
+        // The upper half is taken by whoever gets to it first: the helper, or this thread when the system gives no helper
+        // (a thread that cannot start is a slower picture, never a panic).
+        let upper = std::sync::Mutex::new(Some(a));
+        let draw_upper = || {
+            if let Some(a) = upper.lock().ok().and_then(|mut a| a.take()) {
+                self.rows(0, a);
+            }
+        };
         std::thread::scope(|s| {
-            s.spawn(|| self.rows(0, a));
+            let helped = self.helper && std::thread::Builder::new().spawn_scoped(s, draw_upper).is_ok();
             self.rows(top, b);
+            if !helped {
+                draw_upper();
+            }
         });
     }
 
@@ -610,5 +756,19 @@ mod tests {
             }
             assert!(out.chunks_exact(4).all(|c| c[3] == 255));
         }
+    }
+
+    // Round 4 (#1989): the helper thread for the lower half is a favour, never a need.
+    #[test]
+    fn a_picture_drawn_on_one_thread_is_the_same_to_the_pixel() {
+        let d = day(0.5, vec![Moment { at: 300.0, kind: Kind::Meeting, waits: false }]);
+        let eye = Eye::on(360.0);
+        let mut out = [vec![0; 320 * 200 * 4], vec![0; 320 * 200 * 4]];
+        let mut helped = River::new(320, 200, 12_000);
+        let mut alone = River::new(320, 200, 12_000).without_helper();
+        helped.draw(&d, eye, 3.0, &mut out[0]);
+        alone.draw(&d, eye, 3.0, &mut out[1]);
+        assert_eq!(out[0], out[1]);
+        assert!(out[0].iter().any(|&b| b > 20), "and it is a picture");
     }
 }

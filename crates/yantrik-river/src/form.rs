@@ -6,7 +6,9 @@
 //! and its slowness. A trip is the one form that is a place of its own (see [`crate::trip`]).
 
 use crate::look::{hash, water, Frame, Want};
+use crate::glass::Look;
 use crate::trip::Trip;
+use crate::written::Written;
 use crate::{mix, Grain};
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -24,6 +26,8 @@ pub enum Form {
     Edges,
     /// What the light becomes: one land at night, a city for each place, the days a river between them.
     Trip(Trip),
+    /// The name in light: the grains come to rest in the letters of a name, as far as the install is (#1989).
+    Written(Written),
 }
 
 /// A place on the picture, as fractions of its width and height.
@@ -81,9 +85,31 @@ impl Scene {
         Scene::new(vec![Part { form: Form::Trip(trip), share: 1.0, rect: Rect::WHOLE }])
     }
 
+    /// The name in light: the whole picture is its band of dust and its letters.
+    pub fn written(written: Written) -> Scene {
+        Scene::new(vec![Part { form: Form::Written(written), share: 1.0, rect: Rect::WHOLE }])
+    }
+
     /// How much of the picture is a trip's land, 0 to 1: the sky, and no water, are the land's.
     pub fn land(&self) -> f32 {
         self.parts.iter().filter(|p| matches!(p.form, Form::Trip(_))).map(|p| p.share).sum()
+    }
+
+    /// How the light of this scene is gathered into a picture: the name's own when it is the name, else today's.
+    pub fn look(&self) -> Look {
+        self.parts.iter().filter(|p| matches!(p.form, Form::Written(_))).fold(Look::TODAY, |l, p| match &p.form {
+            // The line at the water's edge comes with the first letter.
+            Form::Written(w) => Look::mix(l, Look { line: Look::NAME.line * w.appeared(), ..Look::NAME }, p.share),
+            _ => l,
+        })
+    }
+
+    /// What grain `i` of `n` shows in the water, when the scene is the name: its own place upside down. `None` for the rest.
+    pub(crate) fn mirror(&self, i: usize, n: usize, f: &Frame) -> Option<Want> {
+        match &self.part_of(i, n).form {
+            Form::Written(w) => w.mirror(i, f),
+            _ => None,
+        }
     }
 
     pub fn parts(&self) -> &[Part] {
@@ -132,6 +158,7 @@ impl Scene {
         Some(match &part.form {
             Form::River => return f.river(g).map(|w| (w, None)),
             Form::Gathering => (gathering(g, i, f, &area), None),
+            Form::Written(w) => (w.want(i, g, f), None),
             Form::Edges => (edges(g, i, f), None),
             Form::Trip(trip) => {
                 let (w, order) = trip.want(i, n, g, f);

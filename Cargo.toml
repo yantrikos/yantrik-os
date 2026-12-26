@@ -18,6 +18,8 @@ members = [
     "crates/yantrik-shell-core",
     "crates/yantrik-ui-kit",
     "crates/yantrik-ui-slint",
+    "crates/yantrik-written",
+    "crates/yantrik-install-light",
     "crates/yantrik-ipc-transport",
     "crates/yantrik-service-sdk",
     "crates/yantrik-surface",
@@ -251,6 +253,7 @@ yantrik-file-find = { path = "crates/yantrik-file-find" }
 yantrik-say = { path = "crates/yantrik-say" }
 yantrik-resident-wire = { path = "crates/yantrik-resident-wire" }
 yantrik-river = { path = "crates/yantrik-river" }
+yantrik-install-light = { path = "crates/yantrik-install-light" }
 yantrik-trip = { path = "crates/yantrik-trip" }
 yantrik-bench = { path = "crates/yantrik-bench" }
 yantrik-install-target = { path = "crates/yantrik-install-target" }
