@@ -68,6 +68,8 @@ pub struct Target {
     pub sharing: Sharing,
     /// The account's name as the person reads it ("OpenAI"), for a refusal's fix.
     pub provider: String,
+    /// The configured protocol, independent of the account's editable name.
+    pub provider_type: String,
     /// The account allows few requests (`yantrik_ml::provider::pool::tiers::FreeTier::tight_limit`):
     /// the built-in companion's own calls are kept from it ([`crate::asked`]).
     pub tight: bool,
@@ -174,6 +176,7 @@ mod tests {
             efforts: vec![],
             local,
             sharing,
+            provider_type: "custom".into(),
             provider: "Ollama Cloud".into(),
             tight: false,
         }

@@ -175,6 +175,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             local: a.local,
             sharing: sharing(a, &allowed),
             provider: a.name.clone(),
+            provider_type: a.provider_type.clone(),
             tight: a.tight(),
         })
     }

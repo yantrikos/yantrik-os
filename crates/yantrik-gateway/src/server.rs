@@ -415,7 +415,9 @@ impl Gateway {
         if crate::asked::home_only_now() {
             crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
         }
-        if fresh.account != target.account || fresh.model != target.model {
+        if fresh.account != target.account || fresh.model != target.model
+            || fresh.provider_type != target.provider_type || fresh.local != target.local
+        {
             return Err(Refusal::new(
                 503,
                 "route_changed",

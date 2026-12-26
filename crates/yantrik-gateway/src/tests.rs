@@ -52,6 +52,7 @@ impl Accounts for Fake {
             reasoning,
             local,
             sharing: if local { Sharing::Share } else { self.cloud },
+            provider_type: "custom".into(),
             provider: format!("{account} provider"), tight: false,
         })
     }

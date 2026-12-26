@@ -26,7 +26,7 @@ fn chat(model: &str) -> Value {
 fn target(base_url: &str, local: bool, key: Option<&str>) -> Target {
     Target {
         account: "a".into(), model: "m".into(), base_url: base_url.into(), key: key.map(str::to_string), reasoning: yantrik_ml::model_caps::Reasoning::None,
-        efforts: vec![], local, sharing: crate::policy::Sharing::Share, provider: "a".into(), tight: false,
+        efforts: vec![], local, sharing: crate::policy::Sharing::Share, provider_type: "custom".into(), provider: "a".into(), tight: false,
     }
 }
 

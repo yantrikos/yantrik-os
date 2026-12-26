@@ -2,7 +2,7 @@
 //! the effort in the provider's own words, and usage asked for so the log can count tokens.
 
 use serde_json::{json, Map, Value};
-use yantrik_ml::model_caps::{effort_params, Effort};
+use yantrik_ml::model_caps::{effort_params, Effort, Reasoning};
 
 use crate::policy::{Refusal, Target};
 
@@ -22,17 +22,50 @@ pub fn clamp(asked: Effort, offered: &[Effort]) -> Effort {
     offered.iter().copied().filter(|e| *e <= asked).max().or_else(|| offered.iter().copied().min()).unwrap_or(asked)
 }
 
+/// Apply caller limits to the resolved protocol. Both the original route
+/// and a fallback enter here with the original request, before effort is set.
+fn caller_limits(map: &mut Map<String, Value>, target: &Target) -> (bool, Option<u64>) {
+    let llama = target.local && target.provider_type == "llamacpp";
+    let template = target.reasoning == Reasoning::ChatTemplateThinking;
+    let budget = map.remove("thinking_budget_tokens").and_then(|v| v.as_u64());
+    let switch = map.get("chat_template_kwargs").and_then(|kw| kw.get("enable_thinking")).and_then(Value::as_bool);
+    let off = switch == Some(false) || (target.reasoning == Reasoning::AnthropicBudget && budget.is_some_and(|n| n < 1024));
+    if !template || !target.local {
+        remove_switch(map);
+        if let (Reasoning::OllamaThink { levels: false }, Some(enable)) = (target.reasoning, switch) {
+            map.insert("think".into(), json!(enable));
+        }
+    }
+    if llama && !off {
+        if let Some(tokens) = budget {
+            map.insert("thinking_budget_tokens".into(), json!(tokens));
+        }
+    }
+    if !llama && target.provider_type != "deepseek" {
+        if let Some(Value::Array(messages)) = map.get_mut("messages") {
+            for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+                message.remove("reasoning_content");
+            }
+        }
+    }
+    (off, budget)
+}
+
 /// Rewrite a chat-completions body for `target`. Returns the effort applied, for the log.
 pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refusal> {
     let map = body.as_object_mut().ok_or_else(|| Refusal::new(400, "bad_request", "The request body must be a JSON object."))?;
     map.insert("model".into(), Value::String(target.model.clone()));
-    let asked = take_effort(map);
+    let (off, limit) = caller_limits(map, target);
+    let asked = take_effort(map).map(|e| match target.reasoning {
+        Reasoning::OllamaThink { .. } | Reasoning::ChatTemplateThinking | Reasoning::AnthropicBudget if off => Effort::Easy,
+        _ => e,
+    });
     // Thinking never takes the whole output budget: some of it is kept for the answer (#1519).
     let budget = crate::thinking::budget_of(map);
     // A provider whose mapping raises `max_tokens` to hold the thinking (Anthropic's budget) already
     // keeps the answer's room; only the others have effort lowered to what the budget can hold.
     let applied = asked.map(|e| {
-        let e = clamp(e, &target.efforts);
+        let e = if off && e == Effort::Easy { e } else { clamp(e, &target.efforts) };
         let fitted = if effort_params(target.reasoning, e).min_max_tokens.is_some() { e } else { crate::thinking::fit_effort(e, budget) };
         if fitted != e {
             tracing::info!(account = %target.account, asked = e.as_str(), now = fitted.as_str(), max_tokens = ?budget, "thinking lowered so the answer keeps half of the output budget");
@@ -40,7 +73,20 @@ pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refu
         fitted
     });
     if let Some(effort) = applied {
-        let p = effort_params(target.reasoning, effort);
+        let mut p = effort_params(target.reasoning, effort);
+        // A cap may reduce an enabled Anthropic budget. It must never
+        // turn thinking on, raise the chosen effort or crowd out the answer.
+        if target.reasoning == Reasoning::AnthropicBudget {
+            if let (Some(cap), Some(thinking)) = (limit, p.set.get_mut("thinking")) {
+                if thinking["budget_tokens"].as_u64().is_some_and(|n| n > cap) {
+                    thinking["budget_tokens"] = json!(cap);
+                    p.min_max_tokens = Some(cap as u32 + 4096);
+                }
+            }
+        }
+        if off && !target.local && target.reasoning == Reasoning::ChatTemplateThinking {
+            p.set.remove("chat_template_kwargs");
+        }
         for (k, v) in p.set {
             // A caller's own chat_template_kwargs keeps its other keys: only the switch is set.
             match (map.get_mut(&k), v) {
@@ -104,6 +150,10 @@ pub fn fit_sampling_to_thinking(map: &mut Map<String, Value>) -> Vec<&'static st
 /// `chat_template_kwargs` as it was: for a server that answered 400 to it.
 pub fn drop_template_switch(body: &mut Value) {
     let Some(map) = body.as_object_mut() else { return };
+    remove_switch(map);
+}
+
+fn remove_switch(map: &mut Map<String, Value>) {
     let empty = match map.get_mut("chat_template_kwargs") {
         Some(Value::Object(kw)) => {
             kw.remove("enable_thinking");
@@ -208,8 +258,67 @@ mod tests {
             reasoning,
             local: false,
             sharing: crate::policy::Sharing::Off,
+            provider_type: "custom".into(),
             provider: "A".into(),
             tight: false,
+        }
+    }
+
+    #[test]
+    fn caller_hints_follow_the_resolved_target() {
+        let input = json!({"thinking_budget_tokens": 1500, "chat_template_kwargs": {"enable_thinking": false},
+            "messages": [{"role":"assistant","reasoning_content":"private","content":"answer"}], "effort":"high"});
+        for (kind, reasoning) in [
+            ("openai", Reasoning::OpenAiEffort),
+            ("anthropic", Reasoning::AnthropicBudget),
+            ("deepseek", Reasoning::None),
+            ("ollama", Reasoning::OllamaThink { levels: false }),
+            ("ollama", Reasoning::OllamaThink { levels: true }),
+            ("custom", Reasoning::None),
+        ] {
+            let mut b = input.clone();
+            let dest = Target { provider_type: kind.into(), ..target(reasoning) };
+            rewrite(&mut b, &dest).unwrap();
+            assert!(b.get("thinking_budget_tokens").is_none() && b.get("chat_template_kwargs").is_none(), "{kind}");
+            assert_eq!(b["messages"][0].get("reasoning_content").is_some(), kind == "deepseek");
+            assert_eq!(b["messages"][0]["content"], "answer");
+            assert!(b.get("thinking").is_none());
+            if let Reasoning::OllamaThink { levels } = reasoning {
+                assert_eq!(b["think"], if levels { json!("low") } else { json!(false) });
+            }
+        }
+    }
+
+    #[test]
+    fn llama_budget_stays_home_and_explicit_off_wins_over_effort() {
+        let dest = Target { provider_type: "llamacpp".into(), local: true, ..target(Reasoning::ChatTemplateThinking) };
+        let mut b = json!({"thinking_budget_tokens":3000, "messages":[{"reasoning_content":"kept"}]});
+        let mut away = b.clone();
+        rewrite(&mut b, &dest).unwrap();
+        assert_eq!(b["thinking_budget_tokens"], 3000);
+        assert_eq!(b["messages"][0]["reasoning_content"], "kept");
+        b["effort"] = json!("high");
+        b["chat_template_kwargs"] = json!({"enable_thinking":false,"keep":1});
+        rewrite(&mut b, &dest).unwrap();
+        assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking":false,"keep":1}));
+        assert!(b.get("thinking_budget_tokens").is_none());
+        rewrite(&mut away, &Target { local:false, ..dest }).unwrap();
+        assert!(away.get("thinking_budget_tokens").is_none());
+        assert!(away["messages"][0].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn a_cap_can_only_reduce_an_anthropic_budget() {
+        let dest = target(Reasoning::AnthropicBudget);
+        for (cap, expected) in [(1500, Some(1500)), (500, None), (100000, Some(16384))] {
+            let mut b = json!({"effort":"high", "thinking_budget_tokens":cap});
+            rewrite(&mut b, &dest).unwrap();
+            let applied = b["thinking"]["budget_tokens"].as_u64();
+            assert_eq!(applied, expected);
+            if let Some(n) = applied {
+                assert_eq!(b["max_tokens"], n + 4096);
+            }
+            assert!(b.get("thinking_budget_tokens").is_none());
         }
     }
 
@@ -224,6 +333,7 @@ mod tests {
             reasoning: Reasoning::ChatTemplateThinking,
             local: false,
             sharing: crate::policy::Sharing::Share,
+            provider_type: "custom".into(),
             provider: "Custom".into(),
             tight: false,
         };
