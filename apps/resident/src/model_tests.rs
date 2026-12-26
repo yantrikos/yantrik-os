@@ -552,13 +552,13 @@ fn the_button_is_offered_only_for_a_knot_the_shell_can_open() {
 }
 
 #[test]
-fn what_it_says_back_is_at_most_five_lines_a_second() {
+fn what_it_says_back_is_at_most_four_lines_a_second() {
     let (mut m, said) = live();
     m.select(0);
     for _ in 0..12 {
         m.open();
     }
-    assert_eq!(said.lock().unwrap().len(), 5, "more are dropped");
+    assert_eq!(said.lock().unwrap().len(), 4, "more are dropped");
 }
 
 #[test]

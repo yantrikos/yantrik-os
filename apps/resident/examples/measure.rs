@@ -1,10 +1,12 @@
 //! `cargo run --release -p yantrik-resident --example measure`: how much of one core the picture costs while it moves
 //! (24 a second while travelling, 10 while it drifts; 1280 x 800) and while it is still. It drives the real model's drawing, with an invented day that
 //! exists only in this measurement and is never in the app.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yantrik_resident::model::{Link, Model};
 use yantrik_resident_wire::reader::{Frame, Heard};
+use yantrik_resident_wire::trip::{NothingShown, PlaceLine, ThingLine, TripShown};
 use yantrik_river::{Day, Kind, Moment};
 
 fn cpu_seconds() -> f64 {
@@ -16,7 +18,17 @@ fn cpu_seconds() -> f64 {
 }
 
 fn main() {
-    let mut m = Model::new(Link::Waiting, Arc::new(|_| {}));
+    // What the app writes to the shell is looked at only for the number of its last look: the answers carry it back.
+    let look = Arc::new(AtomicU64::new(0));
+    let wrote = look.clone();
+    let mut m = Model::new(
+        Link::Waiting,
+        Arc::new(move |line: String| {
+            if let Some(n) = line.split("\"look\":").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|d| d.parse().ok()) {
+                wrote.store(n, Ordering::SeqCst);
+            }
+        }),
+    );
     m.set_size(1280, 800);
     m.heard(Heard::Day(Frame {
         seq: 1,
@@ -51,6 +63,84 @@ fn main() {
     run("travelling, 24 a second", 24, 8, &mut m);
     m.idle_for(5.0);
     run("drifting, 10 a second", 10, 8, &mut m);
+    // The light changing shape (#1985), through the real asking: the person types and presses Enter, the light gathers, and when
+    // the answer is "nothing" it flows home. A flight after a flight, 24 a second, with nothing in between.
+    let asked = look.clone();
+    let nothing = || Heard::Nothing(NothingShown { look: asked.load(Ordering::SeqCst), seq: 1, line: "I found no dates for Goa.".into(), things: vec![] });
+    let (c0, t0) = (cpu_seconds(), Instant::now());
+    let (mut next, mut flights) = (Instant::now(), 0);
+    while t0.elapsed() < Duration::from_secs(10) {
+        if !m.flying() && !m.looking() {
+            m.text("g");
+            m.key("enter", false);
+            m.heard(nothing());
+            flights += 1;
+        }
+        m.advance(1.0 / 24.0);
+        m.draw();
+        std::hint::black_box(m.pixels().to_vec());
+        next += Duration::from_micros(1_000_000 / 24);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    println!("changing shape, 24 a second: {:.1}% of one core ({} grains, {flights} asks)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0, m.grains());
+    // The light becoming a place (#1985, part 1b): a trip the shell answered with (made up here, in this file only). Flights
+    // from the river into the trip and back (24 a second, the picture the person travels in), then the land drifting by itself
+    // (10 a second), with the names on it.
+    let place = |n: &str, days, open| PlaceLine { name: n.into(), days, dates: "9 to 13 Jan".into(), home: false, open, more: 0 };
+    let thing = |n: &str, kind: &str, moment, open| ThingLine { name: n.into(), kind: kind.into(), moment, open };
+    let asked = look.clone();
+    let answer = || {
+        Heard::Trip(TripShown {
+            look: asked.load(Ordering::SeqCst),
+            seq: 1,
+            name: "Lisbon".into(),
+            sentence: "Ten days, five places.".into(),
+            places: vec![place("Home", 1, 0), place("Lisbon", 5, 1), place("Sintra", 2, 2), place("Porto", 3, 3), place("Home again", 1, 4)],
+            things: vec![thing("Flight", "file", 0.17, 5), thing("Packing list", "note", 0.30, 6), thing("Notes", "note", 0.42, 7), thing("Palace tickets", "file", 0.6, 8), thing("Train home", "file", 0.9, 9)],
+            more_places: 0,
+            more_things: 0,
+        })
+    };
+    let (c0, t0) = (cpu_seconds(), Instant::now());
+    let (mut next, mut flights) = (Instant::now(), 0);
+    while t0.elapsed() < Duration::from_secs(14) {
+        if !m.flying() && !m.looking() {
+            if m.scene().land() > 0.0 {
+                m.key("escape", false);
+            } else {
+                m.text("g");
+                m.key("enter", false);
+                m.heard(answer());
+            }
+            flights += 1;
+        }
+        m.advance(1.0 / 24.0);
+        m.draw();
+        std::hint::black_box(m.pixels().to_vec());
+        next += Duration::from_micros(1_000_000 / 24);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    println!("flying into the trip and back, 24 a second: {:.1}% of one core ({} grains, {flights} flights)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0, m.grains());
+    while m.flying() || m.looking() {
+        m.advance(0.1);
+        m.draw();
+    }
+    if m.scene().land() == 0.0 {
+        m.text("g");
+        m.key("enter", false);
+        m.heard(answer());
+        while m.flying() || m.looking() || m.scene().land() == 0.0 {
+            m.advance(0.1);
+            m.draw();
+        }
+    }
+    let on_land = m.scene().land() > 0.0;
+    m.idle_for(5.0);
+    run("drifting over the land, 10 a second", 10, 8, &mut m);
+    println!("(the scene is a land: {on_land}; {} names on it)", m.labels().len());
+    m.key("right", false);
+    run("travelling along the trip, 24 a second", 24, 8, &mut m);
+    m.idle_for(100.0);
     let (c0, t0) = (cpu_seconds(), Instant::now());
     std::thread::sleep(Duration::from_secs(4));
     println!("still: {:.2}% of one core (no timer, no drawing)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0);

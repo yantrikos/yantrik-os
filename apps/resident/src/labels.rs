@@ -1,7 +1,7 @@
 //! Names at their knots: small text under each knot in the picture, title over time, only for the knots the eye is near
 //! enough to, never one over another (the nearer to the eye wins). Where a knot is comes from the river's own lens.
 
-use yantrik_river::{project, Day, Eye};
+use yantrik_river::{project, Day, Eye, Trip};
 
 /// A knot is named only when it is within this many minutes of the eye.
 pub const REACH_MINUTES: f32 = 75.0;
@@ -10,6 +10,16 @@ pub const MOST: usize = 8;
 /// The room a name takes, as a fraction of the picture: a character, and a name and its time together.
 const CHAR_W: f32 = 0.0075;
 const BOX_H: f32 = 0.075;
+
+/// What the places and the lanterns of a trip are called, as the one who has the trip said: for each place its name and its
+/// dates ("Lisbon", "9 to 13 Jan"), for each lantern its name. Nothing is made up here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TripNames {
+    pub places: Vec<(String, String)>,
+    /// For each place, how many more notes and files hang there than are drawn: said with it ("and 3 more").
+    pub more: Vec<usize>,
+    pub things: Vec<String>,
+}
 
 /// One name on the water. `x` and `y` are fractions of the picture (the middle, and the top of the text).
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +65,67 @@ pub fn labels(day: &Day, names: &[String], size: (usize, usize), eye: Eye) -> Ve
         boxes.push(b);
         placed.push(Label { knot: i, x, y: top, time: clock(day.moments[i].at), name, warm: day.moments[i].waits });
         if placed.len() == MOST {
+            break;
+        }
+    }
+    placed
+}
+
+/// At most this many names are on a land.
+pub const MOST_ON_A_LAND: usize = 14;
+/// A name stands this far (a fraction of the picture's height) under its city, and a lantern's to the right of it.
+const GAP: f32 = 0.012;
+
+/// The names to put on a picture of a trip, to be used only when the light has settled. A city has its name over its
+/// dates under it; a lantern its name to the right of it. The city under the eye is named first, then the others in
+/// the order of the way, then the lanterns, nearest the eye first; a name that would stand on one already put is left
+/// out, and none is outside the picture.
+pub fn trip_labels(trip: &Trip, names: &TripNames, size: (usize, usize), eye: Eye, t: f32) -> Vec<Label> {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let looks = trip.looks(size.0, size.1, eye, t);
+    let mut wanted: Vec<(usize, bool)> = Vec::new();
+    let mut cities: Vec<usize> = (0..looks.cities.len()).collect();
+    cities.sort_by(|a, b| looks.cities[*b].near.total_cmp(&looks.cities[*a].near).then(a.cmp(b)));
+    wanted.extend(cities.into_iter().map(|i| (i, true)));
+    let mut lamps: Vec<usize> = (0..looks.lamps.len()).collect();
+    lamps.sort_by(|a, b| looks.lamps[*b].near.total_cmp(&looks.lamps[*a].near).then(a.cmp(b)));
+    wanted.extend(lamps.into_iter().map(|k| (k, false)));
+    let mut placed: Vec<Label> = Vec::new();
+    let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for (i, city) in wanted {
+        let (name, when, spot) = if city {
+            let Some((name, when)) = names.places.get(i) else { continue };
+            // What is not drawn at a place is said with the place.
+            let more = names.more.get(i).copied().unwrap_or(0);
+            let said = match (when.trim(), more) {
+                (w, 0) => w.to_string(),
+                ("", n) => format!("and {n} more"),
+                (w, n) => format!("{w} · and {n} more"),
+            };
+            (name.trim(), said, looks.cities[i])
+        } else {
+            let Some(name) = names.things.get(i) else { continue };
+            (name.trim(), String::new(), looks.lamps[i])
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let chars = name.chars().count().max(when.chars().count()).max(5) as f32;
+        let (half, tall) = (CHAR_W * chars / 2.0, if when.is_empty() { BOX_H * 0.55 } else { BOX_H });
+        let (x, top) = if city {
+            (spot.x / w, (spot.y + spot.size * 0.4) / h + GAP)
+        } else {
+            (spot.x / w + 0.012 + half, spot.y / h - tall * 0.35)
+        };
+        let top = top.min(1.0 - tall);
+        let b = (x - half, top, x + half, top + tall);
+        if b.0 < 0.0 || b.2 > 1.0 || b.1 < 0.0 || spot.x < 0.0 || spot.x > w || spot.y < 0.0 || spot.y > h || boxes.iter().any(|o| b.0 < o.2 && o.0 < b.2 && b.1 < o.3 && o.1 < b.3) {
+            continue;
+        }
+        boxes.push(b);
+        let knot = if city { i } else { looks.cities.len() + i };
+        placed.push(Label { knot, x, y: top, time: when, name: name.to_string(), warm: !city && trip.thing(i).note });
+        if placed.len() == MOST_ON_A_LAND {
             break;
         }
     }
@@ -115,5 +186,19 @@ mod tests {
         let l = labels(&d, &n, (1280, 800), Eye::on(600.0));
         assert!(l.len() <= MOST);
         assert!(l.iter().all(|l| (0.0..=1.0).contains(&l.x) && (0.0..1.0).contains(&l.y)));
+    }
+
+    #[test]
+    fn what_hangs_at_a_place_and_is_not_drawn_is_said_with_it() {
+        let trip = Trip::new(vec![2.0, 3.0], vec![]);
+        let names = TripNames { places: vec![("Mysore".into(), "12 to 13 Feb".into()), ("Coorg".into(), String::new())], more: vec![3, 1], things: vec![] };
+        let l = trip_labels(&trip, &names, (1280, 800), Eye::on(0.0), 3.0);
+        let mysore = l.iter().find(|l| l.name == "Mysore").expect("named");
+        assert_eq!(mysore.time, "12 to 13 Feb · and 3 more");
+        if let Some(coorg) = l.iter().find(|l| l.name == "Coorg") {
+            assert_eq!(coorg.time, "and 1 more");
+        }
+        let none = trip_labels(&trip, &TripNames { places: names.places.clone(), more: vec![], things: vec![] }, (1280, 800), Eye::on(0.0), 3.0);
+        assert_eq!(none.iter().find(|l| l.name == "Mysore").map(|l| l.time.as_str()), Some("12 to 13 Feb"));
     }
 }

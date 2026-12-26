@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-towns"
+version = "0.1.0"
+edition = "2021"
+description = "Towns and cities people travel to, by name: one list for whoever needs to know that a word is a place (#1985)"
+
+# Data and one pure function. No dependency at all.
+[dependencies]

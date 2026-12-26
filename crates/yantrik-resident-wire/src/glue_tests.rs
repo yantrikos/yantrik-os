@@ -87,17 +87,20 @@ fn the_host_reads_records_only_while_the_day_may_be_shown_and_never_through_the_
     for door in ["receipts_today", "left_today", "describe shell", "control::"] {
         assert!(!host.contains(door), "{door}");
     }
-    assert!(host.contains("shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())"));
     assert!(host.contains("h.offer_checked("), "what is written and when is the wire crate's rule, with the second look");
-    assert!(host.contains("shell::guard(yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())"), "the same look, asked again");
-    assert_eq!(host.matches("shell::guard(yantrik_ipc_transport::privacy::is_private()").count(), 2, "once to decide what to read, once right before the write");
+    // One look at the switch, Private mode and the lock, in one function; everything asks it (the day, the second look, an answer, an opening).
+    let one = "shell::guard_for(crate::wire::settings::resident_on(), yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())";
+    assert_eq!(host.matches(one).count(), 1, "the shell's look (`current_guard`) is written once");
+    assert!(!host.contains("shell::guard("), "no look at Private mode and the lock that leaves the switch out");
+    assert!(host.contains("let guard = current_guard();") && host.contains("&shell::openable, &current_guard)"), "once to decide what to read, once right before the write");
+    assert!(host.matches("current_guard() == Guard::Open =>").count() >= 2, "an opening is looked at once more right before it is made");
     assert!(!host.contains("drop(h)"), "the write is made under the hold the second look was made under");
     assert!(host.contains("crate::receipts::checked_since("), "receipts through the checked read, so a file that cannot be read is said");
     assert!(!host.contains("receipts::since("));
     assert!(host.contains("\"inferred\""), "a promise only inferred is left out");
     assert!(host.contains("RUNNING.take()") && host.contains("RUNNING.clear(pid)"));
     assert!(!host.contains("libc::kill(pid") || host.contains("RUNNING.take()"));
-    assert!(host.contains(".resolve(&line)"), "an index the shell did not hand out does nothing");
+    assert!(host.contains(".asked(&line,"), "an index the shell did not hand out does nothing (`asked` resolves it)");
 }
 
 #[test]
@@ -106,4 +109,42 @@ fn nothing_else_in_the_shell_is_handed_the_day() {
     assert_eq!(dock.matches("crate::resident_host::attach").count(), 1);
     let src = code(&read("crates/yantrik-ui/src/resident_host.rs"));
     assert!(src.contains("const LOOK_EVERY"), "the shell looks on a timer; the host decides whether to write");
+}
+
+#[test]
+fn the_look_is_found_on_a_thread_of_its_own_with_the_guard_asked_again_and_nothing_of_it_logged() {
+    let host = read("crates/yantrik-ui/src/resident_host.rs");
+    let code = code(&host);
+    // A look is found on a thread of its own, one at a time.
+    assert!(code.contains("name(\"yos-resident-trip\".into())") && code.contains("worker::offer(&WORKER, Look {") && code.contains("worker.take()"), "one worker; the newest look replaces one that waits, each with its own host and pipe");
+    // The records are read only for a sentence that names a trip, and only while Open.
+    let find = &code[code.find("fn find_for(").expect("find_for")..];
+    let find = &find[..find.find("pub fn attach(").expect("its end")];
+    assert!(find.find("names_a_trip(text)").expect("asked") < find.find("fetch_between").expect("calendar"), "nothing is read for a sentence that names no trip");
+    assert!(find.contains("60") && find.contains("400"), "the calendar from 60 days back to 400 ahead");
+    assert!(find.contains("yantrik_say::library::library(&crate::agenda_tick::notes_dir())"));
+    for dir in ["Documents", "Downloads", "desktop_dir", "Pictures"] {
+        assert!(find.contains(dir), "{dir}");
+    }
+    assert!(code.contains("if guard == Guard::Open { find_for(&text) }"), "nothing is read under Private mode, the lock or the switch off");
+    // The guard is asked once more right before the line is written, under the host's hold.
+    assert!(code.contains("h.reply(look, guard, &current_guard,"), "the answer carries the number of its look");
+    assert!(code.contains("let mut h = host.lock()"), "the write is under the same hold on the host");
+    // Not logged: no log line carries a word, a name, a path or a record of the person.
+    for line in code.lines().filter(|l| l.contains("tracing::")) {
+        for word in ["text", "found", "path", "name", "files", "notes", "events", "line"] {
+            assert!(!line.contains(&format!("{word} =")) && !line.contains(&format!("{word}=")) && !line.contains(&format!("%{word}")) && !line.contains(&format!("?{word}")), "{line}");
+        }
+    }
+    // What a file opens is by the person's own default for it; a note by the Notes app; a place by the Calendar.
+    assert!(code.contains("Opening::Calendar =>") && code.contains("Opening::Note =>") && code.contains("Opening::File(path) =>"));
+}
+
+#[test]
+fn the_wire_reads_files_in_one_place_only_and_the_shell_file_stays_thin() {
+    let host = read("crates/yantrik-ui/src/resident_host.rs");
+    let code = code(&host);
+    assert!(!code.contains("read_dir") && !code.contains("fs::read"), "the walk and the reading of a note are `yantrik_resident_wire::files`");
+    assert!(code.contains("yantrik_resident_wire::lines::next_line(") || code.contains("next_line(&mut from, IN_LINE_BYTES)"), "what the app writes is read within 4 KB a line");
+    assert!(code.contains("yantrik_resident_wire::files::walk(&roots)") && code.contains("yantrik_resident_wire::files::note_text("));
 }

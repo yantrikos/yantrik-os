@@ -12,6 +12,7 @@ use crate::{Resident, ResidentApp, ResidentLabel, ResidentRow};
 
 pub fn wire(cx: &Cx<Resident>, ui: &ResidentApp) {
     ui.on_key(cx.cmd2(|name: slint::SharedString, shift: bool| Command::Key { name: name.to_string(), shift }));
+    ui.on_typed(cx.cmd1(|s: slint::SharedString| Command::Text(s.to_string())));
     ui.on_wheel(cx.cmd1(Command::Wheel));
     ui.on_pressed(cx.cmd2(Command::Press));
     ui.on_moved(cx.cmd2(Command::Moved));
@@ -44,6 +45,12 @@ pub fn render(ui: &ResidentApp, m: &Model, changed: &Changed) {
         ui.set_notice(m.notice().into());
         ui.set_can_open(m.can_open());
         ui.set_at_now(words.at_now);
+        let (before, after) = m.entry();
+        ui.set_typing(m.typing());
+        ui.set_entry_before(before.into());
+        ui.set_entry_after(after.into());
+        ui.set_prompt(m.prompt().into());
+        ui.set_hint(m.hint().into());
         ui.set_list_start(m.list_start() as i32);
         let names: Vec<ResidentLabel> = m
             .labels()

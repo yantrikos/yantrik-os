@@ -67,6 +67,7 @@ lib.long-type-*.txt
 *.iso
 *.gguf
 *.png
+!docs/become/*.png
 # ...except the ones the desktop is made of. These are the shell's wallpapers and its icon
 # theme: without them a fresh clone builds an OS whose desktop has no picture on it, which is
 # not a smaller version of this project, it is a broken one. They are 60-270 KB each and they

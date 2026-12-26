@@ -220,14 +220,17 @@ fn names_and_the_gold_clock_reach_the_window() {
 fn the_window_asks_for_the_whole_screen_and_leaves_through_one_key_it_names_and_has_its_words_as_text() {
     let ui = include_str!("../ui/app.slint");
     assert!(ui.contains("full-screen: true;"));
-    assert!(ui.contains("Key.Escape") && ui.contains("Esc for the desktop"));
+    assert!(ui.contains("Key.Escape") && ui.contains("text: root.hint;"), "the way out is said by the hint");
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    assert_eq!(app.ui(|ui| ui.get_hint().to_string()), "Type to plan a trip · Esc for the desktop");
     assert!(ui.contains("accessible-role: list;") && ui.contains("accessible-role: button;"), "the knots are a list, reachable with Tab");
     assert!(ui.contains("accessible-role: text;"), "the words are text for the screen reader, not pixels");
 }
 
 #[test]
 fn it_reads_no_file_opens_no_socket_and_draws_no_example_day() {
-    let src = [include_str!("lib.rs"), include_str!("model.rs"), include_str!("update.rs"), include_str!("view.rs")].join("\n");
+    let src = [include_str!("lib.rs"), include_str!("model.rs"), include_str!("model/ask.rs"), include_str!("update.rs"), include_str!("view.rs")].join("\n");
     let prod: String = src.split("#[cfg(test)]").next().unwrap().to_string();
     for forbidden in ["std::fs::read", "File::open", "UnixStream", "TcpStream", "service::client", "describe shell", "receipts"] {
         assert!(!prod.contains(forbidden), "{forbidden}");
@@ -523,4 +526,53 @@ fn the_list_stays_where_the_person_scrolled_it_when_the_same_day_comes_again() {
         app.run(Command::Heard(Heard::Day(again)));
         assert_eq!(app.ui(|ui| ui.get_list_viewport_y()), scrolled, "the same day sent again (seq {seq}) kept the place");
     }
+}
+
+#[test]
+fn what_is_typed_and_what_is_found_reach_the_window_but_never_a_mind() {
+    let (app, _) = started();
+    app.run(Command::Heard(Heard::Day(day())));
+    for c in "Bangalore trip".chars() {
+        app.run(Command::Text(c.to_string()));
+    }
+    assert!(app.ui(|ui| ui.get_typing()));
+    assert_eq!(app.ui(|ui| ui.get_entry_before().to_string()), "Bangalore trip");
+    assert_eq!(app.ui(|ui| ui.get_prompt().to_string()), "What are you planning?");
+    assert_eq!(app.ui(|ui| ui.get_hint().to_string()), "Enter to look · Esc to close the line");
+    let seen = app.describe().to_string();
+    assert!(!seen.contains("Bangalore"), "{seen}");
+    assert_eq!(app.describe()["state"]["asking"], true);
+    app.run(Command::Key { name: "escape".into(), shift: false });
+    assert!(!app.ui(|ui| ui.get_typing()));
+    assert!(app.exit_reason().is_none(), "Esc closed the line and did not leave");
+    app.run(Command::Private(true));
+    assert!(!app.ui(|ui| ui.get_typing()) && app.ui(|ui| ui.get_entry_before().is_empty()));
+}
+
+#[test]
+fn with_the_list_focused_letters_the_space_and_enter_belong_to_the_line_once_it_is_open() {
+    use slint::platform::Key;
+    let app = with_keyboard();
+    press(&app, Key::Tab);
+    assert!(app.ui(|ui| ui.get_list_focused()));
+    // A letter opens the line even from the list.
+    press(&app, "g");
+    assert!(app.ui(|ui| ui.get_typing()));
+    assert_eq!(app.ui(|ui| ui.get_entry_before().to_string()), "g");
+    // The space is a space of the line, not a row chosen.
+    let chosen = app.model(|m| m.selected());
+    press(&app, " ");
+    press(&app, "o");
+    press(&app, "a");
+    assert_eq!(app.ui(|ui| ui.get_entry_before().to_string()), "g oa");
+    assert_eq!(app.model(|m| m.selected()), chosen, "no knot was chosen by the space");
+    // The arrows up and down are not the list's while the line is open either.
+    let at = app.ui(|ui| ui.get_list_current());
+    press(&app, Key::UpArrow);
+    assert_eq!(app.ui(|ui| ui.get_list_current()), at);
+    // Enter looks.
+    press(&app, Key::Return);
+    assert!(app.model(|m| m.looking()), "Enter looked");
+    assert!(!app.ui(|ui| ui.get_typing()));
+    assert_eq!(app.model(|m| m.selected()), chosen, "and chose no row");
 }

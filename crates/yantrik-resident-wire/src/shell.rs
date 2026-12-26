@@ -116,6 +116,12 @@ pub fn guard(private: bool, locked: bool) -> Guard {
     }
 }
 
+/// The guard with the switch in it: Resident switched off is the lock to everything that reads, writes or opens: nothing is read
+/// for it, written to it, or opened for it.
+pub fn guard_for(on: bool, private: bool, locked: bool) -> Guard {
+    if on { guard(private, locked) } else { Guard::Locked }
+}
+
 /// What the shell does for a knot when the app asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opens {
