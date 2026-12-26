@@ -228,6 +228,61 @@ pub fn files_waiting() -> bool {
     !lock(&FILES).is_empty()
 }
 
+/// Files taken out of the next message for the length of one send, and put back after it. For a message that must go with its
+/// words and nothing else ("Ask the Mind instead" sends the words that were said, not a file picked since).
+pub struct Aside<'a, T>(&'a Mutex<Vec<T>>, Vec<T>);
+
+impl<T> Drop for Aside<'_, T> {
+    fn drop(&mut self) {
+        let mut waiting = lock(self.0);
+        let mut back = std::mem::take(&mut self.1);
+        back.append(&mut waiting);
+        *waiting = back;
+    }
+}
+
+fn aside<T>(files: &Mutex<Vec<T>>) -> Aside<'_, T> {
+    let taken = std::mem::take(&mut *lock(files));
+    Aside(files, taken)
+}
+
+/// [`aside`] for the files waiting to go with the next message.
+pub fn set_files_aside() -> Aside<'static, Attachment> {
+    aside(&FILES)
+}
+
+#[cfg(test)]
+mod aside_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_set_aside_is_not_sent_and_is_put_back_in_order() {
+        let files = Mutex::new(vec![1, 2]);
+        {
+            let _aside = aside(&files);
+            assert!(lock(&files).is_empty(), "nothing waits to go with the message");
+        }
+        assert_eq!(*lock(&files), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_file_picked_while_aside_waits_behind_the_ones_put_back() {
+        let files = Mutex::new(vec![1]);
+        {
+            let _aside = aside(&files);
+            lock(&files).push(9);
+        }
+        assert_eq!(*lock(&files), vec![1, 9]);
+    }
+
+    #[test]
+    fn nothing_aside_is_nothing_back() {
+        let files: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        drop(aside(&files));
+        assert!(lock(&files).is_empty());
+    }
+}
+
 /// The chips above the words, after a message took the files: none left.
 pub fn files_sent(ui: &slint::Weak<App>) {
     if let Some(ui) = ui.upgrade() {

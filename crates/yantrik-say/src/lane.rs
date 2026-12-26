@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use crate::{answer, day_words, Answer, Step, World};
+use crate::{day_words, Answer, Step, World};
 
 /// What the person sees small beside the line.
 pub const NO_AI_USED: &str = "No AI used";
@@ -110,6 +110,22 @@ pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
     question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
 }
 
+/// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
+/// not a line: New chat empties the conversation and the next rows count from none again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptLine {
+    pub row: u64,
+    pub text: String,
+}
+
+/// Whether the last row of the conversation is the volume line that was kept.
+pub fn volume_line_is_last(kept: Option<&KeptLine>, rows: &[Row<'_>]) -> bool {
+    let (Some(kept), Some(last)) = (kept, rows.last()) else { return false };
+    // The row number says where; the role and the words say that it is the same line (New chat, "hi" and an answer land on the
+    // same number), and one still being written is not a line of the desktop's.
+    kept.row + 1 == rows.len() as u64 && last.role == "desktop" && !last.streaming && last.content == kept.text
+}
+
 /// The same words typed again while the first are still being done.
 #[derive(Default)]
 pub struct Running(Vec<String>);
@@ -137,7 +153,7 @@ impl Running {
 /// `true` is only "worth reading the machine for".
 pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(words) = crate::words::split(said) else { return false };
-    crate::remind::shape(&words) || crate::PHRASES.iter().any(|(_, patterns)| patterns.iter().any(|p| !crate::pattern::fits(p, &words, now).is_empty()))
+    crate::remind::shape(&words) || crate::every_pattern().any(|p| !crate::pattern::fits(p, &words, now).is_empty())
 }
 
 /// What a person calls an app whose id is `notes` or `system-monitor`.
@@ -208,20 +224,20 @@ pub struct Plan {
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
 /// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
 pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, false)
+    read_with(said, world, budget, false, true)
 }
 
 /// [`read`], for words that came from `origin`: a line to confirm (#1971) is for what was **typed** only. Spoken
 /// words, a tapped card, a program and the queue never get one: those sentences are the mind's, as they were.
 pub fn read_for(origin: Origin, said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {
-    read_with(said, world, budget, matches!(origin, Origin::Typed))
+    read_with(said, world, budget, matches!(origin, Origin::Typed), matches!(origin, Origin::Typed))
 }
 
-fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool) -> Verdict {
+fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, may_confirm: bool, more: bool) -> Verdict {
     let (tx, rx) = mpsc::channel();
     let said = said.to_string();
     let spawned = std::thread::Builder::new().name("say-read".into()).spawn(move || {
-        let verdict = match answer(&said, world.as_ref()) {
+        let verdict = match crate::answer_with(&said, world.as_ref(), more) {
             Answer::NotMine => Verdict::ToMind,
             // Shown first, for typed words only; nothing is done until the person presses Add.
             Answer::Confirm { .. } if !may_confirm => Verdict::ToMind,
@@ -234,6 +250,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Ask(q) => Verdict::Ask(q),
+            Answer::Tell(text) => Verdict::Say(text),
             Answer::Do { steps, done, undo } => {
                 // One step with no road and nothing is started: the whole sentence is the mind's. An undo
                 // with a step that has no road is no undo at all: a half of one would put back half.
@@ -245,7 +262,7 @@ fn read_with(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration, 
                 }
             }
             Answer::Day(date) => match world.events() {
-                Some(events) => Verdict::Say(day_words(date, world.now(), &events)),
+                Some(events) => day_words(date, world.now(), &events, crate::whole_state(&*world, date, date)).map_or(Verdict::ToMind, Verdict::Say),
                 None => Verdict::ToMind,
             },
         };

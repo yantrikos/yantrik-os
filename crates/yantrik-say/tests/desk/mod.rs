@@ -23,7 +23,13 @@ impl World for Desk {
         Some(String::new())
     }
     fn events(&self) -> Option<Vec<Event>> {
-        Some(vec![Event { id: "a".into(), title: "Dentist".into(), date: d(29), time: Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()), shared_or_repeats: false }])
+        Some(vec![Event::new("a", "Dentist", d(29), Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()))])
+    }
+    fn events_at_hand(&self) -> Option<Vec<Event>> {
+        self.events()
+    }
+    fn calendar_whole(&self) -> bool {
+        true
     }
     fn volume(&self) -> Option<i64> {
         Some(55)

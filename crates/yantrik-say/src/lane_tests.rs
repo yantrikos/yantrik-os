@@ -53,6 +53,7 @@ impl World for Fast {
     fn notes(&self) -> Option<Vec<String>> { Some(vec![]) }
     fn note_text(&self, _: &str) -> Option<String> { None }
     fn events(&self) -> Option<Vec<Event>> { Some(vec![]) }
+    fn calendar_whole(&self) -> bool { true }
     fn volume(&self) -> Option<i64> { Some(40) }
 }
 
@@ -66,6 +67,7 @@ impl World for Slow {
     fn notes(&self) -> Option<Vec<String>> { Fast.notes() }
     fn note_text(&self, t: &str) -> Option<String> { Fast.note_text(t) }
     fn events(&self) -> Option<Vec<Event>> { Fast.events() }
+    fn calendar_whole(&self) -> bool { true }
     fn volume(&self) -> Option<i64> { Fast.volume() }
 }
 
@@ -343,10 +345,10 @@ fn the_roads() {
 
 #[test]
 fn most_sentences_are_seen_not_to_be_commands_without_reading_the_machine() {
-    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana"] {
+    for said in ["open notes", "volume 30", "volume up", "mute the sound", "lock my computer", "add milk to my shopping list", "what's on my calendar tomorrow", "turn off dark mode", "remind me at 5 pm to call Dana", "mute", "louder", "what time is it", "12 * 7"] {
         assert!(could_be(said, Fast.now()), "{said}");
     }
-    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "mute", "louder", "new note called Plans"] {
+    for said in ["", "hello", "write me a poem about the sea", "how do I turn the volume up?", "summarise my inbox", "what can you do", "explain how the calendar works in detail please", "close the calendar", "new note called Plans"] {
         assert!(!could_be(said, Fast.now()), "{said}");
     }
 }
@@ -532,4 +534,55 @@ fn a_calendar_step_that_failed_says_so_in_the_lanes_own_words() {
     assert_eq!(crate::failure::plain(&del, "no such file"), "That event could not be taken back.");
     assert_eq!(crate::failure::plain(&del, "No event here with id ev-1"), "It was already gone.");
     assert_eq!(crate::failure::plain(&del, crate::confirm::ALREADY_GONE), "It was already gone.");
+}
+
+/// "what's on my calendar tuesday" is read as every other day question is: an empty day of a calendar that is not whole
+/// (an entry unread, an event that repeats) is not "nothing", and an event of several days is on each of them.
+#[test]
+fn the_older_day_question_reads_the_same_way() {
+    struct Holiday { whole: bool }
+    impl World for Holiday {
+        fn now(&self) -> NaiveDateTime { Fast.now() }
+        fn apps(&self) -> Option<Vec<(String, String)>> { Fast.apps() }
+        fn notes(&self) -> Option<Vec<String>> { Fast.notes() }
+        fn note_text(&self, _: &str) -> Option<String> { None }
+        fn events(&self) -> Option<Vec<Event>> {
+            let day = |n| NaiveDate::from_ymd_opt(2026, 12, n).unwrap();
+            Some(vec![Event::new("h", "Holiday", day(23), None).lasting(day(27), None)])
+        }
+        fn calendar_whole(&self) -> bool { self.whole }
+        fn volume(&self) -> Option<i64> { None }
+    }
+    let said = |w: bool, s: &str| read(s, Arc::new(Holiday { whole: w }), READING_BUDGET);
+    assert!(matches!(said(true, "what's on my calendar sunday"), Verdict::Say(t) if t == "Sunday 27 December:\nAll day: Holiday"));
+    assert!(matches!(said(true, "what's on my calendar today"), Verdict::Say(t) if t == "Today:\nAll day: Holiday, until Sun 27 December"));
+    assert_eq!(said(true, "what's on my calendar monday"), Verdict::Say("Monday 28 December: nothing in your calendar.".into()));
+    assert_eq!(said(false, "what's on my calendar monday"), Verdict::ToMind);
+    assert!(matches!(said(false, "what's on my calendar sunday"), Verdict::Say(_)));
+}
+
+/// "turn it up" is the volume only straight after a volume line of this conversation (#1987, round 3): "volume 30", New chat,
+/// "hi" and an answer leave a row at the same number, and it is not the line.
+#[test]
+fn the_kept_volume_line_is_the_last_row_of_this_conversation_and_no_other() {
+    let row = |role: &'static str, content: &'static str| Row { role, content, streaming: false };
+    let kept = KeptLine { row: 1, text: "Volume is 30. \u{b7} Done on this computer".into() };
+    let line = || row("desktop", "Volume is 30. \u{b7} Done on this computer");
+    // Straight after it.
+    assert!(volume_line_is_last(Some(&kept), &[row("user", "volume 30"), line()]));
+    // Something after it, by anyone.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "volume 30"), line(), row("user", "hi")]));
+    // New chat, "hi", an answer: the same row number, another conversation.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "hi"), row("assistant", "Hello.")]));
+    // New chat, "hi", and a line of the desktop's of another kind at that row.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "mute"), row("desktop", "Muted.")]));
+    // A person's own words that happen to be the line's words are not a line of the desktop's.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "volume 30"), row("user", "Volume is 30. \u{b7} Done on this computer")]));
+    // The conversation emptied, or shorter than the line was.
+    assert!(!volume_line_is_last(Some(&kept), &[]));
+    assert!(!volume_line_is_last(Some(&kept), &[line()]));
+    // Nothing kept.
+    assert!(!volume_line_is_last(None, &[row("user", "volume 30"), line()]));
+    // A row of the desktop's still being written is not the kept one.
+    assert!(!volume_line_is_last(Some(&kept), &[row("user", "x"), Row { streaming: true, ..line() }]));
 }
