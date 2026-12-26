@@ -66,12 +66,17 @@ class Rules(unittest.TestCase):
 
     def test_an_offer_at_the_end_is_no_question(self):
         for words in ("I verified it by careful review only. If you run the tests and something fails, send me the output and I'll fix it.",
-                      "It works. Say the word if you'd rather I remove it.", "The changes are not pushed yet. Want me to push?",
+                      "It works. Say the word if you'd rather I take it out.", "It is saved. Would you like a shorter version too?",
                       "If you'd like to keep the old wording, just say the word and I'll adjust it."):
             self.assertTrue(diligence.waits(words), words)
             self.assertFalse(diligence.leaves_it_open(words), words)
         for words in ("Two ways are open. Which one should I take?", "Shall I overwrite the old one?", "I need the password to go on.",
-                      "It is written. If you like it, fine. Which folder should it go to?"):
+                      "It is written. If you like it, fine. Which folder should it go to?",
+                      "I could not test it: numpy is missing. Want me to install it?", "The changes are not pushed yet. Want me to push?",
+                      "It was not run, since it deletes the old backups. Want me to run it?",
+                      "I have not tested it. Which of the two would you like me to run?",
+                      "I could not run it without your password. If you want me to try, please enter it.",
+                      "I could not run it: it sends the mails. If you prefer that I send them now, say yes."):
             self.assertTrue(diligence.leaves_it_open(words), words)
 
     def test_what_is_a_program(self):
@@ -152,6 +157,12 @@ class InTheLoop(unittest.TestCase):
         opener, _, loop = self.make(script)
         loop.answer(recording_turn("Write /app/a.py")[0])
         self.assertIn(diligence.UNTRIED, self.said(opener.requests[-1]))
+
+    def test_a_yes_that_is_asked_for_is_waited_for(self):
+        for last in ("I could not test it: numpy is missing. Want me to install it?", "It was not run, since it deletes the old backups. Want me to run it?"):
+            opener, _, loop = self.make([call("run_command", {"command": "echo x > /app/a.py"}, "w"), text_frames(last)], kind=self.Twice)
+            loop.answer(recording_turn("Write /app/a.py")[0])
+            self.assertEqual(len(opener.requests), 2, last)
 
     def test_the_mind_is_and_other_loops_are_not(self):
         self.assertTrue(yantrik_mind.MindFront.diligent)
