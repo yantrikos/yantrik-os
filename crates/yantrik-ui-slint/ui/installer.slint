@@ -18,7 +18,7 @@
 // below, so the message under a field, the Next button that stays disabled, and the refusal an
 // agent gets from `installer_install` are one rule, not three copies of it.
 
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { PillButton, OnboardField } from "components/onboard_kit.slint";
 import { KeyReach, LinkText, TimezoneRow, CityChoice } from "components/installer_timezone.slint";
@@ -509,6 +509,14 @@ export component InstallerScreen inherits Rectangle {
         width: 100%;
         height: 100%;
         background: @radial-gradient(circle, Theme.accent.transparentize(93%) 0%, Theme.bg-deep.transparentize(100%) 55%);
+    }
+
+    // The pointer is the arrow all through the install (#2010): the button that made it a hand is gone, and a pointer that has
+    // not moved keeps the cursor of what was under it. Under the screen's own controls, which keep theirs.
+    if root.step >= 4 : TouchArea {
+        mouse-cursor: default;
+        width: 100%;
+        height: 100%;
     }
 
     // The wait as the person's name in light (#1989): while it is on, steps 4 and 5 are the picture and its two lines.
@@ -1555,27 +1563,41 @@ export component InstallerScreen inherits Rectangle {
                     property <length> top: self.absolute-position.y;
                     changed top => { root.words-top = self.top; }
                     init => { root.words-top = self.top; }
+                    // The title is still on its way up through this place when the words come (#2010): they are seen when it has
+                    // passed, by a clock, so that nothing about the title's place can keep them away. The buttons do not wait.
+                    property <bool> behind-title: InstallLightState.on && InstallLightState.glide-ms != 0;
+                    Timer {
+                        interval: Motion.glide-passed;
+                        running: words.behind-title;
+                        triggered => { words.behind-title = false; }
+                    }
 
                     if !InstallLightState.on : HorizontalLayout {
                         alignment: center;
                         Icon { commands: Icons.check; size: 28px; tint: Theme.color-success; }
                     }
 
-                    Text {
+                    advice := Text {
+                        opacity: words.behind-title ? 0 : 1;
+                        animate opacity { duration: Theme.dur-slow; }
                         text: root.media-hint;
                         wrap: word-wrap;
                         color: InstallLightState.on ? InstallLightState.ink-dim : Theme.text-secondary;
                         font-size: Theme.fs-body;
                         horizontal-alignment: center;
                     }
-                    if root.install-note != "" : Text {
+                    if root.install-note != "" : note := Text {
+                        opacity: words.behind-title ? 0 : 1;
+                        animate opacity { duration: Theme.dur-slow; }
                         text: root.install-note;
                         color: InstallLightState.on ? InstallLightState.ink-note : Theme.amber;
                         font-size: Theme.fs-caption;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
-                    Text {
+                    count := Text {
+                        opacity: words.behind-title ? 0 : 1;
+                        animate opacity { duration: Theme.dur-slow; }
                         text: root.restart-held || root.install-note != "" ? "Restart when you are ready."
                             : "Restarting in " + root.restart-in + " s…";
                         color: InstallLightState.on ? InstallLightState.ink : Theme.text-primary;

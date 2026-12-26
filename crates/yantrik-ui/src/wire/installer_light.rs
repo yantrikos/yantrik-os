@@ -5,8 +5,9 @@
 //! where its lines stand (`arrange`) and what colour the words are (`ink`). This file only owns the wiring: the clocks (the
 //! wall's and the thread's own processor time), the sleep, the screen and its flags, which it lends the loop as an `Env`. A
 //! thread at nice 5 (the name is shaped at the normal priority), twelve pictures a second at most, never on the UI thread; the
-//! screen says when a picture has been painted and how long that took, and the thread rests three times the light's and the
-//! screen's time together; and the plain progress is what the screen is until the first picture is on it, and again as soon as
+//! UI thread reads its own processor clock each time it takes a picture (`screen::Meter`; no rendering notifier is needed, and
+//! the software renderer refuses one), a picture is handed over only when the last has been taken (`screen::Handover`), and the
+//! thread rests three times the light's (its helper's too) and the screen's time together; and the plain progress is what the screen is until the first picture is on it, and again as soon as
 //! the light stops (the thread ends or panics, no picture for 3 s after its rest, shaping that hangs for 20 s, the machine is
 //! too slow for it, no name that can be written). One light at a time: what an older light says on the screen is ignored.
 
@@ -18,7 +19,9 @@ use std::time::{Duration, Instant};
 use yantrik_install_light::arrange::arrange;
 use yantrik_install_light::brake::{NICE, SHAPING_NICE};
 use yantrik_install_light::drive::{drive, End, Env, Shot};
+use yantrik_install_light::glide;
 use yantrik_install_light::gate::{enough_memory, Epoch, Lamp};
+use yantrik_install_light::screen::{Handover, Meter};
 use yantrik_install_light::{size_for, Light};
 
 use crate::wire::motion;
@@ -30,10 +33,6 @@ static EPOCH: Epoch = Epoch::new();
 thread_local! {
     /// The shell's timer for the light that is on: it puts it out when no new picture comes. Only while one is.
     static WATCH: RefCell<Option<crate::at_rest::Ticker>> = const { RefCell::new(None) };
-    /// The light that is on, for the window's rendering notifier (which can be set once).
-    static PAINTING: RefCell<Option<Arc<Shared>>> = const { RefCell::new(None) };
-    /// Whether the window's rendering notifier could be set: `None` before the first try.
-    static NOTIFIER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// What one install's light shares between the install, its thread and the shell's timer.
@@ -41,41 +40,17 @@ struct Shared {
     lamp: Mutex<Lamp>,
     origin: Instant,
     screen: Screen,
-    /// The screen says when it has painted: otherwise the cost is the UI thread's turn that set the picture.
-    painted_is_told: bool,
 }
 
-/// What the UI thread tells the light thread about the last picture: that it is not painted yet, and what it cost.
+/// What the UI thread tells the light thread about the last picture: that it is not taken yet, and what it cost.
 #[derive(Default)]
 struct Screen {
-    /// A picture was sent and has not been painted.
-    waiting: AtomicBool,
-    /// The picture is set: the next frame the window renders is its.
-    armed: AtomicBool,
-    /// Microseconds the UI thread spent so far on the picture (setting it, then rendering it); 0: not told.
+    /// A picture was sent and has not been taken: waited for, without a limit.
+    handover: Handover,
+    /// Microseconds of the UI thread's own processor time since the picture before; 0: not told.
     cost_us: AtomicU64,
-    before: Mutex<Option<Instant>>,
-}
-
-impl Screen {
-    /// The window's rendering notifier: the frame after a picture was set is the one that paints it.
-    fn noted(&self, state: slint::RenderingState) {
-        if !self.armed.load(Ordering::Acquire) {
-            return;
-        }
-        let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
-        match state {
-            slint::RenderingState::BeforeRendering => *before = Some(Instant::now()),
-            slint::RenderingState::AfterRendering => {
-                if let Some(at) = before.take() {
-                    self.cost_us.fetch_add(at.elapsed().as_micros().max(1) as u64, Ordering::AcqRel);
-                    self.armed.store(false, Ordering::Release);
-                    self.waiting.store(false, Ordering::Release);
-                }
-            }
-            _ => {}
-        }
-    }
+    /// The UI thread's clock at each picture (the UI thread's turn alone takes it).
+    meter: Mutex<Meter>,
 }
 
 impl Shared {
@@ -145,16 +120,9 @@ pub(super) fn start(ui: &App, name: &str) -> Writing {
     let size = ui.window().size();
     let (w, h) = size_for(size.width, size.height);
     let reduced = motion::read(&motion::state_path());
-    let painted_is_told = NOTIFIER.with(|n| match n.get() {
-        Some(told) => told,
-        None => {
-            let told = ui.window().set_rendering_notifier(|state, _| PAINTING.with(|p| if let Some(shared) = p.borrow().as_ref() { shared.screen.noted(state) })).is_ok();
-            n.set(Some(told));
-            told
-        }
-    });
-    let shared = Arc::new(Shared { lamp: Mutex::new(Lamp::new()), origin: Instant::now(), screen: Screen::default(), painted_is_told });
-    PAINTING.with(|p| *p.borrow_mut() = Some(shared.clone()));
+    // The name glides up with the swell when the Installed screen's words come: no glide with Reduce motion.
+    state.set_glide_ms(glide::millis(reduced));
+    let shared = Arc::new(Shared { lamp: Mutex::new(Lamp::new()), origin: Instant::now(), screen: Screen::default() });
     let (weak, name, mine, theirs) = (ui.as_weak(), name.to_string(), writing.clone(), shared.clone());
     let spawned = std::thread::Builder::new().name("yos-install-light".into()).spawn(move || run(weak, &name, (w, h), reduced, &mine, &theirs, id));
     match spawned {
@@ -245,7 +213,6 @@ struct Thread {
     id: u64,
     size: (usize, usize),
     cpu_at_start: f64,
-    sent_at: Option<Instant>,
 }
 
 impl Env for Thread {
@@ -274,13 +241,8 @@ impl Env for Thread {
     }
 
     fn pending(&mut self) -> bool {
-        let waiting = self.shared.screen.waiting.load(Ordering::Acquire);
-        // A window that is not painting (hidden) does not keep the light for ever: after 2 s the cost is not told.
-        if waiting && self.sent_at.is_some_and(|at| at.elapsed() > Duration::from_secs(2)) {
-            self.shared.screen.waiting.store(false, Ordering::Release);
-            return false;
-        }
-        waiting
+        // Until the UI thread has taken the last picture, however long that is: a new one is never handed over behind it.
+        self.shared.screen.handover.waiting()
     }
 
     fn show(&mut self, shot: &Shot) -> bool {
@@ -288,12 +250,11 @@ impl Env for Thread {
         let pixels = shot.pixels.map(|p| yantrik_ui_kit::picture::prepare(p, w as u32, h as u32));
         let (words, failed, finished) = (shot.words.clone(), shot.failed, shot.finished);
         let (weak, shared, id) = (self.weak.clone(), self.shared.clone(), self.id);
-        self.sent_at = Some(Instant::now());
-        self.shared.screen.waiting.store(true, Ordering::Release);
+        self.shared.screen.handover.sent();
         self.shared.lamp().posted(self.shared.now());
         crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-            let began = Instant::now();
-            let mut armed = false;
+            // What a picture costs this thread, from its own processor clock: on any renderer.
+            let cost = shared.screen.meter.lock().unwrap_or_else(|e| e.into_inner()).taken(thread_cpu(), pixels.is_some());
             if EPOCH.is_current(id) {
                 if let Some(ui) = weak.upgrade() {
                     // On only once the first picture is here, and only while the lamp says so.
@@ -303,7 +264,6 @@ impl Env for Thread {
                         plain(&ui);
                     } else if on {
                         let state = ui.global::<InstallLightState>();
-                        armed = pixels.is_some() && shared.painted_is_told;
                         if let Some(pixels) = pixels {
                             state.set_picture(pixels.into_image());
                         }
@@ -317,18 +277,8 @@ impl Env for Thread {
                 }
             }
             let screen = &shared.screen;
-            screen.cost_us.store(began.elapsed().as_micros().max(1) as u64, Ordering::Release);
-            if armed {
-                // The window's next frame is this picture's: its notifier adds the cost of painting and says it is done.
-                screen.armed.store(true, Ordering::Release);
-            } else if crate::timer_census::post(concat!(file!(), ":", line!()), {
-                let shared = shared.clone();
-                move || shared.screen.waiting.store(false, Ordering::Release)
-            })
-            .is_err()
-            {
-                screen.waiting.store(false, Ordering::Release);
-            }
+            screen.cost_us.store(cost.map_or(0, |c| (c * 1e6) as u64), Ordering::Release);
+            screen.handover.taken();
         })
         .is_ok()
     }
@@ -350,7 +300,7 @@ fn run(weak: slint::Weak<App>, name: &str, size: (usize, usize), reduced: bool, 
     set_nice(SHAPING_NICE);
     let mut light = Light::new(name, size.0, size.1, reduced);
     set_nice(NICE);
-    let mut env = Thread { weak, from: from.clone(), shared: shared.clone(), id, size, cpu_at_start: thread_cpu(), sent_at: None };
+    let mut env = Thread { weak, from: from.clone(), shared: shared.clone(), id, size, cpu_at_start: thread_cpu() };
     match drive(&mut light, &mut env) {
         // The name is whole, the light was told to end, or the screen is gone: nothing went wrong.
         End::Whole | End::Told | End::Gone => guard.well = true,

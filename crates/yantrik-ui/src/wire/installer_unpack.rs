@@ -67,26 +67,33 @@ pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> Unpacked {
             return Unpacked::Nothing;
         }
     };
-    if let Some(mut out) = child.stdout.take() {
-        let (mut buf, mut word) = ([0u8; 1024], String::new());
-        while let Ok(n @ 1..) = out.read(&mut buf) {
-            for &byte in &buf[..n] {
-                if byte.is_ascii_whitespace() {
-                    if let Some(p) = percent_word(&word) {
-                        percent(p);
-                    }
-                    word.clear();
-                } else {
-                    word.push(byte as char);
-                }
-            }
-        }
+    if let Some(out) = child.stdout.take() {
+        each_new_percent(out, percent);
     }
     match child.wait() {
         Ok(status) if status.success() => Unpacked::All,
         other => {
             tracing::warn!(?other, "Installer: unsquashfs did not finish; the copy after it does the rest");
             Unpacked::Some
+        }
+    }
+}
+
+/// Reads `-percentage`'s output to its end and says each number once, only ever forwards. `unsquashfs` prints it for every block,
+/// thousands of times the same: each one went to the log and to the UI thread, which was busy with it for half a core.
+fn each_new_percent(mut out: impl Read, percent: &dyn Fn(i32)) {
+    let (mut buf, mut word, mut last) = ([0u8; 1024], String::new(), -1);
+    while let Ok(n @ 1..) = out.read(&mut buf) {
+        for &byte in &buf[..n] {
+            if !byte.is_ascii_whitespace() {
+                word.push(byte as char);
+                continue;
+            }
+            if let Some(p) = percent_word(&word).filter(|p| *p > last) {
+                last = p;
+                percent(p);
+            }
+            word.clear();
         }
     }
 }
@@ -254,6 +261,14 @@ mod tests {
         assert_eq!(args[d + 1], "/mnt/yantrik-install");
         assert_eq!(args[d + 2], IMAGE, "what follows the image is what is left out");
         assert!(args[..d].iter().any(|a| a == "-excludes"), "without it the list would be all that is unpacked");
+    }
+
+    #[test]
+    fn each_percentage_is_said_once_and_only_forwards() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let out = format!("{}{}{}100\n", "0\n".repeat(3000), "7\n".repeat(900), "6\n8\n8\n61651 inodes\n");
+        each_new_percent(out.as_bytes(), &|p| said.borrow_mut().push(p));
+        assert_eq!(*said.borrow(), [0, 7, 8, 100]);
     }
 
     #[test]

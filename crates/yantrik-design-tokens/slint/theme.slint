@@ -148,6 +148,12 @@ export global Motion {
     out property <easing> spring: cubic-bezier(0.34, 1.4, 0.64, 1);
     // Leaving.
     out property <easing> depart: cubic-bezier(0.4, 0, 1, 1);
+    // The name in light moving up when the Installed screen's words come (#2010): 0.6 s, eased in and out. Not tiered: the installer
+    // asks for no glide at all with Reduce motion (crates/yantrik-install-light, glide.rs, which holds these numbers).
+    out property <duration> glide: 600ms;
+    // And when it has passed the place of those words, so that they can be seen.
+    out property <duration> glide-passed: 450ms;
+    out property <easing> glide-ease: cubic-bezier(0.42, 0, 0.58, 1);
     // Whether a surface bigger than a control may travel or fade.
     out property <bool> large: Motion.level == "full";
     // Whether anything may loop at all, and the loop's step: "small" steps 8 times a second.

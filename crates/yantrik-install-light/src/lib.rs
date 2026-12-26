@@ -8,8 +8,10 @@ pub mod arrange;
 pub mod brake;
 pub mod drive;
 pub mod gate;
+pub mod glide;
 pub mod ink;
 pub mod pace;
+pub mod screen;
 
 use pace::{Left, Pace, Spoken};
 use yantrik_river::written::{Cover, Written, Writing, DUST};
@@ -141,6 +143,12 @@ impl Light {
         self.river.draw_scene(&Stage::new(scene), &self.day, self.eye, self.t, &mut self.out);
         self.seen = (self.seen.1, hash(&self.out));
         &self.out
+    }
+
+    /// The processor time the river's helper thread used for the pictures drawn since this was last asked, seconds: the half of
+    /// a picture's cost that the light's own thread clock does not see (#2010).
+    pub fn helper_cpu(&self) -> f32 {
+        self.river.helper_cpu()
     }
 
     /// The picture of the last frame, RGBA.

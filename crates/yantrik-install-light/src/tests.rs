@@ -307,12 +307,43 @@ fn the_wiring_shapes_at_the_normal_priority_and_draws_at_nice_five() {
 }
 
 #[test]
-fn the_screen_says_when_a_picture_is_painted_and_what_it_cost() {
+fn the_ui_threads_own_clock_says_what_a_picture_cost_on_any_renderer() {
     let w = wiring();
-    assert!(w.contains("set_rendering_notifier"), "the screen's own word that the picture was painted");
+    // The software renderer refuses the rendering notifier: the cost is the UI thread's processor time, read at each picture.
+    assert!(!w.contains("set_rendering_notifier"), "no notifier is needed");
+    assert!(w.contains("Meter") && w.contains(".taken(thread_cpu(), pixels.is_some())"), "the UI thread reads its own processor clock");
     assert!(w.contains("fn paint(&mut self)") && w.contains("fn pending(&mut self)"));
     // The thread no longer measures the wall: nothing in the wiring decides how long to rest.
     assert!(!w.contains("brake.after") && !w.contains("Brake::new"), "the brake is in the crate");
+}
+
+#[test]
+fn a_picture_is_waited_for_without_a_limit_in_the_wiring_too() {
+    let w = wiring();
+    assert!(w.contains("handover.waiting()") && w.contains("handover.sent()") && w.contains("handover.taken()"));
+    assert!(!w.contains("from_secs(2)"), "no 2 s after which another 4 MB picture is handed over");
+}
+
+#[test]
+fn the_names_glide_is_the_crates_and_none_with_reduce_motion() {
+    let w = wiring();
+    assert!(w.contains("glide::millis(reduced)"), "the shell does not decide the time");
+    let light = slint("components/installer_light.slint");
+    assert!(light.contains("in-out property <int> glide-ms"));
+    assert_eq!(light.matches("duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;").count(), 2, "the picture and the lines glide together");
+    assert!(light.contains("easing: Motion.glide-ease;"));
+    // The tokens hold the crate's numbers.
+    let tokens = std::fs::read_to_string(format!("{}/../yantrik-design-tokens/slint/theme.slint", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(tokens.contains(&format!("<duration> glide: {}ms;", crate::glide::millis(false))));
+    assert!(tokens.contains("<easing> glide-ease: cubic-bezier(0.42, 0, 0.58, 1);"));
+}
+
+#[test]
+fn the_pointer_is_the_arrow_over_the_install_when_the_button_that_made_it_a_hand_is_gone() {
+    let installer = slint("installer.slint");
+    assert!(installer.contains("if root.step >= 4 : TouchArea {"), "something under the pointer that says arrow");
+    let at = installer.find("if root.step >= 4 : TouchArea {").unwrap();
+    assert!(installer[at..at + 200].contains("mouse-cursor: default;"));
 }
 
 #[test]
@@ -323,4 +354,13 @@ fn words_top_follows_the_words_wherever_the_window_puts_them() {
     assert!(installer.contains("property <length> top: self.absolute-position.y;"), "a property bound to the words' place");
     assert!(installer.contains("changed top => { root.words-top = self.top; }"));
     assert!(!installer.contains("changed y => { root.words-top"), "the old handlers");
+}
+
+#[test]
+fn the_helpers_half_of_a_picture_is_told_by_the_light() {
+    let mut l = Light::new("Maya", 640, 400, false);
+    assert_eq!(l.helper_cpu(), 0.0);
+    l.frame(0.1, 10, false);
+    assert!(l.helper_cpu() > 0.0, "the river drew half of it on a thread of its own");
+    assert_eq!(l.helper_cpu(), 0.0, "told once");
 }

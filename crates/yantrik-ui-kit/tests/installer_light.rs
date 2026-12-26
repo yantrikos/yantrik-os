@@ -4,7 +4,7 @@
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::WindowAdapter;
 use slint::ComponentHandle;
-use slint_interpreter::{Compiler, Value};
+use slint_interpreter::{Compiler, ComponentInstance, Value};
 use std::future::Future;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -19,14 +19,27 @@ impl slint::platform::Platform for P {
 const W: u32 = 800;
 const H: u32 = 600;
 
-#[test]
-fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(P(window.clone()))).unwrap();
+/// The `Probe` of `src`, which imports the installer's own files.
+fn compiled(src: &str, name: &str) -> ComponentInstance {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let ui = root.join("crates/yantrik-ui-slint/ui");
     let mut compiler = Compiler::default();
     compiler.set_include_paths(vec![ui.clone(), root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
+    let mut future = Box::pin(compiler.build_from_source(src.into(), ui.join(name)));
+    let mut cx = Context::from_waker(Waker::noop());
+    let result = loop {
+        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            break result;
+        }
+    };
+    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
+    result.component("Probe").unwrap().create().unwrap()
+}
+
+#[test]
+fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(P(window.clone()))).unwrap();
     let src = r#"
         import { InstallerScreen, InstallLightState } from "installer.slint";
         export { InstallLightState }
@@ -39,15 +52,7 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
                 install-progress: root.progress;
             }
         }"#;
-    let mut future = Box::pin(compiler.build_from_source(src.into(), ui.join("installer-light-probe.slint")));
-    let mut cx = Context::from_waker(Waker::noop());
-    let result = loop {
-        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
-            break result;
-        }
-    };
-    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
-    let probe = result.component("Probe").unwrap().create().unwrap();
+    let probe = compiled(src, "installer-light-probe.slint");
     probe.show().unwrap();
     arranged_by_rust(&probe);
     // The shell's picture: a flat orange, so that where it shows is plain.
@@ -91,6 +96,52 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
     assert!(top_all_light, "nothing of the Installed screen stands over the name");
 }
 
+/// Each percent changes the words, and the words' height is in the arrangement: the glide began again with every one, from a place
+/// to the same place, and while an animation runs the window is drawn without a pause: half a core while copying (#2010).
+#[test]
+fn nothing_glides_while_only_the_percentage_changes() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let src = r#"
+        import { InstallerScreen, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export component Probe inherits Window {
+            in-out property <int> step: 4;
+            in-out property <int> progress: 38;
+            InstallerScreen { width: parent.width; height: parent.height; step: root.step; install-progress: root.progress; }
+        }"#;
+    let probe = compiled(src, "installer-glide-probe.slint");
+    probe.show().unwrap();
+    arranged_by_rust(&probe);
+    window.set_size(slint::PhysicalSize::new(W, H));
+    let mut frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(W, H);
+    let mut pass = |seconds: f32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds);
+        loop {
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(frame.make_mut_slice(), W as usize);
+            });
+            if std::time::Instant::now() >= end {
+                return window.window().has_active_animations();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    };
+    probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
+    assert!(!pass(0.9), "the light is there and stands");
+    for percent in 39..60 {
+        probe.set_property("progress", Value::Number(percent as f64)).unwrap();
+        probe.set_global_property("InstallLightState", "tail", Value::String(format!("copying the system, {percent}").into())).unwrap();
+        assert!(!pass(0.05), "nothing moves at {percent} %");
+    }
+    // The Installed screen's words come up from below: now it does glide, and then it stands again.
+    probe.set_property("step", Value::Number(5.0)).unwrap();
+    assert!(pass(0.1), "the light glides out of the way of the words");
+    assert!(!pass(1.2), "and stands");
+}
+
 /// The Installed screen waits for the writing (#1989): with the light on, 100 % does not bring the Installed screen, and its
 /// countdown of 10 s, until the name is whole; with the light off it is as it was; and the light never holds it past 8 s.
 #[test]
@@ -98,10 +149,6 @@ fn the_installed_screen_waits_for_the_name_and_never_for_more_than_eight_seconds
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     // One platform per process: the other test in this file sets it first when it runs first.
     let _ = slint::platform::set_platform(Box::new(P(window.clone())));
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ui = root.join("crates/yantrik-ui-slint/ui");
-    let mut compiler = Compiler::default();
-    compiler.set_include_paths(vec![ui.clone(), root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
     let src = r#"
         import { InstallerScreen, InstallLightState } from "installer.slint";
         export { InstallLightState }
@@ -110,15 +157,7 @@ fn the_installed_screen_waits_for_the_name_and_never_for_more_than_eight_seconds
             in-out property <int> progress <=> screen.install-progress;
             screen := InstallerScreen { width: parent.width; height: parent.height; }
         }"#;
-    let mut future = Box::pin(compiler.build_from_source(src.into(), ui.join("installer-wait-probe.slint")));
-    let mut cx = Context::from_waker(Waker::noop());
-    let result = loop {
-        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
-            break result;
-        }
-    };
-    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
-    let probe = result.component("Probe").unwrap().create().unwrap();
+    let probe = compiled(src, "installer-wait-probe.slint");
     probe.show().unwrap();
     window.set_size(slint::PhysicalSize::new(W, H));
     let step = || match probe.get_property("step").unwrap() {
@@ -181,10 +220,6 @@ fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
     use i_slint_backend_testing::ElementHandle;
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let _ = slint::platform::set_platform(Box::new(P(window.clone())));
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ui = root.join("crates/yantrik-ui-slint/ui");
-    let mut compiler = Compiler::default();
-    compiler.set_include_paths(vec![ui.clone(), root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
     let src = r#"
         import { InstallerScreen, InstallLightState } from "installer.slint";
         export { InstallLightState }
@@ -194,17 +229,11 @@ fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
             in-out property <string> note <=> screen.install-note;
             screen := InstallerScreen { width: parent.width; height: parent.height; }
         }"#;
-    let mut future = Box::pin(compiler.build_from_source(src.into(), ui.join("installer-words-probe.slint")));
-    let mut cx = Context::from_waker(Waker::noop());
-    let result = loop {
-        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
-            break result;
-        }
-    };
-    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
-    let probe = result.component("Probe").unwrap().create().unwrap();
+    let probe = compiled(src, "installer-words-probe.slint");
     probe.show().unwrap();
     arranged_by_rust(&probe);
+    // Where the lines stand when they have settled: no glide (#2010) to find them half way (the glide's own time is in the crate).
+    probe.set_global_property("InstallLightState", "glide-ms", Value::Number(0.0)).unwrap();
     probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
     probe.set_property("step", Value::Number(5.0)).unwrap();
     let note = "The disk's firmware could not be told to start Yantrik first. Choose Yantrik OS in the boot menu (F12, Esc or Option) after the restart.";
@@ -243,4 +272,73 @@ fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
             }
         }
     }
+}
+
+/// The Installed screen's words stand in their place at once, and the title needs its glide to get out of it: until it has passed
+/// them they are not seen, at no moment of the glide (#2010: for a quarter of a second two lines stood on each other).
+#[test]
+fn nothing_is_written_across_the_title_while_it_glides() {
+    use i_slint_backend_testing::ElementHandle;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let _ = slint::platform::set_platform(Box::new(P(window.clone())));
+    let src = r#"
+        import { InstallerScreen, InstallLightState } from "installer.slint";
+        export { InstallLightState }
+        export { TextScale } from "theme.slint";
+        export component Probe inherits Window {
+            in-out property <int> step <=> screen.step;
+            in-out property <string> note <=> screen.install-note;
+            screen := InstallerScreen { width: parent.width; height: parent.height; }
+        }"#;
+    let probe = compiled(src, "installer-across-probe.slint");
+    probe.show().unwrap();
+    arranged_by_rust(&probe);
+    probe.set_global_property("InstallLightState", "on", Value::Bool(true)).unwrap();
+    let long = "The disk's firmware could not be told to start Yantrik first. Choose Yantrik OS in the boot menu (F12, Esc or Option) after the restart.";
+    // From small to large: in a window that shrinks the title is outside of it for a moment, and is not found.
+    for (width, height, scale, note) in [(800u32, 600u32, 1.0f64, long), (1366, 768, 1.0, ""), (1280, 800, 1.0, ""), (1280, 800, 1.25, long), (1920, 1080, 1.0, long)] {
+        window.set_size(slint::PhysicalSize::new(width, height));
+        probe.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        probe.set_property("note", Value::String(note.into())).unwrap();
+        let mut frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
+        // One frame, then each text of the Installed screen: its name, how much of it is seen, and how deep the title is in it.
+        let mut seen = |step: f64| -> Vec<(&str, f32, f32)> {
+            probe.set_property("step", Value::Number(step)).unwrap();
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(frame.make_mut_slice(), width as usize);
+            });
+            let find = |id: &str| ElementHandle::find_by_element_id(&probe, id).next();
+            let title = find("InstallLight::titles").expect("the title");
+            let end = title.absolute_position().y + title.size().height;
+            ["advice", "note", "count"]
+                .into_iter()
+                .filter_map(|id| find(&format!("InstallerScreen::{id}")).map(|e| (id, e.computed_opacity(), end - e.absolute_position().y)))
+                .collect()
+        };
+        for _ in 0..50 {
+            seen(4.0);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        let began = std::time::Instant::now();
+        let mut last = Vec::new();
+        while began.elapsed() < std::time::Duration::from_millis(1300) {
+            last = seen(5.0);
+            for (id, opacity, deep) in &last {
+                assert!(*deep <= 0.0 || *opacity < 0.05, "{width}x{height} x{scale}: {id} is seen ({opacity}) with the title {deep} px in it, after {:?}", began.elapsed());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        assert!(last.len() >= 2 && last.iter().all(|(_, opacity, _)| *opacity > 0.99), "all of it is there in the end: {last:?}");
+    }
+    // With Reduce motion there is no glide, and nothing to wait for.
+    probe.set_global_property("InstallLightState", "glide-ms", Value::Number(0.0)).unwrap();
+    probe.set_property("step", Value::Number(4.0)).unwrap();
+    slint::platform::update_timers_and_animations();
+    window.draw_if_needed(|_| {});
+    probe.set_property("step", Value::Number(5.0)).unwrap();
+    slint::platform::update_timers_and_animations();
+    let advice = ElementHandle::find_by_element_id(&probe, "InstallerScreen::advice").next().expect("the advice");
+    assert!(advice.computed_opacity() > 0.99);
 }
