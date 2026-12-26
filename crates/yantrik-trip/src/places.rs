@@ -43,7 +43,7 @@ fn is_link(location: &str) -> bool {
 fn is_tail(part: &str) -> bool {
     let low = fold_text(part);
     let code = (2..=3).contains(&part.chars().count()) && part.chars().all(|c| c.is_alphabetic() && c.is_uppercase());
-    code || COUNTRIES.contains(&low.as_str()) || STATES.contains(&low.as_str())
+    code || low == "d.c." || COUNTRIES.contains(&low.as_str()) || STATES.contains(&low.as_str())
 }
 
 /// The town of a location: the part before a country, a state or province and a code, with no number in it ("Mysore Palace,

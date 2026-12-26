@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::names::{fold_text, has_trip_word, place_key, same_place, tidy, Needle, Text};
+use crate::names::{fold_text, has_trip_word, needles_for, place_key, same_place, tidy, Needle, Text};
 use crate::{places, things, words, Day, Event, Found, Kind, Records, Thing, Trip, Without, GAP_DAYS, MOST_PLACES, PAST_DAYS};
 
 fn names(e: &Event, n: &Needle) -> bool {
@@ -70,40 +70,50 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> usize {
     seen.len()
 }
 
-/// The events that name the trip: the full name first ("Oklahoma City"), and the short one ("Oklahoma") only when nothing has the full:
-/// "Call with Oklahoma office" is not the trip, nor is "New Mexico hike" a Mexico City one. With nothing at either, the short name is what
-/// is looked for in notes and files, as it always was. Gives the name looked for, the events that have it and the ones with no readable time.
-fn search(shown: &str, r: &Records) -> (String, Vec<usize>, usize) {
+/// The events that name the trip, by every spelling of its name: the full name first ("Oklahoma City"), and the short one ("Oklahoma")
+/// only when the full has no trip still to come (a dinner last month in "New York City" does not hide January's "New York trip").
+/// "Call with Oklahoma office" is not a trip: an event found by the short name alone needs a travel word, a whole day or a location.
+/// With nothing at either, the short name is what is looked for in notes and files, as it always was. Gives the name looked for, the
+/// events that have it and the ones with no readable time.
+fn search(shown: &str, r: &Records, now: Day) -> (String, Vec<usize>, usize) {
     let short = key_of(shown);
-    let mut tries = vec![shown.to_string()];
+    let mut tries = vec![(shown.to_string(), false)];
     if short != shown {
-        tries.push(short.clone());
+        tries.push((short.clone(), true));
     }
-    for key in &tries {
-        let needle = Needle::new(key);
-        let named: Vec<usize> = (0..r.events.len()).filter(|i| r.events[*i].start.is_some() && names(&r.events[*i], &needle)).collect();
-        let unread = r.events.iter().filter(|e| e.start.is_none() && names(e, &needle)).count();
-        if !named.is_empty() || unread > 0 {
+    let mut past: Option<(String, Vec<usize>, usize)> = None;
+    for (key, by_short) in &tries {
+        let needles = needles_for(key, false);
+        let has = |e: &Event| needles.iter().any(|n| names(e, n));
+        let strong = |e: &Event| !by_short || e.all_day || e.long || needles.iter().any(|n| n.count(&e.location) > 0) || has_trip_word(&e.title) || places::is_travel(&e.title);
+        let named: Vec<usize> = (0..r.events.len()).filter(|i| r.events[*i].start.is_some() && has(&r.events[*i]) && strong(&r.events[*i])).collect();
+        let unread = r.events.iter().filter(|e| e.start.is_none() && has(e) && strong(e)).count();
+        if named.is_empty() && unread == 0 {
+            continue;
+        }
+        let coming = chosen(&groups(r.events, &named), now).is_some_and(|(_, to)| to >= now);
+        if coming || named.is_empty() {
             return (key.clone(), named, unread);
         }
+        past.get_or_insert((key.clone(), named, unread));
     }
-    (short, Vec::new(), 0)
+    past.unwrap_or((short, Vec::new(), 0))
 }
 
 pub fn find(name: &str, r: &Records, now: Day) -> Found {
     let shown = tidy(name);
-    let (key, named, unread) = search(&shown, r);
+    let (key, named, unread) = search(&shown, r, now);
     let Some((from, to)) = chosen(&groups(r.events, &named), now) else { return no_dates(&shown, &key, r, unread) };
     let inside: Vec<usize> = (0..r.events.len()).filter(|i| matches!((r.events[*i].start, r.events[*i].end), (Some(s), Some(e)) if s <= to && e >= from)).collect();
     // Whether something else of the person's names a whole-day title: a note, a file, a location, the trip's own title.
     let mut asked: HashMap<(String, usize), bool> = HashMap::new();
     let mut named_too = |place: &str, event: usize| -> bool {
         *asked.entry((fold_text(place), event)).or_insert_with(|| {
-            let n = Needle::new(place);
-            let as_hit = |title: &str, text: &str| n.count(title) > 0 || n.count_in(&Text::new(text)) >= 2;
+            let ns = needles_for(place, true);
+            let as_hit = |title: &str, text: &str| ns.iter().any(|n| n.count(title) > 0) || ns.iter().map(|n| n.count_in(&Text::new(text))).sum::<usize>() >= 2;
             r.notes.iter().any(|x| as_hit(&x.title, &x.text))
-                || r.files.iter().any(|f| n.count(&f.name) > 0)
-                || inside.iter().any(|&i| i != event && (places::town(&r.events[i].location).is_some_and(|t| fold_text(&t) == fold_text(place)) || (places::is_trip_title(&r.events[i].title, &key) && n.count(&r.events[i].title) > 0)))
+                || r.files.iter().any(|f| ns.iter().any(|n| n.count(&f.name) > 0))
+                || inside.iter().any(|&i| i != event && (places::town(&r.events[i].location).is_some_and(|t| same_place(&t, place)) || (places::is_trip_title(&r.events[i].title, &key) && ns.iter().any(|n| n.count(&r.events[i].title) > 0))))
         })
     };
     // Every place, in order; the first few are drawn.
