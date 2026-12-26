@@ -17,7 +17,7 @@ use look::Frame;
 
 pub use change::Stage;
 pub use form::{Form, Part, Rect, Scene};
-pub use trip::{Looks, Spot, Thing, Trip};
+pub use trip::{moment_at, Looks, Spot, Thing, Trip};
 pub use look::Want;
 
 const STRANDS: f32 = 5.0;

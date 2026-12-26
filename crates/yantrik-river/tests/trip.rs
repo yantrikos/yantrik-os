@@ -381,3 +381,70 @@ fn it_flies_in_from_the_river_and_back_and_never_asks_for_more_than_it_was_given
     assert_eq!(Trip::new(vec![1.0; 20], vec![]).places(), 7);
     assert!(Trip::new(vec![1.0], (0..1000).map(|i| lantern(i as f32 / 1000.0, true)).collect()).things() <= 24);
 }
+
+// ── part 2b: where the papers hang ──
+
+#[test]
+fn a_lantern_hangs_over_the_pictures_own_place() {
+    // The moment is the picture's own: over the place the paper hangs at, a little to either side by how far through its days.
+    for n in 1..=7 {
+        let days = days_of(n);
+        let t = Trip::new(days.clone(), vec![]);
+        for place in 0..n {
+            let middle = moment_at(&days, place, 0.5);
+            assert!((middle - t.along(place)).abs() < 1e-6, "{n} places, place {place}");
+            let (early, late) = (moment_at(&days, place, 0.0), moment_at(&days, place, 1.0));
+            assert!(early <= middle && middle <= late, "{n} places, place {place}");
+            // Never so far that it is nearer to another place.
+            for other in (0..n).filter(|o| *o != place) {
+                assert!((early - t.along(place)).abs() < (early - t.along(other)).abs() && (late - t.along(place)).abs() < (late - t.along(other)).abs(), "{n} places, place {place} against {other}");
+            }
+            assert!((0.0..=1.0).contains(&early) && (0.0..=1.0).contains(&late));
+        }
+    }
+    assert_eq!(moment_at(&days_of(3), 9, 0.5), 0.0, "a place that is not there is the start, not a crash");
+    assert_eq!(moment_at(&[], 0, 0.5), 0.0);
+    assert!(moment_at(&days_of(3), 1, f32::NAN).is_finite());
+}
+
+#[test]
+fn papers_at_one_place_stand_apart_along_the_way_and_in_height_and_none_is_outside() {
+    for n in [1usize, 2, 3, 5, 7] {
+        let days = days_of(n);
+        for count in [2usize, 3, 4] {
+            for place in 0..n {
+                let at = moment_at(&days, place, 0.5);
+                let things: Vec<Thing> = (0..count).map(|k| lantern(at, k % 2 == 0)).collect();
+                let t = Trip::new(days.clone(), things);
+                let along = Trip::new(days.clone(), vec![]).along(place);
+                let looks = t.looks(W, H, eye(along), 0.0);
+                assert_eq!(looks.lamps.len(), count);
+                for (a, la) in looks.lamps.iter().enumerate() {
+                    assert!((0.0..=W as f32).contains(&la.x) && (0.0..=H as f32).contains(&la.y), "{n} places, {count} papers at place {place}: {la:?} is outside");
+                    for lb in &looks.lamps[a + 1..] {
+                        let apart = (la.x - lb.x).hypot(la.y - lb.y);
+                        assert!(apart >= 14.0, "{n} places, {count} papers at place {place}: {apart} px apart");
+                    }
+                }
+                let mut tiers: Vec<u8> = (0..count).map(|k| t.lamp_tier(k)).collect();
+                tiers.sort_unstable();
+                tiers.dedup();
+                assert_eq!(tiers.len(), count, "{n} places, {count} papers at place {place}: each at its own height");
+                let mut ats: Vec<f32> = (0..count).map(|k| t.lamp_at(k)).collect();
+                ats.sort_by(f32::total_cmp);
+                assert!(ats.windows(2).all(|w| w[1] - w[0] >= 0.03), "{n} places, {count} papers at place {place}: along the way {ats:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lanterns_that_are_apart_stay_where_they_were() {
+    // Only the ones that would be a blob move: the sketch's five are as they were.
+    let t = sketch();
+    let spread = Trip::new(vec![1.0, 5.0, 1.6, 2.6, 1.0], vec![lantern(0.17, false), lantern(0.30, true), lantern(0.42, true), lantern(0.60, true), lantern(0.90, false)]);
+    for k in 0..5 {
+        assert_eq!(t.lamp_at(k), t.thing(k).at);
+        assert_eq!(spread.lamp_at(k), spread.thing(k).at);
+    }
+}

@@ -52,7 +52,9 @@ fn from_records(path: &str, say: Option<String>) -> Result<Trip, String> {
             for p in &t.places {
                 eprintln!("  {} ({} days)", p.name, p.days);
             }
-            Ok(Trip::new(days, things.into_iter().map(|(at, note)| Thing { at, note }).collect()))
+            // A lantern hangs over the picture's own place (`moment_at`), not on the calendar's day.
+            let things = things.into_iter().map(|(place, within, note)| Thing { at: moment_at(&days, place, within), note }).collect();
+            Ok(Trip::new(days, things))
         }
         yantrik_trip::Found::NoDates(w) => Err(w.line),
         yantrik_trip::Found::NotATrip => Err("that names no trip".into()),
@@ -69,6 +71,7 @@ fn main() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let mut flag = |name: &str| a.iter().position(|x| x == name).and_then(|i| (i + 1 < a.len()).then(|| { a.remove(i); a.remove(i) }));
     let (records, say) = (flag("--records"), flag("--say"));
+    let from_file = records.is_some();
     let the_trip = match records.map(|r| from_records(&r, say)) {
         Some(Ok(t)) => t,
         Some(Err(why)) => {
@@ -122,8 +125,22 @@ fn main() {
     // and falling into the land from the near end to the far end (three moments of it), the land at rest, coming back.
     let pick = |name: &str, k: usize| stills.iter().filter(|(n, _)| n[4..] == *name).nth(k).map(|(_, p)| p).unwrap_or_else(|| panic!("{name}"));
     let eight = [pick("river", 0), pick("gather", 8), pick("gathering", 10), pick("trip", 6), pick("trip", 13), pick("trip", 20), pick("stay", 6), pick("back", 12)];
+    // With a records file, a third row: the trip those records make, at rest, with the eye at the start, a third of the way, two
+    // thirds, and at the end.
+    let mut more: Vec<Vec<u8>> = Vec::new();
+    if from_file {
+        let rest = Stage::new(Scene::trip(the_trip.clone()));
+        for at in [0.0f32, 0.35, 0.65, 1.0] {
+            let mut p = vec![0; w * h * 4];
+            river.draw_scene(&rest, &day, Eye::on(at * 1439.0), t, &mut p);
+            write(format!("{folder}/records-{:03}.ppm", (at * 100.0) as u32), w, h, &p);
+            more.push(p);
+        }
+    }
+    let rows = if from_file { 3 } else { 2 };
+    let eight: Vec<&Vec<u8>> = eight.into_iter().chain(more.iter()).collect();
     let (tw, th) = (w / 3, h / 3);
-    let mut sheet = vec![255u8; tw * 4 * th * 2 * 4];
+    let mut sheet = vec![255u8; tw * 4 * th * rows * 4];
     for (i, p) in eight.iter().enumerate() {
         let (ox, oy) = ((i % 4) * tw, (i / 4) * th);
         for y in 0..th {
@@ -138,7 +155,7 @@ fn main() {
             }
         }
     }
-    write(format!("{folder}/sheet.ppm"), tw * 4, th * 2, &sheet);
+    write(format!("{folder}/sheet.ppm"), tw * 4, th * rows, &sheet);
     // How long one picture takes while the light is in flight, and at rest.
     let mut flight = Stage::new(Scene::river());
     river.go(&mut flight, Scene::trip(the_trip.clone()), &day, eye, t, 5);

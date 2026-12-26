@@ -43,7 +43,55 @@ pub struct Thing {
 pub struct Trip {
     days: Vec<f32>,
     things: Vec<Thing>,
+    /// Where each lantern stands, and how high: the moment it was given, moved aside from the ones that would be one blob with it.
+    lamps: Vec<Lamp>,
     land: Arc<Land>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lamp {
+    at: f32,
+    /// 0 to 3: how many steps higher than its neighbours' lowest.
+    tier: u8,
+}
+
+/// Lanterns closer than this along the way (0 to 1) are moved apart.
+const APART: f32 = 0.03;
+/// Where a lantern at `place` hangs on the way, when it is `within` (0 to 1) its days: over the place itself, and not so far to
+/// either side that it is nearer another place. The picture's own place, as `Trip::along` has it: the days of a place and the
+/// days of a calendar are not the same count (Home and the first place share a day).
+pub fn moment_at(days: &[f32], place: usize, within: f32) -> f32 {
+    let t = Trip::new(days.to_vec(), vec![]);
+    if place >= t.places() {
+        return 0.0;
+    }
+    let within = if within.is_finite() { within.clamp(0.0, 1.0) } else { 0.5 };
+    let reach = if t.places() > 1 { 0.30 / (t.places() - 1) as f32 } else { 0.15 };
+    (t.along(place) + (within - 0.5) * 2.0 * reach).clamp(0.0, 1.0)
+}
+
+/// The places of the lanterns: those that would stand in one blob stand apart along the way, and at different heights.
+fn spread(things: &[Thing]) -> Vec<Lamp> {
+    let mut order: Vec<usize> = (0..things.len()).collect();
+    order.sort_by(|a, b| things[*a].at.total_cmp(&things[*b].at).then(a.cmp(b)));
+    let mut lamps = vec![Lamp { at: 0.0, tier: 0 }; things.len()];
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i + 1;
+        while j < order.len() && things[order[j]].at - things[order[j - 1]].at < APART {
+            j += 1;
+        }
+        let m = j - i;
+        let mean = order[i..j].iter().map(|k| things[*k].at).sum::<f32>() / m as f32;
+        // Room for all of them inside 0 to 1 even at the ends of the way.
+        let step = if m > 1 { 0.05f32.min(0.95 / (m as f32 - 1.0)) } else { 0.0 };
+        let first = (mean - step * (m as f32 - 1.0) / 2.0).clamp(0.0, 1.0 - step * (m as f32 - 1.0));
+        for (n, k) in order[i..j].iter().enumerate() {
+            lamps[*k] = Lamp { at: if m > 1 { first + step * n as f32 } else { things[*k].at }, tier: if m > 1 { [0, 2, 1, 3][n % 4] } else { 0 } };
+        }
+        i = j;
+    }
+    lamps
 }
 
 /// Where a city or a lantern is on the picture, in pixels, and how big: its radius there.
@@ -76,7 +124,8 @@ impl Trip {
             things.into_iter().take(MOST_THINGS).map(|t| Thing { at: if t.at.is_finite() { t.at.clamp(0.0, 1.0) } else { 0.0 }, note: t.note }).collect()
         };
         let land = Arc::new(Land::new(&days));
-        Trip { days, things, land }
+        let lamps = spread(&things);
+        Trip { days, things, lamps, land }
     }
 
     pub fn places(&self) -> usize {
@@ -94,6 +143,16 @@ impl Trip {
     /// The thing `k`.
     pub fn thing(&self, k: usize) -> Thing {
         self.things[k]
+    }
+
+    /// How many steps up lantern `k` stands, 0 to 3: those at one place are at different heights.
+    pub fn lamp_tier(&self, k: usize) -> u8 {
+        self.lamps[k].tier
+    }
+
+    /// Where on the way lantern `k` stands, 0 to 1: its moment, or a little aside from it when others hang at the same place.
+    pub fn lamp_at(&self, k: usize) -> f32 {
+        self.lamps[k].at
     }
 
     /// Where place `i` stands on the ground: across and away from the eye.
@@ -124,7 +183,7 @@ impl Trip {
             Spot { x, y, size: r * v.lens / z, near }
         };
         let cities = (0..self.places()).map(|i| spot([self.land.ground[i][0], 0.0, self.land.ground[i][1]], self.land.radius[i], v.focus.near(self.land.along[i], CITY_REACH))).collect();
-        let lamps = (0..self.things()).map(|k| spot(self.lamp(k, &v.focus, 0.0), LAMP_R, v.focus.near(self.things[k].at, LAMP_REACH))).collect();
+        let lamps = (0..self.things()).map(|k| spot(self.lamp(k, &v.focus, 0.0), LAMP_R, v.focus.near(self.lamps[k].at, LAMP_REACH))).collect();
         let path = self.land.path.iter().map(|p| {
             let (x, y, _) = v.project([p[0], 0.0, p[1]]);
             [x, y]
@@ -134,10 +193,10 @@ impl Trip {
 
     /// Where lantern `k`'s light is: over the way at its moment, nearer the eye and a little higher when the eye is there.
     fn lamp(&self, k: usize, focus: &Focus, breath: f32) -> [f32; 3] {
-        let th = self.things[k];
-        let (q, _) = self.land.at(th.at);
-        let near = focus.near(th.at, LAMP_REACH);
-        let hgt = 0.30 + 0.10 * (th.at * 40.0).sin() + 0.07 * near + 0.004 * breath;
+        let lamp = self.lamps[k];
+        let (q, _) = self.land.at(lamp.at);
+        let near = focus.near(lamp.at, LAMP_REACH);
+        let hgt = 0.30 + 0.10 * (lamp.at * 40.0).sin() + 0.15 * f32::from(lamp.tier) + 0.07 * near + 0.004 * breath;
         [q[0], hgt, q[1] - 0.60 * near]
     }
 
@@ -198,7 +257,7 @@ impl Trip {
         let k = k.min(count - 1);
         let th = self.things[k];
         let p = self.lamp(k, &v.focus, (f.t * 1.1 + k as f32 * 1.7).sin());
-        let near = v.focus.near(th.at, LAMP_REACH);
+        let near = v.focus.near(self.lamps[k].at, LAMP_REACH);
         let colour = if th.note { GOLD } else { PALE };
         let breath = 1.0 + 0.20 * (f.t * 1.1 + k as f32 * 1.7).sin();
         if within < 0.78 {
