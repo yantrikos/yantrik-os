@@ -83,3 +83,54 @@ fn a_light_whose_thread_ended_with_the_name_whole_stays_on_and_is_not_watched_an
     none.finish();
     assert!(!none.is_on());
 }
+
+// Round 5 (#1989): a busy machine.
+
+#[test]
+fn the_three_seconds_count_from_the_end_of_the_rest() {
+    let mut lamp = Lamp::new();
+    lamp.picture(0.0);
+    // After a picture the light rests until 6.0 s (a busy machine's three times as long): that is not a dead light.
+    lamp.resting(6.0);
+    assert!(lamp.tick(8.9), "under 3 s since the rest was over");
+    assert!(!lamp.tick(9.1), "3 s after the rest, and no picture");
+    assert!(lamp.is_dead());
+}
+
+#[test]
+fn a_picture_that_waits_to_be_shown_is_a_light_that_is_alive() {
+    let mut lamp = Lamp::new();
+    lamp.picture(0.0);
+    lamp.posted(1.0);
+    assert!(lamp.tick(30.0), "the screen is busy, not the light");
+    assert!(lamp.picture(30.5));
+    assert!(lamp.tick(33.0));
+    assert!(!lamp.tick(33.6), "and once it is shown, the count begins again");
+}
+
+#[test]
+fn a_rest_never_goes_back() {
+    let mut lamp = Lamp::new();
+    lamp.picture(0.0);
+    lamp.resting(10.0);
+    lamp.resting(2.0);
+    assert!(lamp.tick(12.9));
+    assert!(!lamp.tick(13.1));
+}
+
+#[test]
+fn a_shape_that_hangs_for_more_than_twenty_seconds_ends_the_shells_timer() {
+    let mut lamp = Lamp::new();
+    assert!(!lamp.tick(19.9) && !lamp.is_dead(), "a slow start is still a start");
+    assert!(!lamp.tick(20.1));
+    assert!(lamp.is_dead(), "put out, so that the timer's check of is_dead ends it and the thread is told to quit");
+    assert!(!lamp.picture(21.0), "and a picture that comes late does not bring it back");
+}
+
+#[test]
+fn a_light_that_has_drawn_is_not_a_shape_that_hangs() {
+    let mut lamp = Lamp::new();
+    lamp.picture(19.0);
+    assert!(lamp.tick(21.5), "20 s after the start is nothing once the first picture is on");
+    assert!(SHAPING_LIMIT >= 20.0);
+}

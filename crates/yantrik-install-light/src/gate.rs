@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MIN_AVAILABLE_KB: u64 = 600 * 1024;
 /// With no new picture for this long the light is put out.
 pub const STALE_AFTER: f32 = 3.0;
+/// A light that has drawn nothing 20 s after it was begun is shaping a name that hangs: the shell's timer ends, and so does the
+/// thread, and the plain progress it is.
+pub const SHAPING_LIMIT: f32 = 20.0;
 
 /// `MemAvailable` of `/proc/meminfo`, in kilobytes.
 pub fn mem_available_kb(meminfo: &str) -> Option<u64> {
@@ -20,8 +23,9 @@ pub fn enough_memory(meminfo: Option<&str>) -> bool {
 }
 
 /// Whether the light is on the screen, for one install. Off until its first picture is on the screen; put out when no new
-/// picture comes for [`STALE_AFTER`] seconds or its thread ends; and then out for good, because a light that comes and goes is
-/// worse than none. `now` is seconds on any clock that does not go back.
+/// picture comes for [`STALE_AFTER`] seconds (counted from the end of the thread's rest, and not while a picture waits to be
+/// shown) or its thread ends, or the first picture has not come in [`SHAPING_LIMIT`]; and then out for good, because a light that
+/// comes and goes is worse than none. `now` is seconds on any clock that does not go back, from the light's beginning.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Lamp {
     on: bool,
@@ -29,6 +33,10 @@ pub struct Lamp {
     /// The thread ended with the name whole: the last picture is the one that stands, and none is to come.
     ended: bool,
     last: f32,
+    /// The thread rests until this: a brake's rest is not a dead light.
+    rest_until: f32,
+    /// A picture was handed to the screen and has not been taken: the screen is behind, not the light.
+    waiting: bool,
 }
 
 impl Lamp {
@@ -40,14 +48,32 @@ impl Lamp {
     pub fn picture(&mut self, now: f32) -> bool {
         if !self.dead {
             self.on = true;
+            self.waiting = false;
             self.last = now;
         }
         self.on
     }
 
+    /// A picture was handed to the screen at `now`: until it is taken, the light is alive.
+    pub fn posted(&mut self, now: f32) {
+        if !self.dead {
+            self.waiting = true;
+            self.last = self.last.max(now);
+        }
+    }
+
+    /// The thread rests until `until`: the three seconds are counted from there.
+    pub fn resting(&mut self, until: f32) {
+        if until.is_finite() {
+            self.rest_until = self.rest_until.max(until);
+        }
+    }
+
     /// The shell's timer. Whether the light is on now.
     pub fn tick(&mut self, now: f32) -> bool {
-        if self.on && !self.ended && now - self.last > STALE_AFTER {
+        if self.on && !self.ended && !self.waiting && now - self.last.max(self.rest_until) > STALE_AFTER {
+            self.put_out();
+        } else if !self.on && !self.dead && now > SHAPING_LIMIT {
             self.put_out();
         }
         self.on

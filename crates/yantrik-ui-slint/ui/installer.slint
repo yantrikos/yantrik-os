@@ -1548,10 +1548,12 @@ export component InstallerScreen inherits Rectangle {
                 words := VerticalLayout {
                     width: 400px;
                     spacing: Theme.sp-4;
-                    // The words have a place of their own: the light and its lines keep above their top.
-                    changed y => { root.words-top = self.absolute-position.y; }
-                    changed height => { root.words-top = self.absolute-position.y; }
-                    init => { root.words-top = self.absolute-position.y; }
+                    // The words have a place of their own: the light and its lines keep above their top. `top` is a binding on where
+                    // they are in the window, so that it follows a resize of the window too (the layout's own y and height
+                    // do not change then).
+                    property <length> top: self.absolute-position.y;
+                    changed top => { root.words-top = self.top; }
+                    init => { root.words-top = self.top; }
 
                     if !InstallLightState.on : HorizontalLayout {
                         alignment: center;

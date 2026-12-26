@@ -6,6 +6,7 @@
 //! percentage going up by whole numbers between those points. Everything else is `Light`, exactly as the installer's thread
 //! calls it, twelve pictures a second.
 use std::io::Write;
+use yantrik_install_light::arrange::TITLE_AT;
 use yantrik_install_light::{Light, FRAMES_A_SECOND};
 
 /// The installer's percentage at `t` seconds: straight lines between the points of the pace, whole numbers.
@@ -68,6 +69,14 @@ fn main() {
                     sheet[((oy + y) * tw * 4 + ox + x) * 3 + c] = (sum / 9) as u8;
                 }
             }
+        }
+    }
+    // Where the words begin (round 5): a thin magenta line at 0.80 of the height on each still, the screen's text is under it.
+    for i in 0..stills.len() {
+        let (ox, oy) = ((i % 4) * tw, (i / 4) * th);
+        let y = oy + (TITLE_AT * th as f32) as usize;
+        for x in 0..tw {
+            sheet[(y * tw * 4 + ox + x) * 3..][..3].copy_from_slice(&[255, 0, 200]);
         }
     }
     write(format!("{folder}/sheet.ppm"), tw * 4, th * 3, &sheet);

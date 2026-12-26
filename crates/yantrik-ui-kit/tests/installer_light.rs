@@ -175,7 +175,7 @@ fn arranged_by_rust(probe: &slint_interpreter::ComponentInstance) {
 
 /// The Installed screen (#1989, round 4): the words under the light (the advice about the medium, the note, the countdown) have
 /// a place of their own and the light's two lines never touch them: at 800 px and 768 px high, with a note, and with large text.
-/// Where there is room the lines stand where they always did, at 0.72 of the height.
+/// Where there is room the lines stand at 0.80 of the height, under the end of the reflection (round 5).
 #[test]
 fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
     use i_slint_backend_testing::ElementHandle;
@@ -229,8 +229,13 @@ fn the_installed_screens_words_never_touch_the_lines_under_the_name() {
                 let (title, words) = (rect("InstallLight::titles"), rect("InstallerScreen::words"));
                 let at = format!("{width}x{height}, text x{scale}, note {}: title {title:?} words {words:?}", !note.is_empty());
                 assert!(title.1 + 1.0 <= words.0, "the title and its line end above the words: {at}");
-                if scale == 1.0 && note.is_empty() && height >= 800 {
-                    assert!((title.0 - height as f32 * 0.72).abs() < 0.6, "where there is room it stands where it always did: {at}");
+                // Nothing written is above 0.80 of the height, except when the words come up and the light goes up with them.
+                let room = words.0 >= title.0 + (title.1 - title.0) + 12.0 + 0.6 && title.0 >= height as f32 * 0.80 - 0.6;
+                if scale == 1.0 && note.is_empty() && height >= 800 && words.0 >= height as f32 * 0.80 + (title.1 - title.0) + 12.0 {
+                    assert!((title.0 - height as f32 * 0.80).abs() < 0.6, "where there is room it stands at 0.80: {at}");
+                }
+                if !room {
+                    assert!(title.0 < height as f32 * 0.80 + 0.6 && title.1 + 1.0 <= words.0, "the light goes up, never the words down onto it: {at}");
                 }
                 if scale > 1.0 || !note.is_empty() {
                     assert!(title.0 >= 0.0, "{at}");

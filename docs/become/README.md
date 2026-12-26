@@ -115,7 +115,7 @@ of the river come to rest in its letters from left to right, exactly as far as t
 `name-against-the-sketch.png` is the sketch's 100 % still beside ours at full size (`name_against.py`); `name-sheet-install.png` is an
 install of 90 s (20 % at 10 s, 55 % at 50 s, 75 % at 60 s, 93 % at 65 s, 100 % at 90 s, #1990) played through the installer's own
 `Light` by `cargo run --release -p yantrik-install-light --example install -- out/ Maya`: twelve stills by time, so that the pauses
-and the jumps are seen.
+and the jumps are seen. The magenta line on each still is 0.80 of the height (round 5): everything written begins there or below.
 
 Round 2 (what is different from the first writing):
 
@@ -177,7 +177,7 @@ Round 4 (never in the way). Every decision is in `yantrik-install-light` and tes
   take seconds on a cold font cache), and goes off when the thread ends or panics (`Guard`, from `Drop`) and when the shell's timer
   finds no new picture for 3 s (`gate::Lamp`); then it stays off for this install. `River::develop` draws on its own thread when the
   system gives no helper (`River::without_helper` is the same picture to the pixel).
-- **A brake** (`brake.rs`): after a picture the light rests three times as long as it took (a quarter of a core at most), at nice 19,
+- **A brake** (`brake.rs`): after a picture the light rests three times as long as it took (a quarter of a core at most), at nice 19 (nice 5 since round 5),
   at 1280 by 800 at most (`size_for` scales the window's shape down; the screen scales it up); ten pictures in a row over 250 ms
   end it for this install.
 - **Words on the light are light** (`ink.rs`): `#f4f7fb`, `#d2dbe6` and `#ffdca4` whatever the theme is (the light theme and both
@@ -189,7 +189,27 @@ Round 4 (never in the way). Every decision is in `yantrik-install-light` and tes
 - **The Installed screen's words** have their own place (`words`); the light's two lines keep above them, and the picture goes up with
   them when they would touch (`arrange.rs`, at most 0.2 of the height). `yantrik-ui-kit/tests/installer_light.rs` renders the
   screen at 1280x800, 1366x768, 1024x768 and 800x600, with and without the note, at text x1 and x1.25. Where there is room (1280x800
-  without a note) the lines are where they always were, 0.72 of the height.
+  without a note) the lines are at 0.80 of the height (0.72 before round 5).
 - **Long names:** the first word when something would be cut, no light when that is too long; the ink is at most half the height too.
   **Arabic and Hebrew** are written from the right (`Written::new_in`, `yantrik_written::rtl`).
 - **Installing again:** each light has a number (`gate::Epoch`); what an older one posts to the screen is ignored.
+
+Round 5 (a busy machine, and the words off the reflection). The loop of the thread is now `yantrik-install-light::drive`, with the
+clocks, the sleep and the screen lent to it (`Env`), so that it is tested with made-up clocks; `wire/installer_light.rs` only lends them.
+
+- **The light stays on when every core is busy.** The thread draws at nice 5 (`brake::NICE`; at nice 19 one picture was 1.8 s of wall
+  and the lamp called it dead at 3 s; nice 10 gave 1.5 pictures a second, nice 5 gives 4) and the name is shaped at the normal priority
+  (`SHAPING_NICE`). A picture is measured by the thread's own processor time (`CLOCK_THREAD_CPUTIME_ID`), for the rest and for "ten slow
+  pictures". The lamp's 3 s are counted from the end of the rest (`Lamp::resting`), and a picture that waits to be shown is alive
+  (`Lamp::posted`). Test: the real loop on a machine where every picture takes ten times its processor time.
+- **The words are below the reflection.** The title stands at 0.80 of the height (`arrange::TITLE_AT`, it was 0.72); the reflection is
+  lit down to 0.77 (a test renders "Pranab", "Ana", "Björg", "Maya" and a long name, and finds no lit pixel in the rows of the words,
+  on the wait screen and, with the light moved up, on the Installed screen). When the Installed screen's words come up to the title,
+  the title goes up and the picture with it (at most 0.2 of the height, so the name stays in it); the picture itself is as it was.
+- **The brake counts both sides.** The screen says when a picture has been painted (the window's `rendering-notifier`; without one, the
+  UI thread's turn that set it) and how long the UI thread took; the rest is three times the light's own time and that together. It is 3
+  or 4 pictures a second while putting a picture on the screen costs 54 ms (#2004), and speeds up by itself when that falls.
+- **Reduce motion:** a picture that is the same to the pixel as the last is not sent again (`Light::same_as_before`).
+- **A name with no first word that can be written** is the plain progress, with no light (it was the band of dust, with no name).
+- **`words-top`** is a binding on the words' place in the window and follows a resize of it.
+- **Shaping that hangs:** the shell's timer puts the light out, and ends, when no first picture has come in 20 s.

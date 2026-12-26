@@ -58,3 +58,33 @@ fn it_waits_at_least_the_frame_and_at_least_the_rest() {
     assert!((pause(0.01, 1.0 / 12.0) - (1.0 / 12.0 - 0.01)).abs() < 1e-5, "a quick picture: the usual twelve a second");
     assert!((pause(0.1, 1.0 / 12.0) - 0.3).abs() < 1e-5, "a slow one: three times as long");
 }
+
+// Round 5 (#1989): a busy machine.
+
+#[test]
+fn the_light_draws_at_nice_five_and_shapes_the_name_at_the_normal_priority() {
+    assert_eq!(NICE, 5, "nice 19 on a busy machine takes 1.8 s for one picture and the lamp goes out");
+    assert_eq!(SHAPING_NICE, 0, "0.1 s of shaping was 8 s on busy cores at nice 19");
+}
+
+#[test]
+fn the_rest_is_three_times_the_light_and_the_screen_together() {
+    let mut b = Brake::new();
+    // 14 ms of the light's processor time and 54 ms to put the picture on the screen: 3 times 68 ms.
+    assert!((b.after_with(10.0, 10.014, 0.054).rest - 0.204).abs() < 1e-5);
+    assert!((b.after(10.0, 10.014).rest - 0.042).abs() < 1e-5, "the light alone is what it was");
+    assert_eq!(b.after_with(1.0, 1.0, f32::NAN).rest, 0.0);
+    assert_eq!(b.after_with(1.0, 1.0, -3.0).rest, 0.0);
+    // The paint is not what makes a picture slow: the light's own time is.
+    for n in 0..30 {
+        assert!(!b.after_with(n as f32, n as f32 + 0.01, 1.0).give_up);
+    }
+}
+
+#[test]
+fn a_picture_waits_the_beat_or_the_rest_whichever_is_longer() {
+    let every = 1.0 / 12.0;
+    assert!((beat(0.01, every, 0.204) - 0.204).abs() < 1e-5, "the rest of both");
+    assert!((beat(0.01, every, 0.0) - (every - 0.01)).abs() < 1e-5, "or the usual twelve a second");
+    assert_eq!(beat(5.0, every, 0.0), 0.0);
+}

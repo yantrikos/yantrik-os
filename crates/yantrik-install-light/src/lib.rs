@@ -6,6 +6,7 @@
 
 pub mod arrange;
 pub mod brake;
+pub mod drive;
 pub mod gate;
 pub mod ink;
 pub mod pace;
@@ -35,6 +36,20 @@ pub fn size_for(w: u32, h: u32) -> (usize, usize) {
     (sw.max(LEAST.0) as usize, sh.max(LEAST.1) as usize)
 }
 
+/// A fast hash of a picture (FNV over eight bytes at a time): the same picture is the same hash; two that differ in one pixel
+/// differ here too, but for a chance of 2^-64.
+fn hash(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut words = bytes.chunks_exact(8);
+    for c in &mut words {
+        h = (h ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+    }
+    for &b in words.remainder() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^ bytes.len() as u64
+}
+
 pub struct Light {
     river: River,
     writing: Option<Writing>,
@@ -50,6 +65,8 @@ pub struct Light {
     still: bool,
     percent: i32,
     out: Vec<u8>,
+    /// A hash of the picture before the last, and of the last.
+    seen: (u64, u64),
 }
 
 impl Light {
@@ -80,6 +97,7 @@ impl Light {
             still,
             percent: 0,
             out: vec![0; w * h * 4],
+            seen: (0, 0),
         }
     }
 
@@ -121,7 +139,19 @@ impl Light {
             None => Scene::river(),
         };
         self.river.draw_scene(&Stage::new(scene), &self.day, self.eye, self.t, &mut self.out);
+        self.seen = (self.seen.1, hash(&self.out));
         &self.out
+    }
+
+    /// The picture of the last frame, RGBA.
+    pub fn picture(&self) -> &[u8] {
+        &self.out
+    }
+
+    /// The last picture is the same as the one before it, to the pixel: with Reduce motion, a name that stands still. There is
+    /// no need to send it to the screen again.
+    pub fn same_as_before(&self) -> bool {
+        self.seen.0 == self.seen.1
     }
 
     /// The share that is written now, 0 to 1.

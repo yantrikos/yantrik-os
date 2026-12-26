@@ -273,3 +273,54 @@ fn the_last_picture_goes_when_the_installed_screen_is_left_and_the_light_makes_r
     assert!(installer.contains("changed step =>") && installer.contains("InstallLightState.picture = InstallLightState.empty"));
     assert!(slint("components/installer_light.slint").contains("InstallLightState.arrange("), "the lines and the light are placed by arrange()");
 }
+
+// Round 5 (#1989).
+
+#[test]
+fn a_picture_is_the_same_as_before_when_nothing_in_it_moved() {
+    let mut l = Light::new("Maya", 160, 100, true);
+    run(&mut l, 40.0, 30);
+    l.frame(1.0, 30, false);
+    l.frame(1.0, 30, false);
+    assert!(l.same_as_before(), "Reduce motion, the share where it will stay: the same picture");
+    l.frame(1.0, 90, false);
+    assert!(!l.same_as_before(), "the writing goes on");
+    let mut moving = Light::new("Maya", 160, 100, false);
+    run(&mut moving, 40.0, 30);
+    moving.frame(1.0, 30, false);
+    moving.frame(1.0, 30, false);
+    assert!(!moving.same_as_before(), "the water flows");
+}
+
+fn wiring() -> String {
+    std::fs::read_to_string(format!("{}/../yantrik-ui/src/wire/installer_light.rs", env!("CARGO_MANIFEST_DIR"))).expect("the wiring's file")
+}
+
+#[test]
+fn the_wiring_shapes_at_the_normal_priority_and_draws_at_nice_five() {
+    let w = wiring();
+    let (shape, new, draw, run) = (w.find("set_nice(SHAPING_NICE)"), w.find("Light::new("), w.find("set_nice(NICE)"), w.find("drive(&mut light"));
+    assert!(shape.is_some() && new.is_some() && draw.is_some() && run.is_some(), "{shape:?} {new:?} {draw:?} {run:?}");
+    assert!(shape < new && new < draw && draw < run, "the name is shaped at the normal priority, then the thread goes to nice 5 and runs the loop");
+    assert!(!w.contains(", 19)"), "no nice 19");
+    assert!(w.contains("CLOCK_THREAD_CPUTIME_ID"), "a picture is measured by the thread's processor time");
+}
+
+#[test]
+fn the_screen_says_when_a_picture_is_painted_and_what_it_cost() {
+    let w = wiring();
+    assert!(w.contains("set_rendering_notifier"), "the screen's own word that the picture was painted");
+    assert!(w.contains("fn paint(&mut self)") && w.contains("fn pending(&mut self)"));
+    // The thread no longer measures the wall: nothing in the wiring decides how long to rest.
+    assert!(!w.contains("brake.after") && !w.contains("Brake::new"), "the brake is in the crate");
+}
+
+#[test]
+fn words_top_follows_the_words_wherever_the_window_puts_them() {
+    let installer = slint("installer.slint");
+    // A binding on where the words are on the screen, so that a resize of the window moves it too: the handlers on the layout's
+    // own y and height do not run when only the window changed.
+    assert!(installer.contains("property <length> top: self.absolute-position.y;"), "a property bound to the words' place");
+    assert!(installer.contains("changed top => { root.words-top = self.top; }"));
+    assert!(!installer.contains("changed y => { root.words-top"), "the old handlers");
+}
