@@ -11,6 +11,7 @@
 
 pub mod files;
 pub mod host;
+pub mod lines;
 pub mod reader;
 pub mod said;
 pub mod shell;
@@ -40,3 +41,5 @@ mod glue_tests;
 mod trip_tests;
 #[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod lines_tests;

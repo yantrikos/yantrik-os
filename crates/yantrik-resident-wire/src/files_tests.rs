@@ -1,4 +1,4 @@
-use crate::files::{note_text, walk_most, DEPTH, NOTE_BYTES};
+use crate::files::{note_text, walk_most, walk_within, DEPTH, NOTE_BYTES};
 use std::path::PathBuf;
 
 fn scratch(name: &str) -> PathBuf {
@@ -57,4 +57,31 @@ fn a_note_is_read_only_so_far() {
     assert_eq!(note_text(&path).len() as u64, NOTE_BYTES);
     assert_eq!(note_text(&root.join("none.md")), "");
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_walk_stops_after_its_time_and_says_so() {
+    let root = scratch("slow");
+    for i in 0..5 {
+        touch(root.join(format!("d{i}/f.txt")));
+    }
+    let w = walk_within(&[root.clone()], 5000, std::time::Duration::ZERO);
+    assert!(w.slow, "no time at all is a walk that was stopped");
+    assert!(w.files.is_empty());
+    let w = walk_within(&[root.clone()], 5000, std::time::Duration::from_secs(60));
+    assert!(!w.slow && w.files.len() == 5);
+    assert_eq!(crate::files::WALK_SECONDS, 2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_root_that_is_a_link_is_not_followed() {
+    let real = scratch("real");
+    touch(real.join("secret.pdf"));
+    let home = scratch("home");
+    std::os::unix::fs::symlink(&real, home.join("Documents")).unwrap();
+    let w = walk_most(&[home.join("Documents"), home.clone()], 5000);
+    assert!(w.files.is_empty(), "{:?}", w.files.iter().map(|(p, _)| p).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(real);
+    let _ = std::fs::remove_dir_all(home);
 }

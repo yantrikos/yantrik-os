@@ -22,8 +22,10 @@ impl Handed {
     }
 }
 
-/// The shell heard what was typed and is looking: nothing rides on it.
-pub const LOOKING: &str = r#"{"v":1,"say":"looking"}"#;
+/// The shell heard what was typed and is looking for look number `look`: nothing else rides on it.
+pub fn looking(look: u64) -> String {
+    encode(&Line { v: VERSION, say: "looking".into(), look: Some(look), ..Line::default() })
+}
 /// The shell put the trip away: the picture goes home. Nothing rides on it either.
 pub const RIVER: &str = r#"{"v":1,"say":"river"}"#;
 
@@ -45,16 +47,21 @@ pub enum Asked {
     Open(Origin),
     /// A place or a thing of the trip showing: what its number was handed out for.
     Trip(Opening),
-    /// What was typed, to look for (never logged), and the line to write back at once.
-    Look { text: String, looking: String },
+    /// What was typed, to look for (never logged), the number of this look, and the line to write back at once. A look replaces
+    /// the one before it: what the shell finds for the one before is no longer written.
+    Look { look: u64, text: String, looking: String },
     /// Nothing the shell handed out, or too many, too long, or not in this state.
     Nothing,
 }
 
 /// What the app writes back is bounded too: a line is at most this many characters, and at most [`OUT_PER_SECOND`] lines
-/// go out in a second; more are dropped, not queued.
+/// go out in a second; more are dropped, not queued. The shell holds the app to the same: at most [`OPENS_PER_SECOND`] numbers
+/// to open in a second, and a line of at most [`IN_LINE_BYTES`] bytes (`crate::lines`).
 pub const OUT_LINE_CHARS: usize = 200;
-pub const OUT_PER_SECOND: usize = 5;
+pub const OUT_PER_SECOND: usize = 4;
+pub const OPENS_PER_SECOND: usize = 4;
+/// A line from the app is at most this long (bytes, without its newline): 4 KB.
+pub const IN_LINE_BYTES: usize = 4096;
 
 /// What is said when what was typed names no trip.
 pub const NOT_A_TRIP: &str = "I did not find a trip in that. Try: the Bangalore trip.";
@@ -64,6 +71,8 @@ pub const NOT_A_TRIP: &str = "I did not find a trip in that. Try: the Bangalore 
 pub struct Outbox {
     sent: VecDeque<u64>,
     looked: Option<u64>,
+    /// The number of the last look asked for.
+    looks: u64,
 }
 
 /// What the person typed is at most this many characters, and goes at most once a second.
@@ -75,16 +84,18 @@ impl Outbox {
         Outbox::default()
     }
 
-    /// The line that asks the shell to look for what the person typed, if it may go out at `now_ms`: something is typed, it
-    /// is at most [`LOOK_CHARS`] characters, and the last was at least a second ago. It is not kept anywhere here.
-    pub fn look(&mut self, text: &str, now_ms: u64) -> Option<String> {
+    /// The number of the look and the line that asks the shell to look for what the person typed, if it may go out at `now_ms`:
+    /// something is typed, it is at most [`LOOK_CHARS`] characters, and the last was at least a second ago. Each look has the
+    /// next number. The words are not kept anywhere here.
+    pub fn look(&mut self, text: &str, now_ms: u64) -> Option<(u64, String)> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > LOOK_CHARS || self.looked.is_some_and(|t| now_ms.saturating_sub(t) < LOOK_EVERY_MS) {
             return None;
         }
         self.looked = Some(now_ms);
-        let line = Line { v: VERSION, say: "look".into(), text: Some(text.to_string()), ..Line::default() };
-        Some(format!("{}\n", encode(&line)))
+        self.looks += 1;
+        let line = Line { v: VERSION, say: "look".into(), text: Some(text.to_string()), look: Some(self.looks), ..Line::default() };
+        Some((self.looks, format!("{}\n", encode(&line))))
     }
 
     /// `line` if it may go out at `now_ms` (any steady clock, in milliseconds); `None` when it is too long or the
@@ -125,6 +136,10 @@ pub struct Host {
     trip: Option<(u64, Vec<Opening>)>,
     trip_seq: u64,
     looked: Option<u64>,
+    /// The look the person is waiting for: the last that was asked. What is found for another is not written.
+    current_look: Option<u64>,
+    /// When the numbers to open came in (ms): at most [`OPENS_PER_SECOND`] in a second.
+    opened: VecDeque<u64>,
 }
 
 impl Default for Host {
@@ -135,7 +150,7 @@ impl Default for Host {
 
 impl Host {
     pub fn new() -> Host {
-        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, told_private: false, handed: VecDeque::new(), trip: None, trip_seq: 0, looked: None }
+        Host { seq: 0, mode: None, last_body: String::new(), last_at: 0, calm: false, told_private: false, handed: VecDeque::new(), trip: None, trip_seq: 0, looked: None, current_look: None, opened: VecDeque::new() }
     }
 
     /// The line with content to write now (the day, or the one that says Private mode is on), or `None`: the last of
@@ -241,19 +256,35 @@ impl Host {
         self.last_body.clear();
     }
 
-    /// What a line the app wrote on its standard output asks. A look is taken only while `guard` is Open, at most once a
-    /// second and at most [`LOOK_CHARS`] characters; anything else the shell did not hand out is nothing.
+    /// What a line the app wrote on its standard output asks. Nothing is taken unless `guard` is Open (Private mode, the lock and
+    /// the switch off give nothing, a number to open included). A look is taken at most once a second and at most
+    /// [`LOOK_CHARS`] characters; a number to open at most [`OPENS_PER_SECOND`] in a second; anything else the shell did not hand
+    /// out is nothing.
     pub fn asked(&mut self, said: &str, now_ms: u64, guard: Guard) -> Asked {
+        if guard != Guard::Open {
+            return Asked::Nothing;
+        }
         let said = said.trim_end_matches(['\n', '\r']);
         if said.starts_with('{') {
             let Ok(line) = serde_json::from_str::<Line>(said) else { return Asked::Nothing };
-            let (true, "look", Some(text)) = (line.v == VERSION, line.say.as_str(), line.text) else { return Asked::Nothing };
+            let (true, "look", Some(text), Some(look)) = (line.v == VERSION, line.say.as_str(), line.text, line.look) else { return Asked::Nothing };
             let text = text.trim().to_string();
-            if guard != Guard::Open || text.is_empty() || text.chars().count() > LOOK_CHARS || self.looked.is_some_and(|t| now_ms.saturating_sub(t) < LOOK_EVERY_MS) {
+            if text.is_empty() || text.chars().count() > LOOK_CHARS || self.looked.is_some_and(|t| now_ms.saturating_sub(t) < LOOK_EVERY_MS) {
                 return Asked::Nothing;
             }
             self.looked = Some(now_ms);
-            return Asked::Look { text, looking: LOOKING.to_string() };
+            // This look replaces the one before it; what the shell finds for that one is no longer written.
+            self.current_look = Some(look);
+            return Asked::Look { look, text, looking: looking(look) };
+        }
+        if said.starts_with("open ") || said.starts_with("trip ") {
+            while self.opened.front().is_some_and(|t| now_ms.saturating_sub(*t) >= 1000) {
+                self.opened.pop_front();
+            }
+            if self.opened.len() >= OPENS_PER_SECOND {
+                return Asked::Nothing;
+            }
+            self.opened.push_back(now_ms);
         }
         if let Some(o) = self.resolve_trip(said) {
             return Asked::Trip(o);
@@ -261,11 +292,15 @@ impl Host {
         self.resolve(said).map_or(Asked::Nothing, Asked::Open)
     }
 
-    /// The lines for what was found, for a look made while `guard` was the case; `recheck` is the shell's own look at Private
+    /// The lines for what was found for look number `look`, made while `guard` was the case; `recheck` is the shell's own look at Private
     /// mode and the lock, asked once more right before anything is written, under the same hold on this host as the write.
     /// Not Open then: nothing of the trip is written and what it handed out is forgotten; Private is said as the day says it, and
     /// the lock only sends the picture home.
-    pub fn reply(&mut self, guard: Guard, recheck: &dyn Fn() -> Guard, found: &Found, path_of: &dyn Fn(Of) -> Option<std::path::PathBuf>) -> Vec<String> {
+    pub fn reply(&mut self, look: u64, guard: Guard, recheck: &dyn Fn() -> Guard, found: &Found, path_of: &dyn Fn(Of) -> Option<std::path::PathBuf>) -> Vec<String> {
+        // The person has asked for another since, or this one was never asked: nothing is written for it.
+        if self.current_look != Some(look) {
+            return Vec::new();
+        }
         let effective = if guard == Guard::Open { recheck() } else { guard };
         match effective {
             Guard::Open => {}
@@ -289,12 +324,12 @@ impl Host {
         self.trip_seq += 1;
         let seq = self.trip_seq;
         let (line, opens) = match found {
-            Found::Trip(t) => crate::trip::trip_line(seq, t, path_of),
+            Found::Trip(t) => crate::trip::trip_line(look, seq, t, path_of),
             Found::NoDates(w) => {
                 let all: Vec<yantrik_trip::Thing> = w.notes.iter().chain(&w.files).cloned().collect();
-                crate::trip::nothing_line(seq, &w.line, &all, path_of)
+                crate::trip::nothing_line(look, seq, &w.line, &all, path_of)
             }
-            Found::NotATrip => crate::trip::nothing_line(seq, NOT_A_TRIP, &[], path_of),
+            Found::NotATrip => crate::trip::nothing_line(look, seq, NOT_A_TRIP, &[], path_of),
         };
         self.trip = Some((seq, opens));
         vec![line]
