@@ -1,0 +1,50 @@
+1280 x 800, 60 pictures a row, milliseconds a picture: make = bytes to Image, paint = Slint's software renderer
+
+picture alone | target Rgb8Pixel | picture = window
+    from_rgba8 (today)         make   0.30  paint   4.39  together   4.69
+    from_rgba8_premultiplied   make   2.29  paint   2.15  together   4.44
+    from_rgb8                  make   0.83  paint   1.41  together   2.24
+picture alone | target Rgb8Pixel | picture = half the window, scaled up
+    from_rgba8 (today)         make   0.07  paint   4.32  together   4.38
+    from_rgba8_premultiplied   make   0.47  paint   2.01  together   2.48
+    from_rgb8                  make   0.20  paint   1.39  together   1.59
+picture alone | target PremultipliedRgbaColor | picture = window
+    from_rgba8 (today)         make   0.32  paint   4.91  together   5.23
+    from_rgba8_premultiplied   make   1.99  paint   2.50  together   4.49
+    from_rgb8                  make   0.84  paint   1.17  together   2.01
+picture alone | target PremultipliedRgbaColor | picture = half the window, scaled up
+    from_rgba8 (today)         make   0.09  paint   4.84  together   4.92
+    from_rgba8_premultiplied   make   0.46  paint   2.39  together   2.85
+    from_rgb8                  make   0.20  paint   1.15  together   1.35
+picture alone | target Rgb565Pixel | picture = window
+    from_rgba8 (today)         make   0.38  paint   4.59  together   4.97
+    from_rgba8_premultiplied   make   2.08  paint   2.37  together   4.45
+    from_rgb8                  make   0.90  paint   1.58  together   2.48
+picture alone | target Rgb565Pixel | picture = half the window, scaled up
+    from_rgba8 (today)         make   0.08  paint   4.41  together   4.49
+    from_rgba8_premultiplied   make   0.47  paint   2.13  together   2.60
+    from_rgb8                  make   0.20  paint   1.55  together   1.76
+picture, gradient and two texts above | target Rgb8Pixel | picture = window
+    from_rgba8 (today)         make   0.36  paint   5.01  together   5.38
+    from_rgba8_premultiplied   make   1.97  paint   2.72  together   4.69
+    from_rgb8                  make   0.94  paint   2.01  together   2.95
+picture, gradient and two texts above | target Rgb8Pixel | picture = half the window, scaled up
+    from_rgba8 (today)         make   0.09  paint   4.86  together   4.95
+    from_rgba8_premultiplied   make   0.47  paint   2.56  together   3.03
+    from_rgb8                  make   0.20  paint   1.95  together   2.16
+picture, gradient and two texts above | target PremultipliedRgbaColor | picture = window
+    from_rgba8 (today)         make   0.57  paint   5.91  together   6.48
+    from_rgba8_premultiplied   make   2.14  paint   3.27  together   5.40
+    from_rgb8                  make   0.91  paint   1.93  together   2.84
+picture, gradient and two texts above | target PremultipliedRgbaColor | picture = half the window, scaled up
+    from_rgba8 (today)         make   0.10  paint   5.55  together   5.65
+    from_rgba8_premultiplied   make   0.48  paint   3.10  together   3.59
+    from_rgb8                  make   0.21  paint   1.87  together   2.07
+picture, gradient and two texts above | target Rgb565Pixel | picture = window
+    from_rgba8 (today)         make   0.43  paint   4.82  together   5.25
+    from_rgba8_premultiplied   make   2.67  paint   2.64  together   5.31
+    from_rgb8                  make   0.91  paint   1.81  together   2.71
+picture, gradient and two texts above | target Rgb565Pixel | picture = half the window, scaled up
+    from_rgba8 (today)         make   0.07  paint   4.58  together   4.64
+    from_rgba8_premultiplied   make   0.48  paint   2.40  together   2.88
+    from_rgb8                  make   0.21  paint   1.80  together   2.01

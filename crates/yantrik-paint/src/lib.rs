@@ -19,32 +19,34 @@ pub enum Way {
 
 /// True when every pixel's alpha is 255 (`rgba` is 4 bytes a pixel).
 pub fn is_opaque(rgba: &[u8]) -> bool {
-    todo!("{}", rgba.len())
+    rgba.chunks_exact(4).all(|p| p[3] == 255)
 }
 
 /// The same pixels without their alpha: 3 bytes a pixel.
 pub fn drop_alpha(rgba: &[u8]) -> Vec<u8> {
-    todo!("{}", rgba.len())
+    rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
 }
 
 /// The same pixels with their colour multiplied by their alpha, as Slint's own premultiplication does.
 pub fn premultiply(rgba: &[u8]) -> Vec<u8> {
-    todo!("{}", rgba.len())
+    let by = |c: u8, a: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+    rgba.chunks_exact(4).flat_map(|p| [by(p[0], p[3]), by(p[1], p[3]), by(p[2], p[3]), p[3]]).collect()
 }
 
 /// The picture `rgba` (`w` x `h`, straight alpha) wrapped in `way`. `Way::Opaque` drops the alpha: use it only when
 /// [`is_opaque`] says it is the same picture.
 pub fn image(rgba: &[u8], w: u32, h: u32, way: Way) -> Image {
-    todo!("{} {w} {h} {way:?}", rgba.len())
+    match way {
+        Way::Straight => Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, w, h)),
+        Way::Premultiplied => Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&premultiply(rgba), w, h)),
+        Way::Opaque => Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&drop_alpha(rgba), w, h)),
+    }
 }
 
 /// The cheapest way that draws the same pixels as `Way::Straight`, whatever the picture.
 pub fn hand_over(rgba: &[u8], w: u32, h: u32) -> Image {
     todo!("{} {w} {h}", rgba.len())
 }
-
-#[allow(dead_code)]
-fn _types(_: SharedPixelBuffer<Rgb8Pixel>, _: SharedPixelBuffer<Rgba8Pixel>) {}
 
 #[cfg(test)]
 mod tests;
