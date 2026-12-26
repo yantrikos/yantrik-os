@@ -753,9 +753,10 @@ mod tests {
         let summary = source.split_once("pub fn summary(").unwrap().1;
         assert!(summary.find("installed_summary(").unwrap() < summary.find("ready to install").unwrap());
         // The two other actions that change the form say the same, from the same function.
-        for file in [include_str!("control_installer_target.rs"), include_str!("control_installer_consent.rs")] {
+        // (file, its uses): the consent file asks twice, for the erase confirmation and for the install card.
+        for (file, uses) in [(include_str!("control_installer_target.rs"), 1), (include_str!("control_installer_consent.rs"), 2)] {
             let source = file.split_once("#[cfg(test)]").unwrap().0;
-            assert_eq!(source.matches("crate::control_installer::not_now(ui.get_onboard_installing(), ui.get_onboard_phase())").count(), 1);
+            assert_eq!(source.matches("crate::control_installer::not_now(ui.get_onboard_installing(), ui.get_onboard_phase())").count(), uses);
             assert!(!source.contains("an install is running; the form cannot be changed"), "no wording of its own");
         }
     }
