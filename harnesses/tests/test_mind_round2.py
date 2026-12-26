@@ -100,7 +100,7 @@ class Tools:
 
 def calls_frames(n, first=0):
     return [[frame({"tool_calls": [{"index": 0, "id": "call_%d" % (first + i), "type": "function",
-                                    "function": {"name": "read_page", "arguments": "{}"}}]}), DONE]
+                                    "function": {"name": "read_page", "arguments": '{"page": %d}' % (first + i)}}]}), DONE]
             for i in range(n)]
 
 
@@ -251,7 +251,7 @@ class LoopCases:
     def test_a_call_cut_by_the_models_limit_does_not_run_and_is_asked_for_again(self):
         half = one_call('{"url": "http://x') + [self.LENGTH, DONE]
         loop, opener, tools, _ = self.run_turn([half] + calls_frames(1) + [text_frames("done")])
-        self.assertEqual([c for c in tools.calls if c[0] == "read_page"], [("read_page", {})], "only the whole one")
+        self.assertEqual([c for c in tools.calls if c[0] == "read_page"], [("read_page", {"page": 0})], "only the whole one")
         self.assertTrue(paired(loop.messages))
 
     def test_a_long_answer_cut_at_its_longest_goes_on_where_it_stopped(self):
@@ -399,7 +399,7 @@ class LoopCases:
 
     def test_many_big_calls_that_cannot_be_shortened_go_whole_oldest_first_and_the_request_stays(self):
         text = "please do all of it"
-        big = [one_call(json.dumps({"q": "q" * 9000}), "b%d" % i) + [DONE] for i in range(10)]
+        big = [one_call(json.dumps({"q": "%d" % i + "q" * 9000}), "b%d" % i) + [DONE] for i in range(10)]
         loop, opener, tools, _ = self.run_turn(big + [text_frames("done")], text=text, tools=Tools(size=10))
         self.assertEqual(len(tools.calls) - len([c for c in tools.calls if c[0] == "os_apps"]), 10)
         for n, request in enumerate(opener.requests):
