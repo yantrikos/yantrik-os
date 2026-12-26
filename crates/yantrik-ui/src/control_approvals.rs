@@ -106,6 +106,10 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         if kind != RequestKind::Interactive && (app != "shell" || !matches!(action.as_str(), "agent_run" | "agent_job")) {
             return Err("Only a command in the agent's own terminal or its status can be checked.".into());
         }
+        let caller = crate::control_agent_terminal::calling_agent();
+        if kind != RequestKind::Interactive && !matches!(&caller, Some(Ok(_))) {
+            return Err("Only a verified agent may check its own command.".into());
+        }
         let grade = required(args, "grade")?;
         let parsed = args_value(args.get("args_json"))?;
         let purpose = text(args.get("purpose"));
@@ -137,7 +141,7 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // act its reach refuses — its door would refuse it whatever the person pressed.
         // Held on the arguments the card would be bound to, since one act is decided by
         // them: a role may open an app its reach names (#195).
-        if let Some(Ok(agent)) = crate::control_agent_terminal::calling_agent() {
+        if let Some(Ok(agent)) = caller {
             crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
         }
 
@@ -2324,6 +2328,15 @@ fn kind_of(value: &serde_json::Value) -> &'static str {
 
 #[cfg(test)]
 mod control_approvals_tests {
+    #[test]
+    fn an_unattached_caller_cannot_probe_or_record_a_command() {
+        let args = serde_json::json!({"app":"shell","action":"agent_run","grade":"sensitive","args_json":{"command":"pwd"}});
+        for kind in [super::RequestKind::Check, super::RequestKind::Unasked] {
+            let error = super::decide_request(&args, &slint::Weak::default(), kind).unwrap_err();
+            assert!(error.contains("verified agent"), "{error}");
+        }
+    }
+
     #[test]
     fn the_card_names_only_the_bound_window() {
         for (app, label) in [("terminal#2", "Mind Terminal window #2"), ("terminal", "Your Terminal window"), ("shell", "Desktop shell"), ("notes", "")] {
