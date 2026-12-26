@@ -54,11 +54,20 @@ _OFFER = re.compile(
     r"|\bif (?:you(?:['’]d| would)? (?:like|want|rather|prefer|need|run|see|hit|try|find)|(?:some|any)thing (?:fails|breaks|goes wrong)|it (?:fails|breaks))\b", re.I)
 
 
+# And what only sounds like an offer: a choice, something they must give, or leave for the very thing that was not done.
+_ASKS = re.compile(
+    r"\b(?:which|what|where|when|who|whose)\b(?! (?:you see|happens|it (?:says|prints)))|\b(?:shall|should|may) i\b|\bsay yes\b"
+    r"|\b(?:password|passphrase|(?:api |access )?key|token|code|login|permission)\b|\bplease (?:enter|give|send me the (?:pass|key|tok))"
+    r"|\b(?:want|like|prefer) (?:me to|that i) (?:\w+ly )?(?:run|try|test|install|start|restart|execute|delete|remove|overwrite|replace|send|push|publish"
+    r"|deploy|buy|pay)\b", re.I)
+
+
 def leaves_it_open(words: str) -> bool:
     """Whether finished work still waits for the person, its offers left out: whether to look at it a second time, or to have an
-    untried thing tried. Both change nothing of theirs, so a question that is only an offer may be answered after them."""
+    untried thing tried. A sentence that asks for a yes, a choice or a secret is no offer, however politely it is put."""
     end = words.strip()[-240:]
-    return waits(" ".join(s for s in re.split(r"(?<=[.!?])\s+", end) if not _OFFER.search(s)))
+    sentences = re.split(r"(?<=[.!?])\s+", end)
+    return waits(" ".join(s for s in sentences if not _OFFER.search(s))) or any(_OFFER.search(s) and _ASKS.search(s) for s in sentences)
 
 
 _PROGRAM = re.compile(r"[\w-]\.(?:py|js|mjs|ts|tsx|jsx|sh|bash|c|h|cc|cpp|rs|go|java|kt|rb|php|pl|lua|r|sql|hs|ml|jl|swift|v|asm|s)\b", re.I)
