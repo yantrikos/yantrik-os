@@ -17,14 +17,21 @@
 //! **Only the person's own words.** The caller passes what was typed or spoken at the desktop, never a
 //! message from a program, a mail or a mind; this crate cannot tell them apart.
 
+mod ask;
 mod pattern;
+pub mod sum;
 pub mod text;
 pub mod failure;
 pub mod capture;
+pub mod budget;
 pub mod clock;
 pub mod confirm;
 pub mod heard;
+pub mod folder;
+pub mod jot;
 pub mod lookout;
+pub mod no_mind;
+pub mod offers;
 pub mod lane;
 pub mod library;
 pub mod remind;
@@ -59,6 +66,9 @@ pub enum Answer {
     /// said after, and `undo` what takes back exactly the event that was made (by the id the calendar answered
     /// with, see [`MADE`]).
     Confirm { shown: String, detail: String, steps: Vec<Step>, done: String, undo: Vec<Step> },
+    /// A reading from this computer, said at once (#1987): nothing is changed, so there is no Undo. The text
+    /// says where it is from.
+    Tell(String),
     /// For the mind.
     NotMine,
 }
@@ -82,8 +92,31 @@ pub struct Event {
     pub date: NaiveDate,
     /// `None` for one that lasts all day.
     pub time: Option<NaiveTime>,
+    /// The last day it is on (the day it starts for one that fits in a day). An event is on every day from `date` to here.
+    pub until: NaiveDate,
+    /// When a timed event ends: the moment, not a day. `None` for one that lasts all day.
+    pub end: Option<NaiveDateTime>,
     /// Whether it repeats, or other people are in it.
     pub shared_or_repeats: bool,
+}
+
+impl Event {
+    /// An event of one day: from `time` on that day (all day if `None`), nothing more known.
+    pub fn new(id: &str, title: &str, date: NaiveDate, time: Option<NaiveTime>) -> Event {
+        Event { id: id.into(), title: title.into(), date, time, until: date, end: None, shared_or_repeats: false }
+    }
+
+    /// The same event, lasting to `until` (to `end` if it is a timed one).
+    pub fn lasting(mut self, until: NaiveDate, end: Option<NaiveDateTime>) -> Event {
+        self.until = until;
+        self.end = end;
+        self
+    }
+
+    /// Whether it is on `day`: any day from its first to its last.
+    pub fn is_on(&self, day: NaiveDate) -> bool {
+        self.date <= day && day <= self.until
+    }
 }
 
 /// The machine as it is now. Each list is asked for only when a sentence needs it.
@@ -119,6 +152,33 @@ pub trait World {
     fn brightness(&self) -> Option<i64> {
         None
     }
+    /// Events from today on, **only if they are at hand now**: the calendar service is up and answers without being
+    /// started. For a check that must not wait for it ("mute" is not held up by a calendar). The default is none at
+    /// hand: a world that holds its events already says so.
+    fn events_at_hand(&self) -> Option<Vec<Event>> {
+        None
+    }
+    /// Whether [`World::events`] is the whole calendar: nothing in it that could not be read, and no event that repeats
+    /// (the service lists a repeating event once, where it began). Only then is a day with nothing on it said to be
+    /// free. The default is no: silence.
+    fn calendar_whole(&self) -> bool {
+        false
+    }
+    /// Whether, where a Google account is set up, the days `from..=to` were pulled into the store in the last 30 minutes
+    /// (Google's events reach the store only when a calendar tool pulls them, a window at a time). Without an account there is
+    /// nothing to pull and this is yes. "Yes", "nothing" and "next" are said only of days that were read; a "No" needs nothing more.
+    fn days_pulled(&self, _from: NaiveDate, _to: NaiveDate) -> bool {
+        true
+    }
+    /// Whether a mind has spoken in this conversation. "what's next" is a step of the mind's list there, and only
+    /// without one the calendar's. The default is yes: silence.
+    fn mind_has_spoken(&self) -> bool {
+        true
+    }
+    /// Whether the last line of this conversation was a volume line of this lane ("turn it up" is only that).
+    fn volume_line_before(&self) -> bool {
+        false
+    }
     /// Whether Do Not Disturb is on now.
     fn quiet(&self) -> Option<bool> {
         None
@@ -126,6 +186,16 @@ pub trait World {
     /// Whether the dark style is on now.
     fn dark(&self) -> Option<bool> {
         None
+    }
+    /// The names of the person's own folders at the top of their home, hidden ones left out: whole or `None`. Files is
+    /// opened at one of these by its exact name (#1989), and never at another.
+    fn folders(&self) -> Option<Vec<String>> {
+        None
+    }
+    /// Whether a mind is set up and can think on this machine. The default is yes: silence, so that a sentence that is not
+    /// plain is never answered as if there were none.
+    fn a_mind_can_think(&self) -> bool {
+        true
     }
 }
 
@@ -138,6 +208,9 @@ enum Do {
     OpenNoteLast,
     Volume,
     VolumeBy(i64),
+    /// "turn it up": only right after a volume line.
+    VolumeIt(i64),
+    VolumeMax,
     Mute(bool),
     Brightness,
     BrightnessBy(i64),
@@ -172,6 +245,64 @@ const PHRASES: &[(Do, &[&str])] = &[
     (Do::Day, &["what's on my calendar {day}", "what is on my calendar {day}"]),
 ];
 
+/// The same acts, said the way people say them (#1987). Each is a sentence that could also be the title of a note or
+/// of an event: then the person may mean that, and the sentence is the mind's (see [`clash`]). One meaning is left
+/// and Undo puts it back, or nothing is changed.
+const MORE: &[(Do, &[&str])] = &[
+    (Do::Volume, &["volume to {n}", "set volume to {n}", "turn the volume to {n}"]),
+    (Do::VolumeBy(10), &["turn up the volume", "louder", "raise the volume"]),
+    (Do::VolumeBy(-10), &["turn down the volume", "quieter", "lower the volume"]),
+    (Do::VolumeIt(10), &["turn it up"]),
+    (Do::VolumeIt(-10), &["turn it down"]),
+    (Do::VolumeMax, &["max volume"]),
+    (Do::Mute(true), &["mute", "mute sound"]),
+    (Do::Mute(false), &["unmute"]),
+    (Do::Brightness, &["brightness to {n}", "set brightness to {n}"]),
+    (Do::BrightnessBy(10), &["turn up the brightness", "make the screen brighter"]),
+    (Do::BrightnessBy(-10), &["turn down the brightness", "make the screen darker", "dim the screen"]),
+    (Do::Lock, &["lock", "lock screen"]),
+    (Do::Quiet(true), &["do not disturb", "do not disturb on", "dnd on", "enable do not disturb", "enable dnd"]),
+    (Do::Quiet(false), &["do not disturb off", "dnd off", "disable do not disturb", "disable dnd"]),
+    (Do::Dark(true), &["dark mode", "dark mode on", "enable dark mode"]),
+    (Do::Dark(false), &["light mode", "dark mode off", "disable dark mode"]),
+];
+
+/// Opening an app said the other ways people say it (#1987): still only an app's whole name that exists.
+const OPENS: &[(Do, &[&str])] = &[(Do::Open, &["open my {app}", "open the {app} app", "open {app} app", "launch|start|show {app}", "show me my {app}"])];
+
+/// Whether the whole sentence is also the title of a note or of an event ("dark mode" is a note's name as well): then
+/// it is for the mind. Not known, because a list could not be read whole, is the same.
+fn clash(words: &[words::Word], world: &dyn World) -> bool {
+    let said = words::key(&words.iter().map(|w| w.low.as_str()).collect::<Vec<_>>().join(" "));
+    // What is at hand: the notes' own files, and the events only if the calendar service answers without being started. A sentence
+    // such as "mute" does not wait for a service to start.
+    let Some(notes) = world.notes() else { return true };
+    notes.iter().any(|t| words::key(t) == said) || world.events_at_hand().is_some_and(|events| events.iter().any(|e| words::key(&e.title) == said))
+}
+
+/// Whether what the calendar lists for `from..=to` is all there is: nothing in the store that could not be read, no event that
+/// repeats, and, with a Google account, those days pulled lately. "Yes", "nothing" and "next" are said of this only.
+pub(crate) fn whole_over(world: &dyn World, from: NaiveDate, to: NaiveDate) -> bool {
+    whole_state(world, from, to) == Whole::Yes
+}
+
+/// [`whole_over`], and why not: what could not be read is said first, then Google days that were not asked lately.
+pub(crate) fn whole_state(world: &dyn World, from: NaiveDate, to: NaiveDate) -> Whole {
+    if !world.calendar_whole() {
+        Whole::Unread
+    } else if !world.days_pulled(from, to) {
+        Whole::NotChecked
+    } else {
+        Whole::Yes
+    }
+}
+
+/// Every way a sentence may be said, for the shell's quick look at whether a sentence has the shape of any command.
+pub(crate) fn every_pattern() -> impl Iterator<Item = &'static str> {
+    let say = PHRASES.iter().chain(MORE).chain(OPENS).flat_map(|(_, p)| p.iter().copied());
+    say.chain(ask::ASKS.iter().flat_map(|(_, p)| p.iter().copied()))
+}
+
 /// The one argument of an undo step that the shell fills in with what the first step answered with (the
 /// take-back Notes made for the line it added, which only Notes can make), for an undo that cannot be
 /// known before the act. The step's arguments are `{"from": "{made}"}` until then.
@@ -179,6 +310,13 @@ pub const MADE: &str = "{made}";
 
 /// What the person's sentence comes to on this machine now.
 pub fn answer(said: &str, world: &dyn World) -> Answer {
+    answer_with(said, world, true)
+}
+
+/// [`answer`], with or without the forms added by #1987 (`more`): the ones said the way people say them, and the
+/// questions answered at once. Typed words have them; words spoken to the machine keep what they had, so that a
+/// word the engine may have heard wrong is never a bare `mute` or `lock`.
+pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     // Quoted words are somebody's words, or the thing itself and not an order.
     if said.contains(['"', '\u{201c}', '\u{201d}']) {
         return Answer::NotMine;
@@ -187,12 +325,51 @@ pub fn answer(said: &str, world: &dyn World) -> Answer {
     if let Some(offer) = remind::read(&words, world) {
         return offer;
     }
+    // A note made, and Files shown at a folder (#1989): typed words only, as the other new forms.
+    if more {
+        if let Some(got) = jot::read(&words, world).or_else(|| folder::read(&words, world)) {
+            return got;
+        }
+    }
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
-    for (what, patterns) in PHRASES {
+    let mut clashes: Option<bool> = None;
+    for (table, new, guard) in [(PHRASES, false, false), (MORE, true, true), (OPENS, true, true)] {
+        if new && !more {
+            continue;
+        }
+        for (what, patterns) in table {
+            for pattern in *patterns {
+                for fit in pattern::fits(pattern, &words, now) {
+                    if guard && *clashes.get_or_insert_with(|| clash(&words, world)) {
+                        return Answer::NotMine;
+                    }
+                    let got = resolve(*what, &fit, world);
+                    if got != Answer::NotMine && !readings.iter().any(|(n, a)| *n == fit.named && *a == got) {
+                        readings.push((fit.named, got));
+                    }
+                }
+            }
+        }
+    }
+    // What is asked and answered at once (#1987), from this computer.
+    let asks: &[(ask::Ask, &[&str])] = if more { ask::ASKS } else { &[] };
+    // "What's on my calendar this week?": a question mark ends a question about the week, and about nothing else here.
+    let plain = words::without_question(&words);
+    let said_as_typed = words.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
+    for (what, patterns) in asks {
+        let heard = match (what, &plain) {
+            (ask::Ask::Week, Some(plain)) => plain,
+            _ => &words,
+        };
         for pattern in *patterns {
-            for fit in pattern::fits(pattern, &words, now) {
-                let got = resolve(*what, &fit, world);
+            for fit in pattern::fits(pattern, heard, now) {
+                // A note or an event of the same name as the sentence is asked about, not answered over (a title is looked up whole).
+                // A sum is not checked at all: "2 + 2" is not a title worth waiting for.
+                if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world)) {
+                    return Answer::NotMine;
+                }
+                let got = ask::resolve(*what, &fit, &said_as_typed, world);
                 if got != Answer::NotMine && !readings.iter().any(|(n, a)| *n == fit.named && *a == got) {
                     readings.push((fit.named, got));
                 }
@@ -333,6 +510,27 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
             let undo = world.brightness().filter(|b| *b != n).map(|b| step("shell", "set_brightness", json!({ "level": b }))).into_iter().collect();
             done(vec![step("shell", "set_brightness", json!({ "level": n }))], format!("Brightness {n}."), undo)
         }
+        Do::VolumeIt(by) => {
+            // "it" is the volume only right after a volume line of this lane.
+            if !world.volume_line_before() {
+                return Err(not());
+            }
+            return resolved(Do::VolumeBy(by), fit, world);
+        }
+        Do::VolumeMax => {
+            let mut steps = Vec::new();
+            let mut undo = Vec::new();
+            // As the volume key does: hearing nothing is not an answer.
+            if world.muted() == Some(true) {
+                steps.push(step("shell", "set_mute", json!({ "muted": false })));
+                undo.push(step("shell", "set_mute", json!({ "muted": true })));
+            }
+            steps.push(step("shell", "set_volume", json!({ "level": 100 })));
+            if let Some(v) = world.volume().filter(|v| *v != 100) {
+                undo.push(step("shell", "set_volume", json!({ "level": v })));
+            }
+            done(steps, "Volume 100.", undo)
+        }
         Do::BrightnessBy(by) => {
             let before = world.brightness().ok_or_else(not)?;
             let to = (before + by).clamp(MIN_BRIGHTNESS, 100);
@@ -408,26 +606,102 @@ pub fn as_next_line(note: &str, text: &str) -> String {
     format!("{joint}{indent}{mark}{text}\n")
 }
 
-/// What to say of a day, once its events are read.
-pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event]) -> String {
-    let day = if date == now.date() {
+/// A date as a line says it where the weekday is not enough: "Sun 27 December".
+pub(crate) fn short_date(date: NaiveDate) -> String {
+    date.format("%a %-d %B").to_string()
+}
+
+fn hhmm(t: NaiveTime) -> String {
+    t.format("%H:%M").to_string()
+}
+
+/// Where an event of several days ends, as a line says it: "Sun 27 December", with the time if it has one.
+pub(crate) fn until_words(e: &Event) -> String {
+    match e.end {
+        Some(end) => format!("{} {}", short_date(end.date()), hhmm(end.time())),
+        None => short_date(e.until),
+    }
+}
+
+/// Whether `e` takes the whole of `day`: it has no time, or it began before the day and goes on after it.
+pub(crate) fn takes_all_of(e: &Event, day: NaiveDate) -> bool {
+    e.time.is_none() || (e.date < day && e.until > day)
+}
+
+/// The order of a day: what is on from before, and all day, first; then by the hour it begins.
+pub(crate) fn order_on(on: &mut Vec<&Event>, day: NaiveDate) {
+    on.sort_by_key(|e| if e.date == day { e.time } else { None });
+}
+
+/// One event as a line of its day. An event of several days says how long it goes on.
+fn item_of(e: &Event, day: NaiveDate) -> String {
+    let more = if e.until > day { format!(", until {}", until_words(e)) } else { String::new() };
+    if takes_all_of(e, day) {
+        return format!("All day: {}{more}", e.title);
+    }
+    match (e.time, e.end) {
+        (Some(_), Some(end)) if e.date < day => format!("Until {}: {}", hhmm(end.time()), e.title),
+        (Some(t), _) if e.date == day => format!("{} {}{more}", hhmm(t), e.title),
+        _ => e.title.clone(),
+    }
+}
+
+/// How far a listing of the calendar can be trusted to be all there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whole {
+    /// Read whole: "nothing" and "yes" may be said.
+    Yes,
+    /// An entry could not be read, or an event repeats: the listing may be short.
+    Unread,
+    /// Nothing failed, but Google was not asked about these days lately: what is stored may not have what Google holds.
+    NotChecked,
+}
+
+impl From<bool> for Whole {
+    fn from(whole: bool) -> Whole {
+        if whole { Whole::Yes } else { Whole::Unread }
+    }
+}
+
+/// Said after a listing that may be short because Google was not asked just now.
+pub(crate) const NOT_CHECKED: &str = "Google Calendar was not checked just now.";
+
+/// Said after a listing that may leave something out: an entry that could not be read, an event that repeats, a day that Google
+/// was not asked about lately. What is listed is true; it may not be all.
+pub(crate) const NOT_WHOLE: &str = "Some entries could not be read.";
+
+/// What to say of a day, once its events are read. An event is on every day from its first to its last. `None` for a day
+/// with nothing listed when the calendar is not whole: "nothing" is said of a whole one only.
+pub fn day_words(date: NaiveDate, now: NaiveDateTime, events: &[Event], whole: impl Into<Whole>) -> Option<String> {
+    let whole: Whole = whole.into();
+    let today = now.date();
+    // Only today on is asked of the calendar, and not far: a day outside is not read.
+    if date < today || date > today.checked_add_days(Days::new(REACH_DAYS))? {
+        return None;
+    }
+    let day = if date == today {
         "Today".to_string()
-    } else if Some(date) == now.date().checked_add_days(Days::new(1)) {
+    } else if Some(date) == today.checked_add_days(Days::new(1)) {
         "Tomorrow".to_string()
     } else {
         date.format("%A %-d %B").to_string()
     };
-    let mut on: Vec<&Event> = events.iter().filter(|e| e.date == date).collect();
-    on.sort_by_key(|e| e.time);
+    let mut on: Vec<&Event> = events.iter().filter(|e| e.is_on(date)).collect();
+    order_on(&mut on, date);
     if on.is_empty() {
-        return format!("{day}: nothing in your calendar.");
+        return (whole == Whole::Yes).then(|| format!("{day}: nothing in your calendar."));
     }
-    let lines: Vec<String> = on
-        .iter()
-        .map(|e| e.time.map_or(format!("All day: {}", e.title), |t| format!("{} {}", t.format("%H:%M"), e.title)))
-        .collect();
-    format!("{day}:\n{}", lines.join("\n"))
+    let mut lines: Vec<String> = on.iter().map(|e| item_of(e, date)).collect();
+    match whole {
+        Whole::Yes => {}
+        Whole::Unread => lines.push(NOT_WHOLE.into()),
+        Whole::NotChecked => lines.push(NOT_CHECKED.into()),
+    }
+    Some(format!("{day}:\n{}", lines.join("\n")))
 }
+
+/// How many days on from today the calendar is read for (the shell lists 60).
+pub(crate) const REACH_DAYS: u64 = 59;
 
 #[cfg(test)]
 mod tests;

@@ -427,10 +427,12 @@ pub fn lock_at_start(ui: &App) {
     // watched). Only a root-owned marker counts; see lock::declared_open_at_boot.
     if crate::lock::declared_open_at_boot() {
         tracing::warn!(marker = crate::lock::START_OPEN_MARKER, "This machine is declared open at boot; the desktop starts unlocked");
+        starts_open();
         return;
     }
     if crate::lock::account_says_no_password() {
         tracing::warn!("This account has no password; the desktop starts open. Set one to lock it at boot");
+        starts_open();
         return;
     }
     // Already locked by the takeover of an earlier shell's lock.
@@ -442,6 +444,7 @@ pub fn lock_at_start(ui: &App) {
         // next screen unlock, or asks with its own card when something needs it.
         crate::vault_unlock::note_signed_in_at_boot();
         tracing::info!("Starting signed in: this account's password opened the disk at the pre-boot screen in this boot");
+        starts_open();
         return;
     }
     if let crate::boot_unlock::Answer::Typed(other) = &typed {
@@ -449,6 +452,11 @@ pub fn lock_at_start(ui: &App) {
     }
     tracing::info!("Starting locked: the account's password opens the desktop");
     ui.invoke_lock_screen();
+}
+
+/// The person is in without an unlock: what waits for that runs now, its notices once the desktop and its services are up.
+fn starts_open() {
+    crate::wire::callbacks::the_desktop_is_open(std::time::Duration::from_secs(20));
 }
 
 /// What to answer a line from the lock client, and the secret when the answer unlocks: `ok`, or
@@ -712,6 +720,27 @@ fn run_once(bin: &std::path::Path, greeting: &str, look: &Look, secret: crate::l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every way in runs what waits for the person (standard folders, the update's notices): a start that is open already as well
+    /// as an unlock. It hung on the unlock alone, and an encrypted install had no Documents folder (25 Dec 2026).
+    #[test]
+    fn a_start_that_is_open_does_what_an_unlock_does() {
+        let start = include_str!("session_lock.rs").split_once("pub fn lock_at_start(").unwrap().1.split_once("\n}\n").unwrap().0;
+        for way in ["declared_open_at_boot()", "account_says_no_password()", "boot_unlock::signs_in("] {
+            let after = start.split_once(way).unwrap_or_else(|| panic!("{way}")).1;
+            let until = &after[..after.find("return;").expect("it returns")];
+            assert!(until.contains("starts_open();"), "{way}");
+        }
+        let callbacks = include_str!("wire/callbacks.rs");
+        let unlocked = callbacks.split_once("\nfn unlocked(").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(unlocked.contains("the_desktop_is_open("), "and the unlock by the same one");
+        let open = callbacks.split_once("fn the_desktop_is_open(").unwrap().1.split_once("\n}\n").unwrap().0;
+        for what in ["home_folders::make_once", "session_notice::post_once", "update_restart::ask_if_waiting"] {
+            assert!(open.contains(what) && callbacks.matches(what).count() == 1, "{what}");
+        }
+        let (slept, asked, said) = (open.find("sleep(settle)").unwrap(), open.find("!crate::session_lock::is_locked()").unwrap(), open.find("say();").unwrap());
+        assert!(slept < asked && asked < said, "looked at after the wait: a notice behind the lock is a notice nobody saw");
+    }
 
     #[test]
     fn a_secret_line_is_answered_by_the_shells_own_check_and_nothing_else_is() {

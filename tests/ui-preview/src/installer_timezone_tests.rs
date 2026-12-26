@@ -90,7 +90,7 @@ pub fn run(window: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn s
 
 /// Where amber text is drawn: the warm, saturated orange of `Theme.amber`, which the review card
 /// draws a little dimmed (a pixel of the text reads about 212, 165, 116), anti-aliasing allowed for.
-fn amber_pixels(pixels: &slint::SharedPixelBuffer<slint::Rgb8Pixel>, width: u32) -> Vec<(u32, u32)> {
+pub(crate) fn amber_pixels(pixels: &slint::SharedPixelBuffer<slint::Rgb8Pixel>, width: u32) -> Vec<(u32, u32)> {
     pixels
         .as_slice()
         .iter()

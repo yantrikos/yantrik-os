@@ -239,6 +239,8 @@ pub struct Queued {
     /// Whether the person typed it, as `turn_source::typed()` said when it was put in the queue: a message a
     /// program on the socket sent stays one when it is sent later, from a timer.
     pub typed: bool,
+    /// Whether it is the words of "Ask the Mind instead": sent with no files, whenever it is sent.
+    pub bare: bool,
 }
 
 /// At most one queued message. A second replaces the first's words rather than lining up behind
@@ -259,10 +261,18 @@ impl Queue {
             held.agent = agent.clone();
             held.mind = mind.to_string();
             held.typed = typed;
+            held.bare = false;
             return true;
         }
-        self.held = Some(Queued { text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed });
+        self.held = Some(Queued { text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, bare: false });
         false
+    }
+
+    /// The message held is the words of "Ask the Mind instead": it goes with no files when it is sent.
+    pub fn mark_bare(&mut self) {
+        if let Some(held) = self.held.as_mut() {
+            held.bare = true;
+        }
     }
 
     /// Take it back before it is sent.
@@ -358,6 +368,9 @@ pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) 
             })
             .unwrap_or(0)
         });
+        if crate::say_lane::sending_bare() {
+            q.mark_bare();
+        }
         if replaced {
             if let Some(row) = q.held().map(|h| h.row) {
                 with_model(ui, |model| set_role(model, row, QUEUED_ROLE, Some(text)));
@@ -426,8 +439,8 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
 }
 
 /// The queued message, if its mind has finished: its bubble becomes the person's ordinary one,
-/// and the words are handed back, with whether the person typed them, to be sent as a turn. Taken once.
-pub fn due(ui: &App) -> Option<(String, bool)> {
+/// and the words are handed back, with whether the person typed them and whether they go with no files, to be sent as a turn. Taken once.
+pub fn due(ui: &App) -> Option<(String, bool, bool)> {
     let transcript = crate::streaming::transcript();
     let working = |agent: &AgentId| {
         super::harness::host().is_some_and(|host| host.active_id() != agent.harness() || host.live_turn(agent).is_some())
@@ -436,7 +449,7 @@ pub fn due(ui: &App) -> Option<(String, bool)> {
     let held = QUEUE.with(|q| q.borrow_mut().due(working, transcript))?;
     with_model(ui, |model| set_role(model, held.row, "user", None));
     publish(ui, false);
-    Some((held.text, held.typed))
+    Some((held.text, held.typed, held.bare))
 }
 
 /// What the queued bubble says under the words: whose finishing sends it, and that a second
@@ -541,6 +554,21 @@ mod tests {
         assert!(replaced);
         let sent = queue.due(|_| false, 7).unwrap();
         assert_eq!((sent.text.as_str(), sent.row), ("and Houston?", 5));
+    }
+
+    /// The words of "Ask the Mind instead" stay bare while they wait; words that replace them are an ordinary message again.
+    #[test]
+    fn queued_words_of_ask_the_mind_go_without_files_until_replaced() {
+        let agent = AgentId::new("hermes", AgentId::MAIN);
+        let mut queue = Queue::default();
+        queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
+        assert!(!queue.held().unwrap().bare, "an ordinary message carries its files");
+        queue.mark_bare();
+        assert!(queue.held().unwrap().bare);
+        queue.hold("and Houston?", &agent, "Hermes Agent", 7, true, || panic!("no second bubble"));
+        assert!(!queue.held().unwrap().bare, "the words that replaced them are a message of their own");
+        queue.mark_bare();
+        assert!(queue.due(|_| false, 7).unwrap().bare, "it is sent bare");
     }
 
     #[test]

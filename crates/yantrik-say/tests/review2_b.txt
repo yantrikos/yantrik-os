@@ -71,7 +71,6 @@ new note called whatever you like
 new note called something nice
 new note called the same thing
 new note called my last answer
-new note called groceries with milk and eggs
 new note called groceries containing milk
 new note called trip in my travel notebook
 new note called groceries in work

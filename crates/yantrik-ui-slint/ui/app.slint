@@ -24,8 +24,8 @@ import { BootScreen, BootStage } from "boot.slint";
 // is no longer mounted.
 import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind } from "onboarding_first_run.slint";
 export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
-import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, InstallLightState } from "installer.slint";
-export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, InstallLightState }
+import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState } from "installer.slint";
+export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
 import { ProviderPresetData, ProviderPresetGroup } from "provider_presets.slint";
@@ -759,6 +759,9 @@ export component App inherits Window {
     callback toggle-resident();
     // "Undo" under a plain command's line (#1931)
     callback say-undo();
+    // A note the desktop made at once (#1989), shown again; and the one button of the calm answer on a machine with no mind.
+    callback say-open();
+    callback say-choose-mind();
     // "Add" and "Ask the Mind instead" on a reminder or an entry shown first (#1971). Only the person's own press.
     callback say-add();
     callback say-ask-mind();
@@ -1404,6 +1407,9 @@ export component App inherits Window {
     pure callback installer-check-hostname(string) -> string;
     pure callback installer-check-password(string, string) -> string;
     pure callback installer-check-timezone(string) -> string;
+    pure callback installer-city-matches(string) -> [CityChoice];
+    pure callback installer-zone-display(string, string) -> string;
+    pure callback installer-layout-short(string) -> string;
     pure callback installer-is-macos-disk(string, string) -> bool;
     pure callback installer-target-listed(string, string) -> bool;
     pure callback installer-layout-after([KeyboardChoice], string, int) -> string;
@@ -1477,6 +1483,8 @@ export component App inherits Window {
     // What the first reply was ("", "answered", "failed") and, when it failed, the sentence.
     in property <string> fr-chat-outcome: "";
     in property <string> fr-chat-failure: "";
+    // The first tasks not yet done (#1989): after one is, the others stay there to press.
+    in property <[string]> fr-offers-left: [];
     callback fr-chat-retry();
     // The installer's "Thinking" row opened the first run's provider screens over it.
     in-out property <bool> fr-in-installer: false;
@@ -1525,6 +1533,7 @@ export component App inherits Window {
     callback send-message(string);
     // The composer's own Enter (#1931).
     callback typed-message(string);
+    callback first-task(string);
     // Enter with nothing typed: "Add" on the open line for a reminder or an entry (#1971).
     callback say-add-enter();
     callback say-enter-released();
@@ -1789,6 +1798,9 @@ export component App inherits Window {
             check-hostname(hostname) => { return root.installer-check-hostname(hostname); }
             check-password(password, confirm) => { return root.installer-check-password(password, confirm); }
             check-timezone(timezone) => { return root.installer-check-timezone(timezone); }
+            city-matches(typed) => { return root.installer-city-matches(typed); }
+            zone-display(zone, label) => { return root.installer-zone-display(zone, label); }
+            layout-short(label) => { return root.installer-layout-short(label); }
             is-macos-disk(disk, list) => { return root.installer-is-macos-disk(disk, list); }
             target-listed(target, list) => { return root.installer-target-listed(target, list); }
             layout-after(choices, current, by) => { return root.installer-layout-after(choices, current, by); }
@@ -1906,6 +1918,10 @@ export component App inherits Window {
                     root.mind-private-chosen(false);
                 } else if run == "say:undo" {
                     root.say-undo();
+                } else if run == "say:open" {
+                    root.say-open();
+                } else if run == "say:mind" {
+                    root.say-choose-mind();
                 } else if run == "say:add" {
                     root.say-add();
                 } else if run == "say:ask" {
@@ -1982,6 +1998,7 @@ export component App inherits Window {
             // Callbacks
             send-message(text) => { root.send-message(text); }
             typed-message(text) => { root.typed-message(text); }
+            first-task(text) => { root.first-task(text); }
             say-add-enter => { root.say-add-enter(); }
             say-enter-released => { root.say-enter-released(); }
             voice-active: root.voice-active;
@@ -1991,6 +2008,7 @@ export component App inherits Window {
             first-run-chat: root.fr-chat > 0;
             first-run-chat-outcome: root.fr-chat-outcome;
             first-run-chat-failure: root.fr-chat-failure;
+            first-run-chat-offers: root.fr-offers-left;
             first-run-chat-done => { root.fr-chat-done(); }
             first-run-chat-retry => { root.fr-chat-retry(); }
             launch-app(app-id) => { root.launch-app(app-id); }

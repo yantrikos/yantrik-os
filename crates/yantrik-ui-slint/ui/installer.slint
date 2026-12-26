@@ -21,9 +21,9 @@
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { PillButton, OnboardField } from "components/onboard_kit.slint";
-import { KeyReach, LinkText, TimezoneRow } from "components/installer_timezone.slint";
+import { KeyReach, LinkText, TimezoneRow, CityChoice } from "components/installer_timezone.slint";
 import { InstallLight, InstallLightState } from "components/installer_light.slint";
-export { InstallLightState }
+export { CityChoice, InstallLightState }
 
 export struct InstallerDisk {
     name: string,       // kernel name, e.g. "sda" — what the installer is handed
@@ -104,24 +104,29 @@ component StepMark inherits HorizontalLayout {
     }
 }
 
-// The label of the chosen layout. Slint has no lookup over a model, so every choice is laid
-// over the others and only the matching one draws its text.
-component LayoutName inherits Rectangle {
+// The label of the chosen layout. Slint has no lookup over a model, so every choice gets a slot
+// and only the matching one holds its text. `wrap` lets a long label take a second line (the
+// Review's row) instead of being cut off with an ellipsis (the picker's box keeps one line).
+component LayoutName inherits VerticalLayout {
     in property <[KeyboardChoice]> choices;
     in property <string> code;
     in property <color> tint: Theme.text-primary;
     in property <TextHorizontalAlignment> align: left;
+    in property <bool> wrap: false;
+    // Show the name only, without the note after the dash (installer_rules::layout_short).
+    in property <bool> short: false;
+    pure callback shorten(string) -> string;
     min-height: 20px;
-    for choice in root.choices : Rectangle {
+    alignment: center;
+    for choice in root.choices : VerticalLayout {
         if choice.code == root.code : Text {
-            width: 100%;
-            height: 100%;
-            text: choice.label;
+            text: root.short ? root.shorten(choice.label) : choice.label;
             color: root.tint;
             font-size: Theme.fs-body;
             vertical-alignment: center;
             horizontal-alignment: root.align;
-            overflow: elide;
+            wrap: root.wrap ? word-wrap : no-wrap;
+            overflow: root.wrap ? clip : elide;
         }
     }
 }
@@ -146,7 +151,9 @@ component SummaryRow inherits HorizontalLayout {
         font-weight: 500;
         horizontal-alignment: right;
         vertical-alignment: center;
-        overflow: elide;
+        // A long value takes a second line: "On, your password unlocks the disk at start" was
+        // cut off with an ellipsis (#1989).
+        wrap: word-wrap;
     }
 }
 
@@ -353,6 +360,18 @@ export component InstallerScreen inherits Rectangle {
     // "UTC" when the installer starts (nothing asks the network); the person's to change. The row
     // stays amber with a question until they answer it (TimezoneRow).
     in-out property <string> timezone;
+    // What the Review's timezone row shows, for the headless UI checks to read (TimezoneRow), and
+    // how tall the summary card is: it grows when a long value takes a second line.
+    in-out property <bool> timezone-editing;
+    in-out property <string> timezone-query;
+    in-out property <int> timezone-matches;
+    in-out property <string> timezone-first-match;
+    in-out property <bool> timezone-answered;
+    in-out property <string> timezone-label;
+    in-out property <string> timezone-label-zone;
+    in-out property <string> timezone-pending;
+    in-out property <string> timezone-pending-label;
+    in-out property <length> review-card-height;
 
     // ── Install ──
     in-out property <bool> installing: false;
@@ -387,6 +406,13 @@ export component InstallerScreen inherits Rectangle {
     pure callback check-hostname(string) -> string;
     pure callback check-password(string, string) -> string;
     pure callback check-timezone(string) -> string;
+    // The places a typed city, big city or country stands for, and what the Review row shows for
+    // the zone chosen ("Chicago, United States · 16:05"): installer_cities.rs.
+    pure callback city-matches(string) -> [CityChoice];
+    // (zone, the words it was chosen by or "")
+    pure callback zone-display(string, string) -> string;
+    // A layout's name for the summary, without the note after the dash.
+    pure callback layout-short(string) -> string;
 
     property <string> full-name-error: root.check-full-name(root.full-name);
     property <string> username-error: root.check-username(root.username);
@@ -396,8 +422,21 @@ export component InstallerScreen inherits Rectangle {
     // Published (`out`) so the headless UI checks can assert on the same verdicts the buttons use.
     out property <bool> you-ok: root.full-name-error == "" && root.username-error == ""
         && root.hostname-error == "" && root.password-error == "";
+    // Text typed into the timezone field that finds no place: Install waits (the field says so).
+    property <bool> timezone-stuck: root.timezone-editing && root.timezone-query != "" && root.timezone-matches == 0;
     out property <bool> can-install: root.you-ok && root.disk-ok
-        && root.timezone-error == "" && !root.installing;
+        && root.timezone-error == "" && !root.timezone-stuck && !root.installing;
+
+    // The timezone field left open with a place marked: that place is taken, as Enter would.
+    function take-pending() {
+        if (root.timezone-pending != "") {
+            root.timezone = root.timezone-pending;
+            root.timezone-label = root.timezone-pending-label;
+            root.timezone-label-zone = root.timezone-pending;
+            root.timezone-answered = true;
+            root.timezone-editing = false;
+        }
+    }
 
     // Seconds since Install was pressed, and until the automatic restart.
     property <int> elapsed-s: 0;
@@ -513,7 +552,7 @@ export component InstallerScreen inherits Rectangle {
                     spacing: Theme.sp-4;
 
                     Text {
-                        text: "Installs in about five minutes.";
+                        text: "Installs in a few minutes.";
                         color: Theme.text-secondary;
                         font-size: Theme.fs-body;
                         horizontal-alignment: center;
@@ -1238,6 +1277,8 @@ export component InstallerScreen inherits Rectangle {
 
                     Rectangle {
                         height: summary.preferred-height;
+                        changed height => { root.review-card-height = self.height; }
+                        init => { root.review-card-height = self.height; }
                         border-radius: Theme.r-lg;
                         background: Theme.hover-fill;
                         border-width: 1px;
@@ -1252,7 +1293,7 @@ export component InstallerScreen inherits Rectangle {
                             SummaryRow { label: "Computer name"; value: root.hostname; }
                             SummaryRow {
                                 label: "Encryption";
-                                value: root.encrypt ? "On — your password unlocks the disk at start" : "Off";
+                                value: root.encrypt ? "On, with your password" : "Off";
                             }
                             HorizontalLayout {
                                 spacing: Theme.sp-3;
@@ -1268,24 +1309,39 @@ export component InstallerScreen inherits Rectangle {
                                     choices: root.keyboards;
                                     code: root.keyboard;
                                     align: right;
+                                    wrap: true;
+                                    short: true;
+                                    shorten(label) => { return root.layout-short(label); }
                                 }
                             }
                             TimezoneRow {
                                 timezone <=> root.timezone;
+                                editing <=> root.timezone-editing;
+                                query <=> root.timezone-query;
+                                match-count <=> root.timezone-matches;
+                                first-label <=> root.timezone-first-match;
                                 error: root.timezone-error;
+                                answered <=> root.timezone-answered;
+                                chosen-label <=> root.timezone-label;
+                                chosen-zone <=> root.timezone-label-zone;
+                                pending-zone <=> root.timezone-pending;
+                                pending-label <=> root.timezone-pending-label;
+                                display: root.zone-display(root.timezone,
+                                    root.timezone-label-zone == root.timezone ? root.timezone-label : "");
+                                matches(typed) => { return root.city-matches(typed); }
                             }
 
                             HorizontalLayout {
                                 spacing: Theme.sp-3;
                                 Text {
-                                    text: "Thinking";
+                                    text: "Assistant";
                                     width: 130px;
                                     color: Theme.text-dim;
                                     font-size: Theme.fs-body;
                                     vertical-alignment: center;
                                 }
                                 Text {
-                                    text: root.ai-choice != "" ? root.ai-choice : "Not chosen yet; asked at first start";
+                                    text: root.ai-choice != "" ? root.ai-choice : "You choose when it starts";
                                     horizontal-stretch: 1;
                                     color: root.ai-choice != "" ? Theme.text-primary : Theme.text-secondary;
                                     font-size: Theme.fs-body;
@@ -1389,8 +1445,9 @@ export component InstallerScreen inherits Rectangle {
                             next-destructive: !root.into-partition;
                             next-width: 220px;
                             next-enabled: root.can-install;
-                            back => { root.step = 2; }
+                            back => { root.take-pending(); root.step = 2; }
                             next => {
+                                root.take-pending();
                                 root.install-error = "";
                                 root.installing = true;
                                 root.elapsed-s = 0;
@@ -1436,7 +1493,7 @@ export component InstallerScreen inherits Rectangle {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Text {
-                            text: Math.floor(root.elapsed-s / 60) + ":" + (Math.mod(root.elapsed-s, 60) < 10 ? "0" : "") + Math.mod(root.elapsed-s, 60) + " elapsed · usually about 5 minutes";
+                            text: Math.floor(root.elapsed-s / 60) + ":" + (Math.mod(root.elapsed-s, 60) < 10 ? "0" : "") + Math.mod(root.elapsed-s, 60) + " elapsed · usually a few minutes";
                             color: Theme.text-dim;
                             font-size: Theme.fs-caption;
                             vertical-alignment: center;

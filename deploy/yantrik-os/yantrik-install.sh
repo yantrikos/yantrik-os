@@ -455,6 +455,10 @@ case "$LOCKDOWN_RC" in
     *) echo -e "   ${R}Could not make /opt/yantrik root's. Stopping before the bootloader: this disk will not boot.${N}" >&2
        exit 1 ;;
 esac
+# perception-service's two capabilities: the chown above took them away, and this tree is the image's,
+# copied a few minutes ago (yantrik-update's grant_perception says why nobody else gives them).
+chroot "$M" setcap cap_sys_admin,cap_net_admin=ep /opt/yantrik/bin/perception-service 2>/dev/null \
+    || echo -e "   ${A}perception-service has no capabilities; it will watch less until the first update${N}"
 
 # ── 15. GRUB ──
 step "Installing bootloader..."
@@ -553,7 +557,14 @@ fi
 ok "GRUB installed$($IS_EFI && echo ' (EFI)')"
 
 # ── 16. Regenerate initramfs (without live-boot hooks) ──
-chroot "$M" update-initramfs -u 2>/dev/null || true
+# A failed image is the install's failure (the disk would not start), said plainly; the detail is above it.
+if ! chroot "$M" update-initramfs -u; then
+    echo -e "${R}The new system could not be made ready to start, so the install did not finish. Try the install again.${N}" >&2
+    exit 1
+fi
+# What the installer's own disc looks for, to start this system instead of itself again
+# (build-debian-iso.sh). Only now: an install that failed on the way leaves no mark.
+echo "Yantrik OS" > "$M/boot/yantrik-on-this-disk"
 
 # ── 17. Cleanup ──
 umount "$M/sys" "$M/proc" "$M/dev" 2>/dev/null || true
