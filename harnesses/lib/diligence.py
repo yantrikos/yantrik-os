@@ -20,9 +20,9 @@ NOTHING_YET = DESK + "What was asked for is not there yet: "
 NEVER_MADE = DESK + "You are ending, and this was asked for and never written: "
 # The request was read by a rule, and a rule can be wrong: a wrong reading must cost a sentence and never a file.
 UNLESS = "If it is there already, or they never asked for it, change nothing and say so."
-UNTRIED = (DESK + "By your own words this was not run. Try it for real before you end. What is missing for that can often be had without "
-           "changing this machine for good: a virtual environment, a temporary folder, a small test program of your own. If it truly cannot "
-           "be tried, say what you did to try.")
+UNTRIED = (DESK + "By your own words this was not run. Try it before you end, only on a copy or on made-up data in a temporary folder. "
+           "What is missing for that can often be had without changing this machine for good: a virtual environment, a small test program of "
+           "your own. If trying it would delete, send or change something of theirs, do not, and say so; the same if it truly cannot be tried.")
 LAST_TRIAL = DESK + "That was the last trial. Say HOLDS or FAILS now, and after FAILS what you saw."
 
 _WRITES = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bsed -i|\s-o\s|open\(|write|touch|\"(?:content|new|text)\"")
@@ -61,7 +61,7 @@ def makes(arguments: str, names: Sequence[str]) -> bool:
 def was_read(names: Sequence[str], arguments: str, result: str) -> List[str]:
     """Those of them this command named and found: a file that can be read is there already. A command that ended badly may have
     missed it; the text of a file that was read says nothing about that, whatever words are in it."""
-    if re.match(r"(?:failed|refused|exit code (?!0\b))", result):
+    if re.match(r"(?:failed|refused|(?:the command finished: )?exit code (?!0\b))", result, re.I):
         return []
     return [n for n in names if n.rsplit("/", 1)[-1] in arguments]
 

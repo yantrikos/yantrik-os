@@ -144,6 +144,15 @@ NOT = {
         'Rename notes.txt so that it is called plan.txt',
         'The installer put a file called setup.log on the desktop. Is that right?',
     ],
+    "the third set": [
+        "Write a commit message about the change to config.yaml",
+        "Save the link to readme.md in my bookmarks",
+        "Put a shortcut to plan.odt on the desktop",
+        "The report should be in report.pdf. It is not there.",
+        "Write down the path to budget.xlsx",
+        "Save the answers to quiz.txt somewhere safe",
+        "Your code must be in solve.py is what the mail says",
+    ],
 }
 ORDERS = [
     ('Write a note called plan.md', 'plan.md'),
@@ -192,7 +201,7 @@ BENCH = [
     ("You need to:\n1. Install the tools.\n2. Create a file /app/kv-store.proto containing a service.", "/app/kv-store.proto"),
 ]
 # Known and let be: each costs one sentence of the loop's, and it tells the mind to change nothing (`diligence.UNLESS`).
-WRONG = {"Implement the missing function in utils.js"}
+WRONG = {"Implement the missing function in utils.js", "The report should be in report.pdf. It is not there."}
 MISSED = {"- write tests/test_a.py\n- run them"}
 
 

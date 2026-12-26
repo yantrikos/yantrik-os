@@ -59,7 +59,11 @@ _FORMS = [re.compile(p, re.I) for p in (
 # In the same sentence before the name, any of these and it is no order for it.
 _VETO = re.compile(r"\b(?:not|never|no|without|avoid|instead|unless|fails?|failed|crash\w*|errors?|wrong|says?|said|tells?|told|tries|tried|"
                    r"forgot|wonder|whether|how|why|what|which|back|e\.g|i\.e|when|if)\b|n['’]t\b", re.I)
-_AFTER = re.compile(r"\b(?:but|fails?|crash\w*|nothing|does)\b", re.I)
+_AFTER = re.compile(r"\b(?:but|fails?|crash\w*|nothing|does)\b|^[`'\"*]*\s+(?:is|was|has|had|are|were)\b", re.I)
+# "the change to config.yaml", "a link to readme.md": there the "to" belongs to the word before it.
+_ABOUT = re.compile(r"\b(?:changes?|links?|shortcuts?|paths?|references?|pointers?|answers?|repl(?:y|ies)|access|updates?|fix(?:es)?|edits?|"
+                    r"additions?|key|keys|introduction|alternatives?|next|close|similar|due|according|compared)\s+(?:to|into)\s+"
+                    r"(?:(?:a|the|this|that)\s+)?(?:new\s+)?(?:file\s+)?[`'\"*]*$", re.I)
 _AND = re.compile(r"^\s*[`'\"*]*\s*(?:,|and|,\s*and)\s+" + _NAME, re.I)
 _ITEM = re.compile(r"\s*(?:[-*>]|\d+[.)])\s+")
 # The line a list hangs on, when the list is what is to be done and not what was.
@@ -90,7 +94,8 @@ def _in_sentence(part: str) -> List[str]:
         return []
     for form in _FORMS:
         m = form.search(part)
-        if m and not _VETO.search(part[:m.start("n")]) and not _AFTER.search(part[m.end("n"):]):
+        if (m and not _VETO.search(part[:m.start("n")]) and not _ABOUT.search(part[:m.start("n")])
+                and not _AFTER.search(part[m.end("n"):])):
             rest, names = part[m.end("n"):], [m.group("n")]
             while True:
                 more = _AND.match(rest)

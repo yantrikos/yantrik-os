@@ -50,6 +50,13 @@ class Rules(unittest.TestCase):
         for words in (diligence.nothing_yet(["a.py"], 9, 300), diligence.never_made(["a.py"])):
             self.assertTrue(words.endswith("change nothing and say so."), words)
 
+    def test_trying_it_is_never_on_their_own_things(self):
+        for part in ("only on a copy or on made-up data in a temporary folder", "delete, send or change something of theirs, do not"):
+            self.assertIn(part, diligence.UNTRIED)
+
+    def test_a_command_that_failed_on_the_desktop_has_read_nothing(self):
+        self.assertEqual(diligence.was_read(["plan.md"], '{"command": "cat plan.md"}', "The command finished: exit code 1, after 0.1 s."), [])
+
     def test_words_that_leave_it_to_the_person(self):
         for words in ("Let me know which folder to use.", "Please tell me the name of the file.", "I need the password to go on.", "Please provide the path.",
                       "Say yes to continue.", "Which of them should I take?", "Shall I go on"):
