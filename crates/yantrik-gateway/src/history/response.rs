@@ -8,10 +8,11 @@ use std::io::{self, Read};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{fingerprint, short, thinking, Writer, FIELDS, LIMIT};
+use super::{fingerprint, short, thinking, Fingerprint, Writer, FIELDS};
 use crate::upstream::Reply;
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PARTS: usize = 512;
 
 impl Writer {
     fn record(&self, message: &Value) {
@@ -22,7 +23,7 @@ impl Writer {
         }
         for field in ["reasoning_details", "content"] {
             if let Some(parts) = message[field].as_array() {
-                for part in parts.iter().filter(|p| field != "content" || thinking(p)).take(LIMIT) {
+                for part in parts.iter().filter(|p| field != "content" || thinking(p)).take(MAX_PARTS) {
                     self.remember(fingerprint(part));
                 }
             }
@@ -47,7 +48,8 @@ impl Writer {
 
 #[derive(Default)]
 struct Choice {
-    text: [Option<Sha256>; 2],
+    text: [Option<Sha256>; FIELDS.len()],
+    completed: Vec<Fingerprint>,
     blocks: HashMap<(&'static str, u64), Value>,
 }
 
@@ -74,9 +76,22 @@ impl Choice {
                     charged = true;
                 }
                 if let Some(previous) = self.blocks.get_mut(&key) {
-                    append_block(previous, part)?;
+                    // Some providers restart at index zero for each kind of detail.
+                    // Close the old piece before appending anything to a different one.
+                    let changed = ["type", "id"]
+                        .iter()
+                        .any(|&name| !previous[name].is_null() && !part[name].is_null() && previous[name] != part[name]);
+                    if changed {
+                        if self.completed.len() == MAX_PARTS {
+                            return None;
+                        }
+                        self.completed.push(fingerprint(previous));
+                        *previous = part.clone();
+                    } else {
+                        append_block(previous, part)?;
+                    }
                 } else {
-                    if self.blocks.len() >= LIMIT {
+                    if self.blocks.len() >= MAX_PARTS {
                         return None;
                     }
                     self.blocks.insert(key, part.clone());
@@ -87,6 +102,9 @@ impl Choice {
     }
 
     fn finish(self, writer: &Writer) {
+        for piece in self.completed {
+            writer.remember(piece);
+        }
         for hash in self.text.into_iter().flatten() {
             writer.remember(short(hash));
         }
@@ -140,7 +158,7 @@ impl Observer {
         if let Some(choices) = event["choices"].as_array() {
             for (i, choice) in choices.iter().enumerate() {
                 let index = choice["index"].as_u64().unwrap_or(i as u64);
-                if self.pending.len() >= LIMIT && !self.pending.contains_key(&index) {
+                if self.pending.len() >= MAX_PARTS && !self.pending.contains_key(&index) {
                     return None;
                 }
                 self.pending.entry(index).or_default().add(&choice["delta"], &mut self.room, data.len())?;

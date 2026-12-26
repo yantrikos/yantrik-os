@@ -143,21 +143,101 @@ fn the_account_that_carried_on_owns_its_stream() {
 
 #[test]
 fn the_oldest_entry_expires_and_ambiguous_authorship_fails_closed() {
-    let mut writer = Writer { history: Arc::default(), account: "a".into(), question: None };
+    let mut writer = Writer { history: Arc::default(), origin: Origin { account: "a".into(), home: false }, question: None };
     for i in 0..=LIMIT {
         writer.remember(fingerprint(&json!(i)));
     }
     assert!(!writer.allows(&json!(0), false));
     assert!(writer.allows(&json!(1), false));
-    writer.account = "b".into();
+    writer.origin.account = "b".into();
     writer.remember(fingerprint(&json!(LIMIT)));
     assert!(!writer.allows(&json!(LIMIT), true));
 }
 
 #[test]
+fn an_ollama_account_can_both_answer_at_home_and_forward_to_the_cloud() {
+    for (first, second) in [(LANE, "home/m:cloud"), ("home/m:cloud", LANE)] {
+        let r = rig(Opts::default());
+        r.up.set("home", &[Out::Said(200, JSON), Out::Ok]);
+        send(&r, first, "a", None, false);
+        send(&r, first, "a", Some(prior()), false);
+        assert_eq!(sent(&r, "home"), prior());
+        send(&r, second, "a", Some(prior()), false);
+        assert_eq!(sent(&r, "home"), visible());
+    }
+}
+
+#[test]
+fn a_second_fall_returns_the_first_answers_thinking_only_to_its_writer() {
+    let r = rig(Opts::default());
+    r.up.set("cloud", &[Out::Down]);
+    r.up.set("home", &[Out::Said(200, JSON), Out::Ok]);
+    send(&r, GROQ, "a", None, false);
+    send(&r, GROQ, "a", Some(prior()), false);
+    assert_eq!(sent(&r, "home"), prior());
+    assert_eq!(r.up.count("cloud"), 1);
+}
+
+#[test]
+fn only_the_models_that_need_a_slot_get_a_replacement_on_a_pick_or_move() {
+    let r = rig(Opts::default());
+    for (model, provider, needs) in [
+        ("deepseek-chat", "DeepSeek", true),
+        ("moonshotai/kimi-k2.5", "Kilo", true),
+        ("kimi-k2", "Groq", false),
+        ("mistral-large", "Mistral", false),
+        ("gpt-oss-120b", "Cerebras", false),
+    ] {
+        let mut target = r.g.accounts.target("cloud", model).unwrap();
+        target.provider = provider.into();
+        for from in ["cloud", "home"] {
+            let mut body = json!({"messages":[prior(), {"role":"assistant","reasoning_content":" \t "},
+                {"role":"assistant","reasoning_text":"private","content":[{"type":"thinking","thinking":"private"}]},
+                {"role":"user","content":"ok"}]});
+            r.g.account_history(&mut body, from, &target);
+            let mut expected = visible();
+            if needs {
+                expected["reasoning_content"] = json!(" ");
+            }
+            assert_eq!(body["messages"][0], expected);
+            assert_eq!(body["messages"][1]["reasoning_content"], " \t ");
+            assert_eq!(body["messages"][2], json!({"role":"assistant","content":""}));
+            assert_eq!(body["messages"][3], json!({"role":"user","content":"ok"}));
+        }
+    }
+}
+
+#[test]
+fn a_placeholder_on_the_first_send_does_not_travel_to_the_lane() {
+    let r = rig(Opts::default());
+    r.up.set("cloud", &[Out::Down]);
+    send(&r, "cloud/deepseek-reasoner", "a", Some(prior()), false);
+    assert_eq!(r.up.bodies.lock().unwrap()[0].1["messages"][1]["reasoning_content"], " ");
+    assert_eq!(sent(&r, "home"), visible());
+}
+
+#[test]
+fn different_kinds_of_detail_can_share_an_index_without_losing_the_answer() {
+    let r = rig(Opts::default());
+    let events = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_text\":\"known\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"a\"}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"b\"}]}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    r.up.set("cloud", &[Out::Events(events), Out::Ok]);
+    send(&r, GROQ, "a", None, true);
+    let answer = json!({"role":"assistant","reasoning_text":"known","reasoning_details":[
+        {"type":"reasoning.text","text":"a"},{"type":"reasoning.encrypted","data":"b"}]});
+    send(&r, GROQ, "a", Some(answer.clone()), false);
+    assert_eq!(sent(&r, "cloud"), answer);
+    send(&r, LANE, "a", Some(answer), false);
+    assert_eq!(sent(&r, "home"), json!({"role":"assistant"}));
+}
+
+#[test]
 fn an_oversize_answer_passes_through_but_grants_no_ownership() {
     let history = Arc::new(History::default());
-    let writer = || Writer { history: history.clone(), account: "cloud".into(), question: None };
+    let writer = || Writer { history: history.clone(), origin: Origin { account: "cloud".into(), home: false }, question: None };
     let input = format!("{}{}", " ".repeat(2 * 1024 * 1024), JSON);
     let mut reply = writer().observe(Reply {
         status: 200,
@@ -193,7 +273,7 @@ fn text_after_a_thinking_block_does_not_become_part_of_it() {
 fn byte_splits_choices_errors_and_unfinished_streams() {
     for (status, end, complete) in [(200, "data: [DONE]\n\n", true), (200, "", false), (400, "data: [DONE]\n\n", false)] {
         let history = Arc::new(History::default());
-        let writer = || Writer { history: history.clone(), account: "cloud".into(), question: None };
+        let writer = || Writer { history: history.clone(), origin: Origin { account: "cloud".into(), home: false }, question: None };
         let input = format!("data: {{\"choices\":[{{\"index\":1,\"delta\":{{\"reasoning\":\"é\"}}}},{{\"index\":0,\"delta\":{{\"reasoning\":\"z\"}}}}]}}\n\ndata: {{\"choices\":[{{\"index\":1,\"delta\":{{\"reasoning\":\"x\"}}}}]}}\n\n{end}");
         let mut reply = writer().observe(Reply {
             status,

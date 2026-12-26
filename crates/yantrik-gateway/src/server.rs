@@ -562,8 +562,8 @@ impl Gateway {
         // What a fall would send to the private lane, kept before this account's own rewriting.
         self.check_answered(&target)?;
         let pinned = crate::interrupt::pinned().is_some();
-        let writer = self.account_history(&mut body, &requested_account, &target);
         let pristine = (!to_lane && !pinned && !home_only && self.can_move(&target)).then(|| body.clone());
+        let writer = self.account_history(&mut body, &requested_account, &target);
         let effort = body::rewrite(&mut body, &target)?;
         if refused_switch {
             body::drop_template_switch(&mut body);
