@@ -112,11 +112,14 @@ component LayoutName inherits VerticalLayout {
     in property <color> tint: Theme.text-primary;
     in property <TextHorizontalAlignment> align: left;
     in property <bool> wrap: false;
+    // Show the name only, without the note after the dash (installer_rules::layout_short).
+    in property <bool> short: false;
+    pure callback shorten(string) -> string;
     min-height: 20px;
     alignment: center;
     for choice in root.choices : VerticalLayout {
         if choice.code == root.code : Text {
-            text: choice.label;
+            text: root.short ? root.shorten(choice.label) : choice.label;
             color: root.tint;
             font-size: Theme.fs-body;
             vertical-alignment: center;
@@ -362,6 +365,11 @@ export component InstallerScreen inherits Rectangle {
     in-out property <string> timezone-query;
     in-out property <int> timezone-matches;
     in-out property <string> timezone-first-match;
+    in-out property <bool> timezone-answered;
+    in-out property <string> timezone-label;
+    in-out property <string> timezone-label-zone;
+    in-out property <string> timezone-pending;
+    in-out property <string> timezone-pending-label;
     in-out property <length> review-card-height;
 
     // ── Install ──
@@ -400,7 +408,10 @@ export component InstallerScreen inherits Rectangle {
     // The places a typed city, big city or country stands for, and what the Review row shows for
     // the zone chosen ("Chicago, United States · 16:05"): installer_cities.rs.
     pure callback city-matches(string) -> [CityChoice];
-    pure callback zone-display(string) -> string;
+    // (zone, the words it was chosen by or "")
+    pure callback zone-display(string, string) -> string;
+    // A layout's name for the summary, without the note after the dash.
+    pure callback layout-short(string) -> string;
 
     property <string> full-name-error: root.check-full-name(root.full-name);
     property <string> username-error: root.check-username(root.username);
@@ -410,8 +421,21 @@ export component InstallerScreen inherits Rectangle {
     // Published (`out`) so the headless UI checks can assert on the same verdicts the buttons use.
     out property <bool> you-ok: root.full-name-error == "" && root.username-error == ""
         && root.hostname-error == "" && root.password-error == "";
+    // Text typed into the timezone field that finds no place: Install waits (the field says so).
+    property <bool> timezone-stuck: root.timezone-editing && root.timezone-query != "" && root.timezone-matches == 0;
     out property <bool> can-install: root.you-ok && root.disk-ok
-        && root.timezone-error == "" && !root.installing;
+        && root.timezone-error == "" && !root.timezone-stuck && !root.installing;
+
+    // The timezone field left open with a place marked: that place is taken, as Enter would.
+    function take-pending() {
+        if (root.timezone-pending != "") {
+            root.timezone = root.timezone-pending;
+            root.timezone-label = root.timezone-pending-label;
+            root.timezone-label-zone = root.timezone-pending;
+            root.timezone-answered = true;
+            root.timezone-editing = false;
+        }
+    }
 
     // Seconds since Install was pressed, and until the automatic restart.
     property <int> elapsed-s: 0;
@@ -1269,6 +1293,8 @@ export component InstallerScreen inherits Rectangle {
                                     code: root.keyboard;
                                     align: right;
                                     wrap: true;
+                                    short: true;
+                                    shorten(label) => { return root.layout-short(label); }
                                 }
                             }
                             TimezoneRow {
@@ -1278,7 +1304,13 @@ export component InstallerScreen inherits Rectangle {
                                 match-count <=> root.timezone-matches;
                                 first-label <=> root.timezone-first-match;
                                 error: root.timezone-error;
-                                display: root.zone-display(root.timezone);
+                                answered <=> root.timezone-answered;
+                                chosen-label <=> root.timezone-label;
+                                chosen-zone <=> root.timezone-label-zone;
+                                pending-zone <=> root.timezone-pending;
+                                pending-label <=> root.timezone-pending-label;
+                                display: root.zone-display(root.timezone,
+                                    root.timezone-label-zone == root.timezone ? root.timezone-label : "");
                                 matches(typed) => { return root.city-matches(typed); }
                             }
 
@@ -1396,8 +1428,9 @@ export component InstallerScreen inherits Rectangle {
                             next-destructive: !root.into-partition;
                             next-width: 220px;
                             next-enabled: root.can-install;
-                            back => { root.step = 2; }
+                            back => { root.take-pending(); root.step = 2; }
                             next => {
+                                root.take-pending();
                                 root.install-error = "";
                                 root.installing = true;
                                 root.elapsed-s = 0;

@@ -63,6 +63,8 @@ export component OnboardField inherits Rectangle {
     callback edited(string);
     // Enter in the field.
     callback accepted();
+    // The cursor left the field (Tab, or the field going away).
+    callback blurred();
 
     width: 340px;
     height: layout.preferred-height;
@@ -125,6 +127,7 @@ export component OnboardField inherits Rectangle {
                 selection-background-color: Theme.accent.transparentize(60%);
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(); }
+                changed has-focus => { if (!self.has-focus) { root.blurred(); } }
             }
         }
 

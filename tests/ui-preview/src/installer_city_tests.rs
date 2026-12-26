@@ -21,11 +21,13 @@ pub fn run(window: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn s
     for (w, h) in [(1280u32, 800u32), (800, 600)] {
         let zoneinfo = fixture_zoneinfo()?;
         city_field(window, output, w, h, &zoneinfo)?;
+        typed_text_is_never_lost(window, output, w, h, &zoneinfo)?;
         nothing_cut_off(window, output, w, h, &zoneinfo)?;
         std::fs::remove_dir_all(&zoneinfo)?;
     }
     println!("PASS: the timezone row opens empty with the cursor in it, finds Chicago from \"chic\", takes it with Enter or a click, keeps the old zone on Escape, and says so when nothing is found");
-    println!("PASS: the Review's Encryption and Keyboard rows take a second line instead of being cut off, at 1280x800 and 800x600");
+    println!("PASS: Install, Back and Tab with the field open and a place marked take that place; text that finds nothing keeps Install off; Escape leaves the question; the city chosen is the city said");
+    println!("PASS: the Review's long values take a second line instead of being cut off, the keyboard reads as its name, at 1280x800 and 800x600");
     Ok(())
 }
 
@@ -91,10 +93,17 @@ fn review(width: u32, height: u32, zoneinfo: &std::path::Path) -> Result<Install
             .collect();
         ModelRc::new(VecModel::from(found))
     });
-    ui.on_zone_display(|zone| match cities::label_for(ZONE_TAB, COUNTRIES, &zone) {
-        Some(label) => format!("{label} \u{b7} 16:05").into(),
-        None => format!("{zone} \u{b7} 16:05").into(),
+    ui.on_zone_display(|zone, chosen_as| {
+        *LAST_DISPLAY.lock().unwrap() = (zone.to_string(), chosen_as.to_string());
+        let name = if chosen_as.is_empty() {
+            cities::label_for(ZONE_TAB, COUNTRIES, &zone).unwrap_or_else(|| zone.to_string())
+        } else {
+            chosen_as.to_string()
+        };
+        format!("{name} \u{b7} 16:05").into()
     });
+    ui.on_layout_short(|label| rules::layout_short(&label).into());
+    ui.set_selected_disk("sda".into());
     ui.on_is_macos_disk(|d, l| rules::disk_in_list(&d, &l));
     let layouts: Vec<KeyboardChoice> = rules::layout_choices("us")
         .into_iter()
@@ -106,6 +115,9 @@ fn review(width: u32, height: u32, zoneinfo: &std::path::Path) -> Result<Install
     ui.show()?;
     Ok(ui)
 }
+
+/// The last (zone, words chosen by) the row asked to have said: what the row would read.
+static LAST_DISPLAY: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
 
 struct Shots<'a> {
     window: &'a MinimalSoftwareWindow,
@@ -190,8 +202,10 @@ fn city_field(
     assert_eq!(ui.get_timezone_query(), "", "{at}: the field is empty, not holding \"UTC\"");
     assert_eq!(ui.get_timezone_matches(), 0, "{at}: nothing is listed for nothing typed");
     let opened = shots.save("city-open")?;
+    // Only the question is amber (it stays until a place is taken or Yes is pressed): nothing
+    // new is, so nothing is complained about while the field is empty.
     assert!(
-        crate::installer_timezone_tests::amber_pixels(&opened, width).is_empty(),
+        crate::installer_timezone_tests::amber_pixels(&opened, width).len() <= amber.len(),
         "{at}: nothing is complained about while the field is empty"
     );
     assert_eq!(ui.get_timezone(), "UTC", "{at}: opening changes nothing");
@@ -204,7 +218,7 @@ fn city_field(
     assert_eq!(ui.get_timezone(), "UTC", "{at}: nothing is taken until Enter");
     let typing = shots.save("city-typing")?;
     assert!(
-        crate::installer_timezone_tests::amber_pixels(&typing, width).is_empty(),
+        crate::installer_timezone_tests::amber_pixels(&typing, width).len() <= amber.len(),
         "{at}: nothing is complained about while typing"
     );
     shots.press(Key::UpArrow);
@@ -280,6 +294,126 @@ fn city_field(
     Ok(())
 }
 
+/// What typing a place and then moving on does with it (the review of #1992): a place marked in
+/// the open field is taken by Install, by Back and by Tab, never dropped; text that finds nothing
+/// keeps Install off; Escape leaves the question where it was; the place said is the place chosen.
+fn typed_text_is_never_lost(
+    window: &MinimalSoftwareWindow,
+    output: &str,
+    width: u32,
+    height: u32,
+    zoneinfo: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let at = format!("{width}x{height}");
+    let shots = Shots { window, output, width, height };
+    window.set_size(slint::PhysicalSize::new(width, height));
+    let forward_x = width as f32 / 2.0 + 86.0;
+    let back_x = width as f32 / 2.0 - 86.0;
+    // Points up a column from the bottom, as a person finds a button, until `done`.
+    let press_up = |x: f32, done: &dyn Fn() -> bool| -> bool {
+        let mut y = height as f32 - 6.0;
+        while y > 0.0 {
+            click(window, x, y);
+            shots.draw();
+            if done() {
+                return true;
+            }
+            y -= 6.0;
+        }
+        false
+    };
+    // A fresh Review with the field open and `typed` in it.
+    let typed = |text: &str| -> Result<(InstallerProbe, f32), Box<dyn std::error::Error>> {
+        let ui = review(width, height, zoneinfo)?;
+        let first = shots.draw();
+        let amber = crate::installer_timezone_tests::amber_pixels(&first, width);
+        let row_y = amber.iter().map(|p| p.1).min().unwrap() as f32 + 7.0;
+        for dx in [0.0, -10.0, 8.0] {
+            click(window, width as f32 / 2.0 + 190.0 + dx, row_y);
+            shots.draw();
+            if ui.get_timezone_editing() {
+                break;
+            }
+        }
+        assert!(ui.get_timezone_editing(), "{at}: Change opens the field");
+        shots.type_text(text);
+        Ok((ui, amber.len() as f32))
+    };
+
+    // Install with the field open and Chicago marked installs on Chicago.
+    let (ui, _) = typed("Chicago")?;
+    assert_eq!(ui.get_timezone_first_match(), "Chicago, United States");
+    assert!(ui.get_can_install(), "{at}: a marked place does not stop Install");
+    assert!(press_up(forward_x, &|| ui.get_step() == 4), "{at}: Install can be pressed with the field open");
+    assert!(
+        ui.get_installed_with().contains("|America/Chicago|"),
+        "{at}: Install took the marked place, not UTC: {}",
+        ui.get_installed_with()
+    );
+    ui.hide()?;
+
+    // Back takes it too, and the Review remembers it.
+    let (ui, _) = typed("chic")?;
+    assert!(press_up(back_x, &|| ui.get_step() == 2), "{at}: Back can be pressed with the field open");
+    assert_eq!(ui.get_timezone(), "America/Chicago", "{at}: Back took the marked place");
+    assert!(ui.get_timezone_answered(), "{at}: and that answers the question");
+    ui.hide()?;
+
+    // Tab out of the field takes it.
+    let (ui, _) = typed("chic")?;
+    shots.press(Key::Tab);
+    assert_eq!(ui.get_timezone(), "America/Chicago", "{at}: leaving the field took the marked place");
+    assert!(!ui.get_timezone_editing());
+    ui.hide()?;
+
+    // Text that finds nothing keeps Install off, and the field says why.
+    let (ui, _) = typed("zzzz")?;
+    assert!(!ui.get_can_install(), "{at}: nothing found, Install stays off");
+    let stuck = shots.save("city-stuck")?;
+    assert!(!press_up(forward_x, &|| ui.get_step() == 4), "{at}: and pressing it does nothing");
+    assert_eq!(ui.get_installed_with(), "", "{at}: nothing was installed");
+    drop(stuck);
+    shots.press(Key::Escape);
+    assert!(ui.get_can_install(), "{at}: Escape closes the field and Install is back");
+    assert_eq!(ui.get_timezone(), "UTC");
+    ui.hide()?;
+
+    // Escape does not answer the question.
+    let (ui, asking) = typed("chic")?;
+    shots.press(Key::Escape);
+    assert!(!ui.get_timezone_answered(), "{at}: Escape without taking a place leaves the question");
+    let after = shots.draw();
+    assert!(
+        crate::installer_timezone_tests::amber_pixels(&after, width).len() as f32 >= asking * 0.9,
+        "{at}: the amber question is still there"
+    );
+    ui.hide()?;
+
+    // The place said is the place chosen: Bangalore, though the zone is Kolkata's.
+    let (ui, _) = typed("bangal")?;
+    assert_eq!(ui.get_timezone_first_match(), "Bangalore, India");
+    shots.press("\n");
+    assert_eq!(ui.get_timezone(), "Asia/Kolkata");
+    shots.draw();
+    assert_eq!(
+        *LAST_DISPLAY.lock().unwrap(),
+        ("Asia/Kolkata".to_string(), "Bangalore, India".to_string()),
+        "{at}: the row says Bangalore, India, not Kolkata"
+    );
+    shots.save("city-bangalore")?;
+    // A zone set some other way is said by its own city again.
+    ui.set_timezone("Europe/Berlin".into());
+    shots.draw();
+    assert_eq!(LAST_DISPLAY.lock().unwrap().1, "", "{at}: the label belongs to the zone it was chosen for");
+    ui.hide()?;
+
+    // A state finds its zone.
+    let (ui, _) = typed("Californ")?;
+    assert_eq!(ui.get_timezone_first_match(), "California, United States");
+    ui.hide()?;
+    Ok(())
+}
+
 /// A long value takes a second line: the card grows by a line for each, where an ellipsis would
 /// have left it the height it was.
 fn nothing_cut_off(
@@ -302,16 +436,16 @@ fn nothing_cut_off(
     ui.set_keyboard("gb".into());
     let short = card(&ui);
     assert!(short > 100.0, "{at}: the card has a height ({short})");
+    // Encryption's words fit on one line, and so does the keyboard's name, the long layout included.
     ui.set_encrypt(true);
-    let encrypted = card(&ui);
-    assert!(encrypted >= short + 14.0, "{at}: Encryption's long value takes a second line ({short} -> {encrypted})");
-    ui.set_encrypt(false);
+    assert!((card(&ui) - short).abs() < 1.0, "{at}: Encryption is one line ({short} -> {})", ui.get_review_card_height());
     ui.set_keyboard("us".into());
-    let long_keyboard = card(&ui);
-    assert!(long_keyboard >= short + 14.0, "{at}: the Keyboard label takes a second line ({short} -> {long_keyboard})");
-    ui.set_encrypt(true);
+    assert!((card(&ui) - short).abs() < 1.0, "{at}: the Keyboard row says the name only ({short} -> {})", ui.get_review_card_height());
+    // A value too long for its row takes a second line, where an ellipsis would hide the rest.
+    ui.set_hostname("a-computer-name-that-is-far-too-long-for-one-line-of-the-card-sure".into());
+    let wrapped = card(&ui);
+    assert!(wrapped >= short + 14.0, "{at}: a long value takes a second line ({short} -> {wrapped})");
     shots.save("review-wrapped")?;
-    assert!(ui.get_review_card_height() >= short + 28.0, "{at}: both long rows wrap");
     ui.hide()?;
     Ok(())
 }

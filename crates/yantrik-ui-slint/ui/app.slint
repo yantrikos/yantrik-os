@@ -1408,7 +1408,8 @@ export component App inherits Window {
     pure callback installer-check-password(string, string) -> string;
     pure callback installer-check-timezone(string) -> string;
     pure callback installer-city-matches(string) -> [CityChoice];
-    pure callback installer-zone-display(string) -> string;
+    pure callback installer-zone-display(string, string) -> string;
+    pure callback installer-layout-short(string) -> string;
     pure callback installer-is-macos-disk(string, string) -> bool;
     pure callback installer-target-listed(string, string) -> bool;
     pure callback installer-layout-after([KeyboardChoice], string, int) -> string;
@@ -1798,7 +1799,8 @@ export component App inherits Window {
             check-password(password, confirm) => { return root.installer-check-password(password, confirm); }
             check-timezone(timezone) => { return root.installer-check-timezone(timezone); }
             city-matches(typed) => { return root.installer-city-matches(typed); }
-            zone-display(zone) => { return root.installer-zone-display(zone); }
+            zone-display(zone, label) => { return root.installer-zone-display(zone, label); }
+            layout-short(label) => { return root.installer-layout-short(label); }
             is-macos-disk(disk, list) => { return root.installer-is-macos-disk(disk, list); }
             target-listed(target, list) => { return root.installer-target-listed(target, list); }
             layout-after(choices, current, by) => { return root.installer-layout-after(choices, current, by); }

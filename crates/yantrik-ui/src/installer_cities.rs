@@ -171,6 +171,100 @@ const BIG_CITIES: &[(&str, &str)] = &[
     ("Abuja", "Africa/Lagos"),
     ("Canberra", "Australia/Sydney"),
     ("Gold Coast", "Australia/Brisbane"),
+    // Names that two places share: both are listed, so a list shows both and the control form
+    // asks which.
+    ("Birmingham", "America/Chicago"),
+    ("San Jose", "America/Costa_Rica"),
+    ("Valencia", "America/Caracas"),
+    ("Portland", "America/New_York"),
+    ("Cambridge", "America/New_York"),
+];
+
+/// States, and what they are in: a state in one zone finds that zone, a state in two offers both
+/// (Texas: Central, and El Paso on Mountain). The zone a state's capital keeps is first.
+const STATES: &[(&str, &[&str])] = &[
+    ("Alabama", &["America/Chicago"]),
+    ("Alaska", &["America/Anchorage"]),
+    ("Arizona", &["America/Phoenix"]),
+    ("Arkansas", &["America/Chicago"]),
+    ("California", &["America/Los_Angeles"]),
+    ("Colorado", &["America/Denver"]),
+    ("Connecticut", &["America/New_York"]),
+    ("Delaware", &["America/New_York"]),
+    ("Florida", &["America/New_York", "America/Chicago"]),
+    ("Georgia", &["America/New_York"]),
+    ("Idaho", &["America/Boise", "America/Los_Angeles"]),
+    ("Illinois", &["America/Chicago"]),
+    ("Indiana", &["America/Indiana/Indianapolis", "America/Chicago"]),
+    ("Iowa", &["America/Chicago"]),
+    ("Kansas", &["America/Chicago", "America/Denver"]),
+    ("Kentucky", &["America/Kentucky/Louisville", "America/Chicago"]),
+    ("Louisiana", &["America/Chicago"]),
+    ("Maine", &["America/New_York"]),
+    ("Maryland", &["America/New_York"]),
+    ("Massachusetts", &["America/New_York"]),
+    ("Michigan", &["America/Detroit", "America/Chicago"]),
+    ("Minnesota", &["America/Chicago"]),
+    ("Mississippi", &["America/Chicago"]),
+    ("Missouri", &["America/Chicago"]),
+    ("Montana", &["America/Denver"]),
+    ("Nebraska", &["America/Chicago", "America/Denver"]),
+    ("Nevada", &["America/Los_Angeles"]),
+    ("New Hampshire", &["America/New_York"]),
+    ("New Jersey", &["America/New_York"]),
+    ("New Mexico", &["America/Denver"]),
+    ("North Carolina", &["America/New_York"]),
+    ("North Dakota", &["America/Chicago", "America/Denver"]),
+    ("Ohio", &["America/New_York"]),
+    ("Oklahoma", &["America/Chicago"]),
+    ("Oregon", &["America/Los_Angeles", "America/Boise"]),
+    ("Pennsylvania", &["America/New_York"]),
+    ("Rhode Island", &["America/New_York"]),
+    ("South Carolina", &["America/New_York"]),
+    ("South Dakota", &["America/Chicago", "America/Denver"]),
+    ("Tennessee", &["America/Chicago", "America/New_York"]),
+    ("Texas", &["America/Chicago", "America/Denver"]),
+    ("Utah", &["America/Denver"]),
+    ("Vermont", &["America/New_York"]),
+    ("Virginia", &["America/New_York"]),
+    ("Washington State", &["America/Los_Angeles"]),
+    ("West Virginia", &["America/New_York"]),
+    ("Wisconsin", &["America/Chicago"]),
+    ("Wyoming", &["America/Denver"]),
+    // India: one zone, all of it.
+    ("Andhra Pradesh", &["Asia/Kolkata"]),
+    ("Arunachal Pradesh", &["Asia/Kolkata"]),
+    ("Assam", &["Asia/Kolkata"]),
+    ("Bihar", &["Asia/Kolkata"]),
+    ("Chhattisgarh", &["Asia/Kolkata"]),
+    ("Goa", &["Asia/Kolkata"]),
+    ("Gujarat", &["Asia/Kolkata"]),
+    ("Haryana", &["Asia/Kolkata"]),
+    ("Himachal Pradesh", &["Asia/Kolkata"]),
+    ("Jharkhand", &["Asia/Kolkata"]),
+    ("Karnataka", &["Asia/Kolkata"]),
+    ("Kerala", &["Asia/Kolkata"]),
+    ("Madhya Pradesh", &["Asia/Kolkata"]),
+    ("Maharashtra", &["Asia/Kolkata"]),
+    ("Manipur", &["Asia/Kolkata"]),
+    ("Meghalaya", &["Asia/Kolkata"]),
+    ("Mizoram", &["Asia/Kolkata"]),
+    ("Nagaland", &["Asia/Kolkata"]),
+    ("Odisha", &["Asia/Kolkata"]),
+    ("Punjab", &["Asia/Kolkata"]),
+    ("Rajasthan", &["Asia/Kolkata"]),
+    ("Sikkim", &["Asia/Kolkata"]),
+    ("Tamil Nadu", &["Asia/Kolkata"]),
+    ("Telangana", &["Asia/Kolkata"]),
+    ("Tripura", &["Asia/Kolkata"]),
+    ("Uttar Pradesh", &["Asia/Kolkata"]),
+    ("Uttarakhand", &["Asia/Kolkata"]),
+    ("West Bengal", &["Asia/Kolkata"]),
+    // Canada's biggest provinces.
+    ("Ontario", &["America/Toronto"]),
+    ("Quebec", &["America/Toronto"]),
+    ("British Columbia", &["America/Vancouver"]),
+    ("Alberta", &["America/Edmonton"]),
 ];
 
 /// Names a person types for a country that the ISO list spells differently: the whole country.
@@ -316,54 +410,108 @@ fn begins_a_word(text: &str, q: &str) -> bool {
     text.starts_with(q) || text.contains(&format!(" {q}"))
 }
 
+/// A big city or a state as the search sees it: what is typed against, what the row says, and the
+/// zone its clocks follow.
+struct Named {
+    name: String,
+    shown: String,
+    zone: &'static str,
+    /// A state: found by name, but never what a country's zones are ordered by.
+    state: bool,
+}
+
+/// The big cities and the states, in the order of their tables.
+fn named_places() -> Vec<Named> {
+    let mut out: Vec<Named> = BIG_CITIES
+        .iter()
+        .map(|(name, zone)| Named { name: (*name).into(), shown: (*name).into(), zone, state: false })
+        .collect();
+    for (state, zones) in STATES {
+        for zone in *zones {
+            // A state in two zones is said once for each, or the two rows would read the same.
+            let shown = if zones.len() > 1 {
+                format!("{state} ({} time)", zone.rsplit('/').next().unwrap_or(zone).replace('_', " "))
+            } else {
+                (*state).into()
+            };
+            out.push(Named { name: (*state).into(), shown, zone, state: true });
+        }
+    }
+    out
+}
+
+/// The matches that need the whole name: the city as typed, a big city or state as typed, a
+/// country typed whole, a zone named whole. The first tier of [`find`], and all of
+/// [`find_whole`].
+fn offer_whole(
+    o: &mut Offers,
+    all: &[Place],
+    big: &[(&Named, &Place)],
+    countries: &str,
+    typed: &str,
+    q: &str,
+) {
+    let said = |name: &str, p: &Place| format!("{name}, {}", p.country);
+    for p in all {
+        if p.key == q || p.full == q {
+            o.add(&p.zone, said(&p.city, p));
+        }
+    }
+    for (n, p) in big {
+        if fold(&n.name) == q {
+            o.add(p.zone.as_str(), said(&n.shown, p));
+        }
+    }
+    // A country typed whole ("India") is that country before it is a city that begins so
+    // (Indianapolis): nobody typing the full name of a country means a town.
+    for cc in countries_named(all, countries, q, true) {
+        offer_country(o, all, big, &cc);
+    }
+    if let Some(zone) = typed_zone(typed, q).filter(|z| !all.iter().any(|p| &p.zone == z)) {
+        o.add(&zone, zone.clone());
+    }
+}
+
+/// The two tables and the big places, read once per search.
+fn world<'a>(zone_tab: &str, countries: &str, named: &'a [Named]) -> (Vec<Place>, Vec<(&'a Named, usize)>) {
+    let all = places(zone_tab, countries);
+    // The big places that can be placed: their zone must be in the table, which says the country.
+    let big = named
+        .iter()
+        .filter_map(|n| all.iter().position(|p| p.zone == n.zone).map(|i| (n, i)))
+        .collect();
+    (all, big)
+}
+
 /// Up to [`MAX_MATCHES`] places for what was typed, best first. `exists` says whether a zone's
 /// file is on this system: a zone it does not know is never offered.
 ///
-/// Order: the city as typed (or a country typed whole), a city that begins so, a big city that begins so, a city with a word
-/// that begins so, then the country. Empty for nothing typed.
+/// Order: the city as typed (or a country typed whole), a city that begins so, a big city or
+/// state that begins so, a city with a word that begins so, then the country. Empty for nothing
+/// typed.
 pub fn find(zone_tab: &str, countries: &str, typed: &str, exists: &dyn Fn(&str) -> bool) -> Vec<City> {
     let q = fold(typed);
     if q.is_empty() {
         return Vec::new();
     }
-    let all = places(zone_tab, countries);
-    // The big cities that can be placed: their zone must be in the table, which says the country.
-    let big: Vec<(&str, &Place)> = BIG_CITIES
-        .iter()
-        .filter_map(|(name, zone)| all.iter().find(|p| p.zone == *zone).map(|p| (*name, p)))
-        .collect();
+    let named = named_places();
+    let (all, indexed) = world(zone_tab, countries, &named);
+    let big: Vec<(&Named, &Place)> = indexed.iter().map(|(n, i)| (*n, &all[*i])).collect();
     let said = |name: &str, p: &Place| format!("{name}, {}", p.country);
     let mut o = Offers { found: Vec::new(), exists };
 
-    // 1. The city exactly (or the whole zone name), then a zone named whole that is in no table.
-    for p in &all {
-        if p.key == q || p.full == q {
-            o.add(&p.zone, said(&p.city, p));
-        }
-    }
-    for (name, p) in &big {
-        if fold(name) == q {
-            o.add(&p.zone, said(name, p));
-        }
-    }
-    // A country typed whole ("India") is that country before it is a city that begins so
-    // (Indianapolis): nobody typing the full name of a country means a town.
-    for cc in countries_named(&all, countries, &q, true) {
-        offer_country(&mut o, &all, &big, &cc);
-    }
-    if let Some(zone) = typed_zone(typed, &q).filter(|z| !all.iter().any(|p| &p.zone == z)) {
-        o.add(&zone, zone.clone());
-    }
+    // 1. The whole name.
+    offer_whole(&mut o, &all, &big, countries, typed, &q);
     // 2. A city that begins so. A `/` typed means the whole zone name is being typed.
     for p in &all {
         if p.key.starts_with(&q) || (q.contains('/') && p.full.starts_with(&q)) {
             o.add(&p.zone, said(&p.city, p));
         }
     }
-    // 3. A big city that begins so.
-    for (name, p) in &big {
-        if fold(name).starts_with(&q) {
-            o.add(&p.zone, said(name, p));
+    // 3. A big city or a state that begins so.
+    for (n, p) in &big {
+        if fold(&n.name).starts_with(&q) {
+            o.add(&p.zone, said(&n.shown, p));
         }
     }
     // 4. A city, then a big city, with a word that begins so: "york" for New York.
@@ -372,9 +520,9 @@ pub fn find(zone_tab: &str, countries: &str, typed: &str, exists: &dyn Fn(&str) 
             o.add(&p.zone, said(&p.city, p));
         }
     }
-    for (name, p) in &big {
-        if begins_a_word(&fold(name), &q) {
-            o.add(&p.zone, said(name, p));
+    for (n, p) in &big {
+        if begins_a_word(&fold(&n.name), &q) {
+            o.add(&p.zone, said(&n.shown, p));
         }
     }
     // 5. A country: its zones, the ones with a big city of theirs first.
@@ -384,12 +532,46 @@ pub fn find(zone_tab: &str, countries: &str, typed: &str, exists: &dyn Fn(&str) 
     o.found
 }
 
+/// Only what a whole name says: for a caller with nobody to pick from a list, where a beginning
+/// ("chic") would be a guess. A name shared by two places gives both.
+pub fn find_whole(zone_tab: &str, countries: &str, typed: &str, exists: &dyn Fn(&str) -> bool) -> Vec<City> {
+    let q = fold(typed);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let named = named_places();
+    let (all, indexed) = world(zone_tab, countries, &named);
+    let big: Vec<(&Named, &Place)> = indexed.iter().map(|(n, i)| (*n, &all[*i])).collect();
+    let mut o = Offers { found: Vec::new(), exists };
+    offer_whole(&mut o, &all, &big, countries, typed, &q);
+    o.found
+}
+
+/// The zone the control surface keeps for what an agent typed, or why not, in words for the
+/// agent. An IANA name as before (`America/Chicago`, `UTC`); else a whole city, state or country
+/// that is one zone ("Chicago", "India"). Never a beginning, never an abbreviation: `EST` is a
+/// fixed offset that is wrong half the year, and `IST` is three countries'.
+pub fn control_zone(zone_tab: &str, countries: &str, typed: &str, exists: &dyn Fn(&str) -> bool) -> Result<String, String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Err("Choose a timezone, e.g. Europe/Berlin".into());
+    }
+    if let Some(zone) = typed_zone(t, &fold(t)).filter(|z| exists(z)) {
+        return Ok(zone);
+    }
+    let found = find_whole(zone_tab, countries, t, exists);
+    match sole_zone(&found) {
+        Some(zone) => Ok(zone.to_string()),
+        None => Err(ambiguity(t, &found)),
+    }
+}
+
 /// A country's zones, the ones with a big city of theirs first: a person typing "United States"
-/// meets New York before Adak.
-fn offer_country(o: &mut Offers, all: &[Place], big: &[(&str, &Place)], cc: &str) {
+/// meets New York before Adak. (States do not set the order.)
+fn offer_country(o: &mut Offers, all: &[Place], big: &[(&Named, &Place)], cc: &str) {
     let mut zones: Vec<&Place> = Vec::new();
-    for (_, p) in big {
-        if p.cc == cc && !zones.iter().any(|z| z.zone == p.zone) {
+    for (n, p) in big {
+        if !n.state && p.cc == cc && !zones.iter().any(|z| z.zone == p.zone) {
             zones.push(p);
         }
     }
@@ -471,6 +653,12 @@ pub fn find_on_system(typed: &str) -> Vec<City> {
     find(zone_tab, countries, typed, &system_has)
 }
 
+/// [`control_zone`] against this system's own tables and zone files.
+pub fn control_zone_on_system(typed: &str) -> Result<String, String> {
+    let (zone_tab, countries) = system_tables();
+    control_zone(zone_tab, countries, typed, &system_has)
+}
+
 /// The time now in a zone, 24-hour (`16:05`): the one place that asks the system's clock, and only
 /// with `date`, so nothing here needs a time library. `None` for a zone with no file.
 fn clock_in(zone: &str) -> Option<String> {
@@ -485,12 +673,17 @@ fn clock_in(zone: &str) -> Option<String> {
 
 /// What the Review row shows for a zone: `Chicago, United States · 16:05`, or the zone's own name
 /// when the tables do not know it (`UTC · 16:05`). Empty for no zone.
-pub fn describe_on_system(zone: &str) -> String {
+pub fn describe_on_system(zone: &str, chosen_as: &str) -> String {
     if zone.is_empty() {
         return String::new();
     }
     let (zone_tab, countries) = system_tables();
-    let name = label_for(zone_tab, countries, zone).unwrap_or_else(|| zone.to_string());
+    // The words the person chose by ("Bangalore, India") beat the zone's own city (Kolkata).
+    let name = if chosen_as.is_empty() {
+        label_for(zone_tab, countries, zone).unwrap_or_else(|| zone.to_string())
+    } else {
+        chosen_as.to_string()
+    };
     match clock_in(zone) {
         Some(time) => format!("{name} \u{b7} {time}"),
         None => name,
@@ -500,7 +693,7 @@ pub fn describe_on_system(zone: &str) -> String {
 /// Why a typed text is no single zone, in words for an agent: the places it could be.
 pub fn ambiguity(typed: &str, matches: &[City]) -> String {
     if matches.is_empty() {
-        return format!("`{typed}` is not a timezone or a city this system knows; try Region/City, e.g. Europe/Berlin");
+        return format!("`{typed}` is not a timezone this system knows; give Region/City (Europe/Berlin), or a whole city, state or country name (Chicago, Karnataka, India)");
     }
     let named: Vec<String> = matches.iter().map(|m| format!("{} ({})", m.zone, m.label)).collect();
     format!("`{typed}` could be more than one place; say which as Region/City: {}", named.join(", "))
@@ -526,6 +719,7 @@ CA\t+5333-11328\tAmerica/Edmonton\tMountain - AB
 CA\t+4906-12307\tAmerica/Vancouver\tPacific - BC
 CH\t+4723+00832\tEurope/Zurich
 CN\t+3114+12128\tAsia/Shanghai\tBeijing Time
+CR\t+0956-08405\tAmerica/Costa_Rica
 DE\t+5230+01322\tEurope/Berlin\tmost of Germany
 DE\t+4742+00841\tEurope/Busingen\tBuesingen
 EG\t+3003+03115\tAfrica/Cairo
@@ -564,6 +758,7 @@ US\t+332654-1120424\tAmerica/Phoenix\tMST - AZ (except Navajo)
 US\t+340308-1181434\tAmerica/Los_Angeles\tPacific
 US\t+611305-1495401\tAmerica/Anchorage\tAlaska (most areas)
 US\t+211825-1575130\tPacific/Honolulu\tHawaii
+VE\t+1030-06656\tAmerica/Caracas
 VN\t+1045+10640\tAsia/Ho_Chi_Minh
 ZA\t-2615+02800\tAfrica/Johannesburg
 ";
@@ -578,6 +773,7 @@ BR\tBrazil
 CA\tCanada
 CH\tSwitzerland
 CN\tChina
+CR\tCosta Rica
 DE\tGermany
 EG\tEgypt
 ES\tSpain
@@ -606,6 +802,7 @@ SG\tSingapore
 TR\tTurkey
 UA\tUkraine
 US\tUnited States
+VE\tVenezuela
 VN\tVietnam
 ZA\tSouth Africa
 ";
@@ -753,7 +950,7 @@ ZA\tSouth Africa
 
     #[test]
     fn a_country_offers_all_its_zones_the_big_ones_first() {
-        assert_eq!(zones("India"), ["Asia/Kolkata", "America/Indiana/Indianapolis"], "the country, then the town that begins so");
+        assert_eq!(zones("India")[..2], ["Asia/Kolkata", "America/Indiana/Indianapolis"], "the country, then the town that begins so");
         assert_eq!(zones("Germany"), ["Europe/Berlin", "Europe/Busingen"]);
         let us = zones("United States");
         assert_eq!(us.len(), MAX_MATCHES);
@@ -824,12 +1021,94 @@ ZA\tSouth Africa
             assert!(!name.is_empty() && name.trim() == *name, "{name:?}");
             assert!(zone.contains('/'), "{name}: {zone}");
         }
-        let mut seen: Vec<String> = BIG_CITIES.iter().map(|(n, _)| fold(n)).collect();
+        // A name may be listed for two zones (Birmingham, England and Alabama), never twice for one.
+        let mut seen: Vec<String> = BIG_CITIES.iter().map(|(n, z)| format!("{}|{z}", fold(n))).collect();
         seen.sort();
         let before = seen.len();
         seen.dedup();
         assert_eq!(before, seen.len(), "a city listed twice");
     }
+
+    #[test]
+    fn states_find_their_zone() {
+        let one = |typed: &str| find(ZONE_TAB, COUNTRIES, typed, &all_exist);
+        let got = one("California");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0].zone.as_str(), got[0].label.as_str()), ("America/Los_Angeles", "California, United States"));
+        assert_eq!(one("calif")[0].zone, "America/Los_Angeles", "a beginning finds it too");
+        let got = one("Karnataka");
+        assert_eq!((got[0].zone.as_str(), got[0].label.as_str()), ("Asia/Kolkata", "Karnataka, India"));
+        assert_eq!(one("Tamil Nadu")[0].zone, "Asia/Kolkata");
+        assert_eq!(one("New York")[0].zone, "America/New_York", "the city, not the state, comes first");
+        // A state in two zones offers both, each said in words.
+        for (state, want) in [("Texas", ["America/Chicago", "America/Denver"]), ("Florida", ["America/New_York", "America/Chicago"])] {
+            let got = one(state);
+            assert_eq!(got.iter().map(|c| c.zone.as_str()).collect::<Vec<_>>(), want, "{state}: {got:?}");
+            assert_ne!(got[0].label, got[1].label, "{state}: the two rows must read differently");
+            assert!(got[0].label.starts_with(state), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn the_control_form_takes_whole_names_only() {
+        let ok = |typed: &str| control_zone(ZONE_TAB, COUNTRIES, typed, &all_exist);
+        // An IANA name, as before.
+        assert_eq!(ok("America/Chicago").as_deref(), Ok("America/Chicago"));
+        assert_eq!(ok("  Europe/Berlin ").as_deref(), Ok("Europe/Berlin"));
+        assert_eq!(ok("UTC").as_deref(), Ok("UTC"));
+        assert_eq!(ok("Etc/GMT+5").as_deref(), Ok("Etc/GMT+5"));
+        // A whole city, big city, state or country that is one zone.
+        for (typed, want) in [
+            ("Chicago", "America/Chicago"),
+            ("chicago", "America/Chicago"),
+            ("Bangalore", "Asia/Kolkata"),
+            ("Delhi", "Asia/Kolkata"),
+            ("India", "Asia/Kolkata"),
+            ("Japan", "Asia/Tokyo"),
+            ("California", "America/Los_Angeles"),
+            ("Karnataka", "Asia/Kolkata"),
+            ("Sao Paulo", "America/Sao_Paulo"),
+            ("America/chicago", "America/Chicago"),
+        ] {
+            assert_eq!(ok(typed).as_deref(), Ok(want), "{typed}");
+        }
+        // A beginning is not a name.
+        for typed in ["chic", "ber", "ind", "calif", "Kolk"] {
+            assert!(ok(typed).is_err(), "{typed}: {:?}", ok(typed));
+        }
+        // Abbreviations are refused: EST is a fixed offset, wrong half the year, and IST is three countries'.
+        for typed in ["IST", "EST", "PST", "CET", "BST", "EST5EDT"] {
+            assert!(ok(typed).is_err(), "{typed}: {:?}", ok(typed));
+        }
+        assert!(ok("").is_err());
+        assert!(ok("Mars/Base").is_err());
+    }
+
+    #[test]
+    fn the_control_form_names_the_choices_when_places_share_a_name() {
+        let err = |typed: &str| control_zone(ZONE_TAB, COUNTRIES, typed, &all_exist).unwrap_err();
+        let e = err("San Jose");
+        assert!(e.contains("America/Los_Angeles") && e.contains("America/Costa_Rica"), "{e}");
+        let e = err("Birmingham");
+        assert!(e.contains("Europe/London") && e.contains("America/Chicago"), "{e}");
+        let e = err("Valencia");
+        assert!(e.contains("Europe/Madrid") && e.contains("America/Caracas"), "{e}");
+        let e = err("Germany");
+        assert!(e.contains("Europe/Berlin") && e.contains("Europe/Busingen"), "{e}");
+        let e = err("Texas");
+        assert!(e.contains("America/Chicago") && e.contains("America/Denver"), "{e}");
+        // On the screen the list shows what it has, both places.
+        let got = zones("San Jose");
+        assert_eq!(got[..2], ["America/Los_Angeles", "America/Costa_Rica"]);
+    }
+
+    #[test]
+    fn a_country_with_one_zone_beats_the_cities_that_begin_with_it() {
+        assert_eq!(first("India").unwrap().zone, "Asia/Kolkata");
+        let whole = find_whole(ZONE_TAB, COUNTRIES, "India", &all_exist);
+        assert_eq!(whole.iter().map(|c| c.zone.as_str()).collect::<Vec<_>>(), ["Asia/Kolkata"], "no Indianapolis");
+    }
+
 
     /// On a machine with the real database: every zone the table names is in zone.tab (a typo
     /// would otherwise be a city that finds nothing), and a few real searches answer.
@@ -844,6 +1123,11 @@ ZA\tSouth Africa
         };
         for (name, zone) in BIG_CITIES {
             assert!(label_for(&tab, &iso, zone).is_some(), "{name}: {zone} is not in zone.tab");
+        }
+        for (state, zones) in STATES {
+            for zone in *zones {
+                assert!(label_for(&tab, &iso, zone).is_some(), "{state}: {zone} is not in zone.tab");
+            }
         }
         let exists = |z: &str| dir.join(z).is_file();
         let got = find(&tab, &iso, "chic", &exists);

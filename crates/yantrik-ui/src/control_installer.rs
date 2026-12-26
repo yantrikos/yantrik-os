@@ -430,9 +430,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 "Fill in one field of the installer, as if typed into it",
             )
             .arg(Param::text("field").describe(
-                "full_name, username, password, password_confirm, hostname, keyboard, timezone (an IANA name such as America/Chicago, or a city or \
-                 country when it names one place only: Chicago, Bangalore, India; what is kept \
-                 is the IANA name), disk \
+                "full_name, username, password, password_confirm, hostname, keyboard, timezone (an IANA name such as \
+                 America/Chicago, or a whole city, state or country that is one zone: Chicago, \
+                 Bangalore, California, India; not a beginning or an abbreviation such as EST; a \
+                 name two places share is refused with the choices named; what is kept is the \
+                 IANA name), disk \
                  (the disk to erase; refused while installing beside what is on a disk, which only \
                  installer_choose_target whole_disk changes), encrypt (true or false; on unless turned \
                  off). Confirming that a disk holding macOS may be erased is installer_erase_macos",
@@ -496,19 +498,14 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     }
                     "timezone" => {
                         let want = value.trim();
-                        // An IANA name, exactly as before; or, when that is no zone, a city the
-                        // row's own search finds if it finds one place only (#1989).
-                        let zone = match installer_rules::timezone_problem(want, Path::new("/usr/share/zoneinfo")) {
-                            None => want.to_string(),
-                            Some(why) => {
-                                let found = crate::installer_cities::find_on_system(want);
-                                match crate::installer_cities::sole_zone(&found) {
-                                    Some(zone) => zone.to_string(),
-                                    None if found.is_empty() => return Err(why),
-                                    None => return Err(crate::installer_cities::ambiguity(want, &found)),
-                                }
-                            }
-                        };
+                        // An IANA name as before, or a whole city, state or country that is one
+                        // zone; never a beginning or an abbreviation (installer_cities.rs).
+                        let zone = crate::installer_cities::control_zone_on_system(want)?;
+                        if let Some(why) =
+                            installer_rules::timezone_problem(&zone, Path::new("/usr/share/zoneinfo"))
+                        {
+                            return Err(why);
+                        }
                         ui.set_onboard_timezone(zone.into());
                     }
                     "disk" => {

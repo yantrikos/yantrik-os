@@ -111,7 +111,17 @@ export component TimezoneRow inherits VerticalLayout {
     in-out property <string> query;
     in-out property <int> match-count: 0;
     in-out property <string> first-label;
-    property <bool> answered: false;
+    // Answered: a zone was taken, or Yes was pressed. Opening the field does not answer it, nor
+    // does closing it again: the question stays until one of those.
+    in-out property <bool> answered: false;
+    // The words of the place chosen ("Bangalore, India"), and the zone they were chosen for: the
+    // zone alone would say Kolkata. Stale once the zone is changed some other way.
+    in-out property <string> chosen-label;
+    in-out property <string> chosen-zone;
+    // The match marked while the field is open, for the screen to take when Install or Back is
+    // pressed with the field still open: typed text is never lost without a word.
+    in-out property <string> pending-zone;
+    in-out property <string> pending-label;
     // The row Enter takes: the first until the arrows say otherwise.
     property <int> pick: 0;
     // Each bump puts focus back on Change, so Tab carries on from where the field was.
@@ -120,13 +130,24 @@ export component TimezoneRow inherits VerticalLayout {
     changed found => {
         root.match-count = root.found.length;
         root.first-label = root.found.length > 0 ? root.found[0].label : "";
+        root.mark();
     }
+    changed pick => { root.mark(); }
+    changed editing => { root.mark(); }
     spacing: Theme.sp-3;
 
+    function mark() {
+        if (root.editing && root.found.length > 0) {
+            root.pending-zone = root.found[Math.min(root.pick, root.found.length - 1)].zone;
+            root.pending-label = root.found[Math.min(root.pick, root.found.length - 1)].label;
+        } else {
+            root.pending-zone = "";
+            root.pending-label = "";
+        }
+    }
     function open() {
         root.query = "";
         root.pick = 0;
-        root.answered = true;
         root.editing = true;
     }
     function close() {
@@ -136,6 +157,9 @@ export component TimezoneRow inherits VerticalLayout {
     function take(index: int) {
         if (index >= 0 && index < root.found.length) {
             root.timezone = root.found[index].zone;
+            root.chosen-label = root.found[index].label;
+            root.chosen-zone = root.found[index].zone;
+            root.answered = true;
             root.close();
         }
     }
@@ -222,6 +246,9 @@ export component TimezoneRow inherits VerticalLayout {
                 init => { self.focus-field(); }
                 edited => { root.pick = 0; }
                 accepted => { root.take(root.pick); }
+                // Tabbing out with a match marked takes it. (Closing the field also ends its
+                // focus; by then `editing` is already false, so that takes nothing.)
+                blurred => { if (root.editing) { root.take(root.pick); } }
             }
             if root.found.length > 0 : Rectangle {
                 height: list.preferred-height;
@@ -267,7 +294,7 @@ export component TimezoneRow inherits VerticalLayout {
             }
             if root.query != "" && root.found.length == 0 : Text {
                 width: 428px;
-                text: "No city by that name. Try the nearest big one, or your country.";
+                text: "No city by that name. Try the nearest big one, or your country. Install waits until there is one.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
