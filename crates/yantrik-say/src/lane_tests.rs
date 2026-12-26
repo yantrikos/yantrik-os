@@ -589,3 +589,21 @@ fn the_kept_volume_line_is_the_last_row_of_this_conversation_and_no_other() {
     // A row of the desktop's still being written is not the kept one.
     assert!(!volume_line_is_last(Some(&kept), &[row("user", "x"), Row { streaming: true, ..line() }]));
 }
+
+/// #1989, round 2: a note that Notes could not save is not "Made". A new note is said only when Notes answers that the file holds it.
+#[test]
+fn a_made_note_is_said_only_when_it_is_saved() {
+    let new = Step { app: "notes", action: "new_note", args: serde_json::json!({ "title": "Groceries", "text": "- milk\n" }) };
+    assert!(saved(&new, &serde_json::json!({ "accepted": true, "result": { "matches_disk": true } })));
+    assert!(saved(&new, &serde_json::json!({ "matches_disk": true })));
+    for no in [serde_json::json!({ "accepted": true, "result": { "matches_disk": false } }), serde_json::json!({ "accepted": true, "result": {} }), serde_json::json!({ "accepted": true })] {
+        assert!(!saved(&new, &no), "{no}");
+    }
+    assert_eq!(
+        crate::failure::plain(&new, crate::failure::NOT_SAVED),
+        "I could not save Groceries. It is open in Notes, not yet on the disk."
+    );
+    // The older sentence for an add stays as it was.
+    let add = Step { app: "notes", action: "append", args: serde_json::json!({ "title": "Shopping", "text": "milk\n" }) };
+    assert_eq!(crate::failure::plain(&add, crate::failure::NOT_SAVED), "It is in the note, but could not be saved.");
+}

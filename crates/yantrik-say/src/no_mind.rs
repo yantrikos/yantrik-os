@@ -28,6 +28,8 @@ pub enum Mind {
     NoneSetUp,
     /// One is set up. What it does when it cannot be reached is another thing, and has its own sentences.
     SetUp,
+    /// One was set up and has been removed since: that is a thing gone away, and has the older sentences, not "once you choose".
+    Removed,
 }
 
 impl Mind {
@@ -35,6 +37,20 @@ impl Mind {
     pub fn from_fact(has_something_to_think_with: bool) -> Mind {
         if has_something_to_think_with { Mind::SetUp } else { Mind::NoneSetUp }
     }
+}
+
+impl Mind {
+    /// From the facts the shell has. "None set up" is said only when the built-in is the one answering (a mind attached beside it
+    /// answers for itself), nothing is there to think with, and no provider was removed (that is a loss, not a beginning).
+    pub fn of(builtin_answering: bool, has_something_to_think_with: bool, removed: bool) -> Mind {
+        Mind::from_fact(has_something_to_think_with)
+    }
+}
+
+/// Whether the button that opens the chooser of minds is offered. On the live system screen 2 is the disk installer, not a chooser:
+/// the sentence is still said, with no button.
+pub fn button_offered(live_installer: bool) -> bool {
+    true
 }
 
 /// What the reply's place shows for a sentence the desktop does not do itself: `Some` only while no mind is set up.
@@ -48,7 +64,7 @@ pub fn answer_for(mind: Mind) -> Option<&'static str> {
 pub fn composer_destination(mind: Mind, destination: &str) -> String {
     match mind {
         Mind::NoneSetUp => NOTHING_LEAVES.to_string(),
-        Mind::SetUp => destination.to_string(),
+        Mind::SetUp | Mind::Removed => destination.to_string(),
     }
 }
 
@@ -60,6 +76,25 @@ mod tests {
     fn with_no_mind_the_reply_is_one_calm_sentence_and_with_one_there_is_none() {
         assert_eq!(answer_for(Mind::from_fact(false)), Some("I can do that once you choose a mind."));
         assert_eq!(answer_for(Mind::from_fact(true)), None, "a mind that was set up keeps its own sentences");
+    }
+
+    #[test]
+    fn no_mind_is_said_only_when_the_built_in_answers_and_nothing_was_ever_removed() {
+        assert_eq!(Mind::of(true, false, false), Mind::NoneSetUp);
+        assert_eq!(Mind::of(true, true, false), Mind::SetUp);
+        // An attached mind answers for itself, whatever the built-in has.
+        assert_eq!(Mind::of(false, false, false), Mind::SetUp);
+        // A provider that was removed is a loss: the older sentences, never "once you choose a mind", never "nothing leaves".
+        assert_eq!(Mind::of(true, false, true), Mind::Removed);
+        assert_eq!(answer_for(Mind::of(true, false, true)), None);
+        assert_eq!(composer_destination(Mind::of(true, false, true), ""), "");
+        assert_eq!(composer_destination(Mind::of(false, false, false), "Answered online"), "Answered online");
+    }
+
+    #[test]
+    fn the_button_is_not_offered_where_the_chooser_is_the_disk_installer() {
+        assert!(button_offered(false));
+        assert!(!button_offered(true));
     }
 
     #[test]

@@ -10,24 +10,24 @@
 = Make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
 = make a note called Groceries with milk, eggs, and bread => note Groceries | milk; eggs; bread
 = Make a note called Groceries with milk, eggs and bread. => note Groceries | milk; eggs; bread
-= could you please make a note called Groceries with milk => note Groceries | milk
+- could you please make a note called Groceries with milk
 = new note called Packing with socks, shirts, charger => note Packing | socks; shirts; charger
 = new note called Ideas => note Ideas |
 = new note called Plans => note Plans |
 = new note named Plans => note Plans |
 = make a new note called Plans => note Plans |
 = new note called Porto plans => note Porto plans |
-= new note called groceries with milk and eggs => note groceries | milk and eggs
+- new note called groceries with milk and eggs
 = make a note called Plumber => note Plumber |
 = make a new note called Hello => note Hello |
 = create a note called Party with cake, candles, balloons => note Party | cake; candles; balloons
 = note: call the plumber => note call the plumber |
 = Note: call the plumber. => note call the plumber |
-= make a note called Spices with salt and pepper => note Spices | salt and pepper
+- make a note called Spices with salt and pepper
 = make a note called Spices with salt, pepper and cumin => note Spices | salt; pepper; cumin
-= make a note called Lunch with oat milk and honey => note Lunch | oat milk and honey
-= make a note called Trip to Paris with passport => note Trip to Paris | passport
-= make a note called Dana's birthday with gift => note Dana's birthday | gift
+- make a note called Lunch with oat milk and honey
+- make a note called Trip to Paris with passport
+- make a note called Dana's birthday with gift
 = make a note called Errands with 2 lemons, milk => note Errands | 2 lemons; milk
 = please make a note called Weekend plans => note Weekend plans |
 = make a note called Groceries with milk, eggs, bread, butter, cheese, ham, jam, rice, tea, salt, oil, figs => note Groceries | milk; eggs; bread; butter; cheese; ham; jam; rice; tea; salt; oil; figs
@@ -152,3 +152,50 @@ notes: Documents | Downloads | Trip | Shopping list
 - show my downloads
 reset:
 = open notes => open notes Notes
+
+# ---- round 2 of #1989 (review of 37a83a80e)
+reset:
+# One thing with no comma can be a request ("Poem with three verses"): the mind's when there is one; with none, the note is made with that one line.
+- make a note called Poem with three verses
+- make a note called Report with bullet points
+- make a note called Meeting with dana
+- could you please make a note called Groceries with milk
+- make a note called Spices with salt and pepper
+- make a note called Trip to Paris with passport
+thinks: no
+= make a note called Poem with three verses => note Poem | three verses
+= make a note called Report with bullet points => note Report | bullet points
+= could you please make a note called Groceries with milk => note Groceries | milk
+= make a note called Spices with salt and pepper => note Spices | salt and pepper
+= make a note called Trip to Paris with passport => note Trip to Paris | passport
+= make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
+thinks: yes
+= make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
+# A comma between two digits is no separator: the sentence is the mind's, with a mind or without.
+- make a note called Stock with 1,000 nails
+- make a note called Stock with 1,200
+- make a note called Stock with nails, 1,200 screws and bolts
+- make a note called Stock with 3,5 kg flour
+thinks: no
+- make a note called Stock with 1,000 nails
+- make a note called Stock with 1,200
+- make a note called Stock with nails, 1,200 screws and bolts
+thinks: yes
+= make a note called Errands with 2 lemons, milk => note Errands | 2 lemons; milk
+# "show the desktop" is a window gesture, not Files at a folder: a folder needs "my", "folder", "files in" or "what's in".
+- show the desktop
+- show desktop
+- show me the desktop
+- show downloads
+- show the downloads
+- show documents
+= show my desktop => folder Desktop
+= show the desktop folder => folder Desktop
+= show me the downloads folder => folder Downloads
+= show downloads folder => folder Downloads
+= show me files in documents => folder Documents
+= show files in my downloads => folder Downloads
+= show me what's in the desktop => folder Desktop
+= what's in the desktop => folder Desktop
+= what's in my desktop folder => folder Desktop
+= open documents => folder Documents

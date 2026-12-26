@@ -262,3 +262,20 @@ fn a_press_is_taken_as_typed_only_for_the_three_sentences_the_desktop_wrote() {
     let source = Source { origin: Origin::Tapped, switch_on: true, attachments: false, picked_window: false, mind_asked: false };
     assert!(!may_ask(&source, "Open Files and show me what's in Documents"), "a tapped card is still the mind's");
 }
+
+/// With no mind, a taken title says "open the note {title}" to see it; that promise is kept: the lane takes exactly that sentence
+/// with no mind, and it is a step with a road (so no button is needed: the sentence is the way).
+#[test]
+fn the_sentence_a_taken_title_offers_is_one_the_lane_takes_with_no_mind() {
+    let mut desk = Desk::new();
+    desk.thinks = false;
+    let said = match answer("make a note called Trip", &desk) {
+        Answer::Tell(text) => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(said.contains("Say \u{201c}open the note Trip\u{201d} to see it."), "{said}");
+    match answer("open the note Trip", &desk) {
+        Answer::Do { steps, .. } => assert!(steps.iter().all(|s| lane::route(s) != Road::None)),
+        other => panic!("{other:?}"),
+    }
+}

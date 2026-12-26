@@ -190,6 +190,12 @@ mod tests {
         assert_eq!(items("milk, eggs, and bread"), Some(vec!["milk".into(), "eggs".into(), "bread".into()]));
         assert_eq!(items("salt and pepper"), Some(vec!["salt and pepper".into()]));
         assert_eq!(items("milk"), Some(vec!["milk".into()]));
+        // A comma between two digits is a thousands mark, not a separator: "1,200" is a number, and the sentence is the mind's.
+        for no in ["1,200", "1,000 nails", "nails, 1,200 screws", "milk, 3,5 kg flour", "1,2,3"] {
+            assert_eq!(items(no), None, "{no}");
+        }
+        assert_eq!(items("2 lemons, milk"), Some(vec!["2 lemons".into(), "milk".into()]));
+        assert_eq!(items("milk, 2 lemons"), Some(vec!["milk".into(), "2 lemons".into()]));
         assert_eq!(items("salt, pepper and cumin").map(|v| v.len()), Some(3));
         for no in ["", "milk,", ", milk", "milk,, eggs", "Milk", "milk, Eggs", "the milk", "salt and pepper and cumin", "and milk", "milk and", "milk, eggs and bread and ham", "milk and eggs, bread and ham"] {
             assert_eq!(items(no), None, "{no}");
