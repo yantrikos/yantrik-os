@@ -69,11 +69,11 @@ export component InstallLight inherits Rectangle {
     Image {
         y: -root.shift;
         width: 100%;
-        height: parent.height + root.shift;
+        height: parent.height - self.y;
         source: InstallLightState.picture;
         image-fit: cover;
         accessible-role: none;
-        animate y, height {
+        animate y {
             duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;
             easing: Motion.glide-ease;
         }
