@@ -1565,11 +1565,11 @@ export component InstallerScreen inherits Rectangle {
                     init => { root.words-top = self.top; }
                     // The title is still on its way up through this place when the words come (#2010): they are seen when it has
                     // passed, by a clock, so that nothing about the title's place can keep them away. The buttons do not wait.
-                    property <bool> clear: !InstallLightState.on || InstallLightState.glide-ms == 0;
+                    property <bool> behind-title: InstallLightState.on && InstallLightState.glide-ms != 0;
                     Timer {
-                        interval: Motion.glide * 0.75;
-                        running: !words.clear;
-                        triggered => { words.clear = true; }
+                        interval: Motion.glide-passed;
+                        running: words.behind-title;
+                        triggered => { words.behind-title = false; }
                     }
 
                     if !InstallLightState.on : HorizontalLayout {
@@ -1578,7 +1578,7 @@ export component InstallerScreen inherits Rectangle {
                     }
 
                     advice := Text {
-                        opacity: words.clear ? 1 : 0;
+                        opacity: words.behind-title ? 0 : 1;
                         animate opacity { duration: Theme.dur-slow; }
                         text: root.media-hint;
                         wrap: word-wrap;
@@ -1587,7 +1587,7 @@ export component InstallerScreen inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     if root.install-note != "" : note := Text {
-                        opacity: words.clear ? 1 : 0;
+                        opacity: words.behind-title ? 0 : 1;
                         animate opacity { duration: Theme.dur-slow; }
                         text: root.install-note;
                         color: InstallLightState.on ? InstallLightState.ink-note : Theme.amber;
@@ -1596,7 +1596,7 @@ export component InstallerScreen inherits Rectangle {
                         wrap: word-wrap;
                     }
                     count := Text {
-                        opacity: words.clear ? 1 : 0;
+                        opacity: words.behind-title ? 0 : 1;
                         animate opacity { duration: Theme.dur-slow; }
                         text: root.restart-held || root.install-note != "" ? "Restart when you are ready."
                             : "Restarting in " + root.restart-in + " s…";
