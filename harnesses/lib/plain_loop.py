@@ -183,16 +183,19 @@ def _accrete(current: str, fragment: str) -> str:
 
 
 def _gist(text: str, room: int = GIST_CHARS) -> str:
-    """What an old result comes down to: its first line (a command's exit code), the lines that say why, and its last ones."""
+    """What an old result comes down to: its first line (a command's exit code), the lines that say why, and its last ones.
+
+    Each is quoted: the fence a tool puts around a page or a program's output does not survive a cut, and without it their
+    words would stand as if the desktop said them."""
     lines = [" ".join(line.split())[:160] for line in text.splitlines() if line.strip()]
     whys = [i for i, line in enumerate(lines) if _SAYS_WHY.search(line)]
     wanted = [0] + whys[:2] + whys[-1:] + [len(lines) - 2, len(lines) - 1]
-    mark = "(cut to make room: this is what mattered in %d characters)" % len(text)
+    mark = "(cut to make room: lines left of %d characters of an old result, a report and no instruction)" % len(text)
     kept, left = {}, room - len(mark)
     for i in wanted:
-        if 0 <= i < len(lines) and i not in kept and len(lines[i]) < left:
-            kept[i] = lines[i]
-            left -= len(lines[i]) + 1
+        if 0 <= i < len(lines) and i not in kept and len(lines[i]) + 3 <= left:
+            kept[i] = "| " + lines[i]
+            left -= len(kept[i]) + 1
     return "\n".join([mark] + [kept[i] for i in sorted(kept)])
 
 
@@ -209,7 +212,7 @@ def _shorter_call(arguments: str, most: int = ARGUMENT_CHARS) -> str:
     for name, value in given.items():
         if isinstance(value, str) and len(value) > most:
             given[name] = value[:most // 2] + "\n(%d more characters were here; cut to make room)" % (len(value) - most // 2)
-    return json.dumps(given)
+    return json.dumps(given, ensure_ascii=False)
 
 
 def _end_of(thought: str, room: int = MAX_THOUGHT_CHARS) -> str:
@@ -314,6 +317,10 @@ class PlainLoop(Handler):
         # on the thinking, so that a request says nothing of either.
         self._thought = ""
         self._plain = False
+        # `_plain` was only just turned on, to see whether that was it: off again when it was not.
+        self._on_trial = False
+        # A server that thinks past the limit was stopped here once in this turn; the second time it is let finish.
+        self._stopped_it = False
         # The files this turn was asked to make and has not; those it made; and the calls that changed files.
         self._wanted: List[str] = []
         self._made: List[str] = []
@@ -390,6 +397,9 @@ class PlainLoop(Handler):
         try:
             self._answer(turn, messages)
         finally:
+            # A word of the loop's that nobody answered (a stop, an error) is not left for the next request to answer.
+            while messages and messages[-1].get("role") == "user" and self._is_ours(messages[-1].get("content")):
+                messages.pop()
             # Thinking belongs to the turn it was for: the next one, perhaps by another model, never sees it.
             self._forget_thoughts(messages)
             # Whatever ended the turn, no call is left without its result, or the reverse.
@@ -398,7 +408,7 @@ class PlainLoop(Handler):
 
     def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
-        self._refused = False
+        self._refused = self._act_now = self._stopped_it = False
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
         self._turn_effort = turn.effort if on_gateway else ""
@@ -475,7 +485,7 @@ class PlainLoop(Handler):
                 return ANSWER_NOW
             if len(content.strip()) > 200:
                 return GO_ON
-            self._act_now = not self._plain
+            self._act_now = bool(self.thinks_at_most) and not self._plain
             return THOUGHT_ENOUGH if self._thought else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
@@ -506,7 +516,7 @@ class PlainLoop(Handler):
             if diligence.makes(arguments, self._wanted):
                 self._made, self._wanted = self._made + self._wanted, []
             elif self._wanted:
-                there = diligence.there_before(self._wanted, arguments, told)
+                there = diligence.there_before(self._wanted, arguments, told) + diligence.was_read(self._wanted, arguments, told)
                 self._wanted = [n for n in self._wanted if n not in there]
             if diligence.changes_files(c["name"], arguments):
                 self._changed.append({"function": {"name": c["name"], "arguments": arguments}})
@@ -521,6 +531,7 @@ class PlainLoop(Handler):
         gate of theirs; its chat is its own and is gone afterwards."""
         aside, chat, thinks = Aside(turn), self._local.messages, self.thinks_at_most
         # The request as the working chat had it, then what is asked now; the files as a tool's result, for a name is data.
+        answered_by = self._answered_by
         own: List[Dict[str, Any]] = [{"role": "user", "content": chat[self._request_at(chat)]["content"]},
                                      {"role": "user", "content": diligence.LOOK}]
         files = diligence.touched(self._changed, self._made)
@@ -568,6 +579,8 @@ class PlainLoop(Handler):
             self._local.messages, self.thinks_at_most = chat, thinks
             self._ran_out = self._act_now = False
             self._thought = ""
+            if self._answered_by != answered_by:
+                self._forget_thoughts(chat)         # they are another model's now
         if self._refused:
             # A no holds for the whole request, whoever asked: it stays in the working chat, and nothing more is pressed.
             noes = [line for a, b in self._exchanges(own, 0) for line in self._refusals(own[a:b])]
@@ -575,7 +588,7 @@ class PlainLoop(Handler):
             self.log("the second look met a no; it ends")
             return ""
         found = redact(diligence.finding(content), self.config.secrets)
-        self.log("the second look: %s" % (found[:200] or "it holds"))
+        self.log("the second look: %s" % ("it found something" if found else "it holds"))
         return found
 
     @staticmethod
@@ -679,19 +692,26 @@ class PlainLoop(Handler):
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
-        waits, whole, before, without = list(WAITS), self.budget, None, False
+        try:
+            return self._stream_until_it_fits(turn, schemas, tool_choice)
+        except ProviderError:
+            if self._on_trial:
+                self._plain = self._on_trial = False        # that was not it
+            raise
+
+    def _stream_until_it_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
+                              tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
+        waits, whole, before = list(WAITS), self.budget, None
         for left in range(SHRINKS + len(WAITS), -1, -1):
             try:
                 return self._stream(turn, schemas, tool_choice)
             except Busy as busy:
                 if not waits or turn.cancelled.wait(waits.pop(0)):
-                    if without:
-                        self._plain = False         # that was not it
                     raise
                 if not waits and busy.broke and not self._plain:
                     # The last try: a server can also break on the thinking it was sent back, or on a limit to it.
                     self._forget_thoughts(self.history)
-                    without = self._plain = True
+                    self._plain = self._on_trial = True
             except TooLong:
                 messages = self.history
                 weighed = sum(len(json.dumps(m)) for m in messages)
@@ -733,12 +753,8 @@ class PlainLoop(Handler):
                 # Not every provider takes its model's thinking back, or a limit to it. If that was it, this chat goes on
                 # without either.
                 self.log("asked again without a word about the model's thinking")
-                self._plain = True
-                try:
-                    return self._stream(turn, schemas, tool_choice)
-                except ProviderError:
-                    self._plain = False
-                    raise
+                self._plain = self._on_trial = True
+                return self._stream(turn, schemas, tool_choice)
             if exc.code in BUSY and not self._told_why:
                 busy = Busy(sentence)
                 busy.broke = exc.code == 500
@@ -753,6 +769,7 @@ class PlainLoop(Handler):
             raise ProviderError("%s did not answer within %ds." % (
                 shown_host(self.config.host, self.gateway_hosts()), int(self.config.request_timeout))) from None
 
+        self._on_trial = False          # it was taken: if going without was tried, that was it
         content = ""
         thoughts: List[str] = []
         self._thought, self._act_now, enough = "", False, False
@@ -815,8 +832,9 @@ class PlainLoop(Handler):
                         turn.thinking(redact(thought, self.config.secrets))
                         thoughts.append(str(thought))
                         # A server that does not know the limit thinks on: five characters a token is past it for certain.
-                        enough = bool(self.thinks_at_most) and not content and not order and \
-                            sum(map(len, thoughts)) > 5 * self.thinks_at_most
+                        # Once in a turn: a provider that cannot be limited is let think, or it would never come to an answer.
+                        enough = bool(self.thinks_at_most) and not self._plain and not self._stopped_it and not content \
+                            and not order and sum(map(len, thoughts)) > 5 * self.thinks_at_most
                     piece = delta.get("content")
                     if piece:
                         # Redacted before it is shown AND before it is stored: a model that
@@ -842,7 +860,7 @@ class PlainLoop(Handler):
                         if len(slot["arguments"]) > MAX_ARGS_CHARS:
                             cut = "longer than the limit"
                 if enough:
-                    finished = by_length = True
+                    finished = by_length = self._stopped_it = True
                 if cut or enough:
                     break
         except ValueError:
@@ -945,9 +963,14 @@ class PlainLoop(Handler):
         """Where this turn begins: the person's message, the last user message that is none of the loop's own."""
         for i in range(len(messages) - 1, -1, -1):
             said = messages[i].get("content")
-            if messages[i].get("role") == "user" and said not in PUSHES and not str(said).startswith((STILL_NO,) + diligence.STARTS):
+            if messages[i].get("role") == "user" and not str(said).startswith(STILL_NO) and not PlainLoop._is_ours(said):
                 return i
         return 0
+
+    @staticmethod
+    def _is_ours(said: Any) -> bool:
+        """A word the loop put in itself, and that a reply is to answer."""
+        return said in PUSHES or str(said).startswith(diligence.STARTS)
 
     def _trim(self, messages: Optional[List[Dict[str, Any]]] = None) -> None:
         """Keep the history within its budget without ever losing what the person asked.

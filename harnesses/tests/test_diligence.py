@@ -1,6 +1,7 @@
 """Something whole early, nothing called done that was not tried, and a second look (#1956): `lib/diligence.py` and its place in the loop."""
 
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -47,6 +48,37 @@ class Rules(unittest.TestCase):
                 ("Create the page from https://example.org/a/b.html please", []),
                 ("Write to me at torch.distributed.P2POp", [])):
             self.assertEqual(diligence.asked_files(text), files, text)
+
+    def test_a_question_about_a_file_is_no_order_to_write_it(self):
+        for text in ("Is there a file named todo.md?", "Is the stored config.json valid?", "Find the file called report.pdf and tell me its size",
+                     "Show me the output of run.sh", "Delete the file called old.txt", "What does main.py do?", "Can you check whether the created log.txt is empty?",
+                     "Rename notes.txt so that it is called plan.txt", "Does the build of app.js work", "Tell me why the generated index.html is blank",
+                     "My script is called sync.py. It fails.", "The installer put a file called setup.log on the desktop. Is that right?"):
+            self.assertEqual(diligence.asked_files(text), [], text)
+
+    def test_an_order_is_one_in_any_place_of_its_sentence(self):
+        for text, name in (("Convert the sheet and save it as out.csv", "out.csv"), ("The result should be written to /srv/out.json.", "/srv/out.json"),
+                           ("Put the function in a file called `/app/run.py` so that it can be imported.", "/app/run.py"),
+                           ("Look at the logs. Then write a summary to summary.md", "summary.md"), ("Install it to /usr/local/bin/pmars", "/usr/local/bin/pmars")):
+            self.assertEqual(diligence.asked_files(text), [name], text)
+
+    def test_a_file_a_command_has_read_is_there(self):
+        self.assertEqual(diligence.was_read(["config.json"], '{"command": "cat config.json"}', "exit code 0 after 0.1 s\n\n{}"), ["config.json"])
+        self.assertEqual(diligence.was_read(["config.json"], '{"command": "cat config.json"}', "exit code 1 after 0.1 s\n\ncat: config.json: No such file or directory"), [])
+
+    def test_words_that_leave_it_to_the_person(self):
+        for words in ("Let me know which folder to use.", "Please tell me the name of the file.", "I need the password to go on.", "Please provide the path.",
+                      "Say yes to continue.", "Which of them should I take?", "Shall I go on"):
+            self.assertTrue(diligence.waits(words), words)
+        for words in ("Done. All tests pass.", "It is saved. Let me know if you want more.", "The file is written and I tried it twice."):
+            self.assertFalse(diligence.waits(words), words)
+
+    def test_a_long_paste_does_not_hold_it_up(self):
+        began = time.monotonic()
+        for junk in ("0123456789abcdef" * 12_500, "a" * 200_000, "word " * 40_000, "a.b" * 60_000, "/x" * 90_000):
+            diligence.asked_files("Write out.txt from this: " + junk)
+            diligence.says_untried(junk), diligence.waits(junk), diligence.makes(junk, ["a.txt"]), diligence.changes_files("run_command", junk)
+        self.assertLess(time.monotonic() - began, 3)
 
     def test_what_was_there_before_is_not_what_is_asked_for(self):
         listing = "exit code 0\n-rw-r--r-- 1 root root 48 Oct 28 image.ppm\n-rwxr-xr-x 1 root root 21 Oct 28 orig*\n"
@@ -256,6 +288,19 @@ class InTheLoop(unittest.TestCase):
             loop.answer(recording_turn(request)[0])
             self.assertEqual(len(opener.requests), 10, request)
         self.assertEqual(diligence.asked_files("Write a note about example.com"), [])
+
+    def test_a_question_about_their_file_gets_its_answer_and_no_more(self):
+        for request in ("Is there a file named todo.md?", "Is the stored config.json valid?", "Find the file called report.pdf and tell me its size"):
+            opener, _, loop = self.make(self.looks(1) + [text_frames("Yes, it is.")])
+            loop.answer(recording_turn(request)[0])
+            self.assertEqual(len(opener.requests), 2, request)
+
+    def test_the_file_s_words_are_in_no_log(self):
+        lines = []
+        opener, hands, loop = self.make(self.work() + [text_frames("FAILS their diary says 'secret plans'"), text_frames("Mended."), text_frames("HOLDS")], kind=self.Twice)
+        loop._log = lines.append
+        loop.answer(recording_turn("Write /app/a.py")[0])
+        self.assertNotIn("secret plans", " ".join(lines))
 
     def test_a_write_that_failed_is_no_write(self):
         class Failing(Hands):
