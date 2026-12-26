@@ -66,10 +66,29 @@ class Rule(unittest.TestCase):
         self.assertEqual(verdicts([[RUN]] * 40, seconds=6).index("end"), 30)
 
     def test_what_had_to_leave_the_chat_may_be_read_again(self):
-        c = Circles()
-        c.step([], [LS], 0.1)
-        for _ in range(20):
-            self.assertEqual(c.step([(LS[0], LS[1], "(cut to make room: lines left of 9000 characters)")], [LS], 0.1), "")
+        cut, c = [(LS[0], LS[1], "(cut to make room: lines left of 9000 characters)")], Circles()
+        seen = [c.step(cut, [LS], 0.1) for _ in range(13)]
+        self.assertEqual(c.steps, 11, "the second time is work, from the third on it is a circle")
+        self.assertEqual((seen.index("say"), seen.index("end")), (circles.SAY_AT + 1, circles.END_AT + 1))
+
+    def test_round_and_round_over_more_than_the_chat_holds(self):
+        pages, c = [("read_page", '{"p": %d}' % i, "page %d" % i) for i in range(14)], Circles()
+        said = [c.step([], [pages[i % 14]], 0.1) for i in range(60)]
+        self.assertEqual(said.index("end"), 28 + circles.END_AT - 1, "in the third round")
+
+    def test_a_note_of_the_desktops_before_the_command_hides_nothing(self):
+        note = "Nobody was asked about this. The person can read it later.\n\n"
+        for how in ("exit code 1 after %.1f s, in /app.", "ended by SIGSEGV after %.1f s, in /app.", "The command finished: exit code 1, after %.1f s."):
+            steps = [[("run_command", '{"command": "./t"}', note + how % (0.4 + i / 10) + "\n\nboom")] for i in range(12)]
+            self.assertEqual(rows(steps)[-1], 11, how)
+        runs_on = ("run_command", "{}", note + "still running after 10 s (job a1).")
+        self.assertEqual(rows([[runs_on]] * 5), [0] * 5)
+
+    def test_what_is_a_wait(self):
+        for command, waits in (("sleep 10; ls", True), ("cd /app && sleep 5", True), ("until test -f x; do sleep 1; done", True), ("python3 -c 'import time; time.sleep(9)'", True),
+                               ("timeout 30 ./test", False), ("grep -r wait /usr", False), ("cat sleep.txt", False)):
+            steps = [[("run_command", '{"command": "%s"}' % command, "exit code 1 after 6 s")]] * 40
+            self.assertEqual("end" in verdicts(steps, seconds=6), not waits, command)
 
     def test_deeds_on_the_desktop_are_repeated_on_purpose(self):
         key = ("os_act", '{"app": "music", "action": "louder"}', "accepted: True")
@@ -128,6 +147,14 @@ class Loop(unittest.TestCase):
         loop.answer(recording_turn("tidy")[0])
         told = [m["content"] for m in opener.requests[-1]["messages"] if str(m.get("content")).startswith(circles.TOLD)]
         self.assertEqual(told, [circles.REFUSED % circles.SAY_AT])
+
+    def test_a_no_to_something_else_is_not_what_it_goes_round_in(self):
+        opener, loop = self.make([call_frames("read_page", {"p": 0}, "n")] + [call_frames("read_page", {"p": 1}, "c%d" % i) for i in range(5)] + [text_frames("done")])
+        loop.tools.on_call = lambda name, arguments: setattr(loop.tools, "text", "a page" if arguments["p"] else "REFUSED: the person said no")
+        loop.answer(recording_turn("tidy")[0])
+        told = [m["content"] for m in opener.requests[-1]["messages"] if str(m.get("content")).startswith(circles.TOLD)]
+        self.assertEqual(told, [circles.AFTER_A_NO % circles.SAY_AT])
+        self.assertNotIn("another way", told[0])
 
     def test_a_long_piece_of_work_may_read_its_files_twice(self):
         pages = [call_frames("read_page", {"p": i % 14}, "c%d" % i) for i in range(28)]

@@ -506,7 +506,7 @@ class PlainLoop(Handler):
             seconds = time.monotonic() - began
             if circle == "say" and not turn.cancelled.is_set():
                 self.log("going round in circles, told at step %d" % (step + 1))
-                messages.append({"role": "user", "content": (circles.REFUSED if self._refused else circles.GOES_ROUND) % rounds.steps})
+                messages.append({"role": "user", "content": rounds.word(any(no_of(a) for a in rounds.answers), self._refused)})
             elif (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
                     and words < diligence.MOST_WORDS and (step + 1 >= due[0] or seconds >= due[1])):
                 words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)
