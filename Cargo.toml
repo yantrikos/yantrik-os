@@ -69,6 +69,9 @@ members = [
     "crates/yantrik-file-find",
     "crates/yantrik-say",
     "crates/yantrik-river",
+    # A trip out of the person's own calendar, notes and files: pure (#1985).
+    "crates/yantrik-trip",
+    "crates/yantrik-towns",
     "crates/yantrik-resident-wire",
     # The desktop's icons: what ~/Desktop holds, where each sits, thumbnails and the archive (#1030).
     "crates/yantrik-bench",
@@ -248,6 +251,7 @@ yantrik-file-find = { path = "crates/yantrik-file-find" }
 yantrik-say = { path = "crates/yantrik-say" }
 yantrik-resident-wire = { path = "crates/yantrik-resident-wire" }
 yantrik-river = { path = "crates/yantrik-river" }
+yantrik-trip = { path = "crates/yantrik-trip" }
 yantrik-bench = { path = "crates/yantrik-bench" }
 yantrik-install-target = { path = "crates/yantrik-install-target" }
 yantrik-manifest = { path = "crates/yantrik-manifest" }
@@ -313,6 +317,9 @@ opt-level = 3
 
 # Only optimize LLM-critical deps in dev builds (candle, tokenizers).
 # Everything else compiles at opt-level 0 for faster debug builds.
+# The trip is found in an instant from hundreds of notes (its test says how fast); a debug build of it is not slow.
+[profile.dev.package.yantrik-trip]
+opt-level = 2
 [profile.dev.package.candle-core]
 opt-level = 2
 [profile.dev.package.candle-nn]

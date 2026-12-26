@@ -6,3 +6,8 @@ description = "The day drawn as a river of light, on the processor alone"
 
 # No dependencies: a day in, pixels out.
 [dependencies]
+
+# Only for the example, which can draw the trip found in a records file.
+[dev-dependencies]
+yantrik-trip = { path = "../yantrik-trip" }
+serde_json = { workspace = true }

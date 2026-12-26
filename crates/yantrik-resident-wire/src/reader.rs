@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read};
 use yantrik_river::record::{tidy, MAX_LINE_CHARS};
 use yantrik_river::{Day, Moment};
 
+use crate::trip::{read_nothing, read_trip, NothingShown, TripShown};
 use crate::wire::{kind_of, Line};
 use crate::{MAX_KNOTS, MAX_LINE, VERSION};
 
@@ -85,6 +86,14 @@ pub enum Heard {
     Dropped(Dropped),
     /// The pipe closed: nobody will write again.
     Closed,
+    /// The shell has heard what the person typed and is looking, for look number so-and-so (#1985).
+    Looking(u64),
+    /// What was typed is a trip.
+    Trip(TripShown),
+    /// What was typed is not one the records have: a sentence, and what to open.
+    Nothing(NothingShown),
+    /// The shell has put the trip away (the lock): the picture goes home. Nothing rides on it.
+    River,
 }
 
 pub struct Reader<R: Read> {
@@ -159,8 +168,7 @@ impl<R: Read> Reader<R> {
         }
         match line.say.as_str() {
             "private" => {
-                let bare = line.calm.is_none() && line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
-                if bare {
+                if line.is_bare() {
                     self.private = true;
                     Heard::Private
                 } else {
@@ -168,14 +176,21 @@ impl<R: Read> Reader<R> {
                 }
             }
             "live" => {
-                let bare = line.calm.is_none() && line.seq.is_none() && line.now.is_none() && line.flow.is_none() && line.knots.is_none() && line.unreadable.is_none() && line.summary.is_none();
-                if bare {
+                if line.is_bare() {
                     self.private = false;
                     Heard::Live
                 } else {
                     Heard::Dropped(Dropped::Shape)
                 }
             }
+            "river" if !line.is_bare() => Heard::Dropped(Dropped::Shape),
+            "looking" if !line.is_bare_but_look() || line.look.is_none() => Heard::Dropped(Dropped::Shape),
+            "looking" if self.private => Heard::Dropped(Dropped::AfterPrivate),
+            "looking" => Heard::Looking(line.look.unwrap_or(0)),
+            "river" => Heard::River,
+            "trip" | "nothing" if self.private => Heard::Dropped(Dropped::AfterPrivate),
+            "trip" => read_trip(line).map_or_else(Heard::Dropped, Heard::Trip),
+            "nothing" => read_nothing(line).map_or_else(Heard::Dropped, Heard::Nothing),
             "day" => self.day(line),
             _ => Heard::Dropped(Dropped::Shape),
         }

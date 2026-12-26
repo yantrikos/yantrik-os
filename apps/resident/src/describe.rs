@@ -16,5 +16,6 @@ pub fn view(m: &Model) -> View {
         Link::Private => ("Resident — open, Private mode is on".to_string(), "private"),
         Link::Closed => (at("open, no longer receiving"), "closed"),
     };
-    View::new(summary).with("open", true).with("state", state).with("hour", hour)
+    // Whether a line is open or a look is out, never what was typed or found: those are the person's.
+    View::new(summary).with("open", true).with("state", state).with("hour", hour).with("asking", m.typing() || m.looking())
 }

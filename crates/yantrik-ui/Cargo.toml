@@ -31,6 +31,7 @@ yantrik-say = { workspace = true }
 # Resident (#1946): the day the shell writes into the app, and its rules.
 yantrik-river = { workspace = true }
 yantrik-resident-wire = { workspace = true }
+yantrik-trip = { workspace = true }
 yantrik-ui-slint = { path = "../yantrik-ui-slint" }
 # The desktop's icons: what ~/Desktop holds, where each sits, its thumbnail and the archive (#1030).
 yantrik-bench = { workspace = true }

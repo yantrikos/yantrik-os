@@ -9,10 +9,14 @@
 //! `host` is the shell's half (when to write, what to write, what a number means); `reader` is the app's half.
 //! Neither opens a file, a socket or a window, so every rule is tested here.
 
+pub mod files;
 pub mod host;
+pub mod lines;
 pub mod reader;
 pub mod said;
 pub mod shell;
+pub mod trip;
+pub mod worker;
 mod wire;
 
 /// A line is never longer than this (bytes, without its newline).
@@ -34,3 +38,9 @@ mod shell_tests;
 mod said_tests;
 #[cfg(test)]
 mod glue_tests;
+#[cfg(test)]
+mod trip_tests;
+#[cfg(test)]
+mod files_tests;
+#[cfg(test)]
+mod lines_tests;

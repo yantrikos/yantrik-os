@@ -11973,11 +11973,16 @@ dependencies = [
  "serde",
  "serde_json",
  "yantrik-river",
+ "yantrik-trip",
 ]
 
 [[package]]
 name = "yantrik-river"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "yantrik-trip",
+]
 
 [[package]]
 name = "yantrik-sandbox"
@@ -12220,6 +12225,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-towns"
+version = "0.1.0"
+
+[[package]]
+name = "yantrik-trip"
+version = "0.1.0"
+dependencies = [
+ "yantrik-towns",
+]
+
+[[package]]
 name = "yantrik-ui"
 version = "0.3.0"
 dependencies = [
@@ -12284,6 +12300,7 @@ dependencies = [
  "yantrik-service-sdk",
  "yantrik-shell-core",
  "yantrik-surface",
+ "yantrik-trip",
  "yantrik-ui-kit",
  "yantrik-ui-slint",
  "yantrik-version",

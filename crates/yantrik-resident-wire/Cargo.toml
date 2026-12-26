@@ -6,5 +6,6 @@ description = "Resident's one line of day: what the shell writes into the app's 
 
 [dependencies]
 yantrik-river = { path = "../yantrik-river" }
+yantrik-trip = { path = "../yantrik-trip" }
 serde = { workspace = true }
 serde_json = { workspace = true }

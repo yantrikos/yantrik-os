@@ -278,16 +278,16 @@ fn a_line_the_shell_writes_has_no_break_or_control_character_in_a_sentence_and_a
 }
 
 #[test]
-fn what_the_app_writes_is_at_most_200_characters_a_line_and_five_lines_a_second() {
+fn what_the_app_writes_is_at_most_200_characters_a_line_and_four_lines_a_second() {
     use crate::host::Outbox;
     let mut o = Outbox::new();
     assert_eq!(o.send("open 1 0\n".into(), 0).as_deref(), Some("open 1 0\n"));
     assert_eq!(o.send(format!("open 1 {}\n", "9".repeat(300)), 1), None, "too long: dropped, not cut");
-    for t in 2..5 {
+    for t in 2..4 {
         assert!(o.send("open 1 1\n".into(), t).is_some());
     }
-    assert!(o.send("open 1 2\n".into(), 5).is_some(), "the fifth in the second");
-    assert_eq!(o.send("open 1 3\n".into(), 6), None, "the sixth is dropped");
+    assert!(o.send("open 1 2\n".into(), 5).is_some(), "the fourth in the second");
+    assert_eq!(o.send("open 1 3\n".into(), 6), None, "the fifth is dropped");
     assert_eq!(o.send("open 1 3\n".into(), 999), None);
     assert!(o.send("open 1 3\n".into(), 1001).is_some(), "a second after the first, there is room again");
     assert_eq!(o.send("open 1 3\n".into(), 1001), None, "and the second is full again");

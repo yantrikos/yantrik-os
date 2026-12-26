@@ -22,6 +22,55 @@ pub(crate) struct Line {
     /// Reduce motion, as the shell has it: the app reads no file of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calm: Option<bool>,
+    // A trip, or what was found instead of one (#1985). Only the person's names, numbers and short words: no path, no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<crate::trip::PlaceLine>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub things: Option<Vec<crate::trip::ThingLine>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_places: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_things: Option<usize>,
+    /// What was found instead of a trip, said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// What the person typed (app to shell).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The number of a look: the app numbers each look it asks for and the shell says it again with everything it answers,
+    /// so that an answer for a look the person has left is never taken for the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u64>,
+}
+
+impl Line {
+    /// A line that says only what it is: nothing of a day, a trip or a word rides on it.
+    pub(crate) fn is_bare(&self) -> bool {
+        self.look.is_none() && self.is_bare_but_look()
+    }
+
+    /// A line that says only what it is and, maybe, the number of the look it is about.
+    pub(crate) fn is_bare_but_look(&self) -> bool {
+        self.calm.is_none()
+            && self.seq.is_none()
+            && self.now.is_none()
+            && self.flow.is_none()
+            && self.knots.is_none()
+            && self.unreadable.is_none()
+            && self.summary.is_none()
+            && self.name.is_none()
+            && self.sentence.is_none()
+            && self.places.is_none()
+            && self.things.is_none()
+            && self.more_places.is_none()
+            && self.more_things.is_none()
+            && self.line.is_none()
+            && self.text.is_none()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]

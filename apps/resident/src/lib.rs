@@ -25,8 +25,13 @@ mod view;
 mod model_tests;
 #[cfg(test)]
 mod app_tests;
+#[cfg(test)]
+mod scene_tests;
+#[cfg(test)]
+mod ask_tests;
 
 pub use command::Command;
+pub use labels::TripNames;
 pub use model::{Link, Model};
 
 slint::include_modules!();
