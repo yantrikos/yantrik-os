@@ -35,7 +35,8 @@ impl World for Desk {
         d(24).and_hms_opt(10, 0, 0).unwrap()
     }
     fn apps(&self) -> Option<Vec<(String, String)>> {
-        Some([("notes", "Notes"), ("calendar", "Calendar"), ("files", "Files"), ("music", "Music Player")].map(|(a, b)| (a.to_string(), b.to_string())).into())
+        // `documents` and `downloads` are apps of the real desktop, named by their ids: the folders of those names are not theirs.
+        Some([("notes", "Notes"), ("calendar", "Calendar"), ("files", "Files"), ("music", "Music Player"), ("documents", "Documents"), ("downloads", "Downloads")].map(|(a, b)| (a.to_string(), b.to_string())).into())
     }
     fn notes(&self) -> Option<Vec<String>> {
         Some(self.notes.clone())
@@ -174,7 +175,7 @@ fn only_typed_words_have_these_sentences() {
     let bar = Bar { min_avg_logprob: -0.5, max_no_speech_prob: 0.4, min_token_logprob: -2.0 };
     let sure = judge(Some(bar), Some(Confidence { avg_logprob: -0.1, no_speech_prob: 0.01, min_token_logprob: -0.3 }), &Listened::of_a_clean_hold(), "Open music.").unwrap();
     let world = || Arc::new(Desk::new());
-    for said in ["make a note called Groceries with milk, eggs and bread", "note: call the plumber", "open documents", "show my downloads", "What's on my calendar this week?"] {
+    for said in ["make a note called Groceries with milk, eggs and bread", "note: call the plumber", "show my documents", "show my downloads", "What's on my calendar this week?"] {
         assert!(!matches!(read_for(Origin::Typed, said, world(), Duration::from_secs(2)), Verdict::ToMind), "typed: {said}");
         assert_eq!(read_for(Origin::Pressed(sure), said, world(), Duration::from_secs(2)), Verdict::ToMind, "spoken: {said}");
         for origin in [Origin::Spoken, Origin::Tapped, Origin::Program, Origin::Queued] {

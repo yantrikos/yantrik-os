@@ -186,9 +186,11 @@ thinks: yes
 - show the desktop
 - show desktop
 - show me the desktop
-- show downloads
+# ... and without one of those words an app of that name is the app's, as it was.
+= show downloads => open downloads Downloads
 - show the downloads
-- show documents
+= show documents => open documents Documents
+= open downloads => open downloads Downloads
 = show my desktop => folder Desktop
 = show the desktop folder => folder Desktop
 = show me the downloads folder => folder Downloads
