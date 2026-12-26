@@ -50,9 +50,9 @@ GATEWAY_PROVIDER = "yantrik-gateway"
 # it asks this desktop's gateway and nothing else.
 DETAIL = GATEWAY_PROVIDER + ":picked"
 KEY_SHAPE = re.compile(r"ygw-[0-9a-f]{64}\Z")
-# Work with files and commands takes more steps than a question does: 40 ended a third of such tries in the middle
-# (#1956). Of those that came to a good end none took 60; past 100 it costs, and does not arrive.
-MAX_STEPS = 100
+# A net for what nothing else catches, and no measure of the work (Pranab, 26 Dec 2026): at 100 it cut off runs that were getting
+# on (#1956). A mind that goes round in circles is ended by `circles`, and the person's Stop works at any step.
+MAX_STEPS = 500
 REQUEST_TIMEOUT = 180.0
 MAX_CONVERSATIONS = 8
 # What the desktop says about the machine, as far as the message carries it.
