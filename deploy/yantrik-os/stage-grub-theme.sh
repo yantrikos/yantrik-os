@@ -108,8 +108,10 @@ if [ "${1:-}" = selftest ]; then
         || { echo "FAIL the image carries grub-ground as /etc/grub.d/06_yantrik_ground"; exit 1; }
     touch "$T/theme.txt"
     out="$(GRUB_THEME="$T/theme.txt" GRUB_TERMINAL_OUTPUT="gfxterm" sh "$HERE/grub-ground")"
-    printf '%s\n' "$out" | grep -qx "  background_color \"$ground\"" \
-        || { echo "FAIL an installed themed menu's terminal is the ground"; exit 1; }
+    # The same colour in numbers, see-through and cleared once: a hidden menu left the window black.
+    rgb="$(printf '%d,%d,%d,0' "0x$(echo "$ground" | cut -c2-3)" "0x$(echo "$ground" | cut -c4-5)" "0x$(echo "$ground" | cut -c6-7)")"
+    printf '%s\n' "$out" | grep -A1 -x "  background_color $rgb" | grep -qx "  clear" \
+        || { echo "FAIL an installed themed menu's terminal is the ground ($rgb), cleared once"; exit 1; }
     [ -z "$(GRUB_TERMINAL_OUTPUT="gfxterm serial" sh "$HERE/grub-ground")" ] \
         && [ -z "$(GRUB_THEME="$T/none.txt" GRUB_TERMINAL_OUTPUT="gfxterm" sh "$HERE/grub-ground")" ] \
         && [ -z "$(GRUB_THEME="$T/theme.txt" GRUB_TERMINAL_OUTPUT="console serial" sh "$HERE/grub-ground")" ] \

@@ -479,6 +479,7 @@ sudo chroot "$ROOTFS" groupadd -f --system yantrik-boot-unlock \
     || fail "could not make group yantrik-boot-unlock — the boot-unlock socket would not start"
 for required in usr/lib/yantrik/boot-unlock/askpass usr/lib/yantrik/boot-unlock/consume \
                 etc/initramfs-tools/hooks/yantrik-unlock etc/initramfs-tools/scripts/local-bottom/yantrik-unlock \
+                etc/initramfs-tools/scripts/init-top/00-yantrik-quiet-keys etc/initramfs-tools/scripts/panic/yantrik-quiet-keys \
                 usr/share/plymouth/themes/yantrik/yantrik.script usr/share/plymouth/themes/yantrik/emblem.png \
                 usr/sbin/plymouthd usr/lib/yantrik/boot-unlock/splash \
                 etc/systemd/system/yantrik-splash-release.service \
