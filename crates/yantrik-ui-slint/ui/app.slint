@@ -24,8 +24,8 @@ import { BootScreen, BootStage } from "boot.slint";
 // is no longer mounted.
 import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind } from "onboarding_first_run.slint";
 export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
-import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice } from "installer.slint";
-export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice }
+import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice } from "installer.slint";
+export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
 import { ProviderPresetData, ProviderPresetGroup } from "provider_presets.slint";
@@ -1404,6 +1404,9 @@ export component App inherits Window {
     pure callback installer-check-hostname(string) -> string;
     pure callback installer-check-password(string, string) -> string;
     pure callback installer-check-timezone(string) -> string;
+    pure callback installer-city-matches(string) -> [CityChoice];
+    pure callback installer-zone-display(string, string) -> string;
+    pure callback installer-layout-short(string) -> string;
     pure callback installer-is-macos-disk(string, string) -> bool;
     pure callback installer-target-listed(string, string) -> bool;
     pure callback installer-layout-after([KeyboardChoice], string, int) -> string;
@@ -1789,6 +1792,9 @@ export component App inherits Window {
             check-hostname(hostname) => { return root.installer-check-hostname(hostname); }
             check-password(password, confirm) => { return root.installer-check-password(password, confirm); }
             check-timezone(timezone) => { return root.installer-check-timezone(timezone); }
+            city-matches(typed) => { return root.installer-city-matches(typed); }
+            zone-display(zone, label) => { return root.installer-zone-display(zone, label); }
+            layout-short(label) => { return root.installer-layout-short(label); }
             is-macos-disk(disk, list) => { return root.installer-is-macos-disk(disk, list); }
             target-listed(target, list) => { return root.installer-target-listed(target, list); }
             layout-after(choices, current, by) => { return root.installer-layout-after(choices, current, by); }

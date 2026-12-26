@@ -106,6 +106,8 @@ mod control_bench;
 mod boot_unlock;
 mod installer_medium;
 mod installer_rules;
+/// A city, a big city or a country typed into the Review's timezone row (#1989).
+mod installer_cities;
 /// What the first-run screens say about a Wi-Fi chip still waiting for its driver (Mac BCM4331).
 mod wifi_note;
 mod wifi_heal;
