@@ -23,7 +23,7 @@ fn trip() -> Scene {
 }
 
 fn scenes() -> Vec<(&'static str, Scene)> {
-    vec![("river", Scene::river()), ("gathering", Scene::gathering()), ("trip", trip())]
+    vec![("river", Scene::river()), ("gathering", Scene::gathering()), ("trip", trip()), ("edges", Scene::edges())]
 }
 
 fn picture(r: &mut River, s: &Stage, t: f32) -> Vec<u8> {
@@ -309,4 +309,92 @@ fn odd_sizes_scenes_and_times_draw_without_a_fault() {
         }
         assert!(out.chunks_exact(4).all(|c| c[3] == 255));
     }
+}
+
+// ── #1985 part 2 of "say it from anywhere": the way in is one movement ──
+
+/// Where the grains of `scene` are on a picture, those that are in sight: (x, y).
+fn seen(r: &River, scene: &Scene) -> Vec<(f32, f32)> {
+    r.on_screen(&Stage::new(scene.clone()), &day(), eye(), 5.0).into_iter().flatten().map(|p| (p[0], p[1])).collect()
+}
+
+#[test]
+fn at_the_edges_the_grains_are_by_the_windows_edges_and_none_is_in_the_middle() {
+    let r = River::new(W, H, N);
+    let on = seen(&r, &Scene::edges());
+    assert!(on.len() > N * 6 / 10, "most of the light is in sight ({} of {N})", on.len());
+    let (w, h) = (W as f32, H as f32);
+    for (x, y) in &on {
+        let from_edge = x.min(w - x).min(y.min(h - y));
+        assert!(from_edge <= h * 0.12, "a grain at ({x}, {y}) is {from_edge} px from the nearest edge");
+    }
+    // Every side has some: it comes in from all round.
+    for (name, near) in [("left", on.iter().filter(|p| p.0 < w * 0.1).count()), ("right", on.iter().filter(|p| p.0 > w * 0.9).count()), ("top", on.iter().filter(|p| p.1 < h * 0.1).count()), ("bottom", on.iter().filter(|p| p.1 > h * 0.9).count())] {
+        assert!(near > 100, "{name}: {near}");
+    }
+}
+
+#[test]
+fn the_edges_are_a_scene_of_their_own_and_not_the_river_or_a_gathering() {
+    let e = Scene::edges();
+    assert!(e.is_edges() && !e.is_river() && !e.is_gathering() && e.land() == 0.0);
+    assert!(!Scene::river().is_edges() && !Scene::gathering().is_edges());
+}
+
+#[test]
+fn a_window_opened_for_a_trip_is_the_trip_in_one_movement_of_one_point_six_seconds() {
+    let mut r = River::new(W, H, N);
+    let mut s = Stage::new(Scene::edges());
+    assert!(s.arriving() && !s.moving());
+    r.go(&mut s, trip(), &day(), eye(), 5.0, 4);
+    let mut seconds = 0.0;
+    while s.moving() {
+        s.advance(0.01);
+        seconds += 0.01;
+    }
+    assert!((1.59..=1.62).contains(&seconds), "{seconds}");
+    assert!(!s.arriving(), "it has arrived");
+}
+
+#[test]
+fn if_the_answer_is_late_the_grains_gather_and_the_trip_still_comes_in_one_point_six_from_the_answer() {
+    let mut r = River::new(W, H, N);
+    let mut s = Stage::new(Scene::edges());
+    r.go(&mut s, Scene::gathering(), &day(), eye(), 5.0, 5);
+    let mut t = 5.0;
+    for _ in 0..12 {
+        s.advance(1.0 / 24.0);
+        t += 1.0 / 24.0;
+    }
+    assert!(s.moving() && s.arriving(), "still on its way in");
+    let before = r.wants(&s, &day(), eye(), t);
+    r.go(&mut s, trip(), &day(), eye(), t, 6);
+    assert!(spread(&before, &r.wants(&s, &day(), eye(), t)) < 1e-4, "the answer moves nothing at that instant");
+    let mut seconds = 0.0;
+    while s.moving() {
+        s.advance(0.01);
+        seconds += 0.01;
+    }
+    assert!((1.59..=1.62).contains(&seconds), "{seconds}");
+}
+
+#[test]
+fn the_river_is_the_river_after_a_trip_that_came_in_from_the_edges_too() {
+    let mut r = River::new(W, H, N);
+    let mut s = Stage::new(Scene::edges());
+    r.go(&mut s, trip(), &day(), eye(), 5.0, 7);
+    let mut t = 5.0;
+    while s.moving() {
+        s.advance(1.0 / 24.0);
+        t += 1.0 / 24.0;
+    }
+    r.back(&mut s, &day(), eye(), t, 8);
+    let mut seconds = 0.0;
+    while s.moving() {
+        s.advance(0.01);
+        seconds += 0.01;
+    }
+    // Back from a trip is the trip's own way (2.4 s): the quick way in is only for the way in.
+    assert!((2.3..=2.5).contains(&seconds), "{seconds}");
+    assert!(!s.arriving());
 }

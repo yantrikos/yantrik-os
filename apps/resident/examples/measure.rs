@@ -1,5 +1,6 @@
 //! `cargo run --release -p yantrik-resident --example measure`: how much of one core the picture costs while it moves
-//! (24 a second while travelling, 10 while it drifts; 1280 x 800) and while it is still. It drives the real model's drawing, with an invented day that
+//! (24 a second for the river while travelling, 10 while it drifts; a land, a trip, is drawn 20 a second while it moves and 8 while it
+//! drifts, the model's own `period_ms`; 1280 x 800), where one picture's time goes (`parts`) and while it is still. It drives the real model's drawing, with an invented day that
 //! exists only in this measurement and is never in the app.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -76,10 +77,11 @@ fn main() {
             m.heard(nothing());
             flights += 1;
         }
-        m.advance(1.0 / 24.0);
+        let period = m.period_ms().unwrap_or(1000 / 24);
+        m.advance(period as f32 / 1000.0);
         m.draw();
         std::hint::black_box(m.pixels().to_vec());
-        next += Duration::from_micros(1_000_000 / 24);
+        next += Duration::from_millis(period);
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     println!("changing shape, 24 a second: {:.1}% of one core ({} grains, {flights} asks)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0, m.grains());
@@ -114,13 +116,14 @@ fn main() {
             }
             flights += 1;
         }
-        m.advance(1.0 / 24.0);
+        let period = m.period_ms().unwrap_or(1000 / 24);
+        m.advance(period as f32 / 1000.0);
         m.draw();
         std::hint::black_box(m.pixels().to_vec());
-        next += Duration::from_micros(1_000_000 / 24);
+        next += Duration::from_millis(period);
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
-    println!("flying into the trip and back, 24 a second: {:.1}% of one core ({} grains, {flights} flights)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0, m.grains());
+    println!("flying into the trip and back, 24 a second for the river's part, 20 for the land's: {:.1}% of one core ({} grains, {flights} flights)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0, m.grains());
     while m.flying() || m.looking() {
         m.advance(0.1);
         m.draw();
@@ -136,12 +139,48 @@ fn main() {
     }
     let on_land = m.scene().land() > 0.0;
     m.idle_for(5.0);
-    run("drifting over the land, 10 a second", 10, 8, &mut m);
+    run("drifting over the land, 8 a second", 8, 8, &mut m);
     println!("(the scene is a land: {on_land}; {} names on it)", m.labels().len());
     m.key("right", false);
-    run("travelling along the trip, 24 a second", 24, 8, &mut m);
+    run("travelling along the trip, 20 a second", 20, 8, &mut m);
     m.idle_for(100.0);
     let (c0, t0) = (cpu_seconds(), Instant::now());
     std::thread::sleep(Duration::from_secs(4));
     println!("still: {:.2}% of one core (no timer, no drawing)", (cpu_seconds() - c0) / t0.elapsed().as_secs_f64() * 100.0);
+    parts();
+}
+
+/// Where one picture's time goes, 1280 by 800 with 20 000 grains, in milliseconds of one core (the picture is drawn into a kept buffer):
+/// what does not depend on the grains (the soft light at a quarter size, and developing the picture into pixels), the grains' own
+/// places, and drawing them.
+fn parts() {
+    use yantrik_river::{Eye, River, Scene, Stage, Thing, Trip};
+    let (w, h) = (1280, 800);
+    let mut flow = [0.3f32; 96];
+    flow[40] = 0.9;
+    let day = Day { now: 900.0, flow, moments: (0..12).map(|i| Moment { at: 100.0 + i as f32 * 110.0, kind: Kind::Meeting, waits: i % 4 == 0 }).collect() };
+    let trip = Trip::new(vec![1.0, 5.0, 2.0, 3.0, 1.0], vec![Thing { at: 0.2, note: true }, Thing { at: 0.5, note: false }, Thing { at: 0.7, note: true }]);
+    let (land, river) = (Stage::new(Scene::trip(trip)), Stage::new(Scene::river()));
+    let mut out = vec![0u8; w * h * 4];
+    let each = |f: &mut dyn FnMut(usize)| {
+        let (c0, n) = (cpu_seconds(), 60);
+        (0..n).for_each(|i| f(i));
+        (cpu_seconds() - c0) * 1000.0 / n as f64
+    };
+    for (what, stage) in [("land", &land), ("river", &river)] {
+        let mut fixed = River::new(w, h, 1);
+        let mut full = River::new(w, h, 20_000);
+        let eye = Eye::on(if what == "land" { 0.0 } else { 900.0 });
+        let none = each(&mut |i| fixed.draw_scene(stage, &day, eye, 4.0 + i as f32 * 0.05, &mut out));
+        let all = each(&mut |i| full.draw_scene(stage, &day, eye, 4.0 + i as f32 * 0.05, &mut out));
+        let wants = each(&mut |i| {
+            std::hint::black_box(full.wants(stage, &day, eye, 4.0 + i as f32 * 0.05));
+        });
+        println!("parts, {what}: {all:.1} ms a picture = {none:.1} that no grain changes (soft light, developing) + {:.1} for the 20 000 grains, of which {wants:.1} is working out where each is", all - none);
+    }
+    let src = vec![7u8; w * h * 4];
+    let copy = each(&mut |_| {
+        std::hint::black_box(src.to_vec());
+    });
+    println!("parts: copying the picture to the window: {copy:.2} ms");
 }

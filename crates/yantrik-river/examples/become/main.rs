@@ -1,3 +1,7 @@
+//! `become --film <folder> --records <file.json> [--say "the Bangalore trip"] [--every N] [w h grains]`: the film, sixty seconds of
+//! stills at thirty a second as PNG (`0000.png` to `1799.png`; `--every 10` writes every tenth, for a quick look): the river, the
+//! sentence typed, the light gathering, the trip, the eye travelling once along it, a paper opened and home (`yantrik_river::film`).
+//!
 //! `become <folder> [w h grains] [--records <file.json> [--say "the Bangalore trip"]]`: a still every 100 ms of the river, the
 //! light gathering, a trip, and the way back, and `sheet.ppm`, eight of them on one page.
 //!
@@ -6,6 +10,8 @@
 //! finds it, so any trip can be photographed. The file is one JSON object:
 //! `{"say": "the Bangalore trip", "today": "2027-01-01", "events": [{"title", "location", "start", "end", "all_day"}],
 //!   "notes": [{"title", "text"}], "files": [{"name", "changed"}]}` (start and end as the calendar writes them).
+mod film;
+
 use std::io::Write;
 use yantrik_river::*;
 
@@ -35,7 +41,7 @@ fn trip() -> Trip {
 }
 
 /// The trip `yantrik-trip` finds in a records file, or why there is none.
-fn from_records(path: &str, say: Option<String>) -> Result<Trip, String> {
+fn from_records(path: &str, say: Option<String>) -> Result<(Trip, yantrik_trip::Trip, String), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -54,7 +60,7 @@ fn from_records(path: &str, say: Option<String>) -> Result<Trip, String> {
             }
             // A lantern hangs over the picture's own place (`moment_at`), not on the calendar's day.
             let things = things.into_iter().map(|(place, within, note)| Thing { at: moment_at(&days, place, within), note }).collect();
-            Ok(Trip::new(days, things))
+            Ok((Trip::new(days, things), t, said))
         }
         yantrik_trip::Found::NoDates(w) => Err(w.line),
         yantrik_trip::Found::NotATrip => Err("that names no trip".into()),
@@ -70,19 +76,34 @@ fn write(path: String, w: usize, h: usize, rgba: &[u8]) {
 fn main() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let mut flag = |name: &str| a.iter().position(|x| x == name).and_then(|i| (i + 1 < a.len()).then(|| { a.remove(i); a.remove(i) }));
-    let (records, say) = (flag("--records"), flag("--say"));
+    let (records, say, film, every) = (flag("--records"), flag("--say"), flag("--film"), flag("--every"));
     let from_file = records.is_some();
-    let the_trip = match records.map(|r| from_records(&r, say)) {
-        Some(Ok(t)) => t,
+    if film.is_some() && !from_file {
+        eprintln!("--film needs --records <file.json>: the film is of the person's own trip");
+        std::process::exit(2);
+    }
+    let found = match records.map(|r| from_records(&r, say)) {
+        Some(Ok(t)) => Some(t),
         Some(Err(why)) => {
             eprintln!("no trip: {why}");
             std::process::exit(1);
         }
-        None => trip(),
+        None => None,
     };
     let n = |i: usize, d: usize| a.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let folder = a.first().cloned().unwrap_or_else(|| "out".into());
-    let (w, h, grains) = (n(1, 1280), n(2, 800), n(3, 20_000));
+    // With `--film` the folder is the film's, and what follows it is the size.
+    let (folder, at) = match &film {
+        Some(f) => (f.clone(), 0),
+        None => (a.first().cloned().unwrap_or_else(|| "out".into()), 1),
+    };
+    let (w, h, grains) = (n(at, 1280), n(at + 1, 800), n(at + 2, 20_000));
+    if let (Some(_), Some((picture, found, said))) = (&film, &found) {
+        let every = every.and_then(|e| e.parse().ok()).filter(|e| *e > 0).unwrap_or(1);
+        let material = film::Material { said: said.clone(), found: found.clone(), picture: picture.clone() };
+        film::run(&folder, &material, &day(), (w, h, grains), every);
+        return;
+    }
+    let the_trip = found.map_or_else(trip, |(picture, _, _)| picture);
     std::fs::create_dir_all(&folder).unwrap();
     let (day, mut eye) = (day(), Eye::on(900.0));
     let mut river = River::new(w, h, grains);

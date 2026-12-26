@@ -11980,6 +11980,8 @@ dependencies = [
 name = "yantrik-river"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
+ "png",
  "serde_json",
  "yantrik-trip",
 ]
@@ -11997,6 +11999,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde_json",
+ "yantrik-trip",
 ]
 
 [[package]]

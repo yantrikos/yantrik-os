@@ -73,6 +73,9 @@ pub fn labels(day: &Day, names: &[String], size: (usize, usize), eye: Eye) -> Ve
 
 /// At most this many names are on a land.
 pub const MOST_ON_A_LAND: usize = 14;
+/// A place that is out of the picture keeps its name, at the picture's edge, while its light still reaches in: this many times its
+/// own size beyond the edge.
+pub const SPILL: f32 = 2.5;
 /// A name stands this far (a fraction of the picture's height) under its city, and a lantern's to the right of it.
 const GAP: f32 = 0.012;
 
@@ -118,8 +121,15 @@ pub fn trip_labels(trip: &Trip, names: &TripNames, size: (usize, usize), eye: Ey
             (spot.x / w + 0.012 + half, spot.y / h - tall * 0.35)
         };
         let top = top.min(1.0 - tall);
+        // Out of the picture a place keeps its name, moved in to the edge, until its light is out; and no name is cut: one that would
+        // cross the window's edge is moved in.
+        let outside = (-spot.x).max(spot.x - w).max(0.0);
+        if half > 0.5 || outside > spot.size * SPILL || spot.y < 0.0 || spot.y > h {
+            continue;
+        }
+        let x = x.clamp(half, 1.0 - half);
         let b = (x - half, top, x + half, top + tall);
-        if b.0 < 0.0 || b.2 > 1.0 || b.1 < 0.0 || spot.x < 0.0 || spot.x > w || spot.y < 0.0 || spot.y > h || boxes.iter().any(|o| b.0 < o.2 && o.0 < b.2 && b.1 < o.3 && o.1 < b.3) {
+        if b.1 < 0.0 || boxes.iter().any(|o| b.0 < o.2 && o.0 < b.2 && b.1 < o.3 && o.1 < b.3) {
             continue;
         }
         boxes.push(b);
@@ -186,6 +196,52 @@ mod tests {
         let l = labels(&d, &n, (1280, 800), Eye::on(600.0));
         assert!(l.len() <= MOST);
         assert!(l.iter().all(|l| (0.0..=1.0).contains(&l.x) && (0.0..1.0).contains(&l.y)));
+    }
+
+    /// Scan the eye along a trip and call `each` with what the picture shows: the cities' spots and the names put on it.
+    fn along(mut each: impl FnMut(&yantrik_river::trip::Looks, &[Label], &[&str])) {
+        let trip = Trip::new(vec![2.0, 3.0, 2.0, 4.0, 1.0, 2.0], vec![]);
+        let called = ["Lisbon", "Sintra", "Porto", "Coimbra", "Faro", "Braga"];
+        let names = TripNames { places: called.iter().map(|n| (n.to_string(), "9 to 13 Jan".to_string())).collect(), more: vec![], things: vec![] };
+        for step in 0..160 {
+            let eye = Eye::on(step as f32 * 9.0);
+            let looks = trip.looks(1280, 800, eye, 3.0);
+            each(&looks, &trip_labels(&trip, &names, (1280, 800), eye, 3.0), &called);
+        }
+    }
+
+    #[test]
+    fn no_name_is_cut_at_the_windows_edge() {
+        let mut named = 0;
+        along(|_, labels, _| {
+            for l in labels {
+                let half = CHAR_W * l.name.chars().count().max(l.time.chars().count()).max(5) as f32 / 2.0;
+                assert!(l.x - half >= -1e-4 && l.x + half <= 1.0 + 1e-4, "{} at {} is cut (half {half})", l.name, l.x);
+                named += 1;
+            }
+        });
+        assert!(named > 100, "{named} names were looked at");
+    }
+
+    #[test]
+    fn a_place_out_of_the_picture_keeps_its_name_at_the_edge_until_its_light_is_out() {
+        let (mut kept, mut gone) = (0, 0);
+        along(|looks, labels, called| {
+            for (i, c) in looks.cities.iter().enumerate() {
+                let outside = (-c.x).max(c.x - 1280.0).max(0.0);
+                let inside_high = c.y > 0.0 && c.y < 800.0;
+                let named = labels.iter().any(|l| l.name == called[i]);
+                if outside > c.size * SPILL + 1.0 {
+                    assert!(!named, "{} is {outside} px out and its light is out", called[i]);
+                    gone += 1;
+                }
+                if outside > 0.0 && outside < c.size * SPILL * 0.5 && inside_high && named {
+                    kept += 1;
+                }
+            }
+        });
+        assert!(kept > 0, "a place that has just left the picture was named at the edge");
+        assert!(gone > 0, "and one that is far out was not");
     }
 
     #[test]
