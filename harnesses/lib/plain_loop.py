@@ -100,7 +100,7 @@ SHRUNK = 200
 # finished program out again went on with this note instead of the rest, and the program was gone (#1956). So nothing runs
 # that holds one, unless the person wrote it.
 LEFT_OUT = "(%d more characters, left out of this view by the desktop to save room; the call ran whole)"
-_NOT_WHOLE = re.compile(r"\(\d+ more characters, left out of this view|\(cut: \d+ more characters\)|\(cut to make room: ")
+_NOT_WHOLE = re.compile(r"\(\d+ more characters, left out of this view|\(cut: \d+ more characters\)|\(cut to make room: (?:lines left of )?\d+")
 BREAKS_OFF = ("not run: the text in this call breaks off at a note of the desktop's (\"… more characters …\"), and running it would have "
               "put that in place of the rest. Old calls and long results are only shown to you shortened: what you wrote before was "
               "written whole and is still there. Read it again if you need it, and give the text in full or change only the part you mean.")

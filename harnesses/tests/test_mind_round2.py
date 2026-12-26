@@ -879,7 +879,7 @@ class Thrift(OwnThoughts):
     def test_a_shortened_text_is_never_written_over_the_whole_one(self):
         shown = json.loads(plain_loop._shorter_call(json.dumps({"text": "a line of the report\n" * 90})))["text"]
         read = capped("read_text", "a line of the report\n" * 9000)
-        for text in (shown, read, "(cut to make room: 900 characters of an earlier result)"):
+        for text in (shown, read, "(cut to make room: 900 characters of an earlier result)", plain_loop._gist("fine, " * 900)):
             opener, loop = self.make([call_frames("read_page", {"text": text}), text_frames("done")])
             turn, recorder = recording_turn("make the report longer")
             loop.answer(turn)
@@ -892,6 +892,8 @@ class Thrift(OwnThoughts):
         loop = self.make([call_frames("read_page", {"text": note}), text_frames("done")])[1]
         loop.answer(recording_turn("Find the file that says " + note)[0])
         self.assertEqual(len(loop.tools.calls), 1)
+        source = pathlib.Path(plain_loop.__file__).read_text(encoding="utf-8")
+        self.assertIsNone(plain_loop._NOT_WHOLE.search(source), "whoever works on this loop can write it")
 
     def test_old_steps_leave_their_gist_and_the_newest_stays_whole(self):
         loop = self.make([])[1]
