@@ -281,7 +281,8 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
             }
             lens::LensAction::SubmitToAI(query) => {
                 if let Some(ui) = ui_weak.upgrade() {
-                    ui.invoke_lens_submit(SharedString::from(&query));
+                    // The Lens's own first tasks are the chat's: the same three sentences, done by the desktop itself (#1989).
+                    crate::turn_source::first_task_pressed(&query, || ui.invoke_lens_submit(SharedString::from(&query)));
                 }
             }
             lens::LensAction::StartFocus(secs) => {

@@ -44,7 +44,10 @@ fn the_library_is_whole_or_none() {
 
 #[test]
 fn a_library_that_cannot_be_read_whole_is_none() {
-    assert!(library(std::path::Path::new("/nonexistent/yantrik-say/notes")).is_none());
+    // A folder that is not there is an empty list (see the test of that); one that is a file is not a library.
+    let f = dir("not-a-folder").join("a-file");
+    fs::write(&f, "x").unwrap();
+    assert!(library(&f).is_none());
     // A file that is not text: one note unread, and the list is not the library.
     let d = dir("unreadable");
     fs::write(d.join("a.md"), "# Alpha\n").unwrap();
@@ -176,4 +179,37 @@ fn an_end_that_cannot_be_read_is_no_calendar() {
     ] {
         assert!(events_from(&[row("a", start, end, all_day)], &local).is_none(), "{start} to {end}");
     }
+}
+
+/// A folder that is not there is an empty list: on a new account there are no notes yet, and nothing is wrong. Any other trouble
+/// reading it stays "not known".
+#[test]
+fn a_folder_that_does_not_exist_is_an_empty_list_and_other_trouble_is_not_known() {
+    let d = dir("missing");
+    assert_eq!(library(&d.join("never-made")).map(|v| v.len()), Some(0), "no notes folder yet");
+    // A file where the folder should be, a folder that cannot be read, and one that goes bad inside are not "empty".
+    fs::write(d.join("a-file"), "x").unwrap();
+    assert!(library(&d.join("a-file")).is_none());
+    // A folder that was in the library and is gone is gone, not unreadable.
+    fs::create_dir_all(d.join("kept")).unwrap();
+    fs::write(d.join("kept").join("a.md"), "# A\n").unwrap();
+    assert_eq!(library(&d).map(|v| v.len()), Some(1));
+}
+
+/// The person's own top folders: a home that does not exist yet has none, and that is a list, not a failure.
+#[test]
+fn a_home_without_folders_has_an_empty_list_of_them() {
+    let d = dir("home");
+    assert_eq!(folders_in(&d.join("no-home")), Some(Vec::new()));
+    assert_eq!(folders_in(&d), Some(Vec::new()));
+    fs::create_dir_all(d.join("Documents")).unwrap();
+    fs::create_dir_all(d.join(".ssh")).unwrap();
+    fs::write(d.join("notes.txt"), "x").unwrap();
+    assert_eq!(folders_in(&d), Some(vec!["Documents".to_string()]), "real folders, not hidden, not files");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&d, d.join("Loop")).unwrap();
+        assert_eq!(folders_in(&d), Some(vec!["Documents".to_string()]), "not a link");
+    }
+    assert_eq!(folders_in(&d.join("notes.txt")), None, "not a folder is not an empty one");
 }

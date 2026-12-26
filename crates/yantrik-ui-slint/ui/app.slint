@@ -759,6 +759,9 @@ export component App inherits Window {
     callback toggle-resident();
     // "Undo" under a plain command's line (#1931)
     callback say-undo();
+    // A note the desktop made at once (#1989), shown again; and the one button of the calm answer on a machine with no mind.
+    callback say-open();
+    callback say-choose-mind();
     // "Add" and "Ask the Mind instead" on a reminder or an entry shown first (#1971). Only the person's own press.
     callback say-add();
     callback say-ask-mind();
@@ -1479,6 +1482,8 @@ export component App inherits Window {
     // What the first reply was ("", "answered", "failed") and, when it failed, the sentence.
     in property <string> fr-chat-outcome: "";
     in property <string> fr-chat-failure: "";
+    // The first tasks not yet done (#1989): after one is, the others stay there to press.
+    in property <[string]> fr-offers-left: [];
     callback fr-chat-retry();
     // The installer's "Thinking" row opened the first run's provider screens over it.
     in-out property <bool> fr-in-installer: false;
@@ -1527,6 +1532,7 @@ export component App inherits Window {
     callback send-message(string);
     // The composer's own Enter (#1931).
     callback typed-message(string);
+    callback first-task(string);
     // Enter with nothing typed: "Add" on the open line for a reminder or an entry (#1971).
     callback say-add-enter();
     callback say-enter-released();
@@ -1910,6 +1916,10 @@ export component App inherits Window {
                     root.mind-private-chosen(false);
                 } else if run == "say:undo" {
                     root.say-undo();
+                } else if run == "say:open" {
+                    root.say-open();
+                } else if run == "say:mind" {
+                    root.say-choose-mind();
                 } else if run == "say:add" {
                     root.say-add();
                 } else if run == "say:ask" {
@@ -1986,6 +1996,7 @@ export component App inherits Window {
             // Callbacks
             send-message(text) => { root.send-message(text); }
             typed-message(text) => { root.typed-message(text); }
+            first-task(text) => { root.first-task(text); }
             say-add-enter => { root.say-add-enter(); }
             say-enter-released => { root.say-enter-released(); }
             voice-active: root.voice-active;
@@ -1995,6 +2006,7 @@ export component App inherits Window {
             first-run-chat: root.fr-chat > 0;
             first-run-chat-outcome: root.fr-chat-outcome;
             first-run-chat-failure: root.fr-chat-failure;
+            first-run-chat-offers: root.fr-offers-left;
             first-run-chat-done => { root.fr-chat-done(); }
             first-run-chat-retry => { root.fr-chat-retry(); }
             launch-app(app-id) => { root.launch-app(app-id); }

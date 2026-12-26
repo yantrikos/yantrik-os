@@ -1,0 +1,201 @@
+# #1989: a note made, a folder shown, and the week asked, in one sentence, before any account.
+# `= sentence => code` is taken, `- sentence` goes to the mind. Directives: `notes: A | B`, `thinks: yes|no`
+# (whether a mind can think on this machine), `folders: A | B`, `reset:`.
+#
+# Codes: `note Title | item; item` the note and the exact line after it; `folder Name` Files opened there;
+# `week` the calendar's own reading of this week; `tell text` (¶ for a new line).
+
+# ── a note, said the ways people say it
+= make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
+= Make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
+= make a note called Groceries with milk, eggs, and bread => note Groceries | milk; eggs; bread
+= Make a note called Groceries with milk, eggs and bread. => note Groceries | milk; eggs; bread
+- could you please make a note called Groceries with milk
+= new note called Packing with socks, shirts, charger => note Packing | socks; shirts; charger
+= new note called Ideas => note Ideas |
+= new note called Plans => note Plans |
+= new note named Plans => note Plans |
+= make a new note called Plans => note Plans |
+= new note called Porto plans => note Porto plans |
+- new note called groceries with milk and eggs
+= make a note called Plumber => note Plumber |
+= make a new note called Hello => note Hello |
+= create a note called Party with cake, candles, balloons => note Party | cake; candles; balloons
+= note: call the plumber => note call the plumber |
+= Note: call the plumber. => note call the plumber |
+- make a note called Spices with salt and pepper
+= make a note called Spices with salt, pepper and cumin => note Spices | salt; pepper; cumin
+- make a note called Lunch with oat milk and honey
+- make a note called Trip to Paris with passport
+- make a note called Dana's birthday with gift
+= make a note called Errands with 2 lemons, milk => note Errands | 2 lemons; milk
+= please make a note called Weekend plans => note Weekend plans |
+= make a note called Groceries with milk, eggs, bread, butter, cheese, ham, jam, rice, tea, salt, oil, figs => note Groceries | milk; eggs; bread; butter; cheese; ham; jam; rice; tea; salt; oil; figs
+
+# ── a folder
+= Open Files and show me what's in Documents => folder Documents
+= open files and show me what's in documents => folder Documents
+= open files and show what's in my videos => folder Videos
+= show my downloads => folder Downloads
+= show my downloads please => folder Downloads
+= open documents => folder Documents
+= open music => folder Music
+= what's in my downloads folder => folder Downloads
+= What's in my downloads folder? => folder Downloads
+= what is in my pictures => folder Pictures
+= show my pictures folder => folder Pictures
+= open the music folder => folder Music
+= open my receipts => folder Receipts
+= what's in projects => folder Projects
+= Show me my desktop => folder Desktop
+
+# ── the week, with its capital and its question mark
+= What's on my calendar this week? => week
+= what's on my calendar this week => week
+= what is on my calendar this week => week
+= whats on my calendar this week? => week
+= What's on this week? => week
+
+# ── a title that is taken: with no mind it is said, with one it is the mind's
+- make a note called Trip with passport
+- make a note called trip
+- new note called Shopping list with bread
+thinks: no
+= make a note called Trip with passport => tell There is already a note called “Trip”.¶Say “open the note Trip” to see it.
+= new note called Shopping list => tell There is already a note called “Shopping list”.¶Say “open the note Shopping list” to see it.
+thinks: yes
+
+# ── near misses: more than a list, a name, a thing pointed at, a second order, a question, a quote
+- make a note called Groceries with milk and send it to Ravi
+- make a note called Groceries with milk, eggs and bread from my last email
+- make a note called Groceries with milk, eggs and bread and email it to Ravi
+- make a note called Groceries with what is in my fridge?
+- make a note called Groceries and send it to Ravi
+- make a note called Groceries tomorrow
+- make a note called Groceries with milk tomorrow
+- make a note called Groceries with the milk
+- make a note called Groceries with milk for Ravi
+- make a note called Groceries with milk, then delete it
+- make a note called Groceries with milk, eggs and send me a copy
+- make a note called Groceries with my last email
+- make a note called Groceries with a summary of my meeting
+- make a note called Recipes with what I cooked yesterday
+- make a note called Lunch with Ravi
+- make a note called Groceries with Milk, Eggs
+- make a note called Groceries with milk;eggs
+- make a note called Groceries with it
+- make a note called it
+- make a note called this
+- make a note called "Groceries"
+- make a note called Groceries with "milk"
+- make a note called with milk
+- make a note called
+- make a note
+- make a note about groceries
+- make notes called Groceries
+- write a note called Groceries
+- delete the note called Groceries
+- rename the note called Trip to Paris
+- open the note called Trip
+- note that I need milk
+- notes: call the plumber
+- note: what is the capital of France?
+- note: call the plumber and email Ravi
+- note:
+- note: milk, eggs
+- make a note called Groceries with milk, eggs, bread, butter, cheese, ham, jam, rice, tea, salt, oil, figs, nuts
+- make a note called Groceries with a gift
+- new note called Plans for tomorrow and share them
+- new note called Porto 2027
+- new note called groceries containing milk
+- new note called trip in my travel notebook
+- new note called groceries saying buy milk
+- new note called groceries and archive trip
+- new note called foo tagged bar
+- new note called untitled
+- new note called A and new note called B
+- new notes called Plans
+- make a note called Call Ravi at 5 pm
+
+# ── near misses: a folder
+- show my documents and delete them
+- open files and show me what's in Documents and delete the old ones
+- open files and show me what's in Secrets
+- open the folder
+- open ~/Documents
+- open /etc
+- show me what's in .ssh
+- open documents folder in Files
+- what's in my downloads folder and who put it there
+- open documents and pictures
+- show my documents tomorrow
+- find my documents
+- delete my downloads
+- empty my downloads folder
+- clear downloads
+- show my documents folder and email it
+- what is in the documents of Ravi
+- what's in my downloads folder from last week
+
+# ── near misses: the week
+- what's on my calendar this month
+- What's on my calendar this week for Ravi?
+- what's on my calendar next week
+- What's on my calendar this week and send it to Ravi?
+- What's on my calendar this weekend?
+- what's on my calendar?
+- what's on my calendar this week??
+
+# ── a note or an app of the same name as a folder: two readings, the old one stays
+notes: Documents | Downloads | Trip | Shopping list
+- open documents
+- show my downloads
+reset:
+= open notes => open notes Notes
+
+# ---- round 2 of #1989 (review of 37a83a80e)
+reset:
+# One thing with no comma can be a request ("Poem with three verses"): the mind's when there is one; with none, the note is made with that one line.
+- make a note called Poem with three verses
+- make a note called Report with bullet points
+- make a note called Meeting with dana
+- could you please make a note called Groceries with milk
+- make a note called Spices with salt and pepper
+- make a note called Trip to Paris with passport
+thinks: no
+= make a note called Poem with three verses => note Poem | three verses
+= make a note called Report with bullet points => note Report | bullet points
+= could you please make a note called Groceries with milk => note Groceries | milk
+= make a note called Spices with salt and pepper => note Spices | salt and pepper
+= make a note called Trip to Paris with passport => note Trip to Paris | passport
+= make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
+thinks: yes
+= make a note called Groceries with milk, eggs and bread => note Groceries | milk; eggs; bread
+# A comma between two digits is no separator: the sentence is the mind's, with a mind or without.
+- make a note called Stock with 1,000 nails
+- make a note called Stock with 1,200
+- make a note called Stock with nails, 1,200 screws and bolts
+- make a note called Stock with 3,5 kg flour
+thinks: no
+- make a note called Stock with 1,000 nails
+- make a note called Stock with 1,200
+- make a note called Stock with nails, 1,200 screws and bolts
+thinks: yes
+= make a note called Errands with 2 lemons, milk => note Errands | 2 lemons; milk
+# "show the desktop" is a window gesture, not Files at a folder: a folder needs "my", "folder", "files in" or "what's in".
+- show the desktop
+- show desktop
+- show me the desktop
+- show downloads
+- show the downloads
+- show documents
+= show my desktop => folder Desktop
+= show the desktop folder => folder Desktop
+= show me the downloads folder => folder Downloads
+= show downloads folder => folder Downloads
+= show me files in documents => folder Documents
+= show files in my downloads => folder Downloads
+= show me what's in the desktop => folder Desktop
+= what's in the desktop => folder Desktop
+= what's in my desktop folder => folder Desktop
+= open documents => folder Documents

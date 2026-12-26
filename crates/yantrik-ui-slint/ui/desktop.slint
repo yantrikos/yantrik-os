@@ -224,6 +224,7 @@ export component DesktopScreen inherits Rectangle {
     // Callbacks
     callback send-message(string);
     callback typed-message(string);
+    callback first-task(string);
     callback say-add-enter();
     callback say-enter-released();
     in property <bool> voice-active;
@@ -235,6 +236,7 @@ export component DesktopScreen inherits Rectangle {
     in property <bool> first-run-chat: false;
     in property <string> first-run-chat-outcome: "";
     in property <string> first-run-chat-failure: "";
+    in property <[string]> first-run-chat-offers: [];
     callback first-run-chat-done();
     callback first-run-chat-retry();
 
@@ -731,6 +733,7 @@ export component DesktopScreen inherits Rectangle {
         }
         send-message(text) => { root.send-message(text); }
         typed-message(text) => { root.typed-message(text); }
+        first-task(text) => { root.first-task(text); }
         say-add-enter => { root.say-add-enter(); }
         say-enter-released => { root.say-enter-released(); }
         voice-active: root.voice-active;
@@ -740,6 +743,7 @@ export component DesktopScreen inherits Rectangle {
         first-run: root.first-run-chat;
         first-run-outcome: root.first-run-chat-outcome;
         first-run-failure: root.first-run-chat-failure;
+        first-run-offers: root.first-run-chat-offers;
         first-run-done => { root.first-run-chat-done(); }
         first-run-retry => { root.first-run-chat-retry(); }
     }

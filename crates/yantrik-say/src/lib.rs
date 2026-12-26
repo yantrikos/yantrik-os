@@ -27,7 +27,11 @@ pub mod budget;
 pub mod clock;
 pub mod confirm;
 pub mod heard;
+pub mod folder;
+pub mod jot;
 pub mod lookout;
+pub mod no_mind;
+pub mod offers;
 pub mod lane;
 pub mod library;
 pub mod remind;
@@ -183,6 +187,16 @@ pub trait World {
     fn dark(&self) -> Option<bool> {
         None
     }
+    /// The names of the person's own folders at the top of their home, hidden ones left out: whole or `None`. Files is
+    /// opened at one of these by its exact name (#1989), and never at another.
+    fn folders(&self) -> Option<Vec<String>> {
+        None
+    }
+    /// Whether a mind is set up and can think on this machine. The default is yes: silence, so that a sentence that is not
+    /// plain is never answered as if there were none.
+    fn a_mind_can_think(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +325,12 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     if let Some(offer) = remind::read(&words, world) {
         return offer;
     }
+    // A note made, and Files shown at a folder (#1989): typed words only, as the other new forms.
+    if more {
+        if let Some(got) = jot::read(&words, world).or_else(|| folder::read(&words, world)) {
+            return got;
+        }
+    }
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
     let mut clashes: Option<bool> = None;
@@ -334,10 +354,16 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     }
     // What is asked and answered at once (#1987), from this computer.
     let asks: &[(ask::Ask, &[&str])] = if more { ask::ASKS } else { &[] };
+    // "What's on my calendar this week?": a question mark ends a question about the week, and about nothing else here.
+    let plain = words::without_question(&words);
     let said_as_typed = words.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
     for (what, patterns) in asks {
+        let heard = match (what, &plain) {
+            (ask::Ask::Week, Some(plain)) => plain,
+            _ => &words,
+        };
         for pattern in *patterns {
-            for fit in pattern::fits(pattern, &words, now) {
+            for fit in pattern::fits(pattern, heard, now) {
                 // A note or an event of the same name as the sentence is asked about, not answered over (a title is looked up whole).
                 // A sum is not checked at all: "2 + 2" is not a title worth waiting for.
                 if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world)) {

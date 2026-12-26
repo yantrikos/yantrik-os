@@ -53,6 +53,20 @@ pub fn split(text: &str) -> Option<Vec<Word>> {
     (!words.is_empty()).then_some(words)
 }
 
+/// The same words without one question mark at the very end (`this week?` is `this week`), or `None` when there is none.
+/// A second mark, or one anywhere else, stays: `week??` and `why? and` match nothing.
+pub fn without_question(words: &[Word]) -> Option<Vec<Word>> {
+    let last = words.last()?;
+    let (low, raw) = (last.low.strip_suffix('?')?, last.raw.strip_suffix('?')?);
+    if low.is_empty() || low.contains('?') {
+        return None;
+    }
+    let mut out = words.to_vec();
+    let end = out.len() - 1;
+    out[end] = Word { low: low.to_string(), raw: raw.to_string() };
+    Some(out)
+}
+
 /// A whole number, in digits or in words, 0 to 100.
 pub fn number(word: &str) -> Option<i64> {
     let word = word.trim_end_matches('%');
