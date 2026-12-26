@@ -1,4 +1,5 @@
 """Unprivileged fake machine, real files, GRUB syntax and compressed cpio."""
+import errno
 import gzip
 import hashlib
 import os
@@ -514,6 +515,172 @@ quiet_start_notice "$1"
         self.assertTrue(self.u.custom.is_file())
         self.assertEqual(self.boot_choice(), "0")
 
+    def second_kernel(self):
+        self.u.apply(QUIET)
+        self.assertEqual(self.boot_choice(), "0")
+        self.choose_previous()
+        put(self.u.boot / "vmlinuz-v2")
+        self.u.menu.write_text(MENU.replace("-k ", "-v2 ").replace("img-k\n", "img-v2\n"))
+        return self.u.boot / "initrd.img-v2"
+
+    def test_full_var_does_not_block_recovery_or_forget_the_failure(self):
+        self.u.apply(QUIET)
+        self.boot_choice()
+        self.choose_previous()
+        install = q.install
+
+        def full(path, *args):
+            if path == self.marker():
+                raise OSError(errno.ENOSPC, "full")
+            install(path, *args)
+
+        with patch.object(q, "install", full):
+            self.u.apply(QUIET, finish_only=True)
+            self.assertEqual(self.u.image.read_bytes(), self.before)
+            self.assertFalse(self.u.custom.exists())
+            self.assertFalse(self.marker().exists())
+        self.u.boot_id = "later"
+        put(self.root / "proc/cmdline")
+        self.u.apply(QUIET)
+        self.assertTrue(self.marker().exists())
+        self.assertEqual(self.builds, 1)
+        self.original()
+
+    def test_larger_valid_installed_image_is_a_second_size_reference(self):
+        dest = self.second_kernel()
+        put(self.files / "firmware", random.Random(1).randbytes(7000))
+        put(dest, self.archive())
+        self.assertGreater(dest.stat().st_size, 1.2 * len(self.before))
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.boot_choice(), "0")
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 2)
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+
+    def test_invalid_size_reference_does_not_cause_a_rebuild_every_login(self):
+        dest = self.second_kernel()
+        put(self.files / "firmware", random.Random(1).randbytes(7000))
+        self.absent = "usr/sbin/cryptsetup"
+        bad = self.archive()
+        put(dest, bad)
+        self.absent = None
+        for _ in range(2):
+            with self.assertRaises(q.Skip):
+                self.u.apply(QUIET, finish_only=True)
+            self.assertEqual(dest.read_bytes(), bad)
+            self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.assertEqual(self.builds, 2)
+        put(dest, self.archive())
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.boot_choice(), "0")
+
+    def test_second_kernel_with_a_broken_environment(self):
+        dest = self.second_kernel()
+        put(dest, b"broken image")
+        put(self.u.env, b"invalid".ljust(1024, b"#"))
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.u.env.stat().st_size, 1024)
+        self.assertEqual(self.boot_choice(), "0")
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.choose_previous()
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.assertEqual(self.builds, 2)
+
+    def test_a_full_boot_during_build_can_retry_after_space_returns(self):
+        dest = self.second_kernel()
+        put(dest, b"short")
+        usage = shutil.disk_usage(self.u.boot)
+        full = False
+
+        def build():
+            nonlocal full
+            full = True
+            raise subprocess.CalledProcessError(1, "mkinitramfs")
+
+        with patch.object(self, "archive", build), patch.object(q.shutil, "disk_usage",
+                lambda p: usage._replace(free=0) if full else usage), self.assertRaises(subprocess.CalledProcessError):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.boot_choice(), "yantrik-previous")
+        self.assertFalse((self.u.work / "restore").exists())
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.boot_choice(), "0")
+
+    def test_package_change_can_retry_a_rejected_rebuild(self):
+        self.second_kernel()
+        self.absent = "etc/plymouth/plymouthd.conf"
+        for _ in range(2):
+            with self.assertRaises(q.Skip):
+                self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 2)
+        self.absent = None
+        put(self.db / "status", b"packages updated")
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.builds, 3)
+        self.assertEqual(self.boot_choice(), "0")
+
+    def test_repair_never_follows_links_or_takes_another_boot_choice(self):
+        dest = self.second_kernel()
+        put(dest, b"broken")
+        target = self.root / "unrelated"
+        put(target, b"leave alone")
+        for link in (os.symlink, os.link):
+            self.u.env.unlink()
+            link(target, self.u.env)
+            with self.assertRaises(q.Skip):
+                self.u.apply(QUIET, finish_only=True)
+            self.assertTrue(self.u.env.samefile(target))
+            self.assertEqual(target.read_bytes(), b"leave alone")
+            self.assertEqual(self.builds, 1)
+        self.u.env.unlink()
+        REAL("grub-editenv", self.u.env, "create")
+        REAL("grub-editenv", self.u.env, "set", "next_entry=mine")
+        block = self.u.env.read_bytes()
+        self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.u.env.read_bytes(), block)
+        self.assertEqual((self.u.work / "previous").read_bytes(), self.before)
+
+    def test_environment_changed_before_rename_is_left_alone(self):
+        self.second_kernel()
+        put(self.u.env, b"damaged")
+
+        def replace(name, *args):
+            result = self.command(name, *args)
+            if name == "grub-editenv" and args[-1] == "create":
+                REAL("grub-editenv", self.u.env, "create")
+                REAL("grub-editenv", self.u.env, "set", "next_entry=mine")
+            return result
+
+        with patch.object(q, "run", replace), self.assertRaisesRegex(q.Skip, q.BUSY):
+            self.u.apply(QUIET, finish_only=True)
+        self.assertEqual(self.u.selection(), "mine")
+        self.assertFalse(list(self.u.env.parent.glob(".yantrik-grubenv-*")))
+
+    def test_a_second_login_can_launch_a_verifier_while_the_first_is_retrying(self):
+        script = (HERE / "yantrik-update").read_text()
+        start = script.index("cmd_verify_pending()")
+        function = script[start:script.index("\n}", start) + 2]
+        program = function + """
+elevate() { :; }
+restart_old_mind() { :; }
+installed_git() { echo "$build"; }
+restart_is_waiting() { return 0; }
+can_sysrun() { return 0; }
+sysrun() {
+    [[ " $* " == *" --no-block "* && " $* " == *" --collect "* ]] || exit 2
+    local name
+    for name in "$@"; do
+        if [[ $name == --unit=* ]]; then mkdir -- "$name" || exit 3; fi
+    done
+    echo "$build"
+}
+for build in first second; do cmd_verify_pending; done
+"""
+        output = subprocess.check_output(["bash", "-c", program], cwd=self.root,
+                                         env=dict(PATH=os.environ["PATH"], SELF_PATH="fake"), text=True)
+        self.assertEqual(output.splitlines(), ["first", "second"])
+
     def test_cut_while_rebuilding_for_another_kernel(self):
         for checkpoint in ("restore-image", "record-rebuild", "arm-rebuild"):
             def cut(name):
@@ -596,6 +763,72 @@ quiet_start_notice "$1"
         put(self.db / "triggers/Unincorp")
         with self.assertRaisesRegex(q.Skip, q.BUSY), q.package_locks(self.db):
             self.fail()
+
+
+class RecoverySequences(unittest.TestCase):
+    def test_random_recovery(self):
+        # A fixed, repeatable smoke sample in CI. Increase the count for a longer walk.
+        for seed in range(int(os.environ.get("YANTRIK_QUIET_TEST_MACHINES", "8"))):
+            with self.subTest(seed=seed):
+                machine = Starts()
+                try:
+                    machine.setUp()
+                    self.walk(machine, random.Random(seed))
+                finally:
+                    machine.doCleanups()
+
+    def walk(self, machine, rng):
+        u = machine.u
+        dest = machine.second_kernel()
+        if rng.choice((True, False)):
+            put(machine.files / "firmware", rng.randbytes(7000))
+            put(dest, machine.archive())
+        elif rng.choice((True, False)):
+            put(dest, b"truncated")
+        damage = rng.choice((None, b"", b"bad", rng.randbytes(1024)))
+        u.env.unlink()
+        if damage is not None:
+            put(u.env, damage)
+        if rng.choice((True, False)):
+            with patch.object(q.shutil, "disk_usage", return_value=shutil.disk_usage(u.boot)._replace(free=0)), \
+                    self.assertRaises(q.Skip):
+                u.apply(QUIET, finish_only=True)
+            self.assertEqual(machine.builds, 1)
+            self.assertTrue(u.custom.is_file())
+        checkpoint = rng.choice(("repair-env", "restore-image", "record-rebuild", "arm-rebuild"))
+        install = q.install
+
+        def full(path, *args):
+            if path == machine.marker():
+                raise OSError(errno.ENOSPC, "full")
+            install(path, *args)
+
+        def cut(name):
+            if name == checkpoint and (name != "restore-image" or machine.builds > 1):
+                raise Cut()
+
+        with patch.object(q, "install", full), patch.object(q, "step", cut), self.assertRaises(Cut):
+            u.apply(QUIET, finish_only=True)
+        self.assertEqual((u.work / "previous").read_bytes(), machine.before)
+        self.assertEqual((u.work / "kernel").read_bytes(), b"stock\n")
+        self.assertEqual(u.env.stat().st_size, 1024)
+        choice = machine.boot_choice()
+        self.assertEqual(choice, "0" if checkpoint == "arm-rebuild" else "yantrik-previous")
+        # Even a failed trial (including one that hangs) returns to the saved pair.
+        if choice == "0":
+            self.assertEqual(machine.boot_choice(), "yantrik-previous")
+        machine.choose_previous()
+        u.apply(QUIET, finish_only=True)
+        self.assertEqual(machine.boot_choice(), "0" if checkpoint in ("repair-env", "restore-image") else "yantrik-previous")
+        self.assertEqual(machine.boot_choice(), "yantrik-previous")
+        self.assertEqual((u.work / "previous").read_bytes(), machine.before)
+        self.assertTrue(machine.marker().exists())
+        # A later successful start of the rebuilt default permits retirement.
+        put(machine.root / "proc/cmdline")
+        u.kernel, u.boot_id = "v2", "confirmed"
+        u.apply(QUIET, finish_only=True)
+        self.assertFalse(u.work.exists() or u.custom.exists())
+        self.assertTrue(dest.is_file())
 
 
 if __name__ == "__main__":

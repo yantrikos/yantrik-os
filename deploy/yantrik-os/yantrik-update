@@ -1212,7 +1212,9 @@ cmd_verify_pending() {
   # Outside the session's own cgroup: rolling back restarts the session, and this process must
   # outlive that restart to check the old build came up.
   if [ "${YANTRIK_VERIFY_DETACHED:-}" != 1 ] && can_sysrun; then
-    sysrun --unit=yantrik-update-verify-pending --collect --no-block --quiet --setenv=YANTRIK_VERIFY_DETACHED=1 \
+    # A previous unit may still be retrying boot cleanup after releasing
+    # verify-pending.lock. The lock alone serializes desktop verification.
+    sysrun --unit="yantrik-update-verify-pending-$(cat /proc/sys/kernel/random/uuid)" --collect --no-block --quiet --setenv=YANTRIK_VERIFY_DETACHED=1 \
       ${YANTRIK_PREFIX:+--setenv=YANTRIK_PREFIX="$YANTRIK_PREFIX"} "$SELF_PATH" verify-pending
     return 0
   fi
@@ -7185,7 +7187,10 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   ( YANTRIK_SELFTEST=1 YANTRIK_SYSTEMD_RUN="$sr" UPDATES_DIR="$rw/u" restart_session_verified )
   t "the restart is started as a named, collected unit" '--unit=yantrik-update-restart --collect --wait' "$(cat "$rw/sysrun.args")"
   t "and runs restart-verify, with nothing from the caller" 'restart-verify' "$(cat "$rw/sysrun.args")"
-  t "the verifier is a named, collected unit" '--unit=yantrik-update-verify-pending --collect' "$(sed -n '/^cmd_verify_pending()/,/^}/p' "$SELF_PATH")"
+  ( elevate() { :; }; restart_old_mind() { :; }; installed_git() { echo next; }; restart_is_waiting() { return 0; }
+    YANTRIK_SELFTEST=1 YANTRIK_VERIFY_DETACHED=0 YANTRIK_SYSTEMD_RUN="$sr" cmd_verify_pending )
+  t "the verifier is named" '--unit=yantrik-update-verify-pending-' "$(cat "$rw/sysrun.args")"
+  t "the verifier is collected and does not hold up the login" '--collect --no-block' "$(cat "$rw/sysrun.args")"
   is "restart-verify refuses anyone but the unit" "refused" "$( (YANTRIK_RESTART_DETACHED= cmd_restart_verify >/dev/null 2>&1) && echo ran || echo refused)"
   # The gate: every check is its own test, and each one fails alone.
   local cgok="$rw/cg.ok" cgbad="$rw/cg.bad"
