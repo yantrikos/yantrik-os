@@ -184,6 +184,13 @@ def redact(text: Any, secrets: Any = ()) -> str:
     return out
 
 
+def _about_tokens(text: str) -> int:
+    """Near enough: the server counts what was thought only together with the words. Four letters a token, and one sign where a
+    script writes words in one."""
+    signs = sum(1 for c in text if c > "\u2e80")
+    return signs + (len(text) - signs) // 4
+
+
 def _accrete(current: str, fragment: str) -> str:
     """Join a streamed fragment onto what has arrived so far.
 
@@ -906,10 +913,11 @@ class PlainLoop(Handler):
                     if thought:
                         turn.thinking(redact(thought, self.config.secrets))
                         thoughts.append(str(thought))
-                        # A server that does not know the limit thinks on: five characters a token is past it for certain.
+                        # A server that does not know the limit thinks on: this many characters are past it for certain, also
+                        # when it is a short one and the words are long, or rows of dashes.
                         # Once in a turn: a provider that cannot be limited is let think, or it would never come to an answer.
                         enough = bool(self.thinks_at_most) and not self._plain and not self._stopped_it and not content \
-                            and not order and sum(map(len, thoughts)) > 5 * self._may_think()
+                            and not order and sum(map(len, thoughts)) > 5 * self._may_think() + 3_000
                     piece = delta.get("content")
                     if piece:
                         # Redacted before it is shown AND before it is stored: a model that
@@ -970,8 +978,7 @@ class PlainLoop(Handler):
         # none, and `{}` is not what the model meant. Nothing of it runs.
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
-        # Four characters a token, near enough: the server counts them only together with the words.
-        self._long_left -= max(0, sum(map(len, thoughts)) // 4 - SHORT_THOUGHT)
+        self._long_left -= max(0, _about_tokens("".join(thoughts)) - SHORT_THOUGHT)
         self._ran_out = by_length and not cut
         if self.keeps_thoughts and not self._plain and not cut and (calls or self._ran_out):
             # Whole before it is redacted: a key can come in two pieces.

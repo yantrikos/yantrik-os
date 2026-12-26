@@ -843,6 +843,17 @@ class Thrift(OwnThoughts):
         loop.answer(recording_turn("fix it")[0])
         self.assertEqual({n for n, _ in self.limits(opener)}, {3000})
 
+    def test_a_server_that_keeps_to_a_short_limit_is_not_cut_for_long_words(self):
+        class Purse(self.Keeps):
+            thinks_at_most, long_thoughts = 3000, 1
+        opener, loop = self.make([self.step(["x" * 5500]), self.step(["-" * 7900], 1), text_frames("done")], Purse)
+        loop.answer(recording_turn("fix it")[0])
+        self.assertEqual([on for _, on in self.limits(opener)], [None, None, None], "never told to stop thinking")
+
+    def test_what_is_thought_in_signs_counts_too(self):
+        self.assertEqual(plain_loop._about_tokens("abcd" * 10), 10)
+        self.assertEqual(plain_loop._about_tokens("思考" * 10), 20)
+
     def test_only_the_mind_has_such_a_budget(self):
         self.assertEqual((yantrik_mind.MindFront.long_thoughts, PlainLoop.long_thoughts), (12_000, 0))
 
