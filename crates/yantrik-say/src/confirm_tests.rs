@@ -184,3 +184,20 @@ fn an_event_already_gone_is_said_so() {
         assert!(!is_gone(why), "{why}");
     }
 }
+
+/// A line that only answered a question (#1987) is open for "Ask the Mind instead" alone: Add and Enter do nothing there,
+/// and do not use it up.
+#[test]
+fn a_line_that_answered_a_question_has_nothing_to_add() {
+    let mut p = Pending::default();
+    let t = now();
+    let answer = Offer { shown: "Tomorrow:\n09:00 Dentist".into(), detail: String::new(), plan: Plan { steps: vec![], done: String::new(), undo: vec![] } };
+    p.open(4, "what's on tomorrow", answer, t);
+    assert_eq!(p.add(Press::Button, 5, t), Err(Refused::NothingToAdd));
+    p.enter_released(t + Duration::from_secs(1));
+    assert_eq!(p.add(Press::Enter { composer_empty: true }, 5, t + Duration::from_secs(5)), Err(Refused::NothingToAdd));
+    assert!(p.is_open(), "still there, for the one button it has");
+    assert_eq!(p.ask_the_mind(Press::Outside, 5, t), Err(Refused::NotThePerson));
+    assert_eq!(p.ask_the_mind(Press::Button, 5, t).unwrap(), "what's on tomorrow");
+    assert!(!p.is_open());
+}

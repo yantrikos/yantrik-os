@@ -277,6 +277,7 @@ mod left_today;
 // Where the harness host posts a mind's notice and reads the person's feedback on it.
 mod notice_desk;
 mod now_line;
+mod say_folders;
 mod say_lane;
 mod question_desk;
 // The short "Sent by … · verified" line on a notification card.
@@ -379,6 +380,8 @@ fn main() {
     // Load config
     let config_path = std::env::args().nth(1).map(PathBuf::from);
     let config = load_config(config_path.clone());
+    // Where the config is: the lane asks it whether an account is set up when a sentence is read, so one added later counts.
+    crate::say_lane::config_is_at(config_path.clone());
     yantrik_companion::background_research::init(yantrik_companion::background_research::consent_is_current(config.background_research, config.background_research_offer), config_path.clone());
 
     // Propagate OAuth credentials from config to env vars (if not already set)

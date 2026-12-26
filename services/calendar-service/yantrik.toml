@@ -21,6 +21,7 @@ methods = [
     "calendar.delete_event",
     "calendar.upsert_remote",
     "calendar.revision",
+    "calendar.gaps",
     "app.describe",
 ]
 autostart = false

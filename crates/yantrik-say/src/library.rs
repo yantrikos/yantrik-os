@@ -47,7 +47,14 @@ pub fn library(dir: &Path) -> Option<Vec<NoteFile>> {
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<NoteFile>) -> Option<()> {
-    for entry in std::fs::read_dir(dir).ok()? {
+    // A folder that is not there is an empty list (a new account has no notes yet, and a folder that went while it was being read
+    // is gone); any other trouble is not knowing.
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(()),
+        Err(_) => return None,
+    };
+    for entry in entries {
         let entry = entry.ok()?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -96,11 +103,24 @@ pub fn events_from(rows: &[Row], to_local: &dyn Fn(&str) -> Option<NaiveDateTime
             return None;
         }
         let at = place(&r.start, to_local)?;
+        // How long it lasts is read as well as when it starts: an end that cannot be read, or lies before the start, is
+        // not guessed (the calendar is not whole then).
+        let to = place(&r.end, to_local).filter(|to| *to >= at)?;
+        let (until, end) = if r.all_day {
+            // The last day is the end's own, as Calendar draws it and the sync stores it.
+            (to.date(), None)
+        } else {
+            // Ending at midnight is ending the day before: it is not on the next day.
+            let until = if to > at && to.time() == NaiveTime::MIN { to.date().pred_opt()? } else { to.date() };
+            (until, Some(to))
+        };
         out.push(Event {
             id: r.id.clone(),
             title: r.title.clone(),
             date: at.date(),
             time: (!r.all_day).then(|| at.time()),
+            until,
+            end,
             shared_or_repeats: r.recurrence.is_some() || r.attendees > 0 || r.remote,
         });
     }
@@ -120,4 +140,23 @@ fn place(s: &str, to_local: &dyn Fn(&str) -> Option<NaiveDateTime>) -> Option<Na
 #[cfg(test)]
 mod tests {
     include!("library_tests.rs");
+}
+
+/// The folders at the top of `home`: real folders (not links), not hidden. Whole or `None`. A home that is not there has none.
+pub fn folders_in(home: &Path) -> Option<Vec<String>> {
+    let entries = match std::fs::read_dir(home) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        if !name.starts_with('.') && entry.file_type().ok()?.is_dir() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Some(names)
 }

@@ -30,7 +30,13 @@ impl World for Desk {
         Some(if title == "Shopping list" { "# Shopping list\n\n- [ ] bread\n- [x] eggs\n".into() } else { String::new() })
     }
     fn events(&self) -> Option<Vec<Event>> {
-        Some(vec![Event { id: "a".into(), title: "Dentist".into(), date: d(29), time: Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()), shared_or_repeats: false }])
+        Some(vec![Event::new("a", "Dentist", d(29), Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()))])
+    }
+    fn events_at_hand(&self) -> Option<Vec<Event>> {
+        self.events()
+    }
+    fn calendar_whole(&self) -> bool {
+        true
     }
     fn volume(&self) -> Option<i64> {
         Some(55)
@@ -60,12 +66,13 @@ fn plan(said: &str, world: &Desk) -> String {
             let undo = if undo.is_empty() { String::new() } else { format!(" | undo {}", undo.join("; ")) };
             format!("{} | says {done}{undo}", steps.join("; "))
         }
-        Answer::Day(date) => format!("Day {date} | says {}", day_words(date, world.now(), &world.events().unwrap())),
+        Answer::Day(date) => format!("Day {date} | says {}", day_words(date, world.now(), &world.events().unwrap(), world.calendar_whole()).unwrap_or_else(|| "(the mind's)".into())),
         Answer::Confirm { shown, steps, .. } => {
             let steps: Vec<String> = steps.iter().map(|s| format!("{}.{} {}", s.app, s.action, s.args)).collect();
             format!("Confirm {shown} | {}", steps.join("; "))
         }
         Answer::Ask(q) => format!("Ask {q}"),
+        Answer::Tell(text) => format!("Tell {}", text.replace('\n', "\u{b6}")),
         Answer::NotMine => "NotMine".into(),
     }
 }
@@ -195,6 +202,21 @@ fn changed() -> Vec<(String, String)> {
         .collect()
 }
 
+/// `say_more_changed.txt` (#1987): `notes set | sentence => the whole plan`, each a line of the older files that the brief lists
+/// as now taken. Every one is named in the pull request.
+fn changed_by_say_more() -> Vec<(String, String, String)> {
+    include_str!("say_more_changed.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (key, rest) = l.split_once(" | ").expect("set | sentence => plan");
+            let (said, plan) = rest.split_once(" => ").expect("sentence => plan");
+            (key.to_string(), said.to_string(), plan.to_string())
+        })
+        .collect()
+}
+
 fn taken_on_purpose(said: &str) -> Option<String> {
     changed().into_iter().find(|(s, _)| s == said).map(|(_, shown)| shown)
 }
@@ -208,6 +230,7 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
     let mut seen_acts = vec![false; ACTS.len()];
     let mut seen_asks = vec![false; ASKS.len()];
     let mut seen_confirms = std::collections::HashSet::new();
+    let mut seen_more = std::collections::HashSet::new();
     let mut count = 0;
     for (notes, said) in sentences() {
         count += 1;
@@ -229,6 +252,10 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
                     wrong.push(format!("[{key}] {said}\n    wanted an ask holding {:?}\n    got {got}", ASKS[i].2));
                 }
             }
+            // Taken on purpose by #1987, with the whole plan, listed in `say_more_changed.txt`.
+            _ if changed_by_say_more().iter().any(|(k, s, p)| k == key && *s == said && *p == got) => {
+                seen_more.insert((key.to_string(), said.clone()));
+            }
             // Taken on purpose by #1971: shown first and written on Add, listed in `remind_changed.txt` with the line.
             _ if got.starts_with("Confirm ") && taken_on_purpose(&said).is_some_and(|shown| got.starts_with(&format!("Confirm {shown} | "))) => {
                 seen_confirms.insert(said.clone());
@@ -243,6 +270,9 @@ fn every_sentence_has_a_verdict_and_only_the_listed_ones_act() {
     }
     for (i, (n, s, _)) in ASKS.iter().enumerate() {
         assert!(seen_asks[i], "listed as an ask but not a line of the files: [{n}] {s}");
+    }
+    for (key, said, _) in changed_by_say_more() {
+        assert!(seen_more.contains(&(key.clone(), said.clone())), "listed as taken on purpose by #1987 but not a line of the files: [{key}] {said}");
     }
     for (said, _) in changed() {
         assert!(seen_confirms.contains(&said), "listed as taken on purpose but not a line of the files: {said}");
@@ -273,7 +303,8 @@ fn what_is_said_so_is_done_exactly() {
 fn new_notes_reminders_and_events_are_the_minds_and_nothing_is_asked() {
     let desk = desk(&DEFAULT_NOTES.join(" | "));
     for said in [
-        "new note called Porto plans", "new note called trip", "new note called Shopping list",
+        // (A note of a title nobody has is made since #1989: `hello.txt`.)
+        "new note called trip", "new note called Shopping list",
         // Said in the shapes of #1971 these are a line to confirm (`remind_changed.txt`); with a time already gone,
         // or with somebody in it, they are still the mind's.
         "add lunch with Ravi to my calendar tomorrow at 3 pm", "add lunch to my calendar today at 9 am",
@@ -292,13 +323,11 @@ fn the_not_column_is_the_minds() {
     let desk = desk(&DEFAULT_NOTES.join(" | "));
     for said in [
         // volume
-        "turn it down", "louder", "quieter", "mute", "unmute",
+        "turn it down",
         // brightness
         "brighter", "dimmer", "brightness 9", "set the brightness to 0", "brightness 0",
-        // lock
-        "lock",
         // do not disturb, dark mode
-        "go dark", "dark mode", "light mode", "do not disturb",
+        "go dark",
         // an app: part of a name
         "open music", "open note", "open player", "open the notes",
         // a note: a title that is not exactly the words said
@@ -309,7 +338,7 @@ fn the_not_column_is_the_minds() {
         // a new note without "called"
         "new note Porto plans", "new note: Porto plans",
         // a day without the calendar, or without the day
-        "what's on tomorrow", "what's on", "what's on my calendar", "what's on my calendar on Thursday",
+        "what's on", "what's on my calendar", "what's on my calendar on Thursday",
         // a reminder, time last or unsaid, or denied
         "remind me to book the table for Friday at 8",
         "remind me at 5 pm to not forget", "remind me at 5 pm to never forget",

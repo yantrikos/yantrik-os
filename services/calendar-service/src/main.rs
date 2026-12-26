@@ -10,6 +10,7 @@
 //!   calendar.delete_event  { id }                          → ()
 //!   calendar.upsert_remote { remote_id, title, start, ... } → CalendarEvent
 //!   calendar.revision      { }                             → CalendarRevision
+//!   calendar.gaps          { }                             → CalendarGaps
 //!
 //! Those parameter names are not written out here any more. They come from
 //! `yantrik_ipc_contracts::calendar`, which the calendar app builds its requests from, because
@@ -35,7 +36,7 @@ use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use store::EventStore;
 use yantrik_ipc_contracts::calendar::{
-    method, CalendarEvent, CreateEventParams, DeleteEventParams, EventsParams, GetEventParams,
+    method, CalendarEvent, CalendarGaps, CreateEventParams, DeleteEventParams, EventsParams, GetEventParams,
     UpdateEventParams, UpsertRemoteEventParams, DEFAULT_REMINDER_MINUTES, MAX_REMINDER_MINUTES,
 };
 #[cfg(test)]
@@ -189,6 +190,10 @@ impl ServiceHandler for CalendarHandler {
                 // at all should get the same answer. Nothing here writes, touches or creates, so
                 // asking repeatedly cannot be what makes the answer change.
                 Ok(serde_json::to_value(self.store.revision()).unwrap())
+            }
+            method::GAPS => {
+                // What the listing leaves out, counted; nothing is written, and the parameters are ignored as for the revision.
+                Ok(serde_json::to_value(self.store.gaps()?).unwrap())
             }
             _ => Err(ServiceError {
                 code: -1,
@@ -1321,6 +1326,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What a listing leaves out is counted: a file that cannot be read, and an event that repeats, wherever in time it is.
+    #[test]
+    fn the_gaps_are_counted_over_every_file() {
+        let (handler, dir) = scratch();
+        let store = &handler.store;
+        assert_eq!(store.gaps().unwrap(), CalendarGaps::default(), "nothing stored is whole");
+        std::fs::write(dir.join("broken.json"), "{ not an event").unwrap();
+        std::fs::write(dir.join("note.txt"), "not a calendar file at all").unwrap();
+        assert_eq!(store.gaps().unwrap(), CalendarGaps { unreadable: 1, repeating: 0 });
+        // A weekly event that began years ago is in no listing of this month, and is counted all the same.
+        let weekly = serde_json::json!({
+            "id": "weekly", "title": "Class", "description": "", "start": "2020-01-06T09:00:00", "end": "2020-01-06T10:00:00",
+            "is_all_day": false, "location": null, "attendees": [], "recurrence": "FREQ=WEEKLY", "calendar_id": "default", "remote_id": null,
+        });
+        std::fs::write(dir.join("weekly.json"), weekly.to_string()).unwrap();
+        assert_eq!(store.gaps().unwrap(), CalendarGaps { unreadable: 1, repeating: 1 });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The surface declares nothing the dispatch cannot check.
     #[test]
     fn the_surface_is_declared_soundly() {
@@ -1699,7 +1723,7 @@ mod tests {
 
         for raw in [
             method::EVENTS, method::GET_EVENT, method::CREATE_EVENT, method::UPDATE_EVENT,
-            method::DELETE_EVENT, method::UPSERT_REMOTE, method::REVISION, "app.yos_check_no_such_method",
+            method::DELETE_EVENT, method::UPSERT_REMOTE, method::REVISION, method::GAPS, "app.yos_check_no_such_method",
         ] {
             let id = listed["result"][0]["id"].clone();
             let err = door

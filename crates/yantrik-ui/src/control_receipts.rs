@@ -118,6 +118,14 @@ pub fn take_back_line_now(args: &Value) -> Result<String, String> {
     crate::wire::app_act::press_blocking(&press).map(|_| "Undone.".to_string())
 }
 
+/// The undo of a note the direct lane made (#1989): Notes' own `take_back_note`, built by `TakeBack::for_a_note` from what Notes
+/// answered `new_note` with, and pressed as the shell's own press (`press_blocking`), never `app.act`. Notes moves that one note to
+/// the Trash only while it still says what it was made as. Blocking, so never on the UI thread. Only the lane's Undo calls it.
+pub fn take_back_note_now(args: &Value) -> Result<String, String> {
+    let press = receipts::TakeBack::for_a_note(args).ok_or("There is nothing exact to take back.")?;
+    crate::wire::app_act::press_blocking(&press).map(|_| "Undone.".to_string())
+}
+
 /// Why this call may not have the shell write a receipt, or `None`: pure, so each way in is a test. The
 /// app must be the installed program of an app with a take-back (`app`); a call that carries an agent token
 /// or comes from the mind account is not an app's framework.
