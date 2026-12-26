@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use yantrik_install_light::{size_for, Light, FRAMES_A_SECOND};
 
 use crate::wire::motion;
-use crate::App;
+use crate::{App, InstallLightState};
 
 /// What the install tells the light: how far it is, and that it failed.
 #[derive(Clone)]
@@ -43,8 +43,9 @@ pub(super) fn start(ui: &App, name: &str) -> Writing {
     let spawned = std::thread::Builder::new().name("yos-install-light".into()).spawn(move || run(weak, &name, (w, h), reduced, &mine));
     match spawned {
         Ok(_) => {
-            ui.set_onboard_install_light_on(true);
-            ui.set_onboard_install_title(yantrik_install_light::pace::TITLE.into());
+            let state = ui.global::<InstallLightState>();
+            state.set_title(yantrik_install_light::pace::TITLE.into());
+            state.set_on(true);
         }
         Err(e) => tracing::warn!(error = %e, "Installer: the light could not start; the plain progress is shown"),
     }
@@ -77,12 +78,13 @@ fn run(weak: slint::Weak<App>, name: &str, (w, h): (usize, usize), reduced: bool
         flag.store(true, Ordering::Release);
         let posted = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_onboard_install_light(Image::from_rgba8(pixels));
-                ui.set_onboard_install_title(title.into());
-                ui.set_onboard_install_line(line.into());
-                ui.set_onboard_install_spoken(spoken.into());
+                let state = ui.global::<InstallLightState>();
+                state.set_picture(Image::from_rgba8(pixels));
+                state.set_title(title.into());
+                state.set_line(line.into());
+                state.set_spoken(spoken.into());
                 if finished && failed {
-                    ui.set_onboard_install_light_on(false);
+                    state.set_on(false);
                 }
             }
             flag.store(false, Ordering::Release);

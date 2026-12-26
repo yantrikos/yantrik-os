@@ -5,11 +5,21 @@
 // no accessible role: the line changes every second and would be read out at every change.
 import { Theme } from "theme.slint";
 
+// What the shell's thread hands the screen (wire/installer_light.rs): the picture, its two lines, and the one text a screen
+// reader is told. `on` is set only when the light has started; while it is, steps 4 and 5 of the installer are this.
+export global InstallLightState {
+    in-out property <bool> on: false;
+    in-out property <image> picture;
+    in-out property <string> title: "";
+    in-out property <string> line: "";
+    in-out property <string> spoken: "";
+}
+
 export component InstallLight inherits Rectangle {
-    in property <image> light;
-    in property <string> title;
-    in property <string> line;
-    in property <string> spoken;
+    property <image> light: InstallLightState.picture;
+    property <string> title: InstallLightState.title;
+    property <string> line: InstallLightState.line;
+    property <string> spoken: InstallLightState.spoken;
 
     background: Theme.bg-deep;
     accessible-role: text;

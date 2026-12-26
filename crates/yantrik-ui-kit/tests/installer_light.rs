@@ -28,20 +28,14 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
     let mut compiler = Compiler::default();
     compiler.set_include_paths(vec![ui.clone(), root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
     let src = r#"
-        import { InstallerScreen } from "installer.slint";
+        import { InstallerScreen, InstallLightState } from "installer.slint";
+        export { InstallLightState }
         export component Probe inherits Window {
             in-out property <int> step: 4;
-            in-out property <bool> light-on: false;
-            in-out property <image> light;
             in-out property <int> progress: 38;
             InstallerScreen {
                 width: parent.width; height: parent.height;
                 step: root.step;
-                install-light-on: root.light-on;
-                install-light: root.light;
-                install-title: "Making this computer yours";
-                install-line: "38% · copying the system";
-                install-spoken: "Making this computer yours. 30% done";
                 install-progress: root.progress;
             }
         }"#;
@@ -61,8 +55,8 @@ fn the_light_is_the_whole_screen_and_the_old_progress_is_gone() {
     let picture = slint::Image::from_rgba8(pixels);
     let draw = |step: i32, on: bool| -> slint::SharedPixelBuffer<slint::Rgb8Pixel> {
         probe.set_property("step", Value::Number(step as f64)).unwrap();
-        probe.set_property("light-on", Value::Bool(on)).unwrap();
-        probe.set_property("light", Value::Image(picture.clone())).unwrap();
+        probe.set_global_property("InstallLightState", "on", Value::Bool(on)).unwrap();
+        probe.set_global_property("InstallLightState", "picture", Value::Image(picture.clone())).unwrap();
         window.set_size(slint::PhysicalSize::new(W, H));
         let mut frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(W, H);
         for _ in 0..3 {

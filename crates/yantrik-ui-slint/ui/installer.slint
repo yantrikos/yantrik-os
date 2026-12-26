@@ -22,7 +22,8 @@ import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { PillButton, OnboardField } from "components/onboard_kit.slint";
 import { KeyReach, LinkText, TimezoneRow } from "components/installer_timezone.slint";
-import { InstallLight } from "components/installer_light.slint";
+import { InstallLight, InstallLightState } from "components/installer_light.slint";
+export { InstallLightState }
 
 export struct InstallerDisk {
     name: string,       // kernel name, e.g. "sda" — what the installer is handed
@@ -358,13 +359,6 @@ export component InstallerScreen inherits Rectangle {
     in-out property <int> install-progress: 0;
     in-out property <string> install-status;
     in-out property <string> install-error;
-    // The wait as the person's name in light (#1989, wire/installer_light.rs): while it is on, steps 4 and 5
-    // are the picture and its two lines; the old bar and list of stages are not shown.
-    in property <bool> install-light-on: false;
-    in property <image> install-light;
-    in property <string> install-title;
-    in property <string> install-line;
-    in property <string> install-spoken;
     // What a finished install needs the person to read (wire/installer_ownership.rs). While it is
     // set the Installed screen does not restart by itself: the countdown would take the message
     // away before anyone read it.
@@ -459,13 +453,10 @@ export component InstallerScreen inherits Rectangle {
         background: @radial-gradient(circle, Theme.accent.transparentize(93%) 0%, Theme.bg-deep.transparentize(100%) 55%);
     }
 
-    if root.install-light-on && root.step >= 4 : InstallLight {
+    // The wait as the person's name in light (#1989): while it is on, steps 4 and 5 are the picture and its two lines.
+    if InstallLightState.on && root.step >= 4 : InstallLight {
         width: 100%;
         height: 100%;
-        light: root.install-light;
-        title: root.install-title;
-        line: root.install-line;
-        spoken: root.install-spoken;
     }
 
     flick := Flickable {
@@ -477,7 +468,7 @@ export component InstallerScreen inherits Rectangle {
             width: flick.width;
             height: flick.viewport-height;
             // The Installed screen's controls stand at the bottom, under the light's lines.
-            alignment: root.install-light-on && root.step == 5 ? LayoutAlignment.end : LayoutAlignment.center;
+            alignment: InstallLightState.on && root.step == 5 ? LayoutAlignment.end : LayoutAlignment.center;
             padding: Theme.sp-6;
             spacing: Theme.sp-5;
 
@@ -492,7 +483,7 @@ export component InstallerScreen inherits Rectangle {
             }
 
             Text {
-                visible: !(root.install-light-on && root.step >= 4);
+                visible: !(InstallLightState.on && root.step >= 4);
                 text: root.step == 0 ? "Yantrik OS"
                     : root.step == 1 ? "About you"
                     : root.step == 2 ? "Where to install"
@@ -1408,7 +1399,7 @@ export component InstallerScreen inherits Rectangle {
             }
 
             // ── 4 · Installing ───────────────────────────────────
-            if root.step == 4 && !root.install-light-on : HorizontalLayout {
+            if root.step == 4 && !InstallLightState.on : HorizontalLayout {
                 alignment: center;
                 VerticalLayout {
                     width: 400px;
@@ -1481,7 +1472,7 @@ export component InstallerScreen inherits Rectangle {
                     width: 400px;
                     spacing: Theme.sp-4;
 
-                    if !root.install-light-on : HorizontalLayout {
+                    if !InstallLightState.on : HorizontalLayout {
                         alignment: center;
                         Icon { commands: Icons.check; size: 28px; tint: Theme.color-success; }
                     }
