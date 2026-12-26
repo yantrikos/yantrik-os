@@ -4165,21 +4165,36 @@ quiet_trial_open() { [ "$PREFIX" = /opt/yantrik ] && [ -d /boot/.yantrik-quiet ]
 start_quiet_keys() (
   local pending="$UPDATE_STATE_DIR/quiet-start-pending" build rc=0 tmp
   if quiet_trial_open || [ -f "$UPDATE_STATE_DIR/quiet-undo-pending" ]; then
-    reconcile_quiet_keys
+    reconcile_quiet_keys --finish-only
     return
   fi
   build="$(installed_git)"
-  if [ ! -f "$pending" ] || [ -L "$pending" ] || [ "$(cat "$pending")" != "$build" ]; then
-    rm -f "$pending"
-    reconcile_quiet_keys || rc=$?
-    [ "$rc" = 75 ] && [ -n "$build" ] || return "$rc"
+  [ -n "$build" ] || return 1
+  if [ -L "$pending" ] || { [ -f "$pending" ] && [ "$(cat "$pending")" != "$build" ]; }; then
+    rm -f "$pending" || return 1
+  fi
+  if [ ! -f "$pending" ]; then
+    # Rollback must be able to cancel even the first build. Lock before
+    # publishing so a simultaneous login cannot take the same request.
     mkdir -p "$UPDATE_STATE_DIR" || return 1
     tmp="$(mktemp "$pending.XXXXXXXX")" || return 1
-    if ! { printf '%s\n' "$build" > "$tmp" && sync "$tmp" && mv -fT "$tmp" "$pending"; }; then
+    if ! { printf '%s\n' "$build" > "$tmp" && sync "$tmp" &&
+           exec 7<"$tmp" && flock -n 7 && ln -T "$tmp" "$pending"; }; then
       rm -f "$tmp"
       return 1
     fi
+    rm -f "$tmp"
     sync "$UPDATE_STATE_DIR" || true
+    [ "$pending" -ef /proc/self/fd/7 ] || return 0
+    if [ "$build" = "$(installed_git)" ] && ! restart_is_waiting "$build" && [ ! -f "$UPDATE_STATE_DIR/quiet-undo-pending" ]; then
+      run_quiet_keys --retry || rc=$?
+    fi
+    [ "$pending" -ef /proc/self/fd/7 ] || return 0
+    if [ "$rc" != 75 ]; then
+      rm -f "$pending"
+      return "$rc"
+    fi
+    exec 7<&-
     info "Another update is busy. The disk password change will be tried again in the background."
   fi
   # The worker owns no verifier lock or output pipe. If launch fails,

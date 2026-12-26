@@ -851,6 +851,73 @@ except q.Skip as error:
         self.assertEqual(self.login("cmd_verify_pending"), ["wait 15", "attempt"])
         self.assertEqual(self.login("YANTRIK_VERIFY_DETACHED=0 cmd_verify_pending"), [])
 
+    def test_rollback_during_the_direct_first_build_cancels_the_trial(self):
+        # Exercise the real shell-to-helper handoff, including the inherited
+        # descriptor. Rollback cancels the request during the simulated build.
+        result = self.login("""
+UPDATE_STATE_DIR="$PWD/opt/yantrik/update-state"
+run_quiet_keys() {
+    python3 -I -B - "$HERE" "$@" <<'PY'
+import runpy, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+t = runpy.run_path(sys.argv[1] + "/quiet-keys-selftest.py")
+q = t["q"]
+m = t["Starts"]()
+try:
+    m.setUp()
+    (m.root / "opt").symlink_to(Path.cwd() / "opt")
+    pending = m.root / "opt/yantrik/update-state/quiet-start-pending"
+    def rollback(step):
+        if step == "build":
+            print("rollback")
+            pending.unlink(missing_ok=True)
+    q.step = rollback
+    try:
+        m.u.apply(t["QUIET"], request_fd=7 if "--retry" in sys.argv else None)
+    except q.Skip:
+        m.original()
+        print("cancelled")
+        sys.exit(1)
+    print("trial opened")
+finally:
+    m.doCleanups()
+PY
+}
+restart_verify_here backup
+""")
+        self.assertEqual(result, ["rollback", "cancelled"])
+        self.assertFalse((self.root / "opt/yantrik/update-state/quiet-start-pending").exists())
+
+    def test_direct_attempt_leaves_a_replacement_request_alone(self):
+        result = self.login("""
+run_quiet_keys() {
+    [ "${1:-}" = --retry ] && [ quiet-start-pending -ef /proc/self/fd/7 ] || exit 4
+    if flock -n quiet-start-pending true; then exit 5; fi
+    echo "locked"
+    rm -f quiet-start-pending
+    echo replacement > quiet-start-pending
+    return 75
+}
+restart_verify_here backup
+""")
+        self.assertEqual(result, ["locked"])
+        self.assertEqual((self.root / "quiet-start-pending").read_text(), "replacement\n")
+
+    def test_direct_success_retires_its_request_and_busy_releases_the_lock(self):
+        pending = self.root / "quiet-start-pending"
+        self.assertEqual(self.login("restart_verify_here backup"), ["attempt"])
+        self.assertFalse(pending.exists())
+        put(pending, b"older\n")
+        result = self.login("""
+sysrun() {
+    flock -n quiet-start-pending true && echo released
+}
+restart_verify_here backup
+""", result=75)
+        self.assertEqual(result[-1], "released")
+        self.assertEqual(pending.read_text(), "current\n")
+
     def test_busy_first_try_and_power_off_while_waiting(self):
         pending = self.root / "quiet-start-pending"
         with (self.db / "lock").open("r+") as lock:
