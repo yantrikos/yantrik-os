@@ -104,13 +104,23 @@ Lanterns at one place stand apart along the way and at different heights, each o
 A trip said anywhere is Resident's, with no mind, no model, no network and no socket.
 
 - **The phrase** (`crates/yantrik-say/src/trip.rs`, rules in its header; `yantrik_trip::phrase_name`): the sentence is **only** a trip
-  said ("I'm planning the Bangalore trip", "trip to the Maldives"; at most nine words, one line; "send the Bangalore trip to Ravi" is
-  a message), Resident is on and the day may be shown now (`World::resident_on`: switched on, not Private, not locked), and an event of
+  said, and only in the forms that **name it or ask to see it** (`yantrik-trip/src/phrase.rs`): "the Bangalore trip", "Bangalore trip",
+  "my trip to Goa", after "show me", "open", "see", "go to", "take me to", with or without "please" at either end, and the sentence of
+  the scene, "I'm planning the Bangalore trip". Whatever asks a question, asks for work ("plan", "find", "book"), or says something
+  about the trip is the mind's, whole; a festival ("the Christmas holiday") is not a place. Resident is on and the day may be shown now (`World::resident_on`: switched on, not Private, not locked), and an event of
   the calendar names it (`World::trip_events`, 60 days back to 400 ahead, the same `find` the trip is made with). Every other lane's
   sentence is read first: a trip is only what nothing else claims. Otherwise it is the mind's, as before; no mind, the calm answer.
 - **Who may ask is not loosened** (`lane::read_for`): the person's own typed words (the Lens composer) and a sure held-key utterance.
   A mind, a program, a card, the queue, follow mode and a wake word cannot open a trip. The launcher's ask reaches the lane as
   `Tapped` (`turn_source::lane_origin`), so it does not open one either: that is the rule as it was, and it is not changed here.
+- **When it did not happen** (`yantrik_resident_wire::went`): "Here is Bangalore." is said only when Resident was told or is being
+  started with the pipe. When the program is missing, started without the pipe, or a Resident is open that this shell has no pipe to,
+  the words are forgotten and one plain line says what is so, with "Ask the Mind instead". Private mode's end (`live`) is written
+  before a `go`, so a trip said within five seconds of it is not lost.
+- **A lock or Private mode ends what waits** (`yantrik_resident_wire::epoch`): one counter rises at every lock and every change of
+  Private mode, kept with the waiting words and with the look under way, compared before either is used.
+- **The calendar** is read within the lane's 300 ms; when it has not answered, the sentence goes to the mind (the safe side). Its
+  service is started when Resident is switched on, not at the first question.
 - **The line** says "Here is Bangalore." (the trip's name as the calendar writes it) and, small, "No AI used". Nothing is sent to a mind.
 - **The pipe**: the shell tells Resident `{"v":1,"say":"go","look":N,"text":"..."}` (`Host::go`: Open only, one line, at most 200
   characters, at most one a second, numbered from 2^32 so apart from the looks the app asks for). The words ride on that one line and

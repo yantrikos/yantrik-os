@@ -197,7 +197,7 @@ impl Claim {
 }
 
 /// What the lane decided.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Verdict {
     /// For the mind, exactly as if the lane did not exist.
     ToMind,
@@ -212,6 +212,20 @@ pub enum Verdict {
     Trip { said: String, line: String },
     /// Do this.
     Do(Plan),
+}
+
+/// A trip is said in the person's own words and called by a name of their calendar: `Debug` says that a trip was said, and neither.
+impl std::fmt::Debug for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Verdict::ToMind => f.write_str("ToMind"),
+            Verdict::Ask(q) => f.debug_tuple("Ask").field(q).finish(),
+            Verdict::Say(t) => f.debug_tuple("Say").field(t).finish(),
+            Verdict::Confirm(o) => f.debug_tuple("Confirm").field(o).finish(),
+            Verdict::Trip { .. } => f.debug_struct("Trip").finish_non_exhaustive(),
+            Verdict::Do(p) => f.debug_tuple("Do").field(p).finish(),
+        }
+    }
 }
 
 /// A line shown first and written on Add (#1971): what it shows, what it will do, and the plan Add does.

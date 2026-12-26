@@ -120,8 +120,11 @@ fn the_look_is_found_on_a_thread_of_its_own_with_the_guard_asked_again_and_nothi
     // The records are read only for a sentence that names a trip, and only while Open.
     let find = &code[code.find("fn find_for(").expect("find_for")..];
     let find = &find[..find.find("pub fn attach(").expect("its end")];
-    assert!(find.find("names_a_trip(text)").expect("asked") < find.find("fetch_between").expect("calendar"), "nothing is read for a sentence that names no trip");
-    assert!(find.contains("60") && find.contains("400"), "the calendar from 60 days back to 400 ahead");
+    assert!(find.find("names_a_trip(text)").expect("asked") < find.find("calendar_for_trip()").expect("calendar"), "nothing is read for a sentence that names no trip");
+    // The calendar is read in one place: from 60 days back to 400 ahead.
+    let calendar = &code[code.find("fn calendar_for_trip(").expect("calendar_for_trip")..];
+    let calendar = &calendar[..calendar.find("\n}\n").expect("its end")];
+    assert!(calendar.contains("60") && calendar.contains("400") && calendar.contains("fetch_between"), "the calendar from 60 days back to 400 ahead");
     assert!(find.contains("yantrik_say::library::library(&crate::agenda_tick::notes_dir())"));
     for dir in ["Documents", "Downloads", "desktop_dir", "Pictures"] {
         assert!(find.contains(dir), "{dir}");
@@ -147,4 +150,52 @@ fn the_wire_reads_files_in_one_place_only_and_the_shell_file_stays_thin() {
     assert!(!code.contains("read_dir") && !code.contains("fs::read"), "the walk and the reading of a note are `yantrik_resident_wire::files`");
     assert!(code.contains("yantrik_resident_wire::lines::next_line(") || code.contains("next_line(&mut from, IN_LINE_BYTES)"), "what the app writes is read within 4 KB a line");
     assert!(code.contains("yantrik_resident_wire::files::walk(&roots)") && code.contains("yantrik_resident_wire::files::note_text("));
+}
+
+#[test]
+fn a_lock_or_private_mode_ends_what_waits_and_what_is_under_way() {
+    let host = code(&read("crates/yantrik-ui/src/resident_host.rs"));
+    // One counter, kept with the words and with the look, compared before either is used.
+    assert!(host.contains("static EPOCH: yantrik_resident_wire::epoch::Epoch"));
+    assert!(host.contains("EPOCH.observe("), "every look at the state is seen, so a change is never missed");
+    assert!(host.contains("GOING.lock().unwrap_or_else(|e| e.into_inner()).ask(since_start().as_secs(), said, EPOCH.now())"));
+    assert!(host.contains(".take(since_start().as_secs(), EPOCH.now())"), "the words are given out only in the epoch they were said in");
+    assert!(host.matches("EPOCH.is_current(").count() >= 2, "a look is compared before it is read and again right before it is written");
+    assert!(host.contains("pub fn guard_changed()"), "the lock and Private mode say when they change");
+    let lock = code(&read("crates/yantrik-ui/src/session_lock.rs"));
+    for f in ["pub fn screen_up()", "pub fn screen_down()"] {
+        let body = &lock[lock.find(f).expect(f)..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("crate::resident_host::guard_changed()"), "{f}");
+    }
+    let private = code(&read("crates/yantrik-ui/src/private_mode.rs"));
+    assert!(private.matches("crate::resident_host::guard_changed()").count() >= 1, "a change of Private mode");
+}
+
+#[test]
+fn a_go_that_came_to_nothing_says_so_and_keeps_no_words() {
+    let host = code(&read("crates/yantrik-ui/src/resident_host.rs"));
+    let go = &host[host.find("pub fn go(").expect("go")..];
+    let go = &go[..go.find("\n}\n").unwrap()];
+    assert!(go.contains("Result<(), Why>"), "what came of it is said, not a bare true");
+    assert!(go.contains("GOING.lock().unwrap_or_else(|e| e.into_inner()).forget()"), "words of a start that failed are forgotten");
+    assert!(go.contains("why(") && go.contains("is_running(\"resident\")"), "what is so: missing, no pipe, or a Resident that is not ours");
+    let said = &host[host.find("pub fn said_a_trip(").expect("said_a_trip")..];
+    let said = &said[..said.find("\n}\n").unwrap()];
+    assert!(said.contains("Err(why) => why.line()"), "the line says what is so");
+    // `live` before `go`.
+    assert!(host.contains("live: Option<String>") || host.contains("looking, live"), "the end of Private mode is written before the go");
+    let say = code(&read("crates/yantrik-ui/src/say_lane.rs"));
+    let arm = &say[say.find("Verdict::Trip { said, line }").expect("the arm")..];
+    let arm = &arm[..arm.find("\n").unwrap()];
+    assert!(arm.contains("asked: a_mind_can_think().then(|| own_words.to_string())"), "Ask the Mind instead is there when it was read wrong");
+}
+
+#[test]
+fn the_calendar_is_started_when_resident_is_switched_on() {
+    let host = code(&read("crates/yantrik-ui/src/resident_host.rs"));
+    let switched = &host[host.find("pub fn switched(").expect("switched")..];
+    let switched = &switched[..switched.find("\n}\n").unwrap()];
+    assert!(switched.contains("warm_calendar()"), "not at the first question");
+    assert!(host.contains("fn warm_calendar()"));
 }

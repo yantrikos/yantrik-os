@@ -2,15 +2,15 @@
 
 use crate::names::{is_ambiguous, tidy, word_char};
 
-const KEYWORDS: &[&str] = &["trip", "holiday", "vacation", "trips", "holidays"];
+pub(crate) const KEYWORDS: &[&str] = &["trip", "holiday", "vacation", "trips", "holidays"];
 
 /// Words that come before the name and are not part of it.
-const FILLER: &[&str] = &[
+pub(crate) const FILLER: &[&str] = &[
     "i", "i'm", "im", "i’m", "am", "planning", "plan", "plans", "planned", "show", "me", "my", "our", "the", "a", "an", "about", "see", "open", "find", "look", "looking", "at", "for", "and", "what", "whats", "what's", "is", "are", "with", "your", "this", "that", "next", "last", "upcoming", "lovely", "great", "long", "short", "big", "little", "whole", "family", "work", "business", "weekend", "summer", "winter", "first", "to", "in",
 ];
 
 /// Words after "trip to X" that end the name.
-const STOP: &[&str] = &["please", "now", "again", "thanks", "thank", "and", "with", "next", "this", "last", "in", "on", "for", "today"];
+pub(crate) const STOP: &[&str] = &["please", "now", "again", "thanks", "thank", "and", "with", "next", "this", "last", "in", "on", "for", "today"];
 
 /// Words before the keyword that make it no trip: "bank holiday", "public holiday".
 const NOT_TRIPS: &[&str] = &["bank", "public", "national", "school", "religious", "federal", "statutory"];
@@ -19,15 +19,15 @@ const NOT_TRIPS: &[&str] = &["bank", "public", "national", "school", "religious"
 const NOT: &[&str] = &["not", "no", "never", "don't", "dont", "don’t", "doesn't", "doesnt", "didn't", "didnt", "won't", "wont", "can't", "cant", "cannot", "without", "cancel", "cancelled", "canceled", "isn't", "isnt", "aren't", "arent", "wasn't", "wasnt"];
 
 /// Words that begin a name and are not part of it: "trip to the Maldives".
-const ARTICLES: &[&str] = &["the", "a", "an", "my", "our", "your", "their"];
+pub(crate) const ARTICLES: &[&str] = &["the", "a", "an", "my", "our", "your", "their"];
 
 const MOST_WORDS: usize = 4;
 
-fn clean(token: &str) -> &str {
+pub(crate) fn clean(token: &str) -> &str {
     token.trim_matches(|c: char| !word_char(c) && c != '\'' && c != '’').trim_matches(|c: char| c == '\'' || c == '’')
 }
 
-fn is_word(token: &str, list: &[&str]) -> bool {
+pub(crate) fn is_word(token: &str, list: &[&str]) -> bool {
     let low = token.to_lowercase();
     list.contains(&low.as_str())
 }
@@ -67,22 +67,4 @@ pub fn name_of(said: &str) -> Option<String> {
         return None;
     }
     Some(name)
-}
-
-/// The most words of a sentence that is only a trip said ("I'm planning the Bangalore trip": five).
-const MOST_PHRASE: usize = 9;
-
-/// The name of the trip when `said` is **only** that: the name, the keyword and the words that come before a name
-/// (`FILLER`), on one line. Anything else said with it ("send the Bangalore trip to Ravi", "remind me about the trip
-/// tomorrow") is a message to someone, and not this.
-pub fn phrase_name(said: &str) -> Option<String> {
-    if said.contains(['\n', '\r']) {
-        return None;
-    }
-    let (tokens, range) = parts(said)?;
-    let only = tokens.len() <= MOST_PHRASE && tokens.iter().enumerate().all(|(i, t)| range.contains(&i) || is_word(t, FILLER) || is_word(t, KEYWORDS));
-    if !only {
-        return None;
-    }
-    name_of(said)
 }

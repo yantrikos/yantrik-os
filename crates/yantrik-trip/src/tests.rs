@@ -937,7 +937,15 @@ fn only_a_trip_said_is_a_phrase_for_the_instant_lane() {
         ("show me the Bangalore trip", "Bangalore"),
         ("trip to the Maldives", "Maldives"),
         ("our Goa holiday", "Goa"),
-        ("What's the Bangalore trip?", "Bangalore"),
+        ("Bangalore trip", "Bangalore"),
+        ("my trip to Goa", "Goa"),
+        ("open the Bangalore trip", "Bangalore"),
+        ("go to the Bangalore trip", "Bangalore"),
+        ("please show me the Bangalore trip", "Bangalore"),
+        ("the Bangalore trip please", "Bangalore"),
+        ("Please open the Bangalore trip, please", "Bangalore"),
+        ("I am planning the Bangalore trip", "Bangalore"),
+        ("the New Delhi trip", "New Delhi"),
     ] {
         assert_eq!(phrase_name(said).as_deref(), Some(name), "{said}");
     }
@@ -955,6 +963,29 @@ fn a_message_that_has_a_trip_in_it_is_not_a_phrase() {
         "",
         "the Bangalore trip\nand then the Goa trip",
         "plan the Bangalore trip, book flights, find hotels and tell me the weather there",
+    ] {
+        assert_eq!(phrase_name(said), None, "{said:?}");
+    }
+}
+
+#[test]
+fn a_question_a_job_or_a_word_about_the_trip_is_the_minds_and_not_a_phrase() {
+    for said in [
+        "plan the Bangalore trip",
+        "plan a family trip to Goa for next summer",
+        "find me a Goa holiday",
+        "what's the plan for my Goa trip?",
+        "is the Bangalore trip next weekend?",
+        "the Bangalore trip is great",
+        "What's the Bangalore trip?",
+        "show me the Bangalore trip?",
+        "book the Bangalore trip",
+        "look for the Bangalore trip",
+        "when is the Bangalore trip",
+        "the Bangalore trip next weekend",
+        "the family trip",
+        "the Christmas holiday",
+        "our Diwali holiday",
     ] {
         assert_eq!(phrase_name(said), None, "{said:?}");
     }

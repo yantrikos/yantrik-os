@@ -18,6 +18,7 @@ use yantrik_resident_wire::host::{Asked, Host, Opening, IN_LINE_BYTES};
 use yantrik_resident_wire::lines::{next_line, Next};
 use yantrik_resident_wire::shell::{self, Ledger, Opens, Slot};
 use yantrik_resident_wire::trip::{with_sources, Sources};
+use yantrik_resident_wire::went::{why, Why};
 use yantrik_river::record::{build, Built, Guard, Records, Source};
 
 /// How often the shell looks. What it writes, and how often, is the host's rule (a changed day, every 30 s at most).
@@ -82,6 +83,15 @@ static ATTACHED: Mutex<Vec<Attached>> = Mutex::new(Vec::new());
 /// Never a command line, a file or a log (`yantrik_resident_wire::going`, tested there).
 static GOING: Mutex<yantrik_resident_wire::going::Going> = Mutex::new(yantrik_resident_wire::going::Going::new());
 
+/// One counter that rises at every lock and every change of Private mode: the words that wait and a look under way are kept with
+/// its number and used only while it is still the number (`yantrik_resident_wire::epoch`, tested there).
+static EPOCH: yantrik_resident_wire::epoch::Epoch = yantrik_resident_wire::epoch::Epoch::new();
+
+/// The lock or Private mode changed (however quickly it was back): what was kept before is not for what comes after.
+pub fn guard_changed() {
+    EPOCH.rise();
+}
+
 /// Seconds and milliseconds on a steady clock, for the rules of the wire crate (which have no clock of their own).
 fn since_start() -> Duration {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -91,7 +101,10 @@ fn since_start() -> Duration {
 /// The switch, Private mode and the lock, as the shell has them right now. Resident switched off is the lock: everything that
 /// reads, writes or opens looks at this first (`shell::guard_for`, tested in the wire crate).
 fn current_guard() -> Guard {
-    shell::guard_for(crate::wire::settings::resident_on(), yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked())
+    let guard = shell::guard_for(crate::wire::settings::resident_on(), yantrik_ipc_transport::privacy::is_private(), crate::session_lock::is_locked());
+    // Every look at the state is seen: a change the hooks did not say is still a change.
+    EPOCH.observe(guard);
+    guard
 }
 
 /// Lines to the app, each whole, under one hold on the pipe. `false` when the pipe is closed: the app is gone.
@@ -107,6 +120,8 @@ fn write_lines(to: &Mutex<ChildStdin>, lines: &[String]) -> bool {
 /// during a look is answered where it is, not at the one that has gone (`yantrik_resident_wire::worker`, tested there).
 struct Look {
     look: u64,
+    /// The epoch the look was asked in: a lock or a change of Private mode since ends it.
+    epoch: u64,
     text: String,
     host: Arc<Mutex<Host>>,
     to: Arc<Mutex<ChildStdin>>,
@@ -129,26 +144,36 @@ fn open_trip(opening: Opening) {
 
 /// The app asked to look for what the person typed (look number `look`): say "looking" at once, and find it on a thread of its
 /// own. Nothing of the words, the names or the paths is logged.
-fn start_look(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, look: u64, text: String, looking: String) {
+fn start_look(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, look: u64, text: String, looking: String, live: Option<String>) {
+    let epoch = EPOCH.now();
     {
         let _hold = host.lock().unwrap_or_else(|e| e.into_inner());
-        if current_guard() != Guard::Open || !write_lines(to, &[looking]) {
+        // The end of Private mode first, when it was the last thing the app was told: it takes no look before it has heard it.
+        let lines: Vec<String> = live.into_iter().chain(std::iter::once(looking)).collect();
+        if current_guard() != Guard::Open || !write_lines(to, &lines) {
             return;
         }
     }
     // The newest look replaces one that is waiting; a worker that is running takes it when it is done.
-    if !yantrik_resident_wire::worker::offer(&WORKER, Look { look, text, host: host.clone(), to: to.clone() }) {
+    if !yantrik_resident_wire::worker::offer(&WORKER, Look { look, epoch, text, host: host.clone(), to: to.clone() }) {
         return;
     }
     let spawned = std::thread::Builder::new().name("yos-resident-trip".into()).spawn(move || {
         // Dropped when the thread ends, a panic included: a worker that fell over does not leave "running" set for good.
         let mut worker = yantrik_resident_wire::worker::Worker::new(&WORKER);
-        while let Some(Look { look, text, host, to }) = worker.take() {
+        while let Some(Look { look, epoch, text, host, to }) = worker.take() {
             let guard = current_guard();
+            // A lock or a change of Private mode since the look was asked ends it, however quick: nothing is read or written.
+            if !EPOCH.is_current(epoch) {
+                continue;
+            }
             // Nothing is read while the switch is off, Private mode or the lock is on.
             let (found, files) = if guard == Guard::Open { find_for(&text) } else { (yantrik_trip::Found::NotATrip, Vec::new()) };
             // The guard is looked at again right before the line is written, and the write is under the same hold on the host.
             let mut h = host.lock().unwrap_or_else(|e| e.into_inner());
+            if !EPOCH.is_current(epoch) {
+                continue;
+            }
             let lines = h.reply(look, guard, &current_guard, &found, &|of| match of {
                 yantrik_trip::Of::File(i) => files.get(i).cloned(),
                 yantrik_trip::Of::Note(_) => None,
@@ -170,10 +195,22 @@ fn calendar_for_trip() -> (Vec<yantrik_trip::Event>, bool) {
     }
 }
 
-/// The calendar for the instant lane (`World::trip_events`): whole, or `None`.
+/// The calendar for the instant lane (`World::trip_events`): whole, or `None`. The lane reads within 300 ms
+/// (`yantrik_say::lane::READING_BUDGET`): when the calendar has not answered by then the sentence goes to the mind, whole, which
+/// is the safe side (nothing is done on a guess). The service is started when Resident is switched on (`warm_calendar`), so that
+/// the first sentence is not the one that pays for its start.
 pub fn calendar_for_trips() -> Option<Vec<yantrik_trip::Event>> {
     let (events, unread) = calendar_for_trip();
     (!unread).then_some(events)
+}
+
+/// Start the calendar's service now, on a thread of its own, with a read of one day nobody looks at: the first sentence of a trip
+/// is then not the one that waits for it (the lane gives it 300 ms, and the mind has the sentence when it is late).
+fn warm_calendar() {
+    let _ = std::thread::Builder::new().name("yos-resident-calendar".into()).spawn(|| {
+        let today = Local::now().date_naive();
+        let _ = crate::wire::today::fetch_between(today, today);
+    });
 }
 
 /// Whether Resident may be shown the person's day right now: switched on, and neither Private mode nor the lock is on
@@ -182,36 +219,48 @@ pub fn may_show() -> bool {
     current_guard() == Guard::Open
 }
 
-/// What the line says for a trip that was said: its own line when Resident was told, else that it could not be opened just now.
+/// What the panel says for a trip that was said: its own line when Resident was told or is being started with a pipe, else what
+/// is so, in one plain line. "Here is Bangalore." is never said for something that did not happen.
 pub fn said_a_trip(said: &str, line: String) -> String {
-    if go(said) { line } else { "Resident could not be opened just now.".to_string() }
+    match go(said) {
+        Ok(()) => line,
+        Err(why) => why.line().to_string(),
+    }
 }
 
 /// A trip said somewhere else than in Resident (the Ask field, a held key): Resident goes to it (#1985). The person's own words
 /// go on the Resident's pipe and nowhere else: never a command line, a file or a log. A Resident that is running is told and
 /// brought to the front; otherwise it is started (as the person's own launch is, with the pipe) and told as soon as its pipe is
-/// there, before the first day, so that its first picture is already on its way to the trip. `false` when nothing was done.
-pub fn go(said: &str) -> bool {
+/// there, before the first day, so that its first picture is already on its way to the trip. When nothing of that came to be, the
+/// words are forgotten and what is so is the answer.
+pub fn go(said: &str) -> Result<(), Why> {
     if current_guard() != Guard::Open {
-        return false;
+        return Err(Why::Shut);
     }
     let running = ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).last().map(|a| (a.host.clone(), a.to.clone()));
-    match running {
-        Some((host, to)) => {
-            if !tell(&host, &to, said) {
-                return false;
-            }
-            if !crate::windows::present_app("resident") {
-                tracing::debug!("Resident was told, and its window could not be brought forward");
-            }
-            true
+    if let Some((host, to)) = running {
+        if !tell(&host, &to, said) {
+            return Err(Why::Again);
         }
-        None => {
-            GOING.lock().unwrap_or_else(|e| e.into_inner()).ask(since_start().as_secs(), said);
-            crate::wire::dock::spawn_app_in("resident", "yantrik-resident", &[], None);
-            true
+        if !crate::windows::present_app("resident") {
+            tracing::debug!("Resident was told, and its window could not be brought forward");
         }
+        return Ok(());
     }
+    // A Resident that is open and has no pipe to this shell cannot be told, and a second one is not started beside it.
+    if crate::running::is_running("resident") {
+        return Err(Why::NotOurs);
+    }
+    let before: Vec<u32> = ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|a| a.pid).collect();
+    GOING.lock().unwrap_or_else(|e| e.into_inner()).ask(since_start().as_secs(), said, EPOCH.now());
+    crate::wire::dock::spawn_app_in("resident", "yantrik-resident", &[], None);
+    // The start is on this thread (the person's own launch): it has a pipe when it is attached.
+    let started = ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| !before.contains(&a.pid));
+    if started {
+        return Ok(());
+    }
+    GOING.lock().unwrap_or_else(|e| e.into_inner()).forget();
+    Err(why(std::fs::canonicalize(shell::INSTALLED).is_ok(), crate::running::is_running("resident")))
 }
 
 /// Tell a Resident to go to the trip `said` names: one line on its pipe (the host's rules: Open only, one a second), then the trip
@@ -219,8 +268,8 @@ pub fn go(said: &str) -> bool {
 fn tell(host: &Arc<Mutex<Host>>, to: &Arc<Mutex<ChildStdin>>, said: &str) -> bool {
     let asked = host.lock().unwrap_or_else(|e| e.into_inner()).go(said, since_start().as_millis() as u64, current_guard());
     match asked {
-        Asked::Look { look, text, looking } => {
-            start_look(host, to, look, text, looking);
+        Asked::Look { look, text, looking, live } => {
+            start_look(host, to, look, text, looking, live);
             true
         }
         _ => false,
@@ -279,7 +328,7 @@ pub fn attach(child: &mut Child) {
                     None => tracing::debug!("Resident asked for something the shell did not hand out"),
                 },
                 Asked::Trip(opening) if current_guard() == Guard::Open => open_trip(opening),
-                Asked::Look { look, text, looking } => start_look(&answering, &answering_to, look, text, looking),
+                Asked::Look { look, text, looking, live } => start_look(&answering, &answering_to, look, text, looking, live),
                 Asked::Open(_) | Asked::Trip(_) | Asked::Nothing => tracing::debug!("Resident asked for something the shell did not hand out"),
             }
         }
@@ -287,7 +336,7 @@ pub fn attach(child: &mut Child) {
     let started = Instant::now();
     let _ = std::thread::Builder::new().name("yos-resident-day".into()).spawn(move || {
         // A trip that was said while this Resident was being started: told before the first day.
-        let waiting = GOING.lock().unwrap_or_else(|e| e.into_inner()).take(since_start().as_secs());
+        let waiting = GOING.lock().unwrap_or_else(|e| e.into_inner()).take(since_start().as_secs(), EPOCH.now());
         if let Some(said) = waiting {
             tell(&host, &to, &said);
         }
@@ -321,6 +370,11 @@ pub fn attach(child: &mut Child) {
 
 /// The switch in Settings changed. Off ends a running Resident; the launcher list is read again either way.
 pub fn switched(on: bool) {
+    // A change of the switch is a change of the state: what waited before is not for what comes after.
+    guard_changed();
+    if on {
+        warm_calendar();
+    }
     if !on {
         // Only the Residents this shell started and has not seen exit (`exited` clears each): two starts at once are both ended.
         for pid in RUNNING.take() {

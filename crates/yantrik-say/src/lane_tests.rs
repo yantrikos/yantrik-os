@@ -637,7 +637,11 @@ impl World for Trips {
         self.read.fetch_add(1, Ordering::SeqCst);
         let day = |m, d| yantrik_trip::date(2027, m, d);
         Some(if self.named {
-            vec![yantrik_trip::Event { title: "Bangalore trip".into(), location: String::new(), start: Some(day(1, 9)), end: Some(day(1, 12)), all_day: true, long: true }]
+            vec![
+                yantrik_trip::Event { title: "Bangalore trip".into(), location: String::new(), start: Some(day(1, 9)), end: Some(day(1, 12)), all_day: true, long: true },
+                yantrik_trip::Event { title: "Goa holiday".into(), location: String::new(), start: Some(day(3, 9)), end: Some(day(3, 12)), all_day: true, long: true },
+                yantrik_trip::Event { title: "Christmas holiday".into(), location: String::new(), start: Some(day(12, 24)), end: Some(day(12, 27)), all_day: true, long: true },
+            ]
         } else {
             vec![yantrik_trip::Event { title: "Dentist".into(), location: String::new(), start: Some(day(1, 9)), end: Some(day(1, 9)), all_day: false, long: false }]
         })
@@ -697,4 +701,34 @@ fn a_trip_said_is_worth_reading_the_calendar_for_and_other_words_are_not() {
     assert!(could_be("trip to the Maldives", now));
     assert!(!could_be("send the Bangalore trip to Ravi", now));
     assert!(!could_be("how was your weekend", now));
+}
+
+/// Whatever asks, asks for work or says something about a trip goes to the mind, whole, with a calendar that names both trips.
+#[test]
+fn a_sentence_that_asks_works_or_says_something_about_a_trip_is_the_minds_even_when_the_calendar_names_it() {
+    for said in [
+        "plan the Bangalore trip",
+        "plan a family trip to Goa for next summer",
+        "find me a Goa holiday",
+        "what's the plan for my Goa trip?",
+        "is the Bangalore trip next weekend?",
+        "the Bangalore trip is great",
+        "the Christmas holiday",
+    ] {
+        for origin in [Origin::Typed, Origin::Pressed(sure())] {
+            assert_eq!(trip_said(origin, said, Trips::with(true, true)), Verdict::ToMind, "{said}");
+        }
+    }
+    // The safe forms are still the trip's.
+    for said in ["the Bangalore trip", "Bangalore trip", "my trip to Goa", "please open the Goa trip", "go to the Bangalore trip please"] {
+        assert!(matches!(trip_said(Origin::Typed, said, Trips::with(true, true)), Verdict::Trip { .. }), "{said}");
+    }
+}
+
+#[test]
+fn what_a_trip_verdict_prints_is_no_word_of_the_person() {
+    let v = Verdict::Trip { said: "my secret Bangalore trip".into(), line: "Here is Bangalore.".into() };
+    let shown = format!("{v:?} {:#?}", v);
+    assert!(!shown.contains("secret") && !shown.contains("Bangalore"), "{shown}");
+    assert!(shown.contains("Trip"));
 }

@@ -50,7 +50,7 @@ pub enum Opening {
 }
 
 /// What the app said on its standard output.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Asked {
     /// A knot of the day.
     Open(Origin),
@@ -58,9 +58,22 @@ pub enum Asked {
     Trip(Opening),
     /// What was typed, to look for (never logged), the number of this look, and the line to write back at once. A look replaces
     /// the one before it: what the shell finds for the one before is no longer written.
-    Look { look: u64, text: String, looking: String },
+    /// `live` is the line that says Private mode is over, to write before `looking` when it was the last thing told (a go only).
+    Look { look: u64, text: String, looking: String, live: Option<String> },
     /// Nothing the shell handed out, or too many, too long, or not in this state.
     Nothing,
+}
+
+/// What was typed is the person's own words: `Debug` says that a look was asked, and for which number, and none of the words.
+impl std::fmt::Debug for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Asked::Open(o) => f.debug_tuple("Open").field(o).finish(),
+            Asked::Trip(o) => f.debug_tuple("Trip").field(o).finish(),
+            Asked::Look { look, .. } => f.debug_struct("Look").field("look", look).finish_non_exhaustive(),
+            Asked::Nothing => f.write_str("Nothing"),
+        }
+    }
 }
 
 /// What the app writes back is bounded too: a line is at most this many characters, and at most [`OUT_PER_SECOND`] lines
@@ -281,7 +294,9 @@ impl Host {
         self.goes += 1;
         let look = GO_LOOKS_FROM + self.goes;
         self.current_look = Some(look);
-        Asked::Look { look, text: text.to_string(), looking: go_line(look, text) }
+        // Private mode was the last thing the app was told: it takes nothing until it hears that it is over.
+        let live = std::mem::take(&mut self.told_private).then(|| encode(&Line { v: VERSION, say: "live".into(), ..Line::default() }));
+        Asked::Look { look, text: text.to_string(), looking: go_line(look, text), live }
     }
 
     /// What a line the app wrote on its standard output asks. Nothing is taken unless `guard` is Open (Private mode, the lock and
@@ -303,7 +318,7 @@ impl Host {
             self.looked = Some(now_ms);
             // This look replaces the one before it; what the shell finds for that one is no longer written.
             self.current_look = Some(look);
-            return Asked::Look { look, text, looking: looking(look) };
+            return Asked::Look { look, text, looking: looking(look), live: None };
         }
         if said.starts_with("open ") || said.starts_with("trip ") {
             while self.opened.front().is_some_and(|t| now_ms.saturating_sub(*t) >= 1000) {

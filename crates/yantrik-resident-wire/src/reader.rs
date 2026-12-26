@@ -76,7 +76,7 @@ impl Dropped {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Heard {
     Day(Frame),
     /// The shell says Private mode is on.
@@ -241,5 +241,23 @@ impl<R: Read> Reader<R> {
             summary,
             reduce_motion: line.calm.unwrap_or(false),
         })
+    }
+}
+
+/// What was said is the person's own words: `Debug` says that a trip was said and for which look, and none of the words.
+impl std::fmt::Debug for Heard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Heard::Day(x) => f.debug_tuple("Day").field(x).finish(),
+            Heard::Private => f.write_str("Private"),
+            Heard::Live => f.write_str("Live"),
+            Heard::Dropped(x) => f.debug_tuple("Dropped").field(x).finish(),
+            Heard::Closed => f.write_str("Closed"),
+            Heard::Looking(n) => f.debug_tuple("Looking").field(n).finish(),
+            Heard::Go { look, .. } => f.debug_struct("Go").field("look", look).finish_non_exhaustive(),
+            Heard::Trip(x) => f.debug_tuple("Trip").field(x).finish(),
+            Heard::Nothing(x) => f.debug_tuple("Nothing").field(x).finish(),
+            Heard::River => f.write_str("River"),
+        }
     }
 }

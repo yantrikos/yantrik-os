@@ -295,7 +295,7 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
             }
         }
         // A trip said (#1985): Resident goes to it, with the words on its pipe only (`resident_host::said_a_trip`); no mind is asked.
-        Verdict::Trip { said, line } => if claim.act() { let _ = tx.send(Msg::Line { text: lane::line(&lane::Outcome::Done { said: crate::resident_host::said_a_trip(&said, line), made: None }), undo: Vec::new(), volume: false, asked: None, opens: None }); },
+        Verdict::Trip { said, line } => if claim.act() { let _ = tx.send(Msg::Line { text: lane::line(&lane::Outcome::Done { said: crate::resident_host::said_a_trip(&said, line), made: None }), undo: Vec::new(), volume: false, asked: a_mind_can_think().then(|| own_words.to_string()), opens: None }); },
         // A reminder or an entry, for typed words only (the crate's `read_for`): shown first, nothing written.
         Verdict::Confirm(offer) => {
             if claim.act() {
