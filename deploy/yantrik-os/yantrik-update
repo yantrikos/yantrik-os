@@ -5452,25 +5452,26 @@ path_owner() {
 # The person's own folders in their home, given back when root made them: an installer that made ~/.config/yantrik as root made
 # ~/.config as root too, and every other program then failed to save its settings (found on a fresh install, 25 Dec 2026). The folder
 # only, never -R and never anything inside; a link is not a folder here (`-L`, and chown -h); the home must itself be a real folder
-# of the person's; and .local/share is only handed over once .local is the person's, so that no folder is handed over in a place the
-# person could not already have put it. Only what is root's; what is the person's already is not touched.
+# of the person's. Only what is root's; what is the person's already is not touched.
+#
+# Only names directly in the home, for a reason: the person may run this as root, so any program of theirs can try again and again.
+# `chown -h` looks at the last name of a path alone; on ~/.local/share the person swapped .local for a link to /usr between the check
+# and the chown, and got /usr/share at the third try (review of #1995). Above ~/.config there is only /home, which is root's.
 reconcile_home_dirs() {
   [ "$(id -u)" = 0 ] || return 0
   tree_is_roots || return 0
-  local owner home group rel d parent
+  local owner home group name d
   owner="$(desktop_owner)"
   case "$owner" in
     ''|root|*[!a-z0-9_-]*) return 0 ;;
   esac
   home="$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)"
   [ -n "$home" ] && [ -d "$home" ] && [ ! -L "$home" ] && [ "$(readlink -f -- "$home")" = "$home" ] || return 0
-  [ "$(path_owner "$home")" = "$owner" ] || return 0
+  [ "$(path_owner "$home")" = "$owner" ] && [ "$(path_owner "$(dirname "$home")")" = root ] || return 0
   group="$(id -gn "$owner" 2>/dev/null)" || return 0
-  for rel in .config .local .local/share .cache; do
-    d="$home/$rel"
-    parent="$(dirname "$d")"
+  for name in .config .local .cache; do
+    d="$home/$name"
     [ -d "$d" ] && [ ! -L "$d" ] && [ "$(path_owner "$d")" = root ] || continue
-    [ -d "$parent" ] && [ ! -L "$parent" ] && [ "$(path_owner "$parent")" = "$owner" ] || continue
     chown -h "$owner:$group" -- "$d" && info "$d is $owner's again"
   done
 }
