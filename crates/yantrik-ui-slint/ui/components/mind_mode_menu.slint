@@ -310,7 +310,7 @@ export component MindModeMenu inherits Rectangle {
                 }
                 ModeRow {
                     label: "Ask";
-                    means: "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back.";
+                    means: "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back. It may correct an event it made itself in this chat without asking, and each correction leaves a receipt with Take back.";
                     selected: root.mode == "ask";
                     chosen => { root.mode-chosen("ask"); }
                 }

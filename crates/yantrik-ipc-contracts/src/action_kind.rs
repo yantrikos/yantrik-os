@@ -107,7 +107,7 @@ fn declared_names(not_declared: &[&str]) -> String {
 /// say "every change, send or delete"; when it is empty, everything does. `long` is the menu's and Settings' sentence,
 /// the short one the one-line label's.
 pub fn ask_sentence(not_declared: &[&str], long: bool) -> String {
-    let take_back = if long { " A new event, note or draft it makes can be taken back." } else { "" };
+    let take_back = if long { " A new event, note or draft it makes can be taken back. It may correct an event it made itself in this chat without asking, and each correction leaves a receipt with Take back." } else { "" };
     let asks = if long { "It asks" } else { "Asks" };
     if not_declared.is_empty() {
         format!("{asks} before it changes, sends or deletes anything.{take_back}")
@@ -160,12 +160,12 @@ mod tests {
         let now = ask_sentence(NOT_YET_DECLARED, true);
         assert_eq!(
             now,
-            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back."
+            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back. It may correct an event it made itself in this chat without asking, and each correction leaves a receipt with Take back."
         );
         assert_eq!(ask_line(), "Asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes.");
         assert_eq!(ask_meaning(), now);
         // The list emptied: this change's own sentence, with no app names left to say.
-        assert_eq!(ask_sentence(&[], true), "It asks before it changes, sends or deletes anything. A new event, note or draft it makes can be taken back.");
+        assert_eq!(ask_sentence(&[], true), "It asks before it changes, sends or deletes anything. A new event, note or draft it makes can be taken back. It may correct an event it made itself in this chat without asking, and each correction leaves a receipt with Take back.");
         assert_eq!(ask_sentence(&[], false), "Asks before it changes, sends or deletes anything.");
         // The names follow the apps that declared: one more app off the list is one more name.
         let fewer: Vec<&str> = NOT_YET_DECLARED.iter().copied().filter(|id| *id != "weather").collect();

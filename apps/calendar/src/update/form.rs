@@ -204,9 +204,11 @@ fn plan(m: &Model, draft: &Draft<'_>, creator: Option<String>) -> Result<NewEven
 /// event look unsaved and invite saving it twice.
 fn create(m: &mut Model, fx: &mut Fx, door: Door, new: NewEvent, date: &str, time: &str) {
     let api = m.machine.api.clone();
+    let record = m.machine.own.clone();
     let (date, time, form) = (date.to_string(), time.to_string(), m.form.generation);
     m.writes += 1;
     fx.spawn_or(Command::WorkFailed(Work::Save(door)), move |_| {
+        let _one = record.exclusive();
         let result = work::create(api.as_ref(), &new);
         Command::Saved(Box::new(Saved { door, title: new.title, date, time, all_day: new.all_day, creator: new.creator, result, form }))
     });
@@ -245,6 +247,11 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             m.form.duration_min = DEFAULT_EVENT_MINUTES;
             show_date(m, &saved.date);
             let on = if saved.all_day { saved.date.clone() } else { format!("{} {}", saved.date, saved.time) };
+            // The record a later correction is checked against (#2031): who made it and how it was left.
+            if let Some(maker) = &saved.creator {
+                m.machine.own.made(maker, &stored);
+            }
+            let inside = crate::own_record::is_inside(&stored);
             let CalendarEvent { id, reminder_minutes: reminder, description: notes, .. } = stored;
             // The notes as the store kept them, so a caller can see what it wrote (#1568).
             let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day, "notes": notes });
@@ -259,6 +266,11 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             // Who made it, as the store recorded it: the receipt names that helper (#1557).
             if let Some(creator) = &saved.creator {
                 answer["made_by"] = json!(creator);
+                // Said here, where the mind reads it when it is told "sorry, 16:30": on a test desktop it knew the other door only,
+                // `update_event`, which asks the person each time (#2031).
+                if inside && yantrik_ipc_transport::identity::is_agent_identity(creator) {
+                    answer["to_change_it"] = json!("update_own_event with this id and only what changes");
+                }
             }
             answer["take_back"] = json!({ "action": "take_back_event", "args": { "id": id, "key": crate::take_back_key::mint(&id) } });
             answers::settle(m, fx, answer);

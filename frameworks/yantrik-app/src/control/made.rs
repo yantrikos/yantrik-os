@@ -176,7 +176,10 @@ fn entry_for(who: Option<&Caller>, by_agent: bool, action: &str, facts_of_act: &
         cgroup: facts_of_act.seen.0.clone(),
         started: facts_of_act.seen.1,
     };
-    Some(Entry { action: action.to_string(), object, key, caller: caller_line(who, by_agent), who: facts, args_sha: facts_of_act.sha.clone(), grant: facts_of_act.grant.clone(), made_by: made::made_by_in(reply) })
+    // The agent the shell says the call's token belongs to: with it the receipt stands in that agent's own chat, beside the words
+    // about it. Asked only for a call that made something; an app that names its maker itself is asked when the shell is silent.
+    let made_by = facts_of_act.token.as_deref().and_then(yantrik_ipc_transport::reach::identity_of).unwrap_or_else(|| made::made_by_in(reply));
+    Some(Entry { action: action.to_string(), object, key, caller: caller_line(who, by_agent), who: facts, args_sha: facts_of_act.sha.clone(), grant: facts_of_act.grant.clone(), made_by })
 }
 
 static WORKING: AtomicBool = AtomicBool::new(false);
@@ -228,11 +231,13 @@ pub(crate) struct Facts {
     pub sha: String,
     pub grant: String,
     pub seen: Seen,
+    /// The call's agent token, to ask the shell whose it is. In memory for this one call; never queued, told or logged.
+    pub token: Option<String>,
 }
 
 /// The facts of the call `params`, read at its start, while the caller's connection is open.
 pub(crate) fn act_facts(params: &Value, who: Option<&Caller>) -> Facts {
-    Facts { sha: made::sha_of_args(params.get("args")), grant: params["grant"].as_str().unwrap_or_default().to_string(), seen: seen(who) }
+    Facts { sha: made::sha_of_args(params.get("args")), grant: params["grant"].as_str().unwrap_or_default().to_string(), seen: seen(who), token: params["agent_token"].as_str().filter(|t| !t.is_empty()).map(str::to_string) }
 }
 
 /// What the app saw of the caller's process, read at the start of the call: its cgroup text and start time.
@@ -294,7 +299,7 @@ mod tests {
     }
 
     fn facts(sha: &str, cgroup: Option<&str>) -> Facts {
-        Facts { sha: sha.into(), grant: String::new(), seen: (cgroup.map(str::to_string), cgroup.map(|_| 5)) }
+        Facts { sha: sha.into(), grant: String::new(), seen: (cgroup.map(str::to_string), cgroup.map(|_| 5)), token: None }
     }
 
     fn entry(id: &str) -> Entry {

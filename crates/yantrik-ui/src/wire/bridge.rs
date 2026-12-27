@@ -167,6 +167,7 @@ fn left_text(f: &Facts) -> String {
 pub(crate) fn made_words(f: &Facts) -> (String, String) {
     let (done, plain) = match (f.app.as_str(), f.action.as_str()) {
         ("calendar", "add_event") => ("Added this event", "Added an event"),
+        ("calendar", "update_own_event") => ("Corrected this event", "Corrected an event"),
         ("notes", "new_note") => ("Wrote this note", "Wrote a note"),
         ("email", "compose") => ("Drafted this mail", "Drafted a mail"),
         _ => ("Made this", "Made something"),

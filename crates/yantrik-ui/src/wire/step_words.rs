@@ -251,8 +251,8 @@ fn of_action(target: &str, args: &Value, preview: &str) -> Phrase {
     let (app, action) = (app.to_ascii_lowercase(), action.to_ascii_lowercase());
     match (app.as_str(), action.as_str()) {
         ("calendar", "add_event" | "create_event" | "new_event") => verb("add", " an event to your calendar"),
-        ("calendar", "delete_event" | "remove_event") => verb("delete", " an event from your calendar"),
-        ("calendar", "update_event" | "edit_event" | "move_event") => verb("change", " an event in your calendar"),
+        ("calendar", "delete_event" | "remove_event" | "delete_own_event") => verb("delete", " an event from your calendar"),
+        ("calendar", "update_event" | "update_own_event" | "edit_event" | "move_event") => verb("change", " an event in your calendar"),
         ("calendar", _) => verb("look", " at your calendar"),
         ("notes", "new_note" | "create_note" | "add_note" | "write_note") => verb("write", " a note"),
         ("notes", "delete_note" | "remove_note") => verb("delete", " a note"),
@@ -378,6 +378,7 @@ mod tests {
     #[test]
     fn acting_in_an_app_says_what_is_being_done_there() {
         assert_eq!(call("os_act", "calendar.add_event", json!({"args": {"title": "Dentist"}})), "Adding an event to your calendar");
+        assert_eq!(call("os_act", "calendar.update_own_event", json!({"args": {"time": "16:30"}})), "Changing an event in your calendar");
         assert_eq!(call("os_act", "notes.new_note", Value::Null), "Writing a note");
         assert_eq!(call("os_act", "", json!({"app": "notes", "action": "new_note"})), "Writing a note");
         assert_eq!(call("os_act", "files.move_file", Value::Null), "Moving file in your files");

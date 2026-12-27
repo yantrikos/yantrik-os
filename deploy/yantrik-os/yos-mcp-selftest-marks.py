@@ -4,7 +4,7 @@
     python3 deploy/yantrik-os/yos-mcp-selftest-marks.py
 
 The conversation's mark (`saw_private`) is what makes a command, a hand-off, an address and a send ask more strictly. It used
-to be set by a list of what was private (`PRIVATE_ACT_SURFACES`: `calendar`), so a note, a file, a mail or a page read through
+to be set by a list of what was private (`PRIVATE_ACT_SURFACES`, which named only `calendar`), so a note, a file, a mail or a page read through
 `os_act` left nothing. Now every action marks, and the bridge's `LEAVES_NO_MARK` names the few that do not, each with its
 reason; an action nobody thought of marks. This drives the real `run_tool` and `guard_act`, the desktop faked at the seams
 they read, and holds the list to the apps' own tables: the actions their source declares.
