@@ -3,8 +3,10 @@
 the Mind when the settings leave them out, and the two keys only the unit may set. Run: python3 deploy/yantrik-os/yantrik-mind-launch-selftest.py"""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -136,21 +138,101 @@ class AbstractSockets(unittest.TestCase):
 
 
 class Front(unittest.TestCase):
-    def test_the_engine_answers_unless_plain_is_asked_for(self):
-        self.assertEqual(launch.front_choice({}), "engine")
-        self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": ""}), "engine")
-        self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": "engine"}), "engine")
-        self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": " Plain "}), "plain")
+    # What the hand-over writes (#673), and the unit's own environment.
+    HANDED = {"YM_PRIMARY_BRAIN": "yantrik-gateway:picked", "YM_GATEWAY_URL": "http://127.0.0.1:7460/v1", "YM_GATEWAY_KEY": "k",
+              "YM_MEMORY_SERVER": "127.0.0.1:7440", "YM_WEB": "off", "HTTPS_PROXY": "http://127.0.0.1:7450"}
 
-    def test_a_value_that_is_neither_is_the_engine_and_is_said(self):
+    def choice(self, env):
         import io
         from contextlib import redirect_stderr
         err = io.StringIO()
         with redirect_stderr(err):
-            self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": "plian"}), "engine")
-        self.assertIn("the engine answers", err.getvalue())
+            return launch.front_choice(env), err.getvalue()
 
-    def test_the_default_start_is_still_an_exec_of_the_mind(self):
+    def test_the_front_answers_unless_the_engine_is_asked_for(self):
+        for env in ({}, {"YANTRIK_MIND_FRONT": ""}, {"YANTRIK_MIND_FRONT": " Plain "}, self.HANDED):
+            self.assertEqual(self.choice(env), ("plain", ""), env)
+        self.assertEqual(self.choice({"YANTRIK_MIND_FRONT": "engine"}), ("engine", ""))
+
+    def test_a_mind_set_up_for_what_the_front_does_not_do_stays_as_it_is(self):
+        for line in ({"YM_TELEGRAM_TOKEN": "s3cret"}, {"YM_HA_URL": "http://s3cret"}, {"YM_IMMICH_URL": "http://s3cret"},
+                     {"YM_EMAIL": "s3cret@example.org"}, {"YM_GITHUB_TOKEN": "s3cret"}):
+            chosen, said = self.choice({**self.HANDED, **line})
+            self.assertEqual(chosen, "engine", line)
+            self.assertNotIn("s3cret", said)
+            self.assertEqual(len(said.splitlines()), 1)
+            self.assertEqual(self.choice({**self.HANDED, **line, "YANTRIK_MIND_FRONT": "plain"}), ("plain", ""), "the person's word wins")
+            self.assertEqual(self.choice({**self.HANDED, **dict.fromkeys(line, " ")})[0], "plain", "an empty line sets nothing up")
+
+    def test_a_mind_with_a_model_of_its_own_keeps_it(self):
+        for env in ({"YM_PRIMARY_BRAIN": "ollama-cloud:kimi-k3"}, {"ANTHROPIC_API_KEY": "s3cret"}, {"OLLAMA_CLOUD_KEY": "s3cret"},
+                    {"YM_LOCAL_OLLAMA_URL": "http://box:11434"}, {"NANOGPT_KEY": "s3cret"}, {"OPEN_ROUTER_KEY": "s3cret"},
+                    {"YM_BRAIN_POOL": "a,b"}, {"YM_ROLE_CHAT": "x:y"}):
+            chosen, said = self.choice(env)
+            self.assertEqual(chosen, "engine", env)
+            self.assertNotIn("s3cret", said)
+        # An old key left in the file, and the desktop's account picked since: the front has its model.
+        self.assertEqual(self.choice({**self.HANDED, "ANTHROPIC_API_KEY": "k"}), ("plain", ""))
+
+    def test_a_mind_with_tools_of_its_own_keeps_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mcp.json")
+            env = {**self.HANDED, "YM_MCP_CONFIG": path}
+            self.assertEqual(self.choice(env)[0], "plain", "no such file")
+            for text, chosen in (('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp"}}}', "plain"),
+                                 ('{"mcpServers": {}}', "plain"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp"}, "weather": {}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/live/yos-mcp"}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp", "args": ["--x"]}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp", "env": {"YOS_MCP_NO_TAINT": "1"}}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp", "args": [], "env": {}}}}', "plain"),
+                                 ('{"mcpServers": {"yantrik-os": 7}}', "engine"), ('{"mcpServers": ["weather"]}', "engine"),
+                                 ("{", "engine"), ("[" * 200_000, "engine"), ("[]", "engine"), ('{"mcpServers": 7}', "engine")):
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual(self.choice(env)[0], chosen, text)
+
+    def test_reminders_still_to_be_given_keep_the_engine(self):
+        now = time.time()
+
+        def choice(*tasks, job=None, broken=False):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "mind.db")
+                db = sqlite3.connect(path)
+                db.execute("CREATE TABLE cognitive_nodes (kind TEXT, payload TEXT, tombstoned INTEGER)")
+                db.execute("CREATE TABLE mind_horizon_jobs (goal_id TEXT, status TEXT)")
+                db.execute("INSERT INTO cognitive_nodes VALUES ('belief', 'not looked at', 0)")
+                for status, deadline, gone in tasks:
+                    db.execute("INSERT INTO cognitive_nodes VALUES ('task', ?, ?)",
+                               (json.dumps({"description": "s3cret", "status": status, "deadline": deadline}), gone))
+                if job:
+                    db.execute("INSERT INTO mind_horizon_jobs VALUES ('g', ?)", (job,))
+                db.commit(); db.close()
+                if broken:
+                    with open(path, "wb") as f:
+                        f.write(b"no database at all" * 99)
+                chosen, said = self.choice({**self.HANDED, "YM_DB": path})
+                self.assertNotIn("s3cret", said)
+                return chosen
+
+        self.assertEqual(self.choice({**self.HANDED, "YM_DB": "/nonexistent/mind.db"})[0], "plain", "a new machine")
+        self.assertEqual(choice(), "plain")
+        for status in ("Pending", "InProgress", "Blocked", "pending"):
+            self.assertEqual(choice((status, now + 3600, 0)), "engine", status)
+        self.assertEqual(choice(("Pending", now - 3600, 0)), "engine", "due while the machine was off: still given")
+        self.assertEqual(choice(("Pending", now - 90_000, 0)), "plain", "older than the engine gives")
+        self.assertEqual(choice(("Pending", None, 0)), "plain", "a task with no time rings for nobody")
+        self.assertEqual(choice(("Completed", now + 3600, 0), ("Cancelled", now + 3600, 0), ("Pending", now + 3600, 1)), "plain")
+        self.assertEqual((choice(job="pending"), choice(job="failed")), ("engine", "plain"))
+        self.assertEqual(choice(broken=True), "engine", "what cannot be read may hold one")
+
+    def test_a_value_that_is_neither_is_said_and_changes_nothing(self):
+        self.assertEqual(self.choice({"YANTRIK_MIND_FRONT": "plian"})[0], "plain")
+        chosen, said = self.choice({"YANTRIK_MIND_FRONT": "plian", "YM_TELEGRAM_TOKEN": "t"})
+        self.assertEqual(chosen, "engine")
+        self.assertIn("not plain or engine", said)
+
+    def test_a_start_as_engine_is_still_an_exec_of_the_mind(self):
         calls = []
         env = {"YM_ENV_PATH": ""}
         real = (launch.os.execv, launch.os.getuid, launch.close_abstract_sockets, launch.os.environ.copy())
@@ -158,7 +240,7 @@ class Front(unittest.TestCase):
         launch.os.getuid = lambda: 999
         launch.close_abstract_sockets = lambda: None
         saved = dict(os.environ)
-        os.environ.pop("YANTRIK_MIND_FRONT", None)
+        os.environ["YANTRIK_MIND_FRONT"] = "engine"
         os.environ.pop("YM_ENV_PATH", None)
         try:
             launch.main()

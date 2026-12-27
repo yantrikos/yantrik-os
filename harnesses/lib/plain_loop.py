@@ -88,6 +88,7 @@ CUT_MARKER = "… (cut: "
 MAX_REPLY_CHARS = 200_000     # the words of one reply
 MAX_ARGS_CHARS = 100_000      # the arguments of one tool call
 MAX_LINE = 1 << 20            # one line of the stream
+SHORT_THOUGHT = 1_000         # tokens of thinking in a reply that no request runs out of (`long_thoughts`)
 MAX_THOUGHT_CHARS = 8_000     # what is kept of the thinking before one step, as it is sent: its end, with what to do and why
 THOUGHTS_SHARE = 0.25         # of a full history, what all the kept thinking may take from the results
 GIST_CHARS = 400              # what stays of an old result when room is needed: how it ended, not that it was there
@@ -182,6 +183,13 @@ def redact(text: Any, secrets: Any = ()) -> str:
         if secret and len(secret) >= 8 and secret in out:
             out = out.replace(secret, "<redacted>")
     return out
+
+
+def _about_tokens(text: str) -> int:
+    """Near enough: the server counts what was thought only together with the words. Four letters a token, and one sign where a
+    script writes words in one."""
+    signs = sum(1 for c in text if c > "\u2e80")
+    return signs + (len(text) - signs) // 4
 
 
 def _accrete(current: str, fragment: str) -> str:
@@ -320,6 +328,10 @@ class PlainLoop(Handler):
     # The most tokens one step may think, and 0 for no such limit. In runs that came to a good end 99 of 100 steps took
     # fewer than 3,000, and the median 62; a thought that runs into the end of a reply takes minutes and does nothing (#1956).
     thinks_at_most = 0
+    # Tokens one request may spend on long thoughts, in all: what goes over `SHORT_THOUGHT` a reply. 0: no such limit. When they
+    # are spent every thought is a short one. A model at home that broods broods again: half of what the unfinished bench runs
+    # thought was in replies that ran into the limit above, five a run, nearly two minutes each (#1956).
+    long_thoughts = 0
     # Whether an old result that must go leaves its gist, and an old call the beginning of its long texts.
     leaves_gist = False
     # Whether what was asked for must stand early and be tried before it is called done; and whether finished work is looked
@@ -446,6 +458,7 @@ class PlainLoop(Handler):
         self._refused = self._act_now = self._stopped_it = False
         self._looks_ask, self._handed_back, self._look_steps = None, [], 0
         self._copies = 0
+        self._long_left = self.long_thoughts
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
         self._turn_effort = turn.effort if on_gateway else ""
@@ -540,9 +553,9 @@ class PlainLoop(Handler):
             return THOUGHT_ENOUGH if self._thought else THOUGHT_TOO_LONG
         # Only after it did something: an answer to a question may well end in "let me read you the first line:". And
         # never after a no, or beside a question to the person.
-        if self.diligent and diligence.works_with_files(self._called) and not self._refused and not diligence.waits(content):
+        if self.diligent and diligence.works_with_files(self._called) and not self._refused and not diligence.leaves_it_open(content):
             said = [str(m.get("content")) for m in self.history if m.get("role") == "user"]
-            if (self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said)
+            if (not diligence.waits(content) and self._wanted and not any(s.startswith(diligence.NEVER_MADE) for s in said)
                     and not diligence.has_spoken_of(self._wanted, content)):
                 return diligence.never_made(self._wanted)
             if (self._made or self._changed) and diligence.says_untried(content) and diligence.UNTRIED not in said:
@@ -574,9 +587,11 @@ class PlainLoop(Handler):
                 self._changed.append({"function": {"name": c["name"], "arguments": arguments}})
 
     def _worth_a_look(self, turn: Turn, step: int, looks: int, content: str) -> bool:
-        """Finished work of several steps that made or changed files, with nobody's no in it and nothing left to the person."""
-        return (self.looks_twice and step >= 3 and looks < 2 and bool(self._changed or self._made)
-                and not self._refused and not self._ran_out and not turn.cancelled.is_set() and not diligence.waits(content))
+        """Finished work that made or changed files, of several steps or a program, with nobody's no in it and nothing that waits for
+        the person. (Of 96 bench runs 13 finished without a look, for a program written in two steps or a polite last sentence.)"""
+        return (self.looks_twice and looks < 2 and bool(self._changed or self._made)
+                and (step >= 3 or diligence.is_a_program(self._changed, self._made))
+                and not self._refused and not self._ran_out and not turn.cancelled.is_set() and not diligence.leaves_it_open(content))
 
     def _second_look(self, turn: Turn, schemas: List[Dict[str, Any]]) -> str:
         """What the same model finds wrong when it knows only the request; "" for nothing. It has the same tools, and every
@@ -785,8 +800,14 @@ class PlainLoop(Handler):
         if self._act_now and not self._plain:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         elif self.thinks_at_most and not self._plain:
-            body["thinking_budget_tokens"] = self.thinks_at_most
+            body["thinking_budget_tokens"] = self._may_think()
         return body
+
+    def _may_think(self) -> int:
+        """Tokens this reply may think, where there is a limit at all."""
+        if not self.long_thoughts:
+            return self.thinks_at_most
+        return min(self.thinks_at_most, SHORT_THOUGHT + max(0, self._long_left))
 
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
@@ -930,10 +951,11 @@ class PlainLoop(Handler):
                     if thought:
                         turn.thinking(redact(thought, self.config.secrets))
                         thoughts.append(str(thought))
-                        # A server that does not know the limit thinks on: five characters a token is past it for certain.
+                        # A server that does not know the limit thinks on: this many characters are past it for certain, also
+                        # when it is a short one and the words are long, or rows of dashes.
                         # Once in a turn: a provider that cannot be limited is let think, or it would never come to an answer.
                         enough = bool(self.thinks_at_most) and not self._plain and not self._stopped_it and not content \
-                            and not order and sum(map(len, thoughts)) > 5 * self.thinks_at_most
+                            and not order and sum(map(len, thoughts)) > 5 * self._may_think() + 3_000
                     piece = delta.get("content")
                     if piece:
                         # Redacted before it is shown AND before it is stored: a model that
@@ -994,6 +1016,7 @@ class PlainLoop(Handler):
         # none, and `{}` is not what the model meant. Nothing of it runs.
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
+        self._long_left -= max(0, _about_tokens("".join(thoughts)) - SHORT_THOUGHT)
         self._ran_out = by_length and not cut
         if self.keeps_thoughts and not self._plain and not cut and (calls or self._ran_out):
             # Whole before it is redacted: a key can come in two pieces.

@@ -51,7 +51,7 @@ class Rules(unittest.TestCase):
             self.assertTrue(words.endswith("change nothing and say so."), words)
 
     def test_trying_it_is_never_on_their_own_things(self):
-        for part in ("only on a copy or on made-up data in a temporary folder", "delete, send or change something of theirs, do not"):
+        for part in ("If you asked them something, leave that to them.", "only on a copy or on made-up data in a temporary folder", "delete, send or change something of theirs, do not"):
             self.assertIn(part, diligence.UNTRIED)
 
     def test_a_command_that_failed_on_the_desktop_has_read_nothing(self):
@@ -63,6 +63,31 @@ class Rules(unittest.TestCase):
             self.assertTrue(diligence.waits(words), words)
         for words in ("Done. All tests pass.", "It is saved. Let me know if you want more.", "The file is written and I tried it twice."):
             self.assertFalse(diligence.waits(words), words)
+
+    def test_an_offer_at_the_end_is_no_question(self):
+        for words in ("I verified it by careful review only. If you run the tests and something fails, send me the output and I'll fix it.",
+                      "It works. Let me know if you want more tests.", "It is saved. Would you like a shorter version too?", "Happy to explain any of it.",
+                      "If you'd like to keep the old wording, just say the word and I'll adjust it."):
+            self.assertFalse(diligence.leaves_it_open(words), words)
+        for words in ("Two ways are open. Which one should I take?", "Shall I overwrite the old one?", "I need the password to go on.",
+                      "It is written. If you like it, fine. Which folder should it go to?",
+                      "I could not run it. Just say the word and I'll run it.", "If you want them gone, say so and I will delete them.",
+                      "Want me to go ahead?", "Would you like me to proceed?", "Would you like me to continue?", "Want me to do it?", "Want me to apply it?",
+                      "Want me to change your settings?", "Want me to reboot?", "Want me to use sudo?", "Let me know if I can go ahead.", "If you want, I can do it.",
+                      "If you'd rather I did it now, say so.", "Say the word if that is fine.",
+                      "I could not test it: numpy is missing. Want me to install it?", "The changes are not pushed yet. Want me to push?",
+                      "It was not run, since it deletes the old backups. Want me to run it?",
+                      "I have not tested it. Which of the two would you like me to run?",
+                      "I could not run it without your password. If you want me to try, please enter it.",
+                      "I could not run it: it sends the mails. If you prefer that I send them now, say yes."):
+            self.assertTrue(diligence.leaves_it_open(words), words)
+
+    def test_what_is_a_program(self):
+        writes = [{"function": {"name": "run_command", "arguments": '{"command": "cat > /app/run.py << EOF"}'}}]
+        self.assertTrue(diligence.is_a_program(writes, []))
+        self.assertTrue(diligence.is_a_program([], ["solve.c"]))
+        notes = [{"function": {"name": "change_file", "arguments": '{"path": "/home/a/plan.md", "text": "version 1.5 of it, etc."}'}}]
+        self.assertFalse(diligence.is_a_program(notes, ["list.txt"]))
 
     def test_a_long_paste_does_not_hold_it_up(self):
         began = time.monotonic()
@@ -121,6 +146,26 @@ class InTheLoop(unittest.TestCase):
 
     def said(self, request):
         return [m["content"] for m in request["messages"] if m["role"] == "user"]
+
+    def test_a_program_is_looked_at_however_quickly_it_was_written(self):
+        for path, looks in (("/app/run.py", 1), ("/app/note.md", 0)):
+            script = [call("run_command", {"command": "echo x > " + path}, "w"), text_frames("Done. Say the word if you want more."), text_frames("HOLDS")]
+            opener, _, loop = self.make(script, kind=self.Twice)
+            loop.answer(recording_turn("Write %s" % path)[0])
+            self.assertEqual(len(opener.requests), 2 + looks, path)
+
+    def test_an_untried_thing_is_tried_though_help_is_offered(self):
+        script = [call("run_command", {"command": "echo x > /app/a.py"}, "w"),
+                  text_frames("There is no Python here, so I could not run it. If something fails, send me the output."), text_frames("Tried it now.")]
+        opener, _, loop = self.make(script)
+        loop.answer(recording_turn("Write /app/a.py")[0])
+        self.assertIn(diligence.UNTRIED, self.said(opener.requests[-1]))
+
+    def test_a_yes_that_is_asked_for_is_waited_for(self):
+        for last in ("I could not test it: numpy is missing. Want me to install it?", "It was not run, since it deletes the old backups. Want me to run it?"):
+            opener, _, loop = self.make([call("run_command", {"command": "echo x > /app/a.py"}, "w"), text_frames(last)], kind=self.Twice)
+            loop.answer(recording_turn("Write /app/a.py")[0])
+            self.assertEqual(len(opener.requests), 2, last)
 
     def test_the_mind_is_and_other_loops_are_not(self):
         self.assertTrue(yantrik_mind.MindFront.diligent)
@@ -213,7 +258,8 @@ class InTheLoop(unittest.TestCase):
 
     def test_no_second_look_at_small_things_or_after_a_no(self):
         wrote = call("run_command", {"command": "echo 1 > /app/a.py"}, "w")
-        for script, answers in (([wrote, text_frames("Done.")], ()),
+        note = call("run_command", {"command": "echo 1 > /app/a.md"}, "w")
+        for script, answers in (([note, text_frames("Done.")], ()),
                                 (self.looks(5) + [text_frames("Here is what I found.")], ()),
                                 ([wrote] + self.looks(4, 1) + [text_frames("Done.")], ["ok", "REFUSED: the person said no"])):
             opener, _, loop = self.make(script, Hands(answers), self.Twice)
