@@ -1,7 +1,7 @@
 //! The browser tools navigate the web, never the person's disk: a local page can frame other
 //! local files, and the mind can read the screen back (#942).
 
-use super::{open_url_for_mind, open_url_refusal, validate_url};
+use super::{open_url_for_mind, open_url_refusal, open_url_shape, validate_url};
 
 #[test]
 fn a_local_or_scripted_address_is_refused() {
