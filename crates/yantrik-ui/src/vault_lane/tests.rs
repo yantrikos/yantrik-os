@@ -379,6 +379,32 @@ fn the_vault_does_not_open_behind_a_locked_screen() {
     vault::lock();
 }
 
+/// A sleep during which the shell could not run: the guard locked in its place, and the person unlocked in the guard's own client.
+/// No unlock of the shell's follows, and the vault's card answered "the screen is locked" on an open desktop.
+#[test]
+fn a_lock_the_sleep_guard_made_ends_with_its_own_unlock() {
+    let _g = serial();
+    let (store, _conn) = shut_vault("guard");
+    let lane = VaultLane::start(store.path());
+    let open = || lane.vault(VaultOp::Adopt(FAKE_PASSPHRASE.into()), PROMPT).expect("answered").outcome;
+    assert!(matches!(open(), Some(Outcome::Unlocked)));
+
+    vault_unlock::on_guards_lock(true);
+    assert!(!vault::is_unlocked(), "the key is forgotten as at any lock");
+    assert!(matches!(open(), Some(Outcome::Unusable(_))), "its client still holds the screen");
+
+    vault_unlock::on_guards_lock(false);
+    assert!(!vault::is_unlocked());
+    assert!(matches!(open(), Some(Outcome::Unlocked)), "the person is in: their password opens it");
+
+    // Our own lock is not undone by a note that says the guard's was.
+    let locked = vault_unlock::screen_lock_for_test();
+    vault_unlock::on_guards_lock(false);
+    assert!(matches!(open(), Some(Outcome::Unusable(_))), "locked by the shell itself");
+    drop(locked);
+    vault::lock();
+}
+
 /// The screen locks while the key is being derived, and may be unlocked and locked again before
 /// anyone looks: whatever the flag said when the request came, it is looked at again once the vault
 /// is open, and a lock in between ends with a shut vault and an answer that says so.

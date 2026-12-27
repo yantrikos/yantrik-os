@@ -255,6 +255,8 @@ check "the main process's cgroup cannot be read: no" '[ "$(consume)" = no ]'
 seed 20 45 "$HASH"; session_proc 900 / /bin/sh; session_proc 4242 / /opt/yantrik/bin/yantrik-ui
 check "the root cgroup is no session: no" '[ "$(consume)" = no ]'
 seed 20 45 "$HASH"
+check "systemd 258 names the asker's pidfd after its pid (N-COOKIE-PID_PIDFDID-UID): the shell is still known, another is not" '[ "$(consume 3-77-5000_991-1000)" = no ] && [ "$(consume 3-77-4242_991-1001)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ] && [ "$(consume 3-77-4242_991-1000)" = "typed pranab" ]'
+seed 20 45 "$HASH"
 check "an asker systemd could not name: no" '[ "$(consume 3-unknown)" = no ] && [ "$(consume "")" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
 seed 20 45 "$HASH"; chmod 644 "$T/run/yantrik-unlock/typed"
 check "a marker anyone could read or write: no" '[ "$(consume)" = no ]'

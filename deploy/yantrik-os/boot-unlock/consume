@@ -108,7 +108,8 @@ case "$peer" in *-*-*) peer="${peer##*-}" ;; *) peer="" ;; esac
 case "$uid" in ''|*[!0-9]*) no ;; esac
 case "$peer" in ''|*[!0-9]*) no ;; esac
 [ "$peer" = "$uid" ] || no
-pid="${1:-}"; pid="${pid%-*}"; pid="${pid##*-}"
+# The process, after it a `_` and its pidfd's number from systemd 258 on (`N-COOKIE-PID_PIDFDID-UID`).
+pid="${1:-}"; pid="${pid%-*}"; pid="${pid##*-}"; pid="${pid%%_*}"
 case "$pid" in ''|*[!0-9]*) no ;; esac
 is_session_shell "$pid" || no
 

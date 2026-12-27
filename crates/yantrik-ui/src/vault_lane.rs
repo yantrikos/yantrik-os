@@ -164,10 +164,10 @@ fn serve(path: &str, rx: &Receiver<Request>) {
 
 /// A vault operation, never behind a locked screen: the lock shuts the vault and sets its flag, and
 /// an opening that was already on its way (an Argon2id derivation takes a second) must not undo
-/// that. The flag is looked at when the opening begins and again when it is done; a lock in
-/// between, even one that has been undone by an unlock since, shuts the vault again at once. The
-/// flag is set before the lock shuts the key, so a lock that this misses on the second look is
-/// still to shut it.
+/// that. The flag is looked at when the opening begins and again when it is done: a screen that is
+/// locked then has the vault shut again at once. The flag is set before the lock shuts the key, so a
+/// lock that this misses on the second look is still to shut it. A lock that an unlock has undone
+/// meanwhile is not seen here, and need not be: the person has just typed their password.
 fn run_vault(conn: &Connection, op: vault_unlock::Op) -> vault_unlock::Reply {
     run_vault_while(conn, op, &vault_unlock::screen_locked)
 }
