@@ -22,7 +22,7 @@
 use std::path::Path;
 
 use rusqlite::Connection;
-use yantrik_boot_key::{derive, Key};
+use yantrik_boot_key::{derive, luks_uuid, Key};
 use yantrikdb_core::vault;
 
 use crate::vault_unlock::{self, Outcome};
@@ -32,35 +32,6 @@ const LABEL: &str = "boot";
 
 /// Where the machine's crypttab is.
 const CRYPTTAB: &str = "/etc/crypttab";
-/// The root's name in crypttab, and the keyscript that asks for its password
-/// (`deploy/yantrik-os/boot-unlock/local-bottom`, which reads the same line in the initramfs).
-const ROOT: &str = "yantrik-root";
-const KEYSCRIPT: &str = "/usr/lib/yantrik/boot-unlock/askpass";
-
-/// The LUKS UUID of the root, when `crypttab` has the one line for it that asks for the key (`none`) by Yantrik's keyscript
-/// and names the disk by `UUID=`. In lower case, as `cryptsetup luksUUID` prints it, which is what the initramfs derives with.
-pub fn luks_uuid(crypttab: &str) -> Option<String> {
-    // The root's lines are those that start with its name and a space, as `local-bottom` greps them; there is to be one.
-    let mut lines = crypttab.lines().filter(|l| l.trim_start().strip_prefix(ROOT).is_some_and(|rest| rest.starts_with(char::is_whitespace)));
-    let (line, another) = (lines.next()?, lines.next());
-    if another.is_some() {
-        return None;
-    }
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    let [_, device, key, options, ..] = fields[..] else { return None };
-    if key != "none" || !options.split(',').any(|o| o.strip_prefix("keyscript=") == Some(KEYSCRIPT)) {
-        return None;
-    }
-    let uuid = device.strip_prefix("UUID=")?.to_ascii_lowercase();
-    canonical_uuid(&uuid).then_some(uuid)
-}
-
-/// 8-4-4-4-12 hexadecimal digits.
-fn canonical_uuid(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    groups.len() == 5
-        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
-}
 
 /// The key the initramfs made from `password` on this machine, or none: not an encrypted machine with Yantrik's keyscript,
 /// or nothing typed. Argon2id, a second or so: call it where the vault is already waited for, before entering its lane.
@@ -95,26 +66,35 @@ pub fn open_with(conn: &Connection, key: &Key) -> Outcome {
     }
 }
 
-/// The password opens or protects the vault as the card's `adopt` does; when that worked, and `key` is there, and the second
-/// wrapping does not open with it, it is made. `locked` is looked at between the two: a screen that was locked meanwhile gets no
-/// wrapping (the lane shuts what opened). One operation, in the lane's transaction: a wrapping that fails is rolled back by the
-/// engine and leaves the opening as it was.
+/// The password opens or protects the vault as the card's `adopt` does, and nothing more: the outcome, and the message, are that
+/// call's. The wrapping that follows is [`wrap_after`]'s, a favour that never changes them.
 pub fn adopt_and_wrap(conn: &Connection, password: &str, key: Option<&Key>, locked: &dyn Fn() -> bool) -> Outcome {
     let outcome = vault_unlock::adopt(conn, password);
-    if let Some(key) = key.filter(|_| outcome.opened() && !locked()) {
-        wrap(conn, key);
-    }
+    wrap_after(conn, &outcome, key, locked);
     outcome
 }
 
-fn wrap(conn: &Connection, key: &Key) {
+/// After an opening: when it opened, the screen is not locked and there is a key, and the second wrapping does not open with it
+/// yet, make it, in a write of its own. The screen is looked at again once the write lock is held (it may have been waited for),
+/// and the lane looks once more when it is over. A failure of any kind is one log line, without the key, and costs nothing: the
+/// vault stays as the opening left it, and the next unlock tries again.
+pub fn wrap_after(conn: &Connection, outcome: &Outcome, key: Option<&Key>, locked: &dyn Fn() -> bool) {
+    let Some(key) = key.filter(|_| outcome.opened() && !locked()) else { return };
     match vault::opens_for(conn, LABEL, key.as_bytes()) {
-        Ok(true) => {}
-        Ok(false) => match vault::wrap_for(conn, LABEL, key.as_bytes()) {
-            Ok(()) => tracing::info!("The vault now opens at the start with the disk's password"),
-            Err(e) => tracing::warn!(error = %e, "The vault could not be made to open at the start; the card asks for it"),
-        },
-        Err(e) => tracing::warn!(error = %e, "The vault's second key could not be looked at"),
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => return tracing::warn!(error = %e, "The vault's second key could not be looked at"),
+    }
+    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+        return tracing::warn!(error = %e, "The vault could not be made to open at the start now (busy); the next unlock tries again");
+    }
+    let made = if locked() { Err("the screen was locked".to_string()) } else { vault::wrap_for(conn, LABEL, key.as_bytes()).map_err(|e| e.to_string()) };
+    match made.and_then(|()| conn.execute_batch("COMMIT").map_err(|e| e.to_string())) {
+        Ok(()) => tracing::info!("The vault now opens at the start with the disk's password"),
+        Err(why) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            tracing::warn!(error = %why, "The vault could not be made to open at the start; the card asks for it");
+        }
     }
 }
 

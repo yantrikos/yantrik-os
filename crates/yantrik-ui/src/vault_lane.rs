@@ -21,7 +21,7 @@
 //!   companion's own vault tools included.
 //! - **One key, however many connections.** The engine makes the data key by one atomic statement
 //!   (`vault_encryption`), whichever connection asks first, and never replaces a key it could not
-//!   read. `Adopt`, `Rewrap` and `AdoptAndWrap` run inside `BEGIN IMMEDIATE`, so a passphrase change
+//!   read. `Adopt` (when it protects) and `Rewrap` run inside `BEGIN IMMEDIATE`, so a passphrase change
 //!   is all-or-nothing and nothing can mint a key in the middle of it (review of #1032).
 //! - **It comes back.** A panic is caught, the request that caused it is dropped (its caller is
 //!   told at once), and the lane starts again after a wait that doubles to a cap.
@@ -194,13 +194,25 @@ fn run_vault_while(conn: &Connection, op: vault_unlock::Op, locked: &dyn Fn() ->
 /// transaction: the engine makes five separate writes, and a busy time-out between them left a
 /// clear key beside a vault that said it was protected. All of them land, or none do and the vault
 /// is shut again. Opening an already protected vault writes nothing and needs no transaction;
-/// `AdoptAndWrap` always has one, because it writes to a protected vault too. A wrapping that fails is
-/// undone by the engine alone and costs the opening nothing.
+/// `AdoptAndWrap` is its `Adopt`, exactly as main runs it, with that call's outcome and message; the second wrapping comes after,
+/// in a write of its own (`boot_key::wrap_after`), so that it can cost the wrapping and never the opening: a store another
+/// writer holds, or a full disk, ends an unlock with the vault open and no wrapping, as without a key.
 fn run_vault_unlocked(conn: &Connection, op: vault_unlock::Op, locked: &dyn Fn() -> bool) -> vault_unlock::Reply {
+    let op = match op {
+        vault_unlock::Op::AdoptAndWrap(password, key) => {
+            let reply = run_vault_unlocked(conn, vault_unlock::Op::Adopt(password), locked);
+            if let Some(outcome) = &reply.outcome {
+                crate::boot_key::wrap_after(conn, outcome, key.as_ref(), locked);
+            }
+            return reply;
+        }
+        other => other,
+    };
     let writes = match &op {
         vault_unlock::Op::Adopt(_) => !yantrikdb_core::vault::is_protected(conn),
-        vault_unlock::Op::Rewrap { .. } | vault_unlock::Op::AdoptAndWrap(..) => true,
-        vault_unlock::Op::Open(_) | vault_unlock::Op::OpenWith(_) | vault_unlock::Op::Read => false,
+        vault_unlock::Op::Rewrap { .. } => true,
+        // `AdoptAndWrap` was taken apart above.
+        vault_unlock::Op::Open(_) | vault_unlock::Op::OpenWith(_) | vault_unlock::Op::Read | vault_unlock::Op::AdoptAndWrap(..) => false,
     };
     if !writes {
         return vault_unlock::run_while(conn, op, locked);
@@ -242,6 +254,8 @@ fn open(path: &Path) -> Option<Connection> {
     Some(conn)
 }
 
+#[cfg(test)]
+mod same_key_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]

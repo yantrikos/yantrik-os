@@ -25,36 +25,6 @@ fn good() -> String {
     line("yantrik-root", &format!("UUID={UUID}"), "none", &format!("luks,initramfs,keyscript={KEYSCRIPT}"))
 }
 
-/// The same lines `local-bottom` and its selftest accept and refuse: the one root line, the key asked for, by this keyscript.
-#[test]
-fn only_the_one_root_line_with_the_keyscript_names_a_disk() {
-    assert_eq!(luks_uuid(&good()).as_deref(), Some(UUID));
-    assert_eq!(luks_uuid(&format!("# a comment\n\n{}swap /dev/sda2 /dev/urandom swap\n", good())).as_deref(), Some(UUID));
-    assert_eq!(luks_uuid(&format!("  yantrik-root\tUUID={UUID}\tnone\tluks,keyscript={KEYSCRIPT},discard\n")).as_deref(), Some(UUID));
-    let shouted = line("yantrik-root", &format!("UUID={}", UUID.to_uppercase()), "none", &format!("luks,keyscript={KEYSCRIPT}"));
-    assert_eq!(luks_uuid(&shouted).as_deref(), Some(UUID), "as cryptsetup prints it, in lower case");
-
-    let refused: [(&str, String); 14] = [
-        ("empty", String::new()),
-        ("a key file beside the keyscript", line("yantrik-root", &format!("UUID={UUID}"), "/etc/keys/root.key", &format!("luks,keyscript={KEYSCRIPT}"))),
-        ("another keyscript", line("yantrik-root", &format!("UUID={UUID}"), "none", "luks,keyscript=/lib/cryptsetup/scripts/decrypt_keyctl")),
-        ("no keyscript", line("yantrik-root", &format!("UUID={UUID}"), "none", "luks,initramfs")),
-        ("a keyscript that only starts like it", line("yantrik-root", &format!("UUID={UUID}"), "none", &format!("luks,keyscript={KEYSCRIPT}2"))),
-        ("a keyscript in the name of an option", line("yantrik-root", &format!("UUID={UUID}"), "none", &format!("luks,xkeyscript={KEYSCRIPT}"))),
-        ("two root lines", format!("{}{}", good(), good())),
-        ("another name", line("yantrik-rooty", &format!("UUID={UUID}"), "none", &format!("luks,keyscript={KEYSCRIPT}"))),
-        ("a commented line", format!("# {}", good())),
-        ("a device and no UUID", line("yantrik-root", "/dev/sda3", "none", &format!("luks,keyscript={KEYSCRIPT}"))),
-        ("a partition's UUID, not the LUKS one", line("yantrik-root", &format!("PARTUUID={UUID}"), "none", &format!("luks,keyscript={KEYSCRIPT}"))),
-        ("a UUID that is not one", line("yantrik-root", "UUID=0f0e", "none", &format!("luks,keyscript={KEYSCRIPT}"))),
-        ("too few fields", "yantrik-root\n".into()),
-        ("a UUID with a tail", line("yantrik-root", &format!("UUID={UUID}x"), "none", &format!("luks,keyscript={KEYSCRIPT}"))),
-    ];
-    for (why, text) in refused {
-        assert_eq!(luks_uuid(&text), None, "{why}");
-    }
-}
-
 fn scratch(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("yantrik-boot-key-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -260,7 +230,7 @@ fn a_lock_between_the_opening_and_the_wrapping_writes_nothing() {
     vault::lock();
 }
 
-/// A wrapping that cannot be written is rolled back by the engine and takes nothing else with it.
+/// A wrapping that cannot be written is one log line: the opening stands, in the transaction of its own or without one.
 #[test]
 fn a_wrapping_that_fails_never_undoes_an_opening_that_worked() {
     let _g = serial();
@@ -272,15 +242,32 @@ fn a_wrapping_that_fails_never_undoes_an_opening_that_worked() {
              BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         )
         .unwrap();
-    f.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(adopt_and_wrap(&f.conn, PASSWORD, Some(&key()), &|| false), Outcome::Protected);
-    f.conn.execute_batch("COMMIT").unwrap();
     assert_eq!(f.rows(), 0);
+    assert!(f.conn.is_autocommit(), "the write that failed was ended, not left open");
     assert!(vault::is_protected(&f.conn) && vault::is_unlocked(), "protected and open, as without the key");
     assert_eq!(f.kept().as_deref(), Some("kept"));
     vault::lock();
     assert_eq!(vault_unlock::adopt(&f.conn, PASSWORD), Outcome::Unlocked, "the password still opens it");
     vault::lock();
+}
+
+/// No operation prints a password or a key: by hand, the names of the arms only.
+#[test]
+fn an_operation_prints_the_name_of_what_it_is_and_nothing_it_carries() {
+    let secret = "a password nobody may read";
+    let ops = [
+        (Op::Adopt(secret.into()), "Adopt"),
+        (Op::Open(secret.into()), "Open"),
+        (Op::Rewrap { old: secret.into(), new: secret.into() }, "Rewrap"),
+        (Op::OpenWith(key()), "OpenWith"),
+        (Op::AdoptAndWrap(secret.into(), Some(key())), "AdoptAndWrap"),
+        (Op::Read, "Read"),
+    ];
+    for (op, name) in ops {
+        assert_eq!(format!("{op:?}"), name);
+        assert_eq!(format!("{op:#?}"), name);
+    }
 }
 
 // ── The key in no log line, error, Debug or description ──

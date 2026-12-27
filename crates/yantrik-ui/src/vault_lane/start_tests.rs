@@ -73,9 +73,9 @@ fn vault_in_state(tag: &str, state: Vault) -> (Store, Connection) {
 fn the_vault_is_open_after_a_start_only_where_the_table_says() {
     let _g = serial();
     let key = disk_key(DISK_PASSWORD).to_hex();
-    let typed = format!("typed pranab {key}\n");
-    let another = format!("typed guest {key}\n");
-    let second_try = format!("typed pranab {}\n", disk_key("the second try").to_hex());
+    let typed = format!("typed pranab {}\n", &*key);
+    let another = format!("typed guest {}\n", &*key);
+    let second_try = format!("typed pranab {}\n", &*disk_key("the second try").to_hex());
     struct Row<'a> {
         why: &'a str,
         vault: Vault,
@@ -155,9 +155,9 @@ fn a_lock_between_the_opening_and_the_wrapping_leaves_the_vault_shut_and_unwrapp
     let looks = std::cell::Cell::new(0);
     let reply = run_vault_while(&conn, VaultOp::AdoptAndWrap(DISK_PASSWORD.into(), Some(disk_key(DISK_PASSWORD))), &|| {
         looks.set(looks.get() + 1);
-        looks.get() > 1
+        looks.get() > 2
     });
-    assert_eq!(looks.get(), 3, "before it opens, between the opening and the wrapping, and after");
+    assert_eq!(looks.get(), 4, "before it opens, after it, before the wrapping is written, and after");
     assert!(matches!(reply.outcome, Some(Outcome::Unusable(_))));
     assert!(!vault::is_unlocked());
     let wrapped: i64 = conn.query_row("SELECT COUNT(*) FROM vault_security WHERE key = 'dek_wrapped:boot'", [], |r| r.get(0)).unwrap();
@@ -167,7 +167,7 @@ fn a_lock_between_the_opening_and_the_wrapping_leaves_the_vault_shut_and_unwrapp
     let looks = std::cell::Cell::new(0);
     let reply = run_vault_while(&conn, VaultOp::AdoptAndWrap(DISK_PASSWORD.into(), Some(disk_key(DISK_PASSWORD))), &|| {
         looks.set(looks.get() + 1);
-        looks.get() > 2
+        looks.get() > 3
     });
     assert!(matches!(reply.outcome, Some(Outcome::Unusable(_))) && !vault::is_unlocked());
     let wrapped: i64 = conn.query_row("SELECT COUNT(*) FROM vault_security WHERE key = 'dek_wrapped:boot'", [], |r| r.get(0)).unwrap();
@@ -189,19 +189,71 @@ fn a_new_vault_is_protected_and_wrapped_by_the_first_unlock_and_opens_with_the_k
     vault::lock();
 }
 
-/// Making the wrapping writes to a vault that is protected already, so it always has the write lock, as protecting does.
-#[test]
-fn adopting_and_wrapping_always_takes_the_write_lock() {
+fn boot_rows(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM vault_security WHERE key = 'dek_wrapped:boot'", [], |r| r.get(0)).unwrap()
+}
+
+/// A screen unlock with the key made from the password, on a vault that is protected and not wrapped yet.
+fn unlock(conn: &Connection) -> vault_unlock::Reply {
+    run_vault_while(conn, VaultOp::AdoptAndWrap(DISK_PASSWORD.into(), Some(disk_key(DISK_PASSWORD))), &|| false)
+}
+
+/// The wrapping is a favour: whatever keeps it from being written, the unlock ends as it does on main, with the vault open, and
+/// the next unlock makes the wrapping. `refuse` makes the write impossible and returns what makes it possible again.
+/// What makes the write possible again.
+type Allow = Box<dyn FnOnce(&Connection)>;
+
+fn the_wrapping_is_refused_the_opening_is_not(tag: &str, refuse: &dyn Fn(&Connection, &Store) -> Allow) {
     let _g = serial();
-    let (store, conn) = vault_in_state("busy", Vault::NotWrappedYet);
-    let other = store.connect();
-    other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    conn.busy_timeout(Duration::from_millis(20)).unwrap();
-    let reply = run_vault_while(&conn, VaultOp::AdoptAndWrap(DISK_PASSWORD.into(), Some(disk_key(DISK_PASSWORD))), &|| false);
-    assert!(matches!(reply.outcome, Some(Outcome::Unusable(_))), "busy, and said so");
-    assert!(!vault::is_unlocked());
-    let reply = run_vault_while(&conn, VaultOp::Open(DISK_PASSWORD.into()), &|| false);
-    assert!(matches!(reply.outcome, Some(Outcome::Unlocked)), "opening what is protected writes nothing and needs no turn");
-    other.execute_batch("ROLLBACK").unwrap();
+    let (store, conn) = vault_in_state(tag, Vault::NotWrappedYet);
+    let allow = refuse(&conn, &store);
+    let reply = unlock(&conn);
+    assert!(matches!(reply.outcome, Some(Outcome::Unlocked)), "{tag}: the outcome is the opening's: {:?}", reply.outcome);
+    assert!(vault::is_unlocked() && reply.status.unlocked, "{tag}: the vault is open");
+    assert_eq!(boot_rows(&conn), 0, "{tag}");
+    assert!(conn.is_autocommit(), "{tag}: no transaction is left open");
+    allow(&conn);
     vault::lock();
+    let reply = unlock(&conn);
+    assert!(matches!(reply.outcome, Some(Outcome::Unlocked)) && vault::is_unlocked());
+    assert_eq!(boot_rows(&conn), 1, "{tag}: a later unlock makes the wrapping");
+    vault::lock();
+}
+
+/// Another writer holds the store for longer than this lane waits: main opens the vault here without any write, and so does this.
+#[test]
+fn another_writer_that_holds_the_store_costs_the_wrapping_and_not_the_opening() {
+    the_wrapping_is_refused_the_opening_is_not("busy", &|conn, store| {
+        conn.busy_timeout(Duration::from_millis(20)).unwrap();
+        let other = store.connect();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        Box::new(move |_| other.execute_batch("ROLLBACK").unwrap())
+    });
+}
+
+/// The row of the wrapping cannot be written (a trigger that refuses it).
+#[test]
+fn a_row_that_cannot_be_written_costs_the_wrapping_and_not_the_opening() {
+    the_wrapping_is_refused_the_opening_is_not("refused", &|conn, _| {
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_second_keys BEFORE INSERT ON vault_security WHEN NEW.key LIKE 'dek_wrapped:%' \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+        Box::new(|conn| conn.execute_batch("DROP TRIGGER refuse_second_keys").unwrap())
+    });
+}
+
+/// The disk is full: the row's page is full and no page may be added.
+#[test]
+fn a_full_disk_costs_the_wrapping_and_not_the_opening() {
+    the_wrapping_is_refused_the_opening_is_not("full", &|conn, _| {
+        // The last page of the table is nearly full, so the next row needs a page of its own; none may be added.
+        conn.execute("INSERT INTO vault_security (key, value) VALUES ('zz-filler', ?1)", [&"x".repeat(3900)]).unwrap();
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        conn.execute_batch(&format!("PRAGMA max_page_count = {pages}")).unwrap();
+        Box::new(|conn| {
+            conn.execute_batch("PRAGMA max_page_count = 1000000").unwrap();
+        })
+    });
 }

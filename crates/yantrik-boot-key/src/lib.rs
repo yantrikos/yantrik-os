@@ -13,6 +13,9 @@
 
 use std::fmt;
 
+mod crypttab;
+pub use crypttab::luks_uuid;
+
 use argon2::{Algorithm, Argon2, Params, Version};
 use sha2::{Digest, Sha256};
 
@@ -28,7 +31,7 @@ const SALT_LEN: usize = 16;
 pub const LEN: usize = 32;
 
 /// 32 bytes made from what was typed. Wiped when dropped; not `Clone`; says nothing of itself.
-pub struct Key([u8; LEN]);
+pub struct Key(Box<[u8; LEN]>);
 
 /// The key for `typed`, exactly as it was typed (no line end added or taken off), on the disk with
 /// this LUKS UUID.
@@ -38,22 +41,36 @@ pub fn derive(typed: &[u8], luks_uuid: &str) -> Key {
     salt.copy_from_slice(&digest[..SALT_LEN]);
 
     let params = Params::new(MEMORY_KIB, PASSES, LANES, Some(LEN)).expect("fixed parameters in range");
-    let mut key = Key([0; LEN]);
+    let mut key = Key::zeros();
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(typed, &salt, &mut key.0)
+        .hash_password_into(typed, &salt, &mut *key.0)
         .expect("a password and a salt of any length, and an output of 32 bytes");
     key
 }
 
 impl Key {
+    /// The key's one place: made on the heap and never copied out, so moving a `Key` moves a pointer and leaves nothing behind.
+    fn zeros() -> Key {
+        Key(Box::new([0; LEN]))
+    }
+
+    fn erase(&mut self) {
+        wipe(&mut *self.0);
+    }
+
     pub fn as_bytes(&self) -> &[u8; LEN] {
         &self.0
     }
 
     /// The line `consume` sends: exactly 64 lower-case hex digits.
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(&self) -> Hex {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        self.0.iter().flat_map(|b| [DIGITS[usize::from(b >> 4)] as char, DIGITS[usize::from(b & 15)] as char]).collect()
+        let mut hex = Hex(Box::new([0; LEN * 2]));
+        for (pair, b) in hex.0.chunks_exact_mut(2).zip(self.0.iter()) {
+            pair[0] = DIGITS[usize::from(b >> 4)];
+            pair[1] = DIGITS[usize::from(b & 15)];
+        }
+        hex
     }
 
     /// The key from `consume`'s line: exactly 64 lower-case hex digits, nothing else.
@@ -67,7 +84,7 @@ impl Key {
             b'a'..=b'f' => Some(d - b'a' + 10),
             _ => None,
         };
-        let mut key = Key([0; LEN]);
+        let mut key = Key::zeros();
         for (byte, pair) in key.0.iter_mut().zip(digits.chunks_exact(2)) {
             *byte = value(pair[0])? << 4 | value(pair[1])?;
         }
@@ -83,7 +100,47 @@ impl fmt::Debug for Key {
 
 impl Drop for Key {
     fn drop(&mut self) {
-        wipe(&mut self.0);
+        self.erase();
+    }
+}
+
+/// A key's 64 hex digits: text that wipes itself when dropped, and prints nothing of itself. It is a `str` to read.
+pub struct Hex(Box<[u8; LEN * 2]>);
+
+impl std::ops::Deref for Hex {
+    type Target = str;
+    fn deref(&self) -> &str {
+        std::str::from_utf8(&*self.0).expect("the digits are ASCII")
+    }
+}
+
+impl fmt::Debug for Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hex(..)")
+    }
+}
+
+impl PartialEq<str> for Hex {
+    fn eq(&self, other: &str) -> bool {
+        **self == *other
+    }
+}
+
+impl PartialEq<&str> for Hex {
+    fn eq(&self, other: &&str) -> bool {
+        **self == **other
+    }
+}
+
+impl PartialEq for Hex {
+    fn eq(&self, other: &Hex) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+impl Drop for Hex {
+    fn drop(&mut self) {
+        wipe(&mut *self.0);
     }
 }
 

@@ -88,7 +88,6 @@ pub use yantrik_companion::tools::vault::LOCKED_ANSWER;
 /// enum that nothing serialises, constructed in exactly two places — the login wiring and the
 /// callback behind the shell's own prompt. `no_published_action_can_carry_a_passphrase` is the
 /// test that keeps it that way.
-#[derive(Debug)]
 pub enum Op {
     /// Protect the vault with this passphrase, or open it with it.
     Adopt(String),
@@ -102,10 +101,24 @@ pub enum Op {
     /// one over. Nothing else; a vault it does not open stays shut.
     OpenWith(yantrik_boot_key::Key),
     /// What the screen's unlock and the sign-in do with the account's verified password: `Adopt`, and the second wrapping for the
-    /// key made from it, when there is one and the vault has none that opens (`boot_key::adopt_and_wrap`). Never the card's.
+    /// key made from it, when there is one and the vault has none that opens (`boot_key::wrap_after`, in a write of its own). Never the card's.
     AdoptAndWrap(String, Option<yantrik_boot_key::Key>),
     /// Read the state and refresh the cache. Carries no secret.
     Read,
+}
+
+// By hand: the names of the arms and nothing they carry, which is a password or a key.
+impl std::fmt::Debug for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Op::Adopt(_) => "Adopt",
+            Op::Open(_) => "Open",
+            Op::Rewrap { .. } => "Rewrap",
+            Op::OpenWith(_) => "OpenWith",
+            Op::AdoptAndWrap(..) => "AdoptAndWrap",
+            Op::Read => "Read",
+        })
+    }
 }
 
 /// What came back from the worker.

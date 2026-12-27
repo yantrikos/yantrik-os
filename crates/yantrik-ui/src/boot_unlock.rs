@@ -30,13 +30,22 @@ const WAIT: Duration = Duration::from_secs(3);
 const MOST_LINE: usize = "typed ".len() + 32 + 1 + yantrik_boot_key::LEN * 2 + 1;
 
 /// What the helper said.
-#[derive(Debug)]
 pub enum Answer {
     /// A person typed the disk's password in this boot, and it is still this account's. `key` is what that password made for the
     /// vault (`yantrik_boot_key`), when the helper had one to give.
     Typed { user: String, key: Option<Key> },
     /// Anything else.
     No,
+}
+
+// By hand: the name of the arm, not the account and not the key.
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Answer::Typed { .. } => "Typed",
+            Answer::No => "No",
+        })
+    }
 }
 
 impl Answer {
@@ -77,22 +86,40 @@ fn plausible_account(user: &str) -> bool {
         && user.len() <= 32
 }
 
+/// The bytes of one reply: as many as the longest line, and one more, so that a longer one is seen to be longer. Wiped when it goes
+/// out of scope, on every way out of [`ask`]: the line may hold the key.
+struct Line {
+    bytes: [u8; MOST_LINE + 1],
+    len: usize,
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        yantrik_boot_key::wipe(&mut self.bytes);
+    }
+}
+
 /// Ask the helper at `socket`, once. It uses the marker up whatever this does with the answer.
 pub fn ask(socket: &Path) -> Answer {
     let Ok(mut stream) = UnixStream::connect(socket) else { return Answer::No };
     if stream.set_read_timeout(Some(WAIT)).is_err() {
         return Answer::No;
     }
-    let mut reply = Vec::new();
-    // As much as the longest line, and a byte more: a longer one is cut short of its line end and is no answer.
-    let read = (&mut stream).take(MOST_LINE as u64 + 1).read_to_end(&mut reply);
-    // The line may hold the key: it is parsed, then wiped, whatever the parse said.
-    let answer = match (read, std::str::from_utf8(&reply)) {
-        (Ok(_), Ok(line)) => parse(line),
-        _ => Answer::No,
-    };
-    yantrik_boot_key::wipe(&mut reply);
-    answer
+    // One buffer of the whole size, never grown, so no copy of the line is left behind by a reallocation. A line that fills it
+    // is longer than the longest there is, ends in no line end, and is no answer.
+    let mut line = Line { bytes: [0; MOST_LINE + 1], len: 0 };
+    while line.len < line.bytes.len() {
+        match stream.read(&mut line.bytes[line.len..]) {
+            Ok(0) => break,
+            Ok(n) => line.len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Answer::No,
+        }
+    }
+    match std::str::from_utf8(&line.bytes[..line.len]) {
+        Ok(text) => parse(text),
+        Err(_) => Answer::No,
+    }
 }
 
 /// Whether the session starts signed in: the helper's `typed` names `me`.
@@ -114,7 +141,7 @@ mod tests {
     /// What the helper's answer says: `None` for `no`, else the account and the key's hex.
     fn said(answer: &Answer) -> Option<(&str, Option<String>)> {
         match answer {
-            Answer::Typed { user, key } => Some((user, key.as_ref().map(Key::to_hex))),
+            Answer::Typed { user, key } => Some((user, key.as_ref().map(|k| k.to_hex().to_string()))),
             Answer::No => None,
         }
     }
@@ -213,6 +240,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A line that arrives in pieces is one line.
+    #[test]
+    fn a_line_that_arrives_in_pieces_is_read_whole() {
+        let dir = scratch("pieces");
+        let sock = dir.join("s");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let line = format!("typed pranab {HEX}\n");
+            for piece in line.as_bytes().chunks(7) {
+                stream.write_all(piece).unwrap();
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        assert_eq!(said(&ask(&sock)), Some(("pranab", Some(HEX.into()))));
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn no_helper_or_a_silent_one_is_the_lock_screen() {
         let dir = scratch("absent");
@@ -252,7 +299,7 @@ mod tests {
     fn the_key_is_handed_on_once_and_only_to_the_account_it_names() {
         let answer = parse(&format!("typed pranab {HEX}\n"));
         assert!(signs_in(&answer, Some("pranab")));
-        assert_eq!(answer.into_key().map(|k| k.to_hex()), Some(HEX.into()));
+        assert_eq!(answer.into_key().map(|k| k.to_hex().to_string()), Some(HEX.into()));
         assert!(parse("typed pranab\n").into_key().is_none(), "none given, none handed on");
         assert!(Answer::No.into_key().is_none());
     }
@@ -261,6 +308,7 @@ mod tests {
     fn nothing_of_the_key_is_printed() {
         let answer = parse(&format!("typed pranab {HEX}\n"));
         assert!(!format!("{answer:?}").contains(&HEX[..16]));
-        assert!(format!("{answer:?}").contains("Key(..)"));
+        assert_eq!(format!("{answer:?}"), "Typed", "the name of the arm, not the account and not the key");
+        assert_eq!(format!("{:?}", Answer::No), "No");
     }
 }

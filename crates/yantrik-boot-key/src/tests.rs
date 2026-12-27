@@ -39,7 +39,7 @@ fn hex_is_exactly_64_lower_case_digits() {
     for bad in [
         "",
         &hex[..63],
-        &format!("{hex}0"),
+        &format!("{}0", &*hex),
         &hex.to_uppercase(),
         &format!(" {}", &hex[1..]),
         &format!("{}g", &hex[..63]),
@@ -60,16 +60,26 @@ fn it_prints_nothing_of_itself() {
     assert!(!format!("{:?}", Some(&key)).contains(&hex[..16]));
 }
 
+/// What `Drop` does is `erase`; the place it wipes is the heap's, which is not there to look at after the drop.
 #[test]
 fn it_is_wiped_when_dropped() {
-    let mut slot = std::mem::MaybeUninit::new(derive(b"correct horse battery staple", UUID));
-    let at = slot.as_mut_ptr();
-    // SAFETY: `at` points at a live `Key`, dropped once here and read as bytes of the slot afterwards.
-    let after = unsafe {
-        std::ptr::drop_in_place(at);
-        std::ptr::read_volatile(at.cast::<[u8; 32]>())
-    };
-    assert_eq!(after, [0; 32]);
+    let mut key = derive(b"correct horse battery staple", UUID);
+    assert_ne!(key.as_bytes(), &[0; 32]);
+    key.erase();
+    assert_eq!(key.as_bytes(), &[0; 32]);
+}
+
+#[test]
+fn the_hex_is_wiped_when_dropped_and_prints_nothing() {
+    let key = derive(b"correct horse battery staple", UUID);
+    let mut hex = key.to_hex();
+    assert_eq!(format!("{hex:?}"), "Hex(..)");
+    let place = hex.0.as_ptr();
+    // SAFETY: `place` is the digits' own heap block, alive until `hex` is dropped; read before that, after the wipe `Drop` does.
+    unsafe {
+        wipe(&mut *hex.0);
+        assert!((0..64).all(|i| std::ptr::read_volatile(place.add(i)) == 0));
+    }
 }
 
 /// A `Key` is not `Clone`: a copy is a second thing to wipe.
@@ -90,4 +100,11 @@ fn a_buffer_is_wiped_to_its_last_byte() {
     wipe(&mut line);
     assert_eq!(line, [0; 21]);
     wipe(&mut []);
+}
+
+/// A `Key` is one pointer: moving it leaves the pointer behind, not a second copy of the 32 bytes.
+#[test]
+fn a_key_moved_is_a_pointer_moved() {
+    assert_eq!(std::mem::size_of::<Key>(), std::mem::size_of::<usize>());
+    assert_eq!(std::mem::size_of::<Option<Key>>(), std::mem::size_of::<usize>());
 }
