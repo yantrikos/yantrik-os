@@ -519,7 +519,7 @@ pub trait Proofs: Send + Sync {
 }
 
 /// The built-in companion's three checks, all real (wire/onboarding_proofs.rs). The harness
-/// minds check themselves as they install (Hermes, the default mind, records its three proofs
+/// minds check themselves as they install (Hermes records its three proofs
 /// in `installed`; `crate::default_mind`), and the first run says what that install says.
 pub struct CompanionProofs;
 

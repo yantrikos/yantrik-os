@@ -43,6 +43,13 @@ is "an updated machine whose saved choice is the Mind keeps it running (enabled 
 is "choosing it starts it" "enable --now yantrik-mind.service" "$(mind_run unchosen installed start mind)"
 is "un-choosing it stops it, and it will not start at boot" "disable --now yantrik-mind.service" "$(mind_run chosen installed stop mind)"
 is "no Mind on the machine: nothing is asked of systemd" "" "$(mind_run chosen missing settle)"
+# #2039: the default Mind is the person's too, but only while they never chose and the desktop kept that it set it up.
+is "chosen: the Mind" "yes" "$(hi_mind_chosen_by mind "")"
+is "never chose, and the desktop set the Mind up as the default: the Mind" "yes" "$(hi_mind_chosen_by "" mind)"
+is "never chose, and nothing was recorded: not the Mind" "no" "$(hi_mind_chosen_by "" "")"
+is "never chose, and Hermes was the default: not the Mind" "no" "$(hi_mind_chosen_by "" hermes)"
+is "chose Hermes after the Mind was the default: not the Mind" "no" "$(hi_mind_chosen_by hermes mind)"
+is "chose the built-in after the Mind was the default: not the Mind" "no" "$(hi_mind_chosen_by companion mind)"
 is "start refuses a Mind that is not installed and set up" "" "$(mind_run unchosen missing start mind)"
 no "start takes only the Mind" bash -c "$(declare -f fail hi_mind_apply); HI_MIND_UNIT=x; fail() { exit 1; }; id() { printf 0; }; hi_mind_apply start hermes"
 has "migrate-minds settles the Mind and never enables it itself" "hi_mind_settle" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"

@@ -480,18 +480,25 @@ hi_run() { # <name> <args...>
 # agent code under its own account and token in the background and, once any model is configured,
 # spend quota nobody asked for (the epic's guardrail: no new unattended model calls). So it starts
 # the way a harness starts here: the desktop asks root's updater (`harness start mind`) when the
-# person chooses it, and `harness stop mind` when they choose another.
+# person chooses it, or when it sets it up as the new machine's default (#2039), and
+# `harness stop mind` when they choose another.
 HI_MIND_UNIT=yantrik-mind.service
 hi_mind_present() { [ -x /opt/yantrik-mind/bin/yantrik-mind ] && [ -f "/etc/systemd/system/$HI_MIND_UNIT" ]; }
-# Whether the desktop's person chose the Mind: their saved choice (preferred_mind in their
-# settings.yaml), read as them. Root never opens a file in a person's home. Prints yes or no.
+# Whether the Mind is the person's: yes for their saved choice (preferred_mind in their settings.yaml)
+# or, while they never chose, for the default the desktop recorded when it set the Mind up for them
+# (default-mind.json, #2039: the desktop decides who gets it, and the updater only reads what it kept).
+# Both read as them: root never opens a file in a person's home. Prints yes or no.
+hi_mind_chosen_by() { # <preferred_mind> <recorded default>
+  if [ "$1" = mind ] || { [ -z "$1" ] && [ "$2" = mind ]; }; then printf yes; else printf no; fi
+}
 hi_mind_chosen() {
-  local owner home v
+  local owner home v d
   owner="$(desktop_owner)" || { printf no; return; }
   case "$owner" in ''|root|*[!a-zA-Z0-9_-]*) printf no; return ;; esac
   home="$(getent passwd "$owner" | cut -d: -f6)"
   v="$(runuser -u "$owner" -- sed -n 's/^preferred_mind:[[:space:]]*//p' "$home/.config/yantrik/settings.yaml" 2>/dev/null | head -1 | tr -d "\"' \r")"
-  [ "$v" = mind ] && printf yes || printf no
+  d="$(runuser -u "$owner" -- sed -n 's/.*"default":[[:space:]]*"\([a-z]*\)".*/\1/p' "$home/.local/state/yantrik/default-mind.json" 2>/dev/null | head -1)"
+  hi_mind_chosen_by "$v" "$d"
 }
 # start|stop mind, as root.
 hi_mind_apply() { # <start|stop> <mind>

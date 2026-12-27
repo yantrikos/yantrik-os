@@ -85,7 +85,7 @@ pub struct UserSettings {
     pub pinned_apps: Vec<String>,
     /// Which mind the person last chose to answer for them.
     ///
-    /// Empty means the person never chose, and `DEFAULT_MIND` is preferred once it is proven; the
+    /// Empty means the person never chose, and `default_mind::which()` is preferred once it is proven; the
     /// built-in companion answers until then. Kept here rather than in the harness host because
     /// the host's list is LIVE — a harness exists only while it is attached — and this is the
     /// opposite kind of fact: a preference that outlives every process involved, including the
@@ -308,13 +308,6 @@ pub fn set_dnd_mode(on: bool) -> Result<(), String> {
     save(&settings)
 }
 
-/// The mind that answers for a person who has never chosen one, once it is installed and proven.
-///
-/// Hermes until Yantrik Mind is ready (13 October 2026): the OS ships without waiting on the
-/// Mind, and Hermes is the mind proven to install from nothing with YantrikDB memory and the
-/// desktop link (#758). The built-in answers until it is there. See `crate::default_mind`.
-pub const DEFAULT_MIND: &str = "hermes";
-
 /// Which mind the person last chose. Empty if they never have.
 pub fn chosen_mind() -> String {
     match LIVE.get().and_then(|s| s.lock().ok()) {
@@ -323,16 +316,17 @@ pub fn chosen_mind() -> String {
     }
 }
 
-/// Which mind should answer: the one the person chose, or [`DEFAULT_MIND`] when they never have.
+/// Which mind should answer: the one the person chose, or the default (`default_mind::which`) when they never have.
 pub fn preferred_mind() -> String {
-    preference(&chosen_mind()).to_string()
+    preference(&chosen_mind(), crate::default_mind::which()).to_string()
 }
 
-/// The rule [`preferred_mind`] applies, apart from where the choice is kept. Any choice wins,
-/// the built-in included: the default fills only the absence of one.
-pub fn preference(chosen: &str) -> &str {
+/// The rule [`preferred_mind`] applies, apart from where the choice is kept and which mind is the
+/// default (`default_mind::default_for`). Any choice wins, the built-in included: the default fills
+/// only the absence of one.
+pub fn preference<'a>(chosen: &'a str, default: &'a str) -> &'a str {
     if chosen.is_empty() {
-        DEFAULT_MIND
+        default
     } else {
         chosen
     }
@@ -1625,29 +1619,25 @@ mod tests {
         assert_eq!(code.matches("base_url: e.base_url.clone().into()").count(), 1, "only this line, in this test, names it");
     }
 
-    /// #1759: the nightly image carries Yantrik Mind, and carrying it is not choosing it. The one
-    /// switch is `DEFAULT_MIND`; while it names something else, a Mind that is installed and
-    /// attached answers only for a person who picked it.
+    /// #1759, #2039: the nightly image carries Yantrik Mind, and carrying it is not choosing it. Which
+    /// mind is the default is `default_mind::default_for`'s to say; here a person who chose gets what
+    /// they chose, and one who did not gets whatever that says.
     #[test]
-    fn yantrik_mind_on_the_image_is_not_the_default() {
-        assert_ne!(DEFAULT_MIND, crate::memory_grants::FIRST_PARTY_MIND);
-        assert_ne!(preference(""), crate::memory_grants::FIRST_PARTY_MIND);
-        assert_eq!(preference("mind"), "mind", "a person who chose it still gets it");
-    }
-
-    #[test]
-    fn a_person_who_never_chose_a_mind_prefers_hermes() {
-        assert_eq!(preference(""), "hermes");
-        assert_eq!(preference(""), DEFAULT_MIND);
+    fn a_person_who_never_chose_a_mind_prefers_the_default_and_one_who_chose_gets_theirs() {
+        assert_eq!(preference("", "mind"), "mind");
+        assert_eq!(preference("", "hermes"), "hermes");
         // A settings file from before the field existed is a person who never chose.
         let old: UserSettings = serde_yaml::from_str("dark_mode: true\n").unwrap();
-        assert_eq!(preference(&old.preferred_mind), "hermes");
+        assert_eq!(preference(&old.preferred_mind, "hermes"), "hermes");
+        assert_eq!(preference("mind", "hermes"), "mind", "a person who chose it still gets it");
     }
 
     #[test]
     fn a_saved_choice_wins_over_the_default_the_built_in_included() {
         for chosen in ["companion", "mind", "pi", "deepseek", "hermes", "somebodys-own"] {
-            assert_eq!(preference(chosen), chosen, "the default never overrides a choice");
+            for default in ["mind", "hermes"] {
+                assert_eq!(preference(chosen, default), chosen, "the default never overrides a choice");
+            }
         }
     }
 

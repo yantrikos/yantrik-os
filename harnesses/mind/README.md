@@ -23,6 +23,14 @@ sudo yantrik-update migrate-minds
 
 Once attached, it is offered for *Use* like any other mind (`yos act shell use_harness id=mind`).
 
+**The default (#2039).** On a new machine whose image carries it, the Mind is the default mind: after the
+first run's model step the desktop runs the same job as *Install*, which takes seconds, downloads
+nothing and needs no internet, and the Companion answers until the Mind's proofs have passed. Nobody
+is switched: a person who ever chose a mind, and a machine where Hermes or another mind was set up or
+begun, keeps what it has. The rule is `default_for` in `crates/yantrik-ui/src/default_mind.rs`. The
+desktop keeps that it set the Mind up as the default in `~/.local/state/yantrik/default-mind.json`, and
+`yantrik-update` reads it, beside `preferred_mind`, to keep the Mind running after an update.
+
 ## The front (`YANTRIK_MIND_FRONT=plain`, #1910)
 
 By default the engine answers the desktop, as it always has. With `YANTRIK_MIND_FRONT=plain` in

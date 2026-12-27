@@ -1,21 +1,29 @@
-//! Hermes is the default mind until Yantrik Mind is ready.
+//! Which mind is the default, and how it is set up.
 //!
-//! Pranab, 13 October 2026: "Until mind is ready we can have Hermes as default." The OS nightly
-//! ships when the OS is ready, without waiting on the Mind, and Hermes is the mind proven to
-//! install from nothing with YantrikDB memory and the desktop link (#758: about four minutes on
-//! VM 541, all three proofs).
+//! Yantrik Mind is the default mind of a new machine (Pranab, 26 December 2026, #2039); until then
+//! it was Hermes (13 October 2026: "Until mind is ready we can have Hermes as default"). Nobody is
+//! switched: [`default_for`] is the one rule, and every place that needs the default asks
+//! [`which`] (or [`which_in`]), which reads the facts from this machine and applies it.
 //!
 //! What this file decides:
+//! - **Which mind is the default** ([`default_for`]): the Mind on a machine that has it and where
+//!   nobody has chosen, used or begun anything else; Hermes everywhere else.
 //! - **When the install starts by itself.** Once, after the first run's model step, through the
 //!   same job Settings → Minds runs (`crate::wire::harness::install`): no second installer.
 //!   A restart in the middle starts it once more (the installer is idempotent), and that is the
-//!   only retry: a failure after it waits for Install again.
+//!   only retry: a failure after it waits for Install again. The Mind is on the disc and
+//!   downloads nothing, so it needs no internet and no announcement; Hermes needs both.
 //! - **When the conversation moves to it.** Only once its three proofs have passed, which the
 //!   installer records by writing `installed` (harnesses/lib/install/common.sh, #758). It
 //!   attaches during the install, before memory is proven, so attachment alone is not enough for
 //!   a mind the person never chose. A chosen mind is handed over on attach, as before.
-//! - **What the person is told.** The same sentences in the first run and on the Hermes row, and
-//!   once, on the desktop, that it answers from now on.
+//! - **What the person is told.** The same sentences ([`Says`]) in the first run and on the
+//!   default's row, and once, on the desktop, that it answers from now on.
+//!
+//! The decision is kept in [`Record::default`] when the desktop starts the Mind's setup, so that
+//! the Mind's own `installed` mark, written by that setup, is not read afterwards as "somebody set
+//! another mind up" and the machine does not flip to Hermes. `yantrik-update` reads the same
+//! record (`hi_mind_chosen`) to keep the Mind running across an update.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +31,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::harness_catalogue::JobView;
-use crate::wire::settings::DEFAULT_MIND;
 
 /// What the first run and the Hermes row say while it installs.
 pub const SETTING_UP: &str = "Setting up Hermes, your mind, about 4 minutes. It needs the internet.";
@@ -40,6 +47,44 @@ pub const NO_INTERNET: &str =
 pub const NO_MODEL: &str =
     "Hermes was not set up: no model is picked for your minds yet. Choose one in Settings → AI accounts, then press Install again.";
 
+
+/// The five sentences of a default mind, and whether setting it up downloads anything.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Says {
+    /// Before the pick, on the model step: what choosing a model will also set up. Empty when
+    /// nothing is downloaded, and then nothing waits for it to be on a screen.
+    pub before_next: &'static str,
+    pub setting_up: &'static str,
+    pub ready: &'static str,
+    pub no_internet: &'static str,
+    pub no_model: &'static str,
+    /// Setting it up fetches something, so it needs the internet.
+    pub downloads: bool,
+}
+
+pub const HERMES_SAYS: Says =
+    Says { before_next: BEFORE_NEXT, setting_up: SETTING_UP, ready: READY, no_internet: NO_INTERNET, no_model: NO_MODEL, downloads: true };
+
+/// Yantrik Mind is on the disc (`mind.sh` fetches nothing), so there is no download to announce and
+/// no internet to wait for.
+pub const MIND_SAYS: Says = Says {
+    before_next: "",
+    setting_up: "Setting up Yantrik Mind, your mind. It takes a few seconds.",
+    ready: "Yantrik Mind is ready; it answers from now on.",
+    no_internet: "",
+    no_model: "Yantrik Mind was not set up: no model is picked for your minds yet. Choose one in Settings → AI accounts, then press Install again.",
+    downloads: false,
+};
+
+/// The sentences of the default mind `id`.
+pub fn says(id: &str) -> &'static Says {
+    if id == MIND {
+        &MIND_SAYS
+    } else {
+        &HERMES_SAYS
+    }
+}
+
 /// The first try and one more after a restart. A machine that cannot install Hermes must not
 /// spend every boot downloading three gigabytes to fail again.
 const MOST_TRIES: u32 = 2;
@@ -48,14 +93,84 @@ const MOST_TRIES: u32 = 2;
 /// often comes up after the shell, and one try used up on that would be a try wasted.
 const WAIT_FOR_INTERNET: Duration = Duration::from_secs(90);
 
+pub const MIND: &str = "mind";
+pub const HERMES: &str = "hermes";
+
+/// What decides which mind is the default. Each fact is read from a record on this machine, never
+/// guessed ([`facts`]); in doubt it is `true`, so that nobody is switched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The image carries Yantrik Mind (`/opt/yantrik-mind/bin/yantrik-mind`).
+    pub mind_on_image: bool,
+    /// The desktop started the Mind's setup as the default ([`Record::default`]).
+    pub decided_mind: bool,
+    /// The person chose a mind at some time (`preferred_mind` is not empty).
+    pub chose_a_mind: bool,
+    /// Hermes is, or was, set up or begun here: its `installed` mark, `~/.hermes` (or the copy the
+    /// move to the mind account leaves), or a try of the desktop's own.
+    pub hermes_begun: bool,
+    /// Another mind is set up here (Yantrik Mind's, Pi's, DeepSeek's or OpenClaw's `installed` mark),
+    /// which somebody did by hand or from Settings → Minds.
+    pub other_mind_set_up: bool,
+}
+
+/// The mind that answers for a person who never chose one. The one rule, for every place that asks:
+/// Yantrik Mind on a machine that has it, unless the person has chosen, used or begun anything,
+/// which keeps what they have. A machine without a finished first run has none of that and gets the
+/// Mind, and so does one that said "Not now" at the model step: the facts are the same. An image
+/// without the Mind keeps Hermes.
+pub fn default_for(facts: &Facts) -> &'static str {
+    if !facts.mind_on_image {
+        HERMES
+    } else if facts.decided_mind {
+        MIND
+    } else if facts.chose_a_mind || facts.hermes_begun || facts.other_mind_set_up {
+        HERMES
+    } else {
+        MIND
+    }
+}
+
+/// The facts on this machine, for the person whose home is `home`.
+pub fn facts(home: &Path, mind_on_image: bool, chosen: &str) -> Facts {
+    let record = load_record(&record_path(home));
+    let decided_mind = record.default == MIND;
+    let state = home.join(".local/state/yantrik/harnesses");
+    Facts {
+        mind_on_image,
+        decided_mind,
+        chose_a_mind: !chosen.is_empty(),
+        // A try of the desktop's own before it kept a decision was Hermes's.
+        hermes_begun: proven_marker(home, HERMES).exists()
+            || home.join(".hermes").exists()
+            || home.join(".hermes.yantrik-moved").exists()
+            || (record.tries > 0 && !decided_mind),
+        other_mind_set_up: ["pi", "deepseek", "openclaw", MIND].iter().any(|id| state.join(id).join("installed").exists()),
+    }
+}
+
+/// The default mind of the person whose home is `home`.
+pub fn which_in(home: &Path, mind_on_image: bool) -> &'static str {
+    default_for(&facts(home, mind_on_image, &crate::wire::settings::chosen_mind()))
+}
+
+/// The default mind of this machine.
+pub fn which() -> &'static str {
+    which_in(&home(), Path::new(crate::harness_catalogue::MIND_PROGRAM).exists())
+}
+
 /// What this machine remembers about setting the default mind up.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Record {
     /// Installs started by the desktop itself, never by a button.
     pub tries: u32,
-    /// "Hermes is ready" has been said.
+    /// "It is ready" has been said.
     pub announced: bool,
+    /// The default mind the desktop started setting up (`mind`), kept so that the Mind's own marks,
+    /// written by that setup, do not change who the default is. Empty: nothing was started, or
+    /// Hermes was, before this field existed.
+    pub default: String,
 }
 
 /// Why the first run asked, which decides what may start.
@@ -87,6 +202,8 @@ pub enum Outcome {
 /// The facts a start depends on and the two things it does, apart from the machine so the rules
 /// can be tested without a network or a three-gigabyte download.
 pub trait Machine {
+    /// The default mind here ([`default_for`] on this machine's facts).
+    fn which(&self) -> &'static str;
     /// The gateway has a model picked for every mind.
     fn picked(&self) -> bool;
     /// The installer wrote `installed`: it answers, remembers and reaches the desktop.
@@ -95,7 +212,7 @@ pub trait Machine {
     /// started that is still going.
     fn installing(&self) -> bool;
     fn online(&self) -> bool;
-    /// [`BEFORE_NEXT`] has been put on the first run's screen in this shell.
+    /// The default's `before_next` sentence has been put on the first run's screen in this shell.
     fn sentence_shown(&self) -> bool;
     fn install(&self) -> Result<(), String>;
     /// Say on the row why it was not installed.
@@ -107,6 +224,8 @@ pub trait Machine {
 /// Start the install when the rules say so. At most one start per call, and none after
 /// [`MOST_TRIES`] across the life of the machine.
 pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
+    let which = machine.which();
+    let says = says(which);
     if machine.proven() {
         return Outcome::Proven;
     }
@@ -120,7 +239,7 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
     }
     // A download the person was not told about is not started: the first run's start waits for the
     // sentence (a restart carries on one that was started after it).
-    if when == When::FirstRun && !machine.sentence_shown() {
+    if when == When::FirstRun && !says.before_next.is_empty() && !machine.sentence_shown() {
         return Outcome::NotShown;
     }
     if machine.installing() {
@@ -128,15 +247,20 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
     }
     if !machine.picked() {
         // Not counted: nothing was tried, and nothing tries again by itself either.
-        machine.refuse(NO_MODEL);
+        machine.refuse(says.no_model);
         return Outcome::NoModel;
     }
     // Counted before anything runs, so a shell that dies in the next second does not get a
     // fresh try out of it at the next boot.
     record.tries += 1;
+    // The decision is kept with the try: the Mind's own marks, written by the setup that follows,
+    // must not read as another mind set up by somebody.
+    if which == MIND {
+        record.default = MIND.to_string();
+    }
     machine.keep(&record);
-    if !machine.online() {
-        machine.refuse(NO_INTERNET);
+    if says.downloads && !machine.online() {
+        machine.refuse(says.no_internet);
         return Outcome::Offline;
     }
     match machine.install() {
@@ -148,17 +272,18 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
     }
 }
 
-/// What the first run says about the default mind: before it was started, what choosing a model will
-/// download ([`BEFORE_NEXT`]); then the row's own words.
-pub fn words(record: &Record, proven: bool, job: Option<&JobView>) -> String {
+/// What the first run says about the default mind `which`: before it was started, what choosing a model
+/// will download ([`Says::before_next`], nothing for the Mind); then the row's own words.
+pub fn words(which: &str, record: &Record, proven: bool, job: Option<&JobView>) -> String {
+    let says = says(which);
     if proven {
-        return if record.tries > 0 { READY.to_string() } else { String::new() };
+        return if record.tries > 0 { says.ready.to_string() } else { String::new() };
     }
     match job {
-        Some(job) if job.running => SETTING_UP.to_string(),
+        Some(job) if job.running => says.setting_up.to_string(),
         Some(job) if !job.error.is_empty() => job.error.clone(),
-        _ if record.tries > 0 => SETTING_UP.to_string(),
-        _ => BEFORE_NEXT.to_string(),
+        _ if record.tries > 0 => says.setting_up.to_string(),
+        _ => says.before_next.to_string(),
     }
 }
 
@@ -176,7 +301,7 @@ pub fn proven_marker(home: &Path, id: &str) -> PathBuf {
 
 /// Whether the default mind is installed and proven on this machine.
 pub fn proven() -> bool {
-    proven_marker(&home(), DEFAULT_MIND).exists()
+    proven_marker(&home(), which()).exists()
 }
 
 fn record_path(home: &Path) -> PathBuf {
@@ -240,14 +365,18 @@ struct Here {
 }
 
 impl Machine for Here {
+    fn which(&self) -> &'static str {
+        which_in(&self.home, Path::new(crate::harness_catalogue::MIND_PROGRAM).exists())
+    }
     fn picked(&self) -> bool {
         !crate::picker::choices::load(&crate::picker::choices::path()).model.is_empty()
     }
     fn proven(&self) -> bool {
-        proven_marker(&self.home, DEFAULT_MIND).exists()
+        proven_marker(&self.home, self.which()).exists()
     }
     fn installing(&self) -> bool {
-        crate::harness_install::running(DEFAULT_MIND) || installer_running(Path::new("/proc"), DEFAULT_MIND)
+        let id = self.which();
+        crate::harness_install::running(id) || installer_running(Path::new("/proc"), id)
     }
     fn online(&self) -> bool {
         reachable(WAIT_FOR_INTERNET)
@@ -256,12 +385,13 @@ impl Machine for Here {
         SENTENCE_SHOWN.load(Ordering::SeqCst)
     }
     fn install(&self) -> Result<(), String> {
-        crate::wire::harness::install(DEFAULT_MIND).map(|command| {
-            tracing::info!(harness = DEFAULT_MIND, command = %command, "setting up the default mind");
+        let id = self.which();
+        crate::wire::harness::install(id).map(|command| {
+            tracing::info!(harness = id, command = %command, "setting up the default mind");
         })
     }
     fn refuse(&self, why: &str) {
-        crate::harness_install::refuse(DEFAULT_MIND, why);
+        crate::harness_install::refuse(self.which(), why);
     }
     fn record(&self) -> Record {
         load_record(&record_path(&self.home))
@@ -305,7 +435,7 @@ pub fn start(when: When) {
             std::thread::sleep(WAIT_FOR_SENTENCE);
             outcome = begin(&here, when);
         }
-        tracing::info!(harness = DEFAULT_MIND, ?when, ?outcome, "default mind");
+        tracing::info!(harness = here.which(), ?when, ?outcome, "default mind");
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "no thread to set up the default mind");
@@ -315,8 +445,9 @@ pub fn start(when: When) {
 /// The first run's line about the default mind.
 pub fn words_now() -> String {
     let home = home();
-    let job = crate::harness_install::views().remove(DEFAULT_MIND);
-    words(&load_record(&record_path(&home)), proven_marker(&home, DEFAULT_MIND).exists(), job.as_ref())
+    let which = which_in(&home, Path::new(crate::harness_catalogue::MIND_PROGRAM).exists());
+    let job = crate::harness_install::views().remove(which);
+    words(which, &load_record(&record_path(&home)), proven_marker(&home, which).exists(), job.as_ref())
 }
 
 /// The desktop has just handed the conversation to the default mind, which nobody chose: say so,
@@ -330,7 +461,7 @@ pub fn handed_over() {
     record.announced = true;
     keep_record(&path, &record);
     use yantrik_app_runtime::notify::{Level, Notification};
-    yantrik_app_runtime::notify::send(Notification::new("Yantrik", READY).urgency(Level::Normal));
+    yantrik_app_runtime::notify::send(Notification::new("Yantrik", says(which()).ready).urgency(Level::Normal));
 }
 
 #[cfg(test)]
@@ -340,6 +471,8 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
+        /// The default here is Yantrik Mind.
+        mind: bool,
         picked: bool,
         proven: bool,
         installing: Cell<bool>,
@@ -353,6 +486,13 @@ mod tests {
     }
 
     impl Machine for Fake {
+        fn which(&self) -> &'static str {
+            if self.mind {
+                MIND
+            } else {
+                HERMES
+            }
+        }
         fn picked(&self) -> bool {
             self.picked
         }
@@ -413,7 +553,7 @@ mod tests {
         assert_eq!((m.installs.get(), m.record().tries), (0, 0), "nothing started, and nothing was used up");
         // The first run puts the words on screen (the model step, or the welcome step when the
         // installer carried the pick): only then does the pick start it.
-        published(&words(&Record::default(), false, None));
+        published(&words(HERMES, &Record::default(), false, None));
         assert!(SENTENCE_SHOWN.load(Ordering::SeqCst));
         m.unshown.set(false);
         assert_eq!(begin(&m, When::FirstRun), Outcome::Started);
@@ -422,10 +562,10 @@ mod tests {
 
     #[test]
     fn what_is_shown_before_the_pick_is_the_sentence_and_what_it_says_after_is_the_install() {
-        let before = words(&Record::default(), false, None);
+        let before = words(HERMES, &Record::default(), false, None);
         assert_eq!(before, BEFORE_NEXT);
         assert!(before.contains("3 GB") && before.contains("Hermes") && !before.contains("GitHub"), "in words for people, with its size");
-        let after = words(&Record { tries: 1, ..Default::default() }, false, None);
+        let after = words(HERMES, &Record { tries: 1, ..Default::default() }, false, None);
         assert_eq!(after, SETTING_UP);
         published(&after);
         // Not a sentence the person was shown before: it does not count as that.
@@ -501,15 +641,15 @@ mod tests {
     #[test]
     fn the_first_run_says_setting_up_then_ready_or_the_rows_reason() {
         let fresh = Record::default();
-        let started = Record { tries: 1, announced: false };
+        let started = Record { tries: 1, ..Default::default() };
         let running = JobView { running: true, ..Default::default() };
         let failed = JobView { error: "install failed: it exited 1".into(), ..Default::default() };
-        assert_eq!(words(&fresh, false, None), BEFORE_NEXT, "before it starts, the screen says what choosing a model sets up");
-        assert_eq!(words(&started, false, Some(&running)), SETTING_UP);
-        assert_eq!(words(&started, false, None), SETTING_UP, "after a reboot, before the job is back");
-        assert_eq!(words(&started, false, Some(&failed)), "install failed: it exited 1");
-        assert_eq!(words(&started, true, None), READY);
-        assert_eq!(words(&fresh, true, None), "", "a Hermes the first run did not set up is not news here");
+        assert_eq!(words(HERMES, &fresh, false, None), BEFORE_NEXT, "before it starts, the screen says what choosing a model sets up");
+        assert_eq!(words(HERMES, &started, false, Some(&running)), SETTING_UP);
+        assert_eq!(words(HERMES, &started, false, None), SETTING_UP, "after a reboot, before the job is back");
+        assert_eq!(words(HERMES, &started, false, Some(&failed)), "install failed: it exited 1");
+        assert_eq!(words(HERMES, &started, true, None), READY);
+        assert_eq!(words(HERMES, &fresh, true, None), "", "a Hermes the first run did not set up is not news here");
     }
 
     #[test]
@@ -528,7 +668,7 @@ mod tests {
         assert!(readme.contains("about 3 GB from GitHub and Python's package index"), "the README does not say what Hermes downloads");
         assert!(BEFORE_NEXT.contains("about 3 GB"));
         // The same mind, named the same way, in the sentence before the install and while it runs.
-        assert!(BEFORE_NEXT.contains("Hermes") && SETTING_UP.contains("Hermes") && DEFAULT_MIND == "hermes");
+        assert!(BEFORE_NEXT.contains("Hermes") && SETTING_UP.contains("Hermes") && HERMES == "hermes");
     }
 
     #[test]
@@ -580,8 +720,153 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("default-mind-record-{}", std::process::id()));
         let path = record_path(&dir);
         assert_eq!(load_record(&path), Record::default());
-        keep_record(&path, &Record { tries: 1, announced: true });
-        assert_eq!(load_record(&path), Record { tries: 1, announced: true });
+        let kept = Record { tries: 1, announced: true, default: MIND.into() };
+        keep_record(&path, &kept);
+        assert_eq!(load_record(&path), kept);
+        // A record from before the decision was kept reads as Hermes's: the field is empty.
+        std::fs::write(&path, "{\"tries\":1,\"announced\":true}\n").unwrap();
+        assert_eq!(load_record(&path), Record { tries: 1, announced: true, default: String::new() });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── Who gets which default (#2039) ──────────────────────────────────────────────────────
+
+    const NEW_MACHINE: Facts =
+        Facts { mind_on_image: true, decided_mind: false, chose_a_mind: false, hermes_begun: false, other_mind_set_up: false };
+
+    /// The one rule, as a table: a new machine gets the Mind, and nobody who has chosen, used or begun
+    /// something else is moved off it. Every other test of the default goes through [`facts`] to this.
+    #[test]
+    fn who_gets_which_default() {
+        let table: [(&str, Facts, &str); 11] = [
+            ("a new machine", NEW_MACHINE, MIND),
+            ("a machine that has not finished its first run: no fact differs", NEW_MACHINE, MIND),
+            ("\"Not now\" at the model step: no fact differs, the row says no model is picked", NEW_MACHINE, MIND),
+            ("a new machine whose image carries no Mind", Facts { mind_on_image: false, ..NEW_MACHINE }, HERMES),
+            ("Hermes set up, by the desktop or by hand", Facts { hermes_begun: true, ..NEW_MACHINE }, HERMES),
+            ("Hermes half set up (a try, `~/.hermes`, no `installed`)", Facts { hermes_begun: true, ..NEW_MACHINE }, HERMES),
+            ("another mind chosen", Facts { chose_a_mind: true, ..NEW_MACHINE }, HERMES),
+            ("the Mind itself chosen before it was the default", Facts { chose_a_mind: true, ..NEW_MACHINE }, HERMES),
+            ("another mind set up and never chosen", Facts { other_mind_set_up: true, ..NEW_MACHINE }, HERMES),
+            ("the Mind the desktop set up as the default, whose own `installed` mark now says it is set up", Facts { decided_mind: true, other_mind_set_up: true, ..NEW_MACHINE }, MIND),
+            ("the image lost the Mind after the desktop set it up", Facts { decided_mind: true, mind_on_image: false, ..NEW_MACHINE }, HERMES),
+        ];
+        for (who, facts, want) in table {
+            assert_eq!(default_for(&facts), want, "{who}");
+        }
+    }
+
+    fn a_home(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("default-mind-home-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: PathBuf) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x\n").unwrap();
+    }
+
+    /// The records the facts are read from: what each one makes true, and that a bare home makes none.
+    #[test]
+    fn the_facts_come_from_the_records_there_are() {
+        let home = a_home("facts");
+        assert_eq!(facts(&home, true, ""), NEW_MACHINE);
+        assert_eq!(which_in_facts(&home, true, ""), MIND);
+        assert!(!facts(&home, false, "").mind_on_image);
+        assert!(facts(&home, true, "pi").chose_a_mind, "any chosen mind, the built-in included");
+
+        touch(proven_marker(&home, HERMES));
+        assert!(facts(&home, true, "").hermes_begun, "the installer's mark");
+        let _ = std::fs::remove_dir_all(&home);
+
+        for what in [".hermes/config.yaml", ".hermes.yantrik-moved/x"] {
+            let home = a_home("hermes-files");
+            touch(home.join(what));
+            assert!(facts(&home, true, "").hermes_begun, "{what}");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+
+        let home = a_home("tries");
+        keep_record(&record_path(&home), &Record { tries: 1, ..Default::default() });
+        assert!(facts(&home, true, "").hermes_begun, "a try of the desktop's own, from before the decision was kept, was Hermes's");
+        assert_eq!(which_in_facts(&home, true, ""), HERMES);
+        keep_record(&record_path(&home), &Record { tries: 1, default: MIND.into(), ..Default::default() });
+        touch(proven_marker(&home, MIND));
+        let f = facts(&home, true, "");
+        assert!(f.decided_mind && !f.hermes_begun && f.other_mind_set_up);
+        assert_eq!(default_for(&f), MIND, "the Mind's own mark, written by the setup the default started, changes nothing");
+        let _ = std::fs::remove_dir_all(&home);
+
+        for id in ["pi", "deepseek", "openclaw", MIND] {
+            let home = a_home(id);
+            touch(proven_marker(&home, id));
+            assert!(facts(&home, true, "").other_mind_set_up, "{id}");
+            assert_eq!(which_in_facts(&home, true, ""), HERMES, "{id}: set up by somebody, so nobody is moved");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    fn which_in_facts(home: &Path, on_image: bool, chosen: &str) -> &'static str {
+        default_for(&facts(home, on_image, chosen))
+    }
+
+    #[test]
+    fn the_mind_is_set_up_with_no_download_no_internet_and_no_waiting_for_a_sentence() {
+        // Offline, and the first run has drawn nothing: neither stops it.
+        let m = Fake { mind: true, picked: true, offline: true, unshown: Cell::new(true), ..Default::default() };
+        assert_eq!(begin(&m, When::FirstRun), Outcome::Started);
+        assert_eq!(m.installs.get(), 1);
+        assert!(m.refused.borrow().is_empty());
+        assert_eq!(m.record().default, MIND, "kept with the try, for the Mind's own marks and for yantrik-update");
+        assert_eq!(m.record().tries, 1);
+        // A restart carries on once, as for Hermes, and a proven one is left alone.
+        m.installing.set(false);
+        assert_eq!(begin(&m, When::Restart), Outcome::Started);
+        m.installing.set(false);
+        assert_eq!(begin(&m, When::Restart), Outcome::NotAgain);
+    }
+
+    #[test]
+    fn a_hermes_default_keeps_all_its_waiting_and_never_keeps_the_mind_as_decided() {
+        let m = Fake { picked: true, offline: true, unshown: Cell::new(true), ..Default::default() };
+        assert_eq!(begin(&m, When::FirstRun), Outcome::NotShown);
+        m.unshown.set(false);
+        assert_eq!(begin(&m, When::FirstRun), Outcome::Offline);
+        assert_eq!(*m.refused.borrow(), [NO_INTERNET]);
+        assert_eq!(m.record().default, "");
+    }
+
+    #[test]
+    fn no_model_is_said_in_the_minds_own_words_and_nothing_falls_back_to_hermes() {
+        let m = Fake { mind: true, ..Default::default() };
+        assert_eq!(begin(&m, When::FirstRun), Outcome::NoModel);
+        assert_eq!(*m.refused.borrow(), [MIND_SAYS.no_model]);
+        assert!(MIND_SAYS.no_model.starts_with("Yantrik Mind was not set up"));
+        assert_eq!((m.installs.get(), m.record().tries, m.record().default.as_str()), (0, 0, ""), "nothing was tried");
+        // The unit would not start: the job's reason is the row's, and nothing else is started.
+        let failing = Fake { mind: true, picked: true, fails: true, ..Default::default() };
+        assert!(matches!(begin(&failing, When::FirstRun), Outcome::Failed(_)));
+        assert_eq!(failing.installs.get(), 0);
+    }
+
+    #[test]
+    fn the_minds_sentences_announce_no_download() {
+        let fresh = Record::default();
+        let started = Record { tries: 1, default: MIND.into(), ..Default::default() };
+        assert_eq!(words(MIND, &fresh, false, None), "", "nothing to say before the pick: nothing is downloaded");
+        assert_eq!(words(MIND, &started, false, None), MIND_SAYS.setting_up);
+        assert_eq!(words(MIND, &started, true, None), "Yantrik Mind is ready; it answers from now on.");
+        for line in [MIND_SAYS.setting_up, MIND_SAYS.ready, MIND_SAYS.no_model] {
+            assert!(line.contains("Yantrik Mind") && !line.contains("Hermes") && !line.contains("GB") && !line.contains("minutes") && !line.contains("internet"), "{line}");
+        }
+        assert!(!MIND_SAYS.downloads && HERMES_SAYS.downloads);
+        assert_eq!(says(MIND), &MIND_SAYS);
+        assert_eq!(says(HERMES), &HERMES_SAYS);
+        // The sentence that waits for a screen is Hermes's alone.
+        let before = SENTENCE_SHOWN.load(Ordering::SeqCst);
+        published("");
+        assert_eq!(SENTENCE_SHOWN.load(Ordering::SeqCst), before);
     }
 }

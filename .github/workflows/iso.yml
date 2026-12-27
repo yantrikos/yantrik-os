@@ -155,8 +155,8 @@ jobs:
           [ "$build" = true ] || exit 0
           echo "### $channel build of \`$(git describe --tags --match "v[0-9]*" --always)\` (publish: $publish)" >> "$GITHUB_STEP_SUMMARY"
 
-  # Yantrik Mind, built beside the OS and carried as a bundle (#1759, epic #1756). It is a choice
-  # the person can make, not the default (crates/yantrik-ui/src/wire/settings.rs DEFAULT_MIND).
+  # Yantrik Mind, built beside the OS and carried as a bundle (#1759, epic #1756). It is the default
+  # mind of a new machine that has it, and nobody is switched to it (crates/yantrik-ui/src/default_mind.rs).
   # `iso` needs it, so it runs first and the OS build waits for its bundle. The revision
   # is the one line of deploy/yantrik-os/mind-rev; the companion revision comes from the Mind.
   mind:
