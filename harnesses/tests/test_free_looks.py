@@ -118,6 +118,10 @@ class HandedBack(unittest.TestCase):
         plain = type("Plain", (self.Free,), {"looks_free": False})
         self.assertEqual(len(self.run_it([LS], kind=plain)[1].calls), 1)
 
+    def test_it_is_told_that_clean_up_does_not_say_what_may_go(self):
+        # With free looks and without this line it tried to delete what it had judged useless, once all four files (26 December).
+        self.assertIn("before they answer", next(l for l in yantrik_mind.system_text().splitlines() if "Clean up" in l))
+
     def test_every_way_it_names_is_one_the_desktop_has(self):
         root = HARNESSES.parent
         shell = (root / "crates/yantrik-ui/src/control_files.rs").read_text(encoding="utf-8")
