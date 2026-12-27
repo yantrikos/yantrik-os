@@ -146,7 +146,7 @@ fn with_result(step: Step, card: &Card) -> Step {
         return Step { text, ..step };
     }
     let result = progress::brief(shown.summary.trim(), RESULT_CHARS);
-    if result.is_empty() || card.running() {
+    if result.is_empty() || card.running() || crate::assistant_words::is_unasked_note(&shown.summary) {
         return step;
     }
     Step { text: format!("{} \u{2014} {result}", step.text), ..step }
@@ -420,6 +420,18 @@ mod tests {
 
     fn lines(entries: &[Entry]) -> Vec<(&'static str, String, &'static str)> {
         entries.iter().map(|e| (e.kind(), e.text(), e.state())).collect()
+    }
+
+    /// "Looked at your calendar — Nobody was asked about calendar.update_own_event: it…" stood under "sorry, 16:30" on a test desktop.
+    #[test]
+    fn what_the_bridge_tells_the_mind_about_not_asking_is_not_said_to_the_person() {
+        let mut a = agent(vec![], Some(140));
+        a.turns[0].items.push(card("t1", "os_act", serde_json::json!({"app": "calendar", "action": "update_own_event", "args": {"time": "16:30"}}), CallState::Ok, "Nobody was asked about calendar.update_own_event: it corrects something you made in this chat"));
+        let mut tracker = Tracker::default();
+        tracker.observe(&a, &a.turns[0], 140);
+        let said = lines(&of(&tracker, &a, &a.turns[0], None));
+        assert!(said.iter().any(|(_, text, _)| text == "Changed an event in your calendar"), "{said:?}");
+        assert!(!said.iter().any(|(_, text, _)| text.contains("Nobody") || text.contains("update_own_event")), "{said:?}");
     }
 
     /// The turn on VM 541, as the store has it once it ended: Hermes thought, searched, asked which

@@ -213,6 +213,14 @@ fn sort_caller_here(app: &str, args: &Value) -> Sorted {
     sort_caller(app, args, &Machine { own_pid: own, own_started: started_now(own), started_now: &started_now, harness: &harness, own_call: &own_call, by_cgroup: &by_cgroup })
 }
 
+/// The agent id in a maker as a record spells it (`agent <mind>:<conversation>`); empty for a program's name.
+fn agent_of(maker: &str) -> String {
+    match yantrik_ipc_transport::identity::Identity::parse(maker) {
+        yantrik_ipc_transport::identity::Identity::Agent(id) => id,
+        yantrik_ipc_transport::identity::Identity::Program(_) => String::new(),
+    }
+}
+
 /// `record_made`: the receipt for a thing an app says a helper made through it. For the person's own act
 /// (the app cannot tell the person's `yos` from the companion) it writes nothing and says so.
 fn made(args: &Value) -> Result<Value, String> {
@@ -237,10 +245,13 @@ fn made(args: &Value) -> Result<Value, String> {
         Sorted::Person => return Ok(json!({ "recorded": true, "receipt": false })),
     };
     let (verified, action, sha) = (receipts::clean(&who).unwrap_or_else(|| "a helper".into()), field("action"), field("args_sha"));
-    // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
-    let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
+    // The agent whose call it was, as the app's framework had it from this shell: the row then stands in that agent's chat.
+    let agent = agent_of(&field("made_by"));
+    // Named as a person knows it ("Yantrik Mind"); else as the app recorded the maker; else as the app saw the caller.
+    let named = (!agent.is_empty()).then(|| crate::approvals::agent_label(&agent)).and_then(|label| receipts::clean(label.split(" (").next().unwrap_or_default()));
+    let claimed = named.or_else(|| receipts::clean(&field("made_by"))).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
     let grant = field("grant");
-    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, agent: "", companion, args_sha: &sha, grant: &grant };
+    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, agent: &agent, companion, args_sha: &sha, grant: &grant };
     let made_id = object.id.clone();
     let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
     // Where it was made: the taint scope of its maker's chat, beside the thing's id, so that a correction is unasked only in that
@@ -377,6 +388,18 @@ mod tests {
         assert_eq!(sorted(OWN), None, "a caller in the shell's own session that has since exited is the person");
         assert!(sorted(MIND_VIEW).is_some(), "an app launched in Mind View is a mind, named or not");
         assert!(sorted("0::/system.slice/other.service\n").is_some(), "anything else fails closed");
+    }
+
+    /// The chat finds what a mind made by the agent on the receipt. Written empty, no row ever stood there.
+    #[test]
+    fn a_made_thing_is_filed_under_the_agent_that_made_it() {
+        assert_eq!(super::agent_of("agent mind:main"), "mind:main");
+        for program in ["yantrik_mind.py", "agent", "", "an agent through python3"] {
+            assert_eq!(super::agent_of(program), "", "{program:?}");
+        }
+        let src = include_str!("control_receipts.rs");
+        let made = src.split_once("fn made(args: &Value)").unwrap().1.split_once("\n}\n").unwrap().0;
+        assert!(made.contains("agent_of(&field(\"made_by\"))") && made.contains("agent: &agent"));
     }
 
     #[test]

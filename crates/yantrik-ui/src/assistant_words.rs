@@ -170,6 +170,12 @@ pub fn is_refusal(text: &str) -> bool {
     text.contains("REFUSED")
 }
 
+/// Whether a step's result is the bridge's note to the mind that nobody was asked: it says why to the mind, in the names of
+/// actions, and tells the person nothing the step's own words and the receipt do not.
+pub fn is_unasked_note(text: &str) -> bool {
+    text.trim_start().starts_with("Nobody was asked about ")
+}
+
 /// "You didn't answer: open a web page (7:23)": an approval nobody answered, as it stays in the
 /// conversation. `asked_at` is the clock text the record kept ("07:23").
 pub fn unanswered_line(app: &str, action: &str, asked_at: &str) -> String {

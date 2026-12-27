@@ -477,7 +477,10 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     let sink = heard.clone();
     let whos: Arc<Mutex<Vec<yantrik_ipc_transport::made::Who>>> = Arc::default();
     let who_sink = whos.clone();
+    let makers: Arc<Mutex<Vec<String>>> = Arc::default();
+    let maker_sink = makers.clone();
     crate::control::made::tell_with(Some(Arc::new(move |m| {
+        maker_sink.lock().unwrap().push(m.made_by.to_string());
         who_sink.lock().unwrap().push(m.who.clone());
         sink.lock().unwrap().push((m.action.to_string(), m.object["id"].as_str().unwrap_or_default().to_string(), m.key.to_string()));
         Ok(())
@@ -518,6 +521,9 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
     waited(2);
     assert_eq!(*heard.lock().unwrap(), vec![("make".to_string(), "ev-1".to_string(), "ab12".to_string()); 2]);
+    // Whose it is comes from the shell's answer about the token, not from the app's (which names nobody here).
+    let whose = yantrik_ipc_transport::reach::identity_of("tok-made-1").unwrap_or_default();
+    assert_eq!(*makers.lock().unwrap(), vec![String::new(), whose], "nobody for a call with no token");
 
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
     let press = crate::control::PRESS_METHOD;

@@ -151,6 +151,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                         // back. Its object is the correction, so each correction has a receipt of its own (#2031).
                         Moves::Correction { said, id, key } => {
                             answer["object"] = json!({ "kind": "correction", "id": id, "label": said });
+                            answer["made_by"] = json!(event.creator);
                             answer["take_back"] = json!({ "action": "take_back_correction", "args": { "id": id, "key": key } });
                         }
                         // The word the shell's receipt waits for: the title the event has again.
