@@ -151,6 +151,17 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
     });
 }
 
+/// The card for the person's own question, and the keyboard with it: an app beside the chat may have it, and a password typed
+/// there would stand on the screen. The shell comes in front, as for an approval card: whatever stands over the chat, the card
+/// must be seen.
+pub(crate) fn ask_the_person(ui: &App) {
+    vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
+    render(ui);
+    if let Err(why) = crate::windows::raise_shell() {
+        tracing::warn!(reason = %why, "the password card is up, and the shell could not take the keyboard");
+    }
+}
+
 /// The person put the card away with a press, so the next words are for the chat, if it is open. Never after a password, right
 /// or not, nor when the card went by itself: whoever types it a second time would do so in a box that shows it.
 fn cursor_to_the_chat(ui: &App) {

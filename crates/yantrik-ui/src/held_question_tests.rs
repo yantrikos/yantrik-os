@@ -143,7 +143,13 @@ fn a_program_never_raises_the_card_and_every_end_of_a_hold_is_wired() {
     let chat = include_str!("wire/chat.rs");
     let gate = chat.split_once("if crate::held_question::must_wait(&active) {").unwrap().1.split_once("\n    }\n\n    // The builtin keeps its own path").unwrap().0;
     let program = gate.find("if !typed {").expect("words the shell's send_message brought");
-    assert!(program < gate.find("raise_for_the_person(").unwrap() && program < gate.find("held_question::hold(").unwrap());
+    assert!(program < gate.find("ask_the_person(").unwrap() && program < gate.find("held_question::hold(").unwrap());
+    let ask = include_str!("wire/vault.rs").split_once("fn ask_the_person(").unwrap().1.split_once("\n}").unwrap().0;
+    let up = ask.find("raise_for_the_person(").unwrap();
+    assert!(up < ask.find("windows::raise_shell()").unwrap(), "the keyboard comes with the card, out of an app beside the chat");
+    for asks in [chat, include_str!("picker/mod.rs")] {
+        assert!(asks.contains("vault::ask_the_person(&ui)") && !asks.contains("raise_for_the_person("));
+    }
     let new_chat = chat.split_once("fn wire_new_chat(").unwrap().1;
     assert!(new_chat.contains("held_question::let_go()"));
     let vault = include_str!("wire/vault.rs");
