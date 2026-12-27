@@ -309,6 +309,9 @@ mod tests {
     }
 }
 
+/// A stated minute under this is nonsense (a 0 for "no limit"), and is not taken for one.
+pub(crate) const LEAST_MINUTE: u64 = super::windows::MINUTE_FLOOR;
+
 /// The account said how many tokens a minute it takes for `model`.
 pub(crate) fn learn_minute(account: &str, model: &str, limit: u64) {
     if let Some(a) = ai_accounts::accounts().iter().find(|a| a.id == account) {

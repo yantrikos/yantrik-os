@@ -4,7 +4,7 @@
 //! [`wire_again`]). The rule is `default_mind`'s and `default_mind_settle`'s.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -89,7 +89,9 @@ fn judge(need: u64, mut room: yantrik_gateway::Room, said: Option<Result<Asked, 
         Some(Ok(Asked { check: KeyCheck::Refused, .. })) => return refused("key_refused", "its key was refused"),
         Some(Ok(Asked { answered: false, .. })) => return refused(NOT_REACHED, "it could not be reached"),
         // Any other answer is one, also "I do not take so small a request": what it states counts, and nothing else is held against it.
-        Some(Ok(Asked { minute, .. })) => room.per_minute = minute.or(room.per_minute),
+        Some(Ok(Asked { minute, .. })) => {
+            room.per_minute = minute.filter(|m| *m >= crate::gateway::accounts::LEAST_MINUTE).or(room.per_minute);
+        }
         None => {}
     }
     if crate::harness_request::too_small(need, &room) { refused("pick_too_small", "") } else { Route::Takes }
@@ -110,11 +112,20 @@ fn ask(target: &yantrik_gateway::Target) -> Option<Result<Asked, ()>> {
 /// A laptop whose Wi-Fi joins after the unlock: looked at again a minute later, ten times at most in this run of the shell.
 fn look_again() {
     static LEFT: AtomicU32 = AtomicU32::new(10);
+    // One waits at a time, however many looks found nobody: ten minutes are ten minutes.
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     if LEFT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
-        let _ = std::thread::Builder::new().name("settle-mind-again".into()).spawn(|| {
+        let waits = std::thread::Builder::new().name("settle-mind-again".into()).spawn(|| {
             std::thread::sleep(Duration::from_secs(60));
+            WAITING.store(false, Ordering::SeqCst);
             settle();
         });
+        if waits.is_err() {
+            WAITING.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -214,6 +225,7 @@ mod tests {
             (Room::default(), said(odd(), true, None), Ok(()), "it refuses only so small a request"),
             (Room::default(), said(odd(), true, Some(500_000)), Ok(()), "the same, with its limit"),
             (Room::default(), said(odd(), true, Some(8_000)), Err("pick_too_small"), "the same, and too little"),
+            (Room::default(), said(KeyCheck::Works, true, Some(0)), Ok(()), "a 0 is no limit"),
             (Room::default(), said(KeyCheck::Refused, true, None), Err("key_refused"), "the key is wrong"),
             (Room::default(), said(odd(), false, None), Err(NOT_REACHED), "no connection"),
             (Room::default(), Some(Err(())), Err("key_missing"), "the key cannot be read"),

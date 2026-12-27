@@ -14,7 +14,7 @@ const MAX_AGE: u64 = 24 * 60 * 60;
 /// Never a size under this: it would shorten every chat of every mind.
 const FLOOR: u64 = 4096;
 /// Nor a minute under this. It is believed for a day as well: a paid plan on the same key takes more, and nothing says so.
-const MINUTE_FLOOR: u64 = 1000;
+pub(super) const MINUTE_FLOOR: u64 = 1000;
 const SEP: char = '\u{1f}';
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
