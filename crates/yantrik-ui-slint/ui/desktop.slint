@@ -279,7 +279,6 @@ export component DesktopScreen inherits Rectangle {
 
     callback navigate-to(int);
     callback lens-query(string);
-    callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
     callback minds-peek-opened();
@@ -734,7 +733,6 @@ export component DesktopScreen inherits Rectangle {
         personal-retry-line: root.personal-retry-line;
         personal-retry(key) => { root.personal-retry(key); }
         query-changed(text) => { root.lens-query(text); }
-        submit-query(text) => { root.lens-submit(text); }
         result-selected(id) => { root.lens-result-selected(id); }
         close-lens => {
             root.lens-open = false;
