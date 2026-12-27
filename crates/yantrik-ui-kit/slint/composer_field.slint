@@ -36,6 +36,8 @@ export component ComposerField inherits Rectangle {
     // Takes no keys, no paste and no cursor while something beside it asks for a password. Not `read-only`: an input method and
     // words put in by code still get into that.
     in property <bool> closed: false;
+    // Somebody is typing elsewhere: `fill` leaves the cursor there.
+    in property <bool> yields: false;
     callback send(string);
     // Enter with nothing typed: not a message. The desktop's own line may take it as "Add" (#1971).
     callback empty-enter();
@@ -48,7 +50,7 @@ export component ComposerField inherits Rectangle {
     public function fill(words: string) {
         root.filled = words != "";
         input.text = words;
-        input.focus();
+        if (!root.yields) { input.focus(); }
         input.set-selection-offsets(words.character-count, words.character-count);
     }
     // Scrolls just far enough that the caret's whole line shows.

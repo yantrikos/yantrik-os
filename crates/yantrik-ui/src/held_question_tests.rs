@@ -90,11 +90,11 @@ fn while_the_card_asks_for_a_password_no_box_takes_keys() {
     let by_itself: Vec<&str> = lens.lines().map(str::trim).filter(|l| l.contains("composer.focus-input();") && l.contains("if (")).collect();
     assert_eq!(
         by_itself,
-        ["if (self.lens-open && !root.password-asked) { composer.focus-input(); }", "if (root.password-asked) { root.password-wanted(); } else { composer.focus-input(); }"],
-        "the third is a person's press on \"type instead\""
+        ["if (self.lens-open && !root.yields) { composer.focus-input(); }", "if (root.password-asked) { root.password-wanted(); } else if (!root.yields) { composer.focus-input(); }"],
+        "the others are a person's press on \"type instead\" and on a starter"
     );
-    assert_eq!(lens.matches("composer.focus-input();").count(), 3);
-    assert!(lens.contains("if (root.is-open && !root.chat-mode && !root.password-asked) {"), "nor the search field");
+    assert_eq!(lens.matches("composer.focus-input();").count(), 4);
+    assert!(lens.contains("if (root.is-open && !root.chat-mode && !root.yields) {"), "nor the search field");
     assert!(lens.contains("closed: root.password-asked;"), "the reply box takes no words meanwhile");
     assert!(lens.contains("changed raise => { root.focus-owed = root.data.person-asked; }"), "each question brings the cursor back");
     let field = include_str!("../../yantrik-ui-kit/slint/composer_field.slint");
@@ -107,20 +107,31 @@ fn while_the_card_asks_for_a_password_no_box_takes_keys() {
 
 /// Opening the chat, or a press on its closed box, left the cursor nowhere, and so did "Not now" (VM 543, 27 December).
 #[test]
-fn the_cursor_is_in_the_card_while_it_asks_and_in_the_chat_once_the_person_answered_it() {
+fn the_cursor_is_in_the_card_while_it_asks_and_in_the_chat_once_the_person_put_it_away() {
     let lens = include_str!("../../yantrik-ui-slint/ui/components/intent_lens.slint");
     assert_eq!(lens.matches("take-cursor(); }").count(), 2, "the chat opened, and made already open");
     assert!(lens.contains("closed-pressed => { root.password-wanted(); }"));
     assert!(lens.contains("changed wanted-back => { root.focus-owed = root.data.person-asked; }"), "never into a card a mind raised");
     let app = include_str!("../../yantrik-ui-slint/ui/app.slint");
-    assert!(app.contains("password-wanted => { root.vault-cursor-wanted += 1; }") && app.contains("wanted-back: root.vault-cursor-wanted;"));
+    // The behaviour itself is held by yantrik-ui-kit's `password_card_cursor`, over the same wiring as these lines.
+    for wired in [
+        "password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;",
+        "password-typing: root.vault-card-up && root.vault-cursor-here;",
+        "password-wanted => { root.vault-cursor-wanted += 1; }",
+        "chat-cursor-asked: root.chat-cursor-asked;",
+        "wanted-back: root.vault-cursor-wanted;",
+        "cursor-moved(here) => { root.vault-cursor-here = here; }",
+        "changed vault-card-up => { if (!root.vault-card-up) { root.vault-cursor-here = false; } }",
+    ] {
+        assert!(app.contains(wired), "{wired}");
+    }
 
     let vault = include_str!("wire/vault.rs");
     let gives = vault.split_once("fn cursor_to_the_chat(").unwrap().1.split_once("\n}").unwrap().0;
-    assert!(gives.contains("if !vault_unlock::screen_locked() {"), "under the lock screen the next words are a password");
-    assert_eq!(vault.matches("cursor_to_the_chat(&ui);").count(), 2, "the right password, and Not now");
-    let by_itself = vault.split_once("fn take_down_when_open(").unwrap().1.split_once("\n}").unwrap().0;
-    assert!(!by_itself.contains("cursor_to_the_chat"), "opened by the screen's password: somebody may still be typing one");
+    assert!(gives.contains("if !vault_unlock::screen_locked() && vault_unlock::pending().is_none() {"), "under the lock screen, or with another card up, the next words are a password");
+    assert_eq!(vault.matches("cursor_to_the_chat(&ui);").count(), 1);
+    let not_now = vault.split_once("fn wire_dismiss(").unwrap().1.split_once("\n}").unwrap().0;
+    assert!(not_now.contains("cursor_to_the_chat(&ui);"), "after a password nobody takes it: it may be typed a second time");
 }
 
 #[test]
@@ -180,4 +191,20 @@ fn the_guards_lock_ends_a_question_from_before_it_and_not_one_from_after() {
     assert!(!let_go());
     on_screen_unlock();
     take_unsaid();
+}
+
+/// Two tries in flight: the second right answer took down whatever card was up by then.
+#[test]
+fn an_answer_takes_down_only_the_card_it_was_typed_into() {
+    use crate::vault_unlock::{dismiss, dismiss_answered, pending, raise};
+    let _serial = crate::vault_unlock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    dismiss();
+    raise("one", false);
+    let first = pending().map(|p| p.raise);
+    dismiss_answered(first);
+    assert!(pending().is_none());
+    raise("two", false);
+    dismiss_answered(first);
+    assert_eq!(pending().map(|p| p.reason), Some("two".to_string()));
+    dismiss();
 }

@@ -239,13 +239,17 @@ export component App inherits Window {
     // card on screen. There is no control-surface action, tool argument or RPC method that can
     // set `vault-unlock-submit` going — it is a keystroke in the card below and nothing else,
     // which is the whole claim the feature makes. See design/vault-unlock-2026-09-21.md.
-    in property <VaultUnlockRequest> vault-unlock: { reason: "", error: "", first-time: false, person-asked: false, raise: 0 };
+    in property <VaultUnlockRequest> vault-unlock: { reason: "", error: "", first-time: false, person-asked: false, raise: 0, busy: false };
     /// The typed passphrase. Goes to `vault_unlock::adopt` and is not kept by anything on the way.
     callback vault-unlock-submit(string);
     callback vault-unlock-dismiss();
     /// Counts up when the chat hands the cursor to the card.
     property <int> vault-cursor-wanted: 0;
-    /// Counts up when the person is done with the card and the chat may have the cursor again (wire/vault.rs).
+    /// The cursor is in the card's field. The card cannot say so any more once it is gone.
+    property <bool> vault-cursor-here: false;
+    property <bool> vault-card-up: root.vault-unlock.reason != "";
+    changed vault-card-up => { if (!root.vault-card-up) { root.vault-cursor-here = false; } }
+    /// Counts up when the person put the card away and the chat may have the cursor again (wire/vault.rs).
     in-out property <int> chat-cursor-asked: 0;
     /// The same three facts `describe shell` publishes under `vault`, for Settings > Privacy.
     in property <bool> vault-protected: false;
@@ -1949,6 +1953,7 @@ export component App inherits Window {
             lens-results: root.lens-results;
             lens-chat-mode: root.lens-chat-mode;
             password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
+            password-typing: root.vault-card-up && root.vault-cursor-here;
             password-wanted => { root.vault-cursor-wanted += 1; }
             chat-cursor-asked: root.chat-cursor-asked;
             lens-destination: root.lens-destination;
@@ -3784,6 +3789,7 @@ export component App inherits Window {
                     VaultUnlockCard {
                         data: root.vault-unlock;
                         wanted-back: root.vault-cursor-wanted;
+                        cursor-moved(here) => { root.vault-cursor-here = here; }
                         submit(pass) => { root.vault-unlock-submit(pass); }
                         dismiss => { root.vault-unlock-dismiss(); }
                     }

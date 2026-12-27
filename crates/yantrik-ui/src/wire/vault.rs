@@ -86,6 +86,10 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
     ui.on_vault_unlock_submit(move |typed| {
         let passphrase = typed.to_string();
         if passphrase.is_empty() {
+            // A second Enter while the first password is tried.
+            if vault_unlock::being_opened() {
+                return;
+            }
             vault_unlock::set_prompt_error("Type the passphrase, then press Enter.");
             if let Some(ui) = ui_weak.upgrade() {
                 render(&ui);
@@ -95,6 +99,13 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 
         let bridge = bridge.clone();
         let weak = ui_weak.clone();
+        let card = vault_unlock::pending().map(|p| p.raise);
+        let opening = vault_unlock::Opening::begin();
+        // What was wrong with the last one is not said of this one.
+        vault_unlock::set_prompt_error("");
+        if let Some(ui) = ui_weak.upgrade() {
+            render(&ui);
+        }
         // On a thread, because the derivation is deliberately slow and the desktop must not
         // freeze while a person's password is being turned into a key.
         std::thread::spawn(move || {
@@ -125,28 +136,25 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
                 }
             };
 
-            let done = message.is_none();
             match message {
-                None => vault_unlock::dismiss(),
+                None => vault_unlock::dismiss_answered(card),
                 Some(text) => vault_unlock::set_prompt_error(text),
             }
+            drop(opening);
 
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     render(&ui);
-                    if done {
-                        cursor_to_the_chat(&ui);
-                    }
                 }
             });
         });
     });
 }
 
-/// The person answered the card, so the next words are for the chat, if it is open. Never when the card went by itself (the
-/// screen's password, a lock): somebody may be typing a password at that moment.
+/// The person put the card away with a press, so the next words are for the chat, if it is open. Never after a password, right
+/// or not, nor when the card went by itself: whoever types it a second time would do so in a box that shows it.
 fn cursor_to_the_chat(ui: &App) {
-    if !vault_unlock::screen_locked() {
+    if !vault_unlock::screen_locked() && vault_unlock::pending().is_none() {
         ui.set_chat_cursor_asked(ui.get_chat_cursor_asked().wrapping_add(1));
     }
 }
@@ -242,6 +250,7 @@ pub(super) fn render(ui: &App) {
             first_time: prompt.first_time,
             person_asked: prompt.person_asked,
             raise: prompt.raise,
+            busy: vault_unlock::being_opened(),
         },
         // An empty reason is what the card checks; there is no separate "visible" flag to get out
         // of step with it.
@@ -251,6 +260,7 @@ pub(super) fn render(ui: &App) {
             first_time: false,
             person_asked: false,
             raise: 0,
+            busy: false,
         },
     };
     ui.set_vault_unlock(request);

@@ -82,6 +82,8 @@ export component ChatComposer inherits Rectangle {
     // No words are taken: a card beside it asks for a password.
     in property <bool> closed: false;
     callback closed-pressed();
+    // Words put in by code leave the cursor where it is.
+    in property <bool> yields: false;
     callback send(string);
     // Enter with nothing typed (#1971).
     callback empty-enter();
@@ -144,6 +146,7 @@ export component ChatComposer inherits Rectangle {
                 : root.run-active ? "Send a follow-up to " + root.mind-name + "\u{2026}"
                 : "Message " + root.mind-name + "\u{2026}";
             closed: root.closed;
+            yields: root.yields;
             send(words) => { if (root.mode != "retry" && !root.closed) { root.send(words); } }
             empty-enter => { if (!root.closed) { root.empty-enter(); } }
             enter-released => { root.enter-released(); }

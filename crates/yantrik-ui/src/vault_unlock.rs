@@ -359,7 +359,8 @@ pub fn screen_locked() -> bool {
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
 static GUARD_HOLDS: AtomicBool = AtomicBool::new(false);
 
-/// The password that unlocked the screen is being tried on the vault, from [`Opening::begin`] until this is dropped.
+/// A password is being tried on the vault, the one that unlocked the screen or one typed into the card, from
+/// [`Opening::begin`] until this is dropped.
 pub struct Opening(());
 
 static OPENINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -493,8 +494,13 @@ pub struct Prompt {
     /// The person's own question waits for it: the card takes the keyboard. A mind's never does, or a password typed into the
     /// chat a moment later would land somewhere else than the person looks.
     pub person_asked: bool,
-    /// Counts the person's asks: each one brings the cursor to the card again, also when it is up already.
+    /// Which card it is. The person's asks count too: each one brings the cursor to the card again, also when it is up already.
     pub raise: i32,
+}
+
+fn next_card() -> i32 {
+    static CARDS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    CARDS.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// Put the unlock prompt on the screen, or leave the one that is already there.
@@ -509,7 +515,7 @@ pub fn raise(reason: impl Into<String>, first_time: bool) {
             error: String::new(),
             first_time,
             person_asked: false,
-            raise: 0,
+            raise: next_card(),
         });
     }
 }
@@ -517,8 +523,7 @@ pub fn raise(reason: impl Into<String>, first_time: bool) {
 /// Put the prompt up for the person's own question. It takes the place of one that a mind or mail raised: "Not now" then
 /// answers the question the person asked, and the reason on the card is theirs.
 pub fn raise_for_the_person(reason: impl Into<String>) {
-    static ASKS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-    let raise = ASKS.fetch_add(1, Ordering::SeqCst) + 1;
+    let raise = next_card();
     if let Ok(mut guard) = PROMPT.lock() {
         *guard = Some(Prompt { reason: reason.into(), error: String::new(), first_time: false, person_asked: true, raise });
     }
@@ -543,6 +548,15 @@ pub fn pending() -> Option<Prompt> {
 pub fn dismiss() {
     if let Ok(mut guard) = PROMPT.lock() {
         *guard = None;
+    }
+}
+
+/// Take down the card a try was typed into, and no other that came up since.
+pub fn dismiss_answered(raise: Option<i32>) {
+    if let Ok(mut guard) = PROMPT.lock() {
+        if guard.as_ref().map(|p| p.raise) == raise {
+            *guard = None;
+        }
     }
 }
 
