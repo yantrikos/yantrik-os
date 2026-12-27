@@ -95,6 +95,8 @@ export component DesktopScreen inherits Rectangle {
     in property <bool> lens-chat-mode: false;
     /// A card over the desktop asks for the person's password (app.slint).
     in property <bool> password-asked: false;
+    callback password-wanted();
+    in property <int> chat-cursor-asked: 0;
     in property <[LensResult]> lens-suggestions: [];
     in property <[LensResult]> lens-recents: [];
 
@@ -686,6 +688,8 @@ export component DesktopScreen inherits Rectangle {
         companion-online: root.companion-online;
         chat-mode: root.lens-chat-mode;
         password-asked: root.password-asked;
+        password-wanted => { root.password-wanted(); }
+        cursor-asked: root.chat-cursor-asked;
         // So the conversation header says who is answering — the same name the status bar
         // chip and the machine rail carry, rather than a generic "Conversation".
         mind-name: root.assistant-name;

@@ -127,6 +127,7 @@ pub struct Input {
     pub vault_shut: bool,
 }
 
+pub(super) const KEYS_LOCKED: &str = "your keys are locked";
 const SWITCHED_OFF: &str = "switched off · turn it on in Free AI accounts";
 
 pub fn judge(i: &Input) -> Status {
@@ -137,7 +138,7 @@ pub fn judge(i: &Input) -> Status {
         return Status::new("checking", "Unlocking…", Fix::None);
     }
     if i.vault_shut {
-        return Status::new("locked", "your keys are locked", Fix::Unlock);
+        return Status::new("locked", KEYS_LOCKED, Fix::Unlock);
     }
     status
 }

@@ -125,6 +125,7 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
                 }
             };
 
+            let done = message.is_none();
             match message {
                 None => vault_unlock::dismiss(),
                 Some(text) => vault_unlock::set_prompt_error(text),
@@ -133,10 +134,21 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     render(&ui);
+                    if done {
+                        cursor_to_the_chat(&ui);
+                    }
                 }
             });
         });
     });
+}
+
+/// The person answered the card, so the next words are for the chat, if it is open. Never when the card went by itself (the
+/// screen's password, a lock): somebody may be typing a password at that moment.
+fn cursor_to_the_chat(ui: &App) {
+    if !vault_unlock::screen_locked() {
+        ui.set_chat_cursor_asked(ui.get_chat_cursor_asked().wrapping_add(1));
+    }
 }
 
 /// "Not now". Takes the card down and changes nothing.
@@ -153,6 +165,7 @@ fn wire_dismiss(ui: &App) {
         }
         if let Some(ui) = ui_weak.upgrade() {
             render(&ui);
+            cursor_to_the_chat(&ui);
         }
         tracing::info!("The vault unlock prompt was dismissed; the vault stays as it was");
     });

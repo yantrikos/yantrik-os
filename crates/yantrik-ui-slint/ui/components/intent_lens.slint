@@ -965,6 +965,9 @@ export component VaultUnlockCard inherits Rectangle {
     }
     changed raise => { root.focus-owed = root.data.person-asked; }
     property <int> raise: root.data.raise;
+    /// Counts up when the person opens the chat or presses its closed box: the cursor belongs here, not nowhere.
+    in property <int> wanted-back: 0;
+    changed wanted-back => { root.focus-owed = root.data.person-asked; }
 
     body := VerticalLayout {
 
@@ -1126,6 +1129,10 @@ export component IntentLens inherits Rectangle {
     in property <bool> is-open: false;
     /// A card that asks for the person's password has the keyboard: nothing here takes it back.
     in property <bool> password-asked: false;
+    /// The cursor would go to the reply box now, but the card with the password has it.
+    callback password-wanted();
+    /// Counts up when the person is done with that card ("Not now", or the right password): the reply box takes the cursor.
+    in property <int> cursor-asked: 0;
     in property <bool> is-thinking: false;
     in property <[LensResult]> results: [];
     in property <string> companion-status: "idle";
@@ -2201,7 +2208,14 @@ export component IntentLens inherits Rectangle {
                 // handler in the only scope that can write it.
                 property <bool> lens-open: root.is-open;
                 changed lens-open => {
+                    if (self.lens-open) { self.take-cursor(); }
+                }
+                property <int> cursor-asked: root.cursor-asked;
+                changed cursor-asked => {
                     if (self.lens-open && !root.password-asked) { composer.focus-input(); }
+                }
+                function take-cursor() {
+                    if (root.password-asked) { root.password-wanted(); } else { composer.focus-input(); }
                 }
                 // ...and when this block is CREATED already open, which is the usual way in: the
                 // ask bar sets `is-open`, and only then does `open_lens` notice the conversation
@@ -2233,7 +2247,7 @@ export component IntentLens inherits Rectangle {
                     running: parent.focus-owed;
                     triggered => {
                         parent.focus-owed = false;
-                        if (parent.lens-open && !root.password-asked) { composer.focus-input(); }
+                        if (parent.lens-open) { parent.take-cursor(); }
                     }
                 }
 
@@ -2579,6 +2593,7 @@ export component IntentLens inherits Rectangle {
                 composer := ChatComposer {
                     // A password meant for the card never becomes words here.
                     closed: root.password-asked;
+                    closed-pressed => { root.password-wanted(); }
                     compact: root.deciding;
                     mind-name: root.mind-name;
                     mode-label: root.mode-label;

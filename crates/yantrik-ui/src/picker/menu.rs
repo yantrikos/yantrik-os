@@ -58,13 +58,15 @@ pub fn starts_when_chosen(id: &str, state: &str) -> bool {
         && [State::Ready.key(), State::Failed.key(), State::Starting.key()].contains(&state)
 }
 
-pub fn mind_rows(minds: &[MindSeen]) -> Vec<MindRow> {
+/// `locked`: whether that mind's key is in a vault that is shut, so it cannot answer whatever its state.
+pub fn mind_rows(minds: &[MindSeen], locked: impl Fn(&str) -> bool) -> Vec<MindRow> {
     let mut rows: Vec<MindRow> = minds
         .iter()
         .map(|m| MindRow {
             id: m.id.clone(),
             name: m.name.clone(),
             words: match (m.active, m.attached) {
+                (true, _) | (_, true) if locked(&m.id) => super::status::KEYS_LOCKED.to_string(),
                 (true, _) => format!("answering · {}", m.runs_on_words()),
                 (false, true) => format!("ready · {}", m.runs_on_words()),
                 (false, false) if starts_when_chosen(&m.id, &m.state) => "starts when you choose it".to_string(),

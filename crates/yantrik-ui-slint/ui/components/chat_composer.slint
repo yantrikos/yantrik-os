@@ -81,6 +81,7 @@ export component ChatComposer inherits Rectangle {
 
     // No words are taken: a card beside it asks for a password.
     in property <bool> closed: false;
+    callback closed-pressed();
     callback send(string);
     // Enter with nothing typed (#1971).
     callback empty-enter();
@@ -122,7 +123,7 @@ export component ChatComposer inherits Rectangle {
         forward-focus: input;
         clip: true;
 
-        TouchArea { mouse-cursor: text; clicked => { input.focus-input(); } }
+        TouchArea { mouse-cursor: text; clicked => { if (!root.closed) { input.focus-input(); } } }
 
         AttachmentChips {
             x: Theme.sp-3;
@@ -147,6 +148,15 @@ export component ChatComposer inherits Rectangle {
             empty-enter => { if (!root.closed) { root.empty-enter(); } }
             enter-released => { root.enter-released(); }
             escape => { root.escape(); }
+        }
+
+        // Over the words' place only: the buttons below stay in reach.
+        if root.closed : TouchArea {
+            x: input.x;
+            y: input.y;
+            width: input.width;
+            height: input.height;
+            clicked => { root.closed-pressed(); }
         }
 
         // Where the message text goes, immediately above Send and ending where Send ends: an

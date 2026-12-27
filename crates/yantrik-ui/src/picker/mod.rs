@@ -483,7 +483,7 @@ fn model_brand(accounts: &[ai_accounts::account::Account], m: &ai_accounts::mode
 fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     let g = ui.global::<PickerState>();
     let minds = minds_for_render();
-    let rows: Vec<PickerMind> = menu::mind_rows(&minds)
+    let rows: Vec<PickerMind> = menu::mind_rows(&minds, crate::held_question::must_wait)
         .into_iter()
         .map(|r| PickerMind { id: r.id.into(), name: r.name.into(), words: r.words.into(), selectable: r.selectable, current: r.current })
         .collect();
