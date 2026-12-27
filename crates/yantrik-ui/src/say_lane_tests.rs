@@ -1,6 +1,38 @@
 //! What cannot run without the shell is held to its source here, as the other wiring is.
 const SELF_SRC: &str = include_str!("say_lane.rs");
 
+#[test]
+fn a_where_question_only_passes_the_minds_text_question() {
+    use super::{can_ask_where, lane, Origin, Source};
+    let words = "where do I change the wallpaper";
+    let last = "Want me to change the wallpaper?";
+    let source = Source {
+        origin: Origin::Typed, switch_on: true, attachments: false, picked_window: false,
+        mind_asked: lane::may_answer(last, words),
+    };
+    assert!(source.mind_asked);
+    assert!(can_ask_where(source, words, false, false));
+    assert!(!can_ask_where(source, words, true, false));
+    assert!(!can_ask_where(source, words, false, true));
+    assert!(!can_ask_where(source, "where do I\nchange the wallpaper", false, false));
+    for blocked in [
+        Source { origin: Origin::Program, ..source },
+        Source { origin: Origin::Queued, ..source },
+        Source { origin: Origin::Tapped, ..source },
+        Source { switch_on: false, ..source },
+        Source { attachments: true, ..source },
+        Source { picked_window: true, ..source },
+    ] {
+        assert!(!can_ask_where(blocked, words, false, false));
+    }
+    let rows = [
+        lane::Row { role: "assistant", content: last, streaming: false },
+        lane::Row { role: "user", content: words, streaming: false },
+        lane::Row { role: "desktop", content: "In Settings, under Appearance…", streaming: false },
+    ];
+    assert!(lane::mind_is_asking_in(&rows, false, "yes"));
+}
+
 /// The code above the tests, without its comments: what is said about a rule is not a use of it.
 fn code() -> String {
     let above = SELF_SRC.split("#[cfg(test)]").next().unwrap();

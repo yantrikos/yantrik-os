@@ -2595,12 +2595,18 @@ export component IntentLens inherits Rectangle {
                         transcript.jump();
                         // Words that code put in the box (a card's "Ask", a starter, `open_lens`'s text) and the
                         // person did not change by typing are sent as any tapped words are: never a plain command.
+                        // Keep the origin and the callback argument. Dispatch may
+                        // immediately close the Lens and destroy this composer,
+                        // before changed typed can clear the shared draft.
                         if (composer.filled) {
+                            composer.clear();
+                            root.input-text = "";
                             root.send-message(text);
                         } else {
+                            composer.clear();
+                            root.input-text = "";
                             root.typed-message(text);
                         }
-                        composer.clear();
                     }
                 }
             }
