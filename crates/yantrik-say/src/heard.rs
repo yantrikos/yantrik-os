@@ -541,6 +541,8 @@ pub struct Screen {
 pub enum Said<'a> {
     /// A plan done: its steps as (app, action), and the line it would show.
     Plan { steps: &'a [(&'a str, &'a str)], done: &'a str },
+    /// A fixed Settings instruction. Never a path, a value, or the speaker's words.
+    Setting(&'static str),
     /// A day of the calendar, read in full.
     Day(&'a str),
     /// A step did not settle.
@@ -554,6 +556,7 @@ pub fn aloud(said: &Said<'_>, screen: Screen) -> Option<String> {
         return None;
     }
     match said {
+        Said::Setting(words) => Some((*words).to_string()),
         Said::Stopped => Some("I could not do that.".into()),
         Said::Day(words) => Some(if screen.shared_or_recorded { "It is on your screen.".into() } else { (*words).to_string() }),
         Said::Plan { steps, done } => {

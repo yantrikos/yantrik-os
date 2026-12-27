@@ -1,0 +1,82 @@
+// The window owns the light. A caller can only name a published control.
+import { Theme, Motion } from "theme.slint";
+import { YButton } from "y_button.slint";
+
+export struct PlaceBox { x: length, y: length, w: length, h: length }
+export struct PlaceLayout {
+    port: PlaceBox, wallpaper: PlaceBox, dark: PlaceBox, light: PlaceBox,
+}
+
+export global SettingGuide {
+    in-out property <PlaceLayout> layout;
+    in-out property <bool> measured-on-page: false;
+    in-out property <int> revision;
+    in-out property <int> ticket;
+    in-out property <int> target;
+    in-out property <string> instruction;
+    in-out property <bool> asking: false;
+    in-out property <bool> focused: false;
+    in-out property <bool> occluded: false;
+    // 1 scroll, 2 measure again, 3 pointing. Zero stops the ring without eating
+    // the key or press meant for the control or either of the two answers.
+    in-out property <int> phase;
+    out property <PlaceBox> hit: target == 1 ? layout.wallpaper : target == 2 ? layout.dark : layout.light;
+    callback answer(bool);
+    public function stop() {
+        phase = 0;
+        target = 0;
+        asking = false;
+        instruction = "";
+    }
+    public function invalidate() {
+        revision += 1;
+        stop();
+    }
+    public function measured(boxes: PlaceLayout) {
+        measured-on-page = true;
+        if (layout != boxes) {
+            layout = boxes;
+            revision += 1;
+            if (phase == 3) { stop(); }
+        }
+    }
+}
+
+// No input handler. The real hit area beneath is the only place a click can land.
+export component SettingRing inherits Rectangle {
+    in property <int> place;
+    x: -4px; y: -4px;
+    border-radius: 12px;
+    border-width: 2px;
+    border-color: Theme.light-ink-note;
+    background: transparent;
+    opacity: SettingGuide.phase == 3 && SettingGuide.target == root.place ? 1 : 0;
+    animate opacity {
+        duration: Motion.large && SettingGuide.phase == 3 ? Motion.pop : 0ms;
+        easing: Motion.arrive;
+    }
+    Rectangle {
+        x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+        border-radius: 10px; border-width: 1px; border-color: Theme.shadow-ink;
+        background: transparent;
+    }
+}
+
+export component SettingHelp inherits Rectangle {
+    background: Theme.bg-elevated;
+    height: max(52px, help.preferred-height + 20px);
+    HorizontalLayout {
+        padding-left: 18px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px; spacing: Theme.sp-2;
+        help := Text {
+            text: SettingGuide.instruction;
+            vertical-alignment: center; color: Theme.text-primary;
+            font-size: Theme.fs-body; wrap: word-wrap; horizontal-stretch: 1;
+        }
+        if !SettingGuide.asking : YButton {
+            label: "Do it"; size: 0; clicked => { SettingGuide.answer(true); }
+        }
+        YButton {
+            label: "Thanks"; variant: 1; size: 0; clicked => { SettingGuide.answer(false); }
+        }
+    }
+}

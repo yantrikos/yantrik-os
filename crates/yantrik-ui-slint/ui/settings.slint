@@ -12,6 +12,7 @@ import { ModelTierBadge } from "components/model_tier_badge.slint";
 import { YInput } from "components/y_input.slint";
 import { YNavRow } from "y_nav_row.slint";
 import { SettingsFlickable, PageNavigation } from "components/settings_flickable.slint";
+import { SettingGuide, SettingRing, SettingHelp, PlaceBox, PlaceLayout } from "components/setting_guide.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { DecisionModelCard, DecisionPreset, DecisionUse } from "components/decision_model.slint";
 import { ProviderPresetGroup } from "provider_presets.slint";
@@ -260,6 +261,8 @@ component ThemeCard inherits Rectangle {
 }
 
 component ThemeChoice inherits Rectangle {
+    out property <PlaceBox> hit: {x: theme-hit.absolute-position.x, y: theme-hit.absolute-position.y,
+        w: theme-hit.width, h: theme-hit.height};
     in property <bool> dark;
     in property <bool> selected;
     callback chosen();
@@ -291,7 +294,8 @@ component ThemeChoice inherits Rectangle {
             return reject;
         }
     }
-    TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.chosen(); } }
+    theme-hit := TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.chosen(); } }
+    SettingRing { place: root.dark ? 2 : 3; width: parent.width + 8px; height: parent.height + 8px; }
 }
 
 component SettingRow inherits Rectangle {
@@ -425,6 +429,10 @@ export component SettingsScreen inherits Rectangle {
     in-out property <string> wallpaper-path: "";
     property <string> custom-wallpaper-input: "";
     property <bool> custom-input-visible: false;
+    property <bool> asking-for-wallpaper: SettingGuide.asking && SettingGuide.target == 1;
+    changed asking-for-wallpaper => {
+        if (root.asking-for-wallpaper) { root.custom-input-visible = true; }
+    }
     callback wallpaper-changed(string);
 
     // Interactive settings
@@ -664,6 +672,7 @@ export component SettingsScreen inherits Rectangle {
             back => { root.back-pressed(); }
         }
 
+        if SettingGuide.instruction != "" && root.active-category == 0 : SettingHelp { }
         if root.save-error : Rectangle {height:save-message.preferred-height+24px;background:Theme.bg-elevated;
             save-message:=Text{x:24px;y:12px;width:parent.width - 48px;text:root.save-status;color:Theme.amber;font-size:13px;wrap:word-wrap;}
         }
@@ -742,6 +751,42 @@ export component SettingsScreen inherits Rectangle {
 
                 // ===== CATEGORY 0: APPEARANCE =====
                 if root.active-category == 0 : SettingsFlickable {
+                    // Use inner, zero-offset children for absolute positions. A layout
+                    // child's own offset is counted twice by Slint 1.17 (y_indicator).
+                    property <PlaceLayout> places: {
+                        port: {x: self.absolute-position.x, y: self.absolute-position.y, w: self.width - Theme.sp-3, h: self.height},
+                        wallpaper: {x: custom-btn-rect.absolute-position.x, y: custom-btn-rect.absolute-position.y,
+                            w: wp-custom-ta.width, h: wp-custom-ta.height},
+                        dark: dark-choice.hit, light: light-choice.hit,
+                    };
+                    changed places => { SettingGuide.measured(self.places); }
+                    init => { SettingGuide.measured(self.places); }
+                    // Only while guiding. Scroll once from the measured position, then
+                    // remeasure after layout. Never draw over a clipped or stale hit.
+                    Timer {
+                        interval: 100ms;
+                        running: SettingGuide.phase == 1 || SettingGuide.phase == 2;
+                        triggered => {
+                            SettingGuide.measured(parent.places);
+                            if (SettingGuide.phase == 1) {
+                                // Keep the wallpaper previews above Custom on screen.
+                                parent.viewport-y = clamp(parent.viewport-y + parent.places.port.y
+                                    + (SettingGuide.target == 1 ? parent.height - SettingGuide.hit.h
+                                        - (SettingGuide.asking ? 76px : 20px) : (parent.height - SettingGuide.hit.h) / 2)
+                                    - SettingGuide.hit.y,
+                                    min(0px, parent.height - parent.viewport-height), 0px);
+                                SettingGuide.phase = 2;
+                            } else if (SettingGuide.phase == 2) {
+                                if (SettingGuide.hit.w > 0px && SettingGuide.hit.h > 0px
+                                    && SettingGuide.hit.x >= parent.places.port.x
+                                    && SettingGuide.hit.y >= parent.places.port.y
+                                    && SettingGuide.hit.x + SettingGuide.hit.w <= parent.places.port.x + parent.places.port.w
+                                    && SettingGuide.hit.y + SettingGuide.hit.h <= parent.places.port.y + parent.places.port.h) {
+                                    SettingGuide.phase = 3;
+                                } else { SettingGuide.stop(); }
+                            }
+                        }
+                    }
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width: 100%; height: 100%; viewport-width: self.width;
@@ -765,11 +810,11 @@ export component SettingsScreen inherits Rectangle {
                         }
                         HorizontalLayout {
                             spacing: 16px; height: 164px;
-                            ThemeChoice {
+                            dark-choice := ThemeChoice {
                                 dark: true; selected: root.dark-mode;
                                 chosen => { if !root.dark-mode { root.toggle-dark-mode(); } }
                             }
-                            ThemeChoice {
+                            light-choice := ThemeChoice {
                                 dark: false; selected: !root.dark-mode;
                                 chosen => { if root.dark-mode { root.toggle-dark-mode(); } }
                             }
@@ -862,13 +907,13 @@ export component SettingsScreen inherits Rectangle {
                                     spacing: Theme.sp-2;
 
                                     wp-custom-ta := TouchArea {
-                                        width: custom-btn-rect.preferred-width;
+                                        width: custom-btn-text.preferred-width + 24px;
                                         height: 32px;
                                         clicked => {
                                             root.custom-input-visible = !root.custom-input-visible;
                                         }
                                         custom-btn-rect := Rectangle {
-                                            width: custom-btn-text.preferred-width + 24px;
+                                            x: 0px; y: 0px; width: parent.width;
                                             height: 32px;
                                             border-radius: Theme.r-md;
                                             background: wp-custom-ta.has-hover ? Theme.hover-fill-strong : Theme.hover-fill;
@@ -883,6 +928,7 @@ export component SettingsScreen inherits Rectangle {
                                                 vertical-alignment: center;
                                             }
                                         }
+                                        SettingRing { place: 1; width: parent.width + 8px; height: parent.height + 8px; }
                                     }
 
                                     // Show active wallpaper label

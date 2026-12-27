@@ -201,6 +201,14 @@ pub fn take(
     // What the lane reads: the typed words as they are, or a sure press-to-talk transcript in the typed shape.
     // The person's own words stay as they were said, for the conversation.
     let Some(read_as) = lane::reads(origin, text) else { return false };
+    if let Some(line) = crate::setting_places::take(ui_weak, &read_as) {
+        // A known setting gets a fixed instruction, never the transcript as a voice reply.
+        streaming::offer(ui_weak, Some(text), line, "");
+        if matches!(origin, Origin::Pressed(_)) {
+            aloud(&heard::Said::Setting(line));
+        }
+        return true;
+    }
     if !lane::could_be(&read_as, Local::now().naive_local()) {
         return false;
     }
@@ -515,6 +523,7 @@ fn ask_the_mind(ui_weak: &slint::Weak<App>) {
 
 /// The "Undo" press on a line, and the presses on a line shown first.
 pub fn wire(ui: &App) {
+    crate::setting_places::wire(ui);
     let weak = ui.as_weak();
     ui.on_say_add(move || add(&weak, Press::Button));
     let weak = ui.as_weak();

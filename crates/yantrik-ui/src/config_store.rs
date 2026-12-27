@@ -154,20 +154,52 @@ pub fn save(path: impl AsRef<Path>, yaml: &str) -> Result<(), String> {
         .save(yaml)
 }
 
+const INDEX: [&str; 9] = [
+    "appearance theme dark light accent color colour wallpaper background display",
+    "ai intelligence provider model api endpoint routing budget usage privacy local cloud",
+    "desktop workspace overview agent shortcuts keyboard windows",
+    "network wifi wi-fi wireless ethernet wired ip address connection",
+    "accounts sign in subscription claude codex gemini qwen xai plan login vendor",
+    "privacy security incognito memory retention lock idle timeout notifications disturb dnd",
+    "system about version devices packages updates monitor notifications",
+    "skills extensions capabilities store installed",
+    "harnesses minds assistant companion agent hermes built in initiative prepare for me research drafts first drafts meeting brief brain moments start work from my mail email inbox notices questions reminders",
+];
+
+/// The instant lane must not claim a partial word from the person's sentence
+/// just because the sidebar would show a result while they were typing.
+pub fn exact_categories(query: &str) -> Vec<i32> {
+    // The Minds page includes ordinary phrases like “start work from my
+    // mail”. A fragment like “where do I work?” isn't a Settings request.
+    if matches!(query, "start" | "work" | "start work" | "from" | "my" | "me" | "for" | "prepare" | "in" | "first") {
+        return vec![];
+    }
+    search_categories(query)
+        .into_iter()
+        .filter(|&id| query.split_whitespace().all(|word| INDEX[id as usize].split_whitespace().any(|w| w == word)))
+        .collect()
+}
+
+pub fn setting_hint(id: i32) -> &'static str {
+    [
+        "Look in Settings under Appearance. I can’t point to that control yet.",
+        "Look in Settings under AI & Intelligence. I can’t point to that control yet.",
+        "Look in Settings under Desktop. I can’t point to that control yet.",
+        "Look in Settings under Network. I can’t point to that control yet.",
+        "Look in Settings under Accounts. I can’t point to that control yet.",
+        "Look in Settings under Privacy & Security. I can’t point to that control yet.",
+        "Look in Settings under System. I can’t point to that control yet.",
+        "Look in Settings under Skills. I can’t point to that control yet.",
+        "Look in Settings under Minds. I can’t point to that control yet.",
+    ][id as usize]
+}
+
 /// Search the controls a person is looking for, not only category names.
 pub fn search_categories(query: &str) -> Vec<i32> {
-    const INDEX: [&str; 9] = [
-        "appearance theme dark light accent color colour wallpaper background display",
-        "ai intelligence provider model api endpoint routing budget usage privacy local cloud",
-        "desktop workspace overview agent shortcuts keyboard windows",
-        "network wifi wi-fi wireless ethernet wired ip address connection",
-        "accounts sign in subscription claude codex gemini qwen xai plan login vendor",
-        "privacy security incognito memory retention lock idle timeout notifications disturb dnd",
-        "system about version devices packages updates monitor notifications",
-        "skills extensions capabilities store installed",
-        "harnesses minds assistant companion agent hermes built in initiative prepare for me research drafts first drafts meeting brief brain moments start work from my mail email inbox notices questions reminders",
-    ];
     let query = query.to_lowercase();
+    if crate::setting_places::appearance_word(query.trim()) {
+        return vec![0];
+    }
     let words: Vec<_> = query.split_whitespace().collect();
     INDEX
         .iter()

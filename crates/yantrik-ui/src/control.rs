@@ -2462,6 +2462,7 @@ pub fn publish(
     let surface = crate::control_installer::actions(surface, ui);
     let surface = crate::control_update::actions(surface, ui);
     let surface = crate::control_files::actions(surface, ui);
+    let surface = crate::setting_places::actions(surface, ui);
     // Reading a display's text from its pixels (#257), and the companion proving itself (#1291).
     let surface = crate::control_prove::actions(crate::control_screen::actions(surface));
     // Pictures and recordings: the person's capture keys, and what a mind may take, graded as
