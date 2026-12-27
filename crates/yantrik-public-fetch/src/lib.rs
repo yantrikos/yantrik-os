@@ -92,15 +92,31 @@ fn checked(all: Vec<SocketAddr>, also: Option<fn(&SocketAddr) -> bool>) -> io::R
 struct InternetOnly {
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
     also: Option<fn(&SocketAddr) -> bool>,
+    /// When the whole fetch is out of time. ureq's own limit does not start until it is connected.
+    end: Option<Instant>,
 }
 
 fn system_lookup(netloc: &str) -> io::Result<Vec<SocketAddr>> {
     Ok(netloc.to_socket_addrs()?.collect())
 }
 
+/// The lookup in a thread of its own, waited for only as long as time is left: a name server that
+/// does not answer cannot hold the fetch past its limit (the thread ends when the system's lookup does).
+fn lookup_within(lookup: fn(&str) -> io::Result<Vec<SocketAddr>>, netloc: &str, end: Option<Instant>) -> io::Result<Vec<SocketAddr>> {
+    let Some(end) = end else { return lookup(netloc) };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let netloc = netloc.to_string();
+    std::thread::spawn(move || {
+        let _ = sender.send(lookup(&netloc));
+    });
+    receiver
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "the name lookup took too long")))
+}
+
 impl ureq::Resolver for InternetOnly {
     fn resolve(&self, netloc: &str) -> io::Result<Vec<SocketAddr>> {
-        checked((self.lookup)(netloc)?, self.also)
+        checked(lookup_within(self.lookup, netloc, self.end)?, self.also)
     }
 }
 
@@ -204,7 +220,8 @@ fn send(
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
 ) -> Result<ureq::Response, String> {
     // A new agent for every hop: nothing, a cookie least of all, is carried to the next.
-    let mut builder = ureq::AgentBuilder::new().redirects(0).resolver(InternetOnly { lookup, also: options.also_allow });
+    let end = deadline.map(|(end, _)| end);
+    let mut builder = ureq::AgentBuilder::new().redirects(0).resolver(InternetOnly { lookup, also: options.also_allow, end });
     if let Some((end, limit)) = deadline {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -368,7 +385,8 @@ pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<P
 /// whole; a download that fails for any reason leaves nothing, and leaves what was at `to` alone.
 /// The number of bytes written.
 pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -> Result<u64, String> {
-    let response = open(location, options, &[("User-Agent", "yantrik-os")], 0)?;
+    // `identity`: the bytes as the server has them, so that a `.gz` is stored as it is.
+    let response = open(location, options, &[("User-Agent", "yantrik-os"), ("Accept-Encoding", "identity")], 0)?;
     if !(200..300).contains(&response.status()) {
         return Err(format!("server said HTTP {}", response.status()));
     }
@@ -376,11 +394,20 @@ pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -
     if promised.is_some_and(|n| n > most_bytes) {
         return Err(larger_than(most_bytes));
     }
+    // ureq 2 takes a connection that breaks inside a chunk for the end of the body, so a chunked
+    // download cannot be told from a whole one, and one that has a length is checked against it.
+    let chunked = response.header("transfer-encoding").is_some_and(|coding| coding.to_ascii_lowercase().contains("chunked"));
+    if chunked {
+        return Err("the download: the server sends it in chunks, and a connection that broke off could not be told from its end".to_string());
+    }
     let mut part = Part::beside(to)?;
     let mut reader = response.into_reader().take(most_bytes.saturating_add(1));
     let written = io::copy(&mut reader, &mut part.file).map_err(|e| format!("the download: {}", read_failed(e)))?;
     if written > most_bytes {
         return Err(larger_than(most_bytes));
+    }
+    if promised.is_some_and(|n| n != written) {
+        return Err(format!("the download: the server promised {} bytes and sent {written}", promised.unwrap_or_default()));
     }
     part.file.flush().map_err(|e| format!("the file could not be written ({})", e.kind()))?;
     part.finish(to)?;
@@ -397,8 +424,9 @@ struct Part {
 impl Part {
     fn beside(to: &Path) -> Result<Part, String> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let name = to.file_name().ok_or("the path has no file name")?.to_string_lossy();
-        let path = to.with_file_name(format!("{name}.{}-{}.part", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        to.file_name().ok_or("the path has no file name")?;
+        // A short name, whatever the target's is: a file name may be 255 bytes, and a name of 240 plus a suffix is over.
+        let path = to.with_file_name(format!(".yf{}-{}.part", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -408,6 +436,10 @@ impl Part {
     }
 
     fn finish(mut self, to: &Path) -> Result<(), String> {
+        // A file that is replaced keeps its mode (a 0600 file does not become 0644).
+        if let Ok(old) = std::fs::metadata(to) {
+            let _ = self.file.set_permissions(old.permissions());
+        }
         std::fs::rename(&self.path, to).map_err(|e| format!("the file could not be put in place ({})", e.kind()))?;
         self.finished = true;
         Ok(())

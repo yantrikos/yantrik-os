@@ -3,6 +3,9 @@
 
 use encoding_rs::{Encoding, UTF_8};
 
+/// How far from the end of a cut page a tag may begin and still be taken for unfinished.
+const TAG_REACH: usize = 4096;
+
 /// The type in a `Content-Type` value, lowercase and without its parameters.
 pub(crate) fn media_type(content_type: &str) -> String {
     content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
@@ -31,7 +34,9 @@ fn charset_in(body: &[u8]) -> Option<String> {
 ///
 /// With `cut`, `body` is the beginning of something longer: a character that is unfinished at its end
 /// is left out, not made into a replacement character, and so is a tag that is unfinished, for an
-/// HTML page. What is read is then what the page says up to there.
+/// HTML page. What is read is then what the page says up to there. A tag is unfinished only when it
+/// begins in the last [`TAG_REACH`] bytes, with a letter, `/` or `!` after the `<`: a `<` in the text
+/// (`5 < 6`, a script) is not one, however far back the last `>` is.
 pub fn decode(body: &[u8], content_type: &str, cut: bool) -> String {
     let named = charset_of(content_type).map(str::to_string).or_else(|| {
         let html = media_type(content_type) != "text/plain";
@@ -43,9 +48,15 @@ pub fn decode(body: &[u8], content_type: &str, cut: bool) -> String {
     // `last` false holds an unfinished character back; true makes a replacement character of it.
     let (_, _, _) = decoder.decode_to_string(body, &mut text, !cut);
     if cut && media_type(content_type) != "text/plain" {
-        if let Some(open) = text.rfind('<').filter(|open| !text[*open..].contains('>')) {
+        if let Some(open) = text.rfind('<').filter(|open| unfinished_tag(&text, *open)) {
             text.truncate(open);
         }
     }
     text
+}
+
+/// Whether the `<` at `open` begins a tag that the end of `text` cuts off.
+fn unfinished_tag(text: &str, open: usize) -> bool {
+    let starts_a_tag = text[open + 1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!'));
+    starts_a_tag && text.len() - open <= TAG_REACH && !text[open..].contains('>')
 }

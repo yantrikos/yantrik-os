@@ -293,3 +293,91 @@ fn only_a_page_is_read_as_one() {
     assert_eq!(read(&server.url("/xhtml"), &local(0)).unwrap(), "<p>x</p>");
     assert_eq!(read(&server.url("/missing"), &local(0)).unwrap_err(), "server said HTTP 404");
 }
+
+fn long_page(start: &str, tail: &str) -> Vec<u8> {
+    let mut page = start.as_bytes().to_vec();
+    page.resize(PAGE_MOST_BYTES as usize, b'a');
+    page.extend_from_slice(tail.as_bytes());
+    page
+}
+
+#[test]
+fn a_less_than_sign_in_the_text_of_a_long_page_costs_nothing_and_a_tag_cut_at_the_end_is_dropped() {
+    let html = "text/html; charset=utf-8";
+    // A `<` with no `>` after it, far from the cut: it is text ("5 < 6", a script), and all stays.
+    for start in ["<p>temperature < 5 degrees ", "<script>if (1 < 2) { x() }", "<p>a <3 b "] {
+        let body = long_page(start, "more");
+        let text = decode(&body[..PAGE_MOST_BYTES as usize], html, true);
+        assert_eq!(text.len(), PAGE_MOST_BYTES as usize, "{start}: the text after the `<` was dropped");
+    }
+    // A tag that is unfinished at the very end goes, with a letter, `/` or `!` after the `<`.
+    for end in ["<a href=\"https://exa", "</di", "<!-- a comm", "<b"] {
+        let mut body = long_page("<p>x", "");
+        body.truncate(PAGE_MOST_BYTES as usize - end.len());
+        body.extend_from_slice(end.as_bytes());
+        let text = decode(&body, html, true);
+        assert_eq!(text.len(), PAGE_MOST_BYTES as usize - end.len(), "{end}");
+        assert!(text.ends_with('a') && !text.contains(end), "{end}");
+    }
+    // A `<` that is followed by a space, a digit or nothing is text even in the last 4 KB.
+    for end in ["x < ", "x <5 ", "x <"] {
+        let mut body = long_page("<p>x", "");
+        body.truncate(PAGE_MOST_BYTES as usize - end.len());
+        body.extend_from_slice(end.as_bytes());
+        assert_eq!(decode(&body, html, true).len(), PAGE_MOST_BYTES as usize, "{end}");
+    }
+    // A tag that began more than 4 KB before the end and never closed is not an unfinished tag.
+    let mut body = long_page("<p>x", "");
+    body.splice(100..100, b"<div class=\"x".iter().copied());
+    body.truncate(PAGE_MOST_BYTES as usize);
+    assert_eq!(decode(&body, html, true).len(), PAGE_MOST_BYTES as usize);
+}
+
+#[test]
+fn a_download_that_breaks_off_is_never_called_whole() {
+    let dir = scratch("broken");
+    let server = Server::listed(vec![
+        ("/length", Reply::Broken { chunked: false, sent: vec![7u8; 27] }),
+        ("/chunked", Reply::Broken { chunked: true, sent: vec![7u8; 27] }),
+    ]);
+    for path in ["/length", "/chunked"] {
+        let target = dir.join("file.bin");
+        let refused = download(&server.url(path), &local(0), 10_000, &target).unwrap_err();
+        assert!(refused.contains("download"), "{path}: {refused}");
+        assert!(files(&dir).is_empty(), "{path}: {:?}", files(&dir));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_name_lookup_is_inside_the_time_limit() {
+    fn slow(_: &str) -> io::Result<Vec<SocketAddr>> {
+        std::thread::sleep(Duration::from_secs(8));
+        Ok(vec!["93.184.216.34:443".parse().unwrap()])
+    }
+    let started = Instant::now();
+    let refused = open_with("https://slow-dns.example/", &Options::new(Duration::from_secs(1), 5), &[], 0, slow).unwrap_err();
+    assert!(refused.contains("longer than 1 s"), "{refused}");
+    // The lookup takes 8 s: stopping well before is the proof, whatever the runner's load.
+    assert!(started.elapsed() < Duration::from_secs(6), "took {:?}", started.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_mode_a_long_name_works_and_a_download_asks_for_the_bytes_as_they_are() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("mode");
+    let server = Server::listed(vec![("/a.gz", Reply::Page { content_type: "application/gzip", body: vec![0x1f, 0x8b, 8, 0] })]);
+    let target = dir.join("file.gz");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    download(&server.url("/a.gz"), &local(0), 100, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), vec![0x1f, 0x8b, 8, 0]);
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+    let long = dir.join(format!("{}.bin", "n".repeat(240)));
+    download(&server.url("/a.gz"), &local(0), 100, &long).unwrap();
+    assert_eq!(files(&dir).len(), 2);
+    let head = server.heads().remove(0).to_ascii_lowercase();
+    assert!(head.contains("accept-encoding: identity"), "{head}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
