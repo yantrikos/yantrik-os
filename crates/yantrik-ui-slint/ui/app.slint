@@ -243,6 +243,8 @@ export component App inherits Window {
     /// The typed passphrase. Goes to `vault_unlock::adopt` and is not kept by anything on the way.
     callback vault-unlock-submit(string);
     callback vault-unlock-dismiss();
+    /// The person pressed the closed reply box: the card is to be seen, whatever stands over it (wire/vault.rs).
+    callback vault-card-wanted();
     /// Counts up when the chat hands the cursor to the card.
     property <int> vault-cursor-wanted: 0;
     /// The cursor is in the card's field. The card cannot say so any more once it is gone.
@@ -1966,7 +1968,7 @@ export component App inherits Window {
             lens-chat-mode: root.lens-chat-mode;
             password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
             password-typing: root.vault-card-up && root.vault-cursor-here;
-            password-wanted => { root.vault-cursor-wanted += 1; }
+            password-wanted => { root.vault-cursor-wanted += 1; root.vault-card-wanted(); }
             chat-cursor-asked: root.chat-cursor-asked;
             lens-destination: root.lens-destination;
             lens-suggestions: root.lens-suggestions;

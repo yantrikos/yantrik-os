@@ -146,7 +146,12 @@ fn a_program_never_raises_the_card_and_every_end_of_a_hold_is_wired() {
     assert!(program < gate.find("ask_the_person(").unwrap() && program < gate.find("held_question::hold(").unwrap());
     let ask = include_str!("wire/vault.rs").split_once("fn ask_the_person(").unwrap().1.split_once("\n}").unwrap().0;
     let up = ask.find("raise_for_the_person(").unwrap();
-    assert!(up < ask.find("windows::raise_shell()").unwrap(), "the keyboard comes with the card, out of an app beside the chat");
+    assert!(up < ask.find("card_in_front()").unwrap(), "the keyboard comes with the card, out of an app beside the chat");
+    let vault = include_str!("wire/vault.rs");
+    assert!(vault.contains("ui.on_vault_card_wanted(card_in_front)") && vault.split_once("fn card_in_front(").unwrap().1.split_once("
+}").unwrap().0.contains("windows::raise_shell()"));
+    let app = include_str!("../../yantrik-ui-slint/ui/app.slint");
+    assert!(app.contains("root.vault-cursor-wanted += 1; root.vault-card-wanted();"), "a press on the closed reply box");
     for asks in [chat, include_str!("picker/mod.rs")] {
         assert!(asks.contains("vault::ask_the_person(&ui)") && !asks.contains("raise_for_the_person("));
     }

@@ -34,6 +34,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     wire_submit(ui, ctx);
     wire_dismiss(ui);
     wire_settings_button(ui);
+    ui.on_vault_card_wanted(card_in_front);
     crate::ask_window_always_ui::wire(ui);
     poll_for_requests(ui, ctx);
 }
@@ -157,6 +158,12 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 pub(crate) fn ask_the_person(ui: &App) {
     vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
     render(ui);
+    card_in_front();
+}
+
+/// Beside a tall approval card the password card stands further left than the room an app leaves free, so a press on the closed
+/// reply box brings the shell in front too.
+fn card_in_front() {
     if let Err(why) = crate::windows::raise_shell() {
         tracing::warn!(reason = %why, "the password card is up, and the shell could not take the keyboard");
     }
