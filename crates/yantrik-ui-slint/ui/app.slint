@@ -1475,6 +1475,7 @@ export component App inherits Window {
     in property <string> fr-connect-status: "";
     in property <string> fr-connect-words: "";
     in property <[FirstRunModel]> fr-models: [];
+    in property <[FirstRunModel]> fr-more-models: [];
     in-out property <string> fr-chosen-model: "";
     in property <string> fr-chosen-key-placeholder: "";
     in property <bool> fr-chosen-browser-sign-in: false;
@@ -1711,6 +1712,7 @@ export component App inherits Window {
             connect-status: root.fr-connect-status;
             connect-words: root.fr-connect-words;
             models: root.fr-models;
+            more-models: root.fr-more-models;
             chosen-model <=> root.fr-chosen-model;
             chosen-key-placeholder: root.fr-chosen-key-placeholder;
             chosen-browser-sign-in: root.fr-chosen-browser-sign-in;

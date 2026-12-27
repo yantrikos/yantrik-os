@@ -300,6 +300,17 @@ class MindFront(PlainLoop):
     def user_content(self, turn: Turn) -> str:
         return now_before(turn)
 
+    def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
+        # The first run uses a separate conversation. Report the results of this turn's
+        # authenticated tool discovery, never the model's claims or any personal data.
+        if turn.context != "first-run-check":
+            return
+        names = {s.get("function", {}).get("name") for s in schemas}
+        if "memory_remember" in names:
+            turn.status("Memory offered to save a note")
+        if "os_apps" in names:
+            turn.status("Desktop offered its apps")
+
     def reset(self) -> None:
         super().reset()
         fresh = getattr(self.tools, "new_chat", None)

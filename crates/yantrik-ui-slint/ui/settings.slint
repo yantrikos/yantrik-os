@@ -2650,8 +2650,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                     }
                                 }
 
-                                // The one thing to do next. A file path at most — never anything
-                                // that is in the file.
+                                // The one thing to do next. Commands and paths belong in Details.
                                 if h.need != "" : Text {
                                     text: h.need;
                                     color: root.harness-state-color(h.state);
@@ -2659,10 +2658,11 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                     wrap: word-wrap;
                                 }
 
-                                if h.provider-line != "" : Text {
+                                if hcard.details-open && h.provider-line != "" : Text {
                                     text: h.provider-line;
                                     color: Theme.text-secondary;
                                     font-size: Theme.fs-caption;
+                                    wrap: word-wrap;
                                 }
 
                                 // Which saved provider: one button each. Nothing is written until
@@ -2713,7 +2713,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                 }
 
                                 // What the install, or the unit that gave up, actually said.
-                                if h.log != "" : Text {
+                                if hcard.details-open && h.log != "" : Text {
                                     text: h.log;
                                     color: Theme.text-dim;
                                     font-size: Theme.fs-micro;

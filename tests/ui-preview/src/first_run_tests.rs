@@ -230,7 +230,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     render(w, width, height, &still("2-connect"))?;
     enter();
     assert_eq!(ui.get_submitted(), "groq:gsk_test", "the key field had focus and Enter connects");
-    // The account lists its models and the person chooses one: nothing is chosen for them.
+    // The recommendation is visible immediately. No pick is made until a press.
     let model = |id: &str, name: &str| FirstRunModel { id: id.into(), name: name.into() };
     ui.set_models(ModelRc::new(VecModel::from(vec![
         model("openai/gpt-oss-120b", "openai/gpt-oss-120b"),
@@ -238,12 +238,25 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         model("openai/gpt-oss-20b", "openai/gpt-oss-20b"),
     ])));
     ui.set_connect_status("choose-model".into());
-    ui.set_connect_words("It lists 3 models. Choose one.".into());
+    ui.set_chosen_model("openai/gpt-oss-120b".into());
+    ui.set_connect_words("Recommended for conversation and desktop tools.".into());
     render(w, width, height, &still("2-choose-model"))?;
-    assert_eq!(ui.get_chosen_model(), "", "no model is pre-selected");
+    assert_eq!(ui.get_picked(), "", "a suggestion does not start a proof or save the account");
+    assert_eq!(ui.get_chosen_model(), "openai/gpt-oss-120b");
     tab();
     space();
     assert_eq!(ui.get_picked(), "qwen/qwen3.8-27b", "the person picks, by keyboard");
+    ui.set_models(ModelRc::new(VecModel::from((0..28).map(|n| model(&format!("m{n}"), &format!("Model {n}"))).collect::<Vec<_>>())));
+    render(w, width, height, &still("2-many-models"))?;
+    key(w, slint::platform::Key::PageDown.into());
+    let page = ui.get_scroll_offset();
+    assert!(page > 0., "Page Down scrolls a long list");
+    key(w, slint::platform::Key::DownArrow.into());
+    assert!(ui.get_scroll_offset() > page, "Down should advance from {page}, got {}", ui.get_scroll_offset());
+    key(w, slint::platform::Key::UpArrow.into());
+    assert!((ui.get_scroll_offset() - page).abs() < 1.);
+    key(w, slint::platform::Key::Home.into());
+    assert_eq!(ui.get_scroll_offset(), 0.);
     ui.set_connect_status("pick-failed".into());
     ui.set_connect_words("Needs attention: qwen/qwen3.8-27b answered and was saved, but your Minds that use Yantrik models could not be set to use it (not one of the listed models)".into());
     render(w, width, height, &still("2-pick-failed"))?;
@@ -386,7 +399,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     render(w, width, height, &still("6-first-success"))?;
     type_text(w, "hello");
     enter();
-    assert_eq!(chat.get_sent(), "hello", "the cursor is in the composer when the chat opens");
+    assert_eq!(chat.get_typed(), "hello", "the cursor is in the composer when the chat opens");
     // Each first task is one press: it is sent as it is.
     for ((x, y), task) in FIRST_TASKS_AT.into_iter().zip([
         "Make a note called Groceries with milk, eggs and bread",
@@ -394,7 +407,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         "Open Files and show me what's in Documents",
     ]) {
         click(w, x, y);
-        assert_eq!(chat.get_sent(), task);
+        assert_eq!(chat.get_task(), task);
+        assert_eq!(chat.get_typed(), "hello", "a suggestion is not a typed command");
     }
     click(w, TALK_AT.0, TALK_AT.1);
     assert_eq!(chat.get_talks(), 1, "Talk reaches the microphone");

@@ -9,13 +9,13 @@
 //! - **The check rows.** Not checked yet → Checking (started h:mm) → Passed / Needs attention:
 //!   <reason>, from what each check returned. No percentage, no step counter pretending to know.
 //! - **The model.** Connect account lists the account's models and the person chooses one;
-//!   nothing is chosen for them (no catalogue default, no first-in-the-list). That model is
+//!   a recommendation is never saved by itself. After an explicit press the model is
 //!   proven with a real answer, saved on the account, and made the one pick for every mind
 //!   (`ai_accounts::onboarding::choose_model`, after the catalogue is listed again); a pick that
 //!   did not take is said on screen, with Try again.
 //! - **The sharing choice.** Share / Private lane / Off, recorded through #675's onboarding calls
 //!   (`ai_accounts::onboarding`: `agree_to_share`, `keep_personal_things_on`).
-//! - **"Can it answer?"** is asked of the mind itself, through the companion's own chat path.
+//! - **"Can it answer?"** tests the active mind after the sharing choice and handover.
 //!
 //! The provider is chosen once: a choice made through these screens in the installer (carried to
 //! the new home in `first-run.json`) skips "Who should do the thinking?" and "What your minds
@@ -660,17 +660,13 @@ static BRIDGE: std::sync::OnceLock<Arc<crate::bridge::CompanionBridge>> = std::s
 /// its model. In memory only: nothing is saved until the chosen model has answered.
 static PENDING: Mutex<Option<ProviderStoreEntry>> = Mutex::new(None);
 
-/// One model the account lists, as the model step shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelChoice {
-    /// What the provider calls it, sent upstream as `model`.
-    pub id: String,
-    pub name: String,
-}
+mod answering;
+mod models;
+use models::ModelChoice;
 
 /// The models an account offers, from the same source the catalogue lists them from: a hand-kept
 /// list for a provider with none of its own, else the provider's own answer. A failed listing is
-/// the plain reason. Nothing here chooses one: no catalogue default, no first-in-the-list.
+/// the plain reason. The recommendation is taken only from the models this account lists.
 pub(crate) fn model_choices(
     account: &crate::ai_accounts::account::Account,
     listed: Option<Result<Vec<crate::wire::provider_models::ListedModel>, crate::wire::provider_models::ListError>>,
@@ -681,10 +677,11 @@ pub(crate) fn model_choices(
     if let Listing::Failed(why) = &built.listing {
         return Err(why.trim_end_matches('.').to_string());
     }
-    if built.models.is_empty() {
+    let rows = models::choices(account, built.models, built.listing);
+    if rows.is_empty() {
         return Err("it answered, but lists no model to talk to".into());
     }
-    Ok(built.models.into_iter().map(|m| ModelChoice { id: m.model, name: m.name }).collect())
+    Ok(rows)
 }
 
 /// Ask the account for its models (off the UI thread).
@@ -700,7 +697,16 @@ fn list_choices(entry: &ProviderStoreEntry) -> Result<Vec<ModelChoice>, String> 
         let key = entry.resolve_key().map_err(|why| why.to_use(&entry.name))?;
         Some(crate::wire::provider_models::list_models(&entry.base_url, key.as_deref(), &entry.auth_type))
     };
-    model_choices(&account, listed)
+    let mut choices = model_choices(&account, listed)?;
+    // A newly typed key has no known plan. Check just the recommendation using
+    // the same one-token question as the default mind. Never persist a preview.
+    if let Some(choice) = choices.iter_mut().find(|m| m.known) {
+        models::check_room(&account, choice, |id| {
+            let key = entry.resolve_key().ok()?;
+            crate::wire::provider_models::ask_account(&entry.base_url, key.as_deref().unwrap_or_default(), id).minute
+        });
+    }
+    Ok(choices)
 }
 
 /// Proven with the person's model: keep it on the saved account (so the next start runs on the
@@ -719,15 +725,15 @@ fn adopt(entry: &ProviderStoreEntry) -> Result<(), String> {
 }
 
 /// The smallest real answer from the account, with the model the person chose.
-fn prove_answer(entry: &ProviderStoreEntry) -> Result<i32, String> {
-    use crate::wire::provider_models::{check_key, KeyCheck};
+fn prove_answer(entry: &ProviderStoreEntry) -> Result<Option<u64>, String> {
+    use crate::wire::provider_models::{ask_account, KeyCheck};
     if entry.model.is_empty() {
         return Err("no model is chosen yet".into());
     }
-    let started = std::time::Instant::now();
     let key = entry.resolve_key().map_err(|why| why.to_use(&entry.name))?;
-    match check_key(&entry.base_url, key.as_deref().unwrap_or(""), &entry.model) {
-        KeyCheck::Works => Ok(started.elapsed().as_millis() as i32),
+    let asked = ask_account(&entry.base_url, key.as_deref().unwrap_or(""), &entry.model);
+    match asked.check {
+        KeyCheck::Works => Ok(asked.minute),
         KeyCheck::Refused => Err("the key was refused".into()),
         KeyCheck::Unconfirmed(why) => Err(why.trim_end_matches('.').to_string()),
     }
@@ -897,6 +903,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             ui.set_fr_connect_status("".into());
             ui.set_fr_connect_words("".into());
             ui.set_fr_models(model_of(Vec::new()));
+            ui.set_fr_more_models(model_of(Vec::new()));
             ui.set_fr_chosen_model("".into());
             *lock(&PENDING) = None;
             // An address with a part only the person knows (Cloudflare's {account_id}): Advanced,
@@ -1077,7 +1084,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 return;
             };
             ui.set_fr_chosen_model(entry.model.into());
-            prove_and_pick(&ui);
+            prove_and_pick(&ui, true);
         }
     });
 
@@ -1251,8 +1258,30 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn show_choices(ui: &App, models: Vec<ModelChoice>) {
+    let (known, more): (Vec<_>, Vec<_>) = models.into_iter().partition(|m| m.known);
+    let to_rows = |rows: Vec<ModelChoice>| model_of(rows.into_iter().map(|m| FirstRunModel {
+        id: m.id.into(), name: m.name.into()
+    }).collect());
+    let words = match known.first() {
+        Some(m) => {
+            ui.set_fr_chosen_model(m.id.clone().into());
+            if m.small {
+                "Yantrik Companion will answer within this account’s limits."
+            } else {
+                "Recommended for chat and desktop tools. Change it later in Settings."
+            }
+        }
+        None => "Tool support is unknown. Choose a model to try, or choose another account.",
+    };
+    ui.set_fr_models(to_rows(known));
+    ui.set_fr_more_models(to_rows(more));
+    ui.set_fr_connect_words(words.into());
+    ui.set_fr_connect_status("choose-model".into());
+}
+
 /// Connect account: ask the account for its models, off the UI thread, and show them for the
-/// person to choose from. Nothing is chosen for them and nothing is saved yet. A model they
+/// person to choose from. Nothing is saved yet. A model they
 /// typed themselves (Advanced) is theirs already, and goes straight to the proof.
 fn connect(ui: &App, entry: ProviderStoreEntry) {
     if entry.base_url.is_empty() {
@@ -1261,10 +1290,11 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
         return;
     }
     ui.set_fr_models(model_of(Vec::new()));
+    ui.set_fr_more_models(model_of(Vec::new()));
     ui.set_fr_chosen_model("".into());
     if !entry.model.is_empty() {
         *lock(&PENDING) = Some(entry);
-        prove_and_pick(ui);
+        prove_and_pick(ui, false);
         return;
     }
     ui.set_fr_connect_status("checking".into());
@@ -1272,19 +1302,13 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let listed = list_choices(&entry);
-        if listed.is_ok() {
-            *lock(&PENDING) = Some(entry);
-        }
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_fr_connect_mode().is_empty() || ui.get_fr_connect_status() != "checking" { return; }
             match listed {
                 Ok(models) => {
-                    let n = models.len();
-                    ui.set_fr_models(model_of(models.into_iter().map(|m| FirstRunModel { id: m.id.into(), name: m.name.into() }).collect()));
-                    ui.set_fr_connect_status("choose-model".into());
-                    ui.set_fr_connect_words(
-                        if n == 1 { "It lists one model. Choose it to go on.".to_string() } else { format!("It lists {n} models. Choose one.") }.into(),
-                    );
+                    *lock(&PENDING) = Some(entry);
+                    show_choices(&ui, models);
                 }
                 Err(why) => {
                     ui.set_fr_connect_status("attention".into());
@@ -1298,7 +1322,7 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
 /// The person chose `model`: prove it answers, save the account with it, put the companion on
 /// it, and make it the one pick for every mind. "Connected to Claude." only after all of that;
 /// a pick that did not take is said, with Try again.
-fn prove_and_pick(ui: &App) {
+fn prove_and_pick(ui: &App, from_list: bool) {
     let Some(entry) = lock(&PENDING).clone() else { return };
     let name = ui.get_fr_chosen_name().to_string();
     ui.set_fr_connect_status("checking".into());
@@ -1307,7 +1331,13 @@ fn prove_and_pick(ui: &App) {
     std::thread::spawn(move || {
         // Saved only once it has answered: a refused key or a runtime that is not running
         // leaves nothing behind, and the account that worked before stays the primary.
-        let result = prove_answer(&entry).and_then(|_| adopt(&entry).map_err(|e| format!("it answered, but could not be saved ({e})")));
+        let result = prove_answer(&entry).and_then(|minute| {
+            adopt(&entry).map_err(|e| format!("it answered, but could not be saved ({e})"))?;
+            if let Some(limit) = minute {
+                crate::gateway::accounts::learn_minute(&catalogue_account(&entry), &entry.model, limit);
+            }
+            Ok(())
+        });
         let picked = match &result {
             Ok(()) => {
                 update_saved(&saved_path(), |s| s.provider_chosen = true);
@@ -1329,6 +1359,9 @@ fn prove_and_pick(ui: &App) {
                     ui.set_fr_connect_status("connected".into());
                     ui.set_fr_connect_words(format!("Connected to {name}. Yantrik Companion and your Minds that use Yantrik models will use {model}.").into());
                     set_up_default_mind(&ui);
+                    if from_list && ui.get_fr_step() == 2 && !ui.get_fr_connect_mode().is_empty() {
+                        ui.set_fr_step(3);
+                    }
                 }
                 (Ok(()), Err(why)) => {
                     ui.set_fr_connect_status("pick-failed".into());
@@ -1491,17 +1524,27 @@ fn push_rows(ui: &App, state: &Mutex<State>) {
     ui.set_fr_checks_running(!done);
 }
 
-/// Run the three checks for every mind, one row at a time, each row saying when it started.
+/// Check the mind that answers. Each row says when it started.
 fn start_checks(ui: &App, state: Arc<Mutex<State>>, proofs: Arc<dyn Proofs>) {
-    {
-        let mut st = lock(&state);
-        st.rows = mind_rows(proofs.as_ref());
-    }
     ui.set_fr_checks_running(true);
     ui.set_fr_checks_done(false);
-    push_rows(ui, &state);
+    ui.set_fr_minds(model_of(Vec::new()));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
+        // The active harness can change between picking an account and confirming sharing.
+        // Pin one identity for all three rows, including their evidence.
+        if let Some(row) = answering::current() {
+            let mind = row.id.clone();
+            lock(&state).rows = vec![row];
+            for kind in CheckKind::ALL {
+                set_row(&weak, &state, &mind, kind, CheckState::Checking(clock(chrono::Local::now())));
+            }
+            for (kind, proof) in CheckKind::ALL.into_iter().zip(answering::check(&mind)) {
+                set_row(&weak, &state, &mind, kind, CheckState::Done(proof));
+            }
+            return;
+        }
+        lock(&state).rows = mind_rows(proofs.as_ref());
         let minds: Vec<(String, Vec<CheckKind>)> = lock(&state).rows.iter().map(|r| (r.id.clone(), r.checks.iter().map(|(k, _)| *k).collect())).collect();
         for (mind, kinds) in minds {
             for kind in kinds {

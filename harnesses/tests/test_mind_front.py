@@ -394,6 +394,18 @@ class Model(Rig):
 
 
 class Memory_(Rig):
+    def test_first_run_checks_the_connections_of_this_turn_only(self):
+        for context, credential, expected in [
+            ("first-run-check", CREDENTIAL, ["Memory offered to save a note", "Desktop offered its apps"]),
+            ("first-run-check", "", ["Desktop offered its apps"]),
+            (None, CREDENTIAL, []),
+        ]:
+            with self.subTest(context=context, granted=bool(credential)):
+                turn, recorder = self.turn(context=context, credential=credential, conversation="c-probe")
+                self.front().answer(turn)
+                self.assertEqual([e["text"] for e in recorder.events if e["kind"] == "status"], expected)
+                self.assertEqual(said(recorder), "ok")
+
     def memory_turn(self, mind, script):
         self.provider.script = script
         turn, recorder = self.turn("what is my locker code?")

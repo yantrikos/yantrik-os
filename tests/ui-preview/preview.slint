@@ -1158,6 +1158,7 @@ export component FirstRunProbe inherits Window {
     in-out property <int> check-starts;
     in-out property <int> finishes;
     out property <string> focused-label: screen.focused-label;
+    out property <length> scroll-offset: screen.scroll-offset;
     screen := FirstRunScreen {
         width: 100%; height: 100%;
         installer-chose: root.installer-chose;
@@ -1228,8 +1229,9 @@ export component FirstRunChatProbe inherits Window {
     in-out property <int> retries;
     in-out property <int> talks;
     in-out property <int> dones;
-    // What the chat sent: a first task pressed, or words typed in the composer.
-    in-out property <string> sent;
+    // Typed commands and first tasks have separate routes in the real Lens.
+    in-out property <string> typed;
+    in-out property <string> task;
     // Opened the way the first run opens it: chat mode first, then open (wire/onboarding.rs,
     // hand_over_to_chat).
     in-out property <bool> open: true;
@@ -1238,7 +1240,8 @@ export component FirstRunChatProbe inherits Window {
         height: 100%;
         is-open: root.open;
         chat-mode: true;
-        send-message(t) => { root.sent = t; }
+        typed-message(t) => { root.typed = t; }
+        first-task(t) => { root.task = t; }
         mind-name: "Yantrik Mind";
         messages: root.messages;
         is-generating: root.generating;
