@@ -145,12 +145,15 @@ fn lock_and_unlock_are_seen_the_same_by_every_lane() {
     assert!(vault::is_protected(&worker) && vault::is_unlocked());
     assert!(companion::load_all(&worker).is_ok());
 
-    let _locked = vault_unlock::screen_lock_for_test();
+    let locked = vault_unlock::screen_lock_for_test();
     assert_eq!(read(&lane, "groq"), Reply::Locked, "the lane sees the lock on its next call");
     assert_eq!(put(&lane, "x", "y"), Reply::Locked);
     assert!(companion::load_all(&worker).is_err(), "so does the worker's connection");
     assert!(!lane.vault(VaultOp::Read, PROMPT).unwrap().status.unlocked);
 
+    // The screen is unlocked first, as `unlocked` in `wire::callbacks` does before it offers the
+    // password to the vault; a vault is not opened behind a lock.
+    drop(locked);
     let opened = lane.vault(VaultOp::Open(FAKE_PASSPHRASE.into()), PROMPT).expect("answered");
     assert!(matches!(opened.outcome, Some(Outcome::Unlocked)));
     assert_eq!(read(&lane, "groq"), Reply::Value(Some(FAKE_KEY.into())));
@@ -341,4 +344,70 @@ fn the_worker_has_no_vault_command() {
     let mut hits = Vec::new();
     walk(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits);
     assert!(hits.is_empty(), "vault operations run outside the lane in {hits:?}");
+}
+
+/// A protected, shut vault in a store, and the lane's own connection to it.
+fn shut_vault(tag: &str) -> (Store, Connection) {
+    vault::lock();
+    let store = Store::new(tag);
+    let conn = store.connect();
+    assert!(matches!(vault_unlock::run(&conn, VaultOp::Adopt(FAKE_PASSPHRASE.into())).outcome, Some(Outcome::Protected)));
+    vault::lock();
+    (store, conn)
+}
+
+/// A request that reaches the lane while the screen is locked is not opened: the shell's own
+/// prompt and the unlock path both come after the screen is up.
+#[test]
+fn the_vault_does_not_open_behind_a_locked_screen() {
+    let _g = serial();
+    let (store, _conn) = shut_vault("behind");
+    let lane = VaultLane::start(store.path());
+
+    let locked = vault_unlock::screen_lock_for_test();
+    for op in [VaultOp::Open(FAKE_PASSPHRASE.into()), VaultOp::Adopt(FAKE_PASSPHRASE.into())] {
+        let reply = lane.vault(op, PROMPT).expect("answered");
+        assert!(matches!(reply.outcome, Some(Outcome::Unusable(_))), "refused, not opened or wrong");
+        assert!(!vault::is_unlocked() && !reply.status.unlocked, "the vault stays shut");
+    }
+    // Reading the state is not opening.
+    assert!(lane.vault(VaultOp::Read, PROMPT).expect("answered").outcome.is_none());
+
+    drop(locked);
+    let opened = lane.vault(VaultOp::Open(FAKE_PASSPHRASE.into()), PROMPT).expect("answered");
+    assert!(matches!(opened.outcome, Some(Outcome::Unlocked)), "after the unlock it opens");
+    vault::lock();
+}
+
+/// The screen locks while the key is being derived, and may be unlocked and locked again before
+/// anyone looks: whatever the flag said when the request came, it is looked at again once the vault
+/// is open, and a lock in between ends with a shut vault and an answer that says so.
+#[test]
+fn a_lock_between_the_request_and_the_opening_leaves_the_vault_shut() {
+    let _g = serial();
+    let (store, conn) = shut_vault("between");
+
+    // Not locked at the start, locked when it has opened.
+    let looks = std::cell::Cell::new(0);
+    let reply = run_vault_while(&conn, VaultOp::Open(FAKE_PASSPHRASE.into()), &|| {
+        looks.set(looks.get() + 1);
+        looks.get() > 1
+    });
+    assert_eq!(looks.get(), 2, "once before it opens and once after");
+    assert!(matches!(reply.outcome, Some(Outcome::Unusable(_))), "the caller is not told it opened");
+    assert!(!vault::is_unlocked() && !reply.status.unlocked);
+
+    // Never locked: the same call opens, so the test above is about the lock.
+    let reply = run_vault_while(&conn, VaultOp::Open(FAKE_PASSPHRASE.into()), &|| false);
+    assert!(matches!(reply.outcome, Some(Outcome::Unlocked)) && vault::is_unlocked());
+    vault::lock();
+
+    // A wrong passphrase behind a lock that came meanwhile is still just shut.
+    let looks = std::cell::Cell::new(0);
+    let reply = run_vault_while(&conn, VaultOp::Open("not the passphrase".into()), &|| {
+        looks.set(looks.get() + 1);
+        looks.get() > 1
+    });
+    assert!(!reply.outcome.as_ref().is_some_and(Outcome::opened) && !vault::is_unlocked());
+    drop(store);
 }
