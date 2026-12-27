@@ -452,6 +452,7 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
         super::lens_queue::Enter::Send => {
             if let (Some(why), Some(agent)) = (super::lens_queue::closes_questions(text), composer.agent.as_ref()) {
                 super::lens_queue::close_questions(agent, why);
+                crate::agents::launch::end_waits(agent);
             }
             dispatch(ui_weak, bridge, text, streams, false, crate::turn_source::typed());
         }
@@ -816,6 +817,14 @@ mod tests {
             .expect("the wiring doc comment marks the end of dispatch")
             .1;
         &after[..after.find("#[cfg(test)]").unwrap_or(after.len())]
+    }
+
+    /// "/stop" said "stopping." and left the approval card up: the mind sat behind it for up to two minutes and answered nobody.
+    #[test]
+    fn a_command_that_ends_the_run_takes_its_cards_and_commands_with_it_before_the_mind_hears_it() {
+        let send = SELF_SRC.split_once("lens_queue::Enter::Send => {").unwrap().1.split_once("lens_queue::Enter::Queue").unwrap().0;
+        let ended = send.find("launch::end_waits(agent)").expect("the cards and commands end");
+        assert!(send.find("closes_questions(text)").unwrap() < ended && ended < send.find("dispatch(").unwrap());
     }
 
     #[test]
