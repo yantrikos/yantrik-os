@@ -440,7 +440,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 "approval_status",
                 "Where one approval request stands: pending, granted, denied, expired or \
                  consumed. `denied` is an answer, not a failure — do not ask again unless the \
-                 person brings it up. `expired` means nobody answered in time.",
+                 person brings it up. `expired` means nobody answered in time, or, with \
+                 `withdrawn`, that the card was taken back because the work was stopped.",
             )
             .risk("safe")
             .arg(Param::text("request_id").describe("The id request_approval answered with")),
@@ -459,6 +460,9 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     sync_if_changed(&ui);
                 }
                 let mut answer = crate::approval_answer::status_json(&id, status);
+                if matches!(approvals::outcome(&id), Some((approvals::Outcome::Withdrawn, _))) {
+                    answer["withdrawn"] = true.into();
+                }
                 if let Some(card) = card {
                     answer["age_secs"] = card.age_secs.into();
                     if status == Status::Pending {

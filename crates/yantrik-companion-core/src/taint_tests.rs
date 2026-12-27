@@ -194,6 +194,7 @@ fn an_app_action_is_what_it_drives() {
     assert_eq!(as_("shell", "decide"), Sensitivity::SendsOutward);
     assert_eq!(as_("app-shell", "send_to_agent"), Sensitivity::SendsOutward);
     assert_eq!(as_("shell", "read_screen"), Sensitivity::ReturnsUntrustedContent);
+    assert_eq!(as_("shell", "files_look"), Sensitivity::ReturnsUntrustedContent);
     assert_eq!(as_("shell", "screenshot_screen"), Sensitivity::ReturnsUntrustedContent);
     assert_eq!(as_("shell", "screenshot_mind_view"), Sensitivity::ReturnsUntrustedContent);
     // A saved screenshot or recording, opened again, is the same picture (security review

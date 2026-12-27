@@ -228,6 +228,9 @@ SHELL_ACTIONS = """  act: open_app(name)  [standard, settles later]
   act: read_mind_view(region?)  [safe, settles on return]
        Read the text on Mind View from its pixels.
          region?: string - x,y,w,h
+  act: files_look(path)  [standard, settles on return]
+       Names and previews from a folder, or the start of one file.
+         path: string - the path
   act: approvals_test_state()  [safe, settles on return]
        Whether a test run has turned the person's approval cards off.
   act: send_message(text)  [standard, settles later]
@@ -751,6 +754,10 @@ if argv[:1] == ["act"]:
         # survive. `poll_fails` refuses the next few polls; `poll_hang` makes every poll outlast
         # whatever the bridge gives it. Both are what the live failure looked like from here.
         state["polls"] = state.get("polls", 0) + 1
+        # The person pressed Stop: the shell knows the agent's token no more, and refuses every act that carries it.
+        if state.get("stopped_after", 1 << 30) < state["polls"] <= state.get("back_after", 1 << 30):
+            save(state)
+            die("shell.app.act refused: MIND: this agent token is not one the shell has given a live agent. Nothing was run.")
         if state.get("poll_fails", 0) > 0:
             state["poll_fails"] -= 1
             save(state)
@@ -761,7 +768,7 @@ if argv[:1] == ["act"]:
         answer = state.get("answer", "pending")
         if rid in state.get("spent", []):
             answer = "consumed"
-        envelope({"request_id": rid, "status": answer})
+        envelope(dict({"request_id": rid, "status": answer}, **({"withdrawn": True} if state.get("withdrawn") else {})))
         raise SystemExit(0)
 
     if target == "shell" and action == "consume_approval":
@@ -1931,6 +1938,12 @@ with tempfile.TemporaryDirectory() as d:
     text, is_error = module.run_tool(module.BY_NAME["web_type"], {"ref": 1, "text": "what I read"})
     check("after os_act shell read_mind_view it is, naming the read",
           text.startswith("REFUSED") and "shell.read_mind_view" in text, text)
+    module, state = case(tmp, "taint-files-look", mode="auto", machine_ceiling="dangerous", ceiling=None)
+    text, is_error = act(module, "shell", "files_look", {"path": "~/bills"})
+    check("files_look can answer", not is_error and not text.startswith("REFUSED"), text)
+    text, is_error = module.run_tool(module.BY_NAME["web_type"], {"ref": 1, "text": "what I read"})
+    check("files_look marks the conversation before a web write",
+          text.startswith("REFUSED") and "shell.files_look" in text, text)
     # The one flag of the approvals-off test mode has an action of its own so that a test run can
     # read it without describing the shell: it holds nothing of the person's, so it never taints.
     module, state = case(tmp, "taint-approvals-test-state", mode="auto", machine_ceiling="dangerous",
@@ -2594,6 +2607,32 @@ with tempfile.TemporaryDirectory() as d:
           text.startswith("REFUSED") and "stopped answering" in text and "never replied" in text
           and "away from the keyboard" not in text, text)
     check("with the reason on stderr", poll_failures(noise), noise or "(nothing was logged)")
+
+    # 21b. The person pressed Stop while the card was up. The shell takes the card away and knows the agent's token no more; the
+    # bridge must not sit out the rest of the wait, because the mind answers nobody until this call is over.
+    module, state = case(tmp, "stopped-while-asking", answer="pending", stopped_after=2, wait=8)
+    started = time.monotonic()
+    text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})
+    elapsed = time.monotonic() - started
+    s = read(state)
+    check("a stopped agent does not wait for its card (%.1fs of 8s)" % elapsed, elapsed < 4, elapsed)
+    check("nothing runs for it", not s.get("acted") and not s.get("spent"), s)
+    check("and it is told that it was stopped, not that nobody answered or that the desktop is gone",
+          text.startswith("REFUSED") and "was stopped" in text and "did not answer" not in text
+          and "stopped answering" not in text, text)
+    check("and each refused poll is on stderr", len(poll_failures(noise)) == 2, noise)
+    # The token still good (a stop typed in the chat), the card taken back.
+    module, state = case(tmp, "card-taken-back", answer="expired", withdrawn=True)
+    text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})
+    check("a card taken back is not told as a person who was away",
+          text.startswith("REFUSED") and "taken back" in text and "did not answer" not in text and "away" not in text, text)
+    # The shell says the same of a harness it lost sight of for a moment: once is not believed, the card is still up.
+    module, state = case(tmp, "lost-for-a-moment", answer="granted", stopped_after=0, back_after=1)
+    text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})
+    s = read(state)
+    check("one such refusal does not throw a card away", not is_error and s.get("spent") == ["appr-1"], (text, s))
+    check("the words it goes by are the shell's own", module.NO_LIVE_AGENT in
+          (HERE.parent.parent / "crates/yantrik-surface/src/call.rs").read_text(encoding="utf-8"), module.NO_LIVE_AGENT)
 
     # The person can see what the mind is doing: one raise per change of app, never per action,
     # never for the shell, and never in the way of the action it follows.
@@ -4169,7 +4208,7 @@ with tempfile.TemporaryDirectory() as d:
     said = module.carries_private("shell", "agent_run", True, {"args": sealed_args})
     check("the refusal of a command names the files actions, by the one sentence", module.FILES_DOOR in said, said)
     check("the sentence names the actions a mind can call",
-          all(n in module.FILES_DOOR for n in ("files_new_folder", "files_new_file", "files_rename", "files_list", "files_go")), module.FILES_DOOR)
+          all(n in module.FILES_DOOR for n in ("files_new_folder", "files_new_file", "files_rename", "files_look", "files_list", "files_go")), module.FILES_DOOR)
     check("the card for a command does not say it: that is for the mind, not the person",
           module.FILES_DOOR not in module.private_card_line("shell", "agent_run", {"args": sealed_args}, "Runs a command."), None)
     check("the refusal of a web address does not say it",

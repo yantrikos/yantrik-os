@@ -56,15 +56,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             )
             .risk("safe")
             .arg(Param::text("read").describe("What was read, by the tool's name: os_describe, shell.read_screen")),
-            move |args| {
-                Ok(match callers_conversation()? {
-                    Caller::Lens(harness) => {
-                        let read = args["read"].as_str().unwrap_or_default();
-                        answer(&harness, &taint_scope::mark(&harness, read))
-                    }
-                    Caller::Own(why) => crate::conversation_allow::own_answer(why, args["read"].as_str()),
-                })
-            },
+            move |args| mark_read(args["read"].as_str()),
         )
 }
 
@@ -76,6 +68,14 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
         "begun": scope.begun.as_str(),
         "read": scope.read,
         "conversation_allowed": crate::conversation_allow::caller_allowed(),
+    })
+}
+
+/// Also called directly by actions which return private contents, while the caller is in scope.
+pub(crate) fn mark_read(read: Option<&str>) -> Result<serde_json::Value, String> {
+    Ok(match callers_conversation()? {
+        Caller::Lens(harness) => answer(&harness, &taint_scope::mark(&harness, read.unwrap_or_default())),
+        Caller::Own(why) => crate::conversation_allow::own_answer(why, read),
     })
 }
 
