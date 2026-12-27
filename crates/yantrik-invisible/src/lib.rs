@@ -15,7 +15,7 @@
 mod lookalike;
 mod tables;
 
-pub use lookalike::{mixes_lookalikes, skeleton_char};
+pub use lookalike::mixes_lookalikes;
 
 /// Whether `c` is drawn as nothing (or as a blank), or reorders its neighbours.
 pub fn is_invisible(c: char) -> bool {

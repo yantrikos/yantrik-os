@@ -15,8 +15,8 @@ const MOST_UNSEEN: usize = 10;
 
 /// Words to search for: trimmed, one line, 1 to 300 characters, nothing hidden in them (a heart, or
 /// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: what can be
-/// written in several ways that look the same is written in one first (white space of any kind and length is
-/// one space, an accent and its letter are one character), so the card and the search read the same.
+/// written in several ways that look the same is written in one first ([`in_one_way`]), so the card and the
+/// search read the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words(String);
 
@@ -30,12 +30,12 @@ impl Words {
         if said.chars().any(|c| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
             return Err("The words have a line break in them; they must be one line.".to_string());
         }
-        let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect();
+        let said = in_one_way(said);
         if hides_in_text(&said) || unseen(&said) > MOST_UNSEEN {
             return Err("The words have a control character, a hidden one or a direction mark in them, which is not sent.".to_string());
         }
         if mixes_lookalikes(&said) {
-            return Err("A word mixes letters of two alphabets that look the same, so the card could not show what is sent. Write it in one.".to_string());
+            return Err("A word mixes Latin letters with others that can look the same, so the card could not show what is sent. Write it in one alphabet.".to_string());
         }
         if said.chars().count() > MOST {
             return Err(format!("The words are longer than {MOST} characters."));
@@ -48,6 +48,29 @@ impl Words {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// `said` with one spelling for what is drawn the same: the form NFKC (an accent and its letter, a ligature, a full-width
+/// letter, a Roman numeral), one kind of dash, quote, slash, colon and star, and one space for white space of any kind and
+/// length.
+fn in_one_way(said: &str) -> String {
+    let said: String = said.nfkc().map(plain_mark).collect();
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn plain_mark(c: char) -> char {
+    match c {
+        '\u{2010}'..='\u{2015}' | '\u{2043}' | '\u{2212}' => '-',
+        '\u{2018}' | '\u{2019}' | '\u{201b}' | '\u{2b9}' | '\u{2bb}'..='\u{2bd}' | '\u{2c8}' | '\u{2032}' | '\u{a78c}' => '\'',
+        '\u{201a}' => ',',
+        '\u{201c}'..='\u{201f}' => '"',
+        '\u{2044}' | '\u{2215}' => '/',
+        '\u{2d0}' | '\u{2236}' | '\u{a789}' => ':',
+        '\u{2217}' => '*',
+        '\u{1c0}' | '\u{2223}' => '|',
+        '\u{1c3}' => '!',
+        c => c,
     }
 }
 

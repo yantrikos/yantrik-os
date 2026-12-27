@@ -121,10 +121,26 @@ fn a_bang_behind_a_quote_a_bracket_or_in_full_width_is_a_bang() {
 
 #[test]
 fn what_looks_the_same_is_sent_the_same() {
-    // One to four spaces between words, or an accent written in two ways, carried what the card could not show.
-    assert_eq!(Words::new("birds   on \t the\u{a0}\u{a0}water").unwrap().as_str(), "birds on the water");
-    assert_eq!(Words::new("cafe\u{301}").unwrap().as_str(), "caf\u{e9}");
-    let said = Words::new("which birds sleep on the w\u{430}ter").unwrap_err();
-    assert!(said.contains("two alphabets"), "{said}");
+    // Spaces between words, an accent written in two ways, another dash or quote: each carried what the card could not show.
+    for (said, sent) in [
+        ("birds   on \t the\u{a0}\u{a0}water", "birds on the water"),
+        ("cafe\u{301}", "caf\u{e9}"),
+        ("b\u{2170}rds \u{217c}ike", "birds like"),
+        ("\u{ff42}irds \u{fb01}sh", "birds fish"),
+        ("what\u{2019}s a mid\u{2011}air \u{201c}stall\u{201d}", "what's a mid-air \"stall\""),
+        ("1\u{2236}2 a\u{2215}b \u{2024}", "1:2 a/b ."),
+        ("5 \u{b5}m", "5 \u{3bc}m"),
+    ] {
+        assert_eq!(Words::new(said).unwrap().as_str(), sent);
+    }
+    // No letter of the review's question can be changed for one that passes for it.
+    for bad in ["which birds sleep on the w\u{430}ter", "bird\u{455}", "bi\u{307}rds", "the \u{570}ouse", "sin\u{261}", "\u{1d0f}n", "s\u{3163}eep"] {
+        let said = Words::new(bad).unwrap_err();
+        assert!(said.contains("one alphabet"), "{bad}: {said}");
+    }
+    // Written in another way, a bang is still one, and a filler nobody sees is still hidden.
+    for bad in ["\u{203c}w Dallas", "Dallas \u{1c3}w", "a\u{3164}b", "a\u{ffa0}b"] {
+        assert!(Words::new(bad).is_err(), "{bad}");
+    }
     assert!(Words::new("\u{41f}\u{443}\u{442}\u{438}\u{43d} news TGF\u{3b2}").is_ok());
 }
