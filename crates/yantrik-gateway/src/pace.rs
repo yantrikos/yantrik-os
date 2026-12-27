@@ -181,6 +181,7 @@ impl Gateway {
     /// What the account's first answer says of its tokens is kept for the next call's wait; a 429
     /// drops it, and doubts the account when its own count had let the call go.
     pub(crate) fn hear_account(&self, target: &Target, reply: &Reply, call: &Call) {
+        self.learn_day(target, &reply.observed);
         let key = format!("{}/{}", target.account, target.model);
         match reply.status {
             429 if call.paced.as_ref().is_some_and(|p| p.decided == Decided::Account.as_str()) => {

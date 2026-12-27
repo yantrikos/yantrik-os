@@ -529,6 +529,8 @@ impl Gateway {
         }
         // What the companion started by itself is not sent to an account kept for what is asked.
         call.asked = crate::asked::mark(req).map(str::to_string);
+        // An account that said its day is a small one is held back from the companion's own calls.
+        target.tight = target.tight || self.learned_tight(&target);
         call.class = Some(self.holds.now.class_of(&grant.harness, grant.harness == crate::asked::COMPANION, call.asked.is_some()).as_str().into());
         if let Some(refusal) = crate::asked::kept_for_asked(grant, call.asked.as_deref(), &target)
             .or_else(|| crate::asked::held_for_asked(grant, call.asked.as_deref(), &target, &self.holds))

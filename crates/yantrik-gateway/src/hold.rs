@@ -41,6 +41,8 @@ pub struct Holds {
     pub cuts: crate::quiet::Cuts,
     /// Ownership of prior thinking lives only as long as this gateway.
     pub(crate) history: Arc<crate::history::History>,
+    /// What the accounts' own answers taught about their day ([`crate::learned`]).
+    pub learned: Arc<crate::learned::Learned>,
 }
 
 impl Default for Holds {
@@ -55,12 +57,18 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default() }
+        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default(), learned: Arc::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.
     pub fn with_state(path: std::path::PathBuf) -> Holds {
         Holds { now: crate::now::shared(), ..Holds::with_budget(Arc::new(crate::health::RealClock::new()), crate::budget::Budget::at(path)) }
+    }
+
+    /// These holds, with what the accounts taught kept in the file at `path` across a restart.
+    pub fn with_learned(mut self, path: std::path::PathBuf) -> Holds {
+        self.learned = Arc::new(crate::learned::Learned::with_state(path));
+        self
     }
 
     /// These holds, with the spent-quota cards held for `cards`' bound.
