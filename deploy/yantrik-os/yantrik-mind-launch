@@ -37,12 +37,15 @@ The person is the machine's one account in the human uid range with a login shel
 /etc/passwd, which every account can read. With none, or more than one, the Mind is told no name
 rather than a guess. A value in the settings file always wins over either default.
 """
+import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -147,12 +150,56 @@ BACKGROUND_OFF = {
 # What only the engine does, and only for a person who wrote these lines into the settings themselves.
 ONLY_THE_ENGINE = (
     ("YM_TELEGRAM_TOKEN", "it has a Telegram line of its own"),
+    ("YM_EMAIL", "it has a mail account of its own"),
+    ("YM_GITHUB_TOKEN", "it has a GitHub account of its own"),
     ("YM_HA_URL", "it is connected to Home Assistant"),
-    ("IMMICH_USER_API_KEY", "it is connected to Immich"),
+    ("YM_IMMICH_URL", "it is connected to Immich"),
+    ("IMMICH_SERVER", "it is connected to Immich"),
 )
-# The desktop's own model accounts, by the hand-over (#673). The front knows no other way to a model.
+# The desktop's own model accounts, by the hand-over (#673). The front knows no other way to a model, and with none at all
+# it says so when it attaches, and the desktop gives it one.
 DESKTOPS_MODEL = "yantrik-gateway:"
-OWN_MODEL = re.compile(r"^(?:[A-Z]+_API_KEY|OLLAMA_CLOUD_KEY|YM_LOCAL_OLLAMA_URL)$")
+# A line that names or opens a model of its own: any provider's key, a pool, a role, a model in the house.
+OWN_MODEL = re.compile(r"^(?:(?!YM_GATEWAY_)[A-Z0-9_]+_KEY|YM_(?:BRAIN|ROLE|MODEL|LOCAL)[A-Z0-9_]*)$")
+DESKTOPS_SERVER = "yantrik-os"
+OPEN_TASK = ("pending", "inprogress", "in_progress", "blocked")
+
+
+def added_servers(path):
+    """Whether the Mind's `mcp.json` names a server beside the desktop's own. A file that is not there names none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            servers = json.load(f)["mcpServers"]
+        return any(name != DESKTOPS_SERVER for name in servers)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def owes_something(path, now=None):
+    """Whether the engine has a reminder still to give, or a goal still to report on. Only it can: behind the front they would
+    be marked as given and never seen. One that is more than a day late is not given by the engine either."""
+    if not os.path.exists(path):
+        return False
+    since = (time.time() if now is None else now) - 86_400
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path), uri=True, timeout=5)
+        try:
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "mind_horizon_jobs" in tables and db.execute(
+                    "SELECT 1 FROM mind_horizon_jobs WHERE status IN ('pending','running') LIMIT 1").fetchone():
+                return True
+            tasks = db.execute("SELECT payload FROM cognitive_nodes WHERE kind='task' AND tombstoned=0") if "cognitive_nodes" in tables else ()
+            for (payload,) in tasks:
+                task = json.loads(payload)
+                if str(task.get("status")).lower() in OPEN_TASK and (task.get("deadline") or 0) > since:
+                    return True
+            return False
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError, TypeError, AttributeError):
+        return True
 
 
 def needs_the_engine(env):
@@ -163,6 +210,10 @@ def needs_the_engine(env):
     brain = env.get("YM_PRIMARY_BRAIN", "").strip()
     if not brain.startswith(DESKTOPS_MODEL) and (brain or any(OWN_MODEL.match(k) and v.strip() for k, v in env.items())):
         return "it has a model of its own, not one of the desktop's accounts"
+    if env.get("YM_MCP_CONFIG") and added_servers(env["YM_MCP_CONFIG"]):
+        return "it has tools of its own in mcp.json"
+    if env.get("YM_DB") and owes_something(env["YM_DB"]):
+        return "it still has reminders to give or goals to report on"
     return ""
 
 

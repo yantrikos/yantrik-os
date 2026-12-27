@@ -1252,6 +1252,7 @@ class HowItCameToBe(Rig):
         with mock.patch.object(yantrik_mind, "refuse_unless_the_mind", lambda: None),                 mock.patch.object(yantrik_mind, "Harness") as harness:
             yantrik_mind.main([])
         self.assertIs(harness.call_args.kwargs["handover_context"], True)
+        self.assertEqual(harness.call_args.kwargs["needs_model"].__name__, "has_none")
 
     def test_the_desktops_line_begins_as_this_front_expects(self):
         root = os.path.join(os.path.dirname(support.__file__), "..", "..", "crates", "yantrik-ui", "src", "now_line.rs")

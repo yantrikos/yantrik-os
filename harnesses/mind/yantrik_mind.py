@@ -257,6 +257,10 @@ class FrontConfig:
                                 "models\" on its row again.")
         self.base_url, self.api_key, self.model = url, key, (model.strip() or "picked")
 
+    def has_none(self) -> bool:
+        """Whether no model was ever chosen for this Mind. One that is there and wrong is the person's to look at."""
+        return not read_settings(self.settings_path, ("YM_PRIMARY_BRAIN",)).get("YM_PRIMARY_BRAIN", "").strip()
+
 
 class MindFront(PlainLoop):
     """The Mind's loop: the shared plain loop, the Mind's prompt, and nothing hooked in."""
@@ -373,7 +377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = FrontConfig()
     mind = handler(config, log=journal(lambda: config.secrets))
     harness = Harness(id="mind", name="Yantrik Mind", handler=mind,
-                      detail=DETAIL, tools=True, memory=True, handover_context=True)
+                      detail=DETAIL, tools=True, memory=True, handover_context=True, needs_model=config.has_none)
     print("Yantrik Mind front: attaching as mind", file=sys.stderr)
     try:
         harness.run()

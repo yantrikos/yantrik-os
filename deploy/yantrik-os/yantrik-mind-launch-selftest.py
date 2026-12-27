@@ -3,8 +3,10 @@
 the Mind when the settings leave them out, and the two keys only the unit may set. Run: python3 deploy/yantrik-os/yantrik-mind-launch-selftest.py"""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -153,7 +155,8 @@ class Front(unittest.TestCase):
         self.assertEqual(self.choice({"YANTRIK_MIND_FRONT": "engine"}), ("engine", ""))
 
     def test_a_mind_set_up_for_what_the_front_does_not_do_stays_as_it_is(self):
-        for line in ({"YM_TELEGRAM_TOKEN": "s3cret"}, {"YM_HA_URL": "http://s3cret"}, {"IMMICH_USER_API_KEY": "s3cret"}):
+        for line in ({"YM_TELEGRAM_TOKEN": "s3cret"}, {"YM_HA_URL": "http://s3cret"}, {"YM_IMMICH_URL": "http://s3cret"},
+                     {"YM_EMAIL": "s3cret@example.org"}, {"YM_GITHUB_TOKEN": "s3cret"}):
             chosen, said = self.choice({**self.HANDED, **line})
             self.assertEqual(chosen, "engine", line)
             self.assertNotIn("s3cret", said)
@@ -163,12 +166,60 @@ class Front(unittest.TestCase):
 
     def test_a_mind_with_a_model_of_its_own_keeps_it(self):
         for env in ({"YM_PRIMARY_BRAIN": "ollama-cloud:kimi-k3"}, {"ANTHROPIC_API_KEY": "s3cret"}, {"OLLAMA_CLOUD_KEY": "s3cret"},
-                    {"YM_LOCAL_OLLAMA_URL": "http://box:11434"}):
+                    {"YM_LOCAL_OLLAMA_URL": "http://box:11434"}, {"NANOGPT_KEY": "s3cret"}, {"OPEN_ROUTER_KEY": "s3cret"},
+                    {"YM_BRAIN_POOL": "a,b"}, {"YM_ROLE_CHAT": "x:y"}):
             chosen, said = self.choice(env)
             self.assertEqual(chosen, "engine", env)
             self.assertNotIn("s3cret", said)
         # An old key left in the file, and the desktop's account picked since: the front has its model.
         self.assertEqual(self.choice({**self.HANDED, "ANTHROPIC_API_KEY": "k"}), ("plain", ""))
+
+    def test_a_mind_with_tools_of_its_own_keeps_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mcp.json")
+            env = {**self.HANDED, "YM_MCP_CONFIG": path}
+            self.assertEqual(self.choice(env)[0], "plain", "no such file")
+            for text, chosen in (('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp"}}}', "plain"),
+                                 ('{"mcpServers": {}}', "plain"),
+                                 ('{"mcpServers": {"yantrik-os": {}, "weather": {}}}', "engine"),
+                                 ("{", "engine"), ("[]", "engine"), ('{"mcpServers": 7}', "engine")):
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual(self.choice(env)[0], chosen, text)
+
+    def test_reminders_still_to_be_given_keep_the_engine(self):
+        now = time.time()
+
+        def choice(*tasks, job=None, broken=False):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "mind.db")
+                db = sqlite3.connect(path)
+                db.execute("CREATE TABLE cognitive_nodes (kind TEXT, payload TEXT, tombstoned INTEGER)")
+                db.execute("CREATE TABLE mind_horizon_jobs (goal_id TEXT, status TEXT)")
+                db.execute("INSERT INTO cognitive_nodes VALUES ('belief', 'not looked at', 0)")
+                for status, deadline, gone in tasks:
+                    db.execute("INSERT INTO cognitive_nodes VALUES ('task', ?, ?)",
+                               (json.dumps({"description": "s3cret", "status": status, "deadline": deadline}), gone))
+                if job:
+                    db.execute("INSERT INTO mind_horizon_jobs VALUES ('g', ?)", (job,))
+                db.commit(); db.close()
+                if broken:
+                    with open(path, "wb") as f:
+                        f.write(b"no database at all" * 99)
+                chosen, said = self.choice({**self.HANDED, "YM_DB": path})
+                self.assertNotIn("s3cret", said)
+                return chosen
+
+        self.assertEqual(self.choice({**self.HANDED, "YM_DB": "/nonexistent/mind.db"})[0], "plain", "a new machine")
+        self.assertEqual(choice(), "plain")
+        for status in ("Pending", "InProgress", "Blocked", "pending"):
+            self.assertEqual(choice((status, now + 3600, 0)), "engine", status)
+        self.assertEqual(choice(("Pending", now - 3600, 0)), "engine", "due while the machine was off: still given")
+        self.assertEqual(choice(("Pending", now - 90_000, 0)), "plain", "older than the engine gives")
+        self.assertEqual(choice(("Pending", None, 0)), "plain", "a task with no time rings for nobody")
+        self.assertEqual(choice(("Completed", now + 3600, 0), ("Cancelled", now + 3600, 0), ("Pending", now + 3600, 1)), "plain")
+        self.assertEqual((choice(job="pending"), choice(job="failed")), ("engine", "plain"))
+        self.assertEqual(choice(broken=True), "engine", "what cannot be read may hold one")
 
     def test_a_value_that_is_neither_is_said_and_changes_nothing(self):
         self.assertEqual(self.choice({"YANTRIK_MIND_FRONT": "plian"})[0], "plain")

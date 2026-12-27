@@ -37,7 +37,9 @@ and reminders down or runs the unit into systemd's start limit.
 `YANTRIK_MIND_FRONT=engine` in the Mind's own settings (or a drop-in of the unit) goes back to the
 engine answering by itself; `plain` asks for the front whatever else is set. With neither, a Mind
 that somebody set up for what the front does not do stays with the engine, and the journal says
-why: a Telegram line, Home Assistant, Immich, or a model that is not one of the desktop's accounts.
+why: a Telegram line, a mail or GitHub account of its own, Home Assistant, Immich, a model that is
+not one of the desktop's accounts, another server in `mcp.json`, or a reminder or goal the engine
+still owes (it alone can deliver those; the choice is made again at each start).
 
 - **Voice**: `voice.txt`, only what this version does (design ARCH9, section 7), then the shared
   everyday and files lines, then how to use memory. The prompt is the same bytes every turn; the
