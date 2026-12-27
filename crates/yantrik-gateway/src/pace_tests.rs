@@ -300,6 +300,7 @@ fn a_refusal_drops_the_account_s_count_and_a_doubted_account_is_on_the_ledger_fo
 struct Metered {
     inner: Fake,
     refill: Refill,
+    paused: Arc<AtomicBool>,
 }
 
 impl Accounts for Metered {
@@ -310,7 +311,7 @@ impl Accounts for Metered {
         self.inner.target(account, model)
     }
     fn private_mode(&self) -> bool {
-        self.inner.private_mode()
+        self.paused.load(Ordering::SeqCst)
     }
     fn room(&self, _account: &str, _model: &str) -> Room {
         Room { per_minute: Some(LIMIT), refill: self.refill, ..Room::default() }
@@ -361,7 +362,7 @@ fn rig(headers: bool, refill: Refill) -> Rig {
     let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), waits: Mutex::default(), sent: Mutex::default() });
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill }),
+        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default() }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -545,4 +546,40 @@ fn a_call_that_never_finds_room_goes_when_its_time_is_used_up() {
     ask(&r, 100);
     let (_, row) = ask(&r, 100);
     assert!(row.paced.is_some_and(|p| p.left.is_some()), "the account's count is still read");
+}
+
+/// Stop pressed, or everything paused, while a call waits: it was never sent, so the person's next question does
+/// not wait for its tokens (the review: 39.6 s in place of 11.5).
+#[test]
+fn a_call_that_ends_in_its_wait_is_not_counted() {
+    struct Ends {
+        account: Arc<Account>,
+        by: Box<dyn Fn() + Send + Sync>,
+    }
+    impl Upstream for Ends {
+        fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+            self.account.chat(base_url, key, body)
+        }
+        fn wait(&self, d: Duration) {
+            self.account.wait(d);
+            (self.by)();
+        }
+    }
+    let paused = Arc::new(AtomicBool::new(false));
+    let flag = paused.clone();
+    let stop: Box<dyn Fn() + Send + Sync> = Box::new(|| crate::interrupt::cancel_handle().expect("a call that can be stopped")());
+    let pause: Box<dyn Fn() + Send + Sync> = Box::new(move || flag.store(true, Ordering::SeqCst));
+    for (what, by, expected) in [("stopped", stop, Some(409)), ("paused", pause, None)] {
+        let r = rig(true, Refill::Steady);
+        ask(&r, 2_953);
+        ask(&r, 3_063);
+        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: paused.clone() });
+        let r = Rig { g: Gateway { accounts, upstream: Arc::new(Ends { account: r.up.clone(), by }), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+        let (_client, server) = crate::interrupt_tests::pair();
+        let _scope = r.g.register_call(&server).unwrap();
+        let (status, row) = ask(&r, 3_749);
+        assert!(status >= 400 && expected.is_none_or(|e| e == status), "{what}: {status} {row:?}");
+        assert_eq!(r.up.sent.lock().unwrap().len(), 2, "{what}: nothing was sent");
+        assert_eq!((r.g.holds.sent(KEY, row.rid), r.g.holds.requests_last_minute(KEY)), (None, 2), "{what}: nor counted");
+    }
 }

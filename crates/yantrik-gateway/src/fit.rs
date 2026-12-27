@@ -255,16 +255,15 @@ impl Gateway {
                 return Err(refusal);
             }
         }
-        self.holds.note_request(&key);
         if let Some(per_minute) = room.per_minute {
             if tokens > per_minute {
                 // A call larger than a whole minute never fits one: it is sent, not waited for.
                 self.holds.spend(&key, call.rid, tokens);
-            } else if self.room_in_the_minute(&key, target, tokens, per_minute, room.refill == Refill::Steady, call) {
-                // After a wait the call is routed again, as every resend is.
-                self.resolve_again(grant, asked, target)?;
+            } else {
+                self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?;
             }
         }
+        self.holds.note_request(&key);
         // The answer length fitted to the day and the context, and the call counted against the day.
         self.day_fit(grant, target, body, tokens, call);
         Self::encode(body)

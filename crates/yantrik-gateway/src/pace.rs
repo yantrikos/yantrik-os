@@ -23,9 +23,11 @@ use yantrik_ml::provider::pool::headers::Observed;
 
 use crate::hold::Holds;
 use crate::log::{Call, Paced};
-use crate::policy::Target;
+use crate::policy::{Refusal, Target};
 use crate::server::Gateway;
+use crate::tokens::Grant;
 use crate::upstream::Reply;
+use crate::wait::Sat;
 
 /// The longest reset an answer may name and be believed.
 const LONGEST_RESET: Duration = Duration::from_secs(600);
@@ -194,25 +196,35 @@ impl Holds {
 }
 
 impl Gateway {
-    /// Call `call` of `need` tokens gets its room in the minute of `key`: it waits, looks again, and is
-    /// counted in the step that finds the room. When the budget of one call ([`crate::wait::BUDGET`]) is
-    /// used up, or a wait would pass it, the call is counted and goes as it is. `true` when it waited.
-    pub(crate) fn room_in_the_minute(&self, key: &str, target: &Target, need: u64, per_minute: u64, steady: bool, call: &mut Call) -> bool {
+    /// Call `call` of `need` tokens gets its room in the minute of `key`: it waits, is routed again as every
+    /// resend is, looks again, and is counted in the step that finds the room. When the budget of one call
+    /// ([`crate::wait::BUDGET`]) is used up, or a wait would pass it, the call is counted and goes as it is. One
+    /// that is stopped meanwhile, or whose account changed, was never sent and is not counted.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn room_in_the_minute(&self, grant: &Grant, asked: &str, target: &Target, key: &str, need: u64, per_minute: u64, steady: bool, call: &mut Call) -> Result<(), Refusal> {
         let mut waited = Duration::ZERO;
+        let mut left = None;
         loop {
             let pace = self.holds.take(key, call.rid, need, per_minute, steady);
             tracing::info!(account = %target.account, wait_ms = pace.wait.as_millis() as u64, left = ?pace.left, decided = pace.decided.as_str(), "a call's wait for room in the minute");
-            // The row keeps the reckoning the call last waited by; one that never waited, the first.
-            if waited.is_zero() || !pace.wait.is_zero() {
-                call.paced = Some(Paced { decided: pace.decided.as_str().into(), left: pace.left });
+            // What was left when the call came, and the reckoning that let it go.
+            if waited.is_zero() {
+                left = pace.left;
             }
+            call.paced = Some(Paced { decided: pace.decided.as_str().into(), left });
             if pace.wait.is_zero() {
-                return !waited.is_zero();
+                return Ok(());
             }
-            if !self.sit_out_minute(pace.wait, &mut waited, call) {
-                call.paced = Some(Paced { decided: Decided::Budget.as_str().into(), left: pace.left });
-                self.holds.spend(key, call.rid, need);
-                return !waited.is_zero();
+            match self.sit_out_minute(pace.wait, &mut waited, call) {
+                Sat::Out => {
+                    self.resolve_again(grant, asked, target)?;
+                }
+                Sat::Stopped => return Err(crate::wait::stopped()),
+                Sat::NoTime => {
+                    call.paced = Some(Paced { decided: Decided::Budget.as_str().into(), left });
+                    self.holds.spend(key, call.rid, need);
+                    return Ok(());
+                }
             }
         }
     }
