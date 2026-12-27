@@ -59,7 +59,7 @@ fn vault_in_state(tag: &str, state: Vault) -> (Store, Connection) {
         Vault::Wrapped => adopt(DISK_PASSWORD, Some(disk_key(DISK_PASSWORD))),
         Vault::PassphraseChanged => {
             adopt(DISK_PASSWORD, Some(disk_key(DISK_PASSWORD)));
-            let changed = vault_unlock::run(&conn, VaultOp::Rewrap { old: DISK_PASSWORD.into(), new: "a passphrase of its own".into() });
+            let changed = run_vault_while(&conn, VaultOp::Rewrap { old: DISK_PASSWORD.into(), new: "a passphrase of its own".into() }, &|| false);
             assert!(matches!(changed.outcome, Some(Outcome::Protected)));
         }
         Vault::Replaced => adopt("a password on another machine", Some(disk_key("a password on another machine"))),
