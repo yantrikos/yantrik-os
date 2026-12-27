@@ -18,16 +18,26 @@ pub(super) fn needs_check(host: &Host, checked: &str) -> bool {
     changed(checked, active(host).as_ref().map(|e| e.id.as_str()))
 }
 
+fn wait_while(until: Instant, mut pending: impl FnMut() -> bool) {
+    while Instant::now() < until && pending() {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
 pub(super) fn current() -> Option<MindRows> {
     let host = harness::host()?;
     // Sharing and installation may have just started the normal handover. Wait on
     // this worker only, then use the very same decision as the shell's refresh.
     if crate::wire::settings::chosen_mind().is_empty() && crate::default_mind::which() == "mind" {
-        let until = Instant::now() + Duration::from_secs(12);
-        while crate::harness_install::running("mind") && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(150));
-        }
+        // An install can outlast the interval between choosing and sharing. Don't
+        // spend a second model request on a temporary Companion while it runs.
+        let until = Instant::now() + Duration::from_secs(45);
+        wait_while(until, crate::default_mind::setting_up);
         crate::default_mind::settle();
+        if crate::default_mind::proven() {
+            // The service may not have attached yet when its installation finishes.
+            wait_while(until, || !host.list().iter().any(|e| e.id == "mind" && e.takes_turns));
+        }
     }
     harness::restore_choice(host);
     let entry = active(host)?;
@@ -144,6 +154,17 @@ mod tests {
 
     fn passed(proof: &Proof) -> bool {
         matches!(proof, Proof::Passed { .. })
+    }
+
+    #[test]
+    fn setup_waits_for_the_worker_and_stops_at_the_deadline() {
+        let mut checks = 0;
+        wait_while(Instant::now() + Duration::from_secs(3), || {
+            checks += 1;
+            checks < 3
+        });
+        assert_eq!(checks, 3);
+        wait_while(Instant::now(), || panic!("no more waiting after timeout"));
     }
 
     #[test]

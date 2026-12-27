@@ -1,9 +1,9 @@
 //! The first run (design/experience-final-2026-10-10.md, "First run, minute by minute"), drawn
 //! from the production FirstRunScreen and the production chat, and driven with real key events:
 //!
-//! - Welcome: on the wallpaper, centred, with what Yantrik is for; focus starts on Make text bigger; Space makes the text bigger live (1.25, 1.5,
+//! - Welcome: on the wallpaper, centred, with what Yantrik is for; focus starts on Get started; Tab then Space makes the text bigger live (1.25, 1.5,
 //!   then back to normal); Tab reaches Read this to me, whose Enter speaks the screen's words;
-//!   Tab reaches Get started, whose Enter goes to "Who should do the thinking?".
+//!   Enter on Get started goes to "Who should do the thinking?".
 //!   A first boot the installer did not set up asks the person's name: one field, Enter goes on.
 //!   Escape is Back on every screen, never closing the first run.
 //! - Who thinks: what works without an account leads (found on the network, this computer, the
@@ -15,7 +15,7 @@
 //!   again; "Show every provider" opens the full list; Advanced needs only the address, and
 //!   Enter on it lists its models.
 //! - What your minds share: the sentence names the provider and is pre-checked; Space unchecks
-//!   it and the screen says what that means; choosing "For your other Minds, use your private model instead"
+//!   it and the screen says what that means; choosing "Use my private model instead"
 //!   shows the sentence unchecked.
 //! - Getting ready and Your minds: the companion's three rows, every one a check that runs, in
 //!   every state; Hermes's own install is said and read out.
@@ -190,8 +190,14 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     // 1. Welcome: on the wallpaper, centred, what Yantrik is for and what the next minutes do.
     render(w, width, height, &still("1-welcome"))?;
+    enter();
+    assert_eq!(ui.get_step(), 2, "Enter starts setup on the welcome screen");
+    assert_eq!(ui.get_scale_now(), 1.0);
+    key(w, slint::platform::Key::Escape.into());
+    assert_eq!(ui.get_step(), 1);
+    tab();
     space();
-    assert_eq!(ui.get_scale_now(), 1.25, "Make text bigger has focus first and applies live");
+    assert_eq!(ui.get_scale_now(), 1.25, "Tab reaches Make text bigger and it applies live");
     render(w, width, height, &still("1-welcome-bigger"))?;
     space();
     assert_eq!(ui.get_scale_now(), 1.5);
@@ -212,9 +218,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     assert_eq!(ui.get_named(), "Asha");
     key(w, slint::platform::Key::Escape.into());
     assert_eq!(ui.get_step(), 1, "Escape is Back, never closing the first run");
-    tab();
-    tab();
-    tab();
     enter();
     assert_eq!(ui.get_step(), 2, "Get started, by keyboard");
 
@@ -311,6 +314,12 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     // 3. What your minds share.
     ui.set_step(3);
+    let lane = ui.get_private_lane_words();
+    ui.set_private_lane_words("".into());
+    render(w, width, height, &still("3-without-private-model"))?;
+    ui.invoke_read();
+    assert!(!ui.get_spoken().contains("private model"));
+    ui.set_private_lane_words(lane);
     ui.set_show_shared(true);
     render(w, width, height, &still("3-share"))?;
     assert!(ui.get_share(), "pre-checked");
@@ -319,7 +328,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     render(w, width, height, &still("3-share-off"))?;
     space();
     assert!(ui.get_share());
-    // For your other Minds, use your private model instead: the sharing sentence shows unchecked.
+    // Use my private model instead: the sharing sentence shows unchecked.
     tab();
     tab();
     space();
@@ -398,8 +407,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui2.set_installer_chose(true);
     ui2.show()?;
     render(w, width, height, &still("1-welcome-installer-chose"))?;
-    tab();
-    tab();
     enter();
     assert_eq!(ui2.get_step(), 4, "Get started goes to the checks when the installer chose");
     assert_eq!(ui2.get_check_starts(), 1, "and starts them");
