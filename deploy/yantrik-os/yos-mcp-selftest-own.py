@@ -150,7 +150,7 @@ ANSWER = "Moved from 15:00 to 16:30\naccepted: True, settled: True\n{\"id\": \"e
 check("the state line is left out of a correction's answer", "state:" not in mcp.answer_of("calendar", "update_own_event", ANSWER) and "Therapy" not in mcp.answer_of("calendar", "update_own_event", ANSWER))
 check("and the result stays", mcp.answer_of("calendar", "update_own_event", ANSWER).startswith("Moved from 15:00 to 16:30\naccepted") and '{"id": "ev-1"}' in mcp.answer_of("calendar", "add_event", ANSWER))
 check("a make's answer too", "state:" not in mcp.answer_of("calendar", "add_event", ANSWER) and "more state" not in mcp.answer_of("calendar", "add_event", ANSWER))
-for app, action in [("calendar", "update_event"), ("calendar", "list_events"), ("notes", "add_event"), ("shell", "open_app")]:
+for app, action in [("calendar", "update_event"), ("calendar", "list_events"), ("notes", "add_event"), ("notes", "read_notes")]:
     check("%s.%s is answered as before" % (app, action), mcp.answer_of(app, action, ANSWER) == ANSWER)
 
 if FAILED:

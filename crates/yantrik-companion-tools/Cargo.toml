@@ -37,6 +37,8 @@ regex = { workspace = true }
 base64 = { workspace = true }
 # Pages as text, with the depth guard mail has.
 yantrik-email-text = { workspace = true }
+# Every page a mind reads: one checked fetch (#2049).
+yantrik-public-fetch = { workspace = true }
 serde_yaml = { workspace = true }
 tungstenite = { workspace = true }
 ureq = { workspace = true }
@@ -47,6 +49,10 @@ ureq = { workspace = true }
 test-support = []
 
 [dev-dependencies]
+# A test server on the loopback for the fetch tools' redirect tests.
+yantrik-public-fetch = { workspace = true, features = ["test-support"] }
+# The table that shows `place_of` refuses every range the old `forbidden_address` did.
+yantrik-address-place = { path = "../yantrik-address-place" }
 # An account home of a test's own (`account_home_for_tests`); never in a release build.
 yantrik-ipc-contracts = { workspace = true, features = ["test-seams"] }
 # The real dispatch behind a fake socket, for the test that `app_action` cannot reach an action
