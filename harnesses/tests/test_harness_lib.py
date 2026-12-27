@@ -825,6 +825,23 @@ class ConversationTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(self.desktop.closes_for(turn)), 1)
 
+    def test_a_stop_word_behind_the_desktops_own_stop_does_not_say_nothing_was_running(self):
+        handler = Waiting()
+        self.start(handler)
+        turn = self.desktop.ask("a long job")
+        self.assertTrue(handler.started.wait(3))
+        self.desktop.stop_agent(turn_id=turn)
+        self.desktop.wait_closed(turn)
+        stop = self.desktop.ask("/stop")
+        self.desktop.wait_closed(stop)
+        self.assertEqual(self.desktop.text(stop), "stopped.")
+
+    def test_a_stop_with_nothing_running_says_so(self):
+        self.start(Waiting())
+        stop = self.desktop.ask("/stop")
+        self.desktop.wait_closed(stop)
+        self.assertEqual(self.desktop.text(stop), "nothing was running.")
+
     def test_an_ended_conversation_lets_its_mind_go(self):
         minds = Minds()
         handler = yantrik_harness.PerConversation(minds.make)

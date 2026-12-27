@@ -129,6 +129,8 @@ RETRY_SECONDS = 5.0
 # What the person is told when they type while the mind is mid-answer. A message that arrives
 # during a turn is a turn too, and it is owed an answer — queueing it is how a chat app behaves
 # and here it leaves the desktop waiting on something nobody will ever close.
+# A "/stop" this many seconds after the desktop stopped the turn itself is that same stop.
+JUST_STOPPED = 10.0
 BUSY_REPLY = "still working on the previous request — ask again in a moment, or say /stop"
 
 
@@ -1028,6 +1030,8 @@ class Harness:
         self.session: Optional[str] = None
         self._resolved: Optional[str] = address
         self._open: Dict[int, Turn] = {}
+        # When the desktop last stopped a turn of a conversation: the "/stop" that comes behind it finds nothing open any more.
+        self._stopped_at: Dict[str, float] = {}
         # Questions a turn is waiting on (#25), by (turn id, request id): the answer, once it came.
         self._questions: Dict[Tuple[int, str], Dict[str, Any]] = {}
         self._asked = 0
@@ -1146,6 +1150,7 @@ class Harness:
         for turn in running:
             self._drop(turn)
         self._seen.discard(conversation)
+        self._stopped_at.pop(conversation, None)
         end = getattr(self.handler, "end", None)
         if end is None:
             return
@@ -1403,7 +1408,8 @@ class Harness:
             except Exception as exc:  # a mind that cannot be stopped must not break /stop
                 self.log("cancel raised: %s" % exc)
         if command == "/stop":
-            turn.emit("stopping." if running else "nothing was running.")
+            just = time.monotonic() - self._stopped_at.get(turn.conversation, -JUST_STOPPED) < JUST_STOPPED
+            turn.emit("stopping." if running else "stopped." if just else "nothing was running.")
         else:
             try:
                 reset = getattr(self.handler, "reset_conversation", None)
@@ -1608,6 +1614,7 @@ class Harness:
         if turn.dropped:
             return
         turn.dropped = True
+        self._stopped_at[turn.conversation] = time.monotonic()
         turn.cancelled.set()
         try:
             self.handler.cancel(turn)

@@ -765,7 +765,7 @@ if argv[:1] == ["act"]:
         answer = state.get("answer", "pending")
         if rid in state.get("spent", []):
             answer = "consumed"
-        envelope({"request_id": rid, "status": answer})
+        envelope(dict({"request_id": rid, "status": answer}, **({"withdrawn": True} if state.get("withdrawn") else {})))
         raise SystemExit(0)
 
     if target == "shell" and action == "consume_approval":
@@ -2612,6 +2612,11 @@ with tempfile.TemporaryDirectory() as d:
           text.startswith("REFUSED") and "was stopped" in text and "did not answer" not in text
           and "stopped answering" not in text, text)
     check("and each refused poll is on stderr", len(poll_failures(noise)) == 2, noise)
+    # The token still good (a stop typed in the chat), the card taken back.
+    module, state = case(tmp, "card-taken-back", answer="expired", withdrawn=True)
+    text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})
+    check("a card taken back is not told as a person who was away",
+          text.startswith("REFUSED") and "taken back" in text and "did not answer" not in text and "away" not in text, text)
     # The shell says the same of a harness it lost sight of for a moment: once is not believed, the card is still up.
     module, state = case(tmp, "lost-for-a-moment", answer="granted", stopped_after=0, back_after=1)
     text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})

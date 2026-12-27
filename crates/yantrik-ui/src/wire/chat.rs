@@ -453,6 +453,10 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
             if let (Some(why), Some(agent)) = (super::lens_queue::closes_questions(text), composer.agent.as_ref()) {
                 super::lens_queue::close_questions(agent, why);
                 super::lens_stop::before_command(agent, composer.turn_id);
+                // Stop means stop: what was queued behind the run is not sent when it ends, as with the button.
+                if let Some(ui) = ui_weak.upgrade() {
+                    super::lens_queue::take_back(&ui, agent);
+                }
             }
             dispatch(ui_weak, bridge, text, streams, false, crate::turn_source::typed());
         }
@@ -824,7 +828,8 @@ mod tests {
     fn a_command_that_ends_the_run_stops_it_as_the_button_does_before_the_mind_hears_it() {
         let send = SELF_SRC.split_once("lens_queue::Enter::Send => {").unwrap().1.split_once("lens_queue::Enter::Queue").unwrap().0;
         let ended = send.find("lens_stop::before_command(agent, composer.turn_id)").expect("the run is stopped");
-        assert!(send.find("closes_questions(text)").unwrap() < ended && ended < send.find("dispatch(").unwrap());
+        let queued = send.find("lens_queue::take_back(&ui, agent)").expect("what was queued is taken back");
+        assert!(send.find("closes_questions(text)").unwrap() < ended && ended < queued && queued < send.find("dispatch(").unwrap());
     }
 
     #[test]

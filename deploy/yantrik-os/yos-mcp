@@ -3220,6 +3220,11 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             "will not run it on a guess."
             % (app, action, silence, APPROVAL_POLL, APPROVAL_WAIT)), None
 
+    if status == "expired" and poll and poll.get("withdrawn"):
+        return False, (
+            "the person stopped this request while they were being asked about %s.%s, and the card was taken back. "
+            "Nothing was run. Do nothing more for this request." % (app, action)), None
+
     # `expired`, or still `pending` when the wait ran out. From the person's side these are the
     # same thing — they did not answer — and saying so is better than reporting a timeout that
     # sounds like a fault.
