@@ -4,10 +4,13 @@
 //! [`wire_again`]). The rule is `default_mind`'s and `default_mind_settle`'s.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::default_mind::{home, keep_record, load_record, proven_marker, read_record, record_path, which, MIND};
+use crate::default_mind_settle::Route;
+use crate::wire::provider_models::{Asked, KeyCheck};
 
 /// How long the Mind's wiring is tried, and how often: the front may attach before the engine has
 /// opened the memory socket the provider is posted to.
@@ -62,55 +65,57 @@ fn answering(routed: &yantrik_gateway::server::Routed) -> String {
     format!("{}/{}", routed.target.account, routed.target.model)
 }
 
-/// What the first request of the Mind a new person gets finds at the account that would answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fits {
-    Yes,
-    No,
-    /// The account was asked and did not answer.
-    NotKnown,
-}
-
-fn route_for_its_size(fits: Fits) -> crate::default_mind_settle::Route {
-    use crate::default_mind_settle::Route;
-    match fits {
-        Fits::Yes => Route::Takes,
-        Fits::No => Route::Refused { code: "pick_too_small".into(), message: String::new() },
-        Fits::NotKnown => Route::NotKnown,
-    }
-}
-
-/// A key somebody typed in says nothing of its plan, so an account on the internet whose limit is not known is asked with one
-/// token: a new person's Groq key took 8,000 a minute, and the Mind's first request was refused (27 December). Only for a Mind
-/// that is about to take over; what the account says is kept for a day (`gateway::windows`).
-fn room_for_the_mind(target: &yantrik_gateway::Target) -> Fits {
+/// Whether the account that would answer takes the first request of the Mind a new person gets. A key somebody typed in says
+/// nothing of its plan, so an account on the internet whose limit is not known is asked with the smallest request: a new
+/// person's Groq key took 8,000 a minute, and the Mind's first request was refused (27 December). What it says is kept for a day
+/// (`gateway::windows`).
+fn route_for_its_size(target: &yantrik_gateway::Target) -> Route {
     use crate::gateway::accounts::{learn_minute, room_of};
-    use crate::wire::provider_models::KeyCheck;
     let need = crate::harness_request::request_need(MIND);
-    let mut room = room_of(&target.account, &target.model);
-    if need > 0 && room.per_minute.is_none() && !target.local {
-        match asked(target) {
-            Some((KeyCheck::Works, None)) => {} // it answers and states no limit: nothing is held against it
-            Some((KeyCheck::Works, Some(minute))) => {
-                learn_minute(&target.account, &target.model, minute);
-                room.per_minute = Some(minute);
-            }
-            Some(_) => return Fits::NotKnown,
-            None => {} // not one of the saved providers (a subscription, a tier): it is known by other means
-        }
+    let room = room_of(&target.account, &target.model);
+    let said = (need > 0 && room.per_minute.is_none() && !target.local).then(|| ask(target)).flatten();
+    if let Some(minute) = said.as_ref().and_then(|s| s.as_ref().ok()).and_then(|a| a.minute) {
+        learn_minute(&target.account, &target.model, minute);
     }
-    if crate::harness_request::too_small(need, &room) { Fits::No } else { Fits::Yes }
+    judge(need, room, said)
 }
 
-/// The smallest request there is, to the account itself, and what its answer said it takes a minute.
-fn asked(target: &yantrik_gateway::Target) -> Option<(crate::wire::provider_models::KeyCheck, Option<u64>)> {
+/// The rule, over what is known of the account and what it said when it was asked (`None`: it was not; `Err`: its key could not
+/// be read).
+fn judge(need: u64, mut room: yantrik_gateway::Room, said: Option<Result<Asked, ()>>) -> Route {
+    let refused = |code: &str, message: &str| Route::Refused { code: code.into(), message: message.into() };
+    match said {
+        Some(Err(())) => return refused("key_missing", "its key could not be read"),
+        Some(Ok(Asked { check: KeyCheck::Refused, .. })) => return refused("key_refused", "its key was refused"),
+        Some(Ok(Asked { answered: false, .. })) => return refused(NOT_REACHED, "it could not be reached"),
+        // Any other answer is one, also "I do not take so small a request": what it states counts, and nothing else is held against it.
+        Some(Ok(Asked { minute, .. })) => room.per_minute = minute.or(room.per_minute),
+        None => {}
+    }
+    if crate::harness_request::too_small(need, &room) { refused("pick_too_small", "") } else { Route::Takes }
+}
+
+const NOT_REACHED: &str = "not_reached";
+
+/// Asked of the account itself, with its own key. `None`: not one of the saved providers (a subscription, a tier), whose limits
+/// are known by other means.
+fn ask(target: &yantrik_gateway::Target) -> Option<Result<Asked, ()>> {
     let account = crate::ai_accounts::accounts().into_iter().find(|a| a.id == target.account)?;
     let entry = crate::wire::settings::ProviderStore::load().entries.into_iter().find(|e| account.entry.as_deref() == Some(e.id.as_str()))?;
-    let key = match entry.resolve_key() {
-        Ok(key) => key.unwrap_or_default(),
-        Err(_) => return Some((crate::wire::provider_models::KeyCheck::Refused, None)), // no key to ask with now
-    };
-    Some(crate::wire::provider_models::check_key_and_minute(&account.base_url, &key, &target.model))
+    Some(entry.resolve_key().map_err(|_| ()).map(|key| {
+        crate::wire::provider_models::ask_account(&account.base_url, key.as_deref().unwrap_or_default(), &target.model)
+    }))
+}
+
+/// A laptop whose Wi-Fi joins after the unlock: looked at again a minute later, ten times at most in this run of the shell.
+fn look_again() {
+    static LEFT: AtomicU32 = AtomicU32::new(10);
+    if LEFT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+        let _ = std::thread::Builder::new().name("settle-mind-again".into()).spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            settle();
+        });
+    }
 }
 
 /// One look at a time: it reads the record and writes it back.
@@ -122,7 +127,7 @@ static SETTLING: Mutex<()> = Mutex::new(());
 /// the first run, after a change of sharing or of the picked model, and after the Mind's setup. It
 /// can wait on files and the gateway's routing, so never on the UI thread: [`settle_soon`].
 pub fn settle() {
-    use crate::default_mind_settle::{decide, decided_from_now_on, File, Route, Say, Seen};
+    use crate::default_mind_settle::{decide, decided_from_now_on, File, Say, Seen};
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
     let home = home();
     let path = record_path(&home);
@@ -158,11 +163,12 @@ pub fn settle() {
         takes_tools,
     };
     // The gateway holds the Mind to no size (`harness_request::held_need`), so the default looks here, before it takes over.
-    if let (true, Ok(r)) = (crate::default_mind_settle::about_to_answer(&seen), &routed) {
-        // Somebody who chose another mind is not handed over, so their account is not asked either.
-        let chosen = crate::wire::settings::chosen_mind();
-        let fits = if chosen.is_empty() || chosen == MIND { room_for_the_mind(&r.target) } else { Fits::NotKnown };
-        seen.route = route_for_its_size(fits);
+    // Not for somebody who chose a mind: nobody is handed over then, and their account is not asked.
+    if let (true, true, Ok(r)) = (crate::wire::settings::chosen_mind().is_empty(), crate::default_mind_settle::about_to_answer(&seen), &routed) {
+        seen.route = route_for_its_size(&r.target);
+        if matches!(&seen.route, Route::Refused { code, .. } if code == NOT_REACHED) {
+            look_again();
+        }
     }
     let verdict = decide(&seen);
     match &verdict.say {
@@ -182,5 +188,50 @@ pub fn settle() {
 pub fn settle_soon() {
     if let Err(e) = std::thread::Builder::new().name("settle-mind".into()).spawn(settle) {
         tracing::warn!(error = %e, "no thread to look at the default mind");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yantrik_gateway::Room;
+
+    fn said(check: KeyCheck, answered: bool, minute: Option<u64>) -> Option<Result<Asked, ()>> {
+        Some(Ok(Asked { check, answered, minute }))
+    }
+
+    #[test]
+    fn every_way_an_account_can_answer_the_question() {
+        let odd = || KeyCheck::Unconfirmed("The provider answered a test request with HTTP 400".into());
+        let minute = |n| Room { per_minute: Some(n), ..Room::default() };
+        for (room, answer, want, why) in [
+            (minute(8_000), None, Err("pick_too_small"), "known, and too little"),
+            (minute(30_000), None, Ok(()), "known, and enough"),
+            (Room::default(), None, Ok(()), "a subscription or a model at home: not asked, nothing held against it"),
+            (Room { context: Some(8_192), ..Room::default() }, None, Err("pick_too_small"), "a small window at home"),
+            (Room::default(), said(KeyCheck::Works, true, Some(8_000)), Err("pick_too_small"), "a free Groq key"),
+            (Room::default(), said(KeyCheck::Works, true, None), Ok(()), "it states no limit"),
+            (Room::default(), said(odd(), true, None), Ok(()), "it refuses only so small a request"),
+            (Room::default(), said(odd(), true, Some(500_000)), Ok(()), "the same, with its limit"),
+            (Room::default(), said(odd(), true, Some(8_000)), Err("pick_too_small"), "the same, and too little"),
+            (Room::default(), said(KeyCheck::Refused, true, None), Err("key_refused"), "the key is wrong"),
+            (Room::default(), said(odd(), false, None), Err(NOT_REACHED), "no connection"),
+            (Room::default(), Some(Err(())), Err("key_missing"), "the key cannot be read"),
+        ] {
+            let got = match judge(9_000, room, answer) {
+                Route::Takes => Ok(()),
+                Route::Refused { code, .. } => Err(code),
+                Route::NotKnown => Err("not known".to_string()),
+            };
+            assert_eq!(got, want.map_err(str::to_string), "{why}");
+        }
+    }
+
+    /// Each refusal is a sentence on the row, so an older one never stays there untrue.
+    #[test]
+    fn what_the_account_said_stands_on_the_row() {
+        let Route::Refused { code, message } = judge(9_000, Room::default(), said(KeyCheck::Refused, true, None)) else { panic!() };
+        let row = crate::default_mind_settle::why_not_answering(true, true, &Err((code, message))).unwrap();
+        assert_eq!(row, "Yantrik Mind is set up but your model does not answer: its key was refused");
     }
 }

@@ -718,7 +718,7 @@ fn adopt(entry: &ProviderStoreEntry) -> Result<(), String> {
     Ok(())
 }
 
-/// The smallest real answer from the account, with the model the person chose: a one-token call.
+/// The smallest real answer from the account, with the model the person chose.
 fn prove_answer(entry: &ProviderStoreEntry) -> Result<i32, String> {
     use crate::wire::provider_models::{check_key, KeyCheck};
     if entry.model.is_empty() {
