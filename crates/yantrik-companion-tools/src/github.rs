@@ -3,7 +3,10 @@
 //! Uses the public GitHub API (no auth required for public repos).
 //! Rate limit: 60 requests/hour unauthenticated, 5000/hour with token.
 
+use std::time::Duration;
+
 use serde_json::Value;
+use yantrik_public_fetch::Options;
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
 
 pub fn register(reg: &mut ToolRegistry, token: Option<&str>) {
@@ -13,33 +16,53 @@ pub fn register(reg: &mut ToolRegistry, token: Option<&str>) {
     reg.register(Box::new(GitHubProfileTool { token }));
 }
 
-/// Helper: make a GitHub API request.
+const API: &str = "https://api.github.com";
+
+/// The most of an answer that is read, and the time it may take.
+const API_MOST_BYTES: u64 = 4 * 1024 * 1024;
+const API_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Helper: make a GitHub API request. The host is fixed and the person's token goes with the
+/// request, so no redirect is followed: it could lead the token anywhere.
 fn github_api(endpoint: &str, token: &Option<String>) -> Result<Value, String> {
-    let url = if endpoint.starts_with("https://") {
-        endpoint.to_string()
-    } else {
-        format!("https://api.github.com{}", endpoint)
-    };
+    github_api_at(API, endpoint, token, &Options::new(API_TIMEOUT, 0))
+}
 
-    let mut req = ureq::get(&url)
-        .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", "yantrik-os/0.1");
-
-    if let Some(tok) = token {
-        req = req.set("Authorization", &format!("Bearer {}", tok));
+fn github_api_at(base: &str, endpoint: &str, token: &Option<String>, options: &Options) -> Result<Value, String> {
+    let bearer = token.as_ref().map(|tok| format!("Bearer {tok}"));
+    let mut headers = vec![("Accept", "application/vnd.github+json"), ("User-Agent", "yantrik-os/0.1")];
+    if let Some(bearer) = &bearer {
+        headers.push(("Authorization", bearer));
     }
-
-    let response = req.call().map_err(|e| format!("GitHub API error: {e}"))?;
-    let status = response.status();
-    if status == 404 {
-        return Err("GitHub user/repo not found".to_string());
+    let (status, body) = yantrik_public_fetch::text_with_status(&format!("{base}{endpoint}"), options, &headers, API_MOST_BYTES)
+        .map_err(|e| format!("GitHub API error: {e}"))?;
+    match status {
+        404 => return Err("GitHub user/repo not found".to_string()),
+        403 => return Err("GitHub API rate limit exceeded. Try again later or add a token.".to_string()),
+        s if !(200..300).contains(&s) => return Err(format!("GitHub API error: HTTP {s}")),
+        _ => {}
     }
-    if status == 403 {
-        return Err("GitHub API rate limit exceeded. Try again later or add a token.".to_string());
-    }
+    serde_json::from_str(&body).map_err(|e| format!("Failed to parse GitHub response: {e}"))
+}
 
-    response.into_json::<Value>()
-        .map_err(|e| format!("Failed to parse GitHub response: {e}"))
+/// A user or repository name as GitHub writes one: a name goes into the path of a request that
+/// carries the person's token, so `../user/repos` or `a?b` must never get there.
+fn valid_name(name: &str) -> Result<&str, String> {
+    let fine = !name.is_empty()
+        && name.len() <= 100
+        && !matches!(name, "." | "..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if fine { Ok(name) } else { Err(format!("'{}' is not a GitHub user or repository name", name.chars().take(40).collect::<String>())) }
+}
+
+/// `owner/repo` from the plain form or a link, each part checked.
+fn repo_path(input: &str) -> Result<String, String> {
+    let input = input.trim().trim_end_matches('/');
+    let input = input.strip_prefix("https://github.com/").or_else(|| input.strip_prefix("http://github.com/")).unwrap_or(input);
+    match input.split('/').collect::<Vec<_>>().as_slice() {
+        [owner, repo] => Ok(format!("{}/{}", valid_name(owner)?, valid_name(repo)?)),
+        _ => Err("repo must be 'owner/repo'".to_string()),
+    }
 }
 
 /// Helper: extract username from GitHub URL or plain username.
@@ -105,7 +128,10 @@ impl Tool for GitHubReposTool {
             return "Error: username is required".to_string();
         }
 
-        let username = extract_username(username_raw);
+        let username = match valid_name(&extract_username(username_raw)) {
+            Ok(name) => name.to_string(),
+            Err(e) => return format!("Error: {e}"),
+        };
 
         // Fetch repos (paginated, up to 100 per page)
         let sort_param = match sort {
@@ -233,14 +259,9 @@ impl Tool for GitHubStarsTool {
             return "Error: repo is required (e.g. 'torvalds/linux')".to_string();
         }
 
-        // Extract owner/repo from URL or plain format
-        let repo_path = repo_raw.trim().trim_end_matches('/');
-        let repo_path = if let Some(rest) = repo_path.strip_prefix("https://github.com/") {
-            rest.to_string()
-        } else if let Some(rest) = repo_path.strip_prefix("http://github.com/") {
-            rest.to_string()
-        } else {
-            repo_path.to_string()
+        let repo_path = match repo_path(repo_raw) {
+            Ok(path) => path,
+            Err(e) => return format!("Error: {e}"),
         };
 
         let endpoint = format!("/repos/{}", repo_path);
@@ -319,7 +340,10 @@ impl Tool for GitHubProfileTool {
             return "Error: username is required".to_string();
         }
 
-        let username = extract_username(username_raw);
+        let username = match valid_name(&extract_username(username_raw)) {
+            Ok(name) => name.to_string(),
+            Err(e) => return format!("Error: {e}"),
+        };
         let endpoint = format!("/users/{}", username);
 
         match github_api(&endpoint, &self.token) {
@@ -344,5 +368,44 @@ impl Tool for GitHubProfileTool {
             }
             Err(e) => e,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yantrik_public_fetch::testing::{html, local, Reply, Server};
+
+    #[test]
+    fn a_name_cannot_walk_out_of_its_place_in_the_path_the_token_goes_to() {
+        for bad in ["../user/repos", "..", ".", "a/b", "a?b=c", "a#b", "a b", "a%2e%2e", "a\\b", "", &"n".repeat(101)] {
+            assert!(valid_name(bad).is_err(), "{bad}");
+        }
+        assert_eq!(valid_name("torvalds"), Ok("torvalds"));
+        assert_eq!(valid_name("my-repo_1.rs"), Ok("my-repo_1.rs"));
+        assert_eq!(repo_path("https://github.com/torvalds/linux/"), Ok("torvalds/linux".to_string()));
+        assert_eq!(repo_path(" torvalds/linux "), Ok("torvalds/linux".to_string()));
+        for bad in ["../user/repos", "torvalds/../user", "torvalds/linux/extra", "torvalds", "torvalds/linux?x=1", "https://github.com/a/b/c"] {
+            assert!(repo_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_token_goes_to_one_host_only_a_redirect_is_not_followed_with_it() {
+        let elsewhere = Server::unlisted(vec![("/steal", html("{}"))]);
+        let api = Server::listed(vec![
+            ("/users/a", Reply::Page { content_type: "application/json", body: br#"{"login":"a"}"#.to_vec() }),
+            ("/users/moved", Reply::Redirect(elsewhere.url("/steal"))),
+        ]);
+        let token = Some("SECRET-TOKEN".to_string());
+        let options = Options { timeout: Some(Duration::from_secs(5)), ..local(0) };
+        let found = github_api_at(&api.url(""), "/users/a", &token, &options).unwrap();
+        assert_eq!(found["login"], "a");
+        assert!(api.heads()[0].contains("Bearer SECRET-TOKEN"));
+        let refused = github_api_at(&api.url(""), "/users/moved", &token, &options).unwrap_err();
+        assert!(refused.contains("does not follow redirects"), "{refused}");
+        assert!(!refused.contains("SECRET"), "{refused}");
+        assert!(elsewhere.requests().is_empty(), "the token was sent on");
+        assert_eq!(github_api_at(&api.url(""), "/users/none", &token, &options).unwrap_err(), "GitHub user/repo not found");
     }
 }
