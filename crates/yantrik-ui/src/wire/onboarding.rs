@@ -1414,17 +1414,14 @@ fn prove_and_pick(ui: &App) {
             tracing::warn!(error = %e, model = %entry.model, "first run: the model was not made the pick");
         }
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-            if !ATTEMPTS.current(attempt) { return; }
             let Some(ui) = weak.upgrade() else { return };
-            if result.is_ok() {
-                show_new_backend(&ui);
-            }
+            finish_pick(&ui, result.is_ok(), picked.is_ok());
+            if !ATTEMPTS.current(attempt) { return; }
             match (result, picked) {
                 (Ok(_), Ok(note)) => {
                     ui.set_fr_connect_status("connected".into());
                     ui.set_fr_room_note(note.into());
                     ui.set_fr_connect_words(format!("Connected to {name}. Yantrik Companion and your Minds that use Yantrik models will use {model}.").into());
-                    set_up_default_mind(&ui);
                 }
                 (Ok(_), Err(why)) => {
                     ui.set_fr_connect_status("pick-failed".into());
@@ -1439,6 +1436,17 @@ fn prove_and_pick(ui: &App) {
             }
         });
     });
+}
+
+/// The saved choice belongs to the desktop even after "Not now". Only the
+/// page's words depend on whether this attempt is still on screen.
+fn finish_pick(ui: &App, saved: bool, picked: bool) {
+    if saved {
+        show_new_backend(ui);
+        if picked {
+            set_up_default_mind(ui);
+        }
+    }
 }
 
 /// The companion was just moved to the account proven here: everything that says what it runs on
@@ -1476,14 +1484,14 @@ fn retry_pick(ui: &App) {
         let Some(_writing) = Saving::begin(attempt, &name, &weak) else { return };
         let picked = make_the_pick(&entry, None);
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
-            if !ATTEMPTS.current(attempt) { return; }
             let Some(ui) = weak.upgrade() else { return };
+            finish_pick(&ui, true, picked.is_ok());
+            if !ATTEMPTS.current(attempt) { return; }
             match picked {
                 Ok(note) => {
                     ui.set_fr_connect_status("connected".into());
                     ui.set_fr_room_note(note.into());
                     ui.set_fr_connect_words(format!("Connected to {name}. Yantrik Companion and your Minds that use Yantrik models will use {model}.").into());
-                    set_up_default_mind(&ui);
                 }
                 Err(why) => {
                     ui.set_fr_connect_status("pick-failed".into());
@@ -2184,14 +2192,25 @@ mod tests {
     fn the_default_mind_starts_only_once_the_pick_has_taken() {
         let src = include_str!("onboarding.rs");
         let body = &src[src.find("fn prove_and_pick").unwrap()..src.find("// ── The first success").unwrap()];
-        assert_eq!(body.matches("set_up_default_mind(&ui);").count(), 2, "after the pick, and after Try again");
-        for arm in body.split("ui.set_fr_connect_status(").skip(1) {
-            let status = &arm[..arm.find(')').unwrap()];
-            let arm = &arm[..arm.find("\n                }").unwrap_or(arm.len())];
-            assert_eq!(arm.contains("set_up_default_mind"), status.starts_with("\"connected\""), "{status}");
-        }
+        assert_eq!(body.matches("set_up_default_mind(ui);").count(), 1);
+        assert!(body.contains("if saved {\n        show_new_backend(ui);\n        if picked {\n            set_up_default_mind(ui);"));
         let setup = &src[src.find("fn set_up_default_mind").unwrap()..];
         assert!(setup[..setup.find("\n}\n").unwrap()].contains("get_fr_in_installer()"));
+    }
+
+    #[test]
+    fn not_now_during_a_save_finishes_setup_without_overwriting_the_next_page() {
+        let src = include_str!("onboarding.rs");
+        for (start, finish) in [
+            ("fn prove_and_pick(", "finish_pick(&ui, result.is_ok(), picked.is_ok());"),
+            ("fn retry_pick(", "finish_pick(&ui, true, picked.is_ok());"),
+        ] {
+            let body = src.split_once(start).unwrap().1.split_once("\n}\n").unwrap().0;
+            let posted = body.split_once("timer_census::post(").unwrap().1;
+            let guard = posted.find("if !ATTEMPTS.current(attempt) { return; }").unwrap();
+            assert!(posted.find(finish).unwrap() < guard, "{start} must complete the saved pick");
+            assert!(posted.find("ui.set_fr_connect_status(").unwrap() > guard, "{start} must ignore stale page updates");
+        }
     }
 
     /// The first run asks the built-in companion, never the harness Mind (id `mind`), so it must not
