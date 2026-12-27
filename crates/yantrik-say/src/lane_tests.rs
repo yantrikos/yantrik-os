@@ -751,6 +751,8 @@ fn an_offer_at_the_end_does_not_hold_the_next_command() {
         "Good morning! How may I help you today?",
         "Hi, I am here. What can I help you with?",
         "All done. Do you need anything else?",
+        "Is there anything else you'd like?",
+        "Done. Anything else you'd like me to do?",
         "Done. What else can I do for you?",
         "The note is saved, want me to open it?",
         "Saved it (want me to open it?)",

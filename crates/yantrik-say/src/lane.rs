@@ -108,7 +108,7 @@ const CLOSES: [&str; 11] = [
     "anything else", "something else", "need anything else", "is there anything else", "do you need anything else", "what else can i", "what can i", "how can i",
     "how else can i", "how may i", "what may i",
 ];
-const FAREWELL: &str = "help assist do for you need want like me to with today now right i can";
+const FAREWELL: &str = "help assist do for you need want would like me to with today now right i can d";
 /// One thing under its names: a command that has a word of a group names the thing when the message has any word of it.
 const SAME: [&str; 3] = [
     "volume sound sounds loud louder quiet quieter mute muted unmute noise",
