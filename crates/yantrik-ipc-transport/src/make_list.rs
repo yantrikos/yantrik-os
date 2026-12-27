@@ -65,7 +65,7 @@ pub fn is_make(app: &str, action: &str) -> bool {
 
 /// The names of the take-back actions the list knows, for an app's `describe` to say which of them it has.
 pub fn take_back_actions() -> impl Iterator<Item = &'static str> {
-    MAKES.iter().map(|m| m.take_back)
+    MAKES.iter().map(|m| m.take_back).chain(CORRECTIONS.iter().map(|c| c.take_back))
 }
 
 /// The list as the shell publishes it to the bridge (`describe shell`, under `mind_mode.make_list`): the one
@@ -104,6 +104,68 @@ pub fn published_facts(app: &str, reply: &serde_json::Value, action: &str) -> Pu
 /// the shell's `Modes::decide` and the bridge's `guard_act` (held to the same vectors in `make-vectors.json`).
 pub fn asks_by_kind(kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, app: &str, action: &str, take_back: bool) -> bool {
     kind.is_some_and(|k| k.asks(is_make(app, action) && take_back))
+}
+
+/// One change a mind may make, without a card, to what it made itself in this chat (#2031).
+pub struct Correction {
+    pub app: &'static str,
+    pub action: &'static str,
+    /// The app's `shell_only` take-back for this change: it puts the earlier values back, only while the thing is still
+    /// exactly as the change left it.
+    pub take_back: &'static str,
+}
+
+/// The corrections that may run without a card, and only when every fact of [`Own`] holds. Nothing else is exempt:
+/// not a delete, not a send, not `update_event`, not a change of a thing the person or a sync has touched.
+pub const CORRECTIONS: [Correction; 1] = [
+    Correction { app: "calendar", action: "update_own_event", take_back: "take_back_correction" },
+];
+
+/// Whether `app.action` is on the list of corrections.
+pub fn is_correction(app: &str, action: &str) -> bool {
+    CORRECTIONS.iter().any(|c| c.app == app && c.action == action)
+}
+
+/// Whether `app.action` is a listed correction whose app publishes its take-back (`published`: the names in its `describe`'s `take_backs`).
+pub fn correction_backed(app: &str, action: &str, published: &[String]) -> bool {
+    CORRECTIONS.iter().any(|c| c.app == app && c.action == action && published.iter().any(|p| p == c.take_back))
+}
+
+/// What must be true, besides the list and the take-back, for a correction to run without a card (#2031). Every fact is
+/// established by the machine, never by the request, and every one is `false` until something says it is true: unknown
+/// means a card. [`Own::default`] is "nothing known".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Own {
+    /// The thing was made by this very agent in this chat (the app's record, not the request).
+    pub made_here: bool,
+    /// Nobody else has changed it since: the person, a sync or another program.
+    pub untouched: bool,
+    /// The change stays inside the thing: it invites nobody, sends nothing and reaches no synced calendar.
+    pub inside: bool,
+    /// A turn the person opened for this agent is still open (`turn_now::persons_turn_open_for`).
+    pub persons_turn: bool,
+    /// The conversation is not tainted for this call.
+    pub untainted: bool,
+}
+
+impl Own {
+    /// Every fact holds.
+    pub fn holds(self) -> bool {
+        self.made_here && self.untouched && self.inside && self.persons_turn && self.untainted
+    }
+}
+
+/// Whether `app.action` runs without a card as an own correction: it is on the list, its app publishes the take-back
+/// for it (`take_back`), and all of [`Own`] holds. The one rule both deciders apply (`Modes::decide`, and the bridge by
+/// asking the shell, which applies it); held to `own-vectors.json`.
+pub fn corrects_unasked(app: &str, action: &str, take_back: bool, own: Own) -> bool {
+    is_correction(app, action) && take_back && own.holds()
+}
+
+/// [`asks_by_kind`], for a call whose own-correction facts are known: a correction that [`corrects_unasked`] does not ask;
+/// everything else is decided by its kind alone.
+pub fn asks_by_kind_own(kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, app: &str, action: &str, take_back: bool, own: Own) -> bool {
+    !corrects_unasked(app, action, take_back, own) && asks_by_kind(kind, app, action, take_back)
 }
 
 /// What is wrong with one app's action table as far as kinds go (#1576), for the one test each app runs over its own
@@ -214,6 +276,64 @@ mod tests {
         assert_eq!(published_facts("notes", &bare, "append").kind, Some(Change), "no kind in a declared app is a change");
         assert_eq!(published_facts("an-app-nobody-listed", &bare, "append").kind, Some(Change), "so is an unknown app");
         assert_eq!(published_facts("weather", &bare, "append").kind, None, "an app still on the list is left to its grade");
+    }
+
+    fn all_true() -> Own {
+        Own { made_here: true, untouched: true, inside: true, persons_turn: true, untainted: true }
+    }
+
+    /// #2031: each of the six conditions, with that one alone missing, is a card; with all of them it is not.
+    #[test]
+    fn a_correction_runs_only_when_every_condition_holds() {
+        use yantrik_ipc_contracts::action_kind::ActionKind::Change;
+        for c in &CORRECTIONS {
+            assert!(!asks_by_kind_own(Some(Change), c.app, c.action, true, all_true()), "{}.{}: all six", c.app, c.action);
+            assert!(asks_by_kind_own(Some(Change), c.app, c.action, false, all_true()), "1: no take-back published");
+            assert!(asks_by_kind_own(Some(Change), c.app, c.action, true, Own::default()), "nothing known");
+            let missing = [
+                Own { made_here: false, ..all_true() },
+                Own { untouched: false, ..all_true() },
+                Own { inside: false, ..all_true() },
+                Own { persons_turn: false, ..all_true() },
+                Own { untainted: false, ..all_true() },
+            ];
+            for own in missing {
+                assert!(asks_by_kind_own(Some(Change), c.app, c.action, true, own), "{own:?} is a card");
+            }
+        }
+    }
+
+    /// Only the list is quieted: every other change, send and delete asks whatever the facts say.
+    #[test]
+    fn a_fact_quiets_nothing_off_the_list_of_corrections() {
+        use yantrik_ipc_contracts::action_kind::ActionKind::{Change, Delete, Send};
+        for (kind, app, action) in [
+            (Change, "calendar", "update_event"), (Delete, "calendar", "delete_own_event"), (Delete, "calendar", "delete_event"),
+            (Send, "calendar", "push_to_google"), (Change, "notes", "append"), (Change, "notes", "set_content"), (Delete, "notes", "trash"),
+        ] {
+            assert!(!is_correction(app, action), "{app}.{action}");
+            assert!(asks_by_kind_own(Some(kind), app, action, true, all_true()), "{app}.{action} still asks");
+        }
+        // A correction's take-back backs nothing else, and no make's take-back backs a correction.
+        assert!(correction_backed("calendar", "update_own_event", &said(&["take_back_correction"])));
+        assert!(!correction_backed("calendar", "update_own_event", &said(&["take_back_event"])));
+        assert!(!correction_backed("calendar", "update_event", &said(&["take_back_correction"])));
+        assert!(!backed_by("calendar", "update_own_event", &said(&["take_back_correction"])), "not a make");
+        assert!(take_back_actions().any(|n| n == "take_back_correction"), "an app may publish it");
+        // With no kind declared the grade decides, as for every action.
+        assert!(!asks_by_kind_own(None, "calendar", "update_own_event", true, Own::default()));
+    }
+
+    /// The vectors both deciders are held to (`own-vectors.json`: the shell's `Modes::decide` in a `yantrik-ui` test, the bridge in `yos-mcp-selftest-own.py`).
+    #[test]
+    fn the_vectors_are_what_the_rule_says() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/own-vectors.json")).unwrap();
+        for v in vectors["vectors"].as_array().unwrap() {
+            let flag = |k: &str| v[k].as_bool().unwrap();
+            let own = Own { made_here: flag("made_here"), untouched: flag("untouched"), inside: flag("inside"), persons_turn: flag("persons_turn"), untainted: flag("untainted") };
+            let runs = corrects_unasked(v["app"].as_str().unwrap(), v["action"].as_str().unwrap(), flag("take_back"), own);
+            assert_eq!(runs, v["expect"] == "run", "{}", v["id"]);
+        }
     }
 
     #[test]
