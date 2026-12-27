@@ -227,7 +227,8 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
 
     ui.on_lens_result_selected(move |action_id| {
         let action = action_id.to_string();
-        tracing::info!(action = %action, "Lens result selected");
+        // Its kind alone: what follows the colon may be the person's words.
+        tracing::info!(kind = action.split(':').next().unwrap_or_default(), "Lens result selected");
 
         // Record frecency for this action
         if let Some(ui) = ui_weak.upgrade() {
@@ -431,16 +432,9 @@ fn wire_open_close(ui: &App, ctx: &AppContext) {
             // from the saved session before anything else looks at it (#246).
             crate::lens_history::restore_if_empty(&ui);
 
-            // Restore chat mode if there are existing messages
-            let messages = ui.get_messages();
-            let msg_model = messages
-                .as_any()
-                .downcast_ref::<slint::VecModel<crate::MessageData>>();
-            if let Some(model) = msg_model {
-                if model.row_count() > 0 {
-                    ui.set_lens_chat_mode(true);
-                }
-            }
+            // Always the chat, an empty one too: it says what a desk is and offers three ways to begin. The search
+            // field that stood here for an empty one had not listed anything for months (#2082).
+            ui.set_lens_chat_mode(true);
 
             // Build contextual suggestions from current system state
             let snap = snapshot.borrow();
@@ -470,7 +464,6 @@ fn wire_open_close(ui: &App, ctx: &AppContext) {
             ui.set_lens_results(ModelRc::new(VecModel::<LensResult>::default()));
             ui.set_lens_suggestions(ModelRc::new(VecModel::<LensResult>::default()));
             ui.set_lens_recents(ModelRc::new(VecModel::<LensResult>::default()));
-            ui.set_lens_chat_mode(false);
         }
     });
 }

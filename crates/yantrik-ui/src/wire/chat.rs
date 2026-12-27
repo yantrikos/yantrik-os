@@ -1041,6 +1041,10 @@ mod tests {
         for forbidden in ["Command", "apps::", "launch", "spawn"] {
             assert!(!submit.contains(forbidden), "asking must not reach `{forbidden}`");
         }
+        // Super+K is the chat at once, with or without a conversation.
+        let lens = include_str!("lens.rs");
+        let open = lens.split_once("ui.on_open_lens(").unwrap().1.split_once("ui.on_close_lens(").unwrap();
+        assert!(open.0.contains("ui.set_lens_chat_mode(true);") && !open.1.contains("set_lens_chat_mode(false)"));
         assert!(LENS.contains("edited => { root.by-hand = self.text; }"), "typing, and only typing");
         assert!(LENS.contains("changed input-text => { if (root.input-text != root.by-hand) { root.by-hand = \"\"; } }"), "words that code put there are not");
         let ask = LENS.split_once("function ask(words: string, typed: bool) {").unwrap().1.split_once("\n    }").unwrap().0;

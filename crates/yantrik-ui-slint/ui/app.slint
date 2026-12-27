@@ -475,7 +475,7 @@ export component App inherits Window {
     /// DesktopScreen to here so `describe` can read the field and an agent can prefill it.
     in-out property <string> lens-input-text: "";
     in property <[LensResult]> lens-results: [];
-    in property <bool> lens-chat-mode: false;
+    in property <bool> lens-chat-mode: true;
     // Where words typed in the chat go, under the composer: "Yantrik Mind · deepseek-v4.1-flash ·
     // online, via Ollama Cloud". From runs_on (wire/runs_on_card.rs); "" when it is not known.
     in property <string> lens-destination: "";

@@ -92,7 +92,7 @@ export component DesktopScreen inherits Rectangle {
     /// prefill the ask bar and report back what is actually in it.
     in-out property <string> lens-input-text: "";
     in property <[LensResult]> lens-results: [];
-    in property <bool> lens-chat-mode: false;
+    in property <bool> lens-chat-mode: true;
     /// A card over the desktop asks for the person's password (app.slint).
     in property <bool> password-asked: false;
     in property <bool> password-typing: false;
