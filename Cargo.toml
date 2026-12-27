@@ -15,6 +15,8 @@ members = [
     "crates/yantrik-email-text",
     "crates/yantrik-manifest",
     "crates/yantrik-version",
+    # The key the disk's password makes for the vault: one derivation for the initramfs and the shell (#2065).
+    "crates/yantrik-boot-key",
     "crates/yantrik-shell-core",
     "crates/yantrik-ui-kit",
     "crates/yantrik-ui-slint",
@@ -259,6 +261,7 @@ yantrik-bench = { path = "crates/yantrik-bench" }
 yantrik-install-target = { path = "crates/yantrik-install-target" }
 yantrik-manifest = { path = "crates/yantrik-manifest" }
 yantrik-version = { path = "crates/yantrik-version" }
+yantrik-boot-key = { path = "crates/yantrik-boot-key" }
 yantrik-chat = { path = "crates/yantrik-chat" }
 yantrik-companion = { path = "crates/yantrik-companion" }
 yantrik-os = { path = "crates/yantrik-os" }
@@ -281,7 +284,7 @@ yantrik-kernel = { path = "crates/yantrik-kernel" }
 # Working on the engine and the OS together: put this in an untracked .cargo/config.toml
 #     [patch."https://github.com/yantrikos/yantrikdb"]
 #     yantrikdb = { path = "../yantrikdb/crates/yantrikdb-core" }
-yantrikdb-core = { git = "https://github.com/yantrikos/yantrikdb", rev = "9aa589921da244ba07358674986f0bf30f87a198", package = "yantrikdb" }
+yantrikdb-core = { git = "https://github.com/yantrikos/yantrikdb", rev = "2f17e61acf6626341ae9eed7719163608a0bb79c", package = "yantrikdb" }
 yantrik-ml = { git = "https://github.com/yantrikos/yantrik-ml.git" }
 yantrikdb-server = { path = "crates/yantrikdb-server" }
 
@@ -331,6 +334,9 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.tokenizers]
 opt-level = 2
+# The vault's keys are made by Argon2id, 19 to 64 MiB a time; unoptimised it takes seconds, and every test that opens a vault waits for it.
+[profile.dev.package.argon2]
+opt-level = 3
 
 # Local override: adds "thinking": false to API requests for Qwen3.5/DeepSeek
 [patch."https://github.com/yantrikos/yantrik-ml.git"]

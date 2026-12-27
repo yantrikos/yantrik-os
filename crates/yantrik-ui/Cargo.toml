@@ -52,6 +52,8 @@ yantrik-shell-core = { workspace = true }
 # What is running here, resolved in one place: About, the boot screen, Settings and the
 # /etc/os-release the installer writes all say the same string.
 yantrik-version = { workspace = true }
+# What the disk's password makes for the vault (boot_unlock, boot_key): the one derivation the initramfs shares.
+yantrik-boot-key = { workspace = true }
 # Installing into one partition beside macOS or Windows: what can be chosen, the plan, the
 # re-check before writing (wire/installer_partition.rs, wire/installer_boot.rs).
 yantrik-install-target = { workspace = true }
