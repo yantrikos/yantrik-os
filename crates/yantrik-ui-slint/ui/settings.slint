@@ -338,11 +338,7 @@ export component SettingsScreen inherits Rectangle {
     callback toggle-maximize();
     callback close-window();
     // Apply settings identity to every category and its child panels.
-    init => {
-        AppIdentity.id = "settings";
-        if (guide-help.visible) { guide-help.focus-answer(); }
-        else { keys.focus(); }
-    }
+    init => { AppIdentity.id = "settings"; keys.focus(); }
 
     background: Theme.bg-deep;
 
@@ -650,6 +646,7 @@ export component SettingsScreen inherits Rectangle {
         if (guide-help.visible && (keys.has-focus || guide-help.holds-focus)
             && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && !e.modifiers.shift) {
             if (e.text == Key.Escape) { SettingGuide.answer(false); keys.focus(); return accept; }
+            // A second Enter or Space after the question must never choose Do it.
             if (keys.has-focus && e.text == Key.Tab) { guide-help.focus-answer(); return accept; }
         }
         if(e.modifiers.control&&e.text=="f"){settings-search-field.focus();return accept;}
@@ -970,6 +967,11 @@ export component SettingsScreen inherits Rectangle {
                                         clip: true;
 
                                         wp-input := TextInput {
+                                            single-line: true;
+                                            // Wait for the first layout and scroll after Do it.
+                                            // A new press interrupts that phase and keeps focus.
+                                            property <bool> prompted: root.asking-for-wallpaper && SettingGuide.phase == 2;
+                                            changed prompted => { if (self.prompted) { self.focus(); } }
                                             x: 8px;
                                             width: parent.width - 16px;
                                             height: 100%;
@@ -2952,9 +2954,6 @@ SettingRow{label:"About this device";description:"Detailed information about thi
     // Borrow the existing status strip so closing the offer cannot move a control.
     guide-help := SettingHelp {
         visible: SettingGuide.instruction != "" && root.active-category == 0 && !root.save-error;
-        // Only the initial page focus may transfer to an offer. Never take a
-        // keystroke from a search field, picture path or another control.
-        changed visible => { if (self.visible && keys.has-focus) { self.focus-answer(); } }
         x: 0px; y: root.height - self.height; width: root.width;
     }
     }

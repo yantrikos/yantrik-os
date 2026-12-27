@@ -282,27 +282,42 @@ fn guide_walk() {
         assert!(rect(&ui, &PLACES[0]).is_none(), "{:?}", guide.get_layout());
         assert_eq!(guide.get_phase(), 0);
         assert_eq!(guide.get_instruction().as_str(), PLACES[0].instruction);
+        if answer == slint::platform::Key::Return {
+            key(slint::platform::Key::Tab.into());
+        }
         key(answer.into());
         settle();
         if answer == slint::platform::Key::Escape {
             assert!(guide.get_instruction().is_empty());
         } else {
-            assert!(guide.get_asking(), "Enter should open the picture field");
+            assert!(guide.get_asking(), "Tab then Enter should open the picture field");
             assert_eq!(ui.get_wallpaper_path().as_str(), "lake");
             let layout = guide.get_layout();
             assert!(layout.wallpaper.y + layout.wallpaper.h <= layout.port.y + layout.port.h);
-            guide.invoke_answer(false);
+            // The test window has no persistence callbacks. Typing must go
+            // straight to the field, without another Tab or a pointer press.
+            key("p".into());
+            key(slint::platform::Key::Return.into());
+            settle();
+            assert_eq!(ui.get_wallpaper_path().as_str(), "p");
         }
     }
     let calls = Rc::new(Cell::new(0));
     let count = calls.clone();
     ui.on_toggle_dark_mode(move || count.set(count.get() + 1));
     ui.set_settings_dark_mode(false);
+    ui.set_current_screen(1);
     settle();
-    point(&ui, &PLACES[1], true);
+    take(&ui.as_weak(), "where can I turn on dark mode").unwrap();
     settle();
+    for text in [slint::platform::Key::Return.into(), slint::platform::Key::Return.into(), " ".into()] {
+        key(text);
+        draw(20);
+    }
     assert_eq!(calls.get(), 0);
-    guide.invoke_answer(true);
+    assert_eq!(guide.get_instruction().as_str(), PLACES[1].instruction);
+    key(slint::platform::Key::Tab.into());
+    key(slint::platform::Key::Return.into());
     assert_eq!(calls.get(), 1);
     guide.invoke_answer(true);
     assert_eq!(calls.get(), 1);
