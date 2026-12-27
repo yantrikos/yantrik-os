@@ -241,7 +241,15 @@ fn made(args: &Value) -> Result<Value, String> {
     let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
     let grant = field("grant");
     let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, agent: "", companion, args_sha: &sha, grant: &grant };
+    let made_id = object.id.clone();
     let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
+    // Where it was made: the taint scope of its maker's chat, beside the thing's id, so that a correction is unasked only in that
+    // chat and not after the person's + (#2031). No scope known: nothing is recorded, and a correction asks.
+    if kept && app.is_some_and(|app| yantrik_ipc_transport::make_list::is_make(app, &action)) {
+        if let Some(scope) = crate::control_taint_scope::scope_of_maker(&field("made_by")) {
+            crate::control_taint_scope::remember_made(&made_id, &scope);
+        }
+    }
     if kept { Ok(json!({ "recorded": true, "receipt": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
 }
 

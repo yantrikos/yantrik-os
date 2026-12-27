@@ -11,7 +11,7 @@ use crate::backend::calls;
 use crate::command::{Command, Kept, Moved, Moves, Work};
 use crate::own_record::{self, Why};
 use crate::take_back_key;
-use yantrik_ipc_contracts::calendar::{CalendarEvent, UpdateEventParams};
+use yantrik_ipc_contracts::calendar::CalendarEvent;
 use yantrik_ipc_transport::identity::is_agent_identity;
 use crate::model::{Model, NOTHING, PART_NOTICE};
 use crate::notice;
@@ -28,10 +28,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Change), move |_| {
                 let mut correcting = None;
+                // An agent's correction reads, checks, reads again, writes and stamps under one lock (#2031).
+                let agent = me.as_deref().filter(|me| is_agent_identity(me)).map(str::to_string);
+                let _one = agent.as_ref().filter(|_| own).map(|_| record.exclusive());
+                let mut checked = None;
                 if own {
                     // The record the service kept at creation, read back from the event's own
                     // file — so the check survives this app restarting between the create and
-                    // this change, as the delete's does (#201).
+                    // this change, which the arena's reset can (#201).
                     let event = match calls::get(api.as_ref(), &ask.id) {
                         Ok(event) => event,
                         Err(e) => return Command::Declined(e),
@@ -45,23 +49,39 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                     }
                     // An agent's own event is corrected only while it is as that agent left it, and stays inside this
                     // calendar; a program's keeps the rule of #332 alone. A refusal here is what a stale yes meets (#2031).
-                    if let Some(agent) = me.as_deref().filter(|me| is_agent_identity(me)) {
+                    if let Some(agent) = &agent {
                         if let Err(why) = record.may_correct(&event, agent) {
                             return kept(own_record::refused(why, &ask.id, agent), &event);
                         }
                         let Some(id) = take_back_key::fresh_id() else {
-                            return kept(format!("{} could not be changed because this machine gave no randomness for its take-back. Any event changes through `update_event`, which asks first", ask.id), &event);
+                            return kept(format!("{} could not be changed because this machine gave no randomness for its take-back. `update_event` with the same arguments changes any event, and raises a card where this desktop's mode asks for one", ask.id), &event);
                         };
-                        correcting = Some((agent.to_string(), id, event));
+                        // Read again, and the second read is the one to start from: a change that landed in between is theirs.
+                        let again = match calls::get(api.as_ref(), &ask.id) {
+                            Ok(again) => again,
+                            Err(e) => return Command::Declined(e),
+                        };
+                        if own_record::stamp_of(&again) != own_record::stamp_of(&event) {
+                            return kept(own_record::refused(Why::Touched, &ask.id, agent), &again);
+                        }
+                        correcting = Some((agent.clone(), id, event.clone()));
+                        checked = Some(event);
                     }
                 }
-                let result = work::update_through(api.as_ref(), &ask);
-                let kind = match (&result, correcting) {
+                let result = work::update_from(api.as_ref(), &ask, checked);
+                let (result, kind) = match (result, correcting) {
+                    // What the store holds must be what was asked for and nothing else changed in it: else it is not stamped, which
+                    // is "touched", and a correction that did not happen as asked leaves no receipt.
+                    (Ok(after), Some((agent, _, before))) if !own_record::left_as_asked(&before, &after) => (
+                        Err(format!("{} was changed by somebody else while {agent} was correcting it, so it is theirs and no receipt was kept for this change. `update_event` with the same arguments changes any event, and raises a card where this desktop's mode asks for one", ask.id)),
+                        Moves::Plain,
+                    ),
                     (Ok(after), Some((agent, id, before))) => {
-                        let left = record.corrected(&id, &agent, &before, after);
-                        Moves::Correction { said: own_record::said(&before, after), id: left.id, key: left.key }
+                        let left = record.corrected(&id, &agent, &before, &after);
+                        let said = own_record::said(&before, &after);
+                        (Ok(after), Moves::Correction { said, id: left.id, key: left.key })
                     }
-                    _ => Moves::Plain,
+                    (result, _) => (result, Moves::Plain),
                 };
                 Command::Moved(Box::new(Moved { id: ask.id.clone(), result, kind }))
             });
@@ -72,7 +92,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             let record = m.machine.own.clone();
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Change), move |_| {
-                // Only what the app made a key for is read, and only while the event is exactly as the correction left it.
+                // Only what the app made a key for is read, and only while the event is exactly as the correction left it; one at a
+                // time with every correction, and what is written is compared with what was meant before the step is spent.
+                let _one = record.exclusive();
                 let Some(event_id) = record.event_of(&id) else {
                     return Command::Declined(own_record::refused(Why::NoStep, &id, "this app"));
                 };
@@ -85,19 +107,20 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                     Ok(earlier) => earlier,
                     Err(why) => return Command::Declined(own_record::refused(why, &event_id, "the agent")),
                 };
-                let request = UpdateEventParams {
-                    id: event_id.clone(),
-                    title: Some(earlier.title),
-                    start: Some(earlier.start),
-                    end: Some(earlier.end),
-                    description: Some(earlier.notes),
-                    reminder_minutes: Some(earlier.reminder_minutes),
-                    ..Default::default()
-                };
-                let result = calls::update(api.as_ref(), &request).and_then(|_| calls::get(api.as_ref(), &event_id));
-                if let Ok(now) = &result {
-                    record.stepped_back(&id, now);
+                match calls::get(api.as_ref(), &event_id) {
+                    Ok(again) if own_record::stamp_of(&again) == own_record::stamp_of(&current) => {}
+                    Ok(_) => return Command::Declined(own_record::refused(Why::NotAsLeft, &event_id, "the agent")),
+                    Err(e) => return Command::Declined(e),
                 }
+                let result = calls::update(api.as_ref(), &earlier.put_back(&event_id)).and_then(|_| calls::get(api.as_ref(), &event_id));
+                let result = match result {
+                    Ok(now) if own_record::left_as_asked(&current, &now) => {
+                        record.stepped_back(&id, &now);
+                        Ok(now)
+                    }
+                    Ok(_) => Err(format!("{event_id} was changed by somebody else while the correction was being taken back, so it is theirs and the step stays as it was")),
+                    Err(e) => Err(e),
+                };
                 Command::Moved(Box::new(Moved { id: event_id, result, kind: Moves::TakenBack }))
             });
         }
@@ -158,5 +181,5 @@ fn own_change_refused(id: &str, creator: Option<&str>, me: Option<&str>) -> Stri
              an event may change it without a person being asked"
         ),
     };
-    format!("{why}. Any event changes through `update_event`, which asks first")
+    format!("{why}. `update_event` with the same arguments changes any event, and raises a card where this desktop's mode asks for one")
 }

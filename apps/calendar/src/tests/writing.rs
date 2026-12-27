@@ -191,7 +191,7 @@ fn update_own_event_changes_only_the_callers_own() {
         e,
         "ev-dentist has no creator on record — it is older than the record, a person made it in the window, or a \
          sync stored it — and this call is agent mind:7: only the caller that created an event may change it \
-         without a person being asked. Any event changes through `update_event`, which asks first"
+         without a person being asked. `update_event` with the same arguments changes any event, and raises a card where this desktop's mode asks for one"
     );
     assert!(f.notice().starts_with("Left “Dentist” as it was. agent mind:7 asked to change it"));
     assert_eq!(f.store.stored().iter().find(|e| e.id == "ev-dentist").unwrap().title, "Dentist");
@@ -370,9 +370,9 @@ fn a_correction_of_what_the_agent_made_leaves_a_receipt_and_a_take_back_for_each
     let id = made_by(&f, "mind:7");
     let first = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
     assert_eq!(first["object"]["kind"], json!("correction"));
-    assert_eq!(first["object"]["label"], json!("Moved “Dentist” from 15:00 to 16:30"));
+    assert_eq!(first["object"]["label"], json!("Moved from 15:00 to 16:30 — “Dentist”"));
     let second = correct(&f, "mind:7", &id, json!({ "duration_min": 90, "title": "Dentist, Dr Rao" })).unwrap();
-    assert_eq!(second["object"]["label"], json!("Renamed “Dentist” to “Dentist, Dr Rao”; Made “Dentist, Dr Rao” 90 minutes long instead of 60"));
+    assert_eq!(second["object"]["label"], json!("Renamed from “Dentist”; made 90 minutes long instead of 60 — “Dentist, Dr Rao”"));
     assert_ne!(first["object"]["id"], second["object"]["id"], "a receipt for each");
     assert_eq!(times(&f, &id), ("Dentist, Dr Rao".into(), "2026-09-30T16:30:00".into(), "2026-09-30T18:00:00".into()));
     let args = |a: &serde_json::Value| json!({ "id": a["take_back"]["args"]["id"], "key": a["take_back"]["args"]["key"] });
@@ -413,7 +413,7 @@ fn a_correction_is_refused_when_any_one_condition_is_missing() {
     let kept = |f: &super::Fixture, id: &str, who: &str, why: &str| {
         let before = times(f, id);
         let e = correct(f, who, id, json!({ "time": "16:30" })).unwrap_err();
-        assert!(e.contains("`update_event`, which asks first"), "{why}: {e}");
+        assert!(e.contains("`update_event` with the same arguments"), "{why}: {e}");
         assert_eq!(times(f, id), before, "{why}: nothing changed");
     };
     // 2: another agent (another chat is another identity), the person's own event, an event the record never saw.
@@ -457,7 +457,7 @@ fn a_correction_survives_the_app_restarting_only_as_far_as_its_record_does() {
     assert!(correct(&other, "mind:7", &id, json!({ "time": "16:30" })).is_err(), "a creator on file is not enough without the record");
 }
 
-/// What the shell weighs for a correction is published by the app, from the store as it is now (#2031).
+/// What the shell weighs for a correction is published by the app, from the events it already holds (#2031).
 #[test]
 fn describe_says_how_what_an_agent_made_stands() {
     let f = open(a_week());
@@ -468,7 +468,116 @@ fn describe_says_how_what_an_agent_made_stands() {
     f.store.edit(&id, |e| e.title = "Dentist (mine)".into());
     assert_eq!(own(&f)[0]["untouched"], json!(false), "somebody else changed it");
     f.store.edit(&id, |e| e.remote_id = Some("g-1".into()));
-    assert_eq!(own(&f)[0]["inside"], json!(false), "it has a copy elsewhere");
+    assert_eq!(own(&f)[0]["untouched"], json!(false), "and the copy elsewhere is a change too");
     f.store.edit(&id, |e| e.creator = None);
     assert!(f.state().get("own_events").is_none(), "no longer recorded as made by that agent");
+}
+
+/// #2031, 1: the real reply of Calendar's `describe`, read the way the shell reads it, and carried to the shell's decision: an event
+/// an agent made is corrected with no card, and one the person has touched since is a card.
+#[test]
+fn the_shell_decides_from_what_describe_really_publishes() {
+    use yantrik_ipc_transport::make_list::{asks_by_kind_own, correction_backed, own_for, published_facts, refused_before_card};
+    let f = open(a_week());
+    let id = made_by(&f, "mind:main");
+    let args = json!({ "id": id, "time": "16:30" });
+    let decide = |f: &super::Fixture| {
+        let facts = published_facts("calendar", &f.app.describe(), "update_own_event");
+        assert!(correction_backed("calendar", "update_own_event", &facts.take_backs), "the take-back is published");
+        let own = own_for(&facts, &id, "agent mind:main", Some(("s-1", "s-1")), true, true);
+        let refused = refused_before_card("calendar", "update_own_event", &args, &facts, "agent mind:main", Some(("s-1", "s-1")), true);
+        (asks_by_kind_own(facts.kind, "calendar", "update_own_event", true, own), refused.is_some())
+    };
+    assert_eq!(decide(&f), (false, false), "no card");
+    f.store.edit(&id, |e| e.title = "Dentist (mine)".into());
+    assert_eq!(decide(&f), (true, true), "a card is not raised: the shell refuses, naming update_event");
+}
+
+/// `describe` is answered from what the app already holds: it asks the service for no event of the made ones, one by one.
+#[test]
+fn describe_asks_the_service_for_no_event_one_by_one() {
+    let f = open(a_week());
+    let ids: Vec<_> = (0..4).map(|_| made_by(&f, "mind:7")).collect();
+    let before = f.store.asked_for("calendar.get_event").len();
+    let state = f.state();
+    assert_eq!(f.store.asked_for("calendar.get_event").len(), before, "no get_event for describe");
+    assert_eq!(state["own_events"].as_array().unwrap().len(), ids.len());
+}
+
+// ── Check and write in one piece (#2031, 5) ──
+
+/// A change of the person's that lands after the first read of a correction: the second read is not the event that was checked, so
+/// nothing is written and nothing is stamped.
+#[test]
+fn an_edit_between_the_first_and_the_second_read_wins() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let edit = id.clone();
+    f.store.after("calendar.get_event", 1, move |s| s.edit(&edit, |e| e.title = "Dentist (mine)".into()));
+    let e = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap_err();
+    assert!(e.contains("has been changed since") && e.contains("`update_event`"), "{e}");
+    assert_eq!(times(&f, &id), ("Dentist (mine)".into(), "2026-09-30T15:00:00".into(), "2026-09-30T16:00:00".into()), "nothing of the correction was written");
+    assert!(f.store.asked_for("calendar.update_event").is_empty());
+    assert!(correct(&f, "mind:7", &id, json!({ "time": "17:00" })).is_err(), "and it is theirs from now on");
+}
+
+/// A change that lands after the second read, in a field the correction does not write: the result is not what was asked for and
+/// nothing else, so it is not stamped. Take back of the make still works on a make; a correction after it is refused.
+#[test]
+fn an_edit_after_the_second_read_is_not_stamped_and_leaves_no_receipt() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let edit = id.clone();
+    f.store.after("calendar.get_event", 2, move |s| s.edit(&edit, |e| e.location = Some("Main St".into())));
+    let e = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap_err();
+    assert!(e.contains("changed by somebody else") && e.contains("`update_event`"), "{e}");
+    let e = correct(&f, "mind:7", &id, json!({ "time": "17:00" })).unwrap_err();
+    assert!(e.contains("has been changed since"), "unstamped is touched: {e}");
+    assert_eq!(f.state()["own_events"][0]["untouched"], json!(false));
+}
+
+/// Two corrections at once run one after the other: both stand, each receipt undoes its own step, the latest first.
+#[test]
+fn two_corrections_at_once_are_two_steps_in_a_row() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let one = f.app.act_as(Call::new("update_own_event", json!({ "id": id, "time": "16:30" })).as_agent("mind:7")).unwrap();
+    let two = f.app.act_as(Call::new("update_own_event", json!({ "id": id, "time": "17:00" })).as_agent("mind:7")).unwrap();
+    let (one, two) = (f.settled(one).unwrap(), f.settled(two).unwrap());
+    let end = times(&f, &id).1;
+    let (latest, first) = if end.contains("17:00") { (&two, &one) } else { (&one, &two) };
+    let args = |a: &serde_json::Value| json!({ "id": a["take_back"]["args"]["id"], "key": a["take_back"]["args"]["key"] });
+    assert!(press(&f, "take_back_correction", args(first)).is_err(), "the first is not the latest");
+    press(&f, "take_back_correction", args(latest)).unwrap();
+    press(&f, "take_back_correction", args(first)).unwrap();
+    assert_eq!(times(&f, &id).1, "2026-09-30T15:00:00");
+}
+
+/// A person's edit that lands in the middle of a take-back: the step is not spent and the event is theirs.
+#[test]
+fn an_edit_in_the_middle_of_a_take_back_wins() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let done = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
+    let edit = id.clone();
+    f.store.after("calendar.get_event", 2, move |s| s.edit(&edit, |e| e.location = Some("Main St".into())));
+    let args = json!({ "id": done["take_back"]["args"]["id"], "key": done["take_back"]["args"]["key"] });
+    let e = press(&f, "take_back_correction", args.clone()).unwrap_err();
+    assert!(e.contains("changed by somebody else"), "{e}");
+    let e = press(&f, "take_back_correction", args).unwrap_err();
+    assert!(e.contains("no longer as that correction left it"), "still theirs: {e}");
+}
+
+/// What belongs to an event that is gone goes with it.
+#[test]
+fn a_deleted_event_is_dropped_from_the_record() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    assert_eq!(f.state()["own_events"].as_array().unwrap().len(), 1);
+    let done = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
+    assert!(f.own.holds(&id));
+    f.act("delete_event", json!({ "id": id })).unwrap();
+    assert!(f.state().get("own_events").is_none());
+    assert!(!f.own.holds(&id), "the event is gone, and so is what was kept of it");
+    assert!(press(&f, "take_back_correction", json!({ "id": done["take_back"]["args"]["id"], "key": done["take_back"]["args"]["key"] })).is_err());
 }

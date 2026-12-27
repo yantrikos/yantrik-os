@@ -88,7 +88,7 @@ pub struct Published {
     pub take_backs: Vec<String>,
     /// `None` for an app still on `NOT_YET_DECLARED`; otherwise the kind, `change` when the action declares none.
     pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>,
-    /// The things an agent made through the app that it still holds, and how they stand (`describe`'s `own_events`, #2031).
+    /// The things an agent made through the app that it still holds, and how they stand (`describe`'s `state.own_events`, #2031).
     pub own_events: Vec<OwnEvent>,
 }
 
@@ -106,13 +106,20 @@ pub struct OwnEvent {
 /// The most `own_events` one `describe` is read for.
 const OWN_EVENTS_MAX: usize = 50;
 
+/// Whether two taint scope ids name the same chat (`taint_scope::current(harness).id`: the Lens chat is always `<mind>:main`, the
+/// person's + starts a new scope and the id of the agent stays): the scope the make was recorded in and the one the caller is in
+/// now. `None` when either is not known, which is not a "no" but not a "yes" either.
+fn same_chat(scopes: Option<(&str, &str)>) -> Option<bool> {
+    scopes.filter(|(then, now)| !then.is_empty() && !now.is_empty()).map(|(then, now)| then == now)
+}
+
 /// The `Own` of a call to correct thing `id`: the facts the app published for it, set against `agent` (the identity the shell
-/// verified, as `agent <mind>:<conversation>`; empty when none was), and the two the shell holds itself. Anything not
-/// published, or published for another maker, is `false`.
-pub fn own_for(published: &Published, id: &str, agent: &str, persons_turn: bool, untainted: bool) -> Own {
+/// verified, as `agent <mind>:<conversation>`; empty when none was) and the chat (`scopes`: where the make was recorded, where the
+/// caller is now), and the two the shell holds itself. Anything not published, or published for another maker, is `false`.
+pub fn own_for(published: &Published, id: &str, agent: &str, scopes: Option<(&str, &str)>, persons_turn: bool, untainted: bool) -> Own {
     let held = published.own_events.iter().find(|e| !id.is_empty() && e.id == id);
     Own {
-        made_here: held.is_some_and(|e| !agent.trim().is_empty() && e.maker == agent),
+        made_here: held.is_some_and(|e| !agent.trim().is_empty() && e.maker == agent) && same_chat(scopes) == Some(true),
         untouched: held.is_some_and(|e| e.untouched),
         inside: held.is_some_and(|e| e.inside),
         persons_turn,
@@ -120,12 +127,39 @@ pub fn own_for(published: &Published, id: &str, agent: &str, persons_turn: bool,
     }
 }
 
+/// The marks of a conversation's private reads that a correction does not count (#2031): what a make and a correction of this
+/// same list leave behind when they succeed (`yos-mcp`'s `PRIVATE_ACT_SURFACES`). An exact list, never "anything from calendar".
+/// For the one condition of a correction that asks about the taint, and for nothing else: the marks stay in the scope.
+pub const OWN_MARKS: [&str; 2] = ["calendar.add_event", "calendar.update_own_event"];
+
+/// Whether a conversation's marks (`taint_scope::Scope::read`) hold any read besides [`OWN_MARKS`].
+pub fn reads_beyond_own(read: &[String]) -> bool {
+    read.iter().any(|mark| !OWN_MARKS.contains(&mark.as_str()))
+}
+
+/// The sentence a correction is refused with before any card, when the app's own facts say no (#2031): an event it published
+/// that this agent did not make in this chat, that somebody changed since, or that reaches outside the calendar. What is not known
+/// (an event the app did not publish, a scope the shell cannot read) and what the shell alone holds stay a card. `asks` is whether
+/// `update_event`, with the same arguments, raises a card in the mode the person set.
+pub fn refused_before_card(app: &str, action: &str, args: &serde_json::Value, published: &Published, agent: &str, scopes: Option<(&str, &str)>, asks: bool) -> Option<String> {
+    let id = args["id"].as_str().filter(|id| !id.is_empty())?;
+    let held = published.own_events.iter().find(|e| e.id == id).filter(|_| is_correction(app, action))?;
+    let facts_hold = same_chat(scopes) != Some(false) && held.maker == agent && held.untouched && held.inside;
+    if facts_hold {
+        return None;
+    }
+    let way = if asks { "raises a card the person answers" } else { "runs in this mode with no card" };
+    Some(format!(
+        "{app}.{action} changes only what this agent made in this chat, that nobody has changed since, and that stays inside this calendar; {id} is not that, so it was not changed and no card was raised. `update_event` with the same arguments {args} changes any event, and {way}"
+    ))
+}
+
 /// One read of one `describe` reply, so the take-back and the kind cannot come from two revisions of the app.
 pub fn published_facts(app: &str, reply: &serde_json::Value, action: &str) -> Published {
     let known: Vec<&str> = take_back_actions().collect();
     let take_backs = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str()).filter(|n| known.contains(n)).map(String::from).collect()).unwrap_or_default();
     let kind = reply["actions"].as_array().and_then(|list| yantrik_ipc_contracts::action_kind::table_kind(app, list, action));
-    let own_events = reply["own_events"].as_array().map(|l| {
+    let own_events = reply["state"]["own_events"].as_array().map(|l| {
         l.iter().take(OWN_EVENTS_MAX).filter_map(|e| {
             Some(OwnEvent { id: e["id"].as_str()?.to_string(), maker: e["maker"].as_str()?.to_string(), untouched: e["untouched"].as_bool() == Some(true), inside: e["inside"].as_bool() == Some(true) })
         }).collect()
@@ -301,6 +335,9 @@ mod tests {
             assert!(table.contains(&format!("(\"{}\", \"{}\")", c.app, c.action)), "{}.{} is missing from CORRECTIONS in the bridge", c.app, c.action);
         }
         assert_eq!(table.matches("(\"").count(), CORRECTIONS.len(), "the bridge names a correction this list does not");
+        let marks = bridge.lines().find(|l| l.starts_with("OWN_MARKS = (")).expect("the bridge names the marks a correction does not count");
+        let names: Vec<String> = OWN_MARKS.iter().map(|m| format!("\"{m}\"")).collect();
+        assert_eq!(marks, format!("OWN_MARKS = ({})", names.join(", ")), "the bridge and the list name the same two marks");
     }
 
     #[test]
@@ -390,15 +427,15 @@ mod tests {
     /// The facts the app publishes are weighed against the agent the shell verified, and a fact not published is a fact not true.
     #[test]
     fn the_published_facts_of_an_event_are_set_against_the_verified_agent() {
-        let reply = serde_json::json!({ "take_backs": ["take_back_correction"], "actions": [{ "name": "update_own_event", "kind": "change" }], "own_events": [
+        let reply = serde_json::json!({ "take_backs": ["take_back_correction"], "actions": [{ "name": "update_own_event", "kind": "change" }], "state": { "own_events": [
             { "id": "ev-1", "maker": "agent mind:7", "untouched": true, "inside": true },
             { "id": "ev-2", "maker": "agent mind:7", "untouched": false, "inside": true },
             { "id": "ev-3", "maker": "agent mind:7", "untouched": true },
             { "id": "ev-4", "maker": "agent mind:7", "untouched": "yes", "inside": 1 },
             { "maker": "agent mind:7" },
-        ] });
+        ] } });
         let facts = published_facts("calendar", &reply, "update_own_event");
-        let own = |id: &str, agent: &str| own_for(&facts, id, agent, true, true);
+        let own = |id: &str, agent: &str| own_for(&facts, id, agent, Some(("s-1", "s-1")), true, true);
         assert!(own("ev-1", "agent mind:7").holds());
         assert!(!own("ev-1", "agent mind:8").made_here, "another conversation is another agent");
         assert!(!own("ev-1", "").made_here, "no verified agent");
@@ -408,11 +445,81 @@ mod tests {
         assert!(!own("ev-4", "agent mind:7").untouched && !own("ev-4", "agent mind:7").inside, "only a boolean true counts");
         assert_eq!(own("ev-9", "agent mind:7"), Own { persons_turn: true, untainted: true, ..Own::NOTHING }, "an event the app did not publish");
         assert_eq!(own("", "agent mind:7").made_here, false);
-        assert_eq!(own_for(&facts, "ev-1", "agent mind:7", false, true).holds(), false, "no open turn of the person");
-        assert_eq!(own_for(&facts, "ev-1", "agent mind:7", true, false).holds(), false, "tainted");
+        assert_eq!(own_for(&facts, "ev-1", "agent mind:7", Some(("s-1", "s-1")), false, true).holds(), false, "no open turn of the person");
+        assert_eq!(own_for(&facts, "ev-1", "agent mind:7", Some(("s-1", "s-1")), true, false).holds(), false, "tainted");
         assert!(published_facts("calendar", &serde_json::json!({}), "update_own_event").own_events.is_empty());
         let many: Vec<_> = (0..80).map(|i| serde_json::json!({ "id": format!("e{i}"), "maker": "agent mind:7", "untouched": true, "inside": true })).collect();
-        assert_eq!(published_facts("calendar", &serde_json::json!({ "own_events": many }), "update_own_event").own_events.len(), 50, "bounded");
+        assert_eq!(published_facts("calendar", &serde_json::json!({ "state": { "own_events": many } }), "update_own_event").own_events.len(), 50, "bounded");
+    }
+
+    /// #2031, 1: Calendar publishes `own_events` inside `state`, where `describe` puts everything it knows; a list at the
+    /// top of the reply is nobody's word, and so is one anywhere else.
+    #[test]
+    fn own_events_are_read_where_describe_puts_them() {
+        let held = serde_json::json!([{ "id": "ev-1", "maker": "agent mind:7", "untouched": true, "inside": true }]);
+        assert_eq!(published_facts("calendar", &serde_json::json!({ "state": { "own_events": held } }), "update_own_event").own_events.len(), 1);
+        assert!(published_facts("calendar", &serde_json::json!({ "own_events": held }), "update_own_event").own_events.is_empty(), "not at the top");
+        assert!(published_facts("calendar", &serde_json::json!({ "state": { "x": { "own_events": held } } }), "update_own_event").own_events.is_empty());
+    }
+
+    /// #2031, 2: the marks the make and the correction of this same app left do not count against a correction, and nothing else
+    /// does: an exact list of two, never "anything from calendar".
+    #[test]
+    fn only_the_marks_of_a_make_and_a_correction_are_not_a_read_beyond() {
+        let read = |marks: &[&str]| reads_beyond_own(&marks.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        assert!(!read(&[]));
+        assert!(!read(&["calendar.add_event"]));
+        assert!(!read(&["calendar.add_event", "calendar.update_own_event", "calendar.add_event"]));
+        for other in ["calendar.list_events", "calendar.update_event", "calendar", "calendar.add_event ", "Calendar.add_event", "notes.new_note", "os_describe", "shell.read_screen", "a command's output", ""] {
+            assert!(read(&[other]), "{other:?} counts");
+            assert!(read(&["calendar.add_event", other]), "{other:?} counts beside the two");
+        }
+    }
+
+    /// #2031, 3: "this chat" is the taint scope the make was recorded in, and the one the caller is in now; either unknown, or another, is not the same chat.
+    #[test]
+    fn the_same_chat_is_the_same_scope_on_both_sides() {
+        let reply = serde_json::json!({ "state": { "own_events": [{ "id": "ev-1", "maker": "agent mind:main", "untouched": true, "inside": true }] } });
+        let facts = published_facts("calendar", &reply, "update_own_event");
+        let chat = |scopes: Option<(&str, &str)>| own_for(&facts, "ev-1", "agent mind:main", scopes, true, true);
+        assert!(chat(Some(("s-1", "s-1"))).holds());
+        assert!(!chat(Some(("s-1", "s-2"))).made_here, "after the person's +");
+        assert!(!chat(Some(("", ""))).made_here, "an empty id is no scope");
+        assert!(!chat(None).made_here, "no scope known, then or now");
+    }
+
+    /// #2031, 4: when the app's own facts say no, the shell refuses before a card, naming `update_event` with the same arguments.
+    /// What it does not know (an event the app did not publish, a scope it cannot read) and what it alone holds (the turn, the
+    /// taint) stay a card; nothing off the list is refused.
+    #[test]
+    fn a_correction_the_app_would_refuse_is_refused_before_any_card() {
+        let reply = serde_json::json!({ "state": { "own_events": [
+            { "id": "ok", "maker": "agent mind:main", "untouched": true, "inside": true },
+            { "id": "edited", "maker": "agent mind:main", "untouched": false, "inside": true },
+            { "id": "synced", "maker": "agent mind:main", "untouched": true, "inside": false },
+            { "id": "theirs", "maker": "agent mind:other", "untouched": true, "inside": true },
+        ] } });
+        let facts = published_facts("calendar", &reply, "update_own_event");
+        let refuse = |id: &str, scopes: Option<(&str, &str)>, asks: bool| {
+            let args = serde_json::json!({ "id": id, "time": "16:30" });
+            refused_before_card("calendar", "update_own_event", &args, &facts, "agent mind:main", scopes, asks)
+        };
+        let here = Some(("s-1", "s-1"));
+        for (id, scopes) in [("edited", here), ("synced", here), ("theirs", here), ("ok", Some(("s-1", "s-2")))] {
+            let why = refuse(id, scopes, true).unwrap_or_else(|| panic!("{id} is refused"));
+            assert!(why.contains("`update_event`") && why.contains(r#""time":"16:30""#) && why.contains(id) && why.contains("raises a card"), "{why}");
+            let quiet = refuse(id, scopes, false).expect("refused");
+            assert!(quiet.contains("`update_event`") && quiet.contains("no card") && !quiet.contains("raises a card"), "{quiet}");
+        }
+        assert_eq!(refuse("ok", here, true), None, "every fact of the app holds: the card, or the run, is the rest of the rule's");
+        assert_eq!(refuse("unknown", here, true), None, "not published: unknown is a card");
+        assert_eq!(refuse("ok", None, true), None, "no scope known: a card");
+        assert_eq!(refuse("ok", Some(("s-1", "")), true), None);
+        assert_eq!(refuse("edited", None, true).is_some(), true, "a fact the app said no to does not wait for a scope");
+        let args = serde_json::json!({ "id": "edited" });
+        for (app, action) in [("calendar", "update_event"), ("calendar", "delete_own_event"), ("notes", "append")] {
+            assert_eq!(refused_before_card(app, action, &args, &facts, "agent mind:main", here, true), None, "{app}.{action}");
+        }
     }
 
     #[test]

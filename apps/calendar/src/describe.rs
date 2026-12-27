@@ -146,8 +146,8 @@ pub fn view(m: &Model) -> View {
         .with("you", me.clone().unwrap_or_else(|| UNIDENTIFIED.to_string()));
 
     // How what agents made through this app stands (#2031), for the shell's decision on a correction. Only when there is any,
-    // read from the store now (the window may be on another month), and never more than `own_record::PUBLISHED`.
-    let own = m.machine.own.published(m.machine.api.as_ref());
+    // from the events in hand and no call to the service, and never more than `own_record::PUBLISHED`.
+    let own = m.machine.own.published(events);
     if !own.is_empty() {
         out = out.with("own_events", Value::Array(own));
     }

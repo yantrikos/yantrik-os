@@ -275,26 +275,53 @@ runs without a card when **all** of this holds, and anything unknown is a card a
 
 1. Its app publishes the take-back for it (`take_backs` in `describe`: `take_back_correction`).
 2. The thing was made by this very agent in this chat: the app's own record (`own_record.rs`, the
-   creator the store kept and the maker the app kept), against the agent the shell verified. A new
-   chat (+) is a new agent id, so what an earlier chat made is not "made here".
+   creator the store kept and the maker the app kept), against the agent the shell verified, **and**
+   the chat is the same. The person's chat with a mind is always `<mind>:main`, and + does not change
+   that id: it begins a new taint scope. So when the app tells the shell it made something
+   (`record_made`), the shell keeps the taint scope of the maker's chat beside the thing's id
+   (`own_chats.json`, over a restart too), and a correction asks for the same scope now
+   (`make_list::own_for`). No scope known, then or now (a sub-agent, a gateway, a program), is a card.
 3. Nobody has changed it since: the app keeps a stamp of the event as the agent last left it, and
    a change by the person, a sync or another program moves it.
 4. It happens in a turn the person opened and that is still open (`turn_now::persons_turn_open_for`).
-5. The conversation has read nothing private, and the call is not marked tainted.
+5. The conversation has read nothing private, and the call is not marked tainted. The marks that
+   `calendar.add_event` and `calendar.update_own_event` themselves leave (`make_list::OWN_MARKS`, an
+   exact list of two, mirrored by the bridge) do not count for this condition, so "add it at 15:00"
+   does not spoil "sorry, 16:30"; any other mark does, and the marks stay in the scope for
+   everything else the taint rule decides.
 6. It stays inside the thing: no remote copy, nobody on it, not a series.
 
-The app publishes how each event it holds for an agent stands (`own_events`: `id`, `maker`,
-`untouched`, `inside`); the shell weighs that against the agent it verified (`make_list::own_for`)
-and `Modes::decide` applies `make_list::corrects_unasked`. The bridge does not decide this one: with
-a correction it asks the shell, as it does for a run that rests on a session rule, and runs it only
-on the shell's `not_needed`. The app checks 2, 3 and 6 again when it runs the action and refuses, in
-a sentence that names `update_event`, so that a stale yes changes nothing. Both deciders are held to
-`deploy/yantrik-os/own-vectors.json`. Every delete, every send, `update_event` and the plan mode, the
-machine's limit, Auto and Bypass stay as they were.
+The app publishes how each event it holds for an agent stands in its `state` (`own_events`: `id`,
+`maker`, `untouched`, `inside`), from the events it already holds and without a call to the service;
+what it does not hold is left out, and that is a card. The shell weighs it against the agent it
+verified (`make_list::own_for`) and `Modes::decide` applies `make_list::corrects_unasked`. The bridge
+does not decide this one: with a correction it asks the shell, as it does for a run that rests on a
+session rule, tells it when the conversation has read anything besides `OWN_MARKS`, and runs it only
+on the shell's `not_needed`. Both deciders are held to `deploy/yantrik-os/own-vectors.json`.
+
+When the app's own facts say no (the event was changed since, it is older than this version's
+record, another agent or another chat made it, it reaches outside the calendar), the shell does not
+raise a card whose Allow the app would refuse: it refuses at once, in a sentence that names
+`update_event` with the same arguments (`make_list::refused_before_card`), which asks as it always
+did. In Auto and Bypass, where `update_event` runs without a card, the sentence says so; so the
+correction is refused there as well, which is a change from before. What the shell cannot tell
+(an event the app did not publish, a scope it cannot read) and what it alone holds (the turn, the
+taint) stay a card. Every delete, every send, `update_event`, plan mode and the machine's limit stay
+as they were.
+
+The app checks 2, 3 and 6 again when it runs the action, against the store, under one lock held
+from its first read to its stamp: it reads the event, checks the stamp, reads it again, writes, and
+compares what the store holds with what was asked for and nothing else changed before the event gets
+its new stamp. A change of the person's that lands in between is theirs: the correction is refused,
+or the event is left unstamped (which is "touched") and no receipt is kept. The same holds for two
+corrections at once and for Take back. The service has no compare-and-set, so a change that lands
+between the second read and the write itself is found only by the comparison afterwards.
 
 Each correction answers with an `object` of kind `correction` and a `take_back` (`take_back_correction`,
-`shell_only`), so it has a receipt of its own ("Moved “Dentist” from 15:00 to 16:30") with Take back.
-Taking it back puts the earlier title, time, length, notes and reminder back, only while the event is
+`shell_only`), so it has a receipt of its own ("Moved from 15:00 to 16:30 — “Dentist”") with Take back.
+The sentence quotes what stood there (shortened, its own quote marks made plain) and ends with the
+title, so that no title can tell another story. Taking it back puts back what that correction
+changed, and the record keeps no more than that, only while the event is
 still exactly as that correction left it; otherwise it says why not. Two corrections in a row are
 undone latest first. The take-back of the make (`take_back_event`) stays as it is.
 

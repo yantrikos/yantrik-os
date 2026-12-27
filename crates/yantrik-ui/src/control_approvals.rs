@@ -196,12 +196,22 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // token and the kernel, never from anything the request says (#1687).
         let asking_agent = who_is_asking(&requester).agent;
         // An own correction (#2031): the facts the machine holds, never the request's. The app's word on the thing (made by this
-        // agent, untouched, inside), the turn the person opened, and a conversation that has read nothing private. The app
-        // checks the first three again when it runs the action.
+        // agent, untouched, inside), the chat it was made in against the one the caller is in now, the turn the person opened, and a
+        // conversation that has read nothing private besides the marks of its own make and corrections. The app checks the first
+        // three again when it runs the action.
         if yantrik_ipc_transport::make_list::is_correction(&app, &action) && !asking_agent.is_empty() {
-            let tainted = args.get("tainted").and_then(serde_json::Value::as_bool).unwrap_or(false) || crate::control_taint_scope::caller_has_read_private();
+            let tainted = args.get("tainted").and_then(serde_json::Value::as_bool).unwrap_or(false) || crate::control_taint_scope::caller_has_read_beyond_own();
             let who = yantrik_ipc_transport::identity::Identity::agent(asking_agent.clone()).render();
-            declared.own = yantrik_ipc_transport::make_list::own_for(&take_backs, parsed["id"].as_str().unwrap_or_default(), &who, crate::turn_now::persons_turn_open_for(&asking_agent), !tainted);
+            let (made_in, now_in) = (crate::control_taint_scope::made_in(parsed["id"].as_str().unwrap_or_default()), crate::control_taint_scope::callers_scope_id());
+            let scopes = made_in.as_deref().zip(now_in.as_deref());
+            // What the app says no to is refused here, before any card whose Allow the app would refuse (plan mode has its own refusal).
+            let mode = crate::mind_mode::current();
+            if mode != crate::mind_mode::Mode::Plan {
+                if let Some(why) = yantrik_ipc_transport::make_list::refused_before_card(&app, &action, &parsed, &take_backs, &who, scopes, mode == crate::mind_mode::Mode::Ask) {
+                    return Err(why);
+                }
+            }
+            declared.own = yantrik_ipc_transport::make_list::own_for(&take_backs, parsed["id"].as_str().unwrap_or_default(), &who, scopes, crate::turn_now::persons_turn_open_for(&asking_agent), !tainted);
         }
         let table = match crate::mind_mode::decide(&asking_agent, &grade, &app, &action, declared) {
             refused @ crate::mind_mode::Decision::Refuse { .. } => refused,

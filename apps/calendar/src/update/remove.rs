@@ -113,6 +113,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 // Answered here, in the command that carries this delete's own result: a trash
                 // press landing beside a Mind's delete answers nobody (`answers.rs`).
                 Ok(title) => {
+                    m.machine.own.forget(&id);
                     m.notice.say("");
                     answers::settle(m, fx, json!({ "deleted": title, "id": id }));
                 }

@@ -116,6 +116,7 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
             Ok(())
         }
         Command::Gone(id) => {
+            m.machine.own.forget(&id);
             fx.changed(NOTHING);
             crate::answers::settle(m, fx, serde_json::json!({ "gone": true, "id": id }));
             Ok(())

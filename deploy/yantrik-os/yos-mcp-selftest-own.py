@@ -32,13 +32,19 @@ def check(name, ok, detail=""):
         FAILED.append(name)
 
 
-def run(mode, app, action, shell_says):
+PAYLOADS = []
+UNREAD = [False]  # what the stand-in for `sync_scope` says the desktop could not read
+
+
+def run(mode, app, action, shell_says, marks=()):
     """guard_act in `mode`, the shell answering the card request with `shell_says` (a status, or None for no answer).
     Returns the refusal, the note that came back, and the requests the shell was sent."""
     sent = []
+    del PAYLOADS[:]
 
     def shell_call(name, payload, timeout=None):
         sent.append(name)
+        PAYLOADS.append((name, payload))
         if shell_says is None:
             return None, "the desktop did not answer"
         if shell_says == "not_needed":
@@ -60,6 +66,9 @@ def run(mode, app, action, shell_says):
     mcp.action_detail = detail
     mcp.carries_private = lambda *a, **k: ""
     mcp.shell_call = shell_call
+    # What this conversation has read, as the bridge holds it; the desktop is not asked for more.
+    held, unread, saved_sync, mcp.sync_scope = list(mcp._SAW_PRIVATE), getattr(mcp._CALL, "unread", False), mcp.sync_scope, (lambda: setattr(mcp._CALL, "unread", UNREAD[0]))
+    mcp._SAW_PRIVATE[:] = list(marks)
     # A card the person is shown is never answered here: the wait for an answer is cut short, so "ask" is what was put up.
     asked = []
     original_ask = mcp.ask_the_person
@@ -73,6 +82,9 @@ def run(mode, app, action, shell_says):
         refusal, note, _, _ = mcp.guard_act({"app": app, "action": action, "args": {"id": "ev-1"}})
     finally:
         mcp.ask_the_person = original_ask
+        mcp._SAW_PRIVATE[:] = held
+        mcp._CALL.unread = unread
+        mcp.sync_scope = saved_sync
         for k, v in saved.items():
             setattr(mcp, k, v)
     return refusal, note, asked, sent
@@ -101,6 +113,26 @@ refusal, note, _, _ = run("ask", "calendar", "update_own_event", "not_needed")
 check("a correction that ran is reported as the shell's own", refusal is None and note and "Take back" in note, (refusal, note))
 refusal, note, _, _ = run("ask", "calendar", "update_event", "not_needed")
 check("update_event is not a correction: its note is the old one", refusal is None and (not note or "Take back" not in note), (refusal, note))
+
+# #2031, 2: what the bridge tells the shell of the taint, for a correction. The marks a make and a correction of this agent left
+# do not count; one other mark does, and so does a conversation the desktop could not read. Nothing else is told differently.
+def told_tainted(marks, app="calendar", action="update_own_event", unread=False):
+    UNREAD[0] = unread
+    try:
+        run("ask", app, action, "not_needed", marks)
+    finally:
+        UNREAD[0] = False
+    requests = [p for n, p in PAYLOADS if n == "request_approval"]
+    return bool(requests) and requests[0].get("tainted") is True
+
+
+check("the marks of a make and a correction of this agent are not a taint", not told_tainted(["calendar.add_event", "calendar.update_own_event"]))
+check("no marks is not a taint", not told_tainted([]))
+for other in ["calendar.list_events", "calendar.update_event", "os_describe", "shell.read_screen", "calendar", "calendar.add_event "]:
+    check("%r beside the two is a taint" % other, told_tainted(["calendar.add_event", other]))
+check("a conversation the desktop could not read is a taint", told_tainted([], unread=True))
+check("the exact marks are the list's", list(mcp.OWN_MARKS) == ["calendar.add_event", "calendar.update_own_event"], mcp.OWN_MARKS)
+check("an action off the list is told as it was", not told_tainted(["os_describe"], "calendar", "update_event"))
 
 if FAILED:
     print("\n%d failed" % len(FAILED))

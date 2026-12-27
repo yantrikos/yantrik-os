@@ -2652,6 +2652,21 @@ MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_
 # ahead only on the shell's `not_needed`; a shell that cannot say, or says it needs a card, is a card.
 CORRECTIONS = (("calendar", "update_own_event"),)
 
+# The marks a successful make and correction of this list leave in a conversation (`PRIVATE_ACT_SURFACES`), which do not count
+# against a correction, and no other mark does: an exact list, kept equal to `make_list::OWN_MARKS` by the same test. The marks
+# stay in the scope; what the taint rule does elsewhere does not change.
+OWN_MARKS = ("calendar.add_event", "calendar.update_own_event")
+
+
+def correction_tainted(app, action):
+    """Whether a correction's request tells the shell the conversation is tainted for it (#2031, condition 5): any read besides
+    `OWN_MARKS`, or a desktop that could not say. The shell's own record is read too, and either is enough for a card. Not for
+    anything off the list, and never a reason to ask where the shell would not."""
+    if TAINT_OFF or (surface_name(app), action) not in CORRECTIONS:
+        return False
+    sync_scope()
+    return bool(getattr(_CALL, "unread", False)) or any(mark not in OWN_MARKS for mark in _SAW_PRIVATE)
+
 
 def unbacked_make(state, app, action, published):
     """Is `app.action` a listed make (#1554) that asks for want of a take-back: it asks like an action that runs whatever
@@ -3085,7 +3100,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         "purpose": purpose,
         "args_json": args,
         "requester": requester,
-    }, **({"tainted": True} if must_ask else {})))
+    }, **({"tainted": True} if must_ask or correction_tainted(app, action) else {})))
     if request is None and "REACH:" in (err or ""):
         # This agent was started as a catalog role, and the act is outside its reach: the shell
         # will not put that question in front of the person. Its own words, naming the role.
@@ -3401,7 +3416,7 @@ def _guard_act(args, wire=None):
     elif verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
         request, _ = shell_call("request_approval", {"app": wire, "action": action, "grade": level,
                                 "purpose": purpose, "args_json": bound, "requester": requester_name(state),
-                                **({"tainted": True} if was_tainted else {})})
+                                **({"tainted": True} if was_tainted or correction_tainted(app, action) else {})})
         if request and request.get("request_id"):
             verdict = "ask"
         elif rests_on_rule and not (isinstance(request, dict) and request.get("status") == "not_needed"):
