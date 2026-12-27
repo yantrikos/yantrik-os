@@ -415,8 +415,10 @@ fn the_question_rule_looks_past_the_desktops_lines_to_the_minds_last_message() {
     assert!(!mind_is_asking_in(&[row("desktop", "Locked."), row("user", "hi")], false, "volume 40"), "no mind has spoken");
     assert!(!mind_is_asking_in(&[], false, "volume 40"));
     assert!(mind_is_asking_in(&[], true, "volume 40"), "a question card is open");
-    let streaming = [Row { role: "assistant", content: "Let me think", streaming: true }];
-    assert!(mind_is_asking_in(&streaming, false, "volume 40"), "a mind that is still speaking may be about to ask");
+    let writing = |content: &'static str| [Row { role: "assistant", content, streaming: true }];
+    assert!(!mind_is_asking_in(&writing(""), false, "volume 40"), "it works and has said nothing");
+    assert!(!mind_is_asking_in(&writing("Let me look at the folder first."), false, "volume 40"));
+    assert!(mind_is_asking_in(&writing("Which level do you want? I can also"), false, "volume 40"), "seen already");
 }
 
 // ── Spoken, with the push-to-talk key held (#1945) ──────────────────
