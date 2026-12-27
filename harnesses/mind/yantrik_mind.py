@@ -270,6 +270,7 @@ class MindFront(PlainLoop):
     trim_headroom = 0.25  # room for two full command results and their calls
     keeps_thoughts = True
     thinks_at_most = 3000
+    long_thoughts = 12_000  # of 137 bench runs no solved one ever needed as much, and 23 of the 67 lost ones did
     leaves_gist = True
     diligent = True
     looks_free = True
