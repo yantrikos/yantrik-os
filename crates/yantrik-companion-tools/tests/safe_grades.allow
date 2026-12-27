@@ -136,6 +136,10 @@ crates/yantrik-ui/src/control_workroom.rs :: show_workroom
 # crates/yantrik-ui/src/control_workshop.rs: reads or shows; changes nothing the person keeps
 crates/yantrik-ui/src/control_workshop.rs :: workshop_list
 
+# Settings lookup or one temporary highlight on an already visible control.
+# The caller cannot navigate, focus the answer buttons, click or change a setting.
+crates/yantrik-ui/src/setting_places.rs :: show_where
+
 # frameworks/yantrik-app/src/present.rs: `present`: brings the window forward, changes nothing the person keeps
 frameworks/yantrik-app/src/present.rs :: ACTION
 

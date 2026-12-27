@@ -281,6 +281,9 @@ fn what_is_said_aloud_is_short_and_never_a_notes_text_on_a_shared_or_locked_scre
     assert_eq!(aloud(&open, shared), None);
     // The calendar in full only when nothing is shared or recorded.
     let day = Said::Day("Tomorrow: Dentist at 9:00.");
+    let guide = Said::Setting("Choose Dark in Appearance.");
+    assert_eq!(aloud(&guide, shared).as_deref(), Some("Choose Dark in Appearance."));
+    assert_eq!(aloud(&guide, Screen { locked: true, shared_or_recorded: false }), None);
     assert_eq!(aloud(&day, alone).as_deref(), Some("Tomorrow: Dentist at 9:00."));
     assert_eq!(aloud(&day, shared).as_deref(), Some("It is on your screen."));
     assert_eq!(aloud(&day, locked), None);
