@@ -171,9 +171,10 @@ pub(crate) fn merge_windows(
     mut discovered: Vec<WindowEntry>,
     front: Option<&str>,
 ) -> Vec<WindowEntry> {
-    let mut merged: Vec<WindowEntry> = launched
-        .iter()
-        .filter(|app| instance_has_window(app, launched, &discovered))
+    // Decided on the whole reading, before any window is taken from it.
+    let listed: Vec<&crate::running::RunningApp> = launched.iter().filter(|app| instance_has_window(app, launched, &discovered)).collect();
+    let mut merged: Vec<WindowEntry> = listed
+        .into_iter()
         .map(|app| {
             let app_id = app.app_id.clone();
             let seen = discovered
