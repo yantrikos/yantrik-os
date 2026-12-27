@@ -102,10 +102,17 @@ actions, so what counts as a private read is as narrow as the data and no narrow
   browser tool, `web_read` and `web_text` among them: an app answers with its own text, and a read that left nothing let the next
   command, hand-off or address go by a session's Allow. The rule names what is safe and never what is private, so an action
   added later, or one nobody has read the answer of, marks. The list holds the few that do not, each with its reason in the
-  source: what the mind itself gave or set (`notes.new_note`, the volume and the other settings, opening or moving a window),
-  the approval machinery's own answers, and `shell.files_list` and `shell.files_find` (names only; `files_look` marks). The
-  `state:` and `(more state: ...)` lines of their answers are dropped, because an app's state can hold the titles and words
-  of other things. `yos-mcp-selftest-marks.py` holds every entry to an action some app's source declares, and every other
+  source: what the mind itself gave or set (`notes.new_note`, the volume and the other settings, opening or moving a window,
+  making or renaming a file or folder it named), the approval machinery's own answers, and `shell.files_list` and
+  `shell.files_find` (names only; `files_look` marks). Their answers say that the act was done and nothing else the app says:
+  the `state:` and `(more state: ...)` lines and the summary line are dropped (`answer_of`), because an app's state and its
+  summary can hold the titles and words of other things (a song, a folder, a running command).
+- **A refusal that comes from an app marks as an act that went through does**, since the app's own no can carry its words (the
+  calendar's "nothing called X on that day; the day holds: ..."). A refusal of the desktop (a card said no, a mode, a grade, a
+  grant) or of the bridge, and the surface's check before any handler, marks nothing.
+- **A page read marks (`browser.*`), and does not refuse typing and clicking in a page.** The mark counts for commands,
+  hand-offs, addresses, sends and a calendar correction; the card for typing or clicking in a page stays, with one more line,
+  "A page was read in this conversation." Any other private mark still refuses them. `yos-mcp-selftest-marks.py` holds every entry to an action some app's source declares, and every other
   action of those tables to the mark. Which mark follows what is unchanged: the screen reads, `files_look`, a command's output,
   another agent's session and a hand-off that waited keep the marks they had. Hermes, Pi, DeepSeek, OpenClaw and Mind reach the
   desktop only through this bridge; `yos` run in a mind's own terminal is a command, whose output marks.
