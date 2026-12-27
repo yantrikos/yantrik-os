@@ -2639,7 +2639,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                         background: h.active ? Theme.accent
                                                   : root.harness-state-tint(h.state);
                                         pill-text := Text {
-                                            text: h.state;
+                                            text: h.builtin && h.state == "attached" ? "ready" : h.state;
                                             color: h.active ? Theme.text-on-accent
                                                  : root.harness-state-color(h.state);
                                             font-size: Theme.fs-caption;

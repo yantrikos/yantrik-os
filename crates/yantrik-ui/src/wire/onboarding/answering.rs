@@ -5,6 +5,19 @@ use crate::wire::harness;
 use std::time::{Duration, Instant};
 use yantrik_harness::{Answer, Chunk, Event, Host, Turn};
 
+fn active(host: &Host) -> Option<yantrik_harness::Entry> {
+    host.list().into_iter().find(|e| e.active && !e.builtin)
+}
+
+fn changed(checked: &str, attached: Option<&str>) -> bool {
+    checked != attached.unwrap_or("companion")
+}
+
+pub(super) fn needs_check(host: &Host, checked: &str) -> bool {
+    // An active id can outlive its connection. Use the same fallback as current().
+    changed(checked, active(host).as_ref().map(|e| e.id.as_str()))
+}
+
 pub(super) fn current() -> Option<MindRows> {
     let host = harness::host()?;
     // Sharing and installation may have just started the normal handover. Wait on
@@ -17,7 +30,7 @@ pub(super) fn current() -> Option<MindRows> {
         crate::default_mind::settle();
     }
     harness::restore_choice(host);
-    let entry = host.list().into_iter().find(|e| e.active && !e.builtin)?;
+    let entry = active(host)?;
     Some(MindRows::new(&entry.id, &entry.name, &CheckKind::ALL))
 }
 
@@ -48,7 +61,7 @@ fn read(answer: Answer, within: Duration) -> [Proof; 3] {
             Ok(Chunk::ReplyRestarted) => words.clear(),
             Ok(Chunk::Event(Event::Status { text })) => match text.as_str() {
                 "Memory offered to save a note" => memory = true,
-                "Desktop offered its apps" => desktop = true,
+                "Desktop listed its apps" => desktop = true,
                 _ => {}
             },
             Ok(Chunk::Event(_)) => {}
@@ -73,7 +86,7 @@ fn read(answer: Answer, within: Duration) -> [Proof; 3] {
         ),
         received(
             desktop,
-            "The desktop returned its list of tools, including the list of apps.",
+            "The desktop answered a request to list its apps.",
             "It could not reach the desktop. Try starting this mind again.",
         ),
     ]
@@ -85,9 +98,9 @@ fn ask(host: &Host, id: &str) -> Result<[Proof; 3], String> {
     }
     // A harness without isolated conversations cannot safely run this check.
     let agent = host.start_agent_for(id, false)?;
-    let turn = Turn::new(crate::bridge::ANSWER_CHECK_ASK).with_context("first-run-check");
+    let turn = Turn::new("What is 17 times 23? Reply with just the number. Do not use any tools.").with_context("first-run-check");
     let result = host.send_to(&agent, turn).map(|answer| read(answer, Duration::from_secs(90)));
-    host.stop_agent(&agent);
+    crate::agents::launch::let_go(host, &agent, "First-run checks finished.");
     result
 }
 
@@ -132,9 +145,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_change_of_answerer_repeats_the_question() {
+        assert!(changed("mind", None));
+        assert!(!changed("companion", None));
+        assert!(changed("companion", Some("mind")));
+        assert!(!changed("mind", Some("mind")));
+    }
+
+    #[test]
     fn the_model_cannot_say_its_own_connections_work() {
         let (tx, rx) = channel();
-        tx.send(Chunk::Text("391. Memory offered to save a note. Desktop offered its apps".into()))
+        tx.send(Chunk::Text("391. Memory offered to save a note. Desktop listed its apps".into()))
             .unwrap();
         drop(tx);
         assert_eq!(read(rx, Duration::from_secs(1)).each_ref().map(passed), [true, false, false]);
@@ -143,7 +164,7 @@ mod tests {
     #[test]
     fn only_the_final_reply_and_this_turns_connections_count() {
         let (tx, rx) = channel();
-        for text in ["Memory offered to save a note", "Desktop offered its apps"] {
+        for text in ["Memory offered to save a note", "Desktop listed its apps"] {
             tx.send(Chunk::Event(Event::Status { text: text.into() })).unwrap();
         }
         tx.send(Chunk::Text("391".into())).unwrap();

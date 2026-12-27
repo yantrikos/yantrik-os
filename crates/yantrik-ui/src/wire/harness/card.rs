@@ -11,7 +11,32 @@ pub(super) fn order(state: State, active: bool) -> u8 {
     }
 }
 
+// Only translate the settle step's own reasons. A provider's free-form
+// diagnostic can contain commands and paths and belongs under Details.
+fn action(reason: &str) -> Option<&'static str> {
+    if reason.starts_with("Yantrik Mind is set up but cannot answer yet: no model is picked") {
+        Some("Choose a model in Settings → AI accounts.")
+    } else if reason.starts_with("Yantrik Mind is set up but does not use your model yet.") {
+        Some("Choose Use Yantrik models to connect your model.")
+    } else if reason.starts_with("Yantrik Mind is set up but cannot use your model: sharing with that account is off.") {
+        Some("Sharing with that account is off. Allow it in Settings → AI accounts.")
+    } else if reason.starts_with("Yantrik Mind is set up but does not take over: it sends more at once") {
+        Some("Yantrik Companion answers. Choose a model with more room in Settings → AI accounts.")
+    } else if reason.starts_with("Yantrik Mind is set up but does not take over: the model picked takes no tools") {
+        Some("Choose a model that supports tools in Settings → AI accounts.")
+    } else if reason.starts_with("Yantrik Mind is set up but your model does not answer:") {
+        Some("Your model did not answer. Check the connection in Settings → AI accounts.")
+    } else {
+        None
+    }
+}
+
 pub(super) fn summary(row: &Row) -> &'static str {
+    if row.id == "mind" {
+        if let Some(words) = action(&row.need) {
+            return words;
+        }
+    }
     if row.install_label == "Move" {
         return "Move Hermes to its own account to let it use desktop tools.";
     }
@@ -38,6 +63,16 @@ pub(super) fn summary(row: &Row) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keep_setup_advice_without_repeating_diagnostics() {
+        use crate::default_mind_settle::why_not_answering;
+        let refusal = |code: &str| why_not_answering(true, true, &Err((code.into(), "run /tmp/tool".into()))).unwrap();
+        assert!(action(&refusal("private_context_not_shared")).unwrap().contains("Allow it"));
+        assert!(action(&refusal("pick_too_small")).unwrap().contains("more room"));
+        assert!(!action(&refusal("unknown")).unwrap().contains("/tmp"));
+        assert_eq!(action("run /tmp/tool"), None);
+    }
+
     #[test]
     fn answering_then_installed_then_the_rest_with_stable_ties() {
         use State::*;

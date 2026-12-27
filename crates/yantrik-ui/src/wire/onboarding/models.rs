@@ -14,7 +14,7 @@ pub(crate) struct ModelChoice {
     pub small: bool,
 }
 
-fn readable(id: &str, name: &str) -> String {
+pub(super) fn readable(id: &str, name: &str) -> String {
     if !name.trim().is_empty() && name != id && !name.contains('/') {
         return name.to_string();
     }
@@ -48,7 +48,8 @@ pub(crate) fn choices(account: &Account, models: Vec<CatalogueModel>, listing: L
         listing,
         need,
         preferred.as_ref().map(|p| p.model()),
-        |id| crate::gateway::accounts::room_for(account, id),
+        // A preview's slug can belong to a different saved key.
+        |_| yantrik_gateway::Room::default(),
     )
 }
 
@@ -56,11 +57,38 @@ pub(super) fn check_room(account: &Account, choice: &mut ModelChoice, ask: impl 
     if account.local || choice.small {
         return;
     }
-    let mut room = crate::gateway::accounts::room_for(account, &choice.id);
+    let mut room = yantrik_gateway::Room::default();
     let need = request_need("mind");
-    if need > 0 && room.per_minute.is_none() {
+    if need > 0 {
         room.per_minute = ask(&choice.id).filter(|n| *n >= crate::gateway::accounts::LEAST_MINUTE);
         choice.small = too_small(need, &room);
+    }
+}
+
+fn limit_message(already_answered: bool) -> &'static str {
+    if already_answered {
+        "This model may not have enough room for your mind. Choose a model with more room."
+    } else {
+        "Yantrik Companion will answer within this account’s limits."
+    }
+}
+
+pub(super) fn room_note() -> &'static str {
+    use crate::default_mind::{home, load_record, record_path};
+    limit_message(load_record(&record_path(&home())).answered || !crate::wire::settings::chosen_mind().is_empty())
+}
+
+// Check the actual pick, including a row from Show all or a manually typed model.
+pub(super) fn picked_note(account: &str, provider: &str, model: &str) -> &'static str {
+    let mut room = crate::gateway::accounts::room_of(account, model);
+    let context = yantrik_ml::model_caps::caps_for(provider, model, None, None).context;
+    if room.context.is_none() && context > 0 {
+        room.context = Some(context as u64);
+    }
+    if too_small(request_need("mind"), &room) {
+        room_note()
+    } else {
+        ""
     }
 }
 
@@ -126,6 +154,12 @@ fn rank(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_previous_answerer_stays_when_the_new_pick_is_small() {
+        assert!(limit_message(false).contains("Companion"));
+        assert!(!limit_message(true).contains("Companion"));
+    }
+
     fn model(id: &str) -> CatalogueModel {
         CatalogueModel {
             id: format!("account/{id}"),

@@ -1120,6 +1120,7 @@ export component FirstRunProbe inherits Window {
     in-out property <string> person-name <=> screen.person-name;
     in-out property <string> named;
     in property <[FirstRunModel]> models;
+    in property <[FirstRunModel]> more-models;
     in-out property <string> chosen-model <=> screen.chosen-model;
     in-out property <string> picked;
     in-out property <int> retries;
@@ -1165,6 +1166,7 @@ export component FirstRunProbe inherits Window {
         ask-name: root.ask-name;
         name-given(n) => { root.named = n; }
         models: root.models;
+        more-models: root.more-models;
         pick-model(m) => { root.picked = m; root.chosen-model = m; }
         retry-pick => { root.retries += 1; }
         featured: root.featured;

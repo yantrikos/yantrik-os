@@ -396,15 +396,30 @@ class Model(Rig):
 class Memory_(Rig):
     def test_first_run_checks_the_connections_of_this_turn_only(self):
         for context, credential, expected in [
-            ("first-run-check", CREDENTIAL, ["Memory offered to save a note", "Desktop offered its apps"]),
-            ("first-run-check", "", ["Desktop offered its apps"]),
+            ("first-run-check", CREDENTIAL, ["Memory offered to save a note", "Desktop listed its apps"]),
+            ("first-run-check", "", ["Desktop listed its apps"]),
             (None, CREDENTIAL, []),
         ]:
             with self.subTest(context=context, granted=bool(credential)):
                 turn, recorder = self.turn(context=context, credential=credential, conversation="c-probe")
                 self.front().answer(turn)
                 self.assertEqual([e["text"] for e in recorder.events if e["kind"] == "status"], expected)
+                self.assertEqual(self.desktop.calls, [("os_apps", {})] if context else [])
+                if context:
+                    self.assertFalse(self.provider.requests[-1].get("tools"))
+                    self.assertNotIn("open: notes", str(self.provider.requests[-1]))
                 self.assertEqual(said(recorder), "ok")
+
+    def test_a_listed_desktop_tool_is_not_a_live_desktop(self):
+        from unittest.mock import Mock
+        for result in [("offline", True), ("", False), TimeoutError()]:
+            desktop = DesktopTools()
+            desktop.call = Mock(side_effect=[result])
+            turn, recorder = self.turn(context="first-run-check", credential="", conversation="c-offline")
+            self.front(tools=desktop).answer(turn)
+            desktop.call.assert_called_once_with("os_apps", {}, 5.0)
+            self.assertFalse([e for e in recorder.events if e["kind"] == "status"])
+            self.assertEqual(said(recorder), "ok")
 
     def memory_turn(self, mind, script):
         self.provider.script = script

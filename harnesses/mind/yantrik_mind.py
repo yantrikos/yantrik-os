@@ -298,10 +298,19 @@ class MindFront(PlainLoop):
         if turn.context != "first-run-check":
             return
         names = {s.get("function", {}).get("name") for s in schemas}
+        # MindTools returns a fresh list per turn. The arithmetic question needs
+        # no tools, and there is nobody here to approve a command.
+        schemas.clear()
         if "memory_remember" in names:
             turn.status("Memory offered to save a note")
         if "os_apps" in names:
-            turn.status("Desktop offered its apps")
+            # Discovery also works offline. Keep the reply out of the model and history.
+            try:
+                reply, failed = self.tools.call("os_apps", {}, timeout=5.0)
+            except Exception:
+                return
+            if not failed and reply.strip():
+                turn.status("Desktop listed its apps")
 
     def request_headers(self) -> Dict[str, str]:
         # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read

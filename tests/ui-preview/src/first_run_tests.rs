@@ -265,7 +265,9 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui.set_connect_status("connected".into());
     ui.set_connect_words("Connected to Groq. Yantrik Companion and your Minds that use Yantrik models will use qwen/qwen3.8-27b.".into());
     ui.set_default_mind_words(HERMES_SETTING_UP.into());
-    render(w, width, height, &still("2-connected"))?;
+    render(w, width, height, &still("3-connected"))?;
+    assert_eq!(ui.get_step(), 3, "a cloud model asks about sharing after a successful retry");
+    ui.set_step(2);
     ui.set_light(true);
     render(w, width, height, &still("2-connected-light"))?;
     ui.set_light(false);
@@ -328,6 +330,22 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     assert_eq!(ui.get_step(), 2, "Escape on step 3 goes Back");
     ui.set_private_lane(false);
     ui.set_share(true);
+
+    // With no known family, show the actual rows immediately. A suggestion alone saves nothing.
+    ui.set_connect_mode("this-computer".into());
+    ui.set_chosen_model("".into());
+    ui.set_picked("".into());
+    ui.set_more_models(ModelRc::new(VecModel::from(vec![model("llama3.2", "Llama 3.2"), model("gemma3", "Gemma 3")])));
+    ui.set_connect_status("choose-model".into());
+    render(w, width, height, &still("2-unrecognized"))?;
+    assert_eq!(ui.get_picked(), "");
+    space();
+    assert_eq!(ui.get_picked(), "llama3.2", "the first unrecognized model is visible and focused");
+    ui.set_connect_status("connected".into());
+    render(w, width, height, &still("4-local"))?;
+    assert_eq!(ui.get_step(), 4);
+    assert_eq!(ui.get_sharing(), "local");
+    assert_eq!(ui.get_check_starts(), 1);
 
     // 4. Getting your minds ready: every row a check that runs, and Hermes's own install said.
     ui.set_step(4);
