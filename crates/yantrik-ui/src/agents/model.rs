@@ -1121,6 +1121,11 @@ pub struct Agent {
     pub seq: u64,
     /// Last time anything happened to it.
     pub touched: u64,
+    /// When something last came from the mind itself: a word, a thought, an accepted event, a call read
+    /// from its text, a command of its open turn. Not saved, and on this process's clock, so a wall clock
+    /// set back cannot hold a silent turn open. `touched` also moves when the shell changes the row; the
+    /// turn's liveness (`turn_now`) reads this instead (#2020).
+    pub heard: Option<std::time::Instant>,
     pub next_turn: u64,
 }
 

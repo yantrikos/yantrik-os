@@ -287,6 +287,7 @@ mod tests {
             retry: None,
             seq: 0,
             touched: 100,
+            heard: None,
             next_turn: 4,
         }
     }
