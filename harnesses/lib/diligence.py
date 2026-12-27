@@ -22,7 +22,7 @@ NEVER_MADE = DESK + "You are ending, and this was asked for and never written: "
 UNLESS = "If it is there already, or they never asked for it, change nothing and say so."
 UNTRIED = (DESK + "By your own words this was not run. Try it before you end, only on a copy or on made-up data in a temporary folder. "
            "What is missing for that can often be had without changing this machine for good: a virtual environment, a small test program of "
-           "your own. If trying it would delete, send or change something of theirs, do not, and say so; the same if it truly cannot be tried.")
+           "your own. If trying it would delete, send or change something of theirs, do not, and say so; the same if it truly cannot be tried. If you asked them something, leave that to them.")
 LAST_TRIAL = DESK + "That was the last trial. Say HOLDS or FAILS now, and after FAILS what you saw."
 
 _WRITES = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bsed -i|\s-o\s|open\(|write|touch|\"(?:content|new|text)\"")
@@ -46,6 +46,34 @@ _WAITING = re.compile(
 def waits(words: str) -> bool:
     """Whether its last words leave the next step to the person."""
     return bool(_WAITING.search(words.strip()[-240:]))
+
+
+# A politeness at the end of finished work: more is offered, or help should it fail. Nothing waits for an answer to it.
+_OFFER = re.compile(
+    r"\bsay the word\b|\bjust (?:say|ask|tell me|let me know)\b|\bwould you like (?:a|an|another|more|some)\b|\bhappy to\b|\blet me know if\b"
+    r"|\bif (?:you(?:['’]d| would)? (?:like|want|rather|prefer|need|run|see|hit|try|find)|(?:some|any)thing (?:fails|breaks|goes wrong)|it (?:fails|breaks))\b", re.I)
+# And what only sounds like one: a choice, something they must give, or leave for a deed of its own. Whatever the deed is: a list of
+# deeds missed the commonest question of all, "want me to go ahead?".
+_ASKS = re.compile(
+    r"\b(?:which|what|where|when|who|whose)\b(?! (?:you see|happens|it (?:says|prints)))|\bsay yes\b|\bgo ahead\b|\b(?:proceed|continue)\b"
+    r"|\bme to\b|\b(?:that|if|rather|should|shall|may|can|could) i\b|\bi (?:can|could|may|should|do|did)\b|\bif (?:that|this|it) is (?:fine|ok|okay|all right)\b"
+    r"|\bi(?:['’]ll| will) (?!fix|adjust|mend|help|explain|look)|\b(?:password|passphrase|(?:api |access )?key|token|code|login|permission)\b|\bplease (?:enter|give|send me the (?:pass|key|tok))", re.I)
+
+
+def leaves_it_open(words: str) -> bool:
+    """Whether finished work still waits for the person, its offers left out: whether to look at it a second time, or to have an
+    untried thing tried. A sentence that asks for a yes, a choice or a secret is no offer, however politely it is put."""
+    end = words.strip()[-240:]
+    sentences = re.split(r"(?<=[.!?])\s+", end)
+    return waits(" ".join(s for s in sentences if not _OFFER.search(s))) or any(_OFFER.search(s) and _ASKS.search(s) for s in sentences)
+
+
+_PROGRAM = re.compile(r"[\w-]\.(?:py|js|mjs|ts|tsx|jsx|sh|bash|c|h|cc|cpp|rs|go|java|kt|rb|php|pl|lua|r|sql|hs|ml|jl|swift|v|asm|s)\b", re.I)
+
+
+def is_a_program(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> bool:
+    """Whether what was made or changed is a program: something that can be wrong however quickly it was written."""
+    return any(_PROGRAM.search(n) for n in names) or any(_PROGRAM.search(str(c["function"].get("arguments"))) for c in calls)
 
 
 def works_with_files(calls: Sequence[str]) -> bool:

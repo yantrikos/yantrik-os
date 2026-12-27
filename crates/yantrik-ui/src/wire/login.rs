@@ -69,6 +69,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         tracing::info!(user = %username, "Login successful");
                         fails.store(0, Ordering::Relaxed);
                         ui.set_login_error("".into());
+                        // The check can take long (the vault). A lock that came meanwhile is opened by its own unlock alone.
+                        if ui.get_current_screen() != 32 {
+                            return;
+                        }
+                        // The person is in: a lock that was up is down, before the desktop is shown (`at_rest::leaves_the_lock`).
+                        crate::session_lock::screen_down();
                         // Navigate to desktop
                         ui.set_current_screen(1);
                         ui.invoke_navigate(1);

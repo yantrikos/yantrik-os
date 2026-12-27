@@ -261,6 +261,16 @@ class Rig(unittest.TestCase):
 
 
 class Prompt(Rig):
+    def test_it_has_no_model_only_until_one_was_chosen(self):
+        config = yantrik_mind.FrontConfig(self.settings)
+        self.assertFalse(config.has_none())
+        self.write_settings(brain="ollama-cloud:x")
+        self.assertFalse(config.has_none(), "another model is the person's choice, not none")
+        self.write_settings(brain="")
+        self.assertTrue(config.has_none())
+        os.unlink(self.settings)
+        self.assertTrue(config.has_none(), "a new machine")
+
     def test_two_turns_of_one_chat_send_a_byte_identical_system_prompt(self):
         mind = self.front()
         for text, ctx in (("one", '{"time": "09:00", "machine": {"timezone": "Asia/Kolkata"}}'),

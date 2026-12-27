@@ -46,6 +46,9 @@ use crate::{App, ContentBlock, MessageData};
 /// One running pump: whether it has finished, and whatever has to stay alive for it to run.
 struct Stream {
     done: Rc<Cell<bool>>,
+    /// An answer arriving. `false` for a wait of the shell's own ([`wait_for`]): the panel is not thinking for that one, and an
+    /// answer that ends beside it must still put the spinner out.
+    answer: bool,
     /// The timer driving this pump. Held as `Any` only so the bookkeeping below can be tested
     /// without a Slint event loop to own a real `Timer`.
     _driver: Box<dyn std::any::Any>,
@@ -64,7 +67,7 @@ impl Streams {
 
     /// How many answers are still arriving.
     pub fn active(&self) -> usize {
-        self.0.borrow().iter().filter(|s| !s.done.get()).count()
+        self.0.borrow().iter().filter(|s| s.answer && !s.done.get()).count()
     }
 
     fn remember(&self, done: Rc<Cell<bool>>, timer: Timer) {
@@ -72,11 +75,15 @@ impl Streams {
     }
 
     fn keep(&self, done: Rc<Cell<bool>>, driver: Box<dyn std::any::Any>) {
+        self.hold(done, driver, true);
+    }
+
+    fn hold(&self, done: Rc<Cell<bool>>, driver: Box<dyn std::any::Any>, answer: bool) {
         // A finished pump has nothing left to do; dropping its timer here is the cleanup that
         // used to happen by replacing the single slot. A pump still running is left alone, which
         // is the whole point.
         self.let_go();
-        self.0.borrow_mut().push(Stream { done, _driver: driver });
+        self.0.borrow_mut().push(Stream { done, answer, _driver: driver });
     }
 
     /// Drop every finished pump, and its timer with it.
@@ -335,7 +342,7 @@ pub fn wait_for<T: 'static>(
             held.finish(&finished);
         }
     });
-    streams.remember(done, timer);
+    streams.hold(done, Box::new(timer), false);
 }
 
 /// Put a finished message in the conversation: `asked` as the person's bubble first when given,
@@ -916,6 +923,20 @@ mod tests {
         });
         assert!(took == Took::Done);
         assert_eq!(seen, ["a", "__DONE__"]);
+    }
+
+    /// A command of the person's done while a mind answers has a wait of its own. The answer that ends first ends the thinking.
+    #[test]
+    fn a_wait_of_the_shells_own_does_not_keep_the_panel_thinking() {
+        let streams = Streams::new();
+        let (answer, wait) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        streams.keep(answer.clone(), Box::new(()));
+        streams.hold(wait.clone(), Box::new(()), false);
+        assert_eq!(streams.active(), 1);
+        assert!(streams.finish(&answer), "the last answer has ended, whatever the shell still waits for");
+        assert_eq!(streams.0.borrow().len(), 1, "the wait goes on");
+        streams.finish(&wait);
+        assert!(streams.0.borrow().is_empty());
     }
 
     /// The spinner belongs to the panel: it stops when nothing is arriving, not when any one
