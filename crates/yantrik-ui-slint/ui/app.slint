@@ -27,6 +27,8 @@ export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale
 import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement, InstallClock, InstallReturn, InstallReturnRule } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
+import { SettingGuide, PlaceLayout, PlaceBox } from "components/setting_guide.slint";
+export { SettingGuide, PlaceLayout, PlaceBox }
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
 import { ProviderPresetData, ProviderPresetGroup } from "provider_presets.slint";
 import { DesktopScreen } from "desktop.slint";
@@ -849,6 +851,21 @@ export component App inherits Window {
     in property <[SettingsCategoryItem]> settings-categories;
     // Which Settings section is open, so anything can deep-link to one.
     in-out property <int> settings-category: 0;
+    out property <bool> guide-blocked: root.private-mode || root.approvals-waiting > 0
+        || root.pending-approvals.length > 0 || root.vault-unlock.reason != "" || root.toast-queue.length > 0
+        || root.settings-save-error || root.settings-provider-panel-open || root.settings-handoff-card-open
+        || root.mind-menu-open || root.minds-panel-open || root.taskbar-menu-open
+        || root.changes-open || root.today-open || root.quick-settings-open || root.power-menu-open
+        || root.clip-panel-open || root.cheat-sheet-open || root.battery-popover-open || root.network-open
+        || root.alt-tab-open || root.ai-quick-switcher-open || root.app-window-in-front
+        || root.mind-panel-peeking || (root.mind-panel-open && !root.mind-panel-docks)
+        || root.minimized || !SettingGuide.focused || SettingGuide.occluded;
+    property <bool> guide-page: root.current-screen == 7 && root.settings-category == 0;
+    changed guide-page => { if (!root.guide-page) { SettingGuide.measured-on-page = false; } }
+    out property <bool> guide-clear: root.guide-page && !root.guide-blocked;
+    changed guide-clear => { if (!root.guide-clear) { SettingGuide.invalidate(); } }
+    property <string> guide-revision: root.wallpaper-path + (root.settings-dark-mode ? "/dark/" : "/light/") + root.settings-accent-color;
+    changed guide-revision => { SettingGuide.invalidate(); }
     // The AI page's scroll geometry in logical px, written by the page and read by describe shell.
     in-out property <length> settings-ai-visible-height;
     in-out property <length> settings-ai-viewport-height;

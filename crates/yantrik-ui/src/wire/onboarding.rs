@@ -519,7 +519,7 @@ pub trait Proofs: Send + Sync {
 }
 
 /// The built-in companion's three checks, all real (wire/onboarding_proofs.rs). The harness
-/// minds check themselves as they install (Hermes, the default mind, records its three proofs
+/// minds check themselves as they install (Hermes records its three proofs
 /// in `installed`; `crate::default_mind`), and the first run says what that install says.
 pub struct CompanionProofs;
 
@@ -718,7 +718,7 @@ fn adopt(entry: &ProviderStoreEntry) -> Result<(), String> {
     Ok(())
 }
 
-/// The smallest real answer from the account, with the model the person chose: a one-token call.
+/// The smallest real answer from the account, with the model the person chose.
 fn prove_answer(entry: &ProviderStoreEntry) -> Result<i32, String> {
     use crate::wire::provider_models::{check_key, KeyCheck};
     if entry.model.is_empty() {
@@ -1131,7 +1131,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 return;
             };
             match apply_sharing(sharing) {
-                Ok(()) => update_saved(&saved, |s| s.sharing = mode.to_string()),
+                Ok(()) => {
+                    update_saved(&saved, |s| s.sharing = mode.to_string());
+                    // The Mind's setup began at the model step, before this was asked: until now
+                    // sharing counted as off.
+                    crate::default_mind::settle_soon();
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "first run: the sharing choice was not saved");
                     let words = if sharing == Sharing::PrivateLane {
@@ -1415,8 +1420,10 @@ pub fn unreachable_sentence(why: &str) -> String {
     format!("Yantrik Companion did not answer: it could not reach its model ({}). Try again, or choose another model in Settings \u{2192} AI.", why.trim().trim_end_matches('.'))
 }
 
-/// What the chat says when the first reply failed or did not come.
-pub const NO_ANSWER_SENTENCE: &str = "Yantrik Companion did not answer this time.";
+/// What the chat says when the first reply failed or did not come, naming the mind that was asked.
+pub fn no_answer_sentence(mind: &str) -> String {
+    format!("{} did not answer this time.", if mind.trim().is_empty() { "Yantrik Companion" } else { mind.trim() })
+}
 
 /// The first-run question, for Try again.
 static FIRST_QUESTION: Mutex<String> = Mutex::new(String::new());
@@ -2045,6 +2052,7 @@ mod tests {
         let harness_mind = ["Yantrik", " Mind"].concat();
         assert!(!include_str!("onboarding.rs").contains(&harness_mind));
         assert!(NOT_SET_UP_SENTENCE.starts_with("Yantrik Companion"));
-        assert!(NO_ANSWER_SENTENCE.starts_with("Yantrik Companion"));
+        assert_eq!(no_answer_sentence(""), "Yantrik Companion did not answer this time.");
+        assert_eq!(no_answer_sentence("Pi"), "Pi did not answer this time.", "whoever was asked");
     }
 }

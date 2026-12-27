@@ -232,11 +232,7 @@ hi_mark_person_installed() { # <name> <home>
 hi_ready() { # <name>
   local unit; unit="$(hi_unit "$1")"
   hi_systemd_ok || fail "this machine's systemd is older than $HI_MIN_SYSTEMD, which a harness needs to be kept apart from the Mind (PrivatePIDs=); $1 stays as it was"
-  reconcile_minds
-  reconcile_mind_egress_units
-  reconcile_mind_units
-  reconcile_egress
-  reconcile_mind_egress
+  hi_mind_reconcile
   hi_mind_isolated || fail "the Mind's unit, as loaded or as running, does not hide $HI_BASE or have its own PID namespace (a build from before this release does not): $1 would be readable from it. Run: sudo yantrik-update reconcile"
   getent passwd "$HI_USER" >/dev/null 2>&1 || fail "there is no mind account ($HI_USER); nothing was changed"
   [ -f "$HI_UNIT_DIR/$unit" ] || fail "this build ships no $unit; nothing was changed"
@@ -480,26 +476,51 @@ hi_run() { # <name> <args...>
 # agent code under its own account and token in the background and, once any model is configured,
 # spend quota nobody asked for (the epic's guardrail: no new unattended model calls). So it starts
 # the way a harness starts here: the desktop asks root's updater (`harness start mind`) when the
-# person chooses it, and `harness stop mind` when they choose another.
+# person chooses it, or when it sets it up as the new machine's default (#2039), and
+# `harness stop mind` when they choose another.
 HI_MIND_UNIT=yantrik-mind.service
 hi_mind_present() { [ -x /opt/yantrik-mind/bin/yantrik-mind ] && [ -f "/etc/systemd/system/$HI_MIND_UNIT" ]; }
-# Whether the desktop's person chose the Mind: their saved choice (preferred_mind in their
-# settings.yaml), read as them. Root never opens a file in a person's home. Prints yes or no.
+# Whether the Mind is the person's: their saved choice (preferred_mind), or, while they never chose, the
+# default the desktop set up (default-mind.json, #2039) once its record says it "answered": `installed`
+# alone is no proof. A missing, empty or cut record says nothing, never a reason to stop a Mind that runs.
+hi_mind_chosen_by() { # <preferred_mind> <recorded default> <recorded answer: true|false|empty> <running: yes|no>
+  if [ "$1" = mind ]; then printf yes
+  elif [ -n "$1" ] || [ "$2" = hermes ] || [ "$3" = false ]; then printf no
+  elif [ "$2" = mind ] && [ "$3" = true ]; then printf yes
+  elif [ "$4" = yes ]; then printf yes
+  else printf no; fi
+}
+# One word of default-mind.json ("default", "answered"), empty if absent or damaged; read as the person.
+hi_mind_record_field() { # <file> <default|answered> [<person>]
+  local as=(); [ -z "${3:-}" ] || as=(runuser -u "$3" --)
+  ${as[@]+"${as[@]}"} sed -n 's/.*"'"$2"'":[[:space:]]*"\{0,1\}\([a-z]*\)"\{0,1\}.*/\1/p' "$1" 2>/dev/null | head -1
+}
 hi_mind_chosen() {
-  local owner home v
-  owner="$(desktop_owner)" || { printf no; return; }
+  local owner home v d a r=no rec; owner="$(desktop_owner)" || { printf no; return; }
   case "$owner" in ''|root|*[!a-zA-Z0-9_-]*) printf no; return ;; esac
   home="$(getent passwd "$owner" | cut -d: -f6)"
   v="$(runuser -u "$owner" -- sed -n 's/^preferred_mind:[[:space:]]*//p' "$home/.config/yantrik/settings.yaml" 2>/dev/null | head -1 | tr -d "\"' \r")"
-  [ "$v" = mind ] && printf yes || printf no
+  rec="$home/.local/state/yantrik/default-mind.json"
+  d="$(hi_mind_record_field "$rec" default "$owner")"; a="$(hi_mind_record_field "$rec" answered "$owner")"
+  systemctl is-active --quiet "$HI_MIND_UNIT" 2>/dev/null && r=yes
+  hi_mind_chosen_by "$v" "$d" "$a" "$r"
 }
-# start|stop mind, as root.
+# The account, door, egress table and units the Mind runs under (hi_ready's steps, migrate-minds's).
+hi_mind_reconcile() {
+  reconcile_minds
+  reconcile_mind_egress_units
+  reconcile_mind_units
+  reconcile_egress
+  reconcile_mind_egress
+}
 hi_mind_apply() { # <start|stop> <mind>
   [ "$2" = mind ] || fail "usage: yantrik-update harness $1 mind"
   [ "$(id -u)" = 0 ] || fail "run as root"
   case "$1" in
     start)
-      hi_mind_present || fail "Yantrik Mind is not installed and set up here (run: sudo yantrik-update migrate-minds); nothing was started"
+      # A fresh install has only the image's user unit: lay the system unit down first (as hi_ready does).
+      hi_mind_reconcile
+      hi_mind_present || fail "Yantrik Mind's program or service unit is missing from this install; nothing was started"
       systemctl enable --now "$HI_MIND_UNIT" >/dev/null 2>&1 || fail "$HI_MIND_UNIT would not start (journalctl -u $HI_MIND_UNIT)"
       info "Yantrik Mind started, and will start at boot while it is the chosen mind" ;;
     stop)

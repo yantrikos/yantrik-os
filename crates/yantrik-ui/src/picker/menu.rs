@@ -234,7 +234,7 @@ pub fn model_rows(
             id: m.id.clone(),
             name: m.name.clone(),
             detail: [a.name.clone(), caps_words(&m.caps)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
-            disabled: held.is_some() || small,
+            disabled: held.is_some() || (small && !crate::harness_request::keeps_the_pick(&mind.id)),
             reason: said.unwrap_or_default(),
             fix: held.map(Why::fix).unwrap_or(""),
             current: m.id == current,

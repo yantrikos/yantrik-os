@@ -12,6 +12,7 @@ import { ModelTierBadge } from "components/model_tier_badge.slint";
 import { YInput } from "components/y_input.slint";
 import { YNavRow } from "y_nav_row.slint";
 import { SettingsFlickable, PageNavigation } from "components/settings_flickable.slint";
+import { SettingGuide, SettingRing, SettingHelp, PlaceBox, PlaceLayout } from "components/setting_guide.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { DecisionModelCard, DecisionPreset, DecisionUse } from "components/decision_model.slint";
 import { ProviderPresetGroup } from "provider_presets.slint";
@@ -99,7 +100,7 @@ export struct HarnessRowData {
     can-use-saved: bool,       // "Use a provider" writes a saved provider into its own file
     can-revert-provider: bool,
     docs: string,
-    // The mind that answers for a person who never chose one (Hermes, until Yantrik Mind is ready).
+    // The mind that answers for a person who never chose one (`default_mind::default_for`: Yantrik Mind on a new machine that has it, Hermes otherwise).
     is-default: bool,
     // "Install", or "Install again" once an install has said why it did not happen.
     install-label: string,
@@ -260,6 +261,8 @@ component ThemeCard inherits Rectangle {
 }
 
 component ThemeChoice inherits Rectangle {
+    out property <PlaceBox> hit: {x: theme-hit.absolute-position.x, y: theme-hit.absolute-position.y,
+        w: theme-hit.width, h: theme-hit.height};
     in property <bool> dark;
     in property <bool> selected;
     callback chosen();
@@ -291,7 +294,8 @@ component ThemeChoice inherits Rectangle {
             return reject;
         }
     }
-    TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.chosen(); } }
+    theme-hit := TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.chosen(); } }
+    SettingRing { place: root.dark ? 2 : 3; width: parent.width + 8px; height: parent.height + 8px; }
 }
 
 component SettingRow inherits Rectangle {
@@ -425,6 +429,10 @@ export component SettingsScreen inherits Rectangle {
     in-out property <string> wallpaper-path: "";
     property <string> custom-wallpaper-input: "";
     property <bool> custom-input-visible: false;
+    property <bool> asking-for-wallpaper: SettingGuide.asking && SettingGuide.target == 1;
+    changed asking-for-wallpaper => {
+        if (root.asking-for-wallpaper) { root.custom-input-visible = true; }
+    }
     callback wallpaper-changed(string);
 
     // Interactive settings
@@ -635,6 +643,12 @@ export component SettingsScreen inherits Rectangle {
     private property <PageNavigation> page-navigation;
     keys:=FocusScope {width:root.width;height:root.height;
     key-pressed(e)=>{
+        if (guide-help.visible && (keys.has-focus || guide-help.holds-focus)
+            && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && !e.modifiers.shift) {
+            if (e.text == Key.Escape) { SettingGuide.answer(false); keys.focus(); return accept; }
+            // A second Enter or Space after the question must never choose Do it.
+            if (keys.has-focus && e.text == Key.Tab) { guide-help.focus-answer(); return accept; }
+        }
         if(e.modifiers.control&&e.text=="f"){settings-search-field.focus();return accept;}
         if(e.text==Key.Escape&&root.search-query!=""){root.search-query="";root.settings-search("");return accept;}
         // Let editors, sliders and dialogs handle their own navigation first.
@@ -741,7 +755,45 @@ export component SettingsScreen inherits Rectangle {
                 background: transparent;
 
                 // ===== CATEGORY 0: APPEARANCE =====
-                if root.active-category == 0 : SettingsFlickable {
+                if root.active-category == 0 : appearance := SettingsFlickable {
+                    // Use inner, zero-offset children for absolute positions. A layout
+                    // child's own offset is counted twice by Slint 1.17 (y_indicator).
+                    property <PlaceLayout> places: {
+                        port: {x: self.absolute-position.x, y: self.absolute-position.y, w: self.width - Theme.sp-3,
+                            h: self.height - (guide-help.visible ? guide-help.height - 38px : 0px)},
+                        wallpaper: {x: wp-layout.absolute-position.x, y: wp-layout.absolute-position.y,
+                            w: wp-layout.width, h: wp-layout.height},
+                        dark: dark-choice.hit, light: light-choice.hit,
+                    };
+                    changed places => { SettingGuide.measured(self.places); }
+                    init => { SettingGuide.measured(self.places); }
+                    // Only while guiding. Scroll once from the measured position, then
+                    // remeasure after layout. Never draw over a clipped or stale hit.
+                    Timer {
+                        interval: 100ms;
+                        running: SettingGuide.phase == 1 || SettingGuide.phase == 2;
+                        triggered => {
+                            SettingGuide.measured(parent.places);
+                            if (SettingGuide.phase == 1) {
+                                // Center a complete group. In a very short window show the
+                                // pictures first, then the input row when a picture is asked for.
+                                let spare = parent.places.port.h - SettingGuide.hit.h;
+                                parent.viewport-y = clamp(parent.viewport-y + parent.places.port.y
+                                    + (spare >= 0px ? spare / 2 : SettingGuide.asking ? spare : 0px)
+                                    - SettingGuide.hit.y,
+                                    min(0px, parent.height - parent.viewport-height), 0px);
+                                SettingGuide.phase = 2;
+                            } else if (SettingGuide.phase == 2) {
+                                if (SettingGuide.hit.w > 0px && SettingGuide.hit.h > 0px
+                                    && SettingGuide.hit.x >= parent.places.port.x
+                                    && SettingGuide.hit.y >= parent.places.port.y
+                                    && SettingGuide.hit.x + SettingGuide.hit.w <= parent.places.port.x + parent.places.port.w
+                                    && SettingGuide.hit.y + SettingGuide.hit.h <= parent.places.port.y + parent.places.port.h) {
+                                    SettingGuide.phase = 3;
+                                } else { SettingGuide.unlight(); }
+                            }
+                        }
+                    }
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width: 100%; height: 100%; viewport-width: self.width;
@@ -765,11 +817,11 @@ export component SettingsScreen inherits Rectangle {
                         }
                         HorizontalLayout {
                             spacing: 16px; height: 164px;
-                            ThemeChoice {
+                            dark-choice := ThemeChoice {
                                 dark: true; selected: root.dark-mode;
                                 chosen => { if !root.dark-mode { root.toggle-dark-mode(); } }
                             }
-                            ThemeChoice {
+                            light-choice := ThemeChoice {
                                 dark: false; selected: !root.dark-mode;
                                 chosen => { if root.dark-mode { root.toggle-dark-mode(); } }
                             }
@@ -819,6 +871,7 @@ export component SettingsScreen inherits Rectangle {
                             height: wp-layout.preferred-height;
 
                             wp-layout := VerticalLayout {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
                                 padding: Theme.sp-4;
                                 spacing: Theme.sp-3;
 
@@ -831,7 +884,11 @@ export component SettingsScreen inherits Rectangle {
                                 // Real wallpaper previews, sized to the available pane.
                                 wallpaper-grid := Rectangle {
                                     property <int> columns: max(1, floor(self.width / 140px));
-                                    height: ceil(9 / self.columns) * 114px;
+                                    // Keep the whole picker in view on short displays.
+                                    // The row size is independent of the guide and its answers.
+                                    property <int> rows: ceil(9 / self.columns);
+                                    property <length> row-size: clamp((appearance.height - 168px) / self.rows, 74px, 114px);
+                                    height: self.rows * self.row-size;
                                     for preset[idx] in [
                                         { id: "lake", label: "Lake", image: @image-url("wallpapers/previews/lake.png") },
                                         { id: "serenity", label: "Serenity", image: @image-url("wallpapers/previews/serenity.png") },
@@ -844,9 +901,9 @@ export component SettingsScreen inherits Rectangle {
                                         { id: "", label: "Solid color", image: @image-url("") }
                                     ] : WallpaperChoice {
                                         x: mod(idx, wallpaper-grid.columns) * (wallpaper-grid.width / wallpaper-grid.columns);
-                                        y: floor(idx / wallpaper-grid.columns) * 114px;
+                                        y: floor(idx / wallpaper-grid.columns) * wallpaper-grid.row-size;
                                         width: wallpaper-grid.width / wallpaper-grid.columns - 12px;
-                                        height: 102px;
+                                        height: wallpaper-grid.row-size - 12px;
                                         label: preset.label; image-source: preset.image;
                                         selected: root.wallpaper-path == preset.id;
                                         chosen => {
@@ -862,13 +919,13 @@ export component SettingsScreen inherits Rectangle {
                                     spacing: Theme.sp-2;
 
                                     wp-custom-ta := TouchArea {
-                                        width: custom-btn-rect.preferred-width;
+                                        width: custom-btn-text.preferred-width + 24px;
                                         height: 32px;
                                         clicked => {
                                             root.custom-input-visible = !root.custom-input-visible;
                                         }
                                         custom-btn-rect := Rectangle {
-                                            width: custom-btn-text.preferred-width + 24px;
+                                            x: 0px; y: 0px; width: parent.width;
                                             height: 32px;
                                             border-radius: Theme.r-md;
                                             background: wp-custom-ta.has-hover ? Theme.hover-fill-strong : Theme.hover-fill;
@@ -910,6 +967,11 @@ export component SettingsScreen inherits Rectangle {
                                         clip: true;
 
                                         wp-input := TextInput {
+                                            single-line: true;
+                                            // Wait for the first layout and scroll after Do it.
+                                            // A new press interrupts that phase and keeps focus.
+                                            property <bool> prompted: root.asking-for-wallpaper && SettingGuide.phase == 2;
+                                            changed prompted => { if (self.prompted) { self.focus(); } }
                                             x: 8px;
                                             width: parent.width - 16px;
                                             height: 100%;
@@ -965,6 +1027,7 @@ export component SettingsScreen inherits Rectangle {
                                     }
                                 }
                             }
+                            SettingRing { place: 1; width: parent.width + 8px; height: parent.height + 8px; }
                         }
 
                         // Display resolution
@@ -2887,6 +2950,11 @@ SettingRow{label:"About this device";description:"Detailed information about thi
             if root.save-error && root.save-can-retry : YButton{label:"Retry save";variant: 1;size:0;clicked=>{root.retry-save();}}
             Text{text:"Ctrl+F  Search";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
         }
+    }
+    // Borrow the existing status strip so closing the offer cannot move a control.
+    guide-help := SettingHelp {
+        visible: SettingGuide.instruction != "" && root.active-category == 0 && !root.save-error;
+        x: 0px; y: root.height - self.height; width: root.width;
     }
     }
 }

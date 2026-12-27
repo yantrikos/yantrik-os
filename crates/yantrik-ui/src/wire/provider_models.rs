@@ -195,12 +195,38 @@ pub(crate) fn list_is_public(base_url: &str, auth_type: &str) -> bool {
     list_models(base_url, None, auth_type).is_ok()
 }
 
-/// Send the smallest request that needs the key: one chat completion of one token with
+/// Send the smallest request that needs the key: one chat completion of a few tokens with
 /// `model`, in the shape a real companion turn sends ([`key_check_body`]), and through the same
 /// refusal handling (`yantrik_ml::refusal`): a sampling parameter the model refuses is dropped
 /// and remembered for the turns that follow, so "Connected" means a real turn will work. Only
 /// for OpenAI-compatible providers — the ones whose lists can be public.
 pub(crate) fn check_key(base_url: &str, api_key: &str, model: &str) -> KeyCheck {
+    ask_account(base_url, api_key, model).check
+}
+
+/// What a test request found, and what the answer said beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub check: KeyCheck,
+    /// The provider answered at all, whatever it said: not "no connection".
+    pub answered: bool,
+    /// The tokens a minute it says the account takes for this model (`x-ratelimit-limit-tokens`: Groq, OpenAI).
+    pub minute: Option<u64>,
+}
+
+/// [`check_key`], with what the answer said beside it.
+pub(crate) fn ask_account(base_url: &str, api_key: &str, model: &str) -> Asked {
+    let (answered, minute) = (std::cell::Cell::new(false), std::cell::Cell::new(None));
+    let check = check_key_noting(base_url, api_key, model, &|resp| {
+        answered.set(true);
+        if let Some(n) = resp.header("x-ratelimit-limit-tokens").and_then(|v| v.trim().parse().ok()) {
+            minute.set(Some(n));
+        }
+    });
+    Asked { check, answered: answered.get(), minute: minute.get() }
+}
+
+fn check_key_noting(base_url: &str, api_key: &str, model: &str, note: &dyn Fn(&ureq::Response)) -> KeyCheck {
     let base = listing_base(base_url);
     let host = host_of(&base);
     if host.is_empty() {
@@ -213,8 +239,14 @@ pub(crate) fn check_key(base_url: &str, api_key: &str, model: &str) -> KeyCheck 
     let url = format!("{base}/chat/completions");
     let post = |body: &serde_json::Value| -> anyhow::Result<Result<Result<(), ureq::Transport>, (u16, String)>> {
         Ok(match agent.post(&url).set("Authorization", &format!("Bearer {api_key}")).send_json(body) {
-            Ok(_) => Ok(Ok(())),
-            Err(ureq::Error::Status(code, resp)) => Err((code, resp.into_string().unwrap_or_default())),
+            Ok(resp) => {
+                note(&resp);
+                Ok(Ok(()))
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                note(&resp);
+                Err((code, resp.into_string().unwrap_or_default()))
+            }
             Err(ureq::Error::Transport(t)) => Ok(Err(t)),
         })
     };
@@ -244,13 +276,13 @@ pub(crate) fn check_key(base_url: &str, api_key: &str, model: &str) -> KeyCheck 
     }
 }
 
-/// The test request: one short message, one token back, built by the companion's own request
+/// The test request: one short message, at most 16 tokens back (OpenAI's newer models refuse to be asked for fewer), built by the companion's own request
 /// builder with the settings a turn uses, so it carries the same parameters a real turn does.
 /// It costs the person next to nothing, and it is the least a provider will answer that still
 /// needs the key.
 fn key_check_body(base: &str, model: &str) -> serde_json::Value {
     let llm = yantrik_ml::ApiLLM::new(base, None, model);
-    let config = yantrik_ml::GenerationConfig { max_tokens: 1, ..Default::default() };
+    let config = yantrik_ml::GenerationConfig { max_tokens: 16, ..Default::default() };
     llm.chat_completions_body(&[yantrik_ml::ChatMessage::user("Reply with OK.")], &config, false)
 }
 
@@ -437,6 +469,11 @@ mod tests {
     /// A one-shot HTTP server on a local port: answers each request with the
     /// next `(status, body)` and hands back what it was sent.
     fn serve(replies: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>) {
+        serve_with("", replies)
+    }
+
+    /// [`serve`], each answer with these header lines too.
+    fn serve_with(headers: &'static str, replies: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -446,7 +483,7 @@ mod tests {
                 let _ = tx.send(read_request(&mut stream));
                 let reason = match status { 200 => "OK", 401 => "Unauthorized", 404 => "Not Found", _ => "Error" };
                 let reply = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(reply.as_bytes());
@@ -478,14 +515,32 @@ mod tests {
         }
     }
 
+    /// Groq's own header on 27 December 2026, on a free key.
     #[test]
-    fn a_key_is_confirmed_by_a_one_token_request_and_a_refusal_is_named() {
+    fn the_test_request_reads_what_the_account_takes_a_minute() {
+        for (headers, status, want) in [
+            ("x-ratelimit-limit-tokens: 8000\r\n", 200, Some(8000)),
+            ("x-ratelimit-limit-tokens: 8000\r\n", 429, Some(8000)),
+            ("x-ratelimit-limit-tokens: a lot\r\n", 200, None),
+            ("", 200, None),
+        ] {
+            let (base, _) = serve_with(headers, vec![(status, r#"{"choices":[{"message":{"content":"OK"}}]}"#)]);
+            assert_eq!(ask_account(&format!("{base}/v1"), "k", "m"), Asked { check: KeyCheck::Works, answered: true, minute: want }, "{headers:?}");
+        }
+        let (base, _) = serve_with("x-ratelimit-limit-tokens: 500000\r\n", vec![(400, r#"{"error":"Invalid 'max_output_tokens'"}"#)]);
+        let odd = ask_account(&format!("{base}/v1"), "k", "m");
+        assert!(odd.answered && odd.minute == Some(500_000) && matches!(odd.check, KeyCheck::Unconfirmed(_)), "{odd:?}");
+        assert!(!ask_account("http://127.0.0.1:9/v1", "k", "m").answered, "nobody there");
+    }
+
+    #[test]
+    fn a_key_is_confirmed_by_the_smallest_request_and_a_refusal_is_named() {
         let (base, sent) = serve(vec![(200, r#"{"choices":[{"message":{"content":"OK"}}]}"#)]);
         assert_eq!(check_key(&format!("{base}/v1"), "nvapi-good", "m/x"), KeyCheck::Works);
         let request = sent.recv().unwrap();
         assert!(request.starts_with("POST /v1/chat/completions "), "{request}");
         assert!(request.to_lowercase().contains("authorization: bearer nvapi-good"), "{request}");
-        assert_eq!(key_check_body(&base, "m/x")["max_tokens"], 1, "one token, not a conversation");
+        assert_eq!(key_check_body(&base, "m/x")["max_tokens"], 16, "a few tokens, not a conversation");
         assert_eq!(key_check_body(&base, "m/x")["model"], "m/x");
 
         let (base, _) = serve(vec![(401, r#"{"error":"bad key nvapi-not-a-real-key"}"#)]);

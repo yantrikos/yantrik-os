@@ -30,6 +30,11 @@ pub fn after_install_marker_path() -> PathBuf {
     PathBuf::from(home).join(AFTER_INSTALL_MARKER)
 }
 
+/// Whether the first run is over: finished, or left with "Not now".
+pub fn is_over() -> bool {
+    marker_path().exists()
+}
+
 /// Write the onboarding completion marker.
 pub fn write_marker() {
     let path = marker_path();

@@ -65,8 +65,8 @@ pub(super) fn ask(bridge: &Arc<CompanionBridge>, model: &str) {
 }
 
 /// What the account answers, or `None` when nothing is known yet (the keys were not read). It
-/// asks the gateway's own check first: a tier switched Off, or without its key, is not sent even a
-/// one-token request.
+/// asks the gateway's own check first: a tier switched Off, or without its key, is not sent even the
+/// smallest request.
 pub(crate) fn probe_outcome(bridge: &Arc<CompanionBridge>, account: &str, model: &str) -> Option<Outcome> {
     if let Some(refused) = ai_accounts::shared::refusal_for_id(account) {
         return match refused.code {
@@ -81,7 +81,7 @@ pub(crate) fn probe_outcome(bridge: &Arc<CompanionBridge>, account: &str, model:
     let vault = |id: &str| ai_accounts::vault_value(bridge, id);
     let Ok(r) = ai_accounts::keys::resolve(a, &saved, &vault) else { return Some(Outcome::KeyMissing) };
     if ai_accounts::models::needs_no_listing(a, yantrik_ml::provider::pool::tiers::FREE_TIERS) {
-        // No list to ask: the smallest request that needs the key, one token.
+        // No list to ask: the smallest request that needs the key.
         return Some(match crate::wire::provider_models::check_key(&r.base_url, r.key.as_deref().unwrap_or(""), model) {
             crate::wire::provider_models::KeyCheck::Works => Outcome::Ok,
             crate::wire::provider_models::KeyCheck::Refused => Outcome::KeyRefused,

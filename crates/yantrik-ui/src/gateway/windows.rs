@@ -1,5 +1,5 @@
-//! Provider-reported context sizes. One account can serve a model under
-//! several names, and two accounts with the same model can differ.
+//! What a provider reported of itself: context sizes, and the tokens it takes a minute. One account
+//! can serve a model under several names, and two accounts with the same model can differ.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -13,6 +13,8 @@ use crate::private_file::{write, Publish};
 const MAX_AGE: u64 = 24 * 60 * 60;
 /// Never a size under this: it would shorten every chat of every mind.
 const FLOOR: u64 = 4096;
+/// Nor a minute under this. It is believed for a day as well: a paid plan on the same key takes more, and nothing says so.
+pub(super) const MINUTE_FLOOR: u64 = 1000;
 const SEP: char = '\u{1f}';
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -23,6 +25,8 @@ struct Entry {
 
 struct Windows {
     path: PathBuf,
+    floor: u64,
+    max_age: u64,
     sizes: Mutex<BTreeMap<String, Entry>>,
 }
 
@@ -38,15 +42,21 @@ fn now() -> u64 {
 
 impl Windows {
     fn open(path: PathBuf) -> Self {
+        Self::open_as(path, FLOOR, MAX_AGE)
+    }
+
+    fn open_as(path: PathBuf, floor: u64, max_age: u64) -> Self {
         // The first format (a bare number, no address) cannot be told apart from a stale size, so it
         // does not parse and is left behind.
         let mut sizes: BTreeMap<String, Entry> = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        sizes.retain(|_, e| (FLOOR..=16_777_216).contains(&e.limit));
+        sizes.retain(|_, e| (floor..=16_777_216).contains(&e.limit));
         Self {
             path,
+            floor,
+            max_age,
             sizes: Mutex::new(sizes),
         }
     }
@@ -57,7 +67,7 @@ impl Windows {
         let mut sizes = self.sizes.lock().unwrap_or_else(|e| e.into_inner());
         let k = key(account, endpoint, model);
         let e = *sizes.get(&k)?;
-        if now.saturating_sub(e.at) < MAX_AGE && e.at <= now + MAX_AGE {
+        if now.saturating_sub(e.at) < self.max_age && e.at <= now.saturating_add(self.max_age) {
             return Some(e.limit);
         }
         sizes.remove(&k);
@@ -67,7 +77,7 @@ impl Windows {
 
     /// What the server said now wins over whatever was learned before, larger or smaller.
     fn remember(&self, account: &str, endpoint: &str, model: &str, limit: u64, now: u64) -> bool {
-        if limit < FLOOR {
+        if limit < self.floor {
             return false;
         }
         let mut sizes = self.sizes.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,7 +106,7 @@ impl Windows {
             .map_err(|e| e.to_string())
             .and_then(|bytes| write(&self.path, &bytes, Publish::Replace, || Ok(())))
         {
-            tracing::warn!(error = %e, "could not persist the model context size");
+            tracing::warn!(error = %e, "could not persist what an account said of its size");
         }
     }
 }
@@ -104,6 +114,22 @@ impl Windows {
 fn windows() -> &'static Windows {
     static TABLE: OnceLock<Windows> = OnceLock::new();
     TABLE.get_or_init(|| Windows::open(super::day_path().with_file_name("gateway-context.json")))
+}
+
+fn minutes() -> &'static Windows {
+    static TABLE: OnceLock<Windows> = OnceLock::new();
+    TABLE.get_or_init(|| Windows::open_as(super::day_path().with_file_name("gateway-minute.json"), MINUTE_FLOOR, MAX_AGE))
+}
+
+/// The tokens a minute the account itself said it takes for this model.
+pub(super) fn minute(account: &str, endpoint: &str, model: &str) -> Option<u64> {
+    minutes().get(account, endpoint, model, now())
+}
+
+pub(super) fn learn_minute(account: &str, endpoint: &str, model: &str, limit: u64) {
+    if minutes().remember(account, endpoint, model, limit, now()) {
+        crate::wire::harness_provider::pick_changed();
+    }
 }
 
 pub(super) fn get(account: &str, endpoint: &str, model: &str) -> Option<u64> {
@@ -121,6 +147,7 @@ pub(super) fn learn(account: &str, endpoint: &str, model: &str, limit: u64) {
 /// An account that was changed (another address) or removed forgets what was learned of it.
 pub(super) fn keep_only(live: &[(String, String)]) {
     windows().keep_only(live);
+    minutes().keep_only(live);
 }
 
 #[cfg(test)]
@@ -133,6 +160,19 @@ mod tests {
     }
 
     const A: &str = "http://localhost:8080/v1";
+
+    #[test]
+    fn what_an_account_takes_a_minute_is_believed_for_a_day() {
+        let path = std::env::temp_dir().join(format!("yos-minute-{}.json", yantrik_gateway::log::new_rid()));
+        let t = Windows::open_as(path.clone(), MINUTE_FLOOR, MAX_AGE);
+        assert!(!t.remember("groq", A, "m", 10, 100), "nonsense is not kept");
+        assert!(t.remember("groq", A, "m", 1200, 100) && t.remember("groq", A, "m", 8000, 200));
+        assert_eq!(Windows::open_as(path.clone(), MINUTE_FLOOR, MAX_AGE).get("groq", A, "m", 300), Some(8000), "after a restart too");
+        assert_eq!(t.get("groq", A, "m", 200 + MAX_AGE), None, "a plan can change: asked again");
+        assert!(t.remember("groq", A, "m", 250_000, 300 + MAX_AGE));
+        assert_eq!(t.get("groq", A, "m", 400 + MAX_AGE), Some(250_000));
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn learned_windows_survive_restart_and_are_scoped() {
