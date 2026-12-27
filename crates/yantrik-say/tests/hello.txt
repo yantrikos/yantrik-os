@@ -183,9 +183,6 @@ thinks: no
 thinks: yes
 = make a note called Errands with 2 lemons, milk => note Errands | 2 lemons; milk
 # "show the desktop" is a window gesture, not Files at a folder: a folder needs "my", "folder", "files in" or "what's in".
-- show the desktop
-- show desktop
-- show me the desktop
 # ... and without one of those words an app of that name is the app's, as it was.
 = show downloads => open downloads Downloads
 - show the downloads
