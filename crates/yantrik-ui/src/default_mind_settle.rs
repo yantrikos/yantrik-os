@@ -110,6 +110,12 @@ pub fn decide(seen: &Seen) -> Verdict {
     }
 }
 
+/// Whether this look would hand the conversation to the Mind for the first time: only then is its account asked what it takes, so
+/// nobody else's key is used for it (Hermes, Pi or the Companion chosen; a Mind that answers already).
+pub fn about_to_answer(seen: &Seen) -> bool {
+    !seen.answered && decide(seen).answered
+}
+
 /// The desktop's decision as the record keeps it from now on, `mind` being the Mind's id. A record that could not be read and let
 /// the Mind answer is written whole again, and says why it may: without that the next look finds a record that reads and says
 /// nothing, and takes the conversation away for good.
@@ -254,6 +260,25 @@ mod tests {
         assert!(!small.answered && why(&small).contains("more at once than your model's account takes") && why(&small).contains("Yantrik Companion answers"), "{small:?}");
         // Unknown is not "no": the catalogue does not list it, so nothing is held against it.
         assert!(decide(&Seen { takes_tools: None, ..ready() }).answered);
+    }
+
+    /// Everybody else's account is left alone: the question goes out only when all the rest says yes.
+    #[test]
+    fn an_account_is_asked_only_for_a_mind_about_to_take_over() {
+        assert!(about_to_answer(&ready()));
+        for (other, why) in [
+            (Seen { default_is_mind: false, ..ready() }, "Hermes, Pi or the Companion was chosen"),
+            (Seen { installed: false, ..ready() }, "not installed"),
+            (Seen { decided_mind: false, ..ready() }, "not the desktop's own decision"),
+            (Seen { answered: true, ..ready() }, "it answers already"),
+            (Seen { picked: false, ..ready() }, "no model is picked"),
+            (Seen { wired: false, ..ready() }, "not wired"),
+            (Seen { route: Route::NotKnown, ..ready() }, "Private mode, or locked"),
+            (Seen { route: refused("private_context_not_shared", ""), ..ready() }, "sharing is off"),
+            (Seen { takes_tools: Some(false), ..ready() }, "the model takes no tools"),
+        ] {
+            assert!(!about_to_answer(&other), "{why}");
+        }
     }
 
     /// Point 3, the limit that matters most: only a record of the desktop's own decision (or one

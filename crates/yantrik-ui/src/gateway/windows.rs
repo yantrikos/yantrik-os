@@ -13,7 +13,7 @@ use crate::private_file::{write, Publish};
 const MAX_AGE: u64 = 24 * 60 * 60;
 /// Never a size under this: it would shorten every chat of every mind.
 const FLOOR: u64 = 4096;
-/// Nor a minute under this. What an account takes a minute has no age: it stands until the account says another.
+/// Nor a minute under this. It is believed for a day as well: a paid plan on the same key takes more, and nothing says so.
 const MINUTE_FLOOR: u64 = 1000;
 const SEP: char = '\u{1f}';
 
@@ -118,7 +118,7 @@ fn windows() -> &'static Windows {
 
 fn minutes() -> &'static Windows {
     static TABLE: OnceLock<Windows> = OnceLock::new();
-    TABLE.get_or_init(|| Windows::open_as(super::day_path().with_file_name("gateway-minute.json"), MINUTE_FLOOR, u64::MAX))
+    TABLE.get_or_init(|| Windows::open_as(super::day_path().with_file_name("gateway-minute.json"), MINUTE_FLOOR, MAX_AGE))
 }
 
 /// The tokens a minute the account itself said it takes for this model.
@@ -162,15 +162,15 @@ mod tests {
     const A: &str = "http://localhost:8080/v1";
 
     #[test]
-    fn what_an_account_takes_a_minute_stands_until_it_says_another() {
+    fn what_an_account_takes_a_minute_is_believed_for_a_day() {
         let path = std::env::temp_dir().join(format!("yos-minute-{}.json", yantrik_gateway::log::new_rid()));
-        let t = Windows::open_as(path.clone(), MINUTE_FLOOR, u64::MAX);
+        let t = Windows::open_as(path.clone(), MINUTE_FLOOR, MAX_AGE);
         assert!(!t.remember("groq", A, "m", 10, 100), "nonsense is not kept");
         assert!(t.remember("groq", A, "m", 1200, 100) && t.remember("groq", A, "m", 8000, 200));
-        let a_year = 365 * 24 * 3600;
-        assert_eq!(Windows::open_as(path.clone(), MINUTE_FLOOR, u64::MAX).get("groq", A, "m", a_year), Some(8000));
-        assert!(t.remember("groq", A, "m", 250_000, a_year), "a paid plan says more");
-        assert_eq!(t.get("groq", A, "m", a_year), Some(250_000));
+        assert_eq!(Windows::open_as(path.clone(), MINUTE_FLOOR, MAX_AGE).get("groq", A, "m", 300), Some(8000), "after a restart too");
+        assert_eq!(t.get("groq", A, "m", 200 + MAX_AGE), None, "a plan can change: asked again");
+        assert!(t.remember("groq", A, "m", 250_000, 300 + MAX_AGE));
+        assert_eq!(t.get("groq", A, "m", 400 + MAX_AGE), Some(250_000));
         let _ = std::fs::remove_file(path);
     }
 
