@@ -1078,7 +1078,8 @@ mod tests {
 
     #[test]
     fn the_empty_chats_starters_and_the_words_there_before_the_box_was_are_filled_not_typed() {
-        assert!(LENS.contains("starter(words) => { composer.fill(words); }"), "a starter");
+        let starter = LENS.split_once("starter(words) => {").expect("a starter").1;
+        assert!(starter.trim_start().starts_with("composer.fill(words);"), "a starter");
         assert!(LENS.contains("composer.fill(root.input-text)"), "words set before the box was made");
     }
 
