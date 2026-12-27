@@ -1534,9 +1534,9 @@ setup:
         fixture.harness("hermes", HERMES);
         fixture.harness("mind", MIND);
         let machine = Machine { default_mind: "mind", mind_installed: true, ..fixture.machine() };
-        let rows = rows(&machine, &[builtin()]);
-        assert!(row(&rows, "mind").default);
-        assert!(!row(&rows, "hermes").default && !row(&rows, "companion").default);
+        let marked = rows(&machine, &[builtin()]);
+        assert!(row(&marked, "mind").default);
+        assert!(!row(&marked, "hermes").default && !row(&marked, "companion").default);
         let none = rows(&Machine { default_mind: "", ..fixture.machine() }, &[builtin()]);
         assert!(none.iter().all(|r| !r.default), "an empty name marks no row");
     }
