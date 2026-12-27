@@ -11,7 +11,7 @@
 #   - the password goes to the keyscript's standard output and is written nowhere else;
 #   - the marker is written only after a person was asked, the root is open, and crypttab and the
 #     initramfs leave no other way in (key file, other keyscript, clevis, an SSH server); root's only;
-#   - the session's helper answers `typed <user>` once, to that account only, in the boot that
+#   - the session's helper answers `typed <user>` once, to that account's own shell only (the session's cgroup, /opt/yantrik/bin/yantrik-ui), in the boot that
 #     wrote the marker, within its window, while the disk's LUKS header still has only the one
 #     keyslot enrolled and no token; `no` to everything else; an unused marker expires;
 #   - enrol records digests of the account's shadow entry and the LUKS header, never a password;
@@ -146,7 +146,9 @@ STUB
 printf '#!/bin/sh\necho "groupadd $*" >> "$STUB_LOG/groups"\n' > "$T/bin/groupadd"
 printf '#!/bin/sh\necho "gpasswd $*" >> "$STUB_LOG/groups"\n' > "$T/bin/gpasswd"
 printf '#!/bin/sh\necho "$*" > "$STUB_LOG/slept"\n' > "$T/bin/sleep-stub"
-chmod +x "$T/bin/cryptsetup" "$T/bin/groupadd" "$T/bin/gpasswd" "$T/bin/sleep-stub"
+# systemctl: `show -p MainPID --value yantrik-session.service` answers STUB_MAINPID, nothing when unset.
+printf '#!/bin/sh\n[ -n "${STUB_MAINPID:-}" ] || exit 1\n[ "$*" = "show -p MainPID --value yantrik-session.service" ] && echo "$STUB_MAINPID"\n' > "$T/bin/systemctl"
+chmod +x "$T/bin/cryptsetup" "$T/bin/groupadd" "$T/bin/gpasswd" "$T/bin/sleep-stub" "$T/bin/systemctl"
 
 # LUKS2 headers as luksDump --dump-json-metadata prints them: the one the installer makes, one
 # with a keyslot added (luksAddKey), one whose passphrase was changed (luksChangeKey: the slot's
@@ -164,8 +166,13 @@ header "\"0\":$(slot c2FsdEE=)" '"0":{"type":"systemd-tpm2","keyslots":["0"]}' >
 
 BOOT=6f1c2a4e-0b7d-4c55-9a3e-2f1d0c9b8a77
 me="$(id -u)"
+session_proc() { # pid cgroup exe
+    mkdir -p "$T/proc/$1"
+    printf '0::%s\n' "$2" > "$T/proc/$1/cgroup"
+    ln -sfn "$3" "$T/proc/$1/exe"
+}
 seed() { # marker-uptime now shadow-field [luks-device]
-    rm -rf "${T:?}/run" "${T:?}/etc" "${T:?}/log"
+    rm -rf "${T:?}/run" "${T:?}/etc" "${T:?}/log" "${T:?}/proc"
     mkdir -p "$T/run/yantrik-unlock" "$T/etc" "$T/log"; chmod 700 "$T/run/yantrik-unlock"
     (umask 077; printf 'uptime=%s\nboot_id=%s\n' "$1" "$BOOT" > "$T/run/yantrik-unlock/typed")
     printf '%s 0.00\n' "$2" > "$T/uptime"
@@ -173,6 +180,11 @@ seed() { # marker-uptime now shadow-field [luks-device]
     printf 'root:*:1::::::\npranab:%s:20000:0:99999:7:::\n' "$3" > "$T/etc/shadow"
     printf 'root:x:0:0:root:/root:/bin/sh\npranab:x:1000:1000:Pranab:/home/pranab:/bin/bash\nmind:x:1001:1001::/home/mind:/bin/sh\n' > "$T/etc/passwd"
     LUKS_DEV="${4:-$T/luks.json}"
+    # The session as /proc shows it: yantrik-session (900) is the unit's main process, the shell
+    # (4242) is its child in the same cgroup, running /opt/yantrik/bin/yantrik-ui.
+    session_proc 900 /system.slice/yantrik-session.service /bin/sh
+    session_proc 4242 /system.slice/yantrik-session.service /opt/yantrik/bin/yantrik-ui
+    STUB_MAINPID=900
     env PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_LUKS_DEV="$LUKS_DEV" STUB_REAL_CRYPTSETUP="$REAL_CRYPTSETUP" \
         YANTRIK_UNLOCK_CONF="$T/etc/boot-unlock.conf" YANTRIK_UNLOCK_SHADOW="$T/etc/shadow" \
         $SH "$HERE/enrol" pranab 2>/dev/null
@@ -180,6 +192,7 @@ seed() { # marker-uptime now shadow-field [luks-device]
 PEER=3-4242-1000
 consume() { # [instance]
     env PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_LUKS_DEV="$LUKS_DEV" STUB_REAL_CRYPTSETUP="$REAL_CRYPTSETUP" \
+        STUB_MAINPID="${STUB_MAINPID-}" YANTRIK_UNLOCK_PROC="$T/proc" \
         YANTRIK_UNLOCK_RUN="$T/run/yantrik-unlock" YANTRIK_UNLOCK_CONF="$T/etc/boot-unlock.conf" \
         YANTRIK_UNLOCK_SHADOW="$T/etc/shadow" YANTRIK_UNLOCK_PASSWD="$T/etc/passwd" \
         YANTRIK_UNLOCK_UPTIME="$T/uptime" YANTRIK_UNLOCK_BOOT_ID="$T/boot_id" \
@@ -219,6 +232,28 @@ for many in luks-added luks-token; do
 done
 seed 20 45 "$HASH"
 check "an asker that is another account: no, and the marker is left for the person" '[ "$(consume 3-4242-1001)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ] && [ "$(consume)" = "typed pranab" ]'
+seed 20 45 "$HASH"; session_proc 5000 /user.slice/user-1000.slice/session-3.scope /usr/bin/python3
+check "an asker of the account outside the session's cgroup: no, and the marker is left for the shell" '[ "$(consume 3-5000-1000)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ] && [ "$(consume)" = "typed pranab" ]'
+seed 20 45 "$HASH"; session_proc 5001 /system.slice/yantrik-session.service /usr/bin/python3
+check "another program inside the session's cgroup: no, and the marker is left for the shell" '[ "$(consume 3-5001-1000)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ] && [ "$(consume)" = "typed pranab" ]'
+seed 20 45 "$HASH"; session_proc 5002 /system.slice/yantrik-session.service /tmp/yantrik-ui
+check "a copy of the shell's name outside /opt/yantrik/bin: no" '[ "$(consume 3-5002-1000)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
+seed 20 45 "$HASH"; session_proc 5003 /system.slice/yantrik-session.service.d /opt/yantrik/bin/yantrik-ui; session_proc 5004 /system.slice/yantrik-session.service/x /opt/yantrik/bin/yantrik-ui
+check "a cgroup that only starts like the session's, or sits below it: no" '[ "$(consume 3-5003-1000)" = no ] && [ "$(consume 3-5004-1000)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
+seed 20 45 "$HASH"; session_proc 900 /user.slice/user-1000.slice/session-c1.scope /bin/sh; session_proc 4242 /user.slice/user-1000.slice/session-c1.scope /opt/yantrik/bin/yantrik-ui
+check "a session that logind moved into a scope: the scope the unit's main process is in is the session's" '[ "$(consume)" = "typed pranab" ]'
+seed 20 45 "$HASH"; session_proc 900 /user.slice/user-1000.slice/session-c1.scope /bin/sh; session_proc 5000 /system.slice/yantrik-session.service /usr/bin/python3
+check "the same scope, another program elsewhere: no" '[ "$(consume 3-5000-1000)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
+seed 20 45 "$HASH"; STUB_MAINPID=
+check "the unit has no main process (systemctl says nothing): no, and the marker is left" '[ "$(consume)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
+seed 20 45 "$HASH"; STUB_MAINPID=0
+check "the unit is not running (MainPID 0): no" '[ "$(consume)" = no ]'
+seed 20 45 "$HASH"; rm -rf "$T/proc/4242"
+check "an asker that is gone (nothing in /proc): no, and the marker is left" '[ "$(consume)" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
+seed 20 45 "$HASH"; rm -rf "$T/proc/900"
+check "the main process's cgroup cannot be read: no" '[ "$(consume)" = no ]'
+seed 20 45 "$HASH"; session_proc 900 / /bin/sh; session_proc 4242 / /opt/yantrik/bin/yantrik-ui
+check "the root cgroup is no session: no" '[ "$(consume)" = no ]'
 seed 20 45 "$HASH"
 check "an asker systemd could not name: no" '[ "$(consume 3-unknown)" = no ] && [ "$(consume "")" = no ] && [ -f "$T/run/yantrik-unlock/typed" ]'
 seed 20 45 "$HASH"; chmod 644 "$T/run/yantrik-unlock/typed"
