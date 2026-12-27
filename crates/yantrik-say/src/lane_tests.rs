@@ -25,16 +25,16 @@ fn only_what_the_person_typed_with_nothing_attached_is_asked() {
 
 #[test]
 fn a_mind_that_asked_is_answered_by_the_mind() {
-    assert!(mind_is_asking(true, "I can do that two ways. Which do you want?", false));
-    assert!(mind_is_asking(true, "Which one?\n\n", false));
-    assert!(mind_is_asking(true, "Here is the plan.\nShall I go ahead?\n", false));
+    assert!(mind_is_asking(true, "I can do that two ways. Which do you want?", false, "volume 40"));
+    assert!(mind_is_asking(true, "Which one?\n\n", false, "volume 40"));
+    assert!(mind_is_asking(true, "Here is the plan.\nShall I go ahead?\n", false, "yes"));
     // A question mark anywhere in the mind's last message: its last line may say something after it.
-    assert!(mind_is_asking(true, "Is it done? Yes.\nThe note is saved.", false));
-    assert!(mind_is_asking(true, "Which day?\n\n- Monday\n- Friday", false));
-    assert!(mind_is_asking(true, "Do you want it\u{ff1f} Say so.", false));
-    assert!(mind_is_asking(false, "", true), "a question card is open");
-    assert!(!mind_is_asking(true, "Done. The note is saved.", false));
-    assert!(!mind_is_asking(false, "Which one?", false), "the desktop's or the person's own line is not a mind's");
+    assert!(mind_is_asking(true, "Which is done? The first.\nThe note is saved.", false, "volume 40"));
+    assert!(mind_is_asking(true, "Which day?\n\n- Monday\n- Friday", false, "volume 40"));
+    assert!(mind_is_asking(true, "Do you want the volume lower\u{ff1f} Say so.", false, "volume 40"));
+    assert!(mind_is_asking(false, "", true, "volume 40"), "a question card is open");
+    assert!(!mind_is_asking(true, "Done. The note is saved.", false, "volume 40"));
+    assert!(!mind_is_asking(false, "Which one?", false, "volume 40"), "the desktop's or the person's own line is not a mind's");
 }
 
 #[test]
@@ -407,16 +407,16 @@ fn an_added_line_is_said_only_when_it_is_saved() {
 fn the_question_rule_looks_past_the_desktops_lines_to_the_minds_last_message() {
     let row = |role: &'static str, content: &'static str| Row { role, content, streaming: false };
     let asked = [row("assistant", "Which one do you want?"), row("user", "volume 30"), row("desktop", "Volume 30. \u{b7} No AI used")];
-    assert!(mind_is_asking_in(&asked, false), "the desktop's line after the question does not answer it");
+    assert!(mind_is_asking_in(&asked, false, "volume 40"), "the desktop's line after the question does not answer it");
     let queued = [row("assistant", "Which day?"), row("user", "tomorrow"), row("user", "volume 30")];
-    assert!(mind_is_asking_in(&queued, false));
+    assert!(mind_is_asking_in(&queued, false, "volume 40"));
     let answered = [row("assistant", "Which one?"), row("user", "the second"), row("assistant", "Done. The note is saved."), row("desktop", "Volume 30.")];
-    assert!(!mind_is_asking_in(&answered, false), "the mind spoke last, and asked nothing");
-    assert!(!mind_is_asking_in(&[row("desktop", "Locked."), row("user", "hi")], false), "no mind has spoken");
-    assert!(!mind_is_asking_in(&[], false));
-    assert!(mind_is_asking_in(&[], true), "a question card is open");
+    assert!(!mind_is_asking_in(&answered, false, "volume 40"), "the mind spoke last, and asked nothing");
+    assert!(!mind_is_asking_in(&[row("desktop", "Locked."), row("user", "hi")], false, "volume 40"), "no mind has spoken");
+    assert!(!mind_is_asking_in(&[], false, "volume 40"));
+    assert!(mind_is_asking_in(&[], true, "volume 40"), "a question card is open");
     let streaming = [Row { role: "assistant", content: "Let me think", streaming: true }];
-    assert!(mind_is_asking_in(&streaming, false), "a mind that is still speaking may be about to ask");
+    assert!(mind_is_asking_in(&streaming, false, "volume 40"), "a mind that is still speaking may be about to ask");
 }
 
 // ── Spoken, with the push-to-talk key held (#1945) ──────────────────
@@ -731,4 +731,42 @@ fn what_a_trip_verdict_prints_is_no_word_of_the_person() {
     let shown = format!("{v:?} {:#?}", v);
     assert!(!shown.contains("secret") && !shown.contains("Bangalore"), "{shown}");
     assert!(shown.contains("Trip"));
+}
+
+/// Which words go on as a command after a mind's question, and which may be its answer.
+#[test]
+fn an_offer_at_the_end_does_not_hold_the_next_command() {
+    let command = |minds: &str, said: &str| !mind_is_asking(true, minds, false, said);
+    // The very ends of answers on the test desktop, 27 December.
+    for minds in [
+        "Notes is open in front of you now. You have the Party list and Shopping list in there \u{2014} want me to show you either?",
+        "Volume is still at 25%, unchanged. Anything else?",
+        "The Downloads folder has five files. Want me to open any of them?",
+        "It has been there since your last request. Want me to change it to something else?",
+        "Done. Would you like a shorter version too?\n",
+        "Fertig. Anything else\u{ff1f}",
+        "Is it done? Yes.\nThe note is saved.",
+        "Here is the plan for the garden.\nShall I go ahead?",
+    ] {
+        assert!(command(minds, "volume 40"), "{minds}");
+        assert!(command(minds, "do not disturb on"), "{minds}");
+    }
+    // It may be meant: the same thing is named, a choice is offered, words are asked for, or it is one word.
+    for (minds, said) in [
+        ("Want me to open Notes?", "open notes"),
+        ("Shall I set the volume to 40?", "volume 40"),
+        ("Should it be 40 or 60?", "volume 40"),
+        ("Do you want Notes or Files?", "show the desktop"),
+        ("What should the note say?", "do not disturb"),
+        ("Which level do you want?", "volume 40"),
+        ("I can add it. When?", "volume 40"),
+        ("How loud?", "volume 40"),
+        ("Want me to go ahead?", "dark"),
+        ("The plan: volume to 30, then the film. Shall I go ahead?", "volume 40"),
+        ("Anything else? And what shall I call the folder?", "open notes"),
+        ("Do you know which one?", "open notes"),
+        ("The name?", "open notes"),
+    ] {
+        assert!(!command(minds, said), "{minds} / {said}");
+    }
 }

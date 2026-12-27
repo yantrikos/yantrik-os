@@ -153,7 +153,7 @@ pub fn forget_volume_line() {
 
 /// Whether a mind's last message in the conversation asks something, looking back past the desktop's own
 /// lines and the person's rows (`lane::mind_is_asking_in`), or a question card is open.
-fn mind_is_asking(ui_weak: &slint::Weak<App>, question_card_open: bool) -> bool {
+fn mind_is_asking(ui_weak: &slint::Weak<App>, question_card_open: bool, said: &str) -> bool {
     let rows: Vec<(String, String, bool)> = match ui_weak.upgrade() {
         Some(ui) => {
             let messages = ui.get_messages();
@@ -162,7 +162,7 @@ fn mind_is_asking(ui_weak: &slint::Weak<App>, question_card_open: bool) -> bool 
         None => Vec::new(),
     };
     let rows: Vec<lane::Row<'_>> = rows.iter().map(|(role, content, streaming)| lane::Row { role, content, streaming: *streaming }).collect();
-    lane::mind_is_asking_in(&rows, question_card_open)
+    lane::mind_is_asking_in(&rows, question_card_open, said)
 }
 
 /// Take the sentence if it is this lane's. `false`: nothing was started, go on to the mind now.
@@ -189,7 +189,7 @@ pub fn take(
         attachments: crate::picker::files_waiting(),
         // The Lens has no way to pick a window for a message in this tree; the crate asks all the same.
         picked_window: false,
-        mind_asked: mind_is_asking(ui_weak, question_open),
+        mind_asked: mind_is_asking(ui_weak, question_open, text),
     };
     if !lane::may_ask(&source, text) {
         return false;
@@ -1018,11 +1018,11 @@ mod tests {
     fn it_is_asked_only_for_what_the_lane_says_and_a_mind_that_asked_is_answered_by_the_mind() {
         let code = code();
         let take = code.split_once("pub fn take(").unwrap().1;
-        assert!(take.contains("mind_asked: mind_is_asking(ui_weak, question_open)"));
+        assert!(take.contains("mind_asked: mind_is_asking(ui_weak, question_open, text)"));
         assert!(take.contains("lane::may_ask(&source, text)"));
         // The whole conversation is read, and the crate's rule looks back to the mind's last message.
         let asking = code.split_once("fn mind_is_asking(").unwrap().1.split_once("\n}\n").unwrap().0;
-        assert!(asking.contains("(0..messages.row_count())") && asking.contains("lane::mind_is_asking_in(&rows, question_card_open)"));
+        assert!(asking.contains("(0..messages.row_count())") && asking.contains("lane::mind_is_asking_in(&rows, question_card_open, said)"));
         assert!(asking.contains("r.is_streaming"));
     }
 

@@ -51,7 +51,7 @@ pub struct Source {
     pub attachments: bool,
     /// A window picked with it.
     pub picked_window: bool,
-    /// A mind spoke last and asked something (see [`mind_is_asking`]): these words may be its answer.
+    /// A mind spoke last and asked something these words may answer (see [`mind_is_asking`]).
     pub mind_asked: bool,
 }
 
@@ -86,11 +86,48 @@ pub fn spoken_plan(mut plan: Plan, transcript: &str) -> Plan {
     plan
 }
 
-/// Whether the words may be the answer to a mind: the last message in the conversation is a mind's
-/// and it has a question mark **anywhere** (what follows the question may be an offer or a list of the
-/// choices), or a question card is open.
-pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool) -> bool {
-    question_card_open || (last_is_a_minds && last_text.contains(['?', '\u{ff1f}']))
+/// Whether `said` may be the answer to a mind: the last message in the conversation is a mind's and one of its questions
+/// **anywhere** in it (what follows the question may be an offer or a list of the choices) may be meant, or a question card is open.
+///
+/// Many answers end in "Want me to open it?" or "Anything else?". Taking each for a question that waits sent the next "volume 40"
+/// to a model: 0.6 s became fourteen (27 December). So [`may_answer`] looks at the question and at the words.
+pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool, said: &str) -> bool {
+    question_card_open || (last_is_a_minds && may_answer(last_text, said))
+}
+
+/// How a question begins that is answered with yes or no.
+const YES_OR_NO: [&str; 34] = [
+    "want", "would", "shall", "should", "do", "does", "did", "is", "are", "was", "were", "can", "could", "may", "will", "have", "has", "need",
+    "anything", "something", "ok", "okay", "ready", "sound", "sounds", "right", "like", "care", "wanna", "got", "make", "sure", "done", "so",
+];
+/// Words that say nothing about what is meant.
+const SMALL: [&str; 40] = [
+    "a", "an", "the", "my", "your", "me", "you", "i", "it", "its", "this", "that", "to", "of", "in", "on", "at", "for", "from", "with", "and",
+    "please", "up", "down", "off", "is", "be", "do", "can", "could", "would", "want", "now", "all", "any", "percent", "s", "t", "ll", "d",
+];
+
+/// May `said` answer one of the questions in `text`? Yes, when in doubt. No only where every question is one of yes or no with no
+/// choice in it, and `said` is more than a word and names nothing the question names: "Want me to open them?", "volume 40".
+pub fn may_answer(text: &str, said: &str) -> bool {
+    let words = |s: &str| -> Vec<String> { s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect() };
+    let said = words(said);
+    let mut rest = text;
+    while let Some(at) = rest.find(['?', '\u{ff1f}']) {
+        // The sentence the mark ends. A dash or a colon can stand before it: "Notes is open - want me to show one?"
+        let head = &rest[..at];
+        let from = head.rfind(['.', '!', '\n', ':', ';', '\u{2014}', '\u{2013}', '\u{2026}']).map_or(0, |i| i + head[i..].chars().next().map_or(1, char::len_utf8));
+        let question = words(&head[from..]);
+        let plain = question.first().is_some_and(|w| YES_OR_NO.contains(&w.as_str())) && !question.iter().any(|w| w == "or" || w == "which" || w == "what");
+        // "Shall I go ahead?" is about all that was said before it: a plan the words may change.
+        let go = question.iter().any(|w| matches!(w.as_str(), "ahead" | "proceed" | "continue" | "start"));
+        let about = if go { words(text) } else { question.clone() };
+        let named = said.iter().any(|w| !SMALL.contains(&w.as_str()) && about.contains(w));
+        if !plain || named || said.len() < 2 {
+            return true;
+        }
+        rest = &rest[at + rest[at..].chars().next().map_or(1, char::len_utf8)..];
+    }
+    false
 }
 
 /// One row of the conversation, as far as the question rule reads it.
@@ -103,11 +140,11 @@ pub struct Row<'a> {
 }
 
 /// The question rule over the whole conversation: it looks back past every row that is not a mind's (the desktop's
-/// own lines, the person's words, rows queued or withdrawn) to the mind's last message. That one asks if it has a
-/// question mark anywhere, or is still being written; or a question card is open.
-pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
+/// own lines, the person's words, rows queued or withdrawn) to the mind's last message. That one asks if `said` may
+/// answer it, or while it is still being written; or a question card is open.
+pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool, said: &str) -> bool {
     let minds_last = rows.iter().rev().find(|r| r.role == "assistant");
-    question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
+    question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false, said))
 }
 
 /// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
