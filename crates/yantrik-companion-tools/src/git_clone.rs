@@ -54,6 +54,8 @@ fn clone_shape(url: &str) -> Result<Clone, String> {
     if let Some(why) = yantrik_public_fetch::ambiguity(url) {
         return Err(why);
     }
+    // White space around it is all that may be left now, and `git@` is handed on as text.
+    let url = url.trim();
     if url.starts_with("https://") {
         let mut parsed = yantrik_public_fetch::parse(url, &yantrik_public_fetch::Options::new(std::time::Duration::from_secs(10), 0))?;
         parsed.set_query(None);
@@ -110,7 +112,7 @@ mod tests {
         for url in [
             "https://example.com\\@127.0.0.1:7443/r.git", "https://example.com%5c@127.0.0.1/r.git", "https://example.com%5C@127.0.0.1/r.git",
             "https://example.com\t@127.0.0.1/r.git", "https://example.com\n@127.0.0.1/r.git", "https://example.com @127.0.0.1/r.git",
-            "https://example.com/r.git\n", "https://exa\u{7}mple.com/r.git", "https://example.com/\u{200b}r.git\u{0}",
+            "https://exa\u{7}mple.com/r.git", "https://example.com/\u{200b}r.git\u{0}",
             "git@example.com:o/r.git\n--upload-pack=x", "git@example.com:o\\r", "git@example.com:o r",
         ] {
             let refused = clone_shape(url);
@@ -127,6 +129,9 @@ mod tests {
             let clone = clone_shape(url).unwrap_or_else(|e| panic!("{url}: {e}"));
             assert_eq!(host_git_connects_to(&clone.address), host, "{url}: git was given {}", clone.address);
             assert!(!clone.address.contains(['#', '?', '\\', ' ']), "{url}: {}", clone.address);
+        }
+        for (url, given) in [(" https://example.com/r.git\n", "https://example.com/r.git"), ("git@example.com:o/r.git\n", "git@example.com:o/r.git")] {
+            assert_eq!(clone_shape(url).unwrap().address, given, "{url:?}");
         }
         for url in ["https://", "https:///", "https://:443/r.git", "https://user@example.com/r.git", "https://user:pw@example.com/r.git", "git@:o/r"] {
             assert!(clone_shape(url).is_err(), "{url:?}");
