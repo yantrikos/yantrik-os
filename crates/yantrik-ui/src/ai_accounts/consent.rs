@@ -106,6 +106,12 @@ pub fn agree_at_onboarding(path: &Path, share: bool) -> Result<(), String> {
     change(path, |c| c.default = Some(if share { Sharing::Share } else { Sharing::Off }))
 }
 
+/// Whether the person was asked about sharing at all: the first run writes `default`, Settings a choice for an account. Before
+/// that sharing counts as off, but nobody has said so.
+pub fn was_asked(consent: &Consent) -> bool {
+    consent.default.is_some() || !consent.sharing.is_empty() || !consent.private_context.is_empty()
+}
+
 /// Keep `model` (`<account>/<model>`, a local account's) as the private lane, or none.
 pub fn set_lane(path: &Path, model: Option<&str>) -> Result<(), String> {
     change(path, |c| c.lane = model.map(str::to_string).filter(|m| !m.trim().is_empty()))

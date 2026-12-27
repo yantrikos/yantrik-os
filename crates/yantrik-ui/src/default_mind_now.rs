@@ -50,6 +50,12 @@ pub(crate) fn wire_again(home: &Path) {
     }
 }
 
+/// Whether "sharing is off" is the person's answer, and so may be said.
+fn sharing_was_asked() -> bool {
+    use crate::ai_accounts::consent;
+    consent::was_asked(&consent::load(&consent::path()))
+}
+
 /// One look at a time: it reads the record and writes it back.
 static SETTLING: Mutex<()> = Mutex::new(());
 
@@ -59,7 +65,7 @@ static SETTLING: Mutex<()> = Mutex::new(());
 /// the first run, after a change of sharing or of the picked model, and after the Mind's setup. It
 /// can wait on files and the gateway's routing, so never on the UI thread: [`settle_soon`].
 pub fn settle() {
-    use crate::default_mind_settle::{decide, File, Route, Say, Seen};
+    use crate::default_mind_settle::{decide, decided_from_now_on, File, Route, Say, Seen};
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
     let home = home();
     let path = record_path(&home);
@@ -77,6 +83,8 @@ pub fn settle() {
         // says nothing of the model. Private mode pauses every call, whichever model it is.
         _ if !crate::ai_accounts::read() => Route::NotKnown,
         Err(r) if r.code == "private_mode" => Route::NotKnown,
+        // The first run asks about sharing after the Mind's setup began: until then nobody turned it off.
+        Err(r) if r.code == "private_context_not_shared" && !sharing_was_asked() => Route::NotKnown,
         Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },
         Ok(_) => Route::Takes,
     };
@@ -100,6 +108,7 @@ pub fn settle() {
     }
     if record.answered != verdict.answered {
         record.answered = verdict.answered;
+        record.default = decided_from_now_on(&record.default, file, &verdict, MIND);
         keep_record(&path, &record);
         tracing::info!(answered = verdict.answered, "the default mind");
     }

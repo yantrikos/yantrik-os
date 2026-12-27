@@ -513,6 +513,8 @@ pub(crate) fn wire(ui: &App) {
                 Ok(None) => {}
                 Err(e) => ui.set_harness_error(e.into()),
             }
+            // "Use Yantrik models connects it", says the row of a default Mind that has no model.
+            crate::default_mind::settle_soon();
         });
     }
     {
@@ -528,7 +530,14 @@ pub(crate) fn wire(ui: &App) {
         ui.on_revert_provider(move |harness| {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_harness_notice("".into());
-            match revert(&harness) {
+            let reverted = revert(&harness);
+            // The desktop gives its default Mind the person's model again at the next start; not after this press.
+            if reverted.is_ok() && harness == crate::default_mind::MIND {
+                if let Err(e) = use_own_models(&harness) {
+                    tracing::warn!(error = %e, "the Mind may be given the person's model again at the next start");
+                }
+            }
+            match reverted {
                 Ok(Some(note)) => ui.set_harness_notice(note.into()),
                 Ok(None) => {}
                 Err(e) => ui.set_harness_error(e.into()),

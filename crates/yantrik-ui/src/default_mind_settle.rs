@@ -110,6 +110,13 @@ pub fn decide(seen: &Seen) -> Verdict {
     }
 }
 
+/// The desktop's decision as the record keeps it from now on, `mind` being the Mind's id. A record that could not be read and let
+/// the Mind answer is written whole again, and says why it may: without that the next look finds a record that reads and says
+/// nothing, and takes the conversation away for good.
+pub fn decided_from_now_on(was: &str, file: File, verdict: &Verdict, mind: &str) -> String {
+    if file == File::Unreadable && verdict.answered { mind.to_string() } else { was.to_string() }
+}
+
 /// Why the default Mind, set up and attached, cannot answer yet; `None` when it can. The Companion
 /// goes on answering until then, and the row says this: one sentence a person can act on.
 /// `route` is the gateway's own decision for a call from the Mind (`gateway::route_for`): its
@@ -158,6 +165,24 @@ mod tests {
             Say::Why(w) => w,
             other => panic!("expected a reason, got {other:?}"),
         }
+    }
+
+    /// A damaged record, looked at twice: the first look writes it again, the second reads what the first wrote.
+    #[test]
+    fn a_damaged_record_hands_over_at_every_look_and_not_only_the_first() {
+        let damaged = Seen { file: File::Unreadable, decided_mind: false, ..ready() };
+        let first = decide(&damaged);
+        assert!(first.answered);
+        let kept = decided_from_now_on("", damaged.file, &first, "mind");
+        for route in [Route::Takes, Route::NotKnown] {
+            let next = Seen { file: File::Read, decided_mind: kept == "mind", answered: first.answered, route, ..ready() };
+            assert!(decide(&next).answered, "{next:?}");
+        }
+        // Not read as a decision where it let nobody answer, and a record that reads is left as it is.
+        let refusing = Seen { route: refused("private_context_not_shared", "off"), ..damaged };
+        assert_eq!(decided_from_now_on("", File::Unreadable, &decide(&refusing), "mind"), "");
+        assert_eq!(decided_from_now_on("", File::Read, &first, "mind"), "");
+        assert_eq!(decided_from_now_on("mind", File::Read, &first, "mind"), "mind");
     }
 
     #[test]
