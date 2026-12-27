@@ -65,7 +65,7 @@ pub(super) fn ask(bridge: &Arc<CompanionBridge>, model: &str) {
 }
 
 /// What the account answers, or `None` when nothing is known yet (the keys were not read). It
-/// asks the gateway's own check first: a tier switched Off, or without its key, is not sent even a
+/// asks the gateway's own check first: a tier switched Off, or without its key, is not sent even the
 /// smallest request.
 pub(crate) fn probe_outcome(bridge: &Arc<CompanionBridge>, account: &str, model: &str) -> Option<Outcome> {
     if let Some(refused) = ai_accounts::shared::refusal_for_id(account) {
