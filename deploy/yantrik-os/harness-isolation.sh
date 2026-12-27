@@ -480,11 +480,9 @@ hi_run() { # <name> <args...>
 # `harness stop mind` when they choose another.
 HI_MIND_UNIT=yantrik-mind.service
 hi_mind_present() { [ -x /opt/yantrik-mind/bin/yantrik-mind ] && [ -f "/etc/systemd/system/$HI_MIND_UNIT" ]; }
-# Whether the Mind is the person's: yes for their saved choice (preferred_mind in their settings.yaml)
-# or, while they never chose, for the default the desktop set up for them (default-mind.json, #2039:
-# the desktop decides who gets it, and the updater only reads what it kept) once it was seen to answer.
-# `installed` alone is no proof of that, so the record has to say "answered". A record that is missing,
-# empty or cut says nothing, and nothing is never a reason to stop a Mind that runs. Prints yes or no.
+# Whether the Mind is the person's: their saved choice (preferred_mind), or, while they never chose, the
+# default the desktop set up (default-mind.json, #2039) once its record says it "answered": `installed`
+# alone is no proof. A missing, empty or cut record says nothing, never a reason to stop a Mind that runs.
 hi_mind_chosen_by() { # <preferred_mind> <recorded default> <recorded answer: true|false|empty> <running: yes|no>
   if [ "$1" = mind ]; then printf yes
   elif [ -n "$1" ] || [ "$2" = hermes ] || [ "$3" = false ]; then printf no
@@ -492,25 +490,22 @@ hi_mind_chosen_by() { # <preferred_mind> <recorded default> <recorded answer: tr
   elif [ "$4" = yes ]; then printf yes
   else printf no; fi
 }
-# One word of default-mind.json: "default" (mind) or "answered" (true, false). Empty when it is not
-# there, however the file was damaged. Read as the person when given them: root never opens a file in a home.
+# One word of default-mind.json ("default", "answered"), empty if absent or damaged; read as the person.
 hi_mind_record_field() { # <file> <default|answered> [<person>]
   local as=(); [ -z "${3:-}" ] || as=(runuser -u "$3" --)
   ${as[@]+"${as[@]}"} sed -n 's/.*"'"$2"'":[[:space:]]*"\{0,1\}\([a-z]*\)"\{0,1\}.*/\1/p' "$1" 2>/dev/null | head -1
 }
 hi_mind_chosen() {
-  local owner home v d a r=no
-  owner="$(desktop_owner)" || { printf no; return; }
+  local owner home v d a r=no rec; owner="$(desktop_owner)" || { printf no; return; }
   case "$owner" in ''|root|*[!a-zA-Z0-9_-]*) printf no; return ;; esac
   home="$(getent passwd "$owner" | cut -d: -f6)"
   v="$(runuser -u "$owner" -- sed -n 's/^preferred_mind:[[:space:]]*//p' "$home/.config/yantrik/settings.yaml" 2>/dev/null | head -1 | tr -d "\"' \r")"
-  d="$(hi_mind_record_field "$home/.local/state/yantrik/default-mind.json" default "$owner")"
-  a="$(hi_mind_record_field "$home/.local/state/yantrik/default-mind.json" answered "$owner")"
+  rec="$home/.local/state/yantrik/default-mind.json"
+  d="$(hi_mind_record_field "$rec" default "$owner")"; a="$(hi_mind_record_field "$rec" answered "$owner")"
   systemctl is-active --quiet "$HI_MIND_UNIT" 2>/dev/null && r=yes
   hi_mind_chosen_by "$v" "$d" "$a" "$r"
 }
-# The account, the door, the egress table and the units the Mind runs under: hi_ready's steps for
-# a harness, and the ones migrate-minds takes, not a copy of their contents.
+# The account, door, egress table and units the Mind runs under (hi_ready's steps, migrate-minds's).
 hi_mind_reconcile() {
   reconcile_minds
   reconcile_mind_egress_units
@@ -518,16 +513,14 @@ hi_mind_reconcile() {
   reconcile_egress
   reconcile_mind_egress
 }
-# start|stop mind, as root.
 hi_mind_apply() { # <start|stop> <mind>
   [ "$2" = mind ] || fail "usage: yantrik-update harness $1 mind"
   [ "$(id -u)" = 0 ] || fail "run as root"
   case "$1" in
     start)
-      # A machine just installed has the image's user unit and no system unit yet: lay the Mind's
-      # own units down first, the steps hi_ready takes for Hermes, so nobody is sent to a terminal.
+      # A fresh install has only the image's user unit: lay the system unit down first (as hi_ready does).
       hi_mind_reconcile
-      hi_mind_present || fail "Yantrik Mind is not set up on this machine: its program or its service unit is missing from this install, so nothing was started"
+      hi_mind_present || fail "Yantrik Mind's program or service unit is missing from this install; nothing was started"
       systemctl enable --now "$HI_MIND_UNIT" >/dev/null 2>&1 || fail "$HI_MIND_UNIT would not start (journalctl -u $HI_MIND_UNIT)"
       info "Yantrik Mind started, and will start at boot while it is the chosen mind" ;;
     stop)
