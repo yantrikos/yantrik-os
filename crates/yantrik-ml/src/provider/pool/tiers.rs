@@ -141,11 +141,12 @@ pub const FREE_TIERS: &[FreeTier] = &[
             model("qwen/qwen3.8-27b", 131_072, true, true, 2),
             model("openai/gpt-oss-20b", 131_072, true, true, 1),
         ],
-        limits: &[rpm(30, PerModel), rpd(1_000, PerModel), tpm_steady(8_000, PerModel), tpd(200_000, PerModel)],
+        // Its limits page and a free account's own headers, 27 December 2026; it was 30 a minute and 1,000 a day before.
+        limits: &[rpm(10, PerModel), rpd(100, PerModel), tpm_steady(8_000, PerModel), tpd(200_000, PerModel)],
         headers: Headers::OpenAiStyle,
         trains_on_prompts: false,
         may_serve_public: true,
-        note: "1,000 requests and 200K tokens a day per model. One account per person (its terms).",
+        note: "100 requests and 200K tokens a day per model. One account per person (its terms).",
     },
     FreeTier {
         id: "openrouter",

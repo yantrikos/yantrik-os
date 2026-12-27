@@ -90,18 +90,18 @@ fn a_full_daily_window_moves_on_and_says_when_it_frees() {
     let need = Need::default();
     let tier = tiers::tier("groq").unwrap();
     let big = &tier.models[0];
-    // Spend gpt-oss-120b's 1,000 requests, a few seconds apart so the per-minute limit holds.
-    for i in 0..1_000 {
-        p.record(Pick { tier, model: big }, &need, NOON + i * 3, &ok());
+    // Spend gpt-oss-120b's 100 requests, seven seconds apart so the per-minute limit holds.
+    for i in 0..100 {
+        p.record(Pick { tier, model: big }, &need, NOON + i * 7, &ok());
     }
-    let later = NOON + 3_100;
+    let later = NOON + 800;
     for _ in 0..10 {
         assert_ne!(p.pick(&need, later).unwrap().model.id, big.id, "its day is spent");
     }
     // Spend the other two as well: nothing is left until midnight UTC, and the pool says so.
     for m in &tier.models[1..] {
-        for i in 0..1_000 {
-            p.record(Pick { tier, model: m }, &need, NOON + i * 3, &ok());
+        for i in 0..100 {
+            p.record(Pick { tier, model: m }, &need, NOON + i * 7, &ok());
         }
     }
     let none = p.pick(&need, later).unwrap_err();
@@ -186,9 +186,9 @@ fn a_task_keeps_its_model_until_that_model_refuses() {
     let first = p.pick(&task, NOON).unwrap();
     p.record(first, &task, NOON, &ok());
     for i in 1..20 {
-        let next = p.pick(&task, NOON + i * 5).unwrap();
+        let next = p.pick(&task, NOON + i * 7).unwrap();
         assert_eq!((next.tier.id, next.model.id), (first.tier.id, first.model.id), "step {i} moved");
-        p.record(next, &task, NOON + i * 5, &ok());
+        p.record(next, &task, NOON + i * 7, &ok());
     }
     p.record(first, &task, NOON + 200, &refused(Some(600.0)));
     let moved = p.pick(&task, NOON + 201).unwrap();

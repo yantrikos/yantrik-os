@@ -8,7 +8,7 @@ Re-check before trusting any number. Free tiers change often: in 2026 alone GitH
 
 | Provider | Free models (coding) | Limits | Trains on prompts | Headers | Source |
 |---|---|---|---|---|---|
-| Groq | openai/gpt-oss-120b, qwen/qwen3.8-27b, openai/gpt-oss-20b | per model: 30 RPM, 1,000 RPD, 8K TPM, 200K TPD; org-wide | No (Services Agreement §4.2) | `x-ratelimit-*`, `retry-after` | console.groq.com/docs/rate-limits |
+| Groq | openai/gpt-oss-120b, qwen/qwen3.8-27b, openai/gpt-oss-20b | per model: 10 RPM, 100 RPD, 8K TPM, 200K TPD; org-wide (27 Dec 2026; 30 and 1,000 before) | No (Services Agreement §4.2) | `x-ratelimit-*`, `retry-after` | console.groq.com/docs/rate-limits |
 | OpenRouter | nemotron-3-ultra-550b-a55b:free, qwen3.8-27b:free, north-mini-code:free, nemotron-3-super-120b-a12b:free, laguna-s-2.1:free | 20 RPM; 50 RPD, or 1,000 RPD once $10 of credit has been bought (shared across free models, per account) | Depends on each free model's host and the account's privacy toggle | only on 429; remaining quota at `GET /api/v1/key` | openrouter.ai/docs/api-reference/limits |
 | Google Gemini | gemini-3.8-flash (1M context) | per project, shown only in AI Studio; RPD resets at midnight Pacific | **Yes**, and humans may read it | none | ai.google.dev/gemini-api/docs/rate-limits, /terms |
 | Cloudflare Workers AI | @cf/openai/gpt-oss-120b, @cf/nvidia/nemotron-3-120b-a12b | 10,000 neurons/day (about 150K gpt-oss-120b output tokens), 300 RPM; resets 00:00 UTC | No | none (429 codes 3036/3040) | developers.cloudflare.com/workers-ai/platform/pricing |
@@ -23,7 +23,7 @@ Re-check before trusting any number. Free tiers change often: in 2026 alone GitH
 
 A tier's tokens-a-minute row says how they come back (`Refill` in `tiers.rs`). The gateway counts what it sent in the last minute; where the account says what is left in every answer (`x-ratelimit-limit-tokens`, `-remaining-tokens`, `-reset-tokens`), a tier marked `Steady` is waited for by the shorter of that count and the gateway's own, and any other tier by the longer (`crates/yantrik-gateway/src/pace.rs`).
 
-- **Groq: `Steady`.** Measured, not read from its documentation: on 27 December 2026 a free key (8,000 a minute) that had been sent 9,800 in a minute needed about 13 s to have room by its own headers, where waiting for the oldest call to be a minute old took 37 s (#2066). Check it against console.groq.com/docs/rate-limits when that page is read next.
+- **Groq: `Steady`.** Measured on 27 December 2026 with a free key, seven calls in 14 s: with 6,381 of 8,000 left the reset was 12.142 s, with 6,343 left 12.427 s, with 7,848 left 1.14 s. That is the time until the minute is full again, filling at 8,000 / 60 a second. Its limits page says that cached tokens do not count, and the headers agree: 1,611 tokens of which 1,536 came from its cache were taken off and given back by the next answer. So the account's own count is right where a ledger of prompt tokens counts too much (#2066).
 - **Every other tier, and an account of the person's own: `Fixed`** (nothing comes back before the window ends) until somebody has measured it.
 
 ## Not in the pool, and why
