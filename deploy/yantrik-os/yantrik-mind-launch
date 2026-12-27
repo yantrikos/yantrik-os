@@ -20,13 +20,15 @@ socket, and YANTRIK_PERSON_UID, the one peer it answers there (#447). yantrik-up
 a drop-in for the desktop's owner. The settings file is the mind's own to write, so a value in it is
 dropped even when the unit sets neither: a mind must not choose who may hand it a provider.
 
-**The front (#1910).** `YANTRIK_MIND_FRONT=engine` (the default, and anything that is not `plain`)
-is what is described above: this program becomes the Mind. `YANTRIK_MIND_FRONT=plain` starts two
-processes in this one unit instead, as `yantrik-mind`: the engine, with `YM_HARNESS=off` so that
+**The front (#1910).** `YANTRIK_MIND_FRONT=engine` is what is described above: this program becomes
+the Mind. `YANTRIK_MIND_FRONT=plain`, the default since December 2026, starts two processes in this
+one unit instead, as `yantrik-mind`: the engine, with `YM_HARNESS=off` so that
 it no longer answers the desktop and with its own unprompted loops off unless the person's lines
 say otherwise, and the front (`harnesses/mind`), which alone attaches as `mind`. Either one ending
 ends the other and the unit restarts; a stop ends both, none left behind. The front is handed
-only what it needs of this environment (`FRONT_ENV`), none of the engine's provider keys.
+only what it needs of this environment (`FRONT_ENV`), none of the engine's provider keys. With no
+word from the person, a Mind they set up for something the front does not do (`needs_the_engine`)
+stays as it is.
 
 Two settings have a default when the file leaves them out, because without them the Mind speaks as
 its engine's stock persona ("JARVIS, an extension of the user"): YM_MIND_NAME, the name the
@@ -35,12 +37,15 @@ The person is the machine's one account in the human uid range with a login shel
 /etc/passwd, which every account can read. With none, or more than one, the Mind is told no name
 rather than a guess. A value in the settings file always wins over either default.
 """
+import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -119,8 +124,8 @@ def fill_defaults(env, passwd="/etc/passwd"):
             env["YM_OPERATOR"] = name
 
 
-# Who answers the desktop. `engine` (the default) is the Mind as it has always run: the launcher
-# becomes it. `plain` runs the front (harnesses/mind) in front of the engine, in this one unit.
+# Who answers the desktop. `plain` (the default) runs the front (harnesses/mind) in front of the
+# engine, in this one unit. `engine` is the Mind as it ran before: the launcher becomes it.
 FRONT_CHOICES = ("plain", "engine")
 
 # What the front is given of this process's environment, and nothing else: it holds no provider
@@ -142,15 +147,91 @@ BACKGROUND_OFF = {
 }
 
 
+# What only the engine does, and only for a person who wrote these lines into the settings themselves.
+ONLY_THE_ENGINE = (
+    ("YM_TELEGRAM_TOKEN", "it has a Telegram line of its own"),
+    ("YM_EMAIL", "it has a mail account of its own"),
+    ("YM_GITHUB_TOKEN", "it has a GitHub account of its own"),
+    ("YM_HA_URL", "it is connected to Home Assistant"),
+    ("YM_IMMICH_URL", "it is connected to Immich"),
+    ("IMMICH_SERVER", "it is connected to Immich"),
+)
+# The desktop's own model accounts, by the hand-over (#673). The front knows no other way to a model, and with none at all
+# it says so when it attaches, and the desktop gives it one.
+DESKTOPS_MODEL = "yantrik-gateway:"
+# A line that names or opens a model of its own: any provider's key, a pool, a role, a model in the house.
+OWN_MODEL = re.compile(r"^(?:(?!YM_GATEWAY_)[A-Z0-9_]+_KEY|YM_(?:BRAIN|ROLE|MODEL|LOCAL)[A-Z0-9_]*)$")
+DESKTOPS_SERVER, DESKTOPS_BRIDGE = "yantrik-os", "/opt/yantrik/bin/yos-mcp"
+OPEN_TASK = ("pending", "inprogress", "in_progress", "blocked")
+
+
+def added_servers(path):
+    """Whether the Mind's `mcp.json` names a server beside the desktop's own, or the desktop's through another bridge than the
+    front starts (the live machine has one). A file that is not there names none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            servers = json.load(f)["mcpServers"]
+        return any(name != DESKTOPS_SERVER or (s.get("command"), s.get("args") or [], s.get("env") or {}) != (DESKTOPS_BRIDGE, [], {})
+                   for name, s in servers.items())
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True
+
+
+def owes_something(path, now=None):
+    """Whether the engine has a reminder still to give, or a goal still to report on. Only it can: behind the front they would
+    be marked as given and never seen. One that is more than a day late is not given by the engine either."""
+    if not os.path.exists(path):
+        return False
+    since = (time.time() if now is None else now) - 86_400
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path), uri=True, timeout=5)
+        try:
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "mind_horizon_jobs" in tables and db.execute(
+                    "SELECT 1 FROM mind_horizon_jobs WHERE status IN ('pending','running') LIMIT 1").fetchone():
+                return True
+            tasks = db.execute("SELECT payload FROM cognitive_nodes WHERE kind='task' AND tombstoned=0") if "cognitive_nodes" in tables else ()
+            for (payload,) in tasks:
+                task = json.loads(payload)
+                if str(task.get("status")).lower() in OPEN_TASK and (task.get("deadline") or 0) > since:
+                    return True
+            return False
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, RecursionError):
+        return True
+
+
+def needs_the_engine(env):
+    """Why this Mind would lose something behind the front, or an empty string. Never holds a value of the settings."""
+    for key, why in ONLY_THE_ENGINE:
+        if env.get(key, "").strip():
+            return why
+    brain = env.get("YM_PRIMARY_BRAIN", "").strip()
+    if not brain.startswith(DESKTOPS_MODEL) and (brain or any(OWN_MODEL.match(k) and v.strip() for k, v in env.items())):
+        return "it has a model of its own, not one of the desktop's accounts"
+    if env.get("YM_MCP_CONFIG") and added_servers(env["YM_MCP_CONFIG"]):
+        return "it has tools of its own in mcp.json"
+    if env.get("YM_DB") and owes_something(env["YM_DB"]):
+        return "it still has reminders to give or goals to report on"
+    return ""
+
+
 def front_choice(env):
-    """`plain` or `engine`. Anything else is `engine`, said once: a typo must not change who answers."""
+    """`plain` or `engine`: the person's word, and without one `plain`, unless that would take something away.
+    A value that is neither is said and counts as no word."""
     raw = env.get("YANTRIK_MIND_FRONT", "").strip().lower()
     if raw in FRONT_CHOICES:
         return raw
     if raw:
-        print("Yantrik Mind: YANTRIK_MIND_FRONT=%r is not plain or engine; the engine answers" % raw[:32],
+        print("Yantrik Mind: YANTRIK_MIND_FRONT=%r is not plain or engine" % raw[:32], file=sys.stderr)
+    why = needs_the_engine(env)
+    if why:
+        print("Yantrik Mind: the engine answers the desktop itself, because %s; YANTRIK_MIND_FRONT=plain changes that" % why,
               file=sys.stderr)
-    return "engine"
+    return "engine" if why else "plain"
 
 
 # Two engine calls to a model that no switch turns off: stored understanding sent to the model

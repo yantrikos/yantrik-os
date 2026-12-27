@@ -998,6 +998,7 @@ class Harness:
     def __init__(self, id: str, name: str, handler: Handler, detail: Optional[str] = None,
                  tools: bool = False, memory: bool = False, address: Optional[str] = None,
                  handover_context: bool = False,
+                 needs_model: Optional[Callable[[], bool]] = None,
                  log: Optional[Callable[[str], None]] = None,
                  heartbeat_seconds: float = HEARTBEAT_SECONDS,
                  poll_interval: float = POLL_INTERVAL,
@@ -1011,6 +1012,8 @@ class Harness:
         self.memory = memory
         # The hand-over from another mind comes in the context, not in front of the person's words.
         self.handover_context = handover_context
+        # Asked at each attach: has this mind no model yet? The first run then gives it the person's pick (`Announce::needs_model`).
+        self.needs_model = needs_model
         # None means "find it each time we attach", so a harness started before the desktop
         # picks it up when it appears.
         self.address = address
@@ -1204,6 +1207,8 @@ class Harness:
             params["detail"] = self.detail
         if self.handover_context:
             params["handover_context"] = True
+        if self.needs_model is not None and self.needs_model():
+            params["needs_model"] = True
         if self.id == "pi":
             params["turn_leases"] = 1
         self._asked_resume = self._resume_list()

@@ -284,10 +284,17 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(announced["tools"])
         self.assertFalse(announced["memory"])
         self.assertNotIn("handover_context", announced)
+        self.assertNotIn("needs_model", announced)
 
         turn = self.desktop.ask("what is open?")
         self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
         self.assertEqual(self.desktop.text(turn), "You said: what is open?")
+
+    def test_a_mind_without_a_model_says_so_as_it_attaches(self):
+        for none, said in ((True, True), (False, None)):
+            self.desktop.attachments.clear()
+            self.start(Echo(), needs_model=lambda: none)
+            self.assertIs(self.desktop.attachments[0].get("needs_model"), said)
 
     def test_the_context_the_desktop_offers_reaches_the_handler(self):
         seen = []
