@@ -100,7 +100,14 @@ fn through_the_browser(
     for engine in [Engine::DuckDuckGo, Engine::Google] {
         let verdict = browser(engine, query).and_then(|json| engines::parse(&json)).map(|page| engines::judge(engine, &page));
         match verdict {
-            Ok(Verdict::Hits(hits)) => return Ok(Found::new(engine.name(), hits, None)),
+            Ok(Verdict::Hits(hits)) => {
+                let found = Found::new(engine.name(), hits, None);
+                if !found.hits.is_empty() {
+                    return Ok(found);
+                }
+                // All of them were its own pages or ads: the other engine may have results.
+                empty = Some(engine.name());
+            }
             Ok(Verdict::Challenge) => {
                 tracing::info!(engine = engine.name(), "the search page was a bot check");
                 challenged.push(engine.name());
@@ -142,6 +149,7 @@ mod tests {
     const DDG_PAGE: &str = r#"{"title":"t","url":"https://html.duckduckgo.com/html/","text":"","hits":[{"title":"Rust","url":"https://www.rust-lang.org/","snippet":"A language"}]}"#;
     const BOT_CHECK: &str = r#"{"title":"DuckDuckGo","url":"https://html.duckduckgo.com/html/","text":"bots use DuckDuckGo too","hits":[]}"#;
     const SORRY: &str = r#"{"title":"Google","url":"https://www.google.com/sorry/index","text":"unusual traffic","hits":[]}"#;
+    const ADS_ONLY: &str = r#"{"title":"t","url":"https://html.duckduckgo.com/html/","text":"","hits":[{"title":"Ad","url":"https://duckduckgo.com/y.js?ad=1","snippet":"s"},{"title":"Ad2","url":"https://www.googleadservices.com/pagead/aclk","snippet":"s"}]}"#;
     const EMPTY: &str = r#"{"title":"x","url":"https://html.duckduckgo.com/html/","text":"No results.","hits":[]}"#;
     const BOT_ERROR: &str = "DuckDuckGo asked for a bot check, so this search could not run.";
 
@@ -312,6 +320,20 @@ mod tests {
         assert!(said.contains("https://www.rust-lang.org/"));
         assert_eq!(*hit.browser.borrow(), ["DuckDuckGo"]);
         assert!(!hit.searxng.get() && !hit.plain.get());
+    }
+
+    #[test]
+    fn an_engine_whose_every_result_is_dropped_leaves_the_next_engine_to_be_tried() {
+        let (out, hit) = go(Place::Browser, [Ok(ADS_ONLY), Ok(DDG_PAGE)], Ok(vec![]));
+        let found = out.unwrap();
+        assert_eq!((found.by, found.hits.len()), ("Google", 1));
+        assert_eq!(*hit.browser.borrow(), ["DuckDuckGo", "Google"]);
+        assert!(!hit.plain.get());
+        let (out, hit) = go(Place::Browser, [Ok(ADS_ONLY), Ok(ADS_ONLY)], Ok(vec![raw("A", "https://a.example/")]));
+        assert_eq!(out.unwrap().by, "DuckDuckGo's plain page");
+        assert!(hit.plain.get());
+        let (out, _) = go(Place::Browser, [Ok(ADS_ONLY), Ok(ADS_ONLY)], nothing());
+        assert!(out.unwrap().hits.is_empty(), "nothing usable anywhere is no results, not a bot check");
     }
 
     #[test]

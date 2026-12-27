@@ -18,6 +18,7 @@ L0  crates/yantrik-browser-ports
 L0  crates/yantrik-address-place
 L0  crates/yantrik-web-search
 L0  crates/yantrik-public-fetch
+L0  crates/yantrik-invisible
 L0  crates/yantrik-email-text
 L0  crates/yantrik-image-core
 L0  crates/yantrik-file-follow

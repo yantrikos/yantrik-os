@@ -519,12 +519,22 @@ fn a_page_says_the_address_it_really_came_from_after_its_redirects() {
 }
 
 #[test]
-fn what_is_hidden_is_one_set_for_everyone_who_asks() {
-    for c in ['\u{0}', '\n', '\u{7}', '\u{200b}', '\u{200f}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{061c}', '\u{feff}'] {
-        assert!(is_hidden(c), "{c:?}");
+fn an_address_keeps_no_hidden_character_whatever_it_is() {
+    for c in ['\u{0}', '\n', '\u{7}', '\u{ad}', '\u{34f}', '\u{200b}', '\u{200d}', '\u{200f}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{061c}', '\u{180e}', '\u{2800}', '\u{3164}', '\u{fe0f}', '\u{feff}', '\u{fff9}', '\u{fffb}', '\u{e0001}', '\u{e0041}', '\u{e007f}', '\u{e0100}'] {
+        assert!(ambiguity(&format!("https://example.com/a{c}b")).is_some(), "{c:?}");
     }
-    for c in ['a', ' ', 'é', '中', '"', '&', '%', '\\', '\u{a0}', '\u{3000}'] {
-        assert!(!is_hidden(c), "{c:?}");
+    for ok in ["https://example.com/a%20b", "https://example.com/\u{e9}", "https://example.com/\u{4e2d}", "https://example.com/%E2%80%AE"] {
+        assert_eq!(ambiguity(ok), None, "{ok}");
     }
-    assert!(ambiguity("https://example.com/\u{2067}").is_some());
+}
+
+#[test]
+fn a_name_that_is_not_on_the_internet_is_refused_without_a_lookup() {
+    let options = Options::new(Duration::from_secs(5), 5);
+    for host in ["intranet", "printer", "localhost.", "LOCALHOST.", "nas.local", "nas.local.", "router.lan", "db.internal", "db.internal.", "tv.home.arpa", "a.b.home.arpa"] {
+        assert!(literal_refusal(&format!("https://{host}/"), &options).is_some(), "{host}");
+    }
+    for host in ["example.com", "example.com.", "local.example", "lan.example.com", "internal.example", "arpa.example", "home.arpa.example.com", "xn--bcher-kva.example"] {
+        assert!(literal_refusal(&format!("https://{host}/"), &options).is_none(), "{host}");
+    }
 }

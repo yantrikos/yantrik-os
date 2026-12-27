@@ -87,7 +87,15 @@ pub fn readable_text_checked(html: &str) -> Read {
 /// A web page as plain text, wrapped at `width`, with links as footnotes. Only the first [`MAX_HTML`] bytes
 /// are read.
 pub fn page_text(html: &str, width: usize) -> String {
-    rendered(html2text::config::plain(), limited(html).0, width).0
+    page_text_checked(html, width).text
+}
+
+/// [`page_text`], and whether it is all of the page: a page over [`MAX_HTML`] is read to there only, and a
+/// page that cannot be laid out gives its words alone. Whoever tells somebody that a page ended asks this.
+pub fn page_text_checked(html: &str, width: usize) -> Read {
+    let (html, left_out) = limited(html);
+    let (text, plain) = rendered(html2text::config::plain(), html, width);
+    Read { text, cut: left_out || plain }
 }
 
 /// The text, and whether it is only the page's words without their layout.
@@ -250,7 +258,7 @@ pub fn too_many_parts(raw: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_text, readable_text, readable_text_checked, too_many_parts, MAX_HTML};
+    use super::{page_text, page_text_checked, readable_text, readable_text_checked, too_many_parts, MAX_HTML};
 
     /// A notification mail laid out the way marketing mail is actually laid out: nested tables
     /// for the frame, a logo with an alt, a linked title, a paragraph, and a footer row of
@@ -447,5 +455,15 @@ mod tests {
         // The same for a web page.
         let page = page_text(&format!("<p>First line.</p>{body}<p>LAST-MARK</p>"), 100);
         assert!(page.starts_with("First line.") && !page.contains("LAST-MARK"));
+        let read = page_text_checked(&format!("<p>First line.</p>{body}<p>LAST-MARK</p>"), 100);
+        assert!(read.cut && read.text == page, "a page past the limit is not called whole");
+    }
+
+    #[test]
+    fn a_page_inside_the_limit_is_whole_and_a_page_that_cannot_be_laid_out_is_not() {
+        let read = page_text_checked("<p>All of it.</p>", 100);
+        assert_eq!((read.text.trim(), read.cut), ("All of it.", false));
+        let deep = format!("{}pay now{}", "<dl><dd>".repeat(5000), "</dd></dl>".repeat(5000));
+        assert!(on_a_small_stack(move || page_text_checked(&deep, 100)).cut);
     }
 }

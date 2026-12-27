@@ -154,18 +154,12 @@ fn only(options: &Options) -> &'static str {
 /// `example.com`, the one that connects reads `127.0.0.1`. Whatever passes should still be handed on as
 /// [`parse`] wrote it back, never as it came.
 pub fn ambiguity(location: &str) -> Option<String> {
-    let odd = |c: char| c == '\\' || c.is_whitespace() || is_hidden(c);
+    let odd = |c: char| c == '\\' || c.is_whitespace() || yantrik_invisible::is_hidden(c);
     // Not `%5c`: before the host it can only be part of a user name, which is refused, and after it a search for a Windows path has it.
     location
         .trim_matches([' ', '\t', '\r', '\n']) // as the parser does; nothing else that is white or hidden
         .contains(odd)
         .then(|| "the address has a backslash, white space or a hidden character in it; write it percent-encoded".to_string())
-}
-
-/// Whether `c` cannot be seen but is read: a control character, a zero-width or direction mark. The one
-/// set for every caller that keeps such a character out of an address, a search or a line a model reads.
-pub fn is_hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// What a redirect from `base` to `location` leads to, or why not.
@@ -182,18 +176,26 @@ fn shown(url: &url::Url) -> String {
 }
 
 /// Whether an address names a place that is not the internet outright, before anything is queued:
-/// the literals (`127.0.0.1`, `[::1]`, `localhost`) need no lookup. A name that merely resolves to
-/// one is refused when a fetch connects.
+/// the literals (`127.0.0.1`, `[::1]`, `localhost`) and the names that are only ever a local network's
+/// (a name with no dot, `*.local`, `*.lan`, `*.internal`, `*.home.arpa`) need no lookup. A name that
+/// merely resolves to a private address is refused when a fetch connects.
 pub fn literal_refusal(location: &str, options: &Options) -> Option<String> {
     let parsed = url::Url::parse(location).ok()?;
     let port = parsed.port_or_known_default().unwrap_or(80);
     let ip = match parsed.host()? {
         url::Host::Ipv4(ip) => ip.into(),
         url::Host::Ipv6(ip) => ip.into(),
-        url::Host::Domain(name) if name.eq_ignore_ascii_case("localhost") => std::net::Ipv4Addr::LOCALHOST.into(),
+        url::Host::Domain(name) if is_local_name(name) => return Some(format!("{REFUSED}: {name}")),
         url::Host::Domain(_) => return None,
     };
     (!permitted(&SocketAddr::new(ip, port), options.also_allow)).then(|| format!("{REFUSED}: {ip}"))
+}
+
+/// Whether a host name can only be on this machine or a local network. The dot at the end of a name
+/// (`localhost.`) makes no difference.
+fn is_local_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    !name.contains('.') || name == "localhost" || ["local", "lan", "internal", "home.arpa", "localhost"].iter().any(|tld| name.ends_with(&format!(".{tld}")))
 }
 
 /// Send the request for `location` and hand back the response that is not a redirect, from byte

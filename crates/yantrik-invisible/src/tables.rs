@@ -1,11 +1,11 @@
-//! Generated tables for `invisible.rs`: the Unicode 14.0 general categories `Mn`/`Me` (nonspacing
+//! Generated tables for `lib.rs`: the Unicode 14.0 general categories `Mn`/`Me` (nonspacing
 //! and enclosing marks) and `Cf` (format), as `(first, last)` code point ranges. They come from
 //! `DerivedGeneralCategory.txt` of UCD 14.0.0 (<https://www.unicode.org/Public/14.0.0/ucd/extracted/
 //! DerivedGeneralCategory.txt>), read here through the same data in Python's `unicodedata`
 //! (`unidata_version` 14.0.0). Sorted, for a binary search.
 
 /// `Mn` and `Me` ranges.
-pub(super) const MARKS: &[(u32, u32)] = &[
+pub(crate) const MARKS: &[(u32, u32)] = &[
     (0x0300, 0x036F),
     (0x0483, 0x0489),
     (0x0591, 0x05BD),
@@ -341,7 +341,7 @@ pub(super) const MARKS: &[(u32, u32)] = &[
     (0xE0100, 0xE01EF),
 ];
 /// `Cf` ranges.
-pub(super) const FORMAT: &[(u32, u32)] = &[
+pub(crate) const FORMAT: &[(u32, u32)] = &[
     (0x00AD, 0x00AD),
     (0x0600, 0x0605),
     (0x061C, 0x061C),

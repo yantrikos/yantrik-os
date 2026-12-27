@@ -135,6 +135,13 @@ const HTTP_FETCH_MOST_BYTES: u64 = 1024 * 1024;
 /// What the page reader says when a page goes on past what was read.
 pub(crate) const PAGE_CUT: &str = "the page is longer; this is its beginning";
 
+/// A fetched page's text, and whether the page goes on past it: past what was fetched, or past what is laid
+/// out (`yantrik_email_text::MAX_HTML`, far less than a fetch takes).
+pub(crate) fn read_page(html: &str, fetch_cut: bool) -> (String, bool) {
+    let read = yantrik_email_text::page_text_checked(html, 100);
+    (read.text, fetch_cut || read.cut)
+}
+
 /// What `http_fetch` returns for `url`: the text of the page, its JSON, or the headers of one
 /// request that is not followed.
 fn http_fetch(url: &str, extract: &str, options: &Options) -> String {
@@ -152,13 +159,13 @@ fn http_fetch(url: &str, extract: &str, options: &Options) -> String {
     };
     let body = yantrik_public_fetch::decode(&got.bytes, &got.content_type, got.cut);
     // html2text for clean readable output, unless the JSON itself was asked for.
-    let processed = if extract == "json" { body } else { yantrik_email_text::page_text(&body, 100) };
+    let (processed, cut) = if extract == "json" { (body, got.cut) } else { read_page(&body, got.cut) };
     let mut shown = if processed.len() > 6000 {
         format!("{}\n... (truncated, {} total chars)", &processed[..processed.floor_char_boundary(6000)], processed.len())
     } else {
         processed
     };
-    if got.cut {
+    if cut {
         shown.push_str(&format!("\n[{PAGE_CUT}]"));
     }
     shown
@@ -222,9 +229,9 @@ impl Tool for WebFetchTool {
         if args.get("plain").and_then(|v| v.as_bool()).unwrap_or(false) {
             return match fetch_plain(url) {
                 Ok(page) => {
-                    let text = yantrik_email_text::page_text(&page.text, 100);
+                    let (text, cut) = read_page(&page.text, page.cut);
                     let end = text.floor_char_boundary(PLAIN_MAX);
-                    format!("Page: {url}\n\n{}{}", &text[..end], cut_note(&page))
+                    format!("Page: {url}\n\n{}{}", &text[..end], cut_note(cut))
                 }
                 Err(e) => format!("Fetch error: {e}"),
             };
@@ -237,7 +244,7 @@ impl Tool for WebFetchTool {
         };
 
         // Step 2: Convert HTML → clean markdown via html2text
-        let markdown = yantrik_email_text::page_text(&page.text, 100);
+        let (markdown, cut) = read_page(&page.text, page.cut);
 
         // Truncate to reasonable size for LLM context
         let max_content = 12000;
@@ -247,7 +254,7 @@ impl Tool for WebFetchTool {
         } else {
             markdown
         };
-        content.push_str(&cut_note(&page));
+        content.push_str(&cut_note(cut));
 
         // Step 3: If LLM is available, extract with AI
         if !self.ollama_base.is_empty() {
@@ -302,8 +309,8 @@ fn fetch_plain(url: &str) -> Result<Page, String> {
 }
 
 /// What follows a page's text when the page goes on past what was read.
-fn cut_note(page: &Page) -> String {
-    if page.cut { format!("\n\n[{PAGE_CUT}]") } else { String::new() }
+fn cut_note(cut: bool) -> String {
+    if cut { format!("\n\n[{PAGE_CUT}]") } else { String::new() }
 }
 
 /// Fetch HTML content from a URL: `https` only, at most five redirects, each to a public address.
@@ -579,8 +586,23 @@ mod tests {
         assert!(http_fetch(&server.url("/huge-json"), "json", &options).contains("larger than"));
         assert!(http_fetch(&server.url("/picture"), "text", &options).contains("image/png"));
         let page = yantrik_public_fetch::page_with(&server.url("/long"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap();
-        assert!(page.cut && cut_note(&page).contains(PAGE_CUT));
-        assert_eq!(cut_note(&yantrik_public_fetch::page_with(&server.url("/short"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap()), "");
+        assert!(page.cut && cut_note(page.cut).contains(PAGE_CUT));
+        assert_eq!(cut_note(yantrik_public_fetch::page_with(&server.url("/short"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap().cut), "");
+    }
+
+    #[test]
+    fn a_page_past_what_is_laid_out_says_it_is_longer_though_all_of_it_was_fetched() {
+        // 900,000 bytes: under what a fetch takes (1 MiB), over what is laid out (256 KB).
+        let body = format!("<p>the beginning</p>{}", "<p>and on and on</p>".repeat(45_000));
+        let server = Server::listed(vec![("/mid", html(&body)), ("/short", html("<p>all of it</p>"))]);
+        let options = yantrik_public_fetch::Options { timeout: Some(Duration::from_secs(20)), ..local(0) };
+        let page = yantrik_public_fetch::page_with(&server.url("/mid"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap();
+        assert!(!page.cut && page.text.len() > 800_000, "the fetch took all of it");
+        let out = http_fetch(&server.url("/mid"), "text", &options);
+        assert!(out.starts_with("the beginning") && out.ends_with(&format!("[{PAGE_CUT}]")), "{}", &out[out.len().saturating_sub(80)..]);
+        assert!(read_page(&page.text, page.cut).1, "the plain fetch and web_fetch say it too");
+        assert!(!http_fetch(&server.url("/short"), "text", &options).contains(PAGE_CUT));
+        assert!(!read_page("<p>all of it</p>", false).1);
     }
 
     #[test]

@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-invisible"
+version = "0.1.0"
+edition = "2021"
+description = "The one list of characters that are drawn as nothing or reorder what is around them, and how text may keep some"
+
+# No dependencies: the shell, the companion's tools and the page reader all use this one list.
+[dependencies]

@@ -39,6 +39,8 @@ base64 = { workspace = true }
 yantrik-email-text = { workspace = true }
 # Every page a mind reads: one checked fetch (#2049).
 yantrik-public-fetch = { workspace = true }
+# What cannot be seen in a search, a title or a page.
+yantrik-invisible = { workspace = true }
 url = { workspace = true }
 serde_yaml = { workspace = true }
 tungstenite = { workspace = true }

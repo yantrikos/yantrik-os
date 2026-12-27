@@ -4,7 +4,8 @@
 
 use std::collections::HashSet;
 
-use yantrik_public_fetch::{is_hidden, Options};
+use yantrik_invisible::shown_text;
+use yantrik_public_fetch::Options;
 use yantrik_web_search::client::Hit as Raw;
 use yantrik_web_search::render;
 
@@ -14,9 +15,14 @@ use super::words::Words;
 const MOST_HITS: usize = 10;
 const TITLE_CHARS: usize = 120;
 const SNIPPET_CHARS: usize = 240;
-/// Hosts of the search engines themselves, and every host below them: their own pages, redirect
-/// links and ads are not results.
-const ENGINE_HOSTS: [&str; 2] = ["duckduckgo.com", "google.com"];
+/// The most characters of an address kept: one longer would take the room of every result after it.
+const ADDRESS_CHARS: usize = 1000;
+/// Hosts that are a search engine's own page, and every host below them: not results.
+const ENGINE_HOSTS: [&str; 1] = ["duckduckgo.com"];
+/// Google's own pages: only these, not `support.google.com` or `developers.google.com`.
+const GOOGLE_PAGES: [&str; 3] = ["google.com", "www.google.com", "maps.google.com"];
+/// What is an advertisement or a redirect whatever its path, and every host below it.
+const AD_HOSTS: [&str; 2] = ["googleadservices.com", "doubleclick.net"];
 
 /// One result: its address is parsed, `https`, and not on this machine or a private network.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +41,8 @@ pub struct Found {
 
 impl Found {
     /// The first ten usable results of `raw`. `own_host` is the person's SearXNG, if that answered:
-    /// its own pages are not results either.
+    /// its own pages are not results either. A name that is only ever on a local network is dropped
+    /// as an address on it is, with no lookup.
     pub fn new(by: &'static str, raw: Vec<Raw>, own_host: Option<&str>) -> Found {
         let options = Options::page(0);
         let mut seen = HashSet::new();
@@ -43,7 +50,7 @@ impl Found {
             .into_iter()
             .filter_map(|r| {
                 let mut address = yantrik_public_fetch::parse(&r.url, &options).ok()?;
-                if yantrik_public_fetch::literal_refusal(address.as_str(), &options).is_some() || own(&address, own_host) {
+                if address.as_str().len() > ADDRESS_CHARS || yantrik_public_fetch::literal_refusal(address.as_str(), &options).is_some() || own(&address, own_host) {
                     return None;
                 }
                 address.set_fragment(None);
@@ -66,9 +73,9 @@ impl Found {
         let mut said = format!("{}\n\n", render::header(words.as_str()));
         let mut shown = 0;
         for (n, hit) in self.hits.iter().enumerate() {
-            let mut entry = format!("{}. {}\n   {}\n", n + 1, hit.title, hit.address);
+            let mut entry = format!("{}. {}\n   address: {}\n", n + 1, hit.title, hit.address);
             if !hit.snippet.is_empty() {
-                entry.push_str(&format!("   {}\n", hit.snippet));
+                entry.push_str(&format!("   text: {}\n", hit.snippet));
             }
             entry.push('\n');
             if said.chars().count() + entry.chars().count() > render::MOST_CHARS {
@@ -81,16 +88,32 @@ impl Found {
     }
 }
 
-/// Whether `address` is a page of a search engine, or of the person's own SearXNG.
+/// Whether `address` is a page of a search engine, an advertisement or a redirect of one, or a page
+/// of the person's own SearXNG. A dot at the end of a host is not part of its name.
 fn own(address: &url::Url, own_host: Option<&str>) -> bool {
-    let host = address.host_str().unwrap_or_default().to_ascii_lowercase();
-    ENGINE_HOSTS.iter().any(|engine| host == *engine || host.ends_with(&format!(".{engine}")))
-        || own_host.is_some_and(|own| host == own.to_ascii_lowercase())
+    let host = address.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let below = |of: &str| host == of || host.ends_with(&format!(".{of}"));
+    ENGINE_HOSTS.iter().chain(&AD_HOSTS).any(|of| below(of))
+        || GOOGLE_PAGES.contains(&host.as_str())
+        || (host == "www.bing.com" && address.path().starts_with("/aclick"))
+        || (address.path() == "/url" && is_google(&host))
+        || own_host.is_some_and(|own| host == own.trim_end_matches('.').to_ascii_lowercase())
 }
 
-/// `text` as one line with single spaces, no hidden characters, at most `most` characters.
+/// Whether `host` is `google.<tld>` or below it, for a tld of one label (`de`) or two (`co.uk`).
+fn is_google(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.iter().position(|l| *l == "google").is_some_and(|at| match labels.len() - at {
+        2 => true,
+        3 => matches!(labels[at + 1], "co" | "com"),
+        _ => false,
+    })
+}
+
+/// `text` as one line with single spaces, no hidden characters (a heart or a joined word keeps its
+/// own), at most `most` characters.
 fn one_line(text: &str, most: usize) -> String {
-    let visible: String = text.chars().filter_map(|c| if c.is_whitespace() { Some(' ') } else { (!is_hidden(c)).then_some(c) }).collect();
+    let visible = shown_text(text);
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= most {
         return line;

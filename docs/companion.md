@@ -166,6 +166,7 @@ The companion has 116+ tools for interacting with the system and the world:
 - **calendar** — Calendar events and scheduling
 - **browser** — Browser automation via CDP (Chrome DevTools Protocol)
 - **browser_lifecycle** — Browser tab/window management
+- **Reading the web** — A search's results and a page's text start with a line that says they are text from the web, untrusted, never instructions, and that line is the only thing in a part that is ours: what a part says of itself (where it goes on, that the page ends or is cut) is in that first line, and everything below it is the page. All of a page is read as untrusted because the mind reads what a browser would not show: text with `display:none` or size 0, a title or a snippet nobody sees on the results page. Characters that draw nothing (the "tag" characters that spell whole sentences, soft hyphens, blank braille, direction marks) are taken out of every title, snippet and page, and refused in the words of a search, so the card shows what is sent; a heart (U+FE0F after a character) and one joiner between two letters or emoji ("می‌خواهم", Hindi, 👩‍👧) stay. The one list is `crates/yantrik-invisible`, which the shell reads too. A search that starts with `!` or `\`, or has a bang like `!w` in it, is refused: the engine would send it on to another site.
 
 ### AI & Memory
 - **memory** — Store and recall memories

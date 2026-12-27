@@ -4,14 +4,15 @@
 //! [`Place`] says where, read from the setting as it is now. `search` refuses to send when the
 //! setting is not the same any more when the person allows.
 
-use yantrik_public_fetch::is_hidden;
+use yantrik_invisible::hides_in_text;
 use yantrik_web_search::{SearxUrl, Target};
 
 /// The most characters a search may have.
 const MOST: usize = 300;
 
-/// Words to search for: trimmed, one line, 1 to 300 characters, nothing hidden in them. They are sent
-/// exactly as they stand.
+/// Words to search for: trimmed, one line, 1 to 300 characters, nothing hidden in them (a heart, or
+/// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: every
+/// kind of white space is an ordinary space first, so the card and the search read the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words(String);
 
@@ -25,18 +26,32 @@ impl Words {
         if said.chars().any(|c| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
             return Err("The words have a line break in them; they must be one line.".to_string());
         }
-        if said.chars().any(is_hidden) {
+        let said: String = said.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        if hides_in_text(&said) {
             return Err("The words have a control character, a hidden one or a direction mark in them, which is not sent.".to_string());
         }
         if said.chars().count() > MOST {
             return Err(format!("The words are longer than {MOST} characters."));
         }
-        Ok(Words(said.to_string()))
+        if has_a_bang(&said) {
+            return Err("The words start with ! or \\, or have a bang like !w in them: a search engine takes that as an order to send the search on to another site, so nothing was sent.".to_string());
+        }
+        Ok(Words(said))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Whether a search engine would take `said` as an order to go to another site: DuckDuckGo's `!w` and
+/// `\\`, SearXNG's `!!w`. A `!` that no letter follows ("Hello!", "5! = 120", "a != b") is only a mark.
+fn has_a_bang(said: &str) -> bool {
+    said.starts_with(['!', '\\'])
+        || said.split(' ').any(|word| {
+            let rest = word.trim_start_matches('!');
+            rest.len() < word.len() && rest.chars().next().is_some_and(char::is_alphanumeric)
+        })
 }
 
 /// Where a search goes, by the setting as saved.
