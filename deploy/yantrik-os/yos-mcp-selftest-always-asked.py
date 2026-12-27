@@ -154,6 +154,27 @@ def review_checks():
               and replies[1]["content"][0]["text"].startswith("NOT RUN:"))
         check("mode changed after probe, dispatch skipped", dispatch().startswith("NOT RUN:") and not sent and not cards)
         check("ask cannot be probed as runnable", not allowed())
+
+        def asks(call=tool, given=args):
+            got = []
+            with patch.object(mcp, "reply", side_effect=lambda _, result: got.append(result)):
+                mcp.serve_call(3, call, given, "yantrik/wouldRun")
+            return got[0].get("asks", False)
+
+        before = len([c for c in calls if c[0] not in ("taint_scope", "check_command")])
+        check("a card is told from a refusal: in ask mode it says so", asks() is True)
+        check("saying so asks nobody and runs nothing",
+              not cards and not sent and len([c for c in calls if c[0] not in ("taint_scope", "check_command")]) == before, calls)
+        state["mind_mode"]["mode"] = "plan"
+        check("plan mode refuses, no card", asks() is False)
+        state["mind_mode"]["mode"] = "ask"
+        with patch.object(mcp, "machine_ceiling", return_value="safe"):
+            check("above the machine's limit it is refused, no card", asks() is False)
+        with patch.object(mcp, "shell_state", return_value={}):
+            check("a state nobody could read says nothing of a card", asks() is False)
+        with patch.object(mcp, "private_now", return_value=True):
+            asks_when_private = mcp.review_command(tool, args, True)
+            check("private mode says nothing of a card, also after one that did", asks_when_private[0] is False and mcp._CALL.asks is False)
         state["mind_mode"]["mode"] = "bypass_all"
         with patch.object(mcp, "shell_call", return_value=(None, "unsupported")):
             check("old or unavailable shell refuses both", not allowed() and dispatch().startswith("NOT RUN:") and not sent)
