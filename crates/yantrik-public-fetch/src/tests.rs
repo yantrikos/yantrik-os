@@ -152,7 +152,8 @@ fn a_page_of_three_mib_is_cut_at_one_and_a_wide_character_on_the_edge_does_not_s
     assert!(page.text.ends_with('a') && !page.text.contains("<a href"), "{}", &page.text[page.text.len() - 40..]);
     // A page that is not cut keeps what is in it, a lone `<` in the text included.
     let whole = Server::listed(vec![("/whole", html("<p>1 < 2</p>"))]);
-    assert_eq!(page_with(&whole.url("/whole"), &local(0), 100).unwrap(), Page { text: "<p>1 < 2</p>".to_string(), cut: false });
+    let whole_page = page_with(&whole.url("/whole"), &local(0), 100).unwrap();
+    assert_eq!((whole_page.text.as_str(), whole_page.cut), ("<p>1 < 2</p>", false));
 }
 
 #[test]
@@ -506,5 +507,34 @@ fn an_address_that_two_readers_would_end_the_host_of_differently_is_ambiguous() 
     // A coded backslash before the host makes a user name, which is refused for itself.
     for location in ["https://example.com%5c@127.0.0.1/", "https://example.com%5C@127.0.0.1/"] {
         assert!(parse(location, &Options::page(0)).unwrap_err().contains("user name or password"), "{location}");
+    }
+}
+
+#[test]
+fn a_page_says_the_address_it_really_came_from_after_its_redirects() {
+    let server = Server::listed(vec![("/old", Reply::Redirect("/new?a=1&b=2".to_string())), ("/new", html("here")), ("/same", html("same"))]);
+    let moved = page_with(&server.url("/old"), &local(5), PAGE_MOST_BYTES).unwrap();
+    assert_eq!(moved.address, server.url("/new?a=1&b=2"));
+    assert_eq!(page_with(&server.url("/same"), &local(5), PAGE_MOST_BYTES).unwrap().address, server.url("/same"));
+}
+
+#[test]
+fn an_address_keeps_no_hidden_character_whatever_it_is() {
+    for c in ['\u{0}', '\n', '\u{7}', '\u{ad}', '\u{34f}', '\u{200b}', '\u{200d}', '\u{200f}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{061c}', '\u{180e}', '\u{2800}', '\u{3164}', '\u{fe0f}', '\u{feff}', '\u{fff9}', '\u{fffb}', '\u{e0001}', '\u{e0041}', '\u{e007f}', '\u{e0100}'] {
+        assert!(ambiguity(&format!("https://example.com/a{c}b")).is_some(), "{c:?}");
+    }
+    for ok in ["https://example.com/a%20b", "https://example.com/\u{e9}", "https://example.com/\u{4e2d}", "https://example.com/%E2%80%AE"] {
+        assert_eq!(ambiguity(ok), None, "{ok}");
+    }
+}
+
+#[test]
+fn a_name_that_is_not_on_the_internet_is_refused_without_a_lookup() {
+    let options = Options::new(Duration::from_secs(5), 5);
+    for host in ["intranet", "printer", "localhost.", "LOCALHOST.", "nas.local", "nas.local.", "router.lan", "db.internal", "db.internal.", "tv.home.arpa", "a.b.home.arpa"] {
+        assert!(literal_refusal(&format!("https://{host}/"), &options).is_some(), "{host}");
+    }
+    for host in ["example.com", "example.com.", "local.example", "lan.example.com", "internal.example", "arpa.example", "home.arpa.example.com", "xn--bcher-kva.example"] {
+        assert!(literal_refusal(&format!("https://{host}/"), &options).is_none(), "{host}");
     }
 }

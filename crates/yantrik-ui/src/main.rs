@@ -48,8 +48,8 @@ mod agents;
 mod ambient;
 mod app_context;
 mod approvals;
-mod invisible;
-mod invisible_tables;
+// The one list of invisible characters lives in its own crate; the shell reads it as `crate::invisible`.
+use yantrik_invisible as invisible;
 mod approval_wording;
 mod approval_answer;
 mod audit_store;

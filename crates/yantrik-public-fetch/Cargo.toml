@@ -10,6 +10,8 @@ ureq = { workspace = true }
 url = { workspace = true }
 # Where an IP leads: the same answer the egress proxy gives.
 yantrik-address-place = { path = "../yantrik-address-place" }
+# What cannot be seen in an address.
+yantrik-invisible = { workspace = true }
 
 [features]
 # A test server on the loopback (`testing`), for the tests of those who fetch through this crate.
