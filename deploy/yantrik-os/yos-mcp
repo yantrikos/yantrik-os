@@ -1798,12 +1798,69 @@ def describe_is_private(args, raw):
 SCREEN_READS = {("shell", "read_screen"), ("shell", "read_mind_view"),
                 ("shell", "screenshot_screen"), ("shell", "screenshot_mind_view"),
                 ("shell", "open_capture")}
-# Surfaces whose every act answers with the person's own data: the calendar's `list_events` is
-# their events, and every act's envelope carries the calendar's state, which lists the week ahead.
-# A mind reaches calendar-service at its door since 16 Oct 2026 (VM 541, #411), so a calendar read
-# is private the way os_describe is: marked after a call that answered, because one that failed
-# saw nothing. The window (`app-calendar`) folds to the same name and is marked the same.
-PRIVATE_ACT_SURFACES = {"calendar"}
+# An act that went through marks the conversation, whatever its app and action (#2056): what an app answers with is its own
+# text (a note, a file, a mail, a page, an event), and a read that left no mark let the next command, hand-off or address go
+# by a session's Allow. The rule names what is safe and never what is private, so an app or an action added later, or one
+# nobody has read the answer of, marks. The mark is `<app>.<action>`, the app folded as `surface_name` does; the calendar's
+# window (`app-calendar`) and its service are one name and are marked the same. Recorded after a call that answered, because
+# one that failed saw nothing.
+#
+# These do not, each with its reason. The answer holds only what the mind itself gave, the shell's word about this very
+# call, or names and nothing of the person's; and since an app's state can hold titles and words of other things, the bridge
+# also drops the `state:` and `(more state: ...)` lines of their answers (`without_state`). What is not here is judged by
+# the apps' own tables: `yos-mcp-selftest-marks.py` holds every entry to an action some app has, and says nothing of one
+# that is not an entry but marks. An entry that is a guess belongs off the list: when in doubt, a read leaves a mark.
+_VALUE_SET = "a setting the mind gave, answered with that value"
+_WINDOW_MOVED = "moves or opens the window the mind named, and answers that it did"
+_PANEL = "draws or puts away a panel of the bar, and answers that it did"
+_MACHINERY = "the approval machinery: its answer is the shell's word about this very call"
+_OWN = "starts or steers the agent the mind itself made, and answers with what the shell made"
+LEAVES_NO_MARK = {
+    ("notes", "new_note"): "makes a note out of what the mind gave, and answers with that note's name",
+    ("music", "pause"): "stops the player, and answers that it did",
+    ("music", "set_volume"): _VALUE_SET,
+    ("terminal", "set_opacity"): _VALUE_SET,
+    ("terminal", "set_layout"): _VALUE_SET,
+    ("shell", "files_list"): "names only, no text of any file: decided with `files_look` (#2035), which does mark",
+    ("shell", "files_find"): "names only, no text of any file: decided with `files_look` (#2035), which does mark",
+    **{("shell", name): _VALUE_SET for name in (
+        "set_volume", "set_mute", "set_brightness", "set_mic_mute", "mute_mic", "set_theme", "set_dark_style",
+        "set_do_not_disturb", "set_power_profile", "set_auto_lock")},
+    **{("shell", name): _WINDOW_MOVED for name in (
+        "open_app", "show_app", "show_desktop", "focus_window", "minimise_window", "maximise_window", "close_window")},
+    **{("shell", name): _PANEL for name in (
+        "open_quick_settings", "close_quick_settings", "open_power_menu", "close_power_menu", "open_cheat_sheet",
+        "close_cheat_sheet", "close_today", "close_clipboard")},
+    ("shell", "lock"): "locks the screen, and answers that it did",
+    **{("shell", name): _MACHINERY for name in (
+        "approvals_test_state", "request_approval", "approval_status", "consume_approval", "set_mind_mode",
+        "record_unasked_action", "show_mind_audit", "close_mind_menu")},
+    **{("shell", name): _OWN for name in ("new_agent", "send_to_agent", "stop_agent", "show_agent")},
+}
+
+
+def marked_by_its_own_rule(surface, action):
+    """Is this act marked by a rule of its own, which names the mark (`saw_private` below and in `run_tool_once`), so the rule
+    above must not mark it a second time: the screen reads, `files_look`, a command's output, another agent's session and a
+    hand-off that waited?"""
+    return ((surface, action) in SCREEN_READS or (surface, action) == ("shell", "files_look")
+            or (surface == "shell" and (action in AGENT_COMMANDS or action in ("read_agent", "hand_off"))))
+
+
+def leaves_a_mark(surface, action):
+    """Does an act of `surface` that went through mark the conversation? Everything does but `LEAVES_NO_MARK`."""
+    return (surface, action) not in LEAVES_NO_MARK
+
+
+STATE_LINES = ("state: ", "(more state: ", "(The state: line has", "(The app's state is left out")
+
+
+def without_state(out):
+    """An act's answer as it came, less the app's state (`yos act` prints the small fields in a `state:` line and names what it
+    left out; `for_a_mind` has worded the second). For the acts that leave no mark: what an app's state holds is titles and
+    words of other things than the act's."""
+    return "\n".join(line for line in out.split("\n") if not line.startswith(STATE_LINES))
+
 
 _SAW_PRIVATE = []          # what tainted this conversation, in order, for the refusal message
 _CALL = threading.local()  # per decision: `allowed`, the shell's word that the conversation was answered
@@ -4104,8 +4161,12 @@ def run_tool_once(tool, args, present=None):
         # Recorded after the call, not before: a read that failed saw nothing. A describe whose
         # answer holds no state, or of an app that holds none of the person's, is not a read of it.
         saw_private(tool["name"])
-    if tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) in PRIVATE_ACT_SURFACES:
-        saw_private("%s.%s" % (surface_name(app), args.get("action")))
+    if tool["name"] == "os_act" and p.returncode == 0:
+        surface, action = surface_name(app), args.get("action")
+        if not leaves_a_mark(surface, action):
+            out = without_state(out)
+        elif not marked_by_its_own_rule(surface, action):
+            saw_private("%s.%s" % (surface, action))
     if agent_call and args.get("action") in AGENT_COMMANDS:
         saw_private("a command's output")   # defence in depth, NOT the guard: the shell's cards are (#164)
     if (tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) == "shell"
