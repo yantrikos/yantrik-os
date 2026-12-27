@@ -45,7 +45,7 @@ fn the_walk_stops_at_either_ceiling_and_not_before() {
 // ---- #1513 round 2, H3: no crossing onto another program's tree ----
 
 fn at(conn: &str, path: &str) -> Reference {
-    (conn.to_string(), zbus::zvariant::ObjectPath::try_from(path.to_string()).unwrap().into())
+    (conn.to_string(), zbus::ObjectPath::try_from(path.to_string()).unwrap().into())
 }
 
 #[test]

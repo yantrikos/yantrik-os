@@ -100,15 +100,23 @@ fn main() {
 
     let link = Arc::new(freedesktop::Link::new());
 
-    // A plain std thread, not a tokio task: `zbus::blocking` drives its own async-io reactor and
-    // blocking inside a tokio worker panics. `run_service` builds the tokio runtime *after*
-    // this, so this thread is never one of its workers.
+    // A plain std thread, not a tokio task: zbus's `block_on` drives the
+    // bus connection on the thread that calls it, and blocking inside a tokio worker panics.
+    // `run_service` builds the tokio runtime *after* this, so this thread is never one of its workers.
     {
         let store = store.clone();
         let link = link.clone();
         std::thread::Builder::new()
             .name("yos-freedesktop-notifications".into())
-            .spawn(move || freedesktop::serve(store, link))
+            .spawn(move || {
+                // The door was open and the connection ended: nothing answers on the bus any
+                // more and the name may still look held. Ending the process is how the shell,
+                // which starts this service, gets to start it again.
+                if freedesktop::serve(store, link) == freedesktop::Ended::Lost {
+                    tracing::error!("the freedesktop notification door is gone; exiting so that the service is started again");
+                    std::process::exit(1);
+                }
+            })
             .expect("failed to spawn the freedesktop notification thread");
     }
 

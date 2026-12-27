@@ -25,6 +25,7 @@ ignore = [
     { id = "RUSTSEC-2026-0546", reason = "zip via candle-core only; extract is not called. Fix needs zip 9 (candle-core blocker)" },
     { id = "RUSTSEC-2026-0547", reason = "zip via candle-core only; legacy compression methods are not used on our files. Fix needs zip 9 (candle-core blocker)" },
     { id = "RUSTSEC-2026-0548", reason = "zip via candle-core only; ZipStreamReader is not used. Fix needs zip 9.0.5 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.14 stays for crates that are not ours, none of which has a release on zbus 6 yet: accesskit_unix 0.22 and atspi-common/atspi-proxies 0.13 (a screen reader's connection to our Slint windows goes deaf; latest are accesskit_unix 0.24.2 and atspi 0.14.0, both still zbus 5), i-slint-backend-winit 1.17 (the same, through accesskit_unix; latest 1.19.1 still asks zbus ^5.14) and ksni 0.3 via i-slint-core (the tray goes deaf; ksni 0.4.0 is on zbus 6 but i-slint-core 1.19.1 asks ksni ^0.3.4, so it ends with a slint release that takes ksni 0.4). One D-Bus message with an unknown header field from a peer that may send to us; nothing leaks. Our own code is on zbus 6.9" },
     # --- unmaintained: no fixed release; replacement named, migration is out of scope here ---
     { id = "RUSTSEC-2026-0543", reason = "chrono is used across the workspace; no replacement release yet, a move to jiff or time is a separate migration" },
     { id = "RUSTSEC-2026-0105", reason = "core2 via bitstream-io, rav1e, ravif, image; replaced upstream by a newer bitstream-io once image moves" },

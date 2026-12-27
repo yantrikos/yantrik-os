@@ -6,6 +6,7 @@
 //! Zero AI dependencies. This crate knows nothing about LLMs,
 //! memory databases, or companions. It just watches the machine.
 
+mod bus;
 pub mod events;
 pub mod event_bus;
 pub mod entity_graph;
