@@ -106,10 +106,14 @@ actions, so what counts as a private read is as narrow as the data and no narrow
   making or renaming a file or folder it named), the approval machinery's own answers, and `shell.files_list` and
   `shell.files_find` (names only; `files_look` marks). Their answers say that the act was done and nothing else the app says:
   the `state:` and `(more state: ...)` lines and the summary line are dropped (`answer_of`), because an app's state and its
-  summary can hold the titles and words of other things (a song, a folder, a running command).
+  summary can hold the titles and words of other things (a song, a folder, a running command). A field of the result that holds
+  such words goes too (`ANSWER_LEAVES_OUT`: `app.state` of `open_app`, the file of `music.pause`, a notice). The acts that name
+  a window (`close_window`, `focus_window`, `minimise_window`, `maximise_window`, `show_desktop`) are not on the list: their
+  answers hold window titles.
 - **A refusal that comes from an app marks as an act that went through does**, since the app's own no can carry its words (the
   calendar's "nothing called X on that day; the day holds: ..."). A refusal of the desktop (a card said no, a mode, a grade, a
-  grant) or of the bridge, and the surface's check before any handler, marks nothing.
+  grant) or of the bridge, and the surface's check before any handler, marks nothing. `GRANT:`, `REACH:` and `no socket for`
+  count only at the start of the refusal, after `yos: `: an event titled "REACH: 5k run" is still the calendar's.
 - **A page read marks (`browser.*`), and does not refuse typing and clicking in a page.** The mark counts for commands,
   hand-offs, addresses, sends and a calendar correction; the card for typing or clicking in a page stays, with one more line,
   "A page was read in this conversation." Any other private mark still refuses them. `yos-mcp-selftest-marks.py` holds every entry to an action some app's source declares, and every other

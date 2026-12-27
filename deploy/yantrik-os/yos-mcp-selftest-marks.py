@@ -275,6 +275,85 @@ for app, action, args in (("shell", "show_to_person", {"name": "notes"}), ("shel
     seen, text = marks(app, action, args)
     check("%s.%s leaves no mark" % (app, action), seen == [], seen)
 
+# 7f. The acts that name a window hand over its title (marks 3, 2): they mark.
+for action, args in (("close_window", {"title": "Inbox"}), ("focus_window", {"title": "Inbox"}), ("minimise_window", {"title": "Inbox"}),
+                     ("maximise_window", {"title": "Inbox"}), ("show_desktop", {})):
+    seen, text = marks("shell", action, args)
+    check("shell.%s marks: its answer holds the titles of windows" % action, seen == ["shell.%s" % action], seen)
+check("and none of them is on the list", not any(a in ("close_window", "focus_window", "minimise_window", "maximise_window", "show_desktop")
+                                                for s_, a in mcp.LEAVES_NO_MARK))
+
+# 7g. An app's words must not stop its refusal from marking, nor a refusal that is the desktop's own from passing (marks 3, 4).
+# The markers count only at the start of the refusal, after the `yos:` prefix.
+for title in ("REACH: 5k run", "GRANT: nothing", "no socket for 'x'"):
+    day = "yos: calendar.app.act refused: nothing called Dentist on 2026-12-27; the day holds: %s 9:00, Bank 14:00" % title
+    seen, text = marks("calendar", "update_event", {"title": "Dentist"}, fails=True, error=day)
+    check("an event titled %r in the day's list: the refusal marks and the day is the answer" % title,
+          seen == ["calendar.update_event"] and title in text and "is not running" not in text, (seen, text))
+for why, err in (("REACH", "yos: REACH: shell.agent_run is outside the Reviewer's reach"), ("GRANT", "yos: GRANT: the grant did not hold"),
+                 ("no socket", "yos: no socket for 'calendar' (try: yos ls)")):
+    seen, text = marks("calendar", "list_events", fails=True, error=err)
+    check("a refusal that begins %s still leaves no mark" % why, seen == [], (seen, text))
+    check("and still says what it said", (why in text) or ("not running" in text), text)
+
+# 7h. Every act on the list answers with what it was done and nothing of another thing. SHAPES gives each the result its app
+# really answers with, read from the source named beside it, and a word of another thing is put in every field the app fills
+# from outside the call: a summary line, the state, a title, a path, a notice. None may reach the mind (marks 3, 5).
+OTHER = "Zebrafish"
+LEVEL = {"available": True, "level": 30}
+VALUE = {"set": 30}
+PANEL = {"raised": True}
+WHERE = {"path": None, "entries": 3}
+SHAPES = {
+    # apps/notes/src/describe.rs `written`, answered by `Expect::Made`: the note the mind gave, and the window's notice.
+    ("notes", "new_note"): {"filename": "groceries.md", "title": "Groceries", "path": "/home/p/Notes/groceries.md", "lines": 1,
+                            "saved": True, "notice": "Moved %s to the Trash" % OTHER},
+    # apps/music-player/src/answers.rs `report`: mpv's report, with the file the player is on.
+    ("music", "pause"): {"playing": False, "paused": True, "path": "/home/p/Music/%s.mp3" % OTHER, "position": 1.5, "reported_by": "mpv"},
+    ("music", "set_volume"): {"playing": True, "paused": False, "path": "/home/p/Music/%s.mp3" % OTHER, "volume": 30, "reported_by": "mpv"},
+    # apps/terminal/src/update/panes.rs `body`, and the see-through answer of tests/see_through.rs.
+    ("terminal", "set_opacity"): {"percent": 70},
+    ("terminal", "set_layout"): {"tab": 0, "panes": 2, "starting": 0, "layout": "split", "focus": 0, "zoomed": False,
+                                 "type_in_all_panes": False, "notice": "cd /home/p/%s" % OTHER},
+    # crates/yantrik-ui/src/control.rs (`open_app`) with app_glance::shape: the app's summary line and each action.
+    ("shell", "open_app"): {"launching": "email", "describe_as": "email", "window": "appeared", "where": "on the desktop", "shown": True,
+                            "app": {"state": "Mail: %s from Dr. Rao" % OTHER, "actions": ["open_message {id}", "search {query}"]}},
+    ("shell", "show_app"): {"showing": "email"},                                # control.rs `show_app`
+    ("shell", "lock"): {"locked": True},                                        # control.rs `lock`
+    ("shell", "files_list"): {"path": "/home/p/Documents", "entries": 3},       # control_files.rs `where_now`: names only
+    ("shell", "files_find"): {"path": "/home/p/Documents", "entries": 3},
+    **{("shell", n): {"path": "/home/p/Documents/new", "entries": 3} for n in ("files_new_folder", "files_new_file", "files_rename")},
+    ("shell", "show_to_person"): {"shown": "notes", "answer": "Notes is in front of the person."},   # the shell's receipt
+    **{("shell", n): LEVEL for n in ("set_volume", "set_mute", "set_brightness")},          # control_levels_actions.rs
+    **{("shell", n): {"mic_muted": True} for n in ("set_mic_mute", "mute_mic")},
+    ("shell", "set_theme"): {"theme": "lake"}, ("shell", "set_dark_style"): {"dark": True, "changed": True},   # control_theme.rs
+    ("shell", "set_do_not_disturb"): {"do_not_disturb": True}, ("shell", "set_auto_lock"): {"auto_lock": 300},   # control.rs
+    ("shell", "set_power_profile"): {"power_profile": "balanced"},
+    **{("shell", n): PANEL for n in ("open_quick_settings", "open_power_menu", "open_cheat_sheet")},   # the panel's `raised`
+    **{("shell", n): {"closed": True} for n in ("close_quick_settings", "close_power_menu", "close_cheat_sheet", "close_today", "close_clipboard")},
+    # crates/yantrik-ui/src/approval_answer.rs: the request's id and its status, the grant it authorises.
+    **{("shell", n): {"request_id": "r1", "status": "pressed"} for n in ("approvals_test_state", "request_approval", "approval_status")},
+    ("shell", "consume_approval"): {"request_id": "r1", "consumed": True, "authorises": "notes.new_note"},
+    **{("shell", n): {"mode": "ask"} for n in ("set_mind_mode", "record_unasked_action", "show_mind_audit", "close_mind_menu")},
+    **{("shell", n): {"agent": "pi:1"} for n in ("new_agent", "send_to_agent", "stop_agent", "show_agent")},   # control_agents.rs: the agent's id
+}
+for key in sorted(mcp.LEAVES_NO_MARK):
+    check("%s.%s on the list has an answer in the shape its app gives" % key, key in SHAPES, "add it to SHAPES, with the source")
+for key, result in sorted(SHAPES.items()):
+    if key not in mcp.LEAVES_NO_MARK:
+        continue
+    answer = ("%s said something about %s.\naccepted: True, settled: True\n%s\nstate: {\"title\":\"%s\"}\n(more state: `yos describe %s`)"
+              % (key[1], OTHER, json.dumps(result, indent=2), OTHER, key[0]))
+    seen, text = marks(key[0], key[1], answer=answer)
+    check("%s.%s: nothing of another thing reaches the mind" % key, OTHER not in text and "accepted: True, settled: True" in text, text)
+    check("%s.%s: and what it did is still said" % key, all(json.dumps(v) in text for k, v in result.items()
+          if k not in ("notice", "path", "app") and not isinstance(v, (dict, list)) and v is not None), text)
+shape_text = marks("shell", "open_app", answer="x\naccepted: True, settled: True\n%s\nstate: {}" % json.dumps(SHAPES[("shell", "open_app")], indent=2))[1]
+check("open_app keeps `app.actions`, which is how to drive the app, and drops `app.state`",
+      "open_message {id}" in shape_text and "search {query}" in shape_text and "state" not in shape_text and "describe_as" in shape_text, shape_text)
+check("a result that cannot be read is answered by the shell's line alone",
+      OTHER not in marks("music", "pause", answer="%s\naccepted: True, settled: True\n{ not json %s" % (OTHER, OTHER))[1])
+
 # 8. The list, held to the apps' own tables. An action nobody thought of marks; an entry no app has is a mistake.
 framework = open(os.path.join(ROOT, "crates/yantrik-ipc-contracts/src/framework_apps.rs"), encoding="utf-8").read()
 SURFACE_OF = {m.group(1): m.group(2) for m in re.finditer(r'app\("yantrik-([a-z-]+)", "([a-z-]+)"', framework)}

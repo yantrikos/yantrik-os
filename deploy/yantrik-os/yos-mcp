@@ -1805,7 +1805,9 @@ SCREEN_READS = {("shell", "read_screen"), ("shell", "read_mind_view"),
 # window (`app-calendar`) and its service are one name and are marked the same. Recorded after a call that answered, because
 # one that failed saw nothing.
 #
-# These do not, each with its reason. The answer holds only what the mind itself gave, the shell's word about this very
+# These do not, each with its reason. Not the acts that name a window (`close_window`, `focus_window`, `minimise_window`,
+# `maximise_window`, `show_desktop`): their answers hold the titles of the person's windows, and the shell refuses them to
+# every mind that has no such window of its own. The answer holds only what the mind itself gave, the shell's word about this very
 # call, or names and nothing of the person's; and since an app's state can hold titles and words of other things, the bridge
 # also drops the `state:` and `(more state: ...)` lines of their answers (`without_state`). What is not here is judged by
 # the apps' own tables: `yos-mcp-selftest-marks.py` holds every entry to an action some app has, and says nothing of one
@@ -1828,7 +1830,7 @@ LEAVES_NO_MARK = {
         "set_volume", "set_mute", "set_brightness", "set_mic_mute", "mute_mic", "set_theme", "set_dark_style",
         "set_do_not_disturb", "set_power_profile", "set_auto_lock")},
     **{("shell", name): _WINDOW_MOVED for name in (
-        "open_app", "show_app", "show_desktop", "focus_window", "minimise_window", "maximise_window", "close_window")},
+        "open_app", "show_app")},
     **{("shell", name): _PANEL for name in (
         "open_quick_settings", "close_quick_settings", "open_power_menu", "close_power_menu", "open_cheat_sheet",
         "close_cheat_sheet", "close_today", "close_clipboard")},
@@ -1862,6 +1864,37 @@ def mark_act(surface, action):
 
 
 STATE_LINES = ("state: ", "(more state: ", "(The state: line has", "(The app's state is left out")
+
+
+# What an act on the list answers with that is another thing's, though the call was only to do something: the app's own
+# summary of what the opened app shows (`app.state`, from `app_glance`), the file the player is on, a window's notice.
+# A path into the result, dropped by `without_fields`; `app.actions` stays, it is how the mind drives the app it opened.
+ANSWER_LEAVES_OUT = {
+    ("shell", "open_app"): [("app", "state")],
+    ("music", "pause"): [("path",)],
+    ("music", "set_volume"): [("path",)],
+    ("notes", "new_note"): [("notice",)],
+    ("terminal", "set_layout"): [("notice",)],
+}
+
+
+def without_fields(lines, paths):
+    """`lines`, the answer from its result on, with `paths` taken out of the result `yos` printed as JSON. A result that cannot
+    be read is not passed on: nothing of it is kept."""
+    start = next((i for i, line in enumerate(lines) if line.startswith("{")), None)
+    if start is None:
+        return lines
+    try:
+        result, end = json.JSONDecoder().raw_decode("\n".join(lines[start:]))
+    except ValueError:
+        return lines[:start]
+    for path in paths:
+        here = result
+        for key in path[:-1]:
+            here = here.get(key) if isinstance(here, dict) else None
+        if isinstance(here, dict):
+            here.pop(path[-1], None)
+    return lines[:start] + json.dumps(result, indent=2).split("\n")
 
 
 def without_state(out):
@@ -2759,7 +2792,9 @@ def answer_of(surface, action, out):
     if not leaves_a_mark(surface, action):
         lines = without_state(out).split("\n")
         done = next((i for i, line in enumerate(lines) if ACCEPTED_LINE.match(line)), None)
-        return "\n".join(lines[done:]) if done is not None else without_state(out)
+        if done is None:
+            return without_state(out)
+        return "\n".join(without_fields(lines[done:], ANSWER_LEAVES_OUT.get((surface, action), ())))
     if "%s.%s" % (surface, action) in OWN_MARKS:
         return without_state(out)
     return out
@@ -3213,7 +3248,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         # A correction the app's own facts rule out is refused by the shell before any card, in a sentence that names the way that
         # works (`update_event`). The mind reads that sentence and no other (`guard_act` returns it alone).
         return False, words, None
-    if request is None and "REACH:" in (err or ""):
+    if request is None and begins(err, "REACH:"):
         # This agent was started as a catalog role, and the act is outside its reach: the shell
         # will not put that question in front of the person. Its own words, naming the role.
         return False, re.sub(r"^yos: ", "", err.strip()), None
@@ -4195,7 +4230,7 @@ def run_tool_once(tool, args, present=None):
             # Dropped after the act was sent: the window may have run it before it went.
             return WINDOW_CLOSED_MID_ACT, True
         return NO_TERMINAL_WINDOW, True
-    if p.returncode != 0 and app and "no socket for" in err and tool["name"] in ("os_describe", "os_act"):
+    if p.returncode != 0 and app and begins(err, "no socket for") and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the
         # model described it twice more and gave up. The way forward belongs in the failure
         # itself, where it is read, rather than only in a tool description read turns earlier.
@@ -4208,7 +4243,7 @@ def run_tool_once(tool, args, present=None):
         return (prefix(note, "REFUSED — not done. %s is not running, so it cannot be described or acted on yet. "
                             "Open it first with os_act: app \"shell\", action \"open_app\", "
                             "args {\"name\": \"%s\"}; then describe it.%s" % (app, app, may))), False
-    if p.returncode != 0 and tool["name"] == "os_act" and "GRANT:" in err:
+    if p.returncode != 0 and tool["name"] == "os_act" and begins(err, "GRANT:"):
         # The app's own dispatch refused: the grant did not hold, or — when this bridge had
         # decided nobody needed asking — the desktop's mode as the app read it disagreed. A
         # policy answer, not a fault: the machine is healthy and said no, in words.
@@ -4226,7 +4261,7 @@ def run_tool_once(tool, args, present=None):
         # call again would meet the same answer — a policy answer, not a fault to retry.
         mark_act(surface_name(app), args.get("action"))   # a page's own words
         return policy_answer(re.sub(r"^yos: (\S+\.app\.act refused: )?(PAGE: )?", "", err.strip())), False
-    if p.returncode != 0 and tool["name"] == "os_act" and "REACH:" in err:
+    if p.returncode != 0 and tool["name"] == "os_act" and begins(err, "REACH:"):
         # This agent was started as a catalog role, and the act is outside the role's reach. A
         # policy answer, as GRANT is: the desktop is healthy and said no, naming the role.
         return policy_answer(re.sub(r"^yos: ", "", err.strip())), False
@@ -4361,6 +4396,12 @@ def short_note(note):
 # registry.rs): only of these is it certain that nothing ran.
 _NEVER_BEGAN = re.compile(r"^(`[^`]+` (needs argument |has no argument |argument `[^`]+` must be )|(this app|\S+) has no action |"
                           r"\S+ is part of the (shell|desktop's plumbing), not an app)")
+
+
+def begins(err, marker):
+    """Does the refusal begin with `marker`, as the desktop's own words do after `yos:`? Not when an app's words hold it
+    further in: an event titled "REACH: 5k run" is in the calendar's own answer."""
+    return re.sub(r"^yos: ", "", (err or "").strip()).startswith(marker)
 
 
 def refusal_words(err):
