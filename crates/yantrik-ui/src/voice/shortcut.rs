@@ -31,6 +31,18 @@ struct Shortcut(slint::Weak<App>);
 // Same authenticated startup connection, shared by the voice and placement requests.
 static PLACEMENT: std::sync::Mutex<Option<(Connection, ZyantrikLaunchOriginV1)>> = std::sync::Mutex::new(None);
 
+/// Only the private connection can focus the shell without covering its neighbour.
+pub(crate) fn focus_chat() -> bool {
+    if !crate::window_stack_live::chat_beside_app() {
+        return false;
+    }
+    if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        shell.focus_chat();
+        return conn.flush().is_ok();
+    }
+    false
+}
+
 pub(crate) fn beside_chat(id: &str, right: i32) -> bool {
     if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         shell.beside_chat(id.to_string(), right);

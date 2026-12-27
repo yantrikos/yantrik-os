@@ -41,11 +41,26 @@ struct Live {
     seen: bool,
     /// The front app may be beside the Lens while the keyboard stays with the shell.
     beside_chat: bool,
+    /// At chat close keyboard focus does not tell us what is on top. Reconcile once.
+    restack_chat: bool,
 }
 
 impl Live {
     fn new() -> Self {
-        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false, beside_chat: false }
+        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false, beside_chat: false, restack_chat: false }
+    }
+
+    fn set_chat(&mut self, open: bool) {
+        if open {
+            self.restack_chat = false;
+        } else if self.beside_chat {
+            self.restack_chat = true;
+        }
+        self.beside_chat = open;
+    }
+
+    fn needs_restack(&self) -> bool {
+        self.restack_chat || (self.front != Compositor::Unknown && !self.stack.matches(self.front))
     }
 
     fn chat_holds_keys(&self) -> bool {
@@ -56,7 +71,11 @@ impl Live {
 /// Independent of deliberate covers. Clicking an app ends a cover, but a click
 /// back into the composer must still be allowed to keep the keyboard there.
 pub(crate) fn beside_chat(open: bool) {
-    with(|l| l.beside_chat = open);
+    with(|l| l.set_chat(open));
+}
+
+pub(crate) fn chat_beside_app() -> bool {
+    with(|l| l.beside_chat)
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -95,22 +114,28 @@ fn due(l: &mut Live, blocked: bool) -> Vec<Request> {
         return Vec::new();
     }
     if blocked {
+        l.restack_chat = false;
         // One owner of the hand-back: while a card waits `card_watch` has the front, and when it
         // is answered `card_front` hands the screen back. What the stack owed meanwhile is not
         // asked for afterwards; it learns the result from the focus events.
         l.dirty = false;
         return Vec::new();
     }
-    if !l.dirty || !l.applies || l.front == Compositor::Unknown {
+    if !l.dirty || !l.applies || (l.front == Compositor::Unknown && !l.restack_chat) {
         return Vec::new();
     }
-    if l.stack.matches(l.front) {
+    if l.restack_chat && l.stack.covers() {
+        // cover_ended runs after the new screen has joined the stack.
+        return Vec::new();
+    }
+    if !l.needs_restack() {
         l.dirty = false;
         return Vec::new();
     }
     let plan = l.stack.plan();
     if l.gate.allow(&plan, now_ms()) {
         l.dirty = false;
+        l.restack_chat = false;
         plan
     } else {
         Vec::new()
@@ -143,7 +168,7 @@ fn settle(l: &mut Live) -> Vec<Request> {
 /// back (so a look should be booked for when the hold ends).
 fn settle_with(l: &mut Live, blocked: bool) -> (Vec<Request>, bool) {
     let plan = due(l, blocked);
-    let look = plan.is_empty() && l.dirty && l.applies && !blocked && l.front != Compositor::Unknown && !l.stack.matches(l.front);
+    let look = plan.is_empty() && l.dirty && l.applies && !blocked && l.needs_restack() && !(l.restack_chat && l.stack.covers());
     (plan, look)
 }
 
@@ -503,10 +528,29 @@ mod tests {
                 take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::Shell, false);
                 assert_eq!(settle_with(&mut l, false), (vec![], false));
                 assert_eq!(on_turn(&mut l, &[Request::Activate(TERM)], false), Turn::Skip);
-                l.beside_chat = false;
+                l.set_chat(false);
                 end_cover(&mut l);
                 assert!(due(&mut l, false).iter().any(|r| matches!(r, Request::Activate(_))));
             }
+        }
+    }
+
+    #[test]
+    fn a_screen_opening_as_chat_closes_is_raised_once_even_with_the_keyboard() {
+        for close_first in [true, false] {
+            let mut l = Live::new();
+            l.stack.cover();
+            l.set_chat(true);
+            take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+            if close_first { l.set_chat(false); }
+            note_screen(&mut l, Some(7), true);
+            let mut requests = due(&mut l, false);
+            if !close_first { l.set_chat(false); }
+            end_cover(&mut l);
+            requests.extend(due(&mut l, false));
+            assert_eq!(requests.iter().filter(|r| **r == Request::RaiseShell).count(), 1);
+            assert!(!l.restack_chat);
+            assert_eq!(settle_with(&mut l, false), (vec![], false));
         }
     }
 

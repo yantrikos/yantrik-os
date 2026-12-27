@@ -152,7 +152,7 @@ the keyboard stays with the person.
 
 ## Opening an app beside chat (#2059)
 
-Version 4 of the private launch-origin interface adds `beside_chat(app_id, right)`.
+Version 4 of the private launch-origin interface adds `beside_chat(app_id, right)` and `focus_chat()`.
 The startup client gives the compositor the width to leave free on the right
 in logical pixels. The next matching normal window can come forward without
 taking the keyboard from the focused shell. A dialog still gets normal focus.
@@ -166,7 +166,8 @@ Set `WLR_POINTER_XML` to the path of `wlr-virtual-pointer-unstable-v1.xml`
 if it is outside the system or Cargo registry paths. The private headless
 compositor checks two launches, clicks between the windows, maximization
 after chat closes, and an ordinary launch of the same app taking focus.
-The keyboard can return to the chat without raising the shell over the app.
+The voice key returns the keyboard to chat without raising the shell over the app.
+An untouched fullscreen or maximized app returns to its previous state at chat close.
 An explicit move or resize keeps the new geometry. An offer only applies on
 the focused shell’s output and reserves at least 420 logical pixels.
 

@@ -165,5 +165,10 @@
       <arg name="app_id" type="string"/>
       <arg name="right" type="int"/>
     </request>
+    <request name="focus_chat" since="4">
+      <description summary="give the trusted shell the keyboard">
+        Keep the neighbouring app visible when one stands beside the chat.
+      </description>
+    </request>
   </interface>
 </protocol>

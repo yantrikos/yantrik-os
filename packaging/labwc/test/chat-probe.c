@@ -23,7 +23,7 @@ struct window {
 	struct zyantrik_launch_origin_v1 *origin;
 	struct zwlr_virtual_pointer_manager_v1 *pointer;
 	int width, height, color;
-	bool active, maximized;
+	bool active, maximized, fullscreen;
 };
 
 static void
@@ -53,9 +53,11 @@ configure(void *data, struct xdg_toplevel *top, int width, int height, struct wl
 	struct window *w = data;
 	w->active = false;
 	w->maximized = false;
+	w->fullscreen = false;
 	uint32_t *state;
 	wl_array_for_each(state, states) {
 		w->active |= *state == XDG_TOPLEVEL_STATE_ACTIVATED;
+		w->fullscreen |= *state == XDG_TOPLEVEL_STATE_FULLSCREEN;
 		w->maximized |= *state == XDG_TOPLEVEL_STATE_MAXIMIZED;
 	}
 	if (width > 0 && height > 0) {
@@ -110,7 +112,9 @@ open_window(struct window *w, const char *name)
 	xdg_toplevel_add_listener(top, &top_listener, w);
 	xdg_toplevel_set_app_id(top, name);
 	xdg_toplevel_set_title(top, name);
-	if (w->maximized) {
+	if (w->fullscreen) {
+		xdg_toplevel_set_fullscreen(top, NULL);
+	} else if (w->maximized) {
 		xdg_toplevel_set_maximized(top);
 	}
 	wl_surface_commit(w->surface);
@@ -147,6 +151,7 @@ int main(void)
 	struct window shell = {.width = 1280, .height = 720, .color = 0x123456, .maximized = true};
 	struct window note = {.width = 1100, .height = 640, .color = 0x654321};
 	struct window calc = {.width = 950, .height = 650, .color = 0x313131, .maximized = true};
+	struct window video = {.width = 1000, .height = 630, .color = 0x808080, .fullscreen = true};
 	struct window dock = {.width = 900, .height = 640, .color = 0x87abcd};
 	setbuf(stdout, NULL);
 	open_window(&shell, "yantrik-ui");
@@ -164,7 +169,8 @@ int main(void)
 		zwlr_virtual_pointer_manager_v1_create_virtual_pointer(shell.pointer, NULL);
 	click(pointer, &shell, &note, 300);
 	assert(note.active && !shell.active);
-	click(pointer, &shell, &note, 1100);
+	zyantrik_launch_origin_v1_focus_chat(shell.origin);
+	settle(&shell, &note);
 	assert(!note.active && shell.active);
 	/* Reaching it a second time proves the shell did not cover the app. */
 	click(pointer, &shell, &note, 300);
@@ -181,6 +187,19 @@ int main(void)
 	settle(&shell, &calc);
 	printf("restored active %d, maximized %d width %d\n", calc.active, calc.maximized, calc.width);
 	assert(calc.maximized && calc.width == 1280);
+	zyantrik_launch_origin_v1_focus_chat(shell.origin);
+	settle(&shell, &calc);
+	assert(shell.active);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "yantrik-video", 420);
+	settle(&shell, NULL);
+	open_window(&video, "yantrik-video");
+	settle(&shell, &video);
+	printf("video active %d, fullscreen %d width %d\n", video.active, video.fullscreen, video.width);
+	assert(shell.active && !video.active && !video.fullscreen && video.width <= 860);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
+	settle(&shell, &video);
+	printf("restored video active %d, fullscreen %d width %d\n", video.active, video.fullscreen, video.width);
+	assert(video.fullscreen && video.width == 1280);
 	open_window(&dock, "yantrik-notes");
 	settle(&shell, &dock);
 	printf("dock launch active %d, width %d\n", dock.active, dock.width);
