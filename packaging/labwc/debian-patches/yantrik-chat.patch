@@ -1,0 +1,255 @@
+Subject: [PATCH] Keep a chat launch beside its composer (#2059)
+
+--- a/protocols/yantrik-launch-origin-unstable-v1.xml
++++ b/protocols/yantrik-launch-origin-unstable-v1.xml
+@@ -61,5 +61,5 @@
+-  </description>
+-
+-  <interface name="zyantrik_launch_origin_v1" version="3">
+-    <description summary="offers launch origins to the compositor">
+-      offer is answered by exactly one accepted or refused event carrying the
++  </description>
++
++  <interface name="zyantrik_launch_origin_v1" version="4">
++    <description summary="offers launch origins to the compositor">
++      offer is answered by exactly one accepted or refused event carrying the
+@@ -157,4 +157,13 @@
+       <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
+     </event>
++    <request name="beside_chat" since="4">
++      <description summary="leave the chat visible and keep its keyboard">
++        For the next map or activation of this app on the focused desktop,
++        leave the right inset free, in logical pixels. Valid for five seconds.
++        An empty id clears all outstanding requests. A zero inset cancels this app.
++      </description>
++      <arg name="app_id" type="string"/>
++      <arg name="right" type="int"/>
++    </request>
+   </interface>
+ </protocol>
+--- a/include/launch-origin.h
++++ b/include/launch-origin.h
+@@ -15,4 +15,7 @@
+-
+-struct server;
+-struct keyboard;
+-struct wl_client;
++
++struct server;
++struct view;
++bool launch_origin_beside_chat(struct view *view);
++void launch_origin_cancel_chat(struct server *server);
++struct keyboard;
++struct wl_client;
+--- a/src/launch-origin.c
++++ b/src/launch-origin.c
+@@ -46,4 +46,6 @@
+ #include "labwc.h"
+ #include "launch-origin.h"
++#include "view.h"
++#include <wlr/types/wlr_seat.h>
+ #include "voice-key-core.h"
+ #include "motion.h"
+@@ -52,9 +54,16 @@
+-#include "yantrik-launch-origin-unstable-v1-protocol.h"
+-
+-#define LAUNCH_ORIGIN_VERSION 3
+-/* offers a client may make in a second */
+-#define OFFERS_PER_SECOND 20
+-
+-struct launch_origin {
+-	struct server *server;
+-	struct wl_global *global;
++#include "yantrik-launch-origin-unstable-v1-protocol.h"
++
++#define LAUNCH_ORIGIN_VERSION 4
++/* offers a client may make in a second */
++#define OFFERS_PER_SECOND 20
++
++struct chat_offer {
++	char app[128];
++	int right;
++	int64_t until;
++};
++
++struct launch_origin {
++	struct chat_offer chat[8];
++	struct server *server;
++	struct wl_global *global;
+@@ -166,7 +175,111 @@
+-}
+-
+-static const struct zyantrik_launch_origin_v1_interface impl = {
+-	.destroy = handle_destroy,
+-	.offer = handle_offer,
+-};
+-
++}
++
++void
++launch_origin_cancel_chat(struct server *server)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (lo) {
++		memset(lo->chat, 0, sizeof(lo->chat));
++	}
++}
++
++static void
++handle_beside_chat(struct wl_client *client, struct wl_resource *resource,
++		const char *app, int32_t right)
++{
++	struct origin_client *oc = wl_resource_get_user_data(resource);
++	if (!oc || !client_trusted(oc->lo, client)) {
++		return;
++	}
++	struct launch_origin *lo = oc->lo;
++	struct server *server = lo->server;
++	if (!*app) {
++		launch_origin_cancel_chat(server);
++		return;
++	}
++	struct chat_offer *slot = lo->chat;
++	if (strlen(app) >= sizeof(slot->app) || right < 0) {
++		return;
++	}
++	for (size_t i = 0; i < 8; ++i) {
++		struct chat_offer *item = &lo->chat[i];
++		if (!strcmp(app, item->app)) {
++			slot = item;
++			break;
++		}
++		if (item->until < slot->until) {
++			slot = item;
++		}
++	}
++	if (right == 0) {
++		if (!strcmp(slot->app, app)) {
++			*slot = (struct chat_offer){0};
++		}
++		return;
++	}
++	if (!server->session_lock_manager || server->session_lock_manager->locked
++			|| (server->session && !server->session->active)) {
++		return;
++	}
++	memcpy(slot->app, app, strlen(app) + 1);
++	slot->right = right;
++	slot->until = now_ms() + 5000;
++}
++
++/* Only the focused startup client can keep its keys. A normal click cancels
++ * outstanding offers before focus is resolved. Never move a dialog. */
++bool
++launch_origin_beside_chat(struct view *view)
++{
++	struct server *server = view->server;
++	struct launch_origin *lo = server->launch_origin;
++	struct wlr_surface *focused = server->seat.seat->keyboard_state.focused_surface;
++	if (!lo || !focused || !focused->resource || !view->output
++			|| !client_trusted(lo, wl_resource_get_client(focused->resource))
++			|| focused == view->surface || view_get_root(view) != view
++			|| !view_contains_window_type(view, NET_WM_WINDOW_TYPE_NORMAL)
++			|| !server->session_lock_manager || server->session_lock_manager->locked
++			|| (server->session && !server->session->active)) {
++		return false;
++	}
++	const char *app = view_get_string_prop(view, "app_id");
++	if (!app || !*app) {
++		return false;
++	}
++	for (size_t i = 0; i < 8; ++i) {
++		struct chat_offer *slot = &lo->chat[i];
++		if (slot->until <= now_ms() || strcmp(slot->app, app)) {
++			continue;
++		}
++		struct wlr_box area = output_usable_area_in_layout_coords(view->output);
++		int right = slot->right;
++		*slot = (struct chat_offer){0};
++		if (area.width <= right || area.height <= 0) {
++			return false;
++		}
++		area.width -= right;
++		struct wlr_box box = view->pending;
++		if (box.width <= 0 || box.width > area.width) {
++			box.width = area.width;
++		}
++		if (box.height <= 0 || box.height > area.height) {
++			box.height = area.height;
++		}
++		view_adjust_size(view, &box.width, &box.height);
++		box.x = area.x + (area.width - box.width) / 2;
++		box.y = area.y + (area.height - box.height) / 2;
++		view_set_fullscreen(view, false);
++		view_set_untiled(view);
++		view_restore_to(view, box);
++		view_move_to_front(view);
++		return true;
++	}
++	return false;
++}
++
++static const struct zyantrik_launch_origin_v1_interface impl = {
++	.destroy = handle_destroy,
++	.offer = handle_offer,
++	.beside_chat = handle_beside_chat,
++};
++
+@@ -314,4 +427,5 @@
+-	struct launch_origin *lo = server->launch_origin;
+-	if (lo) {
+-		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
+-	}
++	struct launch_origin *lo = server->launch_origin;
++	if (lo) {
++		launch_origin_cancel_chat(server);
++		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
++	}
+@@ -324,4 +438,5 @@
+-	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
+-	if (lo->server->session && !lo->server->session->active) {
+-		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
+-	}
++	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
++	if (lo->server->session && !lo->server->session->active) {
++		launch_origin_cancel_chat(lo->server);
++		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
++	}
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -6,4 +6,5 @@
+ #include "dnd.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "layers.h"
+ #include "node.h"
+@@ -82,4 +83,7 @@
+-	 */
+-	struct seat *seat = &view->server->seat;
+-	/* Yantrik OS: a window that comes forward (or is the one the person opened an object for)
+-	 * travels a short way; one already in front, and in focus, does not (motion.c) */
++	 */
++	struct seat *seat = &view->server->seat;
++	if (raise && launch_origin_beside_chat(view)) {
++		return;
++	}
++	/* Yantrik OS: a window that comes forward (or is the one the person opened an object for)
++	 * travels a short way; one already in front, and in focus, does not (motion.c) */
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -23,4 +23,5 @@
+ #include "input/touch.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "layers.h"
+ #include "menu/menu.h"
+@@ -1027,4 +1028,5 @@
+-	window_locator_press_note(button, ctx.surface);
+-	/* Yantrik OS: the person's first press is not for a picture that is on its way (motion.c) */
+-	motion_input(server);
+-
++	window_locator_press_note(button, ctx.surface);
++	/* Yantrik OS: the person's first press is not for a picture that is on its way (motion.c) */
++	launch_origin_cancel_chat(server);
++	motion_input(server);
++

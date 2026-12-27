@@ -88,6 +88,7 @@ export component DesktopScreen inherits Rectangle {
 
     // Intent Lens state
     in-out property <bool> lens-open: false;
+    in-out property <length> chat-width: Theme.chat-panel-width;
     /// What is typed in the Lens. Carried up to the App so the shell's control surface can
     /// prefill the ask bar and report back what is actually in it.
     in-out property <string> lens-input-text: "";
@@ -676,6 +677,7 @@ export component DesktopScreen inherits Rectangle {
 
     // ── Layer 3: Intent Lens overlay ──
     lens := IntentLens {
+        panel-width <=> root.chat-width;
         is-open: root.lens-open;
         input-text <=> root.lens-input-text;
         is-thinking: root.is-thinking && root.personal-retry-key == "";

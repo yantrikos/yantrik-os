@@ -1,0 +1,33 @@
+#!/bin/bash
+# As an ordinary user with patched labwc and the Wayland development tools.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+export HOME="$work" XDG_RUNTIME_DIR="$work/run" XDG_CONFIG_HOME="$work/conf"
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
+trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi; rm -rf -- "$work"' EXIT
+pid=""
+cd "$work"
+printf '<labwc_config><core><decoration>client</decoration></core></labwc_config>\n' > conf/rc.xml
+for name in xdg-shell launch-origin; do
+    xml="$here/../yantrik-launch-origin-unstable-v1.xml"
+    if [[ $name == xdg-shell ]]; then
+        xml="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
+    fi
+    wayland-scanner client-header "$xml" "$name.h"
+    wayland-scanner private-code "$xml" "$name.c"
+done
+cc -I. -o chat-probe "$here/chat-probe.c" xdg-shell.c launch-origin.c $(pkg-config --cflags --libs wayland-client)
+labwc -d -C "$XDG_CONFIG_HOME" -s "$work/chat-probe" >log 2>&1 &
+pid=$!
+for _ in {1..120}; do
+    if grep -q 'chat placement passed' log; then
+        grep -E 'active [01],|chat placement passed' log
+        exit 0
+    fi
+    sleep 0.05
+done
+tail -40 log
+exit 1

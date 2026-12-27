@@ -18,7 +18,7 @@ Debian's labwc 0.8.3-1 carries seven patches.
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik19_amd64.deb` (`REVISION` in the script, now 19; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik20_amd64.deb` (`REVISION` in the script, now 20; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/voice-probe.c`, `test/voice-keys.c`, `test/voice-key.sh` | A startup client that logs the voice events, and a script that drives a nested labwc with a physical-looking keyboard and checks them (#1952). |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
@@ -146,6 +146,21 @@ as an ordinary user with the patched labwc, grim and wlrctl. It creates its own
 headless desktop and nested display. On the VM, repeat with a browser page
 open, both minimized and fully covered. Check that the page is legible and
 the keyboard stays with the person.
+
+## Opening an app beside chat (#2059)
+
+Version 4 of the private launch-origin interface adds `beside_chat(app_id, right)`.
+The startup client gives the compositor the width to leave free on the right
+in logical pixels. The next matching normal window can come forward without
+taking the keyboard from the focused shell. A dialog still gets normal focus.
+There are eight slots, each good for one use within five seconds. A dock
+launch cancels the app's slot. Closing chat, clicking, locking or leaving the
+session clears the offers. Older compositors keep their normal placement.
+
+Run `bash packaging/labwc/test/chat.sh` with the patched labwc on PATH, a C
+compiler, Wayland development files and wayland-protocols. It starts a private
+headless compositor, checks the keyboard and width for a chat launch, then
+checks that an ordinary launch of the same app takes focus.
 
 ## The voice key goes down and comes up (#1952)
 

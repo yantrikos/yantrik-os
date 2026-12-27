@@ -4,7 +4,7 @@
 
 import { BridgeThumb } from "components/desk_bridge.slint";
 import { AppHeader } from "components/app_header.slint";
-import { Theme, AccentPreset } from "theme.slint";
+import { Theme, AccentPreset, TextScale } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
 import { SkillStore, SkillData } from "skill_store.slint";
 import { YButton, YIconButton } from "components/y_button.slint";
@@ -410,6 +410,7 @@ export component SettingsScreen inherits Rectangle {
     in property <[ThemeCardData]> themes;
     in-out property <string> theme-id: "lake";
     callback choose-theme(string);
+    callback text-scale-changed(float);
     callback toggle-dark-mode();
     in property <bool> agent-mode: false;
     callback set-agent-mode(bool);
@@ -752,6 +753,26 @@ export component SettingsScreen inherits Rectangle {
 
                         Text { text: "Appearance"; color: Theme.text-primary; font-size: 28px; font-weight: 600; }
                         Text { text: "A workspace that feels like you. Native apps pick up appearance changes when reopened."; color: Theme.text-secondary; font-size: 13px; wrap:word-wrap; }
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+                            Text {
+                                text: "Text size";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            for percent in [100, 125, 150] : YButton {
+                                label: percent + "%";
+                                variant: TextScale.factor == percent / 100.0 ? 0 : 1;
+                                accessible-label: "Text size " + percent + "%";
+                                accessible-checked: TextScale.factor == percent / 100.0;
+                                clicked => {
+                                    TextScale.factor = percent / 100.0;
+                                    root.text-scale-changed(TextScale.factor);
+                                }
+                            }
+                        }
                         // Themes: a place sets the colours, the accent and the wallpaper together,
                         // and reaches the window frames, the terminal and the lock screen. The
                         // light and dark choice, accent and wallpaper below still work on top.
