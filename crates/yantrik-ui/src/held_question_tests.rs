@@ -127,3 +127,35 @@ fn the_vault_is_being_opened_until_every_try_has_ended() {
     drop(second);
     assert!(!being_opened());
 }
+
+/// The sleep guard's lock is told twice, the second time up to three seconds after the person is back: by then they may have asked
+/// something and be typing their password into the card.
+#[test]
+fn the_guards_lock_ends_a_question_from_before_it_and_not_one_from_after() {
+    use crate::vault_unlock::{on_guards_lock, on_screen_unlock, pending, raise_for_the_person};
+    let _serial = crate::vault_unlock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    on_screen_unlock();
+    let log = Log::default();
+    take_unsaid();
+
+    ask(&log, "before the sleep", "");
+    raise_for_the_person("a reason");
+    on_guards_lock(true);
+    assert!(!let_go() && pending().is_none(), "the question and its card went with the lock");
+    assert_eq!(take_unsaid(), Some(NOT_SENT));
+
+    let after = ask(&log, "back again", "");
+    raise_for_the_person("a reason");
+    on_guards_lock(false);
+    assert!(pending().is_some_and(|p| p.person_asked), "the card stays under the person's fingers");
+    release(after, "");
+    assert_eq!(*log.borrow(), ["back again"]);
+    crate::vault_unlock::dismiss();
+
+    // The shell slept through all of it and hears first of a lock that is over.
+    ask(&log, "slept through", "");
+    on_guards_lock(false);
+    assert!(!let_go());
+    on_screen_unlock();
+    take_unsaid();
+}

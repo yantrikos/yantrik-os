@@ -339,8 +339,15 @@ pub fn on_screen_unlock() {
 /// client still holds the screen. When the person has unlocked there already, no unlock of ours follows, and a flag left standing
 /// would keep the vault shut on an open desktop until the next Super+L. Apart from our own lock's flag, so that a note never
 /// says of a screen we just locked that it is open.
+///
+/// Called twice for one sleep: while its client holds the screen, and up to three seconds after the person has unlocked there.
+/// Only the first ends a held question and takes the card down: by the second the person may be typing their password into it.
 pub fn on_guards_lock(held: bool) {
-    GUARD_HOLDS.store(held, Ordering::SeqCst);
+    let was_held = GUARD_HOLDS.swap(held, Ordering::SeqCst);
+    if held || !was_held {
+        crate::held_question::let_go_unsaid();
+        dismiss_when_open();
+    }
     vault::lock();
 }
 
