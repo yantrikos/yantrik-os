@@ -395,6 +395,19 @@ class DeepSeekTests(unittest.TestCase):
             mind.answer(turn)
         self.assertEqual(str(caught.exception), OFFLINE_SAYS)
 
+    def test_a_request_too_large_for_the_account_is_said_in_the_gateways_words(self):
+        from plain_loop import FOR_A_PERSON, _gateway_sentence
+        says = "Groq cannot take this conversation: it is too long for it. Start a new chat, or use an account with more room."
+        for code in FOR_A_PERSON:
+            self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": code, "message": says, "type": "invalid_request_error"}})), says)
+        for body in ('{"error":{"code":"invalid_api_key","message":"gsk_x is wrong"}}', '{"error":"upstream_413"}', "upstream_413", ""):
+            self.assertIsNone(_gateway_sentence(body))
+        # The two that are the gateway's stand in its source, so that a new name there fails here.
+        fit = (Path(__file__).resolve().parents[2] / "crates/yantrik-gateway/src/fit.rs").read_text(encoding="utf-8")
+        self.assertIn('"upstream_413"', fit)
+        accounts = (Path(__file__).resolve().parents[2] / "crates/yantrik-ui/src/gateway/accounts.rs").read_text(encoding="utf-8")
+        self.assertIn('"pick_too_small"', accounts)
+
     def test_the_address_of_the_gateway_is_never_shown_to_a_person(self):
         from plain_loop import shown_host
         self.assertEqual(shown_host("127.0.0.1:7460", ("127.0.0.1:7460", "localhost:7460")), "The model service on this machine")

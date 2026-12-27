@@ -1420,8 +1420,10 @@ pub fn unreachable_sentence(why: &str) -> String {
     format!("Yantrik Companion did not answer: it could not reach its model ({}). Try again, or choose another model in Settings \u{2192} AI.", why.trim().trim_end_matches('.'))
 }
 
-/// What the chat says when the first reply failed or did not come.
-pub const NO_ANSWER_SENTENCE: &str = "Yantrik Companion did not answer this time.";
+/// What the chat says when the first reply failed or did not come, naming the mind that was asked.
+pub fn no_answer_sentence(mind: &str) -> String {
+    format!("{} did not answer this time.", if mind.trim().is_empty() { "Yantrik Companion" } else { mind.trim() })
+}
 
 /// The first-run question, for Try again.
 static FIRST_QUESTION: Mutex<String> = Mutex::new(String::new());
@@ -2050,6 +2052,7 @@ mod tests {
         let harness_mind = ["Yantrik", " Mind"].concat();
         assert!(!include_str!("onboarding.rs").contains(&harness_mind));
         assert!(NOT_SET_UP_SENTENCE.starts_with("Yantrik Companion"));
-        assert!(NO_ANSWER_SENTENCE.starts_with("Yantrik Companion"));
+        assert_eq!(no_answer_sentence(""), "Yantrik Companion did not answer this time.");
+        assert_eq!(no_answer_sentence("Pi"), "Pi did not answer this time.", "whoever was asked");
     }
 }

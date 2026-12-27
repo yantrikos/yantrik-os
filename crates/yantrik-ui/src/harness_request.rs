@@ -163,11 +163,14 @@ mod tests {
         assert!(too_small_words("Hermes", 12_000, &room(None, Some(8_192))).ends_with("8,192 tokens at a time."));
     }
 
+    /// Each was answered with a 413 by Groq's free tier on a machine (#1519, #2039).
     #[test]
-    fn hermes_declares_a_need_above_groqs_free_cap() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../harnesses/hermes/harness.yaml")).unwrap();
-        let need = serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens;
+    fn hermes_and_the_mind_declare_a_need_above_groqs_free_cap() {
         let groq = yantrik_ml::provider::pool::tiers::tier("groq").unwrap();
-        assert!(need > groq.tokens_per_minute().unwrap(), "{need}");
+        for harness in ["hermes", "mind"] {
+            let text = std::fs::read_to_string(format!("{}/../../harnesses/{harness}/harness.yaml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let need = serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens;
+            assert!(need > groq.tokens_per_minute().unwrap(), "{harness}: {need}");
+        }
     }
 }

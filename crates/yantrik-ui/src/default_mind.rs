@@ -258,6 +258,8 @@ pub trait Machine {
     fn online(&self) -> bool;
     /// The desktop is locked (the Mind attaches to an unlocked one).
     fn locked(&self) -> bool;
+    /// The first run is over: the person has been asked for a model.
+    fn first_run_over(&self) -> bool;
     /// The default's `before_next` sentence has been put on the first run's screen in this shell.
     fn sentence_shown(&self) -> bool;
     fn install(&self) -> Result<(), String>;
@@ -283,8 +285,9 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
     };
     if !may {
         // A Mind that was never tried and has no model to use: the row says so, whatever the reason
-        // the first run ended without one ("Not now"). Said again at every start, nothing is counted.
-        if which == MIND && tries == 0 && !machine.picked() && !machine.installing() {
+        // the first run ended without one ("Not now"). Said again at every start, nothing is counted. Not before the first run
+        // is over: "was not set up … press Install again" stood on its first page, above the question (a fresh install, 27 Dec).
+        if which == MIND && tries == 0 && machine.first_run_over() && !machine.picked() && !machine.installing() {
             machine.refuse(says.no_model);
             return Outcome::NoModel;
         }
@@ -461,6 +464,9 @@ impl Machine for Here {
     fn picked(&self) -> bool {
         !crate::picker::choices::load(&crate::picker::choices::path()).model.is_empty()
     }
+    fn first_run_over(&self) -> bool {
+        crate::onboarding::is_over()
+    }
     fn proven(&self) -> bool {
         proven_marker(&self.home, self.which()).exists()
     }
@@ -629,6 +635,8 @@ mod tests {
         locked: bool,
         /// The first run has not drawn `BEFORE_NEXT` yet.
         unshown: Cell<bool>,
+        /// The first run is still open.
+        first_run_open: bool,
         fails: bool,
         installs: Cell<u32>,
         refused: RefCell<Vec<String>>,
@@ -645,6 +653,9 @@ mod tests {
         }
         fn picked(&self) -> bool {
             self.picked
+        }
+        fn first_run_over(&self) -> bool {
+            !self.first_run_open
         }
         fn proven(&self) -> bool {
             self.proven
@@ -1074,6 +1085,10 @@ mod tests {
         assert_eq!(begin(&m, When::Restart), Outcome::NoModel);
         assert_eq!(*m.refused.borrow(), [MIND_SAYS.no_model]);
         assert_eq!(m.record(), Record::default());
+        // The very first start of a machine is a start too, with the question about the model still to come: nothing is said.
+        let new = Fake { mind: true, first_run_open: true, ..Default::default() };
+        assert_eq!(begin(&new, When::Restart), Outcome::NotAgain);
+        assert!(new.refused.borrow().is_empty());
         // Hermes's row is not told anything it was not told before: a Hermes default restarts silently.
         let h = Fake::default();
         assert_eq!(begin(&h, When::Restart), Outcome::NotAgain);
