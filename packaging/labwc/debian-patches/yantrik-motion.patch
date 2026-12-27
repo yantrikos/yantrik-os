@@ -2086,7 +2086,7 @@ new file mode 100644
 index 0000000..a562ff9
 --- /dev/null
 +++ b/src/motion.c
-@@ -0,0 +1,1224 @@
+@@ -0,0 +1,1230 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Yantrik OS: windows come from the dock (#1597; design/motion-and-light-2026-12-10.md rules 2-7).
@@ -2494,14 +2494,22 @@ index 0000000..a562ff9
 +
 +/* ---- the real window, kept out of sight while the picture stands in for it ----------- */
 +
++/* Every buffer under `node`, those of a disabled tree too: wlroots' own walk passes such a tree by, there or back,
++ * and what is in it (the title bar here, the content of a shaded window) would never be solid again. */
 +static void
-+set_buffer_opacity(struct wlr_scene_buffer *sb, int sx, int sy, void *data)
++set_opacity(struct wlr_scene_node *node, float opacity)
 +{
-+	wlr_scene_buffer_set_opacity(sb, *(float *)data);
++	if (node->type == WLR_SCENE_NODE_BUFFER) {
++		wlr_scene_buffer_set_opacity(wlr_scene_buffer_from_node(node), opacity);
++	} else if (node->type == WLR_SCENE_NODE_TREE) {
++		struct wlr_scene_node *child;
++		wl_list_for_each(child, &wlr_scene_tree_from_node(node)->children, link) {
++			set_opacity(child, opacity);
++		}
++	}
 +}
 +
-+/* Hide the real window behind its picture: its decorations first. The walk passes a disabled tree
-+ * by, there and back: buffers of the title bar made see-through here would never be solid again. */
++/* Hide the real window behind its picture: every buffer it has now, and its decorations. */
 +static void
 +hide_real(struct motion_ghost *g)
 +{
@@ -2512,8 +2520,7 @@ index 0000000..a562ff9
 +	if (view->ssd && view->ssd->tree) {
 +		wlr_scene_node_set_enabled(&view->ssd->tree->node, false);
 +	}
-+	float opacity = 0.0f;
-+	wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &opacity);
++	set_opacity(&view->scene_tree->node, 0.0f);
 +	g->real_hidden = true;
 +}
 +
@@ -2529,8 +2536,7 @@ index 0000000..a562ff9
 +		hide_real(g);
 +		return;
 +	}
-+	float opacity = 1.0f;
-+	wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &opacity);
++	set_opacity(&view->scene_tree->node, 1.0f);
 +	if (view->ssd && view->ssd->tree) {
 +		wlr_scene_node_set_enabled(&view->ssd->tree->node, true);
 +	}

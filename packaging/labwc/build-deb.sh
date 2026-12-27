@@ -92,8 +92,7 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '  * Stagger new app windows and keep ordinary focus changes still (#1795).\n'
   printf '  * Voice (1yantrik17) sends a physical shortcut only to the startup client (#1786).\n'
   printf '  * Mind View (1yantrik18) finishes pending frames while hidden (#1816).\n'
-  printf '  * Title bars (1yantrik23): corners, title and buttons stay after a window has come up.
-'
+  printf '  * Title bars (1yantrik23): corners, title and buttons stay after a window has come up.\n'
   printf '  * Chat and keyboard focus (1yantrik22): leave the panel its space and keyboard on a chat launch (#2059).\n'
   printf '  * Chat (1yantrik23): follow the panel width when deciding whether to raise the shell (#2059).\n'
   printf '  * Voice (1yantrik19): launch origin protocol 3 tells the startup client when the push-to-talk\n'
