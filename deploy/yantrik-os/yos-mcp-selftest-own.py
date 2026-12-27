@@ -33,6 +33,10 @@ def check(name, ok, detail=""):
 
 
 PAYLOADS = []
+# What the shell says when the app's own facts rule a correction out before any card (`make_list::refused_before_card`).
+REFUSED = ("OWN: calendar.update_own_event changes only what this agent made in this chat, that nobody has changed since, and that stays inside "
+           "this calendar; ev-1 is not that, so it was not changed and no card was raised. `update_event` with the same arguments "
+           '{"id":"ev-1"} changes any event, and raises a card the person answers')
 UNREAD = [False]  # what the stand-in for `sync_scope` says the desktop could not read
 
 
@@ -45,6 +49,8 @@ def run(mode, app, action, shell_says, marks=()):
     def shell_call(name, payload, timeout=None):
         sent.append(name)
         PAYLOADS.append((name, payload))
+        if shell_says == "refused":
+            return None, "yos: " + REFUSED
         if shell_says is None:
             return None, "the desktop did not answer"
         if shell_says == "not_needed":
@@ -75,7 +81,7 @@ def run(mode, app, action, shell_says, marks=()):
 
     def ask(app_, action_, grade, purpose_, bound, requester, must_ask=False):
         asked.append((app_, action_))
-        return original_ask(app_, action_, grade, purpose_, bound, requester, must_ask) if shell_says in ("not_needed", None) else (False, "card raised", None)
+        return original_ask(app_, action_, grade, purpose_, bound, requester, must_ask) if shell_says in ("not_needed", None, "refused") else (False, "card raised", None)
 
     mcp.ask_the_person = ask
     try:
@@ -133,6 +139,11 @@ for other in ["calendar.list_events", "calendar.update_event", "os_describe", "s
 check("a conversation the desktop could not read is a taint", told_tainted([], unread=True))
 check("the exact marks are the list's", list(mcp.OWN_MARKS) == ["calendar.add_event", "calendar.update_own_event"], mcp.OWN_MARKS)
 check("an action off the list is told as it was", not told_tainted(["os_describe"], "calendar", "update_event"))
+
+# The refusal before a card reaches the mind as the shell wrote it, with nothing before or after it that says the opposite ("above
+# this session's ceiling", "let them decide"). Where the bridge asks nothing (Auto), the app's own refusal says the same.
+refusal, note, asked, sent = run("ask", "calendar", "update_own_event", "refused")
+check("the refusal before a card is the shell's sentence, whole", refusal == REFUSED, refusal)
 
 if FAILED:
     print("\n%d failed" % len(FAILED))

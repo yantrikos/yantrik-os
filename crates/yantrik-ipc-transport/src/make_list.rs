@@ -137,6 +137,9 @@ pub fn reads_beyond_own(read: &[String]) -> bool {
     read.iter().any(|mark| !OWN_MARKS.contains(&mark.as_str()))
 }
 
+/// How the sentence of [`refused_before_card`] begins, so that the bridge hands it to the mind as it is (`OWN_REFUSED` in `yos-mcp`).
+pub const REFUSED_PREFIX: &str = "OWN: ";
+
 /// The sentence a correction is refused with before any card, when the app's own facts say no (#2031): an event it published
 /// that this agent did not make in this chat, that somebody changed since, or that reaches outside the calendar. What is not known
 /// (an event the app did not publish, a scope the shell cannot read) and what the shell alone holds stay a card. `asks` is whether
@@ -150,7 +153,7 @@ pub fn refused_before_card(app: &str, action: &str, args: &serde_json::Value, pu
     }
     let way = if asks { "raises a card the person answers" } else { "runs in this mode with no card" };
     Some(format!(
-        "{app}.{action} changes only what this agent made in this chat, that nobody has changed since, and that stays inside this calendar; {id} is not that, so it was not changed and no card was raised. `update_event` with the same arguments {args} changes any event, and {way}"
+        "{REFUSED_PREFIX}{app}.{action} changes only what this agent made in this chat, that nobody has changed since, and that stays inside this calendar; {id} is not that, so it was not changed and no card was raised. `update_event` with the same arguments {args} changes any event, and {way}"
     ))
 }
 
@@ -338,6 +341,7 @@ mod tests {
         let marks = bridge.lines().find(|l| l.starts_with("OWN_MARKS = (")).expect("the bridge names the marks a correction does not count");
         let names: Vec<String> = OWN_MARKS.iter().map(|m| format!("\"{m}\"")).collect();
         assert_eq!(marks, format!("OWN_MARKS = ({})", names.join(", ")), "the bridge and the list name the same two marks");
+        assert!(bridge.contains(&format!("\nOWN_REFUSED = \"{REFUSED_PREFIX}\"\n")), "the bridge knows how the refusal before a card begins");
     }
 
     #[test]
@@ -507,7 +511,7 @@ mod tests {
         let here = Some(("s-1", "s-1"));
         for (id, scopes) in [("edited", here), ("synced", here), ("theirs", here), ("ok", Some(("s-1", "s-2")))] {
             let why = refuse(id, scopes, true).unwrap_or_else(|| panic!("{id} is refused"));
-            assert!(why.contains("`update_event`") && why.contains(r#""time":"16:30""#) && why.contains(id) && why.contains("raises a card"), "{why}");
+            assert!(why.starts_with(REFUSED_PREFIX) && why.contains("`update_event`") && why.contains(r#""time":"16:30""#) && why.contains(id) && why.contains("raises a card"), "{why}");
             let quiet = refuse(id, scopes, false).expect("refused");
             assert!(quiet.contains("`update_event`") && quiet.contains("no card") && !quiet.contains("raises a card"), "{quiet}");
         }

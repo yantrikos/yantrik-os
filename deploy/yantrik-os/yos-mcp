@@ -2657,6 +2657,9 @@ CORRECTIONS = (("calendar", "update_own_event"),)
 # stay in the scope; what the taint rule does elsewhere does not change.
 OWN_MARKS = ("calendar.add_event", "calendar.update_own_event")
 
+# How the shell's refusal of a correction before any card begins (`make_list::REFUSED_PREFIX`, kept equal by the same test).
+OWN_REFUSED = "OWN: "
+
 
 def correction_tainted(app, action):
     """Whether a correction's request tells the shell the conversation is tainted for it (#2031, condition 5): any read besides
@@ -3101,6 +3104,10 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         "args_json": args,
         "requester": requester,
     }, **({"tainted": True} if must_ask or correction_tainted(app, action) else {})))
+    if request is None and (err or "").strip().startswith("yos: " + OWN_REFUSED):
+        # A correction the app's own facts rule out is refused by the shell before any card, in a sentence that names the way that
+        # works (`update_event`). The mind reads that sentence and no other (`guard_act` returns it alone).
+        return False, re.sub(r"^yos: ", "", err.strip()), None
     if request is None and "REACH:" in (err or ""):
         # This agent was started as a catalog role, and the act is outside its reach: the shell
         # will not put that question in front of the person. Its own words, naming the role.
@@ -3482,6 +3489,8 @@ def _guard_act(args, wire=None):
         _LOCAL.go_approved = go_url(args)
     if allowed:
         return None, join(unreadable, join(asked_anyway, message)), None, grant
+    if message.startswith(OWN_REFUSED):
+        return message, None, None, None
     # What the person answered comes first, why they were asked after it: the Mind's loop knows a no of the person by
     # these first words and keeps it for the whole request (`no_of` in harnesses/lib/plain_loop.py; #1956).
     if " and said no. " in message:
