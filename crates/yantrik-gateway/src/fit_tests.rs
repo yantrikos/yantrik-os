@@ -236,7 +236,7 @@ fn the_minutes_ledger_takes_the_real_prompt_tokens_in_place_of_the_estimate() {
     impl Upstream for Usage {
         fn chat(&self, _b: &str, _k: Option<&str>, _body: &[u8]) -> Result<Reply, Unreachable> {
             let text = json!({"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 400, "completion_tokens": 5}});
-            Ok(Reply { status: 200, content_type: "application/json".into(), retry_after: None, body: Box::new(std::io::Cursor::new(text.to_string().into_bytes())) })
+            Ok(Reply { status: 200, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(std::io::Cursor::new(text.to_string().into_bytes())) })
         }
         fn wait(&self, _d: Duration) {
             panic!("it must not wait: the real count is small");

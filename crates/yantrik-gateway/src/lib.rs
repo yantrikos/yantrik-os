@@ -44,6 +44,7 @@ pub mod http;
 pub mod log;
 pub mod now;
 pub mod offline;
+pub mod pace;
 pub mod policy;
 pub mod route;
 pub mod server;
@@ -88,6 +89,8 @@ mod fit_tests;
 mod hold_tests;
 #[cfg(test)]
 mod offered_tests;
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]

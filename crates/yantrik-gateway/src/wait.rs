@@ -26,6 +26,20 @@ pub(crate) fn named_wait(retry_after: Option<&str>, reset: Option<&str>) -> Opti
     secs(retry_after.or(reset)?)
 }
 
+/// How a wait for the minute ended ([`Gateway::sit_out_minute`]).
+pub(crate) enum Sat {
+    Out,
+    /// It would have passed the budget: nothing was waited.
+    NoTime,
+    /// The person stopped the call meanwhile.
+    Stopped,
+}
+
+/// What a call that was stopped while it waited is answered.
+pub(crate) fn stopped() -> Refusal {
+    Refusal::new(409, "cancelled", "The call was stopped.")
+}
+
 impl Gateway {
     /// While the reply is a 429 that names a wait the call's budget still holds, [`MAX_WAITS`]
     /// times at most: wait it (and a quarter second), route the call again as every resend does,
@@ -47,9 +61,10 @@ impl Gateway {
             named += d;
             times += 1;
             call.waited_ms = (named + PAD * times).as_millis() as u64;
+            call.refused();
             tracing::info!(account = %target.account, seconds = d.as_secs(), wait = times, "the provider named a wait on a 429; waiting it out");
             self.upstream.wait(d + PAD);
-            if crate::interrupt::cancelled() { return Err(Refusal::new(409, "cancelled", "The call was stopped.")); }
+            if crate::interrupt::cancelled() { return Err(stopped()); }
             let fresh = self.resolve_again(grant, asked, target)?;
             let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
             reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
@@ -69,15 +84,17 @@ impl Gateway {
 
 impl Gateway {
     /// Sit out `d`, a minute's allowance filling ([`crate::fit`]), by the same budget and pad as a
-    /// named wait. `false` when it would pass the budget: nothing is waited.
-    pub(crate) fn sit_out_minute(&self, d: Duration, call: &mut Call) -> bool {
-        if d > BUDGET {
-            return false;
+    /// named wait, `waited` being what this call sat out before. When all of it would pass the budget,
+    /// nothing is waited.
+    pub(crate) fn sit_out_minute(&self, d: Duration, waited: &mut Duration, call: &mut Call) -> Sat {
+        if waited.saturating_add(d) > BUDGET {
+            return Sat::NoTime;
         }
+        *waited += d + PAD;
         call.waited_ms += (d + PAD).as_millis() as u64;
         tracing::info!(seconds = d.as_secs(), "the call would pass this minute's token allowance; waiting for the window");
         self.upstream.wait(d + PAD);
-        !crate::interrupt::cancelled()
+        if crate::interrupt::cancelled() { Sat::Stopped } else { Sat::Out }
     }
 }
 
@@ -111,7 +128,7 @@ pub(crate) fn in_our_words(reply: Reply, provider: &str) -> Reply {
         message.push_str(&format!(" It is busy; trying again in {} s is safe.", d.as_secs()));
     }
     let out = serde_json::json!({"error": {"message": message, "type": "rate_limit_error", "code": "upstream_429"}});
-    Reply { status: 429, content_type: "application/json".into(), retry_after: reply.retry_after, body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
+    Reply { status: 429, content_type: "application/json".into(), retry_after: reply.retry_after, observed: Default::default(), body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
 }
 
 #[cfg(test)]

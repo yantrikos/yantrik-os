@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::time::Duration;
 
+use yantrik_ml::provider::pool::headers::{observe, Observed};
+
 /// What came back: the status, its content type, and the body as it arrives.
 pub struct Reply {
     pub status: u16,
@@ -10,6 +12,9 @@ pub struct Reply {
     /// The wait the provider named on a 429, 503 or 529 (`retry-after`, else `ratelimit-reset`);
     /// none on any other status, or when it named none the gateway can use.
     pub retry_after: Option<Duration>,
+    /// What the account's rate-limit headers said of its tokens, whatever the status: the count
+    /// the ledger of the minute may believe ([`crate::pace`]). Numbers only, never the header text.
+    pub observed: Observed,
     pub body: Box<dyn Read + Send>,
 }
 
@@ -85,6 +90,7 @@ impl Upstream for Http {
             content_type: header("content-type").unwrap_or("application/json").to_string(),
             retry_after: matches!(status, 429 | 503 | 529)
                 .then(|| crate::wait::named_wait(header("retry-after"), header("ratelimit-reset"))).flatten(),
+            observed: observe(|name| header(name).map(str::to_string)),
             body: Box::new(r.into_body().into_reader()),
         })
     }

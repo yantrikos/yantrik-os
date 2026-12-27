@@ -41,7 +41,7 @@ impl Upstream for Scripted {
     fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         self.sent.lock().unwrap().push(body.to_vec());
         let (status, ctype, wait, text) = self.steps.lock().unwrap().remove(0);
-        Ok(Reply { status, content_type: ctype.into(), retry_after: wait.map(Duration::from_secs), body: Box::new(Cursor::new(text.into_bytes())) })
+        Ok(Reply { status, content_type: ctype.into(), retry_after: wait.map(Duration::from_secs), observed: Default::default(), body: Box::new(Cursor::new(text.into_bytes())) })
     }
     fn wait(&self, d: Duration) {
         self.waits.lock().unwrap().push(d);
@@ -222,7 +222,7 @@ impl Upstream for Window {
         } else {
             limited(Some(60u64.saturating_sub(w.1 / 1000)))
         };
-        Ok(Reply { status: step.0, content_type: step.1.into(), retry_after: step.2.map(Duration::from_secs), body: Box::new(Cursor::new(step.3.into_bytes())) })
+        Ok(Reply { status: step.0, content_type: step.1.into(), retry_after: step.2.map(Duration::from_secs), observed: Default::default(), body: Box::new(Cursor::new(step.3.into_bytes())) })
     }
     fn wait(&self, d: Duration) {
         let mut w = self.used.lock().unwrap();

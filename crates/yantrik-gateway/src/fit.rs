@@ -21,7 +21,6 @@
 //! Nothing of the content reaches a log, a header or an error: only counts.
 
 use std::io::Read as _;
-use std::time::Duration;
 
 use serde_json::Value;
 
@@ -44,6 +43,7 @@ const KEEP_HEAD: usize = 512;
 const MARKER_ROOM: usize = 128;
 
 pub use yantrik_ml::provider::pool::tiers::Room;
+use yantrik_ml::provider::pool::tiers::Refill;
 
 /// The tokens a request's prompt is counted as: its whole body at [`BYTES_PER_TOKEN`]. This is
 /// a guess and never decides alone that a call cannot be sent: a call that still looks too large
@@ -102,7 +102,7 @@ pub(crate) fn too_long(provider: &str) -> Refusal {
 /// error is in its place (the shape of [`crate::wait::in_our_words`]).
 fn too_long_reply(provider: &str) -> Reply {
     let out = serde_json::json!({"error": {"message": too_long_words(provider), "type": "invalid_request_error", "code": "upstream_413"}});
-    Reply { status: 413, content_type: "application/json".into(), retry_after: None, body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
+    Reply { status: 413, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
 }
 
 /// The tokens an account said it counted and its limit, from the words of its 413 (OpenAI-shaped
@@ -255,16 +255,15 @@ impl Gateway {
                 return Err(refusal);
             }
         }
-        self.holds.note_request(&key);
         if let Some(per_minute) = room.per_minute {
-            // A call larger than a whole minute never fits one: it is sent, not waited for.
-            let wait = if tokens <= per_minute { self.holds.until_room(&key, tokens, per_minute) } else { Duration::ZERO };
-            if wait > Duration::ZERO && self.sit_out_minute(wait, call) {
-                // After a wait the call is routed again, as every resend is.
-                self.resolve_again(grant, asked, target)?;
+            if tokens > per_minute {
+                // A call larger than a whole minute never fits one: it is sent, not waited for.
+                self.holds.spend(&key, call.rid, tokens);
+            } else {
+                self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?;
             }
-            self.holds.spend(&key, call.rid, tokens);
         }
+        self.holds.note_request(&key);
         // The answer length fitted to the day and the context, and the call counted against the day.
         self.day_fit(grant, target, body, tokens, call);
         Self::encode(body)

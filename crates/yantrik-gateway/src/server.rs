@@ -393,7 +393,7 @@ impl Gateway {
             shrunk: None,
             counted: None,
             limit: None,
-            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None,
         };
         let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
@@ -638,6 +638,7 @@ impl Gateway {
             }
         }
         self.learn_from_reply(&target, &mut reply, call.rid);
+        self.hear_account(&target, &reply, call);
         if reply.status == 413 {
             reply = match self.refit_after_413(grant, &named, &target, pristine.as_ref(), &mut body, call, reply)? {
                 crate::fit::Refit::Sent(r) => r,
