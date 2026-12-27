@@ -361,6 +361,7 @@ fn status_for_with(mind: &MindSeen, gateway_down: Option<String>, fresh: bool) -
         own_model: own.map(|(_, m)| m).unwrap_or_default(),
         builtin_runs_on: mind.builtin_runs_on.clone(),
         unlocking: ai_accounts::reading_after_unlock(),
+        vault_shut: crate::held_question::must_wait(&mind.id),
     };
     let mut judged = status::judge(&input);
     if input.answer.as_ref().is_some_and(|a| a.moved.as_ref().is_some_and(|m| m.automatic)) && judged.state == "connected" {
@@ -482,7 +483,7 @@ fn model_brand(accounts: &[ai_accounts::account::Account], m: &ai_accounts::mode
 fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     let g = ui.global::<PickerState>();
     let minds = minds_for_render();
-    let rows: Vec<PickerMind> = menu::mind_rows(&minds)
+    let rows: Vec<PickerMind> = menu::mind_rows(&minds, crate::held_question::must_wait)
         .into_iter()
         .map(|r| PickerMind { id: r.id.into(), name: r.name.into(), words: r.words.into(), selectable: r.selectable, current: r.current })
         .collect();
@@ -695,6 +696,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             Fix::Retry => probe::forget(),
             // Back to asking each time, for the mind on screen.
             Fix::AskNextTime => crate::gateway::auto::set(&crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default(), false),
+            Fix::Unlock => crate::vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON),
             // The chip opens the model menu itself.
             Fix::PickAgain | Fix::None => {}
         }

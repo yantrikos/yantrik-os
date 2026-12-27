@@ -280,6 +280,9 @@ export component ModelPicker inherits Rectangle {
     // model chip is how a person moves off a model that fails (VM 541, 15 Oct: the LAN model was
     // gone from its list, and the row showed Try again with no way to choose another).
     property <bool> fixing: root.lean && root.fix-label != "";
+    // With words in the box Send takes the room of the mic, and that press was cut off ("Unloc", VM 543, 27 Dec). The mind's name
+    // gives way: the panel's head says it too. 350: attach 28, mind 149, model 74, the press 80, three gaps.
+    property <bool> crowded: root.fixing && root.room > 0 && root.room < 350px;
     property <bool> effort-shown: root.efforts.length > 0 && !root.tight && !root.fixing;
 
     row := HorizontalLayout {
@@ -292,7 +295,7 @@ export component ModelPicker inherits Rectangle {
             clicked => { root.opened("attach"); root.browse(root.browse-path); attach-menu.show(); }
         }
         mind-chip := Chip {
-            label: root.lean && root.icons-only ? "" : root.mind-label;
+            label: root.lean && (root.icons-only || root.crowded) ? "" : root.mind-label;
             chevron: !(root.lean && root.icons-only);
             brand-kind: "mind";
             brand-id: root.mind-id;

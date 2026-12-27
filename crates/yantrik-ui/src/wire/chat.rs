@@ -286,6 +286,30 @@ fn hand_over(
         return;
     }
 
+    // The keys are locked (every start of an encrypted machine, until the first unlock): nothing is sent yet. The person's words
+    // stand, the vault's card is up, and they go out by themselves once it is open (`held_question`).
+    if crate::held_question::must_wait(&active) {
+        // Words a program sent through the shell's `send_message`: no program brings up a password card, or has words held for it.
+        if !typed {
+            streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_FOR_A_PROGRAM);
+            return;
+        }
+        if crate::held_question::let_go() {
+            streaming::say(ui_weak, None, "desktop", crate::held_question::EARLIER_NOT_SENT);
+        }
+        streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_LINE);
+        crate::vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
+        if let Some(ui) = ui_weak.upgrade() {
+            super::vault::render(&ui);
+        }
+        let (ui_weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        crate::held_question::hold(text, &super::settings::chosen_mind(), move |instead| match instead {
+            None => hand_over(&ui_weak, &bridge, &words, &streams, true, typed),
+            Some(line) => streaming::say(&ui_weak, None, "desktop", line),
+        });
+        return;
+    }
+
     // The builtin keeps its own path: it carries tool calls, the __REPLACE__ convention and the
     // job board, none of which the harness protocol has or needs.
     if active == super::harness::BUILTIN_ID {
@@ -631,8 +655,12 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
             });
             crate::control_files_cursor::home_again(&busy);
         }
-        // A message queued for the old conversation goes with it, unsent.
+        // A message queued for the old conversation goes with it, unsent, and so does one that waits for the vault.
         super::lens_queue::cancel(&ui);
+        if crate::held_question::let_go() {
+            crate::vault_unlock::dismiss();
+            super::vault::render(&ui);
+        }
         let messages = ui.get_messages();
         if let Some(model) = messages.as_any().downcast_ref::<slint::VecModel<crate::MessageData>>() {
             // Through `streaming`, so an answer still arriving from a mind the person switched
@@ -1024,7 +1052,11 @@ mod tests {
             .map(|f| f.strip_prefix(&src).unwrap().to_string_lossy().into_owned())
             .collect();
         users.sort();
-        assert_eq!(users, ["control.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
+        assert_eq!(users, ["control.rs", "streaming.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
+        // `streaming.rs` only ever empties it, once the words stand in the chat.
+        let streaming = production(&src.join("streaming.rs"));
+        assert_eq!(streaming.matches("set_lens_input_text(").count(), 1);
+        assert!(streaming.contains("set_lens_input_text(SharedString::default())"));
         // Every one of them reaches the box through `asked`, which fills it (below).
         assert!(LENS.contains("property <string> asked: root.input-text;") && LENS.contains("composer.fill(self.asked)"));
     }
@@ -1046,7 +1078,8 @@ mod tests {
 
     #[test]
     fn the_empty_chats_starters_and_the_words_there_before_the_box_was_are_filled_not_typed() {
-        assert!(LENS.contains("starter(words) => { composer.fill(words); }"), "a starter");
+        let starter = LENS.split_once("starter(words) => {").expect("a starter").1;
+        assert!(starter.trim_start().starts_with("composer.fill(words);"), "a starter");
         assert!(LENS.contains("composer.fill(root.input-text)"), "words set before the box was made");
     }
 
