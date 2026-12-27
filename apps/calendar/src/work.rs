@@ -176,12 +176,13 @@ pub fn delete_through(api: &dyn CalendarApi, event_id: &str) -> Result<String, S
 /// from the reply the update handed us. `update_event` answers with the event it built, and this
 /// calendar's history is of answers built from intentions.
 pub fn update_through(api: &dyn CalendarApi, ask: &UpdateAsk) -> Result<CalendarEvent, String> {
-    update_from(api, ask, None)
+    update_from(api, ask, None).map(|(stored, _)| stored)
 }
 
 /// [`update_through`] from an event the caller has just read and checked, so that what was checked is what is changed and not a
-/// third read of it (#2031).
-pub fn update_from(api: &dyn CalendarApi, ask: &UpdateAsk, known: Option<CalendarEvent>) -> Result<CalendarEvent, String> {
+/// third read of it (#2031). The write that was sent comes back with what the store holds, so that a caller who checked the event
+/// can compare the two.
+pub fn update_from(api: &dyn CalendarApi, ask: &UpdateAsk, known: Option<CalendarEvent>) -> Result<(CalendarEvent, UpdateEventParams), String> {
     if let Some(m) = ask.reminder_minutes {
         if m > MAX_REMINDER_MINUTES {
             return Err(format!(
@@ -257,7 +258,7 @@ pub fn update_from(api: &dyn CalendarApi, ask: &UpdateAsk, known: Option<Calenda
             ));
         }
     }
-    Ok(stored)
+    Ok((stored, request))
 }
 
 /// A new event, as the store is asked to keep it.

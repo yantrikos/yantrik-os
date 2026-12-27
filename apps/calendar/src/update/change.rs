@@ -28,9 +28,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Change), move |_| {
                 let mut correcting = None;
-                // An agent's correction reads, checks, reads again, writes and stamps under one lock (#2031).
+                // Every write takes the one lock, so that none lands between the reads and the write of a correction (#2031).
+                let _one = record.exclusive();
                 let agent = me.as_deref().filter(|me| is_agent_identity(me)).map(str::to_string);
-                let _one = agent.as_ref().filter(|_| own).map(|_| record.exclusive());
                 let mut checked = None;
                 if own {
                     // The record the service kept at creation, read back from the event's own
@@ -68,11 +68,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                         checked = Some(event);
                     }
                 }
-                let result = work::update_from(api.as_ref(), &ask, checked);
+                let (result, sent) = match work::update_from(api.as_ref(), &ask, checked) {
+                    Ok((stored, sent)) => (Ok(stored), Some(sent)),
+                    Err(e) => (Err(e), None),
+                };
                 let (result, kind) = match (result, correcting) {
                     // What the store holds must be what was asked for and nothing else changed in it: else it is not stamped, which
                     // is "touched", and a correction that did not happen as asked leaves no receipt.
-                    (Ok(after), Some((agent, _, before))) if !own_record::left_as_asked(&before, &after) => (
+                    (Ok(after), Some((agent, _, before))) if !sent.as_ref().is_some_and(|sent| own_record::left_as_asked(&before, sent, &after)) => (
                         Err(format!("{} was changed by somebody else while {agent} was correcting it, so it is theirs and no receipt was kept for this change. `update_event` with the same arguments changes any event, and raises a card where this desktop's mode asks for one", ask.id)),
                         Moves::Plain,
                     ),
@@ -112,9 +115,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                     Ok(_) => return Command::Declined(own_record::refused(Why::NotAsLeft, &event_id, "the agent")),
                     Err(e) => return Command::Declined(e),
                 }
-                let result = calls::update(api.as_ref(), &earlier.put_back(&event_id)).and_then(|_| calls::get(api.as_ref(), &event_id));
+                let put_back = earlier.put_back(&event_id);
+                let result = calls::update(api.as_ref(), &put_back).and_then(|_| calls::get(api.as_ref(), &event_id));
                 let result = match result {
-                    Ok(now) if own_record::left_as_asked(&current, &now) => {
+                    Ok(now) if own_record::left_as_asked(&current, &put_back, &now) => {
                         record.stepped_back(&id, &now);
                         Ok(now)
                     }

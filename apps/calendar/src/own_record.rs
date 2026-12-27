@@ -16,7 +16,7 @@
 //! the event still has the stamp the correction left, so two corrections in a row are undone latest first and a later
 //! edit by the person makes both refuse.
 //!
-//! A correction and a take-back each run under one lock ([`OwnRecord::exclusive`]): they read the event, check the stamp, read it
+//! Every write of the app takes one lock ([`OwnRecord::exclusive`]); a correction and a take-back hold it while they read the event, check the stamp, read it
 //! again and write, and the result is compared with what was asked for before it gets its new stamp. What the person changes
 //! in between is theirs: the change is refused, or the event is left unstamped, which is "touched".
 //!
@@ -70,16 +70,33 @@ impl Earlier {
     }
 }
 
-/// Whether `stored`, read back after a write that changed only the fields a correction changes, differs from `before` in no other
-/// field: nobody else's change landed in between. Those five fields are the write's own and are checked against what was asked.
-pub fn left_as_asked(before: &CalendarEvent, stored: &CalendarEvent) -> bool {
-    let mut want = before.clone();
-    want.title = stored.title.clone();
-    want.start = stored.start.clone();
-    want.end = stored.end.clone();
-    want.description = stored.description.clone();
-    want.reminder_minutes = stored.reminder_minutes;
-    stamp_of(&want) == stamp_of(stored)
+/// The event as it must be once `sent` has been written to `checked`: the fields the write carries are the write's, every other field is
+/// as it was checked.
+fn applied(checked: &CalendarEvent, sent: &UpdateEventParams) -> CalendarEvent {
+    let mut want = checked.clone();
+    if let Some(title) = &sent.title {
+        want.title = title.clone();
+    }
+    if let Some(start) = &sent.start {
+        want.start = start.clone();
+    }
+    if let Some(end) = &sent.end {
+        want.end = end.clone();
+    }
+    if let Some(notes) = &sent.description {
+        want.description = notes.clone();
+    }
+    if let Some(minutes) = sent.reminder_minutes {
+        want.reminder_minutes = minutes;
+    }
+    want
+}
+
+/// Whether `stored`, read back after `sent` was written to `checked`, is that event and nothing else: whatever somebody else changed
+/// in between, in any field, shows. A field the write carries is the write's, so a change of theirs in it is overwritten and cannot
+/// be told apart.
+pub fn left_as_asked(checked: &CalendarEvent, sent: &UpdateEventParams, stored: &CalendarEvent) -> bool {
+    stamp_of(&applied(checked, sent)) == stamp_of(stored)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +184,12 @@ impl OwnRecord {
     /// read the same event as the one to start from.
     pub fn exclusive(&self) -> std::sync::MutexGuard<'_, ()> {
         self.job.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a job holds the lock now: for the tests that every write takes it.
+    #[cfg(test)]
+    pub fn is_held(&self) -> bool {
+        self.job.try_lock().is_err()
     }
 
     /// Written whole to a new file and renamed over the old, `0600`: a restart reads the one record or the other.

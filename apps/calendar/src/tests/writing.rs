@@ -2,6 +2,7 @@
 //! from the store; what each refuses, in the old words; and the own-creation rule of #201 and #332
 //! with both sides established by the machine.
 
+use std::sync::Arc;
 use serde_json::json;
 use yantrik_testing::Call;
 
@@ -580,4 +581,89 @@ fn a_deleted_event_is_dropped_from_the_record() {
     assert!(f.state().get("own_events").is_none());
     assert!(!f.own.holds(&id), "the event is gone, and so is what was kept of it");
     assert!(press(&f, "take_back_correction", json!({ "id": done["take_back"]["args"]["id"], "key": done["take_back"]["args"]["key"] })).is_err());
+}
+
+// ── Whatever somebody else changed while the mind wrote is not the mind's (#2031) ──
+
+/// The five fields a correction and its take-back write, each with the edit of somebody else that lands in it, and a correction that
+/// does not write that field (what both write over is theirs to lose and cannot be told apart).
+fn foreign_edits() -> Vec<(&'static str, serde_json::Value, fn(&mut yantrik_ipc_contracts::calendar::CalendarEvent))> {
+    let move_it = json!({ "time": "16:30" });
+    let rename = json!({ "title": "Dentist, Dr Rao" });
+    vec![
+        ("title", move_it.clone(), |e| e.title = "Dentist, bring X-rays".into()),
+        ("start", rename.clone(), |e| e.start = "2026-09-30T14:00:00".into()),
+        ("end", rename.clone(), |e| e.end = "2026-09-30T19:00:00".into()),
+        ("notes", move_it.clone(), |e| e.description = "bring X-rays".into()),
+        ("reminder", move_it, |e| e.reminder_minutes = 45),
+    ]
+}
+
+/// While the mind writes, somebody changes one of the five fields the write does not touch: it is theirs, nothing is stamped and no
+/// receipt is kept.
+#[test]
+fn a_foreign_change_in_any_of_the_five_fields_during_a_correction_is_not_stamped() {
+    for (field, ask, edit) in foreign_edits() {
+        let f = open(a_week());
+        let id = made_by(&f, "mind:7");
+        let at = id.clone();
+        f.store.after("calendar.get_event", 2, move |s| s.edit(&at, edit));
+        let e = correct(&f, "mind:7", &id, ask).unwrap_err();
+        assert!(e.contains("changed by somebody else") && e.contains("`update_event`"), "{field}: {e}");
+        let e = correct(&f, "mind:7", &id, json!({ "time": "17:00" })).unwrap_err();
+        assert!(e.contains("has been changed since"), "{field}: unstamped is touched: {e}");
+        assert_eq!(f.state()["own_events"][0]["untouched"], json!(false), "{field}");
+    }
+}
+
+/// The same while a take-back writes: the step is not spent and the event is theirs.
+#[test]
+fn a_foreign_change_in_any_of_the_five_fields_during_a_take_back_wins() {
+    for (field, ask, edit) in foreign_edits() {
+        // The correction of the other field is the one taken back.
+        let ask = if field == "title" { json!({ "time": "16:30" }) } else { ask };
+        let f = open(a_week());
+        let id = made_by(&f, "mind:7");
+        let done = correct(&f, "mind:7", &id, ask).unwrap();
+        let at = id.clone();
+        f.store.after("calendar.get_event", 2, move |s| s.edit(&at, edit));
+        let args = json!({ "id": done["take_back"]["args"]["id"], "key": done["take_back"]["args"]["key"] });
+        let e = press(&f, "take_back_correction", args.clone()).unwrap_err();
+        assert!(e.contains("changed by somebody else"), "{field}: {e}");
+        let e = press(&f, "take_back_correction", args).unwrap_err();
+        assert!(e.contains("no longer as that correction left it"), "{field}: still theirs: {e}");
+    }
+}
+
+// ── One lock for every write (#2031) ──
+
+/// A write of any kind runs while the lock of the corrections is held, so that none lands between the reads and the write of one.
+#[test]
+fn every_write_of_the_app_runs_under_the_one_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let held = |f: &super::Fixture, method: &str| {
+        let seen = Arc::new(AtomicBool::new(false));
+        let (own, flag) = (f.own.clone(), seen.clone());
+        f.store.after(method, 1, move |_| flag.store(own.is_held(), Ordering::SeqCst));
+        seen
+    };
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let seen = held(&f, "calendar.update_event");
+    f.act("update_event", json!({ "id": id, "title": "Dentist (mine)" })).unwrap();
+    assert!(seen.load(Ordering::SeqCst), "update_event");
+    let seen = held(&f, "calendar.create_event");
+    f.act("add_event", json!({ "title": "Lunch", "date": "2026-09-30", "time": "12:00" })).unwrap();
+    assert!(seen.load(Ordering::SeqCst), "add_event");
+    let seen = held(&f, "calendar.delete_event");
+    f.act("delete_event", json!({ "id": id })).unwrap();
+    assert!(seen.load(Ordering::SeqCst), "delete_event");
+    let id = made_by(&f, "mind:7");
+    let seen = held(&f, "calendar.delete_event");
+    press(&f, "take_back_event", json!({ "id": id, "key": crate::take_back_key::mint(&id) })).unwrap();
+    assert!(seen.load(Ordering::SeqCst), "the take-back of a make");
+    let id = made_by(&f, "mind:7");
+    let seen = held(&f, "calendar.update_event");
+    correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
+    assert!(seen.load(Ordering::SeqCst), "a correction");
 }
