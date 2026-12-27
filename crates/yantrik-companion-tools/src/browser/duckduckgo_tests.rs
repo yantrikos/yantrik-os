@@ -7,6 +7,19 @@ const HTML_RESULTS: &str = include_str!("fixtures/ddg_html_results.html");
 const HTML_EMPTY: &str = include_str!("fixtures/ddg_html_empty.html");
 const LITE_RESULTS: &str = include_str!("fixtures/ddg_lite_results.html");
 
+#[test]
+fn a_redirect_from_duckduckgo_to_this_machine_is_refused_and_not_followed() {
+    use yantrik_public_fetch::testing::{html, local, Reply, Server};
+    let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+    let front = Server::listed(vec![("/html/", Reply::Redirect(secret.url("/history"))), ("/ok", html("results"))]);
+    let refused = fetch_with(&front.url("/html/"), &local(5)).err().unwrap();
+    assert!(refused.starts_with("Error: DuckDuckGo search failed:") && refused.contains("on this machine or a private network"), "{refused}");
+    assert!(secret.requests().is_empty());
+    let ok = fetch_with(&front.url("/ok"), &local(5)).unwrap();
+    assert_eq!((ok.status, ok.body.as_str()), (200, "results"));
+    assert_eq!(fetch_with(&front.url("/missing"), &local(5)).unwrap().status, 404);
+}
+
 fn page(status: u16, body: &str) -> Result<(u16, String), String> {
     Ok((status, body.to_string()))
 }

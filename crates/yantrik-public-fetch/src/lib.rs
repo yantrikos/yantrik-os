@@ -186,15 +186,27 @@ fn open_with(
     resume_from: u64,
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
 ) -> Result<ureq::Response, String> {
+    let response = hops(location, options, headers, resume_from, lookup)?;
+    match response.status() {
+        400.. => Err(format!("server said HTTP {}", response.status())),
+        _ => Ok(response),
+    }
+}
+
+/// The response that is not a redirect, whatever its status, after the redirects are followed.
+fn hops(
+    location: &str,
+    options: &Options,
+    headers: &[(&str, &str)],
+    resume_from: u64,
+    lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
+) -> Result<ureq::Response, String> {
     let deadline = options.timeout.map(|limit| (Instant::now() + limit, limit));
     let mut here = parse(location, options)?;
     for hop in 0..=options.redirects {
         let response = send("GET", &here, options, deadline, headers, resume_from, lookup)?;
         if !(300..400).contains(&response.status()) {
-            return match response.status() {
-                400.. => Err(format!("server said HTTP {}", response.status())),
-                _ => Ok(response),
-            };
+            return Ok(response);
         }
         let Some(location) = response.header("location") else { return Ok(response) };
         if hop == options.redirects {
@@ -240,6 +252,33 @@ fn send(
         Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
         Err(ureq::Error::Transport(t)) => Err(transport(&t, here, deadline.map(|(_, limit)| limit))),
     }
+}
+
+/// The text at `location` and the status it came with, an error status included: for a caller that
+/// reads what a server says on a refusal (a bot check). At most `most_bytes` of it, any type, read
+/// as a page is; `headers` go with every hop, so none may carry a secret unless `options` follows
+/// no redirect.
+pub fn text_with_status(location: &str, options: &Options, headers: &[(&str, &str)], most_bytes: u64) -> Result<(u16, String), String> {
+    let response = hops(location, options, headers, 0, system_lookup)?;
+    let (status, content_type) = (response.status(), response.header("content-type").unwrap_or_default().to_string());
+    let (bytes, more) = read_most(response.into_reader(), most_bytes).map_err(|e| format!("the page: {e}"))?;
+    Ok((status, decode(&bytes, &content_type, more)))
+}
+
+/// Whether the host of `location` is on the internet: parsed as [`parse`] does, then looked up (within
+/// the time limit) and every address it gives checked. For a program that is not fetched through this
+/// crate but connects itself (git); the address it connects to is its own lookup, so this narrows
+/// what a name may lead to and does not close a rebinding between the two.
+pub fn check_host(location: &str, options: &Options) -> Result<(), String> {
+    let parsed = parse(location, options)?;
+    if let Some(refused) = literal_refusal(location, options) {
+        return Err(refused);
+    }
+    let netloc = format!("{}:{}", parsed.host_str().unwrap_or_default(), parsed.port_or_known_default().unwrap_or(443));
+    let end = options.timeout.map(|limit| Instant::now() + limit);
+    let found = lookup_within(system_lookup, &netloc, end)
+        .map_err(|e| format!("the name {} could not be looked up ({})", shown(&parsed), e.kind()))?;
+    checked(found, options.also_allow).map(drop).map_err(|e| format!("{e} ({})", shown(&parsed)))
 }
 
 /// The status line and the headers of the response to one `HEAD` request for `location`, as text.

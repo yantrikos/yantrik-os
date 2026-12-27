@@ -210,19 +210,15 @@ impl WeatherWatchInstinct {
 /// Fetch brief weather from wttr.in for `place`; empty means wherever the caller's address says.
 fn fetch_weather(place: &str) -> Option<String> {
     let url = format!("https://wttr.in/{}?format={WTTR_FORMAT}", place.replace(' ', "+"));
-    let url = url.as_str();
-    let output = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "5", "--connect-timeout", "3", url])
-        .env("LANG", "en_US.UTF-8")
-        .output()
-        .ok()?;
+    fetch_from(&url, &yantrik_public_fetch::Options::new(std::time::Duration::from_secs(5), yantrik_public_fetch::PAGE_REDIRECTS))
+}
 
-    if !output.status.success() {
-        return None;
-    }
-
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if text.is_empty() || text.contains("Unknown") {
+/// The reading at `url`: wttr.in answers plain text to a client that says it is curl. Its redirects
+/// go through the checked fetch, each to a public address.
+fn fetch_from(url: &str, options: &yantrik_public_fetch::Options) -> Option<String> {
+    let (status, text) = yantrik_public_fetch::text_with_status(url, options, &[("User-Agent", "curl/8.5.0")], 64 * 1024).ok()?;
+    let text = text.trim().to_string();
+    if !(200..300).contains(&status) || text.is_empty() || text.contains("Unknown") {
         return None;
     }
     Some(text)
@@ -279,6 +275,18 @@ fn now_ts() -> f64 {
 #[cfg(test)]
 mod consent_tests {
     use super::*;
+    use yantrik_public_fetch::testing::{html, local, Reply, Server};
+
+    #[test]
+    fn a_redirect_from_wttr_to_this_machine_is_not_followed() {
+        let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+        let front = Server::listed(vec![("/away", Reply::Redirect(secret.url("/history"))), ("/ok", html("Clear +5°C")), ("/odd", html("Unknown location"))]);
+        assert_eq!(fetch_from(&front.url("/ok"), &local(5)).as_deref(), Some("Clear +5°C"));
+        assert_eq!(fetch_from(&front.url("/away"), &local(5)), None);
+        assert!(secret.requests().is_empty(), "the redirect was followed to the machine's own server");
+        assert_eq!(fetch_from(&front.url("/odd"), &local(5)), None);
+        assert_eq!(fetch_from(&front.url("/missing"), &local(5)), None);
+    }
 
     /// A fresh machine with no place and no yes: the check ends before the fetch, so no request
     /// reaches wttr.in and nothing is learned of the machine's address.

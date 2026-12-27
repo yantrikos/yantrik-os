@@ -11367,6 +11367,7 @@ dependencies = [
  "serde_json",
  "yantrik-companion-core",
  "yantrik-ipc-contracts",
+ "yantrik-public-fetch",
 ]
 
 [[package]]

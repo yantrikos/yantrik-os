@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use yantrik_public_fetch::Options;
+
 const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
@@ -95,23 +97,16 @@ struct Page {
 }
 
 fn fetch(url: &str) -> Result<Page, String> {
-    let resp = match ureq::get(url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "text/html")
-        .set("Accept-Language", "en-US,en;q=0.5")
-        .timeout(Duration::from_secs(15))
-        .call()
-    {
-        Ok(r) => r,
-        // A 4xx/5xx still has a status and a body worth reading.
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(format!("Error: DuckDuckGo search failed: {e}")),
-    };
-    let status = resp.status();
-    let body = resp
-        .into_string()
-        .map_err(|e| format!("Error: Failed to read DuckDuckGo response: {e}"))?;
-    Ok(Page { status, body })
+    fetch_with(url, &Options::new(Duration::from_secs(15), yantrik_public_fetch::PAGE_REDIRECTS))
+}
+
+/// [`fetch`] through the checked fetch: DuckDuckGo's redirects are followed, each to a public address.
+fn fetch_with(url: &str, options: &Options) -> Result<Page, String> {
+    let headers = [("User-Agent", USER_AGENT), ("Accept", "text/html"), ("Accept-Language", "en-US,en;q=0.5")];
+    // A 4xx/5xx still has a status and a body worth reading.
+    yantrik_public_fetch::text_with_status(url, options, &headers, yantrik_public_fetch::PAGE_MOST_BYTES)
+        .map(|(status, body)| Page { status, body })
+        .map_err(|e| format!("Error: DuckDuckGo search failed: {e}"))
 }
 
 /// Whether DuckDuckGo answered with its bot check instead of results.

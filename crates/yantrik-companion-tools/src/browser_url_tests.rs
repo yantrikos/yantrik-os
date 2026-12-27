@@ -1,7 +1,7 @@
 //! The browser tools navigate the web, never the person's disk: a local page can frame other
 //! local files, and the mind can read the screen back (#942).
 
-use super::validate_url;
+use super::{open_url_for_mind, validate_url};
 
 #[test]
 fn a_local_or_scripted_address_is_refused() {
@@ -19,4 +19,17 @@ fn a_local_or_scripted_address_is_refused() {
         assert!(validate_url(url).is_err(), "{url}");
     }
     assert!(validate_url("https://example.com/a").is_ok());
+}
+
+#[test]
+fn a_link_a_mind_opens_is_refused_when_it_leads_to_this_machine_or_the_home_network() {
+    for url in [
+        "http://localhost:3000/", "http://127.0.0.1/", "https://localhost/", "https://127.0.0.1:8080/", "https://192.168.1.1/",
+        "https://10.0.0.5/admin", "https://169.254.169.254/latest", "https://[::1]/", "https://[::ffff:10.0.0.1]/", "https://user:pw@example.com/",
+    ] {
+        // Refused before any browser is looked for or launched.
+        let said = open_url_for_mind(url);
+        assert!(said.starts_with("Error:"), "{url}: {said}");
+        assert!(!said.contains("pw@"), "{said}");
+    }
 }

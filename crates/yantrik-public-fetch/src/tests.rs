@@ -381,3 +381,31 @@ fn a_replaced_file_keeps_its_mode_a_long_name_works_and_a_download_asks_for_the_
     assert!(head.contains("accept-encoding: identity"), "{head}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_with_status_reads_an_error_page_and_follows_the_same_rules() {
+    let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+    let server = Server::listed(vec![
+        ("/ok", html("fine")),
+        ("/away", Reply::Redirect(secret.url("/history"))),
+        ("/same", Reply::Redirect("/ok".to_string())),
+    ]);
+    assert_eq!(text_with_status(&server.url("/ok"), &local(0), &[], 100).unwrap(), (200, "fine".to_string()));
+    assert_eq!(text_with_status(&server.url("/missing"), &local(0), &[], 100).unwrap().0, 404);
+    assert_eq!(text_with_status(&server.url("/same"), &local(5), &[], 100).unwrap(), (200, "fine".to_string()));
+    assert!(text_with_status(&server.url("/same"), &local(0), &[], 100).unwrap_err().contains("does not follow redirects"));
+    let refused = text_with_status(&server.url("/away"), &local(5), &[], 100).unwrap_err();
+    assert!(refused.contains("on this machine or a private network"), "{refused}");
+    assert!(secret.requests().is_empty());
+}
+
+#[test]
+fn a_host_is_checked_before_a_program_that_connects_itself_is_given_it() {
+    let options = Options::new(Duration::from_secs(5), 0);
+    for location in ["https://127.0.0.1/r.git", "https://localhost/r.git", "https://[::1]/r.git", "https://10.1.2.3/r.git", "https://[::ffff:7f00:1]/r.git"] {
+        assert!(check_host(location, &options).unwrap_err().contains("on this machine or a private network"), "{location}");
+    }
+    assert!(check_host("https://user:pw@example.com/r.git", &options).unwrap_err().contains("user name or password"));
+    assert!(check_host("http://example.com/r.git", &options).is_err());
+    assert!(check_host("https://no-such-name.invalid/r.git", &options).is_err());
+}
