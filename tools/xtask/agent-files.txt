@@ -55,6 +55,7 @@ crates/yantrik-ui/src/control_files.rs files_delete path crates/yantrik-ui/src/c
 crates/yantrik-ui/src/control_files.rs files_find path crates/yantrik-ui/src/control_files_mind.rs
 crates/yantrik-ui/src/control_files.rs files_go path crates/yantrik-ui/src/control_files_mind.rs
 crates/yantrik-ui/src/control_files.rs files_list path crates/yantrik-ui/src/control_files_mind.rs
+crates/yantrik-ui/src/control_files.rs files_look path crates/yantrik-ui/src/control_files_look.rs
 crates/yantrik-ui/src/control_files.rs files_new_file path crates/yantrik-ui/src/control_files_mind.rs
 crates/yantrik-ui/src/control_files.rs files_new_folder path crates/yantrik-ui/src/control_files_mind.rs
 crates/yantrik-ui/src/control_files.rs files_open path crates/yantrik-ui/src/control_files_mind.rs
