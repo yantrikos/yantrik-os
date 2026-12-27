@@ -51,7 +51,7 @@ pub struct Source {
     pub attachments: bool,
     /// A window picked with it.
     pub picked_window: bool,
-    /// A mind spoke last and asked something (see [`mind_is_asking`]): these words may be its answer.
+    /// A mind spoke last and asked something these words may answer (see [`mind_is_asking`]).
     pub mind_asked: bool,
 }
 
@@ -86,11 +86,75 @@ pub fn spoken_plan(mut plan: Plan, transcript: &str) -> Plan {
     plan
 }
 
-/// Whether the words may be the answer to a mind: the last message in the conversation is a mind's
-/// and it has a question mark **anywhere** (what follows the question may be an offer or a list of the
-/// choices), or a question card is open.
-pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool) -> bool {
-    question_card_open || (last_is_a_minds && last_text.contains(['?', '\u{ff1f}']))
+/// Whether `said` may be the answer to a mind: the last message in the conversation is a mind's and one of its questions
+/// **anywhere** in it (what follows the question may be an offer or a list of the choices) may be meant, or a question card is open.
+///
+/// Many answers end in "Want me to open it?" or "Anything else?". Taking each for a question that waits sent the next "volume 40"
+/// to a model: 0.6 s became fourteen (27 December). So [`may_answer`] looks at the question and at the words.
+pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open: bool, said: &str) -> bool {
+    question_card_open || (last_is_a_minds && may_answer(last_text, said))
+}
+
+/// How a question begins that is answered with yes or no.
+const YES_OR_NO: &str = "want would shall should do does did is are were can could may will have has need anything something ready sound sounds \
+    like care wanna got sure done ok okay right";
+/// Words that may stand before it.
+const FIRST: &str = "and also then but so well";
+/// A question with one of these asks for a choice or for words, however it begins ("Can you tell me how it should be called?").
+const ASKS_FOR_WORDS: &str = "or which what how when where who whom whose why name title heading call called word words";
+/// Questions that close the subject begin so, and go on with nothing but [`FAREWELL`]: nothing said before them is meant. "Anything
+/// else you want in it?" does not.
+const CLOSES: [&str; 11] = [
+    "anything else", "something else", "need anything else", "is there anything else", "do you need anything else", "what else can i", "what can i", "how can i",
+    "how else can i", "how may i", "what may i",
+];
+const FAREWELL: &str = "help assist do for you need want would like me to with today now right i can d";
+/// One thing under its names: a command that has a word of a group names the thing when the message has any word of it.
+const SAME: [&str; 3] = [
+    "volume sound sounds loud louder quiet quieter mute muted unmute noise",
+    "brightness bright brighter dim dims dimmed dimmer screen light lights lighter dark darker theme mode",
+    "disturb dnd notification notifications quiet silence silent",
+];
+/// Words that say nothing about what is meant.
+const SMALL: &str = "a an the my your me you i it its this that to of in on at for from with and please up down off is be do not can could would want \
+    now all any percent s t ll d open show turn set put make go";
+
+/// May `said` answer one of the questions in `text`? Yes, when in doubt. No only where every question is one of yes or no that asks
+/// for no words and offers no choice, and `said` is more than a word and names nothing the message names: "Want me to open them?",
+/// "volume 40". The whole message counts, because "Does that look right?" is about all that was said before it.
+pub fn may_answer(text: &str, said: &str) -> bool {
+    let words = |s: &str| -> Vec<String> { s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect() };
+    let of = |list: &str, w: &str| list.split_whitespace().any(|l| l == w);
+    let begins = |q: &[String]| q.iter().find(|w| !of(FIRST, w)).is_some_and(|w| of(YES_OR_NO, w));
+    let said = words(said);
+    let whole = words(text);
+    let mut rest = text;
+    while let Some(at) = rest.find(['?', '\u{ff1f}']) {
+        let (head, after) = (&rest[..at], rest[at..].trim_start_matches(['?', '\u{ff1f}']));
+        // The sentence the mark ends. A dash, a colon or a bracket can stand before it: "Notes is open - want me to show one?"
+        let cut = |c: char| matches!(c, '.' | '!' | '\n' | ':' | ';' | '(' | '[' | '\u{2014}' | '\u{2013}' | '\u{2026}');
+        let full = head.rsplit(cut).next().unwrap_or(head);
+        // "The note is saved, want me to open it?"
+        let sentence = full.rsplit(',').next().filter(|last| begins(&words(last))).unwrap_or(full);
+        let question = words(sentence);
+        let asked: Vec<&str> = question.iter().map(String::as_str).skip_while(|w| of(FIRST, w)).collect();
+        // What follows the longest beginning of a goodbye, if it begins like one.
+        let more = CLOSES.iter().map(|c| c.split(' ').collect::<Vec<_>>()).filter(|c| asked.starts_with(c)).map(|c| &asked[c.len()..]).min_by_key(|m| m.len());
+        let closes = more.is_some_and(|m| m.iter().all(|w| of(FAREWELL, w)));
+        // The whole sentence: "How loud, would you say?" asks how loud.
+        let plain = closes || (more.is_none() && begins(&question) && !words(full).iter().any(|w| of(ASKS_FOR_WORDS, w)));
+        // The choices can stand in a list after the question.
+        let listed = after.lines().map(str::trim_start).find(|l| !l.is_empty() && !l.chars().all(|c| "*_)\"'".contains(c)));
+        let listed = after.contains('\n') && listed.is_some_and(|l| l.starts_with(['-', '*', '\u{2022}']) || l.split(['.', ')']).next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())));
+        let about = if closes { &question } else { &whole };
+        let same = |w: &str| SAME.iter().any(|g| of(g, w) && about.iter().any(|m| of(g, m)));
+        let named = said.iter().any(|w| !of(SMALL, w) && (about.contains(w) || same(w)));
+        if !plain || listed || named || said.len() < 2 {
+            return true;
+        }
+        rest = after;
+    }
+    false
 }
 
 /// One row of the conversation, as far as the question rule reads it.
@@ -103,11 +167,11 @@ pub struct Row<'a> {
 }
 
 /// The question rule over the whole conversation: it looks back past every row that is not a mind's (the desktop's
-/// own lines, the person's words, rows queued or withdrawn) to the mind's last message. That one asks if it has a
-/// question mark anywhere, or is still being written; or a question card is open.
-pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool) -> bool {
+/// own lines, the person's words, rows queued or withdrawn) to the mind's last message. That one asks if `said` may
+/// answer it, or while it is still being written; or a question card is open.
+pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool, said: &str) -> bool {
     let minds_last = rows.iter().rev().find(|r| r.role == "assistant");
-    question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false))
+    question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false, said))
 }
 
 /// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
