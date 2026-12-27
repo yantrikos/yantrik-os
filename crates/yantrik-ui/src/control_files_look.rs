@@ -162,6 +162,37 @@ fn mount_names(root: &Path, table: &str) -> HashSet<String> {
         .collect()
 }
 
+// Judge a chain by its final name too, like files_list. O_PATH obtains no read
+// access and the kernel will not cross a mount, follow a magic link or loop forever.
+fn protected_link(dir: &File, root: &Path, link: &Path, mounts: &HashSet<String>) -> bool {
+    use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
+    let Ok(to) = link.read_link() else { return true };
+    if home_paths::is_listed_place(&root.join(&to)) {
+        return true;
+    }
+    // An absolute symlink starts at /, which itself may be on a different
+    // mount. For a sibling, start from the directory we have pinned.
+    let target = to.strip_prefix(root).unwrap_or(&to);
+    if target.to_str().is_some_and(|s| mounts.contains(s)) {
+        return false;
+    }
+    match openat2(
+        dir,
+        target,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_XDEV | ResolveFlags::NO_MAGICLINKS,
+    ) {
+        Ok(fd) => match fs::read_link(fd_path(&File::from(fd))) {
+            Ok(target) => home_paths::is_listed_place(&target),
+            Err(_) => true,
+        },
+        // No target exists. A direct protected name is checked before this call.
+        Err(rustix::io::Errno::NOENT) => false,
+        Err(_) => true,
+    }
+}
+
 fn folder(path: &Path, home: &Path, deadline: Instant) -> Result<Value, String> {
     let dir = checked_open(path, home, true)?;
     let pinned = fd_path(&dir);
@@ -209,12 +240,9 @@ fn folder(path: &Path, home: &Path, deadline: Instant) -> Result<Value, String> 
             partial = true;
             continue;
         };
-        // A link gets its own name and lstat only. Never resolve a target on a sleeping mount.
+        // A link gets its own name and lstat only. Never read its target's contents.
         let protected = if meta.is_symlink() {
-            entry
-                .path()
-                .read_link()
-                .is_ok_and(|to| home_paths::is_listed_place(&root.join(to)))
+            protected_link(&dir, &root, &entry.path(), &mounts)
         } else {
             walk.is_protected(&child, &meta)
         };
@@ -301,6 +329,15 @@ fn preview(item: &mut Value, file: File, lines: usize, limit: usize) -> usize {
     if file.take(bound).read_to_end(&mut bytes).is_err() {
         return 0;
     }
+    // Only a deliberately shortened sample can end mid-letter. Never repair a
+    // complete file or return any text from a document over the editor's limit.
+    if size > bound && bytes.len() as u64 == bound {
+        if let Err(e) = std::str::from_utf8(&bytes) {
+            if e.error_len().is_none() {
+                bytes.truncate(e.valid_up_to());
+            }
+        }
+    }
     let text = std::str::from_utf8(&bytes)
         .ok()
         .filter(|text| !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')));
@@ -318,7 +355,12 @@ fn preview(item: &mut Value, file: File, lines: usize, limit: usize) -> usize {
         item["kind"] = json!("binary");
         return 0;
     };
-    if size > MAX_BYTES || bytes.len() as u64 != size || text.bytes().filter(|&b| b == b'\n').count() > MAX_LINES {
+    if size > MAX_BYTES {
+        item["kind"] = json!("text");
+        item["sampled"] = json!(true);
+        return 0;
+    }
+    if bytes.len() as u64 != size || text.bytes().filter(|&b| b == b'\n').count() > MAX_LINES {
         return 0;
     }
     item["kind"] = json!("text");
@@ -488,6 +530,30 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_to_a_protected_name_is_counted_but_not_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = tmp.path();
+        put(&h.join("tokens.json"), "private");
+        symlink("tokens.json", h.join("tok")).unwrap();
+        symlink("tok", h.join("a")).unwrap();
+        let answer = read(h, "~");
+        assert_eq!(answer["counts"]["hidden"], 3);
+        assert_eq!(answer["entries"], json!([]));
+    }
+
+    #[test]
+    fn only_a_sample_can_end_inside_a_letter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = tmp.path();
+        put(&h.join("one"), "न".repeat(400_000));
+        let item = read(h, "~/one");
+        assert_eq!(item["kind"], "text");
+        assert!(item.get("text").is_none());
+        put(&h.join("one"), b"partial\xe0\xa4");
+        assert_eq!(read(h, "~/one")["kind"], "binary");
+    }
+
+    #[test]
     fn large_folders_return_a_partial_answer_before_the_caller_times_out() {
         let tmp = tempfile::tempdir().unwrap();
         for i in 0..3000 {
@@ -511,6 +577,13 @@ mod tests {
         let answer = read(tmp.path(), "~");
         assert_eq!(answer["entries"][0]["kind"], "link");
         assert!(answer["entries"][0].get("text").is_none());
+        put(&tmp.path().join("missing"), "words");
+        let answer = read(tmp.path(), "~");
+        assert!(answer["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "link" && e.get("text").is_none()));
     }
 
     #[test]

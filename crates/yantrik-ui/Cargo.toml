@@ -78,6 +78,8 @@ toml = "0.8"
 png = "0.18"
 # Probe dimensions from a bounded header without decoding the image.
 imagesize = { version = "0.14", default-features = false, features = ["png", "jpeg", "gif", "webp", "pnm", "bmp"] }
+# Resolve link names without entering another mount or opening the target for reading.
+rustix = { version = "1", features = ["fs"] }
 # Notification timestamps arrive from the service as RFC 3339; the centre draws "4 minutes ago".
 chrono = { workspace = true }
 cpal = { workspace = true }
