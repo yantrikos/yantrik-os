@@ -748,6 +748,9 @@ fn an_offer_at_the_end_does_not_hold_the_next_command() {
         "Is it done? Yes.\nThe note is saved.",
         "Here is the plan for the garden.\nShall I go ahead?",
         "Hello! How can I help?",
+        "Good morning! How may I help you today?",
+        "Hi, I am here. What can I help you with?",
+        "All done. Do you need anything else?",
         "Done. What else can I do for you?",
         "The note is saved, want me to open it?",
         "Saved it (want me to open it?)",
@@ -783,6 +786,17 @@ fn an_offer_at_the_end_does_not_hold_the_next_command() {
         ("Do you want one of these as the heading?\n\n- Dark mode\n- Night", "dark mode"),
         ("Do you want one of these?\n1. Dark mode\n2. Night", "light mode"),
         ("Was soll ich schreiben?", "volume 40"),
+        ("The recipe Evening opens Notes at 20:00. Anything else you want in it?", "volume 40"),
+        ("The recipe is saved so far. Anything else to add to it?", "do not disturb on"),
+        ("The scene has the lamp and the film. What else can I add?", "volume 40"),
+        ("I have three lines for the sign. What else can I write on it?", "do not disturb"),
+        ("How loud, would you say?", "volume 40"),
+        ("What should the note be called, do you think?", "do not disturb"),
+        ("Which one, do you think?", "open notes"),
+        ("The recipe dims the screen to 60 at night. Is that OK?", "brightness 40"),
+        ("The recipe turns the sound down to 30 at ten. Does that look right?", "volume 40"),
+        ("At night it goes quiet: no notifications after ten. Want me to save that?", "do not disturb on"),
+        ("It switches to the dark theme at 20:00. Is that right?", "light mode"),
     ] {
         assert!(!command(minds, said), "{minds} / {said}");
     }

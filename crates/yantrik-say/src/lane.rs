@@ -102,9 +102,18 @@ const YES_OR_NO: &str = "want would shall should do does did is are were can cou
 const FIRST: &str = "and also then but so well";
 /// A question with one of these asks for a choice or for words, however it begins ("Can you tell me how it should be called?").
 const ASKS_FOR_WORDS: &str = "or which what how when where who whom whose why name title heading call called word words";
-/// Questions that close the subject: nothing said before them is meant.
-const CLOSES: [&str; 8] = [
-    "anything else", "something else", "need anything else", "is there anything else", "what else can i", "how can i help", "how else can i help", "what can i do for you",
+/// Questions that close the subject begin so, and go on with nothing but [`FAREWELL`]: nothing said before them is meant. "Anything
+/// else you want in it?" does not.
+const CLOSES: [&str; 11] = [
+    "anything else", "something else", "need anything else", "is there anything else", "do you need anything else", "what else can i", "what can i", "how can i",
+    "how else can i", "how may i", "what may i",
+];
+const FAREWELL: &str = "help assist do for you need want like me to with today now right i can";
+/// One thing under its names: a command that has a word of a group names the thing when the message has any word of it.
+const SAME: [&str; 3] = [
+    "volume sound sounds loud louder quiet quieter mute muted unmute noise",
+    "brightness bright brighter dim dims dimmed dimmer screen light lights lighter dark darker theme mode",
+    "disturb dnd notification notifications quiet silence silent",
 ];
 /// Words that say nothing about what is meant.
 const SMALL: &str = "a an the my your me you i it its this that to of in on at for from with and please up down off is be do not can could would want \
@@ -124,18 +133,22 @@ pub fn may_answer(text: &str, said: &str) -> bool {
         let (head, after) = (&rest[..at], rest[at..].trim_start_matches(['?', '\u{ff1f}']));
         // The sentence the mark ends. A dash, a colon or a bracket can stand before it: "Notes is open - want me to show one?"
         let cut = |c: char| matches!(c, '.' | '!' | '\n' | ':' | ';' | '(' | '[' | '\u{2014}' | '\u{2013}' | '\u{2026}');
-        let sentence = head.rsplit(cut).next().unwrap_or(head);
+        let full = head.rsplit(cut).next().unwrap_or(head);
         // "The note is saved, want me to open it?"
-        let sentence = sentence.rsplit(',').next().filter(|last| begins(&words(last))).unwrap_or(sentence);
+        let sentence = full.rsplit(',').next().filter(|last| begins(&words(last))).unwrap_or(full);
         let question = words(sentence);
         let asked: Vec<&str> = question.iter().map(String::as_str).skip_while(|w| of(FIRST, w)).collect();
-        let closes = CLOSES.iter().any(|c| asked.join(" ").starts_with(c));
-        let plain = closes || (begins(&question) && !question.iter().any(|w| of(ASKS_FOR_WORDS, w)));
+        // What follows the longest beginning of a goodbye, if it begins like one.
+        let more = CLOSES.iter().map(|c| c.split(' ').collect::<Vec<_>>()).filter(|c| asked.starts_with(c)).map(|c| &asked[c.len()..]).min_by_key(|m| m.len());
+        let closes = more.is_some_and(|m| m.iter().all(|w| of(FAREWELL, w)));
+        // The whole sentence: "How loud, would you say?" asks how loud.
+        let plain = closes || (more.is_none() && begins(&question) && !words(full).iter().any(|w| of(ASKS_FOR_WORDS, w)));
         // The choices can stand in a list after the question.
         let listed = after.lines().map(str::trim_start).find(|l| !l.is_empty() && !l.chars().all(|c| "*_)\"'".contains(c)));
         let listed = after.contains('\n') && listed.is_some_and(|l| l.starts_with(['-', '*', '\u{2022}']) || l.split(['.', ')']).next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())));
         let about = if closes { &question } else { &whole };
-        let named = said.iter().any(|w| !of(SMALL, w) && about.contains(w));
+        let same = |w: &str| SAME.iter().any(|g| of(g, w) && about.iter().any(|m| of(g, m)));
+        let named = said.iter().any(|w| !of(SMALL, w) && (about.contains(w) || same(w)));
         if !plain || listed || named || said.len() < 2 {
             return true;
         }
