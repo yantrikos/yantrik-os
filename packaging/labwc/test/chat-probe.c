@@ -11,6 +11,8 @@
 #include <wayland-client.h>
 #include "xdg-shell.h"
 #include "launch-origin.h"
+#include "pointer.h"
+#include <linux/input-event-codes.h>
 
 struct window {
 	struct wl_display *display;
@@ -19,8 +21,9 @@ struct window {
 	struct wl_surface *surface;
 	struct xdg_wm_base *wm;
 	struct zyantrik_launch_origin_v1 *origin;
+	struct zwlr_virtual_pointer_manager_v1 *pointer;
 	int width, height, color;
-	bool active;
+	bool active, maximized;
 };
 
 static void
@@ -33,6 +36,8 @@ global(void *data, struct wl_registry *registry, uint32_t id, const char *type, 
 		w->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
 	} else if (!strcmp(type, "xdg_wm_base")) {
 		w->wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
+	} else if (!strcmp(type, "zwlr_virtual_pointer_manager_v1")) {
+		w->pointer = wl_registry_bind(registry, id, &zwlr_virtual_pointer_manager_v1_interface, 1);
 	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 4) {
 		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 4);
 	}
@@ -47,9 +52,11 @@ configure(void *data, struct xdg_toplevel *top, int width, int height, struct wl
 {
 	struct window *w = data;
 	w->active = false;
+	w->maximized = false;
 	uint32_t *state;
 	wl_array_for_each(state, states) {
 		w->active |= *state == XDG_TOPLEVEL_STATE_ACTIVATED;
+		w->maximized |= *state == XDG_TOPLEVEL_STATE_MAXIMIZED;
 	}
 	if (width > 0 && height > 0) {
 		w->width = width;
@@ -103,6 +110,9 @@ open_window(struct window *w, const char *name)
 	xdg_toplevel_add_listener(top, &top_listener, w);
 	xdg_toplevel_set_app_id(top, name);
 	xdg_toplevel_set_title(top, name);
+	if (w->maximized) {
+		xdg_toplevel_set_maximized(top);
+	}
 	wl_surface_commit(w->surface);
 }
 
@@ -118,10 +128,25 @@ settle(struct window *a, struct window *b)
 	}
 }
 
+static void
+click(struct zwlr_virtual_pointer_v1 *pointer, struct window *shell, struct window *app, int x)
+{
+	static uint32_t now = 500;
+	now += 500;
+	zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, 320, 1280, 720);
+	zwlr_virtual_pointer_v1_frame(pointer);
+	zwlr_virtual_pointer_v1_button(pointer, now + 10, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+	zwlr_virtual_pointer_v1_button(pointer, now + 20, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+	zwlr_virtual_pointer_v1_frame(pointer);
+	settle(shell, app);
+	printf("click at %d: shell active %d, app active %d\n", x, shell->active, app->active);
+}
+
 int main(void)
 {
-	struct window shell = {.width = 1280, .height = 720, .color = 0x123456};
+	struct window shell = {.width = 1280, .height = 720, .color = 0x123456, .maximized = true};
 	struct window note = {.width = 1100, .height = 640, .color = 0x654321};
+	struct window calc = {.width = 950, .height = 650, .color = 0x313131, .maximized = true};
 	struct window dock = {.width = 900, .height = 640, .color = 0x87abcd};
 	setbuf(stdout, NULL);
 	open_window(&shell, "yantrik-ui");
@@ -134,6 +159,28 @@ int main(void)
 	settle(&shell, &note);
 	printf("chat active %d, note active %d, width %d\n", shell.active, note.active, note.width);
 	assert(!note.origin && !note.active && shell.active && note.width == 1280 - 464);
+	assert(shell.pointer);
+	struct zwlr_virtual_pointer_v1 *pointer =
+		zwlr_virtual_pointer_manager_v1_create_virtual_pointer(shell.pointer, NULL);
+	click(pointer, &shell, &note, 300);
+	assert(note.active && !shell.active);
+	click(pointer, &shell, &note, 1100);
+	assert(!note.active && shell.active);
+	/* Reaching it a second time proves the shell did not cover the app. */
+	click(pointer, &shell, &note, 300);
+	assert(note.active && !shell.active);
+	click(pointer, &shell, &note, 1100);
+	assert(!note.active && shell.active);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "yantrik-calculator", 404);
+	settle(&shell, NULL);
+	open_window(&calc, "yantrik-calculator");
+	settle(&shell, &calc);
+	printf("second launch active %d, maximized %d width %d\n", calc.active, calc.maximized, calc.width);
+	assert(shell.active && !calc.active && !calc.maximized && calc.width <= 1280 - 420);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
+	settle(&shell, &calc);
+	printf("restored active %d, maximized %d width %d\n", calc.active, calc.maximized, calc.width);
+	assert(calc.maximized && calc.width == 1280);
 	open_window(&dock, "yantrik-notes");
 	settle(&shell, &dock);
 	printf("dock launch active %d, width %d\n", dock.active, dock.width);

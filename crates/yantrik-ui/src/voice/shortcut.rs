@@ -31,11 +31,13 @@ struct Shortcut(slint::Weak<App>);
 // Same authenticated startup connection, shared by the voice and placement requests.
 static PLACEMENT: std::sync::Mutex<Option<(Connection, ZyantrikLaunchOriginV1)>> = std::sync::Mutex::new(None);
 
-pub(crate) fn beside_chat(id: &str, right: i32) {
+pub(crate) fn beside_chat(id: &str, right: i32) -> bool {
     if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         shell.beside_chat(id.to_string(), right);
         let _ = conn.flush();
+        return true;
     }
+    false
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Shortcut {

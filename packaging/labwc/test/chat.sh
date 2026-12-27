@@ -2,6 +2,14 @@
 # As an ordinary user with patched labwc and the Wayland development tools.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+pointer=${WLR_POINTER_XML:-/usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml}
+if [[ ! -f "$pointer" ]]; then
+    for xml in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/wayland-protocols-wlr-*/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml; do
+        if [[ -f "$xml" ]]; then pointer=$xml; break; fi
+    done
+fi
+[[ -f "$pointer" ]] || { echo "Set WLR_POINTER_XML to wlr-virtual-pointer-unstable-v1.xml" >&2; exit 1; }
+pointer=$(realpath "$pointer")
 work=$(mktemp -d)
 export HOME="$work" XDG_RUNTIME_DIR="$work/run" XDG_CONFIG_HOME="$work/conf"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
@@ -11,18 +19,20 @@ trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || t
 pid=""
 cd "$work"
 printf '<labwc_config><core><decoration>client</decoration></core></labwc_config>\n' > conf/rc.xml
-for name in xdg-shell launch-origin; do
+for name in xdg-shell launch-origin pointer; do
     xml="$here/../yantrik-launch-origin-unstable-v1.xml"
     if [[ $name == xdg-shell ]]; then
         xml="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
+    elif [[ $name == pointer ]]; then
+        xml=$pointer
     fi
     wayland-scanner client-header "$xml" "$name.h"
     wayland-scanner private-code "$xml" "$name.c"
 done
-cc -I. -o chat-probe "$here/chat-probe.c" xdg-shell.c launch-origin.c $(pkg-config --cflags --libs wayland-client)
+cc -I. -o chat-probe "$here/chat-probe.c" xdg-shell.c launch-origin.c pointer.c $(pkg-config --cflags --libs wayland-client)
 labwc -d -C "$XDG_CONFIG_HOME" -s "$work/chat-probe" >log 2>&1 &
 pid=$!
-for _ in {1..120}; do
+for _ in {1..240}; do
     if grep -q 'chat placement passed' log; then
         grep -E 'active [01],|chat placement passed' log
         exit 0

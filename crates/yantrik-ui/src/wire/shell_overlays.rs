@@ -366,6 +366,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let again = ended.clone();
         ui.on_shell_overlay_closed(move || ended());
         ui.on_lens_closed(move || {
+            crate::window_stack_live::beside_chat(false);
             crate::voice::shortcut::beside_chat("", 0);
             again();
         });

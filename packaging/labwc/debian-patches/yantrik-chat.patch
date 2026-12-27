@@ -29,7 +29,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
  </protocol>
 --- a/include/launch-origin.h
 +++ b/include/launch-origin.h
-@@ -15,4 +15,7 @@
+@@ -15,4 +15,8 @@
 -
 -struct server;
 -struct keyboard;
@@ -37,6 +37,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +
 +struct server;
 +struct view;
++bool launch_origin_chat_click(struct view *view);
 +bool launch_origin_beside_chat(struct view *view);
 +void launch_origin_cancel_chat(struct server *server);
 +struct keyboard;
@@ -76,7 +77,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	struct chat_offer chat[8];
 +	struct server *server;
 +	struct wl_global *global;
-@@ -166,7 +175,111 @@
+@@ -166,7 +175,164 @@
 -}
 -
 -static const struct zyantrik_launch_origin_v1_interface impl = {
@@ -95,6 +96,45 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	}
 +}
 +
++/* A press on the shell still focuses it. Leave the neighbouring windows
++ * above it, but never change how a keybinding or an explicit raise works. */
++bool
++launch_origin_chat_click(struct view *shell)
++{
++	if (!shell->surface || !shell->surface->resource || !shell->output
++			|| !launch_origin_is_shell(shell->server,
++				wl_resource_get_client(shell->surface->resource))) {
++		return false;
++	}
++	struct view *app;
++	for_each_view(app, &shell->server->views, LAB_VIEW_CRITERIA_CURRENT_WORKSPACE) {
++		if (app->beside_chat && app->mapped && !app->minimized
++				&& app->output == shell->output) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static void
++chat_ended(struct server *server)
++{
++	launch_origin_cancel_chat(server);
++	struct view *view;
++	for_each_view(view, &server->views, LAB_VIEW_CRITERIA_NONE) {
++		if (!view->beside_chat) {
++			continue;
++		}
++		view->beside_chat = false;
++		/* A manual move, resize or snap wins over the previous geometry. */
++		if (view->chat_maximized != VIEW_AXIS_NONE && view->mapped
++				&& view->output && view_is_floating(view)
++				&& wlr_box_equal(&view->pending, &view->chat_box)) {
++			view_maximize(view, view->chat_maximized, false);
++		}
++	}
++}
++
 +static void
 +handle_beside_chat(struct wl_client *client, struct wl_resource *resource,
 +		const char *app, int32_t right)
@@ -106,7 +146,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	struct launch_origin *lo = oc->lo;
 +	struct server *server = lo->server;
 +	if (!*app) {
-+		launch_origin_cancel_chat(server);
++		chat_ended(server);
 +		return;
 +	}
 +	struct chat_offer *slot = lo->chat;
@@ -134,7 +174,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		return;
 +	}
 +	memcpy(slot->app, app, strlen(app) + 1);
-+	slot->right = right;
++	slot->right = right < 420 ? 420 : right;
 +	slot->until = now_ms() + 5000;
 +}
 +
@@ -163,9 +203,13 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		if (slot->until <= now_ms() || strcmp(slot->app, app)) {
 +			continue;
 +		}
-+		struct wlr_box area = output_usable_area_in_layout_coords(view->output);
 +		int right = slot->right;
 +		*slot = (struct chat_offer){0};
++		struct view *shell = view_from_wlr_surface(focused);
++		if (!shell || shell->output != view->output) {
++			return false;
++		}
++		struct wlr_box area = output_usable_area_in_layout_coords(view->output);
 +		if (area.width <= right || area.height <= 0) {
 +			return false;
 +		}
@@ -178,8 +222,18 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			box.height = area.height;
 +		}
 +		view_adjust_size(view, &box.width, &box.height);
++		/* Keep even a wide minimum-size window out of the approval card. */
 +		box.x = area.x + (area.width - box.width) / 2;
++		if (box.width > area.width) {
++			box.x = area.x + area.width - box.width;
++		}
 +		box.y = area.y + (area.height - box.height) / 2;
++		if (!view->beside_chat || view->maximized != VIEW_AXIS_NONE
++				|| !wlr_box_equal(&view->pending, &view->chat_box)) {
++			view->chat_maximized = view->maximized;
++		}
++		view->beside_chat = true;
++		view->chat_box = box;
 +		view_set_fullscreen(view, false);
 +		view_set_untiled(view);
 +		view_restore_to(view, box);
@@ -195,7 +249,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	.beside_chat = handle_beside_chat,
 +};
 +
-@@ -314,4 +427,5 @@
+@@ -314,4 +480,5 @@
 -	struct launch_origin *lo = server->launch_origin;
 -	if (lo) {
 -		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
@@ -205,7 +259,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(server);
 +		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
 +	}
-@@ -324,4 +438,5 @@
+@@ -324,4 +491,5 @@
 -	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
 -	if (lo->server->session && !lo->server->session->active) {
 -		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
@@ -215,6 +269,16 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(lo->server);
 +		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
 +	}
+@@ -400,4 +568,5 @@
+-	wl_list_init(&lo->trusted_destroy.link);
+-	lo->trusted = NULL;
+-	/* Nobody is left to be told of an up */
+-	voice_key_forget(&lo->voice);
++	wl_list_init(&lo->trusted_destroy.link);
++	lo->trusted = NULL;
++	chat_ended(lo->server);
++	/* Nobody is left to be told of an up */
++	voice_key_forget(&lo->voice);
 --- a/src/desktop.c
 +++ b/src/desktop.c
 @@ -6,4 +6,5 @@
@@ -253,3 +317,43 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	launch_origin_cancel_chat(server);
 +	motion_input(server);
 +
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -95,4 +95,5 @@
+-	}
+-
+-	struct view *cycle_view = server->osd_state.cycle_view;
+-	/* FIXME: osd_finish() transiently sets focus to the old surface */
++	}
++
++	launch_origin_cancel_chat(server);
++	struct view *cycle_view = server->osd_state.cycle_view;
++	/* FIXME: osd_finish() transiently sets focus to the old surface */
+--- a/src/action.c
++++ b/src/action.c
+@@ -1081,5 +1081,5 @@
+-			break;
+-		case ACTION_TYPE_RAISE:
+-			if (view) {
+-				view_move_to_front(view);
+-			}
++			break;
++		case ACTION_TYPE_RAISE:
++			if (view && !(cursor_ctx && launch_origin_chat_click(view))) {
++				view_move_to_front(view);
++			}
+--- a/include/view.h
++++ b/include/view.h
+@@ -209,4 +209,8 @@
+-	/* window-locator.c: id for the locator, 0 until an answer names it */
+-	uint32_t locator_id;
+-	enum view_axis maximized;
+-	bool fullscreen;
++	/* window-locator.c: id for the locator, 0 until an answer names it */
++	uint32_t locator_id;
++	/* While the chat has lent this app the left side of the desktop. */
++	bool beside_chat;
++	enum view_axis chat_maximized;
++	struct wlr_box chat_box;
++	enum view_axis maximized;
++	bool fullscreen;

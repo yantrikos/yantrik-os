@@ -18,8 +18,9 @@ pub(crate) fn opening<T>(launch: impl FnOnce() -> T) -> T {
 }
 
 fn inset(width: f32, mind: bool) -> i32 {
-    if mind || FROM_CHAT.get() {
-        width.ceil() as i32
+    if width > 0. && (mind || FROM_CHAT.get()) {
+        // Even a collapsed chat must leave a whole approval card visible.
+        width.ceil().max(420.) as i32
     } else {
         0
     }
@@ -43,8 +44,8 @@ pub(super) fn offer(ui: &crate::App, id: &str, program: &str, mind: bool) {
         .map(|w| w.app_id.as_str())
         .or_else(|| yantrik_ipc_contracts::framework_apps::by_id(id).map(|a| a.program))
         .unwrap_or(program);
-    if !target.is_empty() && !target.contains('\0') {
-        crate::voice::shortcut::beside_chat(target, right);
+    if !target.is_empty() && !target.contains('\0') && crate::voice::shortcut::beside_chat(target, right) && right > 0 {
+        crate::window_stack_live::beside_chat(true);
     }
 }
 
@@ -59,7 +60,7 @@ mod tests {
         opening(|| {
             assert_eq!(inset(0., false), 0);
             assert_eq!(opening(|| inset(516.25, false)), 517);
-            assert_eq!(inset(404., false), 404);
+            assert_eq!(inset(404., false), 420);
         });
         assert_eq!(inset(464., false), 0);
     }

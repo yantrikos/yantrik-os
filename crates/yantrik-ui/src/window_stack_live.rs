@@ -39,12 +39,24 @@ struct Live {
     putting_away: Vec<(u64, u64)>,
     /// An app window has been seen: until then the stack knows nothing of the compositor.
     seen: bool,
+    /// The front app may be beside the Lens while the keyboard stays with the shell.
+    beside_chat: bool,
 }
 
 impl Live {
     fn new() -> Self {
-        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false }
+        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false, beside_chat: false }
     }
+
+    fn chat_holds_keys(&self) -> bool {
+        self.beside_chat && !matches!(self.front, Compositor::App(_))
+    }
+}
+
+/// Independent of deliberate covers. Clicking an app ends a cover, but a click
+/// back into the composer must still be allowed to keep the keyboard there.
+pub(crate) fn beside_chat(open: bool) {
+    with(|l| l.beside_chat = open);
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -78,6 +90,10 @@ fn blocked() -> bool {
 /// stack says. A plan taken is not asked for again however the compositor answers it: a refused
 /// activation does not fire for ever.
 fn due(l: &mut Live, blocked: bool) -> Vec<Request> {
+    if l.chat_holds_keys() {
+        l.dirty = false;
+        return Vec::new();
+    }
     if blocked {
         // One owner of the hand-back: while a card waits `card_watch` has the front, and when it
         // is answered `card_front` hands the screen back. What the stack owed meanwhile is not
@@ -144,7 +160,7 @@ enum Turn {
 }
 
 fn on_turn(l: &mut Live, plan: &[Request], blocked: bool) -> Turn {
-    if blocked {
+    if blocked || l.chat_holds_keys() {
         return Turn::Skip;
     }
     if l.applies && l.stack.plan() == plan {
@@ -186,6 +202,9 @@ fn carry_out(plan: Vec<Request>) {
                     }
                 }
                 Request::Activate(id) => {
+                    if with(|l| l.chat_holds_keys()) || blocked() {
+                        return;
+                    }
                     if !crate::toplevel_watch::activate(id) {
                         tracing::debug!(id, "could not activate a window for the stack");
                     }
@@ -464,6 +483,32 @@ mod tests {
 
     const NOTES: u64 = 1;
     const TERM: u64 = 2;
+
+    #[test]
+    fn a_second_chat_launch_does_not_take_the_keys_even_after_clicking_back() {
+        for first_open in [false, true] {
+            for click_back in [false, true] {
+                let mut l = Live::new();
+                if first_open {
+                    take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+                }
+                l.stack.cover();
+                l.beside_chat = true;
+                take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+                l.stack.bring_to_top(Key::App(NOTES));
+                if click_back {
+                    take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+                    take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+                }
+                take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::Shell, false);
+                assert_eq!(settle_with(&mut l, false), (vec![], false));
+                assert_eq!(on_turn(&mut l, &[Request::Activate(TERM)], false), Turn::Skip);
+                l.beside_chat = false;
+                end_cover(&mut l);
+                assert!(due(&mut l, false).iter().any(|r| matches!(r, Request::Activate(_))));
+            }
+        }
+    }
 
     /// The compositor's batch after Settings (screen 7) was put away with Notes open: Notes is
     /// minimised-not, the shell is in front, and the stack has just lost its front screen.
