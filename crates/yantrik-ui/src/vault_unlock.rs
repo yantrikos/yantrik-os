@@ -332,14 +332,25 @@ pub fn on_screen_lock() {
 /// The screen was unlocked: a shut vault is no longer the lock's doing.
 pub fn on_screen_unlock() {
     SCREEN_LOCKED.store(false, Ordering::SeqCst);
+    GUARD_HOLDS.store(false, Ordering::SeqCst);
+}
+
+/// The sleep guard locked this session in the shell's place (#1609): the key is forgotten as at any lock. `held` is whether its
+/// client still holds the screen. When the person has unlocked there already, no unlock of ours follows, and a flag left standing
+/// would keep the vault shut on an open desktop until the next Super+L. Apart from our own lock's flag, so that a note never
+/// says of a screen we just locked that it is open.
+pub fn on_guards_lock(held: bool) {
+    GUARD_HOLDS.store(held, Ordering::SeqCst);
+    vault::lock();
 }
 
 /// Whether the screen is locked since [`on_screen_lock`], so a key the vault cannot give is the lock's doing.
 pub fn screen_locked() -> bool {
-    SCREEN_LOCKED.load(Ordering::SeqCst)
+    SCREEN_LOCKED.load(Ordering::SeqCst) || GUARD_HOLDS.load(Ordering::SeqCst)
 }
 
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
+static GUARD_HOLDS: AtomicBool = AtomicBool::new(false);
 
 /// The password that unlocked the screen is being tried on the vault, from [`Opening::begin`] until this is dropped.
 pub struct Opening(());
