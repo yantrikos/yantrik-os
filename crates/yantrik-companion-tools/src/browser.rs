@@ -256,10 +256,16 @@ fn cdp_send(
     }
 }
 
-/// Why a link a mind opens is refused: [`validate_url`], and the host must be on the internet.
-fn open_url_refusal(url: &str) -> Result<(), String> {
+/// Why a link a mind opens is refused: [`validate_url`], and the host must be on the internet. What the
+/// browser is given is the address as it was parsed, not the text the mind wrote.
+fn open_url_refusal(url: &str) -> Result<String, String> {
+    if let Some(why) = yantrik_public_fetch::ambiguity(url) {
+        return Err(why);
+    }
     validate_url(url)?;
-    yantrik_public_fetch::check_host(url, &yantrik_public_fetch::Options::new(std::time::Duration::from_secs(5), 0))
+    let options = yantrik_public_fetch::Options::new(std::time::Duration::from_secs(5), 0);
+    yantrik_public_fetch::check_host(url, &options)?;
+    Ok(yantrik_public_fetch::parse(url, &options)?.into())
 }
 
 /// Validate a URL for browser navigation.
@@ -496,13 +502,11 @@ fn cleanup_after_data_extraction(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) 
 pub(crate) fn open_url_for_mind(url: &str) -> String {
     // Not this machine and not the home network, by name or by number: the browser's own `go` asks
     // the person, an opened link does not.
-    if let Err(e) = open_url_refusal(url) {
-        return format!("Error: {e}");
-    }
+    let url = &match open_url_refusal(url) {
+        Ok(parsed) => parsed,
+        Err(e) => return format!("Error: {e}"),
+    };
     if is_browser_running() {
-        if let Err(e) = validate_url(url) {
-            return format!("Error: {e}");
-        }
         let (mut ws, _tab) = match connect_first_tab() {
             Ok(v) => v,
             Err(e) => return format!("Failed to open URL: {e}"),

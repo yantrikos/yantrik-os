@@ -214,7 +214,7 @@ fn a_download_that_fails_leaves_no_file_and_keeps_the_one_that_was_there() {
         ("/private", Reply::Redirect(secret.url("/history"))),
     ]);
     let target = dir.join("file.bin");
-    assert_eq!(download(&server.url("/ok"), &local(5), 1000, &target).unwrap(), 100);
+    assert_eq!(download(&server.url("/ok"), &local(5), 1000, &target).unwrap().bytes, 100);
     assert_eq!(std::fs::read(&target).unwrap(), vec![9u8; 100]);
     // Each of these fails on the way; the file that was there is what is there afterwards.
     let short = Options { timeout: Some(Duration::from_secs(1)), ..local(5) };
@@ -334,18 +334,63 @@ fn a_less_than_sign_in_the_text_of_a_long_page_costs_nothing_and_a_tag_cut_at_th
 }
 
 #[test]
-fn a_download_that_breaks_off_is_never_called_whole() {
-    let dir = scratch("broken");
+fn a_download_with_a_stated_length_is_whole_when_it_matches_and_an_error_when_it_does_not() {
+    let dir = scratch("stated");
     let server = Server::listed(vec![
-        ("/length", Reply::Broken { chunked: false, sent: vec![7u8; 27] }),
-        ("/chunked", Reply::Broken { chunked: true, sent: vec![7u8; 27] }),
+        ("/whole", Reply::Page { content_type: "application/octet-stream", body: vec![5u8; 1024] }),
+        ("/broken", Reply::Broken { chunked: false, sent: vec![7u8; 27] }),
     ]);
-    for path in ["/length", "/chunked"] {
-        let target = dir.join("file.bin");
-        let refused = download(&server.url(path), &local(0), 10_000, &target).unwrap_err();
-        assert!(refused.contains("download"), "{path}: {refused}");
-        assert!(files(&dir).is_empty(), "{path}: {:?}", files(&dir));
+    let target = dir.join("file.bin");
+    let whole = download(&server.url("/whole"), &local(0), 10_000, &target).unwrap();
+    assert_eq!((whole.bytes, whole.complete, whole.path.as_path()), (1024, Complete::Yes, target.as_path()));
+    let refused = download(&server.url("/broken"), &local(0), 10_000, &target).unwrap_err();
+    assert!(refused.starts_with("the download"), "{refused}");
+    assert_eq!(std::fs::read(&target).unwrap(), vec![5u8; 1024], "the good file was replaced");
+    assert_eq!(files(&dir), vec!["file.bin".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_download_without_a_stated_length_is_kept_and_never_called_whole() {
+    let dir = scratch("unknown");
+    // The three forms the server may take: chunks to the last one, chunks that stop in the middle, and a body
+    // that is simply ended by closing. ureq cannot tell the last from the others, so none is whole.
+    let server = Server::listed(vec![
+        ("/chunked", Reply::Chunked { body: vec![3u8; 1024] }),
+        ("/chunked-broken", Reply::Broken { chunked: true, sent: vec![7u8; 27] }),
+        ("/closed", Reply::Unsized { body: vec![4u8; 7] }),
+    ]);
+    for (path, bytes) in [("/chunked", 1024), ("/chunked-broken", 27), ("/closed", 7)] {
+        let target = dir.join(format!("{}.zip", path.trim_start_matches('/')));
+        let got = download(&server.url(path), &local(0), 10_000, &target).unwrap();
+        assert_eq!((got.bytes, got.complete), (bytes, Complete::Unknown), "{path}");
+        assert_eq!(got.path, target, "{path}");
+        assert_eq!(std::fs::metadata(&target).unwrap().len(), bytes, "{path}");
     }
+    assert!(UNKNOWN_LENGTH.starts_with("The server did not say how long this file is, so it cannot be told whether it is complete"));
+    // Nothing but the three files, no part file.
+    assert_eq!(files(&dir).len(), 3, "{:?}", files(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_of_unknown_completeness_never_replaces_one_that_exists() {
+    let dir = scratch("beside");
+    let server = Server::listed(vec![("/a.zip", Reply::Chunked { body: vec![3u8; 50] })]);
+    let target = dir.join("a.zip");
+    std::fs::write(&target, b"the good file").unwrap();
+    let first = download(&server.url("/a.zip"), &local(0), 10_000, &target).unwrap();
+    assert_eq!((first.complete, first.path.file_name().unwrap().to_str().unwrap()), (Complete::Unknown, "a (2).zip"));
+    let second = download(&server.url("/a.zip"), &local(0), 10_000, &target).unwrap();
+    assert_eq!(second.path.file_name().unwrap().to_str().unwrap(), "a (3).zip");
+    assert_eq!(std::fs::read(&target).unwrap(), b"the good file");
+    assert_eq!(std::fs::read(&first.path).unwrap(), vec![3u8; 50]);
+    assert_eq!(files(&dir).len(), 3, "{:?}", files(&dir));
+    // A name with no extension, and a hidden one, are numbered at the end.
+    let plain = dir.join("README");
+    std::fs::write(&plain, b"x").unwrap();
+    let got = download(&server.url("/a.zip"), &local(0), 10_000, &plain).unwrap();
+    assert_eq!(got.path.file_name().unwrap().to_str().unwrap(), "README (2)");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -408,4 +453,18 @@ fn a_host_is_checked_before_a_program_that_connects_itself_is_given_it() {
     assert!(check_host("https://user:pw@example.com/r.git", &options).unwrap_err().contains("user name or password"));
     assert!(check_host("http://example.com/r.git", &options).is_err());
     assert!(check_host("https://no-such-name.invalid/r.git", &options).is_err());
+}
+
+#[test]
+fn an_address_that_two_readers_would_end_the_host_of_differently_is_ambiguous() {
+    for location in [
+        "https://example.com\\@127.0.0.1/", "https://example.com%5c@127.0.0.1/", "https://example.com%5C@127.0.0.1/", "https://example.com\t@127.0.0.1/",
+        "https://example.com\n", "https://example.com @127.0.0.1/", "https://exa\u{7}mple.com/", "https://example.com/\u{200b}", "https://example.com/\u{2028}",
+        "https://example.com/\u{feff}", "https://example.com/\u{0}", "https://example.com/\u{a0}",
+    ] {
+        assert!(ambiguity(location).is_some(), "{location:?}");
+    }
+    for location in ["https://example.com/", "https://example.com:8443/a/b?c=d&e=f;g#h", "https://example.com/%7Euser/%2F", "git@example.com:o/r.git", "https://example.com/é"] {
+        assert_eq!(ambiguity(location), None, "{location:?}");
+    }
 }

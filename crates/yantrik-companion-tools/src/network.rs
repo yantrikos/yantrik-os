@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use yantrik_public_fetch::{Options, Page};
+use yantrik_public_fetch::{Complete, Options, Page, UNKNOWN_LENGTH};
 
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_write_path};
 
@@ -77,7 +77,15 @@ const DOWNLOAD_MOST_BYTES: u64 = 10 * 1024 * 1024;
 /// What `download_file` says of fetching `url` into `path`: the file is whole or not there.
 fn download(url: &str, path: &str, options: &Options) -> String {
     match yantrik_public_fetch::download(url, options, DOWNLOAD_MOST_BYTES, Path::new(path)) {
-        Ok(size) => format!("Downloaded {size} bytes to {path}"),
+        Ok(got) if got.complete == Complete::Yes => format!("Downloaded {} bytes to {path}", got.bytes),
+        Ok(got) => {
+            let kept = if got.path == Path::new(path) {
+                String::new()
+            } else {
+                format!(" It was saved as {}; the file that was there is unchanged.", got.path.display())
+            };
+            format!("Downloaded {} bytes to {}.{kept} {UNKNOWN_LENGTH}", got.bytes, got.path.display())
+        }
         Err(e) => format!("Download failed: {e}"),
     }
 }
@@ -506,6 +514,24 @@ mod tests {
         assert!(out.starts_with("Download failed:") && out.contains("on this machine or a private network"), "{out}");
         assert!(!target.exists());
         assert!(secret.requests().is_empty(), "the server on this machine was asked: {:?}", secret.requests());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_without_a_length_says_it_cannot_be_told_whole_and_says_where_it_went() {
+        let server = Server::listed(vec![("/a.zip", Reply::Chunked { body: vec![3u8; 50] }), ("/b.bin", Reply::Page { content_type: "application/octet-stream", body: vec![5u8; 9] })]);
+        let dir = scratch("unknown");
+        let target = dir.join("a.zip");
+        std::fs::write(&target, b"the good file").unwrap();
+        let out = download(&server.url("/a.zip"), target.to_str().unwrap(), &local(0));
+        assert!(out.contains("The server did not say how long this file is, so it cannot be told whether it is complete."), "{out}");
+        assert!(out.contains("a (2).zip") && out.contains("the file that was there is unchanged"), "{out}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"the good file");
+        let fresh = dir.join("fresh.zip");
+        let out = download(&server.url("/a.zip"), fresh.to_str().unwrap(), &local(0));
+        assert!(out.contains("cannot be told whether it is complete") && out.contains("fresh.zip") && !out.contains("(2)"), "{out}");
+        let whole = download(&server.url("/b.bin"), dir.join("b.bin").to_str().unwrap(), &local(0));
+        assert_eq!(whole, format!("Downloaded 9 bytes to {}", dir.join("b.bin").display()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

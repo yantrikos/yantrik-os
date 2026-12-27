@@ -145,6 +145,17 @@ fn only(options: &Options) -> &'static str {
     if options.plain_http { "http and https" } else { "https" }
 }
 
+/// Why `location` cannot be handed as text to a program that reads addresses its own way (git, a
+/// browser), and `None` when it can. A backslash, white space, a control or invisible character, or an
+/// encoded backslash is a place where two readers end the host differently: the one that checked reads
+/// `example.com`, the one that connects reads `127.0.0.1`. Whatever passes should still be handed on as
+/// [`parse`] wrote it back, never as it came.
+pub fn ambiguity(location: &str) -> Option<String> {
+    let odd = |c: char| c == '\\' || c.is_control() || c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
+    (location.contains(odd) || location.to_ascii_lowercase().contains("%5c"))
+        .then(|| "the address has a backslash, white space or a hidden character in it".to_string())
+}
+
 /// What a redirect from `base` to `location` leads to, or why not.
 fn next_hop(base: &url::Url, location: &str, options: &Options) -> Result<url::Url, String> {
     let next = base
@@ -422,22 +433,21 @@ pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<P
 /// Fetch `location` into the file `to`: at most `most_bytes`, whatever its type, through the same
 /// checks as a page. The bytes go to a new file beside `to` and are renamed over it when they are
 /// whole; a download that fails for any reason leaves nothing, and leaves what was at `to` alone.
-/// The number of bytes written.
-pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -> Result<u64, String> {
+/// What came back says how many bytes, where the file is, and whether it is known to be whole
+/// ([`Complete`]): a server that states no length cannot be told from one that broke off, so that file
+/// is kept, never replaces one that exists, and is saved beside it when there is one.
+pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -> Result<Downloaded, String> {
     // `identity`: the bytes as the server has them, so that a `.gz` is stored as it is.
     let response = open(location, options, &[("User-Agent", "yantrik-os"), ("Accept-Encoding", "identity")], 0)?;
     if !(200..300).contains(&response.status()) {
         return Err(format!("server said HTTP {}", response.status()));
     }
-    let promised = response.header("content-length").and_then(|n| n.parse::<u64>().ok());
+    // A stated length is the only way to know a download is whole: ureq 2 takes a body that is chunked, or
+    // ended by closing, to be over wherever it stops. A break it does notice is an error in every form.
+    let chunked = response.header("transfer-encoding").is_some_and(|coding| coding.to_ascii_lowercase().contains("chunked"));
+    let promised = response.header("content-length").and_then(|n| n.parse::<u64>().ok()).filter(|_| !chunked);
     if promised.is_some_and(|n| n > most_bytes) {
         return Err(larger_than(most_bytes));
-    }
-    // ureq 2 takes a connection that breaks inside a chunk for the end of the body, so a chunked
-    // download cannot be told from a whole one, and one that has a length is checked against it.
-    let chunked = response.header("transfer-encoding").is_some_and(|coding| coding.to_ascii_lowercase().contains("chunked"));
-    if chunked {
-        return Err("the download: the server sends it in chunks, and a connection that broke off could not be told from its end".to_string());
     }
     let mut part = Part::beside(to)?;
     let mut reader = response.into_reader().take(most_bytes.saturating_add(1));
@@ -449,8 +459,30 @@ pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -
         return Err(format!("the download: the server promised {} bytes and sent {written}", promised.unwrap_or_default()));
     }
     part.file.flush().map_err(|e| format!("the file could not be written ({})", e.kind()))?;
-    part.finish(to)?;
-    Ok(written)
+    let complete = if promised.is_some() { Complete::Yes } else { Complete::Unknown };
+    let path = part.finish(to, complete)?;
+    Ok(Downloaded { bytes: written, path, complete })
+}
+
+/// What is said of a file whose length the server did not state.
+pub const UNKNOWN_LENGTH: &str = "The server did not say how long this file is, so it cannot be told whether it is complete.";
+
+/// Whether a download is the whole file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Complete {
+    /// The server stated a length and that many bytes came.
+    Yes,
+    /// The server stated no length (chunks, or the connection simply closed), so a break that was not
+    /// noticed cannot be told from the end. No caller may read this as whole.
+    Unknown,
+}
+
+/// What a download left: how many bytes, where, and whether it is known to be whole.
+#[derive(Debug)]
+pub struct Downloaded {
+    pub bytes: u64,
+    pub path: PathBuf,
+    pub complete: Complete,
 }
 
 /// The file a download is written to until it is whole. Dropped without `finish`, it is removed.
@@ -474,15 +506,43 @@ impl Part {
         Ok(Part { path, file, finished: false })
     }
 
-    fn finish(mut self, to: &Path) -> Result<(), String> {
-        // A file that is replaced keeps its mode (a 0600 file does not become 0644).
-        if let Ok(old) = std::fs::metadata(to) {
-            let _ = self.file.set_permissions(old.permissions());
-        }
-        std::fs::rename(&self.path, to).map_err(|e| format!("the file could not be put in place ({})", e.kind()))?;
-        self.finished = true;
-        Ok(())
+    /// Put the file in place and say where it went. A whole file replaces what is at `to` (and keeps its
+    /// mode: a 0600 file does not become 0644); one of unknown completeness never does, and goes to the
+    /// first free `name (2).ext`, `name (3).ext`, ... (a link, which fails if the name is taken, so a file
+    /// that appears meanwhile is not replaced either).
+    fn finish(mut self, to: &Path, complete: Complete) -> Result<PathBuf, String> {
+        let placed = match complete {
+            Complete::Yes => {
+                if let Ok(old) = std::fs::metadata(to) {
+                    let _ = self.file.set_permissions(old.permissions());
+                }
+                std::fs::rename(&self.path, to).map(|()| to.to_path_buf())
+            }
+            Complete::Unknown => (1..)
+                .map(|n| numbered(to, n))
+                .find_map(|name| match std::fs::hard_link(&self.path, &name) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                    other => Some(other.map(|()| name)),
+                })
+                .unwrap_or_else(|| Err(io::ErrorKind::AlreadyExists.into())),
+        };
+        let path = placed.map_err(|e| format!("the file could not be put in place ({})", e.kind()))?;
+        self.finished = complete == Complete::Yes;
+        Ok(path)
     }
+}
+
+/// `to` for the first try, and `name (2).ext` and on for the next ones.
+fn numbered(to: &Path, n: u32) -> PathBuf {
+    if n == 1 {
+        return to.to_path_buf();
+    }
+    let stem = to.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = match to.extension() {
+        Some(ext) => format!("{stem} ({n}).{}", ext.to_string_lossy()),
+        None => format!("{stem} ({n})"),
+    };
+    to.with_file_name(name)
 }
 
 impl Drop for Part {

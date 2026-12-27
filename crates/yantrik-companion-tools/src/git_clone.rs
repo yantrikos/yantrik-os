@@ -25,23 +25,50 @@ pub(super) fn clone_command(url: &str, dest: &str, shallow: bool, protocol: &str
     cmd
 }
 
+/// A repository address that was checked: what git is given, and the one protocol it may use for it.
+#[derive(Debug)]
+pub(super) struct Clone {
+    pub protocol: &'static str,
+    pub address: String,
+    /// The host in it, as it was parsed.
+    pub host: String,
+}
+
 /// Why `url` is not a repository on the internet to clone, and otherwise the protocol git is let use
 /// for it. `https://` and `git@` are accepted by their beginning only; the host is then looked at as
 /// a fetched address is: no user name or password, and every address it resolves to is the internet.
-pub(super) fn clone_refusal(url: &str) -> Result<&'static str, String> {
+pub(super) fn clone_refusal(url: &str) -> Result<Clone, String> {
+    let clone = clone_shape(url)?;
     let options = yantrik_public_fetch::Options::new(std::time::Duration::from_secs(10), 0);
+    let checked = match clone.protocol {
+        "https" => clone.address.clone(),
+        _ => format!("https://{}/", clone.host),
+    };
+    yantrik_public_fetch::check_host(&checked, &options).map(|()| clone)
+}
+
+/// The address as a clone takes it, before any lookup. Git is never given the text the model wrote:
+/// an `https` address is parsed as every fetch parses one and handed on as parsed (no query, no
+/// fragment), so the host that is looked at is the host git connects to.
+fn clone_shape(url: &str) -> Result<Clone, String> {
+    if let Some(why) = yantrik_public_fetch::ambiguity(url) {
+        return Err(why);
+    }
     if url.starts_with("https://") {
-        return yantrik_public_fetch::check_host(url, &options).map(|()| "https");
+        let mut parsed = yantrik_public_fetch::parse(url, &yantrik_public_fetch::Options::new(std::time::Duration::from_secs(10), 0))?;
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        let host = parsed.host_str().unwrap_or_default().to_string();
+        return Ok(Clone { protocol: "https", address: parsed.into(), host });
     }
     let host = url.strip_prefix("git@").and_then(|rest| rest.split_once(':')).map(|(host, _)| host);
     match host {
         Some(host) if !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && !host.starts_with(['-', '.']) => {
-            yantrik_public_fetch::check_host(&format!("https://{host}/"), &options).map(|()| "ssh")
+            Ok(Clone { protocol: "ssh", address: url.to_string(), host: host.to_string() })
         }
         _ => Err("URL must be https://host/… or git@host:path, with a host on the internet".to_string()),
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -65,5 +92,46 @@ mod tests {
         }
         let at = |name: &str| args.iter().position(|a| a == name).unwrap();
         assert!(at("protocol.allow=never") < at("clone"), "the config goes before the subcommand: {args:?}");
+    }
+
+    /// The host git would connect to for `address`, read as git (curl) reads it: after `://`, up to the
+    /// first `/`, `\`, `?` or `#`, and after the last `@` before that.
+    fn host_git_connects_to(address: &str) -> String {
+        let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        host.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map_or(host, |(host, _)| host).to_string()
+    }
+
+    #[test]
+    fn git_is_given_the_address_that_was_checked_and_never_the_text_the_model_wrote() {
+        // `\` ends the host for a browser and for the url crate, and not for a reader that looks for `/`.
+        for url in [
+            "https://example.com\\@127.0.0.1:7443/r.git", "https://example.com%5c@127.0.0.1/r.git", "https://example.com%5C@127.0.0.1/r.git",
+            "https://example.com\t@127.0.0.1/r.git", "https://example.com\n@127.0.0.1/r.git", "https://example.com @127.0.0.1/r.git",
+            "https://example.com/r.git\n", "https://exa\u{7}mple.com/r.git", "https://example.com/\u{200b}r.git\u{0}",
+            "git@example.com:o/r.git\n--upload-pack=x", "git@example.com:o\\r", "git@example.com:o r",
+        ] {
+            let refused = clone_shape(url);
+            assert!(refused.is_err(), "{url:?} was taken: {refused:?}");
+        }
+        // These parse to an ordinary host and a path or a fragment; what git gets is the parsed form.
+        for (url, host) in [
+            ("https://example.com#@127.0.0.1/r.git", "example.com"),
+            ("https://example.com?@127.0.0.1/r.git", "example.com"),
+            ("https://example.com/r.git#@127.0.0.1/", "example.com"),
+            ("https:///example.com/r.git", "example.com"),
+            ("https://EXAMPLE.com:443/r.git", "example.com"),
+        ] {
+            let clone = clone_shape(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+            assert_eq!(host_git_connects_to(&clone.address), host, "{url}: git was given {}", clone.address);
+            assert!(!clone.address.contains(['#', '?', '\\', ' ']), "{url}: {}", clone.address);
+        }
+        for url in ["https://", "https:///", "https://:443/r.git", "https://user@example.com/r.git", "https://user:pw@example.com/r.git", "git@:o/r"] {
+            assert!(clone_shape(url).is_err(), "{url:?}");
+        }
+        let clone = clone_shape("https://example.com/o/r.git").unwrap();
+        assert_eq!((clone.protocol, clone.address.as_str()), ("https", "https://example.com/o/r.git"));
     }
 }

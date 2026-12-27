@@ -57,3 +57,15 @@ fn an_agent_may_not_delete_a_finished_download_to_fetch_it_again() {
     // The person may.
     assert!(f.act("retry", json!({ "id": id })).is_ok());
 }
+
+#[test]
+fn an_agents_file_whose_length_the_server_did_not_say_is_kept_and_says_it_cannot_be_told_whole() {
+    let f = open(vec![("/stated.bin", File::plain(body(4_000))), ("/open.bin", File::without_length(body(3_000)))]);
+    let dir = home().join("Downloads");
+    let stated = f.agent("add", json!({ "url": f.server.url("/stated.bin"), "save_dir": dir })).unwrap()["id"].as_i64().unwrap();
+    let open_ended = f.agent("add", json!({ "url": f.server.url("/open.bin"), "save_dir": dir })).unwrap()["id"].as_i64().unwrap();
+    f.until("both finish", |f| f.row(stated)["status"] == "completed" && f.row(open_ended)["status"] == "completed");
+    assert_eq!(f.row(stated).get("error"), None, "a file with a stated length is whole and says nothing");
+    assert_eq!(f.row(open_ended)["error"], json!(yantrik_public_fetch::UNKNOWN_LENGTH));
+    assert_eq!(std::fs::metadata(dir.join("open.bin")).unwrap().len(), 3_000);
+}

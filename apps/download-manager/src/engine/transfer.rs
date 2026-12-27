@@ -238,10 +238,16 @@ impl Engine {
             }
         }
 
+        // An agent's file whose length the server did not say may have broken off unseen: it is kept, and
+        // the row says it cannot be told whole (the crate's sentence, so there is one).
+        let unknown = download.agent && total.is_none();
         self.edit(id, |d| {
             d.status = Status::Completed;
             d.downloaded = written;
             d.total = Some(written);
+            if unknown {
+                d.error = yantrik_public_fetch::UNKNOWN_LENGTH.into();
+            }
             d.speed_bps = 0.0;
             d.eta_secs = None;
             d.ended_at = now_stamp();
@@ -261,6 +267,10 @@ impl Engine {
                 "fail" => (
                     format!("{} finished, but the checksum does not match", d.filename),
                     format!("Expected {}, got {}", d.checksum_expected, d.file_hash),
+                ),
+                _ if unknown => (
+                    format!("{} finished, but may not be whole", d.filename),
+                    format!("Saved to {}. {}", d.save_dir.display(), yantrik_public_fetch::UNKNOWN_LENGTH),
                 ),
                 _ => (
                     format!("{} finished", d.filename),

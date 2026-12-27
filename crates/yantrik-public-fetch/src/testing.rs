@@ -25,6 +25,8 @@ pub enum Reply {
     Redirect(String),
     /// A body that does not say how long it is: it ends when the connection does.
     Unsized { body: Vec<u8> },
+    /// A body sent in chunks, to the last one: whole, though the response never says how long it is.
+    Chunked { body: Vec<u8> },
     /// A body that breaks off: the server promises 1,024 bytes (as one chunk, or by `Content-Length`)
     /// and sends only `sent`, then closes the connection.
     Broken { chunked: bool, sent: Vec<u8> },
@@ -126,6 +128,13 @@ fn serve(mut stream: TcpStream, routes: &HashMap<String, Reply>, seen: &Seen, st
         Some(Reply::Unsized { body }) => {
             let mut wire = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n".to_vec();
             wire.extend_from_slice(body);
+            wire
+        }
+        Some(Reply::Chunked { body }) => {
+            let mut wire = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+            wire.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+            wire.extend_from_slice(body);
+            wire.extend_from_slice(b"\r\n0\r\n\r\n");
             wire
         }
         Some(Reply::Redirect(to)) => format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),

@@ -193,8 +193,8 @@ impl Tool for GitCloneTool {
         if url.contains(|c: char| c == '`' || c == '$' || c == ';' || c == '|' || c == '&') {
             return "Error: URL contains invalid characters".to_string();
         }
-        let protocol = match clone_refusal(url) {
-            Ok(protocol) => protocol,
+        let clone = match clone_refusal(url) {
+            Ok(clone) => clone,
             Err(e) => return format!("Error: {e}"),
         };
 
@@ -204,7 +204,7 @@ impl Tool for GitCloneTool {
             Err(e) => return format!("Error: {e}"),
         };
 
-        let mut cmd = clone_command(url, &expanded, shallow, protocol);
+        let mut cmd = clone_command(&clone.address, &expanded, shallow, clone.protocol);
 
         match cmd.output() {
             Ok(o) if o.status.success() => {
