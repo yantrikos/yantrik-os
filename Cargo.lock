@@ -11959,6 +11959,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-public-fetch"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "ureq 2.12.1",
+ "url",
+ "yantrik-address-place",
+]
+
+[[package]]
 name = "yantrik-resident"
 version = "0.1.0"
 dependencies = [
