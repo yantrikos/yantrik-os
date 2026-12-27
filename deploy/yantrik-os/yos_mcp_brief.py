@@ -29,7 +29,7 @@ BRIEF = {
                      "detail": "For `shell`: a key of its state (`apps`, `catalog`) to read in full."}),
     "os_act": ("Do an action that os_describe lists, with exactly its app, action and argument names; others "
                "are refused. Open an app: app 'shell', action 'open_app', args {\"name\": \"notes\"}. In the person's own turn that shows it to them ('show_to_person' is the same). Returns "
-               "whether it settled and the app's state, so check the effect. Above routine grades the "
+               "whether it settled, and the app's state unless private. Above routine grades the "
                "person's mode decides: `ask` shows them a card and waits (up to ~2 minutes); if they said no, "
                "do not ask again unless they raise it. `auto` and `bypass_all` (Bypass) run it and record it: "
                "report it as something you did; `auto` still asks about what cannot be undone, Bypass asks nothing. "

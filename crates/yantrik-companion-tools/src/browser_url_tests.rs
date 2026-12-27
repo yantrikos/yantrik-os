@@ -53,3 +53,14 @@ fn a_link_is_opened_as_it_was_parsed_and_one_two_readers_would_read_differently_
         assert_eq!(open_url_shape(url).as_deref(), Ok(given), "{url:?}");
     }
 }
+
+/// With no browser up `open_url` goes the way of `launch_browser`, whose rule for a text as written refused `&` there.
+#[test]
+fn an_address_open_url_has_parsed_is_not_judged_again_as_a_text() {
+    let said = super::launch_browser(&serde_json::json!({ "url": "https://example.com/s?q=a&page=2" }));
+    assert!(!said.contains("invalid characters"), "{said}");
+    let db = yantrikdb_core::YantrikDB::new(":memory:", 384).expect("in-memory database");
+    let ctx = crate::ToolContext { db: &db, max_permission: crate::PermissionLevel::Standard, registry_metadata: None, task_manager: None, incognito: false, agent_spawner: None };
+    let said = crate::Tool::execute(&super::LaunchBrowserTool, &ctx, &serde_json::json!({ "url": "file:///etc/passwd" }));
+    assert!(said.starts_with("Error:"), "{said}");
+}

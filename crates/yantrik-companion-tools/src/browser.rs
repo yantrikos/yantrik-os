@@ -572,6 +572,12 @@ impl Tool for LaunchBrowserTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
+        // `open_url` hands over an address it has parsed; this one comes as it was written.
+        if let Some(url) = args.get("url").and_then(|v| v.as_str()).filter(|url| *url != "about:blank") {
+            if let Err(e) = validate_url(url) {
+                return format!("Error: {e}");
+            }
+        }
         launch_browser(args)
     }
 }
@@ -615,7 +621,7 @@ fn chrome_args(headless: bool, profile: &std::path::Path, url: &str) -> Vec<Stri
     chrome_args
 }
 
-/// `launch_browser`'s work, also what `open_url` does when no browser is up yet.
+/// `launch_browser`'s work, also what `open_url` does when no browser is up yet. The caller has judged the address.
 fn launch_browser(args: &serde_json::Value) -> String {
     // Run watchdog check before launch — kill zombies from previous sessions
     if let Some(warning) = super::browser_lifecycle::watchdog_check() {
@@ -624,11 +630,6 @@ fn launch_browser(args: &serde_json::Value) -> String {
 
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("about:blank");
     let headless = args.get("headless").and_then(|v| v.as_bool()).unwrap_or(false);
-    if url != "about:blank" {
-        if let Err(e) = validate_url(url) {
-            return format!("Error: {e}");
-        }
-    }
 
     // Launch Chromium with CDP + Wayland support
     // Ensure Wayland env vars are set (worker thread may not have them)

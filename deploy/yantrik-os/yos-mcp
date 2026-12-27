@@ -1798,12 +1798,111 @@ def describe_is_private(args, raw):
 SCREEN_READS = {("shell", "read_screen"), ("shell", "read_mind_view"),
                 ("shell", "screenshot_screen"), ("shell", "screenshot_mind_view"),
                 ("shell", "open_capture")}
-# Surfaces whose every act answers with the person's own data: the calendar's `list_events` is
-# their events, and every act's envelope carries the calendar's state, which lists the week ahead.
-# A mind reaches calendar-service at its door since 16 Oct 2026 (VM 541, #411), so a calendar read
-# is private the way os_describe is: marked after a call that answered, because one that failed
-# saw nothing. The window (`app-calendar`) folds to the same name and is marked the same.
-PRIVATE_ACT_SURFACES = {"calendar"}
+# An act that went through marks the conversation, whatever its app and action (#2056): what an app answers with is its own
+# text (a note, a file, a mail, a page, an event), and a read that left no mark let the next command, hand-off or address go
+# by a session's Allow. The rule names what is safe and never what is private, so an app or an action added later, or one
+# nobody has read the answer of, marks. The mark is `<app>.<action>`, the app folded as `surface_name` does; the calendar's
+# window (`app-calendar`) and its service are one name and are marked the same. Recorded after a call that answered, because
+# one that failed saw nothing.
+#
+# These do not, each with its reason. Not the acts that name a window (`close_window`, `focus_window`, `minimise_window`,
+# `maximise_window`, `show_desktop`): their answers hold the titles of the person's windows, and the shell refuses them to
+# every mind that has no such window of its own. The answer holds only what the mind itself gave, the shell's word about this very
+# call, or names and nothing of the person's; and since an app's state can hold titles and words of other things, the bridge
+# also drops the `state:` and `(more state: ...)` lines of their answers (`without_state`). What is not here is judged by
+# the apps' own tables: `yos-mcp-selftest-marks.py` holds every entry to an action some app has, and says nothing of one
+# that is not an entry but marks. An entry that is a guess belongs off the list: when in doubt, a read leaves a mark.
+_VALUE_SET = "a setting the mind gave, answered with that value"
+_WINDOW_MOVED = "moves or opens the window the mind named, and answers that it did"
+_PANEL = "draws or puts away a panel of the bar, and answers that it did"
+_MACHINERY = "the approval machinery: its answer is the shell's word about this very call"
+_NAMED = "makes or renames what the mind named, and answers with the path it gave and whether it was made"
+_OWN = "starts or steers the agent the mind itself made, and answers with what the shell made"
+LEAVES_NO_MARK = {
+    ("notes", "new_note"): "makes a note out of what the mind gave, and answers with that note's name",
+    ("music", "pause"): "stops the player, and answers that it did",
+    ("music", "set_volume"): _VALUE_SET,
+    ("terminal", "set_opacity"): _VALUE_SET,
+    ("terminal", "set_layout"): _VALUE_SET,
+    ("shell", "files_list"): "names only, no text of any file: decided with `files_look` (#2035), which does mark",
+    ("shell", "files_find"): "names only, no text of any file: decided with `files_look` (#2035), which does mark",
+    **{("shell", name): _VALUE_SET for name in (
+        "set_volume", "set_mute", "set_brightness", "set_mic_mute", "mute_mic", "set_theme", "set_dark_style",
+        "set_do_not_disturb", "set_power_profile", "set_auto_lock")},
+    **{("shell", name): _WINDOW_MOVED for name in (
+        "open_app", "show_app")},
+    **{("shell", name): _PANEL for name in (
+        "open_quick_settings", "close_quick_settings", "open_power_menu", "close_power_menu", "open_cheat_sheet",
+        "close_cheat_sheet", "close_today", "close_clipboard")},
+    **{("shell", name): _NAMED for name in ("files_new_folder", "files_new_file", "files_rename")},
+    ("shell", "show_to_person"): "opens the app the mind named on the person's screen, and answers with the shell's receipt",
+    ("shell", "show_where"): "looks a setting up in the desktop's own list of places, or rings one: nothing of the person's is in it",
+    ("shell", "lock"): "locks the screen, and answers that it did",
+    **{("shell", name): _MACHINERY for name in (
+        "approvals_test_state", "request_approval", "approval_status", "consume_approval", "set_mind_mode",
+        "record_unasked_action", "show_mind_audit", "close_mind_menu")},
+    **{("shell", name): _OWN for name in ("new_agent", "send_to_agent", "stop_agent", "show_agent")},
+}
+
+
+def marked_by_its_own_rule(surface, action):
+    """Is this act marked by a rule of its own, which names the mark (`saw_private` below and in `run_tool_once`), so the rule
+    above must not mark it a second time: the screen reads, `files_look`, a command's output, another agent's session and a
+    hand-off that waited?"""
+    return ((surface, action) in SCREEN_READS or (surface, action) == ("shell", "files_look")
+            or (surface == "shell" and (action in AGENT_COMMANDS or action in ("read_agent", "hand_off"))))
+
+
+def leaves_a_mark(surface, action):
+    """Does an act of `surface` that went through mark the conversation? Everything does but `LEAVES_NO_MARK`."""
+    return (surface, action) not in LEAVES_NO_MARK
+
+
+def mark_act(surface, action):
+    """Mark the conversation for an act of the app that answered, unless the act is on the list or has a rule of its own."""
+    if leaves_a_mark(surface, action) and not marked_by_its_own_rule(surface, action):
+        saw_private("%s.%s" % (surface, action))
+
+
+STATE_LINES = ("state: ", "(more state: ", "(The state: line has", "(The app's state is left out")
+
+
+# What an act on the list answers with that is another thing's, though the call was only to do something: the app's own
+# summary of what the opened app shows (`app.state`, from `app_glance`), the file the player is on, a window's notice.
+# A path into the result, dropped by `without_fields`; `app.actions` stays, it is how the mind drives the app it opened.
+ANSWER_LEAVES_OUT = {
+    ("shell", "open_app"): [("app", "state")],
+    ("music", "pause"): [("path",)],
+    ("music", "set_volume"): [("path",)],
+    ("notes", "new_note"): [("notice",)],
+    ("terminal", "set_layout"): [("notice",)],
+}
+
+
+def without_fields(lines, paths):
+    """`lines`, the answer from its result on, with `paths` taken out of the result `yos` printed as JSON. A result that cannot
+    be read is not passed on: nothing of it is kept."""
+    start = next((i for i, line in enumerate(lines) if line.startswith("{")), None)
+    if start is None:
+        return lines
+    try:
+        result, end = json.JSONDecoder().raw_decode("\n".join(lines[start:]))
+    except ValueError:
+        return lines[:start]
+    for path in paths:
+        here = result
+        for key in path[:-1]:
+            here = here.get(key) if isinstance(here, dict) else None
+        if isinstance(here, dict):
+            here.pop(path[-1], None)
+    return lines[:start] + json.dumps(result, indent=2).split("\n")
+
+
+def without_state(out):
+    """An act's answer as it came, less the app's state (`yos act` prints the small fields in a `state:` line and names what it
+    left out; `for_a_mind` has worded the second). What an app's state holds is titles and words of other things than the act's."""
+    return "\n".join(line for line in out.split("\n") if not line.startswith(STATE_LINES))
+
 
 _SAW_PRIVATE = []          # what tainted this conversation, in order, for the refusal message
 _CALL = threading.local()  # per decision: `allowed`, the shell's word that the conversation was answered
@@ -1979,6 +2078,23 @@ def read_something():
     """Whether this act is judged as one from a conversation that has read private state: it has, or the
     desktop could not be asked just now (`sync_scope`), which is never taken for a clean one."""
     return bool(_SAW_PRIVATE) or bool(getattr(_CALL, "unread", False))
+
+
+def read_beyond_pages():
+    """Whether this act is judged as from a conversation that read something other than a page: a page is the one mark that does
+    not refuse typing and clicking in a page (`taint_refusal`), which keep their card, as before any page was read. Its words
+    may be the person's webmail, so it counts for everything else."""
+    return bool(getattr(_CALL, "unread", False)) or any(not mark.startswith(PAGE_MARKS) for mark in _SAW_PRIVATE)
+
+
+PAGE_MARKS = "browser."
+PAGE_READ_LINE = "A page was read in this conversation."
+
+
+def page_was_read(app, action):
+    """Is this act typing or clicking in a page, in a conversation whose only marks are the browser's own? Its card says so."""
+    return (not TAINT_OFF and surface_name(app) in BROWSER_NAMES and not is_go(app, action)
+            and bool(_SAW_PRIVATE) and not read_beyond_pages())
 
 
 def seen_list():
@@ -2476,7 +2592,7 @@ def taint_refusal(name, args):
         # was read, or since, from what the session already had" is (security review, 29 Sep 2026).
         if where in _VISITED and not payload_in_url(args.get("url", "")):
             return None
-    elif not read_something():
+    elif not read_beyond_pages():
         return None
     saw = ", ".join(seen_list())
     what = "type into a page" if name == "web_type" else "open an address it has not been to (any new address can carry data out, in its host or its path) without the person's allow"
@@ -2654,7 +2770,7 @@ MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_
 # ahead only on the shell's `not_needed`; a shell that cannot say, or says it needs a card, is a card.
 CORRECTIONS = (("calendar", "update_own_event"),)
 
-# The marks a successful make and correction of this list leave in a conversation (`PRIVATE_ACT_SURFACES`), which do not count
+# The marks a successful make and correction of this list leave in a conversation (`mark_act`), which do not count
 # against a correction, and no other mark does: an exact list, kept equal to `make_list::OWN_MARKS` by the same test. The marks
 # stay in the scope; what the taint rule does elsewhere does not change.
 OWN_MARKS = ("calendar.add_event", "calendar.update_own_event")
@@ -2665,14 +2781,24 @@ OWN_APP = "calendar."
 OWN_REFUSED = "OWN: "
 
 
+ACCEPTED_LINE = re.compile(r"^accepted: (True|False|None), settled: (True|False|None)$")
+
+
 def answer_of(surface, action, out):
-    """What the mind is told of an act that went through. A make and a correction of the own list (`OWN_MARKS`) answer with the
-    action's own result: the app's small state fields (`yos act` prints them in a `state:` line, then `(more state: ...)`) can hold
-    titles and notes of other events, and these two are the actions whose reading does not count against a correction. Every
-    other action is answered as it was."""
-    if "%s.%s" % (surface, action) not in OWN_MARKS:
-        return out
-    return "\n".join(l for l in out.split("\n") if not l.startswith(("state: ", "(more state: ")))
+    """What the mind is told of an act that went through. A make and a correction of the own list (`OWN_MARKS`) answer with
+    the action's own result, less the app's state, which can hold titles and notes of other things. An act on `LEAVES_NO_MARK`
+    answers that it was done and nothing else the app says: the summary line goes too (a player's answer names the song, a
+    terminal's the folder and the running command), and what stays is the shell's `accepted: ..., settled: ...` and the result.
+    Every other action is answered as it was."""
+    if not leaves_a_mark(surface, action):
+        lines = without_state(out).split("\n")
+        done = next((i for i, line in enumerate(lines) if ACCEPTED_LINE.match(line)), None)
+        if done is None:
+            return without_state(out)
+        return "\n".join(without_fields(lines[done:], ANSWER_LEAVES_OUT.get((surface, action), ())))
+    if "%s.%s" % (surface, action) in OWN_MARKS:
+        return without_state(out)
+    return out
 
 
 def correction_tainted(app, action):
@@ -3123,7 +3249,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         # A correction the app's own facts rule out is refused by the shell before any card, in a sentence that names the way that
         # works (`update_event`). The mind reads that sentence and no other (`guard_act` returns it alone).
         return False, words, None
-    if request is None and "REACH:" in (err or ""):
+    if request is None and begins(err, "REACH:"):
         # This agent was started as a catalog role, and the act is outside its reach: the shell
         # will not put that question in front of the person. Its own words, naming the role.
         return False, re.sub(r"^yos: ", "", err.strip()), None
@@ -3510,6 +3636,8 @@ def _guard_act(args, wire=None):
     asked_anyway = join(asked_anyway, private)
     # The card says it too: the person is deciding whether what this session read goes on.
     card_purpose = join(private_card_line(app, action, args, purpose), purpose) if private and not declared else purpose
+    if private and page_was_read(app, action):
+        card_purpose = join(PAGE_READ_LINE, card_purpose)
     allowed, message, grant = ask_the_person(
         wire, action, level, card_purpose, bound, requester_name(state), must_ask=bool(private))
     if allowed and private and is_go(app, action):
@@ -4103,7 +4231,7 @@ def run_tool_once(tool, args, present=None):
             # Dropped after the act was sent: the window may have run it before it went.
             return WINDOW_CLOSED_MID_ACT, True
         return NO_TERMINAL_WINDOW, True
-    if p.returncode != 0 and app and "no socket for" in err and tool["name"] in ("os_describe", "os_act"):
+    if p.returncode != 0 and app and ("no socket for" in err and not SAID_NO.search(err)) and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the
         # model described it twice more and gave up. The way forward belongs in the failure
         # itself, where it is read, rather than only in a tool description read turns earlier.
@@ -4116,7 +4244,7 @@ def run_tool_once(tool, args, present=None):
         return (prefix(note, "REFUSED — not done. %s is not running, so it cannot be described or acted on yet. "
                             "Open it first with os_act: app \"shell\", action \"open_app\", "
                             "args {\"name\": \"%s\"}; then describe it.%s" % (app, app, may))), False
-    if p.returncode != 0 and tool["name"] == "os_act" and "GRANT:" in err:
+    if p.returncode != 0 and tool["name"] == "os_act" and begins(err, "GRANT:"):
         # The app's own dispatch refused: the grant did not hold, or — when this bridge had
         # decided nobody needed asking — the desktop's mode as the app read it disagreed. A
         # policy answer, not a fault: the machine is healthy and said no, in words.
@@ -4132,8 +4260,9 @@ def run_tool_once(tool, args, present=None):
         # The browser's own "no": the ref is gone, the control is covered or disabled, or it reads
         # as a commitment that only commit presses. Nothing was pressed or typed, and the same
         # call again would meet the same answer — a policy answer, not a fault to retry.
+        mark_act(surface_name(app), args.get("action"))   # a page's own words
         return policy_answer(re.sub(r"^yos: (\S+\.app\.act refused: )?(PAGE: )?", "", err.strip())), False
-    if p.returncode != 0 and tool["name"] == "os_act" and "REACH:" in err:
+    if p.returncode != 0 and tool["name"] == "os_act" and begins(err, "REACH:"):
         # This agent was started as a catalog role, and the act is outside the role's reach. A
         # policy answer, as GRANT is: the desktop is healthy and said no, naming the role.
         return policy_answer(re.sub(r"^yos: ", "", err.strip())), False
@@ -4142,6 +4271,10 @@ def run_tool_once(tool, args, present=None):
         if command:
             return failure_answer(note, p.returncode, out, err, command), not SAID_NO.search(err)
         if SAID_NO.search(err):
+            # The app's own no can carry its words (the calendar names the day's events when it finds none called so). Only
+            # the surface's check before any handler, and the desktop's own rules, hold none.
+            if tool["name"] == "os_act" and not _NEVER_BEGAN.search(refusal_words(err)):
+                mark_act(surface_name(app), args.get("action"))
             return app_said_no(note, err), False
         return failure_answer(note, p.returncode, out, err, command), True
     if tool["name"] == "os_act" and p.returncode == 0 and not agent_call:
@@ -4153,10 +4286,10 @@ def run_tool_once(tool, args, present=None):
         # Recorded after the call, not before: a read that failed saw nothing. A describe whose
         # answer holds no state, or of an app that holds none of the person's, is not a read of it.
         saw_private(tool["name"])
-    if tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) in PRIVATE_ACT_SURFACES:
-        saw_private("%s.%s" % (surface_name(app), args.get("action")))
     if tool["name"] == "os_act" and p.returncode == 0:
-        out = answer_of(surface_name(app), args.get("action"), out)
+        surface, action = surface_name(app), args.get("action")
+        mark_act(surface, action)
+        out = answer_of(surface, action, out)
     if agent_call and args.get("action") in AGENT_COMMANDS:
         saw_private("a command's output")   # defence in depth, NOT the guard: the shell's cards are (#164)
     if (tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) == "shell"
@@ -4266,6 +4399,17 @@ _NEVER_BEGAN = re.compile(r"^(`[^`]+` (needs argument |has no argument |argument
                           r"\S+ is part of the (shell|desktop's plumbing), not an app)")
 
 
+def begins(err, marker):
+    """Does the refusal begin with `marker`, as the desktop's own words do, after `yos: ` and the surface's `<app>.app.act
+    refused: `? Not when an app's words hold it further in: an event titled "REACH: 5k run" is in the calendar's own answer."""
+    return re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", (err or "").strip()).startswith(marker)
+
+
+def refusal_words(err):
+    """What an app said in its no, on one line, as `yos` printed it less its own prefix."""
+    return " ".join(re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", err).split())
+
+
 def app_said_no(note, err):
     """An app's no, as an answer: REFUSED first, then what it said, then what the person decided.
 
@@ -4275,7 +4419,7 @@ def app_said_no(note, err):
     act was sent (the browser took the press and its answer was lost, the terminal "may have been
     sent" the input), so of those it says to look before repeating.
     """
-    why = " ".join(re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", err).split())
+    why = refusal_words(err)
     lead = ("REFUSED — not done. refused: " if _NEVER_BEGAN.search(why) else
             "REFUSED — the app answered with an error. It may have begun: read its state before you "
             "repeat it. refused: ")
