@@ -237,7 +237,7 @@ export component App inherits Window {
     // card on screen. There is no control-surface action, tool argument or RPC method that can
     // set `vault-unlock-submit` going — it is a keystroke in the card below and nothing else,
     // which is the whole claim the feature makes. See design/vault-unlock-2026-09-21.md.
-    in property <VaultUnlockRequest> vault-unlock: { reason: "", error: "", first-time: false, person-asked: false };
+    in property <VaultUnlockRequest> vault-unlock: { reason: "", error: "", first-time: false, person-asked: false, raise: 0 };
     /// The typed passphrase. Goes to `vault_unlock::adopt` and is not kept by anything on the way.
     callback vault-unlock-submit(string);
     callback vault-unlock-dismiss();

@@ -926,6 +926,8 @@ export struct VaultUnlockRequest {
     first-time: bool,
     /// The person's own question waits for it: the field has the keyboard at once. Never for a mind's wish.
     person-asked: bool,
+    /// Another count: the person asked again while the card is up.
+    raise: int,
 }
 
 /// The only way a vault passphrase gets into this machine.
@@ -961,8 +963,8 @@ export component VaultUnlockCard inherits Rectangle {
             pass-input.focus();
         }
     }
-    changed person-asked => { if (root.person-asked) { root.focus-owed = true; } }
-    property <bool> person-asked: root.data.person-asked;
+    changed raise => { root.focus-owed = root.data.person-asked; }
+    property <int> raise: root.data.raise;
 
     body := VerticalLayout {
 
@@ -1300,7 +1302,7 @@ export component IntentLens inherits Rectangle {
     // panel focuses its own (it is inside an `if`, and an id in a conditional cannot be named
     // from out here — see the `changed lens-open` beside `chat-input`).
     changed is-open => {
-        if (root.is-open && !root.chat-mode) {
+        if (root.is-open && !root.chat-mode && !root.password-asked) {
             lens-input.focus();
             // Whatever the field already holds — the last ask, or text `open_lens` prefilled —
             // comes up selected. The cursor otherwise sits at position 0, so the first thing
@@ -2575,13 +2577,15 @@ export component IntentLens inherits Rectangle {
                 }
 
                 composer := ChatComposer {
+                    // A password meant for the card never becomes words here.
+                    closed: root.password-asked;
                     compact: root.deciding;
                     mind-name: root.mind-name;
                     mode-label: root.mode-label;
                     destination: root.destination;
                     run-active: root.is-generating || root.live-runs > 0;
                     mode: root.personal-retry-key != "" ? "retry" : root.composer-mode;
-                    placeholder: root.personal-retry-key != "" ? "Try again or stop to continue" : root.composer-placeholder;
+                    placeholder: root.password-asked ? "Type your password in the card above" : root.personal-retry-key != "" ? "Try again or stop to continue" : root.composer-placeholder;
                     mic => { root.mic-pressed(); }
                     mode-clicked => { root.mode-clicked(); }
                     escape => { root.close-lens(); }

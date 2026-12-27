@@ -79,6 +79,8 @@ export component ChatComposer inherits Rectangle {
     out property <length> buttons-right: box.x + row.x + ends.x + ends.width;
     out property <length> pickers-right: box.x + row.x + pick.x + pick.width;
 
+    // No words are taken: a card beside it asks for a password.
+    in property <bool> closed: false;
     callback send(string);
     // Enter with nothing typed (#1971).
     callback empty-enter();
@@ -140,7 +142,8 @@ export component ChatComposer inherits Rectangle {
             placeholder: root.placeholder != "" ? root.placeholder
                 : root.run-active ? "Send a follow-up to " + root.mind-name + "\u{2026}"
                 : "Message " + root.mind-name + "\u{2026}";
-            send(words) => { if (root.mode != "retry") { root.send(words); } }
+            closed: root.closed;
+            send(words) => { if (root.mode != "retry" && !root.closed) { root.send(words); } }
             empty-enter => { root.empty-enter(); }
             enter-released => { root.enter-released(); }
             escape => { root.escape(); }
@@ -255,7 +258,7 @@ export component ChatComposer inherits Rectangle {
                     if root.mode != "retry" && input.text != "" : ChatPill {
                         label: root.mode == "answer" ? "Answer" : root.mode == "queue" ? "Queue" : "Send";
                         primary: true;
-                        clicked => { root.send(input.text); }
+                        clicked => { if (!root.closed) { root.send(input.text); } }
                     }
                 }
             }

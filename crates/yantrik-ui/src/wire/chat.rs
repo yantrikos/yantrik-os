@@ -289,13 +289,24 @@ fn hand_over(
     // The keys are locked (every start of an encrypted machine, until the first unlock): nothing is sent yet. The person's words
     // stand, the vault's card is up, and they go out by themselves once it is open (`held_question`).
     if crate::held_question::must_wait(&active) {
+        // Words a program sent through the shell's `send_message`: no program brings up a password card, or has words held for it.
+        if !typed {
+            streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_FOR_A_PROGRAM);
+            return;
+        }
+        if crate::held_question::let_go() {
+            streaming::say(ui_weak, None, "desktop", crate::held_question::EARLIER_NOT_SENT);
+        }
         streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_LINE);
         crate::vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
         if let Some(ui) = ui_weak.upgrade() {
             super::vault::render(&ui);
         }
-        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
-        crate::held_question::hold(move || hand_over(&ui_weak, &bridge, &text, &streams, true, typed));
+        let (ui_weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        crate::held_question::hold(text, &super::settings::chosen_mind(), move |instead| match instead {
+            None => hand_over(&ui_weak, &bridge, &words, &streams, true, typed),
+            Some(line) => streaming::say(&ui_weak, None, "desktop", line),
+        });
         return;
     }
 
@@ -644,8 +655,12 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
             });
             crate::control_files_cursor::home_again(&busy);
         }
-        // A message queued for the old conversation goes with it, unsent.
+        // A message queued for the old conversation goes with it, unsent, and so does one that waits for the vault.
         super::lens_queue::cancel(&ui);
+        if crate::held_question::let_go() {
+            crate::vault_unlock::dismiss();
+            super::vault::render(&ui);
+        }
         let messages = ui.get_messages();
         if let Some(model) = messages.as_any().downcast_ref::<slint::VecModel<crate::MessageData>>() {
             // Through `streaming`, so an answer still arriving from a mind the person switched

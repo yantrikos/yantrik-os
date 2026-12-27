@@ -323,8 +323,9 @@ pub fn rewrap(conn: &Connection, old: &str, new: &str) -> Outcome {
 /// worth wiring to it: a locked screen with the key still in memory protects a screen.
 pub fn on_screen_lock() {
     SCREEN_LOCKED.store(true, Ordering::SeqCst);
-    // A question that waited for the vault does not go out after somebody unlocks the screen.
-    crate::held_question::let_go();
+    // A question that waited for the vault does not go out after somebody unlocks the screen, and its card goes with it.
+    crate::held_question::let_go_unsaid();
+    dismiss_when_open();
     vault::lock();
 }
 
@@ -451,6 +452,8 @@ pub struct Prompt {
     /// The person's own question waits for it: the card takes the keyboard. A mind's never does, or a password typed into the
     /// chat a moment later would land somewhere else than the person looks.
     pub person_asked: bool,
+    /// Counts the person's asks: each one brings the cursor to the card again, also when it is up already.
+    pub raise: i32,
 }
 
 /// Put the unlock prompt on the screen, or leave the one that is already there.
@@ -465,6 +468,7 @@ pub fn raise(reason: impl Into<String>, first_time: bool) {
             error: String::new(),
             first_time,
             person_asked: false,
+            raise: 0,
         });
     }
 }
@@ -472,8 +476,20 @@ pub fn raise(reason: impl Into<String>, first_time: bool) {
 /// Put the prompt up for the person's own question. It takes the place of one that a mind or mail raised: "Not now" then
 /// answers the question the person asked, and the reason on the card is theirs.
 pub fn raise_for_the_person(reason: impl Into<String>) {
+    static ASKS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    let raise = ASKS.fetch_add(1, Ordering::SeqCst) + 1;
     if let Ok(mut guard) = PROMPT.lock() {
-        *guard = Some(Prompt { reason: reason.into(), error: String::new(), first_time: false, person_asked: true });
+        *guard = Some(Prompt { reason: reason.into(), error: String::new(), first_time: false, person_asked: true, raise });
+    }
+}
+
+/// The vault is open, whoever opened it: a card that asked for its passphrase is answered. One that asks for a first or a new
+/// passphrase is not.
+pub fn dismiss_when_open() {
+    if let Ok(mut guard) = PROMPT.lock() {
+        if guard.as_ref().is_some_and(|p| p.person_asked) {
+            *guard = None;
+        }
     }
 }
 

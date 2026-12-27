@@ -6,20 +6,26 @@
 //! the keys are locked and shows its vault card, and the question goes out once the card has opened
 //! the vault. Nothing was sent before, so nothing can be sent twice.
 //!
-//! One question is held at a time, and only a person's own: mail, a schedule or a mind's own call
-//! never comes through here and never raises the card. "Not now", a screen lock or another question
-//! ends the hold.
+//! One question is held at a time, and only a person's own: mail, a schedule, a mind's own call or a
+//! program's `send_message` never holds one and never raises the card. "Not now", a screen lock, a
+//! new chat, another question or another mind chosen meanwhile ends the hold, and the chat says that
+//! it was not sent.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// What the chat says under the person's words.
 pub const LOCKED_LINE: &str = "Your keys are locked, so no mind can answer yet. Type your password in the card and this goes out by itself.";
+/// The answer to words a program sent: no card, and nothing is held.
+pub const LOCKED_FOR_A_PROGRAM: &str = "Your keys are locked, so no mind can answer. They open when the person at this computer types their password.";
 /// Why the card is up, on the card.
 pub const CARD_REASON: &str = "The keys your minds need are locked. Type the password you sign in with. If you gave the vault one of its own, type that.";
-/// What the chat says when the person pressed "Not now".
-pub const NOT_SENT: &str = "Not sent: your keys are still locked.";
+/// What the chat says when a hold ends without the question having gone out.
+pub const NOT_SENT: &str = "Not sent: your keys were still locked.";
+pub const EARLIER_NOT_SENT: &str = "Your earlier question was not sent: this one takes its place.";
+pub const OTHER_MIND: &str = "Not sent: you chose another mind meanwhile. Ask again and it goes to that one.";
 
 /// How long the accounts are given to be read again after the vault opened.
 const READY_WITHIN: Duration = Duration::from_secs(10);
@@ -29,7 +35,7 @@ const READY_WITHIN: Duration = Duration::from_secs(10);
 pub enum Needs {
     /// Its calls go to an account whose key is in the vault.
     VaultKey,
-    /// A model at home, a program with models of its own, or nothing set up at all: the vault has no part in it.
+    /// An account without a key, a program with models of its own, or nothing set up at all: the vault has no part in it.
     Nothing,
 }
 
@@ -39,148 +45,140 @@ pub fn holds(needs: Needs, known: bool, protected: bool, unlocked: bool) -> bool
     needs == Needs::VaultKey && known && protected && !unlocked
 }
 
-/// [`holds`], for the mind `active` as things are now.
+/// Whether the vault is shut, as far as it is known.
+fn vault_is_shut() -> bool {
+    let vault = crate::vault_unlock::cached_status();
+    holds(Needs::VaultKey, crate::vault_unlock::protection_known(), vault.protected, vault.unlocked)
+}
+
+/// Whether the mind `active` cannot be asked now because its key is locked. Files are read only while the vault is shut: the
+/// mind's status asks this once a second.
 pub fn must_wait(active: &str) -> bool {
-    let (known, vault) = (crate::vault_unlock::protection_known(), crate::vault_unlock::cached_status());
-    // Files are read only while the vault is shut: the mind's status asks this once a second.
-    holds(Needs::VaultKey, known, vault.protected, vault.unlocked) && holds(needs(active), known, vault.protected, vault.unlocked)
+    vault_is_shut() && needs(active) == Needs::VaultKey
+}
+
+/// By where the key is, never by where the model runs: some free accounts need none, and a server at home may need one.
+fn needs_of(key: &crate::ai_accounts::account::KeyRef, saved_in_vault: impl Fn(&str) -> bool) -> Needs {
+    use crate::ai_accounts::account::KeyRef;
+    let in_vault = match key {
+        KeyRef::None => false,
+        KeyRef::Vault { .. } => true,
+        KeyRef::Saved { entry } => saved_in_vault(entry),
+    };
+    if in_vault { Needs::VaultKey } else { Needs::Nothing }
 }
 
 fn needs(active: &str) -> Needs {
     let home = crate::wire::harness_provider::home_dir();
-    let on_gateway = if active == crate::wire::harness::BUILTIN_ID {
+    let builtin = active == crate::wire::harness::BUILTIN_ID;
+    let store = crate::wire::settings::ProviderStore::load();
+    let on_gateway = if builtin {
         crate::provider_handoff::companion::companion_on_gateway(&home)
     } else {
         crate::provider_handoff::uses_gateway(&home, active)
     };
-    if on_gateway {
-        // An account at home needs no key; one on the internet has it in the vault, whether typed in or a free tier's.
-        return match crate::gateway::route_for(active, yantrik_gateway::PICKED) {
-            Ok(routed) if !routed.target.local => Needs::VaultKey,
-            _ => Needs::Nothing,
-        };
+    if !on_gateway {
+        let own_key = builtin && store.primary().is_some_and(|p| p.vault_key_id().is_some());
+        return if own_key { Needs::VaultKey } else { Needs::Nothing };
     }
-    let own_key = active == crate::wire::harness::BUILTIN_ID
-        && crate::wire::settings::ProviderStore::load().primary().is_some_and(|p| p.vault_key_id().is_some());
-    if own_key { Needs::VaultKey } else { Needs::Nothing }
+    let Ok(routed) = crate::gateway::route_for(active, yantrik_gateway::PICKED) else { return Needs::Nothing };
+    match crate::ai_accounts::accounts().iter().find(|a| a.id == routed.target.account) {
+        Some(account) => needs_of(&account.key, |id| store.entries.iter().any(|e| e.id == id && e.vault_key_id().is_some())),
+        None => Needs::Nothing,
+    }
 }
 
-/// The number of the question held now, 0 for none. Any thread may end the hold; only the UI thread sends.
-static HELD: AtomicU64 = AtomicU64::new(0);
-static LAST: AtomicU64 = AtomicU64::new(0);
+/// The question held now.
+struct Held {
+    number: u64,
+    text: String,
+    /// The mind the person had chosen when they asked ("" for the default, which may change hands at the very opening).
+    chosen: String,
+}
 
-type Send = Box<dyn FnOnce()>;
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+static LAST: AtomicU64 = AtomicU64::new(0);
+/// A hold ended where nobody could say so (a screen lock): the shell's next look says it.
+static UNSAID: AtomicBool = AtomicBool::new(false);
+
+fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What becomes of a held question once the vault is open: `None` sends it, a sentence is said in its place.
+type Goes = Box<dyn FnOnce(Option<&'static str>)>;
 thread_local! {
     /// How the held question goes out, on the UI thread, where the chat is.
-    static SEND: RefCell<Option<(u64, Send)>> = const { RefCell::new(None) };
+    static GOES: RefCell<Option<(u64, Goes)>> = const { RefCell::new(None) };
 }
 
-/// Hold a question: `send` sends it, once, when the vault has opened. Called on the UI thread. A question held before it is let go.
-pub fn hold(send: impl FnOnce() + 'static) {
-    let number = LAST.fetch_add(1, Ordering::SeqCst) + 1;
-    SEND.with(|s| *s.borrow_mut() = Some((number, Box::new(send))));
-    HELD.store(number, Ordering::SeqCst);
-    crate::provider_vault::after_open(move || {
-        // On a thread of its own: what else waited for the opening, the companion's model among it, is not held up.
-        let spawned = std::thread::Builder::new().name("held-question".into()).spawn(move || {
-            let until = std::time::Instant::now() + READY_WITHIN;
-            while crate::ai_accounts::reading_after_unlock() && std::time::Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || release(number));
-        });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "no thread to send the question that waited for the vault");
-        }
-    });
-}
-
-/// Send question `number` if it is still the one held.
-fn release(number: u64) {
-    if HELD.compare_exchange(number, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        return;
+/// Hold `text`: `goes` is called once, on the UI thread, when the vault has opened. Called on the UI thread.
+pub fn hold(text: &str, chosen: &str, goes: impl FnOnce(Option<&'static str>) + 'static) {
+    let number = put(text, chosen, goes);
+    crate::provider_vault::after_open(move || when_ready(number));
+    // It may have opened between the look and this: then nobody would come for it.
+    if !vault_is_shut() {
+        when_ready(number);
     }
-    let send = SEND.with(|s| s.borrow_mut().take());
-    if let Some((n, send)) = send {
-        if n == number {
-            send();
+}
+
+fn put(text: &str, chosen: &str, goes: impl FnOnce(Option<&'static str>) + 'static) -> u64 {
+    let number = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    GOES.with(|g| *g.borrow_mut() = Some((number, Box::new(goes))));
+    *held() = Some(Held { number, text: text.to_string(), chosen: chosen.to_string() });
+    number
+}
+
+/// On a thread of its own: what else waited for the opening, the companion's model among it, is not held up.
+fn when_ready(number: u64) {
+    let spawned = std::thread::Builder::new().name("held-question".into()).spawn(move || {
+        let until = std::time::Instant::now() + READY_WITHIN;
+        while crate::ai_accounts::reading_after_unlock() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(150));
         }
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+            release(number, &crate::wire::settings::chosen_mind());
+        });
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "no thread to send the question that waited for the vault");
+    }
+}
+
+/// Question `number` goes out if it is still the one held, and not if the person chose another mind since.
+fn release(number: u64, chosen_now: &str) {
+    let Some(question) = held().take_if(|h| h.number == number) else { return };
+    let goes = GOES.with(|g| g.borrow_mut().take()).filter(|(n, _)| *n == number);
+    if let Some((_, goes)) = goes {
+        goes((question.chosen != chosen_now).then_some(OTHER_MIND));
     }
 }
 
 /// End the hold: nothing goes out. Whether a question was held.
 pub fn let_go() -> bool {
-    HELD.swap(0, Ordering::SeqCst) != 0
+    held().take().is_some()
+}
+
+/// [`let_go`] from a place that cannot write in the chat: said by [`take_unsaid`].
+pub fn let_go_unsaid() {
+    if let_go() {
+        UNSAID.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The sentence owed for a hold that ended behind the screen lock, once.
+pub fn take_unsaid() -> Option<&'static str> {
+    UNSAID.swap(false, Ordering::SeqCst).then_some(NOT_SENT)
+}
+
+/// The vault was opened with `secret`: were the held words that very secret, typed in the wrong place, they go nowhere.
+pub fn never_the_password(secret: &str) {
+    let mut held = held();
+    if held.as_ref().is_some_and(|h| h.text.trim() == secret.trim()) {
+        *held = None;
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    #[test]
-    fn only_a_shut_vault_that_holds_the_key_holds_a_question() {
-        for (needs, known, protected, unlocked, want, why) in [
-            (Needs::VaultKey, true, true, false, true, "locked"),
-            (Needs::VaultKey, true, true, true, false, "open"),
-            (Needs::VaultKey, true, false, false, false, "an unprotected vault is never locked"),
-            (Needs::VaultKey, false, true, false, false, "not read yet: nothing is said of it"),
-            (Needs::Nothing, true, true, false, false, "a model at home, or nothing set up"),
-        ] {
-            assert_eq!(holds(needs, known, protected, unlocked), want, "{why}");
-        }
-    }
-
-    /// The first question of an empty chat makes the chat's box, which takes the cursor a tick later: the password went into the
-    /// next field that had it, to be read by anybody (VM 543, 27 December).
-    #[test]
-    fn the_chats_box_never_takes_the_cursor_from_the_card_that_asks_for_a_password() {
-        let lens = include_str!("../../yantrik-ui-slint/ui/components/intent_lens.slint");
-        // The box takes it by itself in two places; the third is a person's press on "type instead".
-        let by_itself: Vec<&str> = lens.lines().filter(|l| l.contains("composer.focus-input();") && l.contains("if (")).collect();
-        assert_eq!(by_itself.len(), 2, "{by_itself:?}");
-        for line in by_itself {
-            assert!(line.contains("!root.password-asked"), "{line}");
-        }
-        assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;"));
-        assert!(include_str!("../../yantrik-ui-slint/ui/desktop.slint").contains("password-asked: root.password-asked;"));
-    }
-
-    /// The number held, as [`hold`] leaves it, without the vault's queue (process-wide) in the test.
-    fn put(sent: &Rc<Cell<u32>>, as_: u32) -> u64 {
-        let number = LAST.fetch_add(1, Ordering::SeqCst) + 1;
-        let sent = sent.clone();
-        SEND.with(|s| *s.borrow_mut() = Some((number, Box::new(move || sent.set(sent.get() * 10 + as_)))));
-        HELD.store(number, Ordering::SeqCst);
-        number
-    }
-
-    #[test]
-    fn a_question_goes_out_once_and_never_after_it_was_let_go() {
-        let _serial = crate::vault_unlock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let sent = Rc::new(Cell::new(0));
-        let first = put(&sent, 1);
-        release(first);
-        release(first);
-        assert_eq!(sent.get(), 1, "once, however often the vault opens");
-
-        let second = put(&sent, 2);
-        assert!(let_go(), "Not now");
-        release(second);
-        assert!(!let_go(), "nothing is held any more");
-        assert_eq!(sent.get(), 1);
-
-        let third = put(&sent, 3);
-        let fourth = put(&sent, 4);
-        release(third);
-        release(fourth);
-        assert_eq!(sent.get(), 14, "the newer question is the one that goes out");
-
-        let fifth = put(&sent, 5);
-        crate::vault_unlock::on_screen_lock();
-        crate::vault_unlock::on_screen_unlock();
-        release(fifth);
-        assert_eq!(sent.get(), 14, "a screen lock ends it: somebody else may unlock");
-    }
-}
+#[path = "held_question_tests.rs"]
+mod tests;
