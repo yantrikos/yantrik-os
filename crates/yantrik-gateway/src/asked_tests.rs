@@ -44,7 +44,7 @@ impl Upstream for Upstairs {
     fn chat(&self, _base_url: &str, _key: Option<&str>, _body: &[u8]) -> Result<Reply, Unreachable> {
         *self.sent.lock().unwrap() += 1;
         let body = json!({"choices": [{"message": {"content": "hello"}}]}).to_string();
-        Ok(Reply { status: 200, content_type: "application/json".into(), retry_after: None, body: Box::new(Cursor::new(body.into_bytes())) })
+        Ok(Reply { status: 200, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(body.into_bytes())) })
     }
 }
 

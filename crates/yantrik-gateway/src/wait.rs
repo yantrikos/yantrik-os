@@ -47,6 +47,7 @@ impl Gateway {
             named += d;
             times += 1;
             call.waited_ms = (named + PAD * times).as_millis() as u64;
+            call.refused();
             tracing::info!(account = %target.account, seconds = d.as_secs(), wait = times, "the provider named a wait on a 429; waiting it out");
             self.upstream.wait(d + PAD);
             if crate::interrupt::cancelled() { return Err(Refusal::new(409, "cancelled", "The call was stopped.")); }
@@ -111,7 +112,7 @@ pub(crate) fn in_our_words(reply: Reply, provider: &str) -> Reply {
         message.push_str(&format!(" It is busy; trying again in {} s is safe.", d.as_secs()));
     }
     let out = serde_json::json!({"error": {"message": message, "type": "rate_limit_error", "code": "upstream_429"}});
-    Reply { status: 429, content_type: "application/json".into(), retry_after: reply.retry_after, body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
+    Reply { status: 429, content_type: "application/json".into(), retry_after: reply.retry_after, observed: Default::default(), body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
 }
 
 #[cfg(test)]

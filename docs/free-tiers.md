@@ -19,6 +19,13 @@ Re-check before trusting any number. Free tiers change often: in 2026 alone GitH
 
 **Model ids to confirm against each provider's `/models` before first use:** Mistral's `mistral-medium-latest`, and the Kilo and OVH ids, were taken from model lists and pages, not from an id table.
 
+## How a minute's tokens come back
+
+A tier's tokens-a-minute row says how they come back (`Refill` in `tiers.rs`). The gateway counts what it sent in the last minute; where the account says what is left in every answer (`x-ratelimit-limit-tokens`, `-remaining-tokens`, `-reset-tokens`), a tier marked `Steady` is waited for by the shorter of that count and the gateway's own, and any other tier by the longer (`crates/yantrik-gateway/src/pace.rs`).
+
+- **Groq: `Steady`.** Measured, not read from its documentation: on 27 December 2026 a free key (8,000 a minute) that had been sent 9,800 in a minute needed about 13 s to have room by its own headers, where waiting for the oldest call to be a minute old took 37 s (#2066). Check it against console.groq.com/docs/rate-limits when that page is read next.
+- **Every other tier, and an account of the person's own: `Fixed`** (nothing comes back before the window ends) until somebody has measured it.
+
 ## Not in the pool, and why
 
 | Provider | Reason |

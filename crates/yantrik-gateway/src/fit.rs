@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::fall::{Cause, Fall};
-use crate::log::{Call, Shrunk};
+use crate::log::{Call, Paced, Shrunk};
 use crate::policy::{Refusal, Target};
 use crate::server::Gateway;
 use crate::upstream::Reply;
@@ -44,6 +44,7 @@ const KEEP_HEAD: usize = 512;
 const MARKER_ROOM: usize = 128;
 
 pub use yantrik_ml::provider::pool::tiers::Room;
+use yantrik_ml::provider::pool::tiers::Refill;
 
 /// The tokens a request's prompt is counted as: its whole body at [`BYTES_PER_TOKEN`]. This is
 /// a guess and never decides alone that a call cannot be sent: a call that still looks too large
@@ -102,7 +103,7 @@ pub(crate) fn too_long(provider: &str) -> Refusal {
 /// error is in its place (the shape of [`crate::wait::in_our_words`]).
 fn too_long_reply(provider: &str) -> Reply {
     let out = serde_json::json!({"error": {"message": too_long_words(provider), "type": "invalid_request_error", "code": "upstream_413"}});
-    Reply { status: 413, content_type: "application/json".into(), retry_after: None, body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
+    Reply { status: 413, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
 }
 
 /// The tokens an account said it counted and its limit, from the words of its 413 (OpenAI-shaped
@@ -258,7 +259,14 @@ impl Gateway {
         self.holds.note_request(&key);
         if let Some(per_minute) = room.per_minute {
             // A call larger than a whole minute never fits one: it is sent, not waited for.
-            let wait = if tokens <= per_minute { self.holds.until_room(&key, tokens, per_minute) } else { Duration::ZERO };
+            let wait = if tokens <= per_minute {
+                let pace = self.holds.pace(&key, tokens, per_minute, room.refill == Refill::Steady);
+                tracing::info!(account = %target.account, wait_ms = pace.wait.as_millis() as u64, left = ?pace.left, decided = pace.decided.as_str(), "a call's wait for room in the minute");
+                call.paced = Some(Paced { decided: pace.decided.as_str().into(), left: pace.left });
+                pace.wait
+            } else {
+                Duration::ZERO
+            };
             if wait > Duration::ZERO && self.sit_out_minute(wait, call) {
                 // After a wait the call is routed again, as every resend is.
                 self.resolve_again(grant, asked, target)?;

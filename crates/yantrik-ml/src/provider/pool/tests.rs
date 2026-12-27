@@ -220,6 +220,7 @@ fn rate_limit_headers_are_read_in_every_shape_providers_use() {
         "x-ratelimit-remaining-requests" => Some("14".to_string()),
         "x-ratelimit-reset-requests" => Some("2m59.56s".to_string()),
         "x-ratelimit-remaining-tokens" => Some("7900".to_string()),
+        "x-ratelimit-limit-tokens" => Some("8000".to_string()),
         "x-ratelimit-reset-tokens" => Some("120ms".to_string()),
         _ => None,
     };
@@ -227,6 +228,7 @@ fn rate_limit_headers_are_read_in_every_shape_providers_use() {
     assert_eq!(o.remaining_requests, Some(14));
     assert!((o.reset_requests.unwrap() - 179.56).abs() < 1e-9);
     assert_eq!(o.remaining_tokens, Some(7_900));
+    assert_eq!(o.limit_tokens, Some(8_000));
     assert!((o.reset_tokens.unwrap() - 0.12).abs() < 1e-9);
     let ovh = |name: &str| match name {
         "ratelimit-remaining" => Some("0".to_string()),
@@ -308,7 +310,7 @@ fn a_turn_is_private_unless_its_caller_says_otherwise() {
 #[test]
 fn a_room_takes_a_request_only_when_its_published_cap_allows() {
     use super::tiers::Room;
-    let groq = Room { per_minute: Some(8_000), context: Some(131_072), requests_per_minute: None };
+    let groq = Room { per_minute: Some(8_000), context: Some(131_072), ..Room::default() };
     assert!(groq.takes(8_000) && !groq.takes(8_001));
     assert!(Room::default().takes(u64::MAX), "an unknown room is never held against a request");
 }

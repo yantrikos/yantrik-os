@@ -21,6 +21,17 @@ pub enum Reset {
     PacificMidnight,
 }
 
+/// How a window's allowance comes back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Refill {
+    /// All at once, when the window ends. Taken for every limit nobody has measured.
+    #[default]
+    Fixed,
+    /// Evenly over the window, from what is left to the limit: what the account's own headers
+    /// (`x-ratelimit-remaining-tokens`, `x-ratelimit-reset-tokens`) count down.
+    Steady,
+}
+
 /// What a limit counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Counts {
@@ -43,27 +54,32 @@ pub struct Limit {
     pub amount: u64,
     pub reset: Reset,
     pub scope: Scope,
+    pub refill: Refill,
 }
 
 const fn rpm(n: u64, scope: Scope) -> Limit {
-    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(60), scope }
+    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(60), scope, refill: Refill::Fixed }
 }
 const fn rph(n: u64, scope: Scope) -> Limit {
-    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(3600), scope }
+    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(3600), scope, refill: Refill::Fixed }
 }
 const fn rpd(n: u64, scope: Scope) -> Limit {
-    Limit { counts: Counts::Requests, amount: n, reset: Reset::UtcMidnight, scope }
+    Limit { counts: Counts::Requests, amount: n, reset: Reset::UtcMidnight, scope, refill: Refill::Fixed }
 }
 /// A year of seconds: the window of a limit that counts per year (OVHcloud's keyless tier).
 pub const YEAR_SECS: u64 = 365 * 24 * 3600;
 const fn rpy(n: u64, scope: Scope) -> Limit {
-    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(YEAR_SECS), scope }
+    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(YEAR_SECS), scope, refill: Refill::Fixed }
 }
 const fn tpm(n: u64, scope: Scope) -> Limit {
-    Limit { counts: Counts::Tokens, amount: n, reset: Reset::Rolling(60), scope }
+    Limit { counts: Counts::Tokens, amount: n, reset: Reset::Rolling(60), scope, refill: Refill::Fixed }
+}
+/// A tokens-a-minute limit that comes back evenly through the minute ([`Refill::Steady`]).
+const fn tpm_steady(n: u64, scope: Scope) -> Limit {
+    Limit { refill: Refill::Steady, ..tpm(n, scope) }
 }
 const fn tpd(n: u64, scope: Scope) -> Limit {
-    Limit { counts: Counts::Tokens, amount: n, reset: Reset::UtcMidnight, scope }
+    Limit { counts: Counts::Tokens, amount: n, reset: Reset::UtcMidnight, scope, refill: Refill::Fixed }
 }
 
 /// How a provider tells what is left.
@@ -125,7 +141,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
             model("qwen/qwen3.8-27b", 131_072, true, true, 2),
             model("openai/gpt-oss-20b", 131_072, true, true, 1),
         ],
-        limits: &[rpm(30, PerModel), rpd(1_000, PerModel), tpm(8_000, PerModel), tpd(200_000, PerModel)],
+        limits: &[rpm(30, PerModel), rpd(1_000, PerModel), tpm_steady(8_000, PerModel), tpd(200_000, PerModel)],
         headers: Headers::OpenAiStyle,
         trains_on_prompts: false,
         may_serve_public: true,
@@ -274,6 +290,12 @@ impl FreeTier {
         self.limits.iter().find(|l| l.counts == Counts::Tokens && l.reset == Reset::Rolling(60)).map(|l| l.amount)
     }
 
+    /// How the tokens a minute come back ([`Refill`]); `Fixed` unless the tier is known to fill
+    /// steadily.
+    pub fn minute_refill(&self) -> Refill {
+        self.limits.iter().find(|l| l.counts == Counts::Tokens && l.reset == Reset::Rolling(60)).map_or(Refill::Fixed, |l| l.refill)
+    }
+
     /// The most requests a minute the tier takes, when it publishes one: the gateway counts the
     /// requests it sent against it, so a minute that is spent is known before the account says so.
     pub fn requests_per_minute(&self) -> Option<u64> {
@@ -302,6 +324,9 @@ pub struct Room {
     pub context: Option<u64>,
     /// Requests a minute (`rpm`), where the tier publishes them.
     pub requests_per_minute: Option<u64>,
+    /// How the tokens a minute come back; `Fixed` for an account that is not a tier known to fill
+    /// steadily.
+    pub refill: Refill,
 }
 
 impl Room {
@@ -342,6 +367,7 @@ impl Room {
             per_minute: tier.and_then(FreeTier::tokens_per_minute),
             context: tier.and_then(|t| t.context_of(model)).map(u64::from).filter(|c| *c > 0),
             requests_per_minute: tier.and_then(FreeTier::requests_per_minute),
+            refill: tier.map_or(Refill::Fixed, FreeTier::minute_refill),
         }
     }
 
