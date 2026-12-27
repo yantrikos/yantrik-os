@@ -5,8 +5,10 @@ an account of 8,000 tokens a minute takes. The Mind now starts the bridge in few
 tools that everyday requests never use stand in groups (`GROUPS`). A group joins the list for the rest of the chat when the
 person's words name the thing, when the Mind called one of its tools, or when it asked with `more_tools`.
 
-This is about what is described, never about what is allowed: a tool that is not on the list can still be called, and the
-desktop judges it as ever. A tool that stands in no group is always shown, so a new one is never hidden by this file.
+This is about what is described, never about what is allowed: a call of a tool that is not on the list still goes to the desktop,
+which judges it as ever. Some providers refuse such a call themselves (Groq: "which was not in request.tools"): then its group
+joins the list and the step is asked again (`refused`). A tool that stands in no group is always shown, so a new one is never
+hidden by this file.
 """
 
 from __future__ import annotations
@@ -28,12 +30,15 @@ GROUPS: Dict[str, Tuple[str, str, Tuple[str, ...]]] = {
               ("new_agent", "send_to_agent", "stop_agent", "read_agent", "hand_off")),
     "workshop": ("a private folder of your own to build in, sealed, without a card for each command", r"\bworkshop\b",
                  ("run_sealed_command", "workshop_request", "workshop_show", "workshop_save")),
-    "reach": ("run_command_with_reach, for a command that needs a hidden place such as ~/.ssh", r"\b(ssh|git push|push (it|this|that) to)\b",
+    "reach": ("run_command_with_reach, for a command that needs a hidden place such as ~/.ssh",
+              r"\b(ssh|git push|push (it|this|that) to)\b|git@|~/\.",
               ("run_command_with_reach",)),
-    "origin": ("where something in memory came from", r"\bhow do you know\b", ("memory_beliefs", "memory_explain")),
+    "origin": ("memory_beliefs and memory_explain, for where something in memory came from",
+               r"\bhow do you know\b|\bwhere did you (get|hear|read) (that|this|it)\b", ("memory_beliefs", "memory_explain")),
 }
 _GROUP_OF = {tool: group for group, (_, _, tools) in GROUPS.items() for tool in tools}
 _BRINGS = {group: re.compile(words, re.I) for group, (_, words, _) in GROUPS.items()}
+_HIDDEN = re.compile(r"\b(%s)\b" % "|".join(sorted(_GROUP_OF, key=len, reverse=True)))
 # This one is always shown, and calling it brings the rest of its group.
 _LEADS = {"web_go": "web"}
 
@@ -61,6 +66,17 @@ class Lean:
         if group:
             self._open.add(group)
 
+    def told(self, words: str) -> None:
+        """What a command answered: the desktop's hint there names the tool that would see a hidden place."""
+        self._open.update(_GROUP_OF[tool] for tool in _HIDDEN.findall(words))
+
+    def refused(self, words: str) -> bool:
+        """A provider's refusal: whether it was of a tool that is not on the list, which is now."""
+        groups = {_GROUP_OF[tool] for tool in _HIDDEN.findall(words)} & set(self._there)
+        new = groups - self._open
+        self._open |= new
+        return bool(new)
+
     def shown(self, schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """`schemas` as this step sends them. The everyday ones stand first and never move, so what a server keeps of them holds."""
         names = {_name(s) for s in schemas}
@@ -72,7 +88,7 @@ class Lean:
     def _more(self) -> Dict[str, Any]:
         what = "; ".join("`%s`: %s" % (g, GROUPS[g][0]) for g in self._there)
         return {"type": "function", "function": {
-            "name": MORE, "description": "Tools of yours that are not on this list. They join it from your next step on. %s." % what,
+            "name": MORE, "description": "Tools of yours that are not on this list, also where a text names one. They join it from your next step on. %s." % what,
             "parameters": {"type": "object", "properties": {"group": {"type": "string", "enum": list(self._there)}}, "required": ["group"]}}}
 
     def more(self, arguments: Optional[Dict[str, Any]]) -> Tuple[str, bool]:

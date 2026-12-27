@@ -1,13 +1,16 @@
 """What the Mind sends with a request (#2058): held to a size, to the bridge's own tools, and to losing none of them."""
 
+import io
 import json
 import os
 import subprocess
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 
 import support  # noqa: F401  (puts the harness library on the path)
+from support import recording_turn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mind"))
 
@@ -115,6 +118,27 @@ class LeanTests(unittest.TestCase):
             text, wrong = chat.more(asked)
             self.assertTrue(wrong and "web" in text, text)
 
+    def test_a_commands_hint_brings_the_tool_it_names_and_the_shells_own_list_brings_none(self):
+        hint = "No such file. That folder is hidden from commands: run_command_with_reach can see it."
+        for tool, there in (("run_command", True), ("os_describe", False)):
+            class Desktop:
+                def call(self, *a):
+                    return hint, False
+            tools = mind_memory.MindTools(Desktop(), lambda c, t: None)
+            tools.call(tool, {})
+            self.assertEqual("run_command_with_reach" in names(tools.shown(self.all)), there, tool)
+
+    def test_a_refusal_counts_once_and_only_for_a_hidden_tool(self):
+        chat = lean.Lean()
+        chat.shown(self.all)
+        said = "attempted to call tool '%s' which was not in request.tools"
+        self.assertFalse(chat.refused(said % "os_act") or chat.refused(said % "made_up") or chat.refused("too many requests"))
+        self.assertTrue(chat.refused(said % "memory_explain"))
+        self.assertFalse(chat.refused(said % "memory_explain"), "it is on the list: asking again would change nothing")
+
+    def test_forget_says_what_is_true(self):
+        self.assertIn("not erased", mind_memory.IN_FEW_WORDS["forget"][0])
+
     def test_a_tool_of_the_bridge_that_nobody_filed_is_shown(self):
         new = {"type": "function", "function": {"name": "os_new", "description": "x", "parameters": {}}}
         self.assertIn("os_new", names(lean.Lean().shown(self.all + [new])))
@@ -140,6 +164,66 @@ class LeanTests(unittest.TestCase):
         self.assertEqual((calls, tools._read), ([], False))
         tools.call("web_text", {})
         self.assertEqual((len(calls), tools._read), (1, True))
+
+
+class StrictProvider:
+    """Groq's way: a model that calls what was not on the list is refused, before the stream or in the middle of it."""
+
+    def __init__(self, tool, in_stream):
+        self.tool, self.in_stream, self.sent = tool, in_stream, []
+
+    def __call__(self, request, timeout=None):
+        body = json.loads(request.data)
+        self.sent.append(names(body.get("tools") or []))
+        if body["messages"][-1]["role"] == "tool":
+            frames = [{"choices": [{"delta": {"content": "I noted it on Tuesday."}, "finish_reason": "stop"}]}]
+        elif self.tool in self.sent[-1]:
+            call = {"index": 0, "id": "c1", "function": {"name": self.tool, "arguments": "{}"}}
+            frames = [{"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}]
+        else:
+            error = {"error": {"message": "Tool call validation failed: attempted to call tool '%s' which was not in request.tools" % self.tool,
+                               "type": "invalid_request_error", "code": "tool_use_failed"}}
+            if not self.in_stream:
+                raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(error).encode()))
+            frames = [error]
+        return io.BytesIO(b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames) + b"data: [DONE]\n\n")
+
+
+class AskedAgain(unittest.TestCase):
+    def ask(self, tool, in_stream, offered):
+        class Config(yantrik_mind.FrontConfig):
+            def reload(self):
+                self.base_url, self.api_key = "http://127.0.0.1:7460/v1", "ygw-" + "0" * 64
+
+        class Tools(mind_memory.MindTools):
+            def as_openai_tools(self):
+                return offered
+        done = []
+
+        class Desktop:
+            def call(self, name, *a):
+                done.append(name)
+                return "fine", False
+        provider = StrictProvider(tool, in_stream)
+        front = yantrik_mind.MindFront(Config("/nowhere"), Tools(Desktop(), lambda c, t: None), log=lambda m: None, opener=provider)
+        turn, recorder = recording_turn("what do you make of it?")
+        try:
+            front.answer(turn)
+        except yantrik_mind.ProviderError as exc:
+            return provider, done, str(exc)
+        return provider, done, ""
+
+    def test_a_refused_hidden_tool_joins_the_list_and_the_step_goes_on(self):
+        offered = bridge_tools() + memory_tools()
+        for in_stream in (False, True):
+            provider, done, error = self.ask("read_agent", in_stream, offered)
+            self.assertEqual((error, done), ("", ["read_agent"]), in_stream)
+            self.assertEqual([("read_agent" in n) for n in provider.sent], [False, True, True], "asked again once, with its group")
+
+    def test_a_tool_there_is_not_ends_as_before(self):
+        provider, done, error = self.ask("made_up", True, bridge_tools())
+        self.assertTrue(error and not done)
+        self.assertLessEqual(len(provider.sent), 2)
 
 
 if __name__ == "__main__":

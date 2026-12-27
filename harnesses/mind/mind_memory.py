@@ -50,7 +50,7 @@ READS = ("recall", "beliefs", "explain", "forget")
 IN_FEW_WORDS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "recall": ("What was noted on other days about the person, their work or a decision.", {"query": "a short question"}),
     "remember": ("Keep one fact, decision or preference for other days.", {"text": "one whole sentence, in their words", "importance": "0 to 1; a decision 0.8"}),
-    "forget": ("Forget one note or belief that they named. Recall it first.", {"kind": "memory or belief", "target": "as the recalled line gives it"}),
+    "forget": ("Forget one note or belief that they named; recall it first. It is not recalled any more, but it is not erased from the disk.", {"kind": "memory or belief", "target": "as the recalled line gives it"}),
 }
 MAX_BODY = 1 << 20
 PROTOCOL_VERSION = "2024-11-05"
@@ -523,6 +523,10 @@ class MindTools:
         """The tools as this step sends them: short, and the rare ones once the chat needs them."""
         return self._lean.shown(schemas)
 
+    def refused(self, words: str) -> bool:
+        """Whether a provider refused a tool only because it was not on the list; it is now."""
+        return self._lean.refused(words)
+
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False) -> None:
         """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
@@ -564,7 +568,10 @@ class MindTools:
             self._read = True
             if self._door is not None:
                 self._door.read = True
-        return self.desktop.call(name, arguments, timeout)
+        text, wrong = self.desktop.call(name, arguments, timeout)
+        if name in ("run_command", "command_status"):
+            self._lean.told(text)
+        return text, wrong
 
     def close(self) -> None:
         self.end_turn()

@@ -24,11 +24,11 @@ BRIEF = {
     "os_describe": ("The state of one app or service and the actions it offers, each with exact name, arguments "
                     "and grade. Describe before acting. Apps: 'shell' (windows, files, opening apps)",
                     {"app": "short app name",
-                     "actions": "Prefix of an action family listed as signatures (`files_`), or one action's "
-                                "whole name, for what it does and its arguments.",
+                     "actions": "Prefix of a family listed as signatures (`files_`), or one action's "
+                                "whole name, for what it does and its arguments, without reading state.",
                      "detail": "For `shell`: a key of its state (`apps`, `catalog`) to read in full."}),
     "os_act": ("Do an action that os_describe lists, with exactly its app, action and argument names; others "
-               "are refused. Open an app: app 'shell', action 'open_app', args {\"name\": \"notes\"}. In the person's own turn it also puts the app in front of them ('show_to_person' is the same act). Returns "
+               "are refused. Open an app: app 'shell', action 'open_app', args {\"name\": \"notes\"}. In the person's own turn that shows it to them ('show_to_person' is the same). Returns "
                "whether it settled and the app's state, so check the effect. Above routine grades the "
                "person's mode decides: `ask` shows them a card and waits (up to ~2 minutes); if they said no, "
                "do not ask again unless they raise it. `auto` and `bypass_all` (Bypass) run it and record it: "
@@ -81,7 +81,7 @@ BRIEF = {
     "run_command": ("Run a bash command line in your own terminal pane, not the person's. Answers when it ends: "
                     "exit code, directory, end of output. The directory carries over, variables do not. If "
                     "still running after wait_seconds it answers with a `job` (command_status, command_input, "
-                    "command_kill). Runs as the person, graded sensitive: `ask` mode shows them a card first. "
+                    "command_kill); you hear of a later end next turn. Runs as the person, graded sensitive: `ask` mode shows them a card first. "
                     "Hidden folders (settings, keys) are not visible (run_command_with_reach); files it changes in visible "
                     "ones, a project's hooks included, can run later as you.",
                     {"command": "one command line", "cwd": "", "wait_seconds": "default 120, max 600"}),
@@ -91,7 +91,7 @@ BRIEF = {
                                {"command": "", "reach": "places, e.g. [\"~/.ssh\"]", "cwd": "",
                                 "wait_seconds": "default 120, max 600"}),
     "run_sealed_command": ("Run a bash command line in your workshop, sealed: no network, only its files, capped "
-                           "CPU, memory and time. No card. For builds and tests; downloads cannot run: tell the "
+                           "CPU, memory and time, as the person's account. No card. For builds and tests; downloads cannot run: tell the "
                            "person and let them decide. Files leave only via workshop_show or workshop_save. "
                            "Answers like run_command.",
                            {"command": "", "workshop": "your workshop folder", "cwd": "inside the workshop",
@@ -112,7 +112,7 @@ BRIEF = {
     "command_input": ("Type exactly these characters into a running command's prompt; end with \\n for "
                       "Return, \\u0003 is Ctrl-C. Graded sensitive.",
                       {"job": "the job id", "text": ""}),
-    "command_kill": ("Stop a running command: SIGTERM to its process group, SIGKILL after 2 seconds.",
+    "command_kill": ("Stop a running command; by force after 2 seconds.",
                      {"job": "the job id"}),
     "new_agent": ("Start another agent on a mind on this desktop with a first prompt, in its own pane, with none "
                   "of your grants. Answers with its id (read_agent, send_to_agent, stop_agent). At most 3 "
