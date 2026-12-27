@@ -79,6 +79,16 @@ class HandedBack(unittest.TestCase):
         self.assertEqual(tools.calls, [("run_command", {"command": LS})])
         self.assertEqual(len(tools.asked), 1)
 
+    def test_the_words_after_the_names_are_free_too(self):
+        cat = "cd ~/stuff && cat draft.txt && head -c 200 photo.ppm"
+        _, tools, said = self.run_it([LS, cat, cat])
+        self.assertEqual([s == free_looks.HANDED_BACK for s in said], [True, True, False])
+        self.assertEqual(([c for _, c in tools.calls], len(tools.asked)), ([{"command": cat}], 1))
+
+    def test_it_ends_after_two_steps(self):
+        _, tools, _ = self.run_it(["ls ~/a", "ls ~/b", "ls ~/c", "ls ~/d"])
+        self.assertEqual([c["command"] for _, c in tools.calls], ["ls ~/c", "ls ~/d"])
+
     def test_all_looks_of_the_step_and_nothing_else_of_it(self):
         _, tools, said = self.run_it([["make test", "ls ~/a", "ls ~/b", "cat ~/c.txt"], "ls ~/b"])
         self.assertEqual([c for _, c in tools.calls], [{"command": "make test"}, {"command": "ls ~/b"}])

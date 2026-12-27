@@ -1,8 +1,9 @@
 """Looking costs the person nothing, a command does (#2028).
 
 Asked to clean up a folder, the Mind ran `ls` six times out of seven, and a card came up each time for what the desktop tells
-without one. Saying so in its instructions did not change that; handing the command back does. That happens in one step of a
-request, and only where the desktop says that it would ask: sent again, the person is asked as always.
+without one. Saying so in its instructions did not change that; handing the command back does. That happens only where the desktop
+says that it would ask, in `STEPS` steps of a request at most (after the names it wants the words, and took `cat` for them), and
+never twice for one command: sent again, the person is asked as always.
 """
 
 from __future__ import annotations
@@ -10,9 +11,10 @@ from __future__ import annotations
 import re
 
 HANDED_BACK = ("not run yet: a command needs their yes first, and looking does not. With os_act: app `shell`, files_list path gives the "
-               "names in a folder (the first 60 and how many more), files_find words, path finds files by name; app `editor`, open path gives the words of a text file and "
-               "leaves it open in their editor, so open only the few you need. Names are often enough to ask what they want. If none of "
-               "these will do, send the same command again and they are asked.")
+               "names in a folder (the first 60 and how many more), files_find words, path finds files by name; app `editor`, open path gives the words of a text file "
+               "(each stays open there as a tab). Names are often enough to ask what they want. If none of these will do, send the same "
+               "command again and they are asked.")
+STEPS = 2
 # What has a free way, and what may stand beside it: `du` or `grep` alone has none.
 _LOOKS = {"ls", "cat", "head", "tail", "find", "tree", "less", "more"}
 _BESIDE = {"cd", "pwd", "echo", "printf", "true", "for", "done", "sort", "du", "wc", "file", "stat", "xxd", "grep"}

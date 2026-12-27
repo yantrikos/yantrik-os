@@ -358,8 +358,11 @@ class PlainLoop(Handler):
         self._called: List[str] = []
         # The next reply is to act: it is asked for without thinking.
         self._act_now = False
-        # Whether the desktop was asked in this turn if a command that only looks would raise a card. It is asked once.
-        self._asked_of_looks = False
+        # In this turn: whether a command that only looks would raise a card (None: the desktop was not asked yet), those that
+        # were handed back for it, and in how many steps.
+        self._looks_ask: Optional[bool] = None
+        self._handed_back: List[str] = []
+        self._look_steps = 0
         # Whether the last reply ended because the model had no room for more of it.
         self._ran_out = False
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
@@ -440,7 +443,8 @@ class PlainLoop(Handler):
 
     def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
-        self._refused = self._act_now = self._stopped_it = self._asked_of_looks = False
+        self._refused = self._act_now = self._stopped_it = False
+        self._looks_ask, self._handed_back, self._look_steps = None, [], 0
         self._copies = 0
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
@@ -651,7 +655,7 @@ class PlainLoop(Handler):
     def _run_tools(self, turn: Turn, calls: List[Dict[str, str]]) -> None:
         messages = self.history
         copied = ran = False
-        looks_free = self._looks_are_free(turn, calls)
+        free = self._free_looks(turn, calls)
         for call in calls:
             try:
                 args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
@@ -681,7 +685,7 @@ class PlainLoop(Handler):
                 turn.tool_start(call["id"], call["name"], "", args, trail=False)
                 turn.tool_end(call["id"], False, "not run: its text was not whole")
                 continue
-            if looks_free and call["name"] == "run_command" and free_looks.only_looks(args.get("command")):
+            if call["name"] == "run_command" and args.get("command") in free:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": free_looks.HANDED_BACK})
                 turn.tool_start(call["id"], call["name"], "", args, trail=False)
                 turn.tool_end(call["id"], False, "not run: looking needs no command")
@@ -703,21 +707,28 @@ class PlainLoop(Handler):
             self._settle(turn, call["id"], text, is_error)
         self._copies = 0 if ran else self._copies + copied
 
-    def _looks_are_free(self, turn: Turn, calls: List[Dict[str, str]]) -> bool:
-        """Is this the first step of the turn with a command that only looks, and would the desktop raise a card for it? Then no
-        such command of this step runs. Not when the desktop cannot say."""
+    def _free_looks(self, turn: Turn, calls: List[Dict[str, str]]) -> List[str]:
+        """The commands of this step that only look, would raise a card, and were not handed back before: they do not run now.
+        None when the desktop cannot say."""
         asks = getattr(self.tools, "asks_first", None)
-        if not self.looks_free or asks is None or self._asked_of_looks or turn.cancelled.is_set():
-            return False
+        if not self.looks_free or asks is None or self._looks_ask is False or self._look_steps >= free_looks.STEPS or turn.cancelled.is_set():
+            return []
+        found: List[str] = []
         for call in calls:
             try:
                 args = json.loads(call["arguments"])
             except (ValueError, RecursionError):
                 continue
-            if call["name"] == "run_command" and isinstance(args, dict) and free_looks.only_looks(args.get("command")):
-                self._asked_of_looks = True
-                return asks("run_command", args) is True
-        return False
+            command = args.get("command") if isinstance(args, dict) and call["name"] == "run_command" else None
+            if free_looks.only_looks(command) and command not in self._handed_back:
+                if self._looks_ask is None:
+                    self._looks_ask = asks("run_command", args) is True
+                    if not self._looks_ask:
+                        return []
+                found.append(command)
+        self._look_steps += bool(found)
+        self._handed_back += found
+        return found
 
     def _holds_a_note(self, args: Dict[str, Any], turn: Turn) -> bool:
         """Is a note of ours for a shortened text in this call, and not one the person wrote in this chat?"""
