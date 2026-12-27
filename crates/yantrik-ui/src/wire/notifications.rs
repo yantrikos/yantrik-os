@@ -313,6 +313,10 @@ fn wire_toasts(ui: &App) {
 
     let weak = ui.as_weak();
     ui.on_toast_action(move |id, action_id| {
+        // As for a click on the toast itself (#203): while the desktop waits for the person its buttons do nothing.
+        if crate::session_lock::is_locked() || weak.upgrade().is_some_and(|ui| crate::control::locked_screen(ui.get_current_screen())) {
+            return;
+        }
         // "Archived Report.pdf · Undo": the desktop's own, never stored (bench::UNDO_TOAST).
         if id.starts_with(crate::bench::UNDO_TOAST) {
             if let Some(ui) = weak.upgrade() {

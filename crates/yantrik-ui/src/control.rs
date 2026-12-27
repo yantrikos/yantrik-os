@@ -97,7 +97,7 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
             _ => crate::turn_source::a_persons_turn_is_running(),
         },
         shown_this_turn: crate::turn_source::shown_this_turn(attached.as_ref()),
-        locked: locked_screen(ui.get_current_screen()),
+        locked: locked_screen(ui.get_current_screen()) || crate::session_lock::is_locked(),
         private: crate::private_mode::is_on(),
         installed: catalogue,
     };
@@ -565,7 +565,7 @@ pub fn publish(
             let Some(ui) = weak.upgrade() else {
                 return View::new("Yantrik — shutting down");
             };
-            let screen = ui.get_current_screen();
+            let screen = crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::is_locked());
 
             // A locked desktop still answers — a caller has to be able to learn that the
             // machine is waiting for its person rather than hung — but about nothing else.
@@ -1214,7 +1214,7 @@ pub fn publish(
         .state_rule(move |action| {
             // Fail closed: a rule that cannot read the screen cannot know the desktop is open.
             let ui = rule_ui()?;
-            match locked_refusal(ui.get_current_screen(), action) {
+            match locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::is_locked()), action) {
                 Some(refusal) => Err(refusal),
                 None => Ok(()),
             }
@@ -3713,7 +3713,7 @@ pub(crate) mod locked_state_tests {
              action crosses it whether its handler remembers to or not (#203)"
         );
         assert!(
-            src.contains("locked_refusal(ui.get_current_screen(), action)"),
+            src.contains("locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::is_locked()), action)"),
             "the installed rule must decide with `locked_refusal` against the screen the shell \
              is showing: the state IS the screen, so there is nothing to fall out of sync"
         );

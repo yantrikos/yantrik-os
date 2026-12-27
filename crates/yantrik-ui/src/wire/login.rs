@@ -69,6 +69,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         tracing::info!(user = %username, "Login successful");
                         fails.store(0, Ordering::Relaxed);
                         ui.set_login_error("".into());
+                        // The person is in: a lock that was up is down, before the desktop is shown (`at_rest::leaves_the_lock`).
+                        crate::session_lock::screen_down();
                         // Navigate to desktop
                         ui.set_current_screen(1);
                         ui.invoke_navigate(1);
