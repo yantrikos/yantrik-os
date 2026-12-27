@@ -523,8 +523,8 @@ class MindTools:
         """The tools as this step sends them: short, and the rare ones once the chat needs them."""
         return self._lean.shown(schemas)
 
-    def refused(self, words: str) -> bool:
-        """Whether a provider refused a tool only because it was not on the list; it is now."""
+    def refused(self, words: str) -> str:
+        """The group to ask for, when a provider refused a tool only because it was not on the list."""
         return self._lean.refused(words)
 
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,

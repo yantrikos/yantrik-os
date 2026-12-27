@@ -6,8 +6,8 @@ tools that everyday requests never use stand in groups (`GROUPS`). A group joins
 person's words name the thing, when the Mind called one of its tools, or when it asked with `more_tools`.
 
 This is about what is described, never about what is allowed: a call of a tool that is not on the list still goes to the desktop,
-which judges it as ever. Some providers refuse such a call themselves (Groq: "which was not in request.tools"): then its group
-joins the list and the step is asked again (`refused`). A tool that stands in no group is always shown, so a new one is never
+which judges it as ever. Some providers refuse such a call themselves (Groq: "which was not in request.tools"): that counts as
+the Mind asking with `more_tools` for the tool's group (`refused`). A tool that stands in no group is always shown, so a new one is never
 hidden by this file.
 """
 
@@ -70,12 +70,12 @@ class Lean:
         """What a command answered: the desktop's hint there names the tool that would see a hidden place."""
         self._open.update(_GROUP_OF[tool] for tool in _HIDDEN.findall(words))
 
-    def refused(self, words: str) -> bool:
-        """A provider's refusal: whether it was of a tool that is not on the list, which is now."""
-        groups = {_GROUP_OF[tool] for tool in _HIDDEN.findall(words)} & set(self._there)
-        new = groups - self._open
-        self._open |= new
-        return bool(new)
+    def refused(self, words: str) -> str:
+        """A provider's refusal: the group to ask for, when it was of a tool that is not on the list."""
+        for tool in _HIDDEN.findall(words):
+            if _GROUP_OF[tool] in self._there and _GROUP_OF[tool] not in self._open:
+                return _GROUP_OF[tool]
+        return ""
 
     def shown(self, schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """`schemas` as this step sends them. The everyday ones stand first and never move, so what a server keeps of them holds."""

@@ -10,7 +10,7 @@ import urllib.error
 from pathlib import Path
 
 import support  # noqa: F401  (puts the harness library on the path)
-from support import recording_turn
+from support import recording_turn, said
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mind"))
 
@@ -131,10 +131,11 @@ class LeanTests(unittest.TestCase):
     def test_a_refusal_counts_once_and_only_for_a_hidden_tool(self):
         chat = lean.Lean()
         chat.shown(self.all)
-        said = "attempted to call tool '%s' which was not in request.tools"
-        self.assertFalse(chat.refused(said % "os_act") or chat.refused(said % "made_up") or chat.refused("too many requests"))
-        self.assertTrue(chat.refused(said % "memory_explain"))
-        self.assertFalse(chat.refused(said % "memory_explain"), "it is on the list: asking again would change nothing")
+        refusal = "attempted to call tool '%s' which was not in request.tools"
+        self.assertFalse(chat.refused(refusal % "os_act") or chat.refused(refusal % "made_up") or chat.refused("too many requests"))
+        self.assertEqual(chat.refused(refusal % "memory_explain"), "origin")
+        chat.more({"group": "origin"})
+        self.assertEqual(chat.refused(refusal % "memory_explain"), "", "it is on the list: asking again would change nothing")
 
     def test_forget_says_what_is_true(self):
         self.assertIn("not erased", mind_memory.IN_FEW_WORDS["forget"][0])
@@ -175,7 +176,8 @@ class StrictProvider:
     def __call__(self, request, timeout=None):
         body = json.loads(request.data)
         self.sent.append(names(body.get("tools") or []))
-        if body["messages"][-1]["role"] == "tool":
+        last = body["messages"][-1]
+        if last["role"] == "tool" and last.get("name") != lean.MORE:
             frames = [{"choices": [{"delta": {"content": "I noted it on Tuesday."}, "finish_reason": "stop"}]}]
         elif self.tool in self.sent[-1]:
             call = {"index": 0, "id": "c1", "function": {"name": self.tool, "arguments": "{}"}}
@@ -185,7 +187,7 @@ class StrictProvider:
                                "type": "invalid_request_error", "code": "tool_use_failed"}}
             if not self.in_stream:
                 raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, io.BytesIO(json.dumps(error).encode()))
-            frames = [error]
+            frames = [{"choices": [{"delta": {"content": "Let me look. "}}]}, error]
         return io.BytesIO(b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames) + b"data: [DONE]\n\n")
 
 
@@ -211,6 +213,7 @@ class AskedAgain(unittest.TestCase):
             front.answer(turn)
         except yantrik_mind.ProviderError as exc:
             return provider, done, str(exc)
+        self.said = said(recorder)
         return provider, done, ""
 
     def test_a_refused_hidden_tool_joins_the_list_and_the_step_goes_on(self):
@@ -219,6 +222,7 @@ class AskedAgain(unittest.TestCase):
             provider, done, error = self.ask("read_agent", in_stream, offered)
             self.assertEqual((error, done), ("", ["read_agent"]), in_stream)
             self.assertEqual([("read_agent" in n) for n in provider.sent], [False, True, True], "asked again once, with its group")
+            self.assertEqual(self.said.count("Let me look."), int(in_stream), "what was said stands once")
 
     def test_a_tool_there_is_not_ends_as_before(self):
         provider, done, error = self.ask("made_up", True, bridge_tools())

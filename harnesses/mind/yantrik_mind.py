@@ -303,21 +303,19 @@ class MindFront(PlainLoop):
 
     def pick(self, step: int, schemas: List[Dict[str, Any]]) -> Tuple[Optional[Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
         shown = getattr(self.tools, "shown", None)
-        self._schemas = schemas
         return None, shown(schemas) if shown is not None else schemas, None
 
-    def _hidden(self, sentence: str) -> bool:
+    def _hidden(self, sentence: str) -> str:
         refused = getattr(self.tools, "refused", None)
-        return refused is not None and refused(sentence)
+        return refused(sentence) if refused is not None else ""
 
     def _stream_that_fits(self, turn: Turn, schemas: List[Dict[str, Any]],
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
-        for _ in range(len(lean.GROUPS)):
-            try:
-                return super()._stream_that_fits(turn, schemas, tool_choice)
-            except HiddenTool:
-                schemas = self.tools.shown(self._schemas)      # its group is on the list now: the step is asked again
-        return super()._stream_that_fits(turn, schemas, tool_choice)
+        try:
+            return super()._stream_that_fits(turn, schemas, tool_choice)
+        except HiddenTool as hidden:
+            # As if it had asked for the group itself: what it said stands, and the next step has the tool.
+            return hidden.said, [{"id": "call_more_%d" % len(self.history), "name": lean.MORE, "arguments": json.dumps({"group": hidden.group})}]
 
     def reset(self) -> None:
         super().reset()
