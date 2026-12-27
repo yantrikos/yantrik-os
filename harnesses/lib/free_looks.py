@@ -1,7 +1,7 @@
 """Looking costs the person nothing, a command does (#2028).
 
 Asked to clean up a folder, the Mind ran `ls` six times out of seven, and a card came up each time for what the desktop tells
-without one. Saying so in its instructions did not change that; handing the command back does. It is handed back once in a
+without one. Saying so in its instructions did not change that; handing the command back does. That happens in one step of a
 request, and only where the desktop says that it would ask: sent again, the person is asked as always.
 """
 
@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import re
 
-HANDED_BACK = ("not run yet: a command needs their yes first, and looking does not. With os_act: app `shell`, files_list path says what a "
-               "folder holds, files_find words, path finds files by name; app `editor`, open path gives the words of a text file. Names are "
-               "often enough to ask what they want. If none of these will do, send the same command again and they are asked.")
-_LOOKS = {"ls", "cat", "head", "tail", "find", "tree", "du", "wc", "file", "stat", "xxd", "less", "more"}
-_BESIDE = {"cd", "pwd", "echo", "printf", "true", "for", "done", "sort"}
+HANDED_BACK = ("not run yet: a command needs their yes first, and looking does not. With os_act: app `shell`, files_list path gives the "
+               "names in a folder (the first 60 and how many more), files_find words, path finds files by name; app `editor`, open path gives the words of a text file and "
+               "leaves it open in their editor, so open only the few you need. Names are often enough to ask what they want. If none of "
+               "these will do, send the same command again and they are asked.")
+# What has a free way, and what may stand beside it: `du` or `grep` alone has none.
+_LOOKS = {"ls", "cat", "head", "tail", "find", "tree", "less", "more"}
+_BESIDE = {"cd", "pwd", "echo", "printf", "true", "for", "done", "sort", "du", "wc", "file", "stat", "xxd", "grep"}
 _HARMLESS = re.compile(r"\d?>\s*/dev/null|\d>&\d")
+_ELSEWHERE = re.compile(r"(?:^|[\s'\"=])/(?!home/)")            # the desktop's own ways stay in the home
 _DOES_MORE = re.compile(r"[<>`]|\$\(|\s-(?:delete|exec|execdir|ok|okdir|fls|fprint\w*)\b")
 
 
@@ -23,7 +26,7 @@ def only_looks(command: object) -> bool:
     if not isinstance(command, str):
         return False
     command = _HARMLESS.sub(" ", command)
-    if _DOES_MORE.search(command):
+    if _DOES_MORE.search(command) or _ELSEWHERE.search(command):
         return False
     first = [re.sub(r"^(?:do|then)\s+", "", part.strip()).split(None, 1)[0] for part in re.split(r"[;&|\n]+", command) if part.strip()]
     return any(w in _LOOKS for w in first) and all(w in _LOOKS or w in _BESIDE for w in first)

@@ -1767,19 +1767,19 @@ class McpTools:
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
         """Read-only command preflight. A missing extension means no."""
-        return self._preflight(name, arguments) is True
+        return self._preflight(name, arguments).get("would_run") is True
 
     def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
-        """The other answer of that preflight: the desktop says it would not run unasked. Silence is not that answer."""
-        return self._preflight(name, arguments) is False
+        """Would the person see a card for it? Neither a refusal nor silence says so."""
+        return self._preflight(name, arguments).get("asks") is True
 
-    def _preflight(self, name: str, arguments: Dict[str, Any]) -> Any:
+    def _preflight(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         try:
             self._ensure()
             result = self._rpc("yantrik/wouldRun", {"name": name, "arguments": arguments}, timeout=10.0)
-            return result.get("would_run") if isinstance(result, dict) else None
+            return result if isinstance(result, dict) else {}
         except McpError:
-            return None
+            return {}
 
     def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
         """Recheck and refuse if a card would be needed. Never retry as tools/call."""

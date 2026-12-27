@@ -52,10 +52,10 @@ class McpToolsTests(unittest.TestCase):
         for answer in (None, {}, {"would_run": 1}, {"would_run": "true"}, {"would_run": True}):
             tools._rpc = lambda *a, **k: answer
             self.assertIs(tools.would_run("run_command", {"command":"pwd"}), isinstance(answer, dict) and answer.get("would_run") is True)
-        # That a card would come up is said, never concluded from silence.
-        for answer in (None, {}, {"would_run": 0}, {"would_run": "false"}, {"would_run": True}, {"would_run": False}):
+        # That a card would come up is said, never concluded from a no.
+        for answer in (None, {}, {"would_run": False}, {"would_run": False, "asks": 1}, {"would_run": True}, {"would_run": False, "asks": True}):
             tools._rpc = lambda *a, **k: answer
-            self.assertIs(tools.asks_first("run_command", {"command": "ls"}), isinstance(answer, dict) and answer.get("would_run") is False)
+            self.assertIs(tools.asks_first("run_command", {"command": "ls"}), isinstance(answer, dict) and answer.get("asks") is True)
 
     def test_the_desktop_publishes_its_tools_with_their_real_schemas(self):
         tools = tools_for()

@@ -151,9 +151,14 @@ pub(crate) fn entry_in(args: &Value) -> Result<(String, String), String> {
     Ok((spelled(parent)?.trim_end_matches('/').to_string(), name.to_string()))
 }
 
+/// How many names an answer holds: a few where a folder was only gone to, most folders whole where its names were asked for
+/// (#2028: a Mind that sees twelve of thirty takes a command for the rest, and the person a card).
+pub(crate) const A_FEW: usize = 12;
+const ASKED_FOR: usize = 60;
+
 /// The folder read back for an answer, checked again on what it is now, links resolved: a folder
 /// swapped for a link since the check on the UI thread would otherwise be read wherever it leads.
-pub(crate) fn read_folder(path: &str, for_mind: bool) -> Result<Value, String> {
+pub(crate) fn read_folder(path: &str, for_mind: bool, most: usize) -> Result<Value, String> {
     if for_mind {
         let home = home();
         let home = std::fs::canonicalize(&home).unwrap_or(home);
@@ -161,7 +166,7 @@ pub(crate) fn read_folder(path: &str, for_mind: bool) -> Result<Value, String> {
             mind::open_verdict(&resolved.to_string_lossy(), &home)?;
         }
     }
-    crate::control_files_create::listing(path, for_mind)
+    crate::control_files_create::listing(path, for_mind, most)
 }
 
 /// Run `work` off the UI thread when the socket allows, and answer with what it returns.
@@ -182,7 +187,7 @@ pub(crate) fn list(args: &Value, on_screen: impl FnOnce() -> String) -> Result<V
     };
     mind::may_open(&path)?;
     let for_mind = who.is_mind();
-    deferred(move || read_folder(&path, for_mind))
+    deferred(move || read_folder(&path, for_mind, ASKED_FOR))
 }
 
 /// Take the Mind's cursor to `path` (when it has one) and say what is there.
@@ -190,7 +195,7 @@ fn go(key: Option<String>, path: String) -> Result<Value, String> {
     spelled(&path)?;
     mind::open_verdict(&path, &home())?;
     deferred(move || {
-        let listing = read_folder(&path, true)?;
+        let listing = read_folder(&path, true, A_FEW)?;
         if let Some(key) = key {
             move_cursor(&key, &path);
         }
@@ -226,7 +231,7 @@ pub(crate) fn act(who: &Caller, action: &str, args: &Value) -> Result<Value, Str
         "files_refresh" => {
             let path = here()?;
             mind::open_verdict(&path, &home())?;
-            deferred(move || read_folder(&path, true))
+            deferred(move || read_folder(&path, true, A_FEW))
         }
         "files_view" => {
             let view = text(args, "view");

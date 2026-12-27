@@ -155,7 +155,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 let for_mind = mind::a_mind_is_calling();
                 let work = move || {
                     // Checked again on what the path is now, links resolved (the person's own is not).
-                    let listing = files_cursor::read_folder(&path, for_mind)?;
+                    let listing = files_cursor::read_folder(&path, for_mind, files_cursor::A_FEW)?;
                     let go = path.clone();
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ensure_files_screen(&ui);
@@ -402,7 +402,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     let surface = surface.action(
         Action::new(
             "files_list",
-            "What a folder holds: how many entries, the first few names (folders end in /). Reads              only; no screen moves. With no `path`, the folder you are in (a Mind's cursor, set by              files_go; the Files screen's folder for the person)",
+            "What a folder holds: how many entries, the first 60 names (folders end in /). Reads              only; no screen moves. With no `path`, the folder you are in (a Mind's cursor, set by              files_go; the Files screen's folder for the person)",
         )
         .risk("safe")
         .arg(Param::text("path").describe("An absolute directory path or ~/…").optional()),

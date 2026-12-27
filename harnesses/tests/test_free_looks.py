@@ -1,5 +1,6 @@
 """Looking costs the person nothing (#2028): a command that only looks is handed back once where it would raise a card."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +13,8 @@ import free_looks  # noqa: E402
 import yantrik_mind  # noqa: E402
 from plain_loop import PlainLoop  # noqa: E402
 from test_diligence import call  # noqa: E402
-from test_mind_round2 import Config, Refusing, Tools, paired, recording_turn, text_frames  # noqa: E402
+from test_mind_front import frame  # noqa: E402
+from test_mind_round2 import Config, DONE, Refusing, Tools, paired, recording_turn, text_frames  # noqa: E402
 
 LS = "ls -la ~/stuff && du -sh ~/stuff"
 
@@ -29,19 +31,27 @@ class Desk(Tools):
         return self.asks
 
 
+def many(commands, step):
+    return [frame({"tool_calls": [{"index": i, "id": "m%d_%d" % (step, i), "type": "function",
+                                   "function": {"name": "run_command", "arguments": json.dumps({"command": c})}}]})
+            for i, c in enumerate(commands)] + [DONE]
+
+
 class OnlyLooks(unittest.TestCase):
     def test_what_only_shows_names_and_contents(self):
         # The first four were sent by the Mind in the runs of 26 December.
         for command in (LS, "ls -la ~/a && find ~/a -type f | head -50",
                         "cd ~/a && ls -la && echo '--- draft.txt ---' && cat draft.txt && file photo.ppm && head -c 200 photo.ppm | xxd | head -5",
                         'cd ~/a && ls -la && for f in a.txt b.txt; do echo "== $f =="; head -c 300 "$f"; echo; done && file photo.ppm',
-                        "ls ~/a 2>/dev/null || true", "cat notes.txt 2>&1", "\nls\n", "find . -name '*.txt'"):
+                        "ls ~/a 2>/dev/null || true", "cat notes.txt 2>&1", "\nls\n", "find . -name '*.txt'", "ls -la /home/maya/a | grep draft"):
             self.assertTrue(free_looks.only_looks(command), command)
 
     def test_what_does_anything_else_runs_as_it_always_did(self):
         for command in ("rm -r ~/a", "ls && rm a", "cat a > b", "cat a >> b", "find . -name x -delete", "find . -exec rm {} ;", "ls $(rm a)",
                         "cat `x`", "python3 a.py", "ls | xargs rm", "sudo ls /root", "cd ~/a", "echo hi", "", "   ", None, 7, ["ls"],
-                        "grep -r plumber ~", "cat <(rm a)", "ls & rm a", "head a | tee b", "sort -o a a", "ls -la; do rm a"):
+                        "grep -r plumber ~", "cat <(rm a)", "ls & rm a", "head a | tee b", "sort -o a a", "ls -la; do rm a",
+                        # and what the free ways cannot show
+                        "cat /proc/meminfo", "ls /etc", "ls ~ /etc", "tail '/var/log/syslog'", "du -sh ~", "file a", "wc -l a"):
             self.assertFalse(free_looks.only_looks(command), command)
 
 
@@ -53,7 +63,8 @@ class HandedBack(unittest.TestCase):
             return "SYS"
 
     def run_it(self, commands, asks=True, kind=None, tools=None):
-        script = [call("run_command", {"command": c}, "c%d" % i) for i, c in enumerate(commands)] + [text_frames("done")]
+        script = [call("run_command", {"command": c}, "c%d" % i) if isinstance(c, str) else many(c, i) for i, c in enumerate(commands)]
+        script.append(text_frames("done"))
         opener, tools = Refusing(script), tools or Desk(asks)
         loop = (kind or self.Free)(Config(), tools, log=lambda m: None, opener=opener)
         loop.answer(recording_turn("Clean up the folder ~/stuff.")[0])
@@ -66,9 +77,15 @@ class HandedBack(unittest.TestCase):
         self.assertEqual(tools.calls, [("run_command", {"command": LS})])
         self.assertEqual(len(tools.asked), 1)
 
+    def test_all_looks_of_the_step_and_nothing_else_of_it(self):
+        _, tools, said = self.run_it([["make test", "ls ~/a", "ls ~/b", "cat ~/c.txt"], "ls ~/b"])
+        self.assertEqual([c for _, c in tools.calls], [{"command": "make test"}, {"command": "ls ~/b"}])
+        self.assertEqual([s == free_looks.HANDED_BACK for s in said], [False, True, True, True, False])
+        self.assertEqual(len(tools.asked), 1, "the desktop is asked once")
+
     def test_not_where_it_runs_without_a_card(self):
-        _, tools, _ = self.run_it([LS], asks=False)
-        self.assertEqual(len(tools.calls), 1)
+        _, tools, _ = self.run_it([LS, LS], asks=False)
+        self.assertEqual((len(tools.calls), len(tools.asked)), (2, 1), "and is not asked again")
 
     def test_not_a_command_that_does_something(self):
         _, tools, _ = self.run_it(["make test"])

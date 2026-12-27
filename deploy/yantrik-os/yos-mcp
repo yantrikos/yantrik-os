@@ -3374,6 +3374,8 @@ def _guard_act(args, wire=None):
     if review:
         # A skipped review must not become a lasting rule refusal in the working chat.
         denied = (StartAnswer("NOT RUN: could not confirm this would run without a card.", True), None, None, None)
+        # A card, and not a refusal or a state nobody could read: those are no reason to look for a way without one (#2028).
+        _CALL.asks = verdict == "ask" and not unreadable and not _CALL.unread and machine is not None
         if (verdict != "run" or unreadable or _CALL.unread or machine is None
                 or wire != "shell" or action not in ("agent_run", "agent_job")):
             return denied
@@ -4444,6 +4446,7 @@ def private_now():
 
 def review_command(tool, args, check):
     """Private RPC for a second look. No model-visible tool, grant or cached answer."""
+    _CALL.asks = False
     if private_now() or not AGENT_TOKEN or not isinstance(args, dict) or tool["name"] not in ("run_command", "command_status"):
         return False, None
     if any(not isinstance(args.get(k), str) or not args[k].strip() for k in tool["inputSchema"].get("required", [])):
@@ -4475,7 +4478,7 @@ def serve_call(msg_id, tool, arguments, method="tools/call"):
     try:
         if method == "yantrik/wouldRun":
             allowed, _ = review_command(tool, arguments, True)
-            reply(msg_id, {"would_run": allowed})
+            reply(msg_id, {"would_run": allowed, **({"asks": True} if _CALL.asks and not allowed else {})})
             return
         if method == "yantrik/callUnasked":
             ok, outcome = review_command(tool, arguments, False)
