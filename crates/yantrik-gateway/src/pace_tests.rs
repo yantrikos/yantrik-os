@@ -298,46 +298,54 @@ impl Accounts for Metered {
 
 /// An account that counts what it is sent in a bucket, says what is left when `headers` is set,
 /// and answers 429 when the bucket is short (or `refuse` is set). A wait moves the clock.
-struct Account {
-    clock: Arc<Manual>,
+pub(crate) struct Account {
+    pub(crate) clock: Arc<Manual>,
     bucket: Mutex<Bucket>,
     headers: bool,
-    refuse: AtomicBool,
-    waits: Mutex<Vec<Duration>>,
+    pub(crate) refuse: AtomicBool,
+    /// Refuse the next call only, naming this many seconds.
+    pub(crate) refuse_once: Mutex<Option<u64>>,
+    pub(crate) waits: Mutex<Vec<Duration>>,
     sent: Mutex<Vec<u64>>,
+    /// Looked at while a wait is waited.
+    pub(crate) watch: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Upstream for Account {
     fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         let tokens = (body.len() as u64).div_ceil(4);
         self.sent.lock().unwrap().push(tokens);
-        let taken = if self.refuse.load(Ordering::SeqCst) { None } else { self.bucket.lock().unwrap().take(self.clock.now(), tokens) };
+        let once = self.refuse_once.lock().unwrap().take();
+        let taken = if once.is_some() || self.refuse.load(Ordering::SeqCst) { None } else { self.bucket.lock().unwrap().take(self.clock.now(), tokens) };
         let (status, text, retry_after) = match &taken {
             Some(_) => (200, json!({"choices": [{"message": {"content": "hello"}}]}), None),
-            None => (429, json!({"error": {"message": "Rate limit reached on tokens per minute (TPM)"}}), Some(s(2))),
+            None => (429, json!({"error": {"message": "Rate limit reached on tokens per minute (TPM)"}}), Some(s(once.unwrap_or(2)))),
         };
         let observed = taken.filter(|_| self.headers).unwrap_or_default();
         Ok(Reply { status, content_type: "application/json".into(), retry_after, observed, body: Box::new(Cursor::new(text.to_string().into_bytes())) })
     }
     fn wait(&self, d: Duration) {
         self.waits.lock().unwrap().push(d);
+        if let Some(watch) = &*self.watch.lock().unwrap() {
+            watch();
+        }
         self.clock.advance(d);
     }
 }
 
-struct Rig {
-    g: Gateway,
-    up: Arc<Account>,
-    clock: Arc<Manual>,
-    pi: String,
+pub(crate) struct Rig {
+    pub(crate) g: Gateway,
+    pub(crate) up: Arc<Account>,
+    pub(crate) clock: Arc<Manual>,
+    pub(crate) pi: String,
 }
 
-fn rig(headers: bool, refill: Refill) -> Rig {
+pub(crate) fn rig(headers: bool, refill: Refill) -> Rig {
     let tokens = Arc::new(Tokens::in_memory());
     let pi = mint().unwrap();
     tokens.register(&pi, Grant { harness: "pi".into(), private_context: false }).unwrap();
     let clock = Arc::new(Manual::default());
-    let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), waits: Mutex::default(), sent: Mutex::default() });
+    let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), refuse_once: Mutex::default(), waits: Mutex::default(), sent: Mutex::default(), watch: Mutex::default() });
     let g = Gateway {
         tokens,
         accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill }),
@@ -353,7 +361,7 @@ fn rig(headers: bool, refill: Refill) -> Rig {
 }
 
 /// A call of about `tokens` tokens: the page it carries is padded to that.
-fn ask(r: &Rig, tokens: u64) -> (u16, Call) {
+pub(crate) fn ask(r: &Rig, tokens: u64) -> (u16, Call) {
     let body = |pad: usize| json!({"model": KEY, "messages": [{"role": "user", "content": "x".repeat(pad)}]});
     let overhead = crate::fit::estimate(&body(0));
     let (status, _) = answer(&r.g, &request("POST", "/v1/chat/completions", Some(&r.pi), body(((tokens - overhead) * 4) as usize)));

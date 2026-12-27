@@ -49,6 +49,8 @@ impl Gateway {
             call.waited_ms = (named + PAD * times).as_millis() as u64;
             call.refused();
             tracing::info!(account = %target.account, seconds = d.as_secs(), wait = times, "the provider named a wait on a 429; waiting it out");
+            // Shown to the person while it lasts; gone when this turn of the loop ends, however.
+            let _shown = self.holds.show_wait(call, &target.provider, d + PAD, crate::waiting::Why::Named);
             self.upstream.wait(d + PAD);
             if crate::interrupt::cancelled() { return Err(Refusal::new(409, "cancelled", "The call was stopped.")); }
             let fresh = self.resolve_again(grant, asked, target)?;
@@ -71,12 +73,13 @@ impl Gateway {
 impl Gateway {
     /// Sit out `d`, a minute's allowance filling ([`crate::fit`]), by the same budget and pad as a
     /// named wait. `false` when it would pass the budget: nothing is waited.
-    pub(crate) fn sit_out_minute(&self, d: Duration, call: &mut Call) -> bool {
+    pub(crate) fn sit_out_minute(&self, d: Duration, per_minute: u64, provider: &str, call: &mut Call) -> bool {
         if d > BUDGET {
             return false;
         }
         call.waited_ms += (d + PAD).as_millis() as u64;
         tracing::info!(seconds = d.as_secs(), "the call would pass this minute's token allowance; waiting for the window");
+        let _shown = self.holds.show_wait(call, provider, d + PAD, crate::waiting::Why::Minute(per_minute));
         self.upstream.wait(d + PAD);
         !crate::interrupt::cancelled()
     }

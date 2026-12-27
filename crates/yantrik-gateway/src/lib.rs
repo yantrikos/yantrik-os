@@ -70,6 +70,7 @@ pub mod refused_store;
 mod resend;
 mod thinking;
 mod wait;
+pub mod waiting;
 
 #[cfg(test)]
 mod asked_tests;
@@ -107,6 +108,8 @@ mod switch_tests;
 mod tests;
 #[cfg(test)]
 mod wait_tests;
+#[cfg(test)]
+mod waiting_tests;
 
 /// The gateway's port, fixed and documented (docs/harness.md, "Yantrik models"): harness configs
 /// name it, and the Mind's kernel table opens exactly it (deploy/yantrik-os/yantrik-update,

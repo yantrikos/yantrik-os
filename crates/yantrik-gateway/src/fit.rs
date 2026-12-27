@@ -267,7 +267,7 @@ impl Gateway {
             } else {
                 Duration::ZERO
             };
-            if wait > Duration::ZERO && self.sit_out_minute(wait, call) {
+            if wait > Duration::ZERO && self.sit_out_minute(wait, per_minute, &target.provider, call) {
                 // After a wait the call is routed again, as every resend is.
                 self.resolve_again(grant, asked, target)?;
             }
