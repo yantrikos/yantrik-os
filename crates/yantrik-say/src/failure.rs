@@ -44,6 +44,7 @@ pub fn plain(step: &Step, raw: &str) -> String {
         ("shell", "set_volume") => "The volume did not change.".into(),
         ("shell", "set_mute") => "The sound did not change.".into(),
         ("shell", "lock") => "The screen did not lock.".into(),
+        ("shell", "show_desktop") => "Not every window could be put away.".into(),
         ("shell", "open_app") if has(&["cannot be opened"]) => format!("{} cannot be opened on this machine.", app()),
         ("shell", "open_app") if has(&["did not start"]) => format!("{} did not start.", app()),
         ("shell", "open_app") if has(&["did not come up"]) => format!("{} did not open on the screen.", app()),
@@ -82,6 +83,7 @@ mod tests {
             (step("shell", "set_volume", json!({"level": 30})), "the volume did not change: 30% was asked for and the output stayed at 55%. This machine may have no working sound output", "This machine has no working sound to change."),
             (step("shell", "set_mute", json!({"muted": true})), "wpctl could not be run", "The sound system did not answer."),
             (step("shell", "lock", json!({})), "the desktop did not answer in time", "The desktop did not answer in time."),
+            (step("shell", "show_desktop", json!({})), "a window stayed: Terminal", "Not every window could be put away."),
             (step("shell", "open_app", json!({"name": "files"})), "Files cannot be opened on this machine", "Files cannot be opened on this machine."),
             (step("shell", "open_app", json!({"name": "music"})), "Music did not come up on the screen", "Music did not open on the screen."),
             (step("shell", "open_app", json!({"name": "notes"})), "`open_app` was not run: an approval card is waiting for the person at this machine", "Something is waiting for your answer first. Answer it, then say that again."),
@@ -115,7 +117,7 @@ mod tests {
             "the app did not accept it",
             "wpctl could not be run",
         ];
-        for (app, action) in [("shell", "set_volume"), ("shell", "set_mute"), ("shell", "set_brightness"), ("shell", "lock"), ("shell", "open_app"), ("shell", "set_do_not_disturb"), ("shell", "set_dark_style"), ("notes", "open_note"), ("notes", "append"), ("notes", "take_back_line"), ("notes", "new_note"), ("notes", "take_back_note"), ("files", "go"), ("x", "y")] {
+        for (app, action) in [("shell", "set_volume"), ("shell", "set_mute"), ("shell", "set_brightness"), ("shell", "lock"), ("shell", "show_desktop"), ("shell", "open_app"), ("shell", "set_do_not_disturb"), ("shell", "set_dark_style"), ("notes", "open_note"), ("notes", "append"), ("notes", "take_back_line"), ("notes", "new_note"), ("notes", "take_back_note"), ("files", "go"), ("x", "y")] {
             for raw in raws {
                 let said = plain(&step(app, action, json!({"name": "notes"})), raw);
                 for bad in ['`', '_', ':', '{', '('] {

@@ -269,6 +269,69 @@ and no session rule covers it. Calendar's `delete_event` is `sensitive` and says
 rule reached the dispatch, `yos act` ran it in auto with nobody asked while the MCP bridge and the
 shell would have asked.
 
+**A mind may correct what it made in this chat (#2031).** In Ask me first every change asks, with one
+exception: an action on the short list `make_list::CORRECTIONS` (today `calendar.update_own_event`)
+runs without a card when **all** of this holds, and anything unknown is a card as before.
+
+1. Its app publishes the take-back for it (`take_backs` in `describe`: `take_back_correction`).
+2. The thing was made by this very agent in this chat: the app's own record (`own_record.rs`, the
+   creator the store kept and the maker the app kept), against the agent the shell verified, **and**
+   the chat is the same. The person's chat with a mind is always `<mind>:main`, and + does not change
+   that id: it begins a new taint scope. So when the app tells the shell it made something
+   (`record_made`), the shell keeps the taint scope of the maker's chat beside the thing's id
+   (`own_chats.json`, over a restart too), and a correction asks for the same scope now
+   (`make_list::own_for`). No scope known, then or now (a sub-agent, a gateway, a program), is a card.
+3. Nobody has changed it since: the app keeps a stamp of the event as the agent last left it, and
+   a change by the person, a sync or another program moves it.
+4. It happens in a turn the person opened and that is still open (`turn_now::persons_turn_open_for`).
+5. The conversation has read nothing private outside Calendar, and the call is not marked tainted.
+   What Calendar's own actions leave (`make_list::OWN_APP`, mirrored by the bridge) does not count
+   for this condition: a mind that adds an event and looks at the day to check itself does not spoil
+   "sorry, 16:30". A correction lets nothing leave the machine (6), so a private read is no danger by
+   itself; every other mark counts because it is the only trace there is of text from outside (a
+   mail, a screen, a command's output) that could steer it. The marks stay in the scope for
+   everything else the taint rule decides.
+6. It stays inside the thing: no remote copy, nobody on it, not a series.
+
+The app publishes how each event it holds for an agent stands in its `state` (`own_events`: `id`,
+`maker`, `untouched`, `inside`), from the events it already holds and without a call to the service;
+what it does not hold is left out, and so is an event that was corrected ten times, and that is a
+card. The shell weighs it against the agent it
+verified (`make_list::own_for`) and `Modes::decide` applies `make_list::corrects_unasked`. The bridge
+does not decide this one: with a correction it asks the shell, as it does for a run that rests on a
+session rule, tells it when the conversation has read anything besides those marks, and runs it only
+on the shell's `not_needed`. Both deciders are held to `deploy/yantrik-os/own-vectors.json`.
+
+When the app's own facts say no (the event was changed since, it is older than this version's
+record, another agent or another chat made it, it reaches outside the calendar), the shell does not
+raise a card whose Allow the app would refuse: it refuses at once, in a sentence that names
+`update_event` with the same arguments (`make_list::refused_before_card`), which asks as it always
+did, and the bridge hands that sentence to the mind as it is (it begins `OWN: `, as `REACH:` does).
+In Auto and Bypass, where `update_event` runs without a card, the sentence says so; so the
+correction is refused there as well, which is a change from before. What the shell cannot tell
+(an event the app did not publish, a scope it cannot read) and what it alone holds (the turn, the
+taint) stay a card. Every delete, every send, `update_event`, plan mode and the machine's limit stay
+as they were.
+
+The app checks 2, 3 and 6 again when it runs the action, against the store, under one lock held
+from its first read to its stamp: it reads the event, checks the stamp, reads it again, writes, and
+compares what the store holds with the event as it was checked plus the write that was sent (all of
+its fields, not only the ones asked for) before the event gets its new stamp. Every other write of the
+app (`update_event`, a make, a delete, a take-back) takes the same lock. A change of the person's that lands in between is theirs: the correction is refused,
+or the event is left unstamped (which is "touched") and no receipt is kept. The same holds for two
+corrections at once and for Take back. The service has no compare-and-set, so a change that lands
+between the second read and the write itself is found only by the comparison afterwards.
+
+Each correction answers with an `object` of kind `correction` and a `take_back` (`take_back_correction`,
+`shell_only`), so it has a receipt of its own ("Moved from 15:00 to 16:30 — “Dentist”") with Take back.
+The sentence quotes what stood there (shortened, its own quote marks made plain) and ends with the
+title, so that no title can tell another story. Taking it back puts back what that correction
+changed, and the record keeps no more than that, only while the event is
+still exactly as that correction left it; otherwise it says why not. Two corrections in a row are
+undone latest first. The take-back of the make (`take_back_event`) stays as it is. The chat a make was made in is
+recorded only while a turn the person opened is still open for its maker, and what the bridge answers
+a mind for a make or a correction is the action's own result, without the app's state line.
+
 The check is the app's own dispatch, the same on every door — the MCP bridge, `yos act`, the
 companion, and a raw JSON-RPC client on the socket all meet it. Above the machine's ceiling
 (`tool_permission` in `settings.yaml`) nothing runs:

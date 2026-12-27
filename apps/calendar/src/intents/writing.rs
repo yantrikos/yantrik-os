@@ -132,6 +132,21 @@ pub fn table(table: &mut Intents<Calendar>) {
     ));
     table.add(explicit(
         Intent::new(
+            // The shell's alone, like `take_back_event`: the take-back the receipt of a correction names (#2031). It puts
+            // back what `update_own_event` changed, only while the event is exactly as that correction left it.
+            Action::new("take_back_correction", "Put back what one correction of an event a helper made had changed, by the correction's id").kind(ActionKind::Change)
+                .shell_only()
+                .arg(Param::text("id").describe("The correction's id, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `update_own_event` answered with, which only this app can make")),
+            |a| {
+                let text = |k: &str| a.raw()[k].as_str().unwrap_or_default().trim().to_string();
+                Ok(Command::TakeBackCorrection { id: text("id"), key: text("key") })
+            },
+        )
+        .reply(answer),
+    ));
+    table.add(explicit(
+        Intent::new(
             // Graded `sensitive` (#332), by `docs/sdk/grades.md`'s rule to grade an action by the
             // worst its arguments allow: the `id` names any event in the store — the person's
             // own, a Google-synced one, another caller's — so this door can rewrite an
@@ -153,9 +168,12 @@ pub fn table(table: &mut Intents<Calendar>) {
             // Graded `standard`, and the only events it can reach are the ones the store records
             // as created by this very caller — the rule in `ownership`, the same comparison
             // `delete_own_event` keys off, with both sides established by the machine and nothing
-            // the request says consulted (#332, on #201's door). An unattended harness can move
-            // the events it made without a person being asked; everything else is refused here
-            // in a sentence that points at `update_event` above, where the person sees the card.
+            // the request says consulted (#332, on #201's door). In Ask me first it asks, as every
+            // change has since #1576, unless it is a correction an agent makes of what it made
+            // itself in this chat (#2031): made by that agent, untouched since, inside this
+            // calendar (`own_record`). Then it runs without a card and leaves a receipt with a
+            // take-back. An agent's event that is not so is refused here in a sentence that names
+            // `update_event` above, where the person sees the card; a program's keeps #332's rule.
             update_door_args(Action::new(
                 "update_own_event",
                 "Move or rename an event this caller created itself. Anything else is \

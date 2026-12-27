@@ -182,6 +182,7 @@ mod tests {
             "ensure_files_screen(",
             "invoke_launch_app(",
             "show_desktop::press(",
+            "show_desktop::put_away(",
             "invoke_switch_window(",
             "invoke_navigate(",
             "set_lens_open(true",

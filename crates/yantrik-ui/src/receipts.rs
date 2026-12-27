@@ -212,6 +212,9 @@ fn take_back_for(app: &str, action: &str, object: &Object, key: &str) -> Option<
         // Notes moves it to the Trash, only while it still says what Y wrote; Email discards the draft, never a sent one (#1554).
         ("notes", "new_note", "note") => ("take_back_note", "trashed"),
         ("email", "compose", "draft") => ("take_back_draft", "discarded"),
+        // An own correction (#2031) is its own object, so each one has a receipt: Calendar puts the earlier values back, only
+        // while the event is exactly as that correction left it.
+        ("calendar", "update_own_event", "correction") => ("take_back_correction", "restored"),
         _ => return None,
     };
     let key = Some(key).filter(|k| !k.is_empty() && k.len() <= 128 && k.chars().all(|c| c.is_ascii_hexdigit()))?;

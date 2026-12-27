@@ -817,6 +817,9 @@ fn an_offer_at_the_end_does_not_hold_the_next_command() {
         ("The recipe turns the sound down to 30 at ten. Does that look right?", "volume 40"),
         ("At night it goes quiet: no notifications after ten. Want me to save that?", "do not disturb on"),
         ("It switches to the dark theme at 20:00. Is that right?", "light mode"),
+        // Another device's sound.
+        ("Want me to turn the TV down?", "turn the sound down to 25"),
+        ("The kitchen speaker is at 60. Should I lower it?", "turn the sound down to 25"),
     ] {
         assert!(!command(minds, said), "{minds} / {said}");
     }

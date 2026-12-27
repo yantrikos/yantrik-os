@@ -116,7 +116,7 @@ pub fn view(m: &Model) -> View {
     let overlaps: Vec<Value> =
         ledger.overlaps.iter().map(|c| json!({ "a": c.a, "b": c.b, "minutes": c.minutes })).collect();
 
-    let out = View::new(summary)
+    let mut out = View::new(summary)
         .with("month", month)
         .with("year", m.year)
         .with("month_number", m.month as i64)
@@ -144,6 +144,13 @@ pub fn view(m: &Model) -> View {
         // caller that expected to own something and sees `false` can tell whether the event has
         // no record or the record names somebody else — and how it itself was recorded.
         .with("you", me.clone().unwrap_or_else(|| UNIDENTIFIED.to_string()));
+
+    // How what agents made through this app stands (#2031), for the shell's decision on a correction. Only when there is any,
+    // from the events in hand and no call to the service, and never more than `own_record::PUBLISHED`.
+    let own = m.machine.own.published(events);
+    if !own.is_empty() {
+        out = out.with("own_events", Value::Array(own));
+    }
 
     match m.view {
         ViewMode::Week => {

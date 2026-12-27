@@ -536,19 +536,17 @@ fn iso(dt: &chrono::NaiveDateTime) -> String {
 }
 
 /// Who the machine establishes is asking, in the one spelling every surface agrees on (#201):
-/// `agent <mind>:<conversation>` where the call carried an agent token whose reach the shell
-/// knows, else the program the kernel's peer credentials lead to, else nothing.
+/// `agent <mind>:<conversation>` where the call carried an agent token the shell knows (a role or
+/// not), else the program the kernel's peer credentials lead to, else nothing.
 ///
 /// The Calendar app's window records creators the same way, from the same two sources, so an
 /// event made through either door carries the record `delete_own_event` reads back. A token the
-/// reach file does not know is no agent — that falls through to the program rather than
-/// refusing twice — and nothing is invented when the machine cannot tell: an event with no
-/// creator is one nobody may delete unasked.
+/// shell does not know, or does not answer for in time, names nobody (never its program: a mind
+/// would then own what every other run of that program made), and nothing is invented when the
+/// machine cannot tell: an event with no creator is one nobody may delete unasked.
 fn requester() -> Option<String> {
     if let Some(token) = agent_token() {
-        if let Ok(Some(reach)) = reach::reach_of(&token) {
-            return Some(yantrik_ipc_transport::identity::Identity::agent(reach.agent).render());
-        }
+        return reach::identity_of(&token);
     }
     let who = caller()?;
     let name = peer_identity::resolve(Some(who.pid)).name();
@@ -616,8 +614,8 @@ impl BurstGate {
     }
 }
 
-/// Whose column of the burst cap this call writes to: the agent a token the reach file knows
-/// belongs to, else the user the kernel's peer credentials report, else one shared column — an
+/// Whose column of the burst cap this call writes to: the mind a token the shell knows
+/// belongs to (one column for all its conversations), else the user the kernel's peer credentials report, else one shared column — an
 /// in-process call has neither, and a caller the machine cannot place is exactly the one that
 /// should share a cap rather than get a column of its own.
 ///
@@ -626,8 +624,9 @@ impl BurstGate {
 /// straight past the cap. The same belief `requester()` uses decides the column here.
 fn burst_key() -> String {
     if let Some(token) = agent_token() {
-        if let Ok(Some(reach)) = reach::reach_of(&token) {
-            return yantrik_ipc_transport::identity::Identity::agent(reach.agent).render();
+        // One column for a mind, however many conversations it has.
+        if let Some(agent) = reach::identity_of(&token) {
+            return agent.split(':').next().unwrap_or_default().to_string();
         }
     }
     match caller() {

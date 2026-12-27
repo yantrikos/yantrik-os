@@ -15,6 +15,7 @@ fn ev(id: &str, title: &str, start: &str, end: &str) -> CalEvent {
         is_all_day: false,
         creator: None,
         place: None,
+        stamp: String::new(),
     }
 }
 

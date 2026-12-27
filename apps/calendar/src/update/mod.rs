@@ -57,7 +57,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
 fn starts_a_write(command: &Command) -> bool {
     matches!(
         command,
-        Command::SaveForm { .. } | Command::Add(_) | Command::DeleteRow(_) | Command::Delete { .. } | Command::TakeBack { .. } | Command::Update { .. }
+        Command::SaveForm { .. } | Command::Add(_) | Command::DeleteRow(_) | Command::Delete { .. } | Command::TakeBack { .. } | Command::TakeBackCorrection { .. } | Command::Update { .. }
     )
 }
 
@@ -106,7 +106,7 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
         | Command::Add(_)
         | Command::Saved(_) => form::update(m, command, fx),
         Command::DeleteRow(_) | Command::Delete { .. } | Command::TakeBack { .. } | Command::Removed(_) => remove::update(m, command, fx),
-        Command::Update { .. } | Command::Moved(_) => change::update(m, command, fx),
+        Command::Update { .. } | Command::TakeBackCorrection { .. } | Command::Moved(_) => change::update(m, command, fx),
         Command::Kept(kept) => {
             // The caller gets the rule, with the ids and the other door; the person gets which
             // event, that it is untouched, and who asked.
@@ -116,6 +116,7 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
             Ok(())
         }
         Command::Gone(id) => {
+            m.machine.own.forget(&id);
             fx.changed(NOTHING);
             crate::answers::settle(m, fx, serde_json::json!({ "gone": true, "id": id }));
             Ok(())

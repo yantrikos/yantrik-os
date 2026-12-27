@@ -163,7 +163,14 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // rule answers it, which `may_offer_session_rule` offers for it.
         let runs_anything = approvals::open_ended(&published_purpose)
             || approvals::open_ended(&purpose);
-        let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs.take_backs), kind: take_backs.kind };
+        // A listed make or a listed correction whose app publishes the take-back; `own` is filled in below, once the asker is known.
+        let mut declared = crate::mind_mode::Declared {
+            cannot_be_undone,
+            open_ended: runs_anything,
+            take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs.take_backs) || yantrik_ipc_transport::make_list::correction_backed(&app, &action, &take_backs.take_backs),
+            kind: take_backs.kind,
+            own: yantrik_ipc_transport::make_list::Own::NOTHING,
+        };
         // What the phone is shown of it: the app's own sentence, never the caller's, since
         // a mind could describe a deletion as tidying (security review, 29 Sep 2026).
         let published_summary = approvals::summary_of(&published_purpose);
@@ -188,6 +195,24 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // Session rules are the agent's own: the verified agent of the caller, from the
         // token and the kernel, never from anything the request says (#1687).
         let asking_agent = who_is_asking(&requester).agent;
+        // An own correction (#2031): the facts the machine holds, never the request's. The app's word on the thing (made by this
+        // agent, untouched, inside), the chat it was made in against the one the caller is in now, the turn the person opened, and a
+        // conversation that has read nothing private besides the marks of its own make and corrections. The app checks the first
+        // three again when it runs the action.
+        if yantrik_ipc_transport::make_list::is_correction(&app, &action) && !asking_agent.is_empty() {
+            let tainted = args.get("tainted").and_then(serde_json::Value::as_bool).unwrap_or(false) || crate::control_taint_scope::caller_has_read_beyond_own();
+            let who = yantrik_ipc_transport::identity::Identity::agent(asking_agent.clone()).render();
+            let (made_in, now_in) = (crate::control_taint_scope::made_in(parsed["id"].as_str().unwrap_or_default()), crate::control_taint_scope::callers_scope_id());
+            let scopes = made_in.as_deref().zip(now_in.as_deref());
+            // What the app says no to is refused here, before any card whose Allow the app would refuse (plan mode has its own refusal).
+            let mode = crate::mind_mode::current();
+            if mode != crate::mind_mode::Mode::Plan {
+                if let Some(why) = yantrik_ipc_transport::make_list::refused_before_card(&app, &action, &parsed, &take_backs, &who, scopes, mode == crate::mind_mode::Mode::Ask) {
+                    return Err(why);
+                }
+            }
+            declared.own = yantrik_ipc_transport::make_list::own_for(&take_backs, parsed["id"].as_str().unwrap_or_default(), &who, scopes, crate::turn_now::persons_turn_open_for(&asking_agent), !tainted);
+        }
         let table = match crate::mind_mode::decide(&asking_agent, &grade, &app, &action, declared) {
             refused @ crate::mind_mode::Decision::Refuse { .. } => refused,
             _ if held_from_phone && crate::mind_mode::current().as_str() == "plan" => {

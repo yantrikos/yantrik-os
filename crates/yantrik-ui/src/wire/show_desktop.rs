@@ -55,51 +55,10 @@ thread_local! {
 /// moves and what the first press put away is still remembered, so the press after the card is
 /// answered brings it back.
 pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Result<serde_json::Value, String> {
-    let open: Vec<String> = crate::windows::shell_windows()
-        .into_iter()
-        .map(|w| w.title)
-        .filter(|t| !t.is_empty() && t != crate::windows::SHELL_WINDOW_TITLE)
-        .collect();
+    let open = open_windows();
     let last = LAST.with(|l| l.borrow().clone());
     match decide(&open, last.as_ref()) {
-        Press::Show(titles) => {
-            let (mut minimised, mut refused) = (Vec::new(), Vec::new());
-            // Tell the stack first that these are being put away, so the focus labwc hands to the
-            // shell between two of them is not read as "the front window went: bring the next one
-            // up" (a late activation would un-minimise a window just minimised) (#1653).
-            let by_title: Vec<(String, u64)> =
-                titles.iter().filter_map(|t| crate::window_stack_live::app_id_of_title(t).map(|id| (t.clone(), id))).collect();
-            let ids: Vec<u64> = by_title.iter().map(|(_, id)| *id).collect();
-            crate::window_stack_live::all_put_away(&ids);
-            for title in titles {
-                match crate::windows::minimise(&title) {
-                    Ok(()) => minimised.push(title),
-                    Err(why) => {
-                        tracing::warn!(window = %title, %why, "Show desktop could not put a window away");
-                        refused.push(title);
-                    }
-                }
-            }
-            // The ones the compositor refused are not put away after all (#1653).
-            let refused_ids: Vec<u64> = refused.iter().filter_map(|t| by_title.iter().find(|(b, _)| b == t).map(|(_, id)| *id)).collect();
-            crate::window_stack_live::not_put_away(&refused_ids);
-            ui.set_app_grid_open(false);
-            if ui.get_current_screen() != 1 {
-                ui.set_current_screen(1);
-                ui.invoke_navigate(1);
-            }
-            // The desktop is part of the shell's own window; with nothing left in front of it,
-            // it still has to be asked forward, or a window the compositor would not minimise
-            // stays over it.
-            let raised = crate::windows::raise_shell().is_ok();
-            LAST.with(|l| *l.borrow_mut() = Some(Shown { minimised: minimised.clone(), open }));
-            Ok(serde_json::json!({
-                "did": "show_desktop",
-                "minimised": minimised,
-                "could_not_minimise": refused,
-                "raised": raised,
-            }))
-        }
+        Press::Show(titles) => Ok(show(ui, titles, open)),
         Press::Restore(titles) => {
             may_restore()?;
             // From the bottom of the stack to the top, so each `present` leaves the one that was in
@@ -110,6 +69,60 @@ pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Resu
             Ok(serde_json::json!({"did": "restore_windows", "restored": restored}))
         }
     }
+}
+
+/// Every window away, whatever the last press did: for the person's own words "show the desktop", where a second time means the
+/// same again and not the way back.
+pub fn put_away(ui: &App) -> serde_json::Value {
+    let open = open_windows();
+    show(ui, open.clone(), open)
+}
+
+fn open_windows() -> Vec<String> {
+    crate::windows::shell_windows()
+        .into_iter()
+        .map(|w| w.title)
+        .filter(|t| !t.is_empty() && t != crate::windows::SHELL_WINDOW_TITLE)
+        .collect()
+}
+
+fn show(ui: &App, titles: Vec<String>, open: Vec<String>) -> serde_json::Value {
+    let (mut minimised, mut refused) = (Vec::new(), Vec::new());
+    // Tell the stack first that these are being put away, so the focus labwc hands to the
+    // shell between two of them is not read as "the front window went: bring the next one
+    // up" (a late activation would un-minimise a window just minimised) (#1653).
+    let by_title: Vec<(String, u64)> =
+        titles.iter().filter_map(|t| crate::window_stack_live::app_id_of_title(t).map(|id| (t.clone(), id))).collect();
+    let ids: Vec<u64> = by_title.iter().map(|(_, id)| *id).collect();
+    crate::window_stack_live::all_put_away(&ids);
+    for title in titles {
+        match crate::windows::minimise(&title) {
+            Ok(()) => minimised.push(title),
+            Err(why) => {
+                tracing::warn!(window = %title, %why, "Show desktop could not put a window away");
+                refused.push(title);
+            }
+        }
+    }
+    // The ones the compositor refused are not put away after all (#1653).
+    let refused_ids: Vec<u64> = refused.iter().filter_map(|t| by_title.iter().find(|(b, _)| b == t).map(|(_, id)| *id)).collect();
+    crate::window_stack_live::not_put_away(&refused_ids);
+    ui.set_app_grid_open(false);
+    if ui.get_current_screen() != 1 {
+        ui.set_current_screen(1);
+        ui.invoke_navigate(1);
+    }
+    // The desktop is part of the shell's own window; with nothing left in front of it,
+    // it still has to be asked forward, or a window the compositor would not minimise
+    // stays over it.
+    let raised = crate::windows::raise_shell().is_ok();
+    LAST.with(|l| *l.borrow_mut() = Some(Shown { minimised: minimised.clone(), open }));
+    serde_json::json!({
+        "did": "show_desktop",
+        "minimised": minimised,
+        "could_not_minimise": refused,
+        "raised": raised,
+    })
 }
 
 pub fn wire(ui: &App) {

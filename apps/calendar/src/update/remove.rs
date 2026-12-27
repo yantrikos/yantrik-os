@@ -39,8 +39,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             m.removing.push(event.id.clone());
             let named = format!("“{}”", event.title);
             let api = m.machine.api.clone();
+            let record = m.machine.own.clone();
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Remove(Some(event.id.clone()))), move |_| {
+                let _one = record.exclusive();
                 let result = work::delete_through(api.as_ref(), &event.id);
                 Command::Removed(Box::new(Removed { id: event.id, named, result }))
             });
@@ -51,8 +53,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             // asks: `delete_event` reaches any event, and the person sees a card for it.
             let me = if own { m.machine.who.identify(&caller) } else { None };
             let api = m.machine.api.clone();
+            let record = m.machine.own.clone();
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Remove(None)), move |_| {
+                let _one = record.exclusive();
                 let (id, named) = match work::named_event(api.as_ref(), &ask) {
                     Ok(found) => found,
                     Err(e) => return Command::Declined(e),
@@ -89,8 +93,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 return Ok(());
             }
             let api = m.machine.api.clone();
+            let record = m.machine.own.clone();
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Remove(None)), move |_| {
+                let _one = record.exclusive();
                 let event = match calls::get(api.as_ref(), &id) {
                     Ok(event) => event,
                     // Told apart from a service that did not answer: only a store that says it has no such event.
@@ -113,6 +119,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 // Answered here, in the command that carries this delete's own result: a trash
                 // press landing beside a Mind's delete answers nobody (`answers.rs`).
                 Ok(title) => {
+                    m.machine.own.forget(&id);
                     m.notice.say("");
                     answers::settle(m, fx, json!({ "deleted": title, "id": id }));
                 }
