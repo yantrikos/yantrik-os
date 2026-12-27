@@ -163,6 +163,8 @@ pub fn install_lock_hook(ui: &App) {
 
 /// Ask for the lock through the UI thread, from any thread. False when no hook is installed.
 pub fn request_lock() -> bool {
+    // A lock ends what the shell kept of every turn's web searches.
+    crate::control_web::forget_all();
     match LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(hook) => {
             hook();

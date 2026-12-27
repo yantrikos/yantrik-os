@@ -78,6 +78,13 @@ pub struct Scope {
     pub begun: Begun,
     #[serde(default)]
     pub read: Vec<String>,
+    /// What this conversation has taken in from **outside** (a page, a search result, and in time a mail, a screen, a command's
+    /// output, another agent's answer, a file from Downloads), by name: a list of its own, never `read`. A public page is not the
+    /// person's private state, and commands must not ask because of it; but a rule that skips a card because nothing steered the
+    /// mind (an own correction) asks as soon as this is not empty (#2049). A record from before it existed reads as empty; one
+    /// that cannot be read counts as having it ([`UNREADABLE`]).
+    #[serde(default)]
+    pub outside: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -142,8 +149,8 @@ impl Scopes {
         if let Some(scope) = self.scopes.get(harness) {
             return scope.clone();
         }
-        let read = if self.record_lost { vec![UNREADABLE.to_string()] } else { Vec::new() };
-        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Start, read };
+        let lost = |lost: bool| if lost { vec![UNREADABLE.to_string()] } else { Vec::new() };
+        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Start, read: lost(self.record_lost), outside: lost(self.record_lost) };
         self.scopes.insert(harness.to_string(), scope.clone());
         self.save();
         scope
@@ -152,7 +159,7 @@ impl Scopes {
     /// The person pressed + in the Lens while `harness` was answering: a scope that has read
     /// nothing. The only way any read is ever taken away.
     pub fn begin_by_person(&mut self, harness: &str) -> Scope {
-        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Person, read: Vec::new() };
+        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Person, read: Vec::new(), outside: Vec::new() };
         self.scopes.insert(harness.to_string(), scope.clone());
         self.save();
         scope
@@ -164,6 +171,18 @@ impl Scopes {
         let mut scope = self.current(harness);
         if !what.is_empty() && !scope.read.contains(&what) && scope.read.len() < READS_KEPT {
             scope.read.push(what);
+            self.scopes.insert(harness.to_string(), scope.clone());
+            self.save();
+        }
+        scope
+    }
+
+    /// `harness`'s conversation has taken in text from outside: `what`, by name. Only ever adds, and never touches `read`.
+    pub fn mark_outside(&mut self, harness: &str, what: &str) -> Scope {
+        let what: String = what.trim().chars().take(READ_CHARS).collect();
+        let mut scope = self.current(harness);
+        if !what.is_empty() && !scope.outside.contains(&what) && scope.outside.len() < READS_KEPT {
+            scope.outside.push(what);
             self.scopes.insert(harness.to_string(), scope.clone());
             self.save();
         }
@@ -234,6 +253,11 @@ pub fn current(harness: &str) -> Scope {
 /// See [`Scopes::mark`].
 pub fn mark(harness: &str, what: &str) -> Scope {
     scopes().mark(harness, what)
+}
+
+/// See [`Scopes::mark_outside`].
+pub fn mark_outside(harness: &str, what: &str) -> Scope {
+    scopes().mark_outside(harness, what)
 }
 
 /// See [`Scopes::begin_by_person`]. Called from the Lens's + and from nowhere else; a test reads
@@ -467,5 +491,47 @@ mod tests {
             code[..at].rfind("NotAPress::enter()").is_some_and(|p| at - p < 300),
             "{file} invokes the Lens's new chat without NotAPress: a socket call would begin a taint scope"
         );
+    }
+
+    /// #2049: text from outside is a list of its own. A mark of it never lands in `read` (commands and pages must not ask
+    /// because of it), a read never lands in it, it only adds, and the person's + clears it.
+    #[test]
+    fn outside_text_is_its_own_list() {
+        let mut s = Scopes::in_memory(counting());
+        s.mark("hermes", "os_describe");
+        let scope = s.mark_outside("hermes", "web_search");
+        assert_eq!((scope.read.as_slice(), scope.outside.as_slice()), (["os_describe".to_string()].as_slice(), ["web_search".to_string()].as_slice()));
+        s.mark_outside("hermes", "web_search");
+        assert_eq!(s.current("hermes").outside, vec!["web_search"], "marks only add, and once");
+        assert!(s.mark_outside("pi", "web_fetch").read.is_empty(), "never a private read");
+        assert!(s.mark_outside("pi", "  ").outside.len() == 1, "an empty name adds nothing");
+        let fresh = s.begin_by_person("hermes");
+        assert!(fresh.read.is_empty() && fresh.outside.is_empty(), "the person's + is clean");
+        assert_eq!(s.current("pi").outside, vec!["web_fetch"], "+ for Hermes does not clear Pi's");
+        for i in 0..(READS_KEPT + 10) {
+            s.mark_outside("flood", &format!("page {i}"));
+        }
+        assert_eq!(s.current("flood").outside.len(), READS_KEPT);
+    }
+
+    /// #2049: kept on disk with `read`; an old record has none; a record that cannot be read has it.
+    #[test]
+    fn outside_text_is_kept_with_the_reads_and_a_lost_record_counts_as_having_it() {
+        let path = scratch("outside");
+        let before = {
+            let mut s = Scopes::load(path.clone());
+            s.mark_outside("hermes", "web_fetch")
+        };
+        assert_eq!(Scopes::load(path.clone()).current("hermes"), before);
+        let old = format!(r#"{{"scopes":{{"hermes":{{"id":"{}","begun":"start","read":["os_describe"]}}}}}}"#, "a".repeat(32));
+        std::fs::write(&path, old).unwrap();
+        let back = Scopes::load(path.clone()).current("hermes");
+        assert!(back.outside.is_empty() && back.read == vec!["os_describe"], "an old record reads as empty");
+        std::fs::write(&path, "{ not json").unwrap();
+        let mut lost = Scopes::load(path.clone());
+        assert_eq!(lost.current("hermes").outside, vec![UNREADABLE]);
+        assert_eq!(lost.current("pi").outside, vec![UNREADABLE]);
+        assert!(lost.begin_by_person("hermes").outside.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

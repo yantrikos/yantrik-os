@@ -310,11 +310,14 @@ pub fn left_today(for_agent: bool) -> Value {
     let connections = crate::left_today::connections_today(&day);
     let count = connections.as_ref().map(|c| c.iter().map(|(_, n)| n).sum::<u64>());
     let (emails, chats, events) = (sends.iter().filter(|s| !s.chat && !s.event).count(), sends.iter().filter(|s| s.chat).count(), sends.iter().filter(|s| s.event).count());
-    let counts = json!({ "emails": emails, "chat_messages": chats, "events_to_google": events, "connections": count, "connections_known": connections.is_some() });
+    let web = receipts::web_since(start);
+    let (searches, pages) = web.iter().map(receipts::Web::counts).fold((0, 0), |(s, p), (a, b)| (s + a, p + b));
+    let counts = json!({ "emails": emails, "chat_messages": chats, "events_to_google": events, "connections": count, "connections_known": connections.is_some(), "web_searches": searches, "web_pages": pages });
     if for_agent {
         return counts;
     }
     let mut v = counts;
+    v["web"] = Value::Array(web.iter().map(receipts::Web::for_the_person).collect());
     let mut summary = crate::left_today::sentence(&sends, connections.as_deref());
     if crate::voice::mic_used_since(start) {
         summary.push_str(" Voice used the microphone locally. No audio was stored or sent.");

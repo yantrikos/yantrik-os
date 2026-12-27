@@ -1782,7 +1782,9 @@ ACT_TIMEOUT = 40
 WAIT_MARGIN = 20
 # Actions that wait (for a command, for the proofs), and how long they wait when not told.
 MAIL_ASKED = "send_mail_asked"
-WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120, "prove": 200, "send_mail_asked": 215}
+# The shell's web actions raise their own card as mail does (#2049): the whole of one is the card's life and the request.
+WEB_ASKED = ("web_search", "web_fetch")
+WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120, "prove": 200, "send_mail_asked": 215, "web_search": 175, "web_fetch": 175}
 
 
 def act_timeout(action, args):
@@ -1791,9 +1793,9 @@ def act_timeout(action, args):
 
     `send_mail_asked` is the exception (#1672): the whole send takes as long as the card lives and the
     service answers, whatever a caller puts in `wait`, so a caller cannot shorten it (a send reported as
-    failed after it went) or lengthen it."""
-    if action == MAIL_ASKED:
-        return float(WAITING_ACTIONS[MAIL_ASKED]) + WAIT_MARGIN
+    failed after it went) or lengthen it. So are `web_search` and `web_fetch` (#2049), for the card and the request."""
+    if action == MAIL_ASKED or action in WEB_ASKED:
+        return float(WAITING_ACTIONS[action]) + WAIT_MARGIN
     wait = args.get("wait", args.get("wait_seconds", WAITING_ACTIONS.get(action)))
     if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
         return max(ACT_TIMEOUT, float(wait) + WAIT_MARGIN)

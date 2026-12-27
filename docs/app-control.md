@@ -314,7 +314,12 @@ runs without a card when **all** of this holds, and anything unknown is a card a
    "sorry, 16:30". A correction lets nothing leave the machine (6), so a private read is no danger by
    itself; every other mark counts because it is the only trace there is of text from outside (a
    mail, a screen, a command's output) that could steer it. The marks stay in the scope for
-   everything else the taint rule decides.
+   everything else the taint rule decides. Text from outside has a list of its own in the scope
+   (`taint_scope::Scope::outside`, #2049), never `read`, so that a public page does not make commands
+   ask: a correction asks as soon as it is not empty (`make_list::correction_is_steered`). Only the
+   shell's `web_search` and `web_fetch` write there so far; the bridge's own reads of outside text
+   (a mail, a screen, a page in the browser, a command's output, another agent's answer) go on
+   marking `read`, and get `outside` in web 3. Until then nothing that asks today stops asking.
 6. It stays inside the thing: no remote copy, nobody on it, not a series.
 
 The app publishes how each event it holds for an agent stands in its `state` (`own_events`: `id`,
@@ -1073,3 +1078,18 @@ registry in the shell (`yantrik_shell_core::framework`), and each app declares `
   service and connect the account, which its intents need), Weather's fetch and its refetch timer
   (they run until the instance goes idle, five minutes after the last use), and Download Manager's
   notifications for a download an agent started.
+
+## The web, for a mind (#2049)
+
+`web_search {words}` and `web_fetch {number or address, from}` are the shell's own actions
+(`control_web.rs`), graded `safe` as `send_mail_asked` is, and each raises its own card: the question
+on it is `web_search_question` / `web_fetch_question` (`sensitive`, on `ALWAYS_ASKED`, run nothing).
+The bridge only passes on: a mind never holds an approval's id and cannot claim that an address came
+from a search. The card shows the words whole and quoted and where they go (the Allow is bound to
+both: a setting changed while it is up sends nothing). Right before sending and again before
+answering: Private mode, Plan mode, a lock, a Stop. Up to three different results of this turn's
+last search are read with no card, each asked of the site once (`web_turn.rs`: kept in memory by
+the agent as verified, the chat's scope and the turn's number, gone when the turn ends, at a new
+chat, a stop, a lock or a new search); anything else asks. One search at a time for the whole desktop,
+one card waiting per agent. Each turn leaves one receipt line (`receipts::Web`), written before the
+first request leaves: the person reads the words and the addresses, an agent only the counts.
