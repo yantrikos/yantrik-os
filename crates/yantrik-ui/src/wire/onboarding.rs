@@ -1524,6 +1524,16 @@ fn push_rows(ui: &App, state: &Mutex<State>) {
     ui.set_fr_checks_running(!done);
 }
 
+/// Setup can finish during the checks. Refresh completed results when the answerer changes.
+pub(super) fn refresh_checks(ui: &App, host: &yantrik_harness::Host) {
+    use slint::Model;
+    if ui.get_fr_step() == 4 && ui.get_fr_checks_done() && !ui.get_fr_checks_running()
+        && ui.get_fr_minds().row_data(0).is_some_and(|row| row.id.as_str() != host.active_id())
+    {
+        ui.invoke_fr_start_checks();
+    }
+}
+
 /// Check the mind that answers. Each row says when it started.
 fn start_checks(ui: &App, state: Arc<Mutex<State>>, proofs: Arc<dyn Proofs>) {
     ui.set_fr_checks_running(true);

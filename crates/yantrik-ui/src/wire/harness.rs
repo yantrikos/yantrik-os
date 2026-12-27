@@ -311,14 +311,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // The first run's line about the default mind, only while the first run is drawn:
             // it reads a file, and nothing else shows it.
             if ui.get_current_screen() == FIRST_RUN_SCREEN {
-                // Setup can finish during the checks. Never leave another mind's results
-                // on the screen when the answerer changes.
-                if ui.get_fr_step() == 4 && ui.get_fr_checks_done() && !ui.get_fr_checks_running() {
-                    use slint::Model;
-                    if ui.get_fr_minds().row_data(0).is_some_and(|row| row.id.as_str() != host.active_id()) {
-                        ui.invoke_fr_start_checks();
-                    }
-                }
+                super::onboarding::refresh_checks(&ui, &host);
                 let words: slint::SharedString = crate::default_mind::words_now().into();
                 if ui.get_fr_default_mind_words() != words {
                     // Set on the property every step of the first run draws, then noted: the
