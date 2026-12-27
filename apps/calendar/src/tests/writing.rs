@@ -6,6 +6,7 @@ use serde_json::json;
 use yantrik_testing::Call;
 
 use super::{a_week, open};
+use yantrik_ipc_contracts::calendar::CalendarEvent;
 
 #[test]
 fn add_event_answers_with_the_id_the_store_gave_it_and_shows_its_day() {
@@ -334,6 +335,124 @@ fn add_event_takes_an_end_across_days_and_refuses_one_before_the_start() {
 fn describe_publishes_the_take_back_by_name_and_not_as_an_action() {
     let f = open(a_week());
     let described = f.app.describe();
-    assert_eq!(described["take_backs"], json!(["take_back_event"]));
-    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_event"));
+    assert_eq!(described["take_backs"], json!(["take_back_event", "take_back_correction"]));
+    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_event" || a["name"] == "take_back_correction"));
+}
+
+// ── An agent corrects what it just made (#2031) ──
+
+/// "Add it at 15:00", then "sorry, 16:30 and an hour and a half": the agent made the event in this chat.
+fn made_by(f: &super::Fixture, agent: &str) -> String {
+    let made = f.app.act_as(Call::new("add_event", json!({ "title": "Dentist", "date": "2026-09-30", "time": "15:00" })).as_agent(agent)).unwrap();
+    f.settled(made).unwrap()["id"].as_str().unwrap().to_string()
+}
+
+fn correct(f: &super::Fixture, agent: &str, id: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut args = args;
+    args["id"] = json!(id);
+    let pending = f.app.act_as(Call::new("update_own_event", args).as_agent(agent)).unwrap();
+    f.settled(pending)
+}
+
+fn press(f: &super::Fixture, action: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let pending = f.app.act_as(Call::new(action, args).pressed().as_the_shell()).unwrap();
+    f.settled(pending)
+}
+
+fn times(f: &super::Fixture, id: &str) -> (String, String, String) {
+    let e = f.store.stored().into_iter().find(|e| e.id == id).unwrap();
+    (e.title, e.start, e.end)
+}
+
+#[test]
+fn a_correction_of_what_the_agent_made_leaves_a_receipt_and_a_take_back_for_each_step() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let first = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
+    assert_eq!(first["object"]["kind"], json!("correction"));
+    assert_eq!(first["object"]["label"], json!("Moved “Dentist” from 15:00 to 16:30"));
+    let second = correct(&f, "mind:7", &id, json!({ "duration_min": 90, "title": "Dentist, Dr Rao" })).unwrap();
+    assert_eq!(second["object"]["label"], json!("Renamed “Dentist” to “Dentist, Dr Rao”; Made “Dentist, Dr Rao” 90 minutes long instead of 60"));
+    assert_ne!(first["object"]["id"], second["object"]["id"], "a receipt for each");
+    assert_eq!(times(&f, &id), ("Dentist, Dr Rao".into(), "2026-09-30T16:30:00".into(), "2026-09-30T18:00:00".into()));
+    let args = |a: &serde_json::Value| json!({ "id": a["take_back"]["args"]["id"], "key": a["take_back"]["args"]["key"] });
+    assert_eq!(first["take_back"]["action"], json!("take_back_correction"));
+    // Not the first while the second stands: the event is not as the first left it, and nothing changes.
+    let e = press(&f, "take_back_correction", args(&first)).unwrap_err();
+    assert!(e.contains("no longer as that correction left it") && e.contains("`update_event`"), "{e}");
+    assert_eq!(times(&f, &id).2, "2026-09-30T18:00:00");
+    // The latest first, then the one before it.
+    assert_eq!(press(&f, "take_back_correction", args(&second)).unwrap()["restored"], json!("Dentist"));
+    assert_eq!(times(&f, &id), ("Dentist".into(), "2026-09-30T16:30:00".into(), "2026-09-30T17:30:00".into()));
+    press(&f, "take_back_correction", args(&first)).unwrap();
+    assert_eq!(times(&f, &id), ("Dentist".into(), "2026-09-30T15:00:00".into(), "2026-09-30T16:00:00".into()), "the time, title and length it was made with");
+    assert!(press(&f, "take_back_correction", args(&first)).is_err(), "a step is taken back once");
+    // The take-back of the make stays as it is.
+    assert!(press(&f, "take_back_event", json!({ "id": id, "key": crate::take_back_key::mint(&id) })).is_ok());
+}
+
+#[test]
+fn a_take_back_after_the_person_edited_it_refuses_and_changes_nothing() {
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let done = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
+    f.act("update_event", json!({ "id": id, "title": "Dentist (mine)" })).unwrap();
+    let e = press(&f, "take_back_correction", json!({ "id": done["take_back"]["args"]["id"], "key": done["take_back"]["args"]["key"] })).unwrap_err();
+    assert!(e.contains("no longer as that correction left it"), "{e}");
+    assert_eq!(times(&f, &id), ("Dentist (mine)".into(), "2026-09-30T16:30:00".into(), "2026-09-30T17:30:00".into()));
+    // No caller acts it, and a wrong key or a made-up id opens nothing.
+    assert!(f.app.act_as(Call::new("take_back_correction", json!({ "id": "x", "key": "y" })).as_agent("mind:7")).is_err());
+    assert!(press(&f, "take_back_correction", json!({ "id": done["take_back"]["args"]["id"], "key": "0".repeat(64) })).is_err());
+    assert!(press(&f, "take_back_correction", json!({ "id": "made-up", "key": crate::take_back_key::mint("made-up") })).is_err());
+}
+
+/// Condition by condition, with that one alone missing: the app refuses with a sentence that names `update_event`, and
+/// nothing changes.
+#[test]
+fn a_correction_is_refused_when_any_one_condition_is_missing() {
+    let kept = |f: &super::Fixture, id: &str, who: &str, why: &str| {
+        let before = times(f, id);
+        let e = correct(f, who, id, json!({ "time": "16:30" })).unwrap_err();
+        assert!(e.contains("`update_event`, which asks first"), "{why}: {e}");
+        assert_eq!(times(f, id), before, "{why}: nothing changed");
+    };
+    // 2: another agent (another chat is another identity), the person's own event, an event the record never saw.
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    kept(&f, &id, "mind:8", "another conversation");
+    kept(&f, "ev-dentist", "mind:7", "the person's own");
+    f.store.put("ev-outside", "Written elsewhere", "2026-09-30T15:00:00", "2026-09-30T16:00:00", Some("agent mind:7"));
+    kept(&f, "ev-outside", "mind:7", "made, but never through this app");
+    // 3: touched by the person, by a sync or by another program: any field.
+    for (why, touch) in [
+        ("the person", (|e: &mut CalendarEvent| e.title = "Dentist!".into()) as fn(&mut CalendarEvent)),
+        ("a sync", |e| e.location = Some("Main St".into())),
+        ("another program", |e| e.description = "bring forms".into()),
+    ] {
+        let f = open(a_week());
+        let id = made_by(&f, "mind:7");
+        f.store.edit(&id, touch);
+        kept(&f, &id, "mind:7", why);
+    }
+    // 6: it reaches beyond this calendar.
+    for (why, reach) in [
+        ("synced", (|e: &mut CalendarEvent| e.remote_id = Some("g-1".into())) as fn(&mut CalendarEvent)),
+        ("other people", |e| e.attendees.push(yantrik_ipc_contracts::calendar::Attendee { name: String::new(), email: "a@b.c".into(), status: yantrik_ipc_contracts::calendar::AttendeeStatus::Pending })),
+        ("a series", |e| e.recurrence = Some("FREQ=WEEKLY".into())),
+    ] {
+        let f = open(a_week());
+        let id = made_by(&f, "mind:7");
+        f.store.edit(&id, reach);
+        kept(&f, &id, "mind:7", why);
+    }
+}
+
+#[test]
+fn a_correction_survives_the_app_restarting_only_as_far_as_its_record_does() {
+    // The record is the app's own and is kept in its data folder; under test it lives with the fixture, so a second fixture knows nothing.
+    let f = open(a_week());
+    let id = made_by(&f, "mind:7");
+    let other = open(a_week());
+    other.store.put(&id, "Dentist", "2026-09-30T15:00:00", "2026-09-30T16:00:00", Some("agent mind:7"));
+    assert!(correct(&other, "mind:7", &id, json!({ "time": "16:30" })).is_err(), "a creator on file is not enough without the record");
 }

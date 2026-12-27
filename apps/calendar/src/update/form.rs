@@ -245,6 +245,10 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             m.form.duration_min = DEFAULT_EVENT_MINUTES;
             show_date(m, &saved.date);
             let on = if saved.all_day { saved.date.clone() } else { format!("{} {}", saved.date, saved.time) };
+            // The record a later correction is checked against (#2031): who made it and how it was left.
+            if let Some(maker) = &saved.creator {
+                m.machine.own.made(maker, &stored);
+            }
             let CalendarEvent { id, reminder_minutes: reminder, description: notes, .. } = stored;
             // The notes as the store kept them, so a caller can see what it wrote (#1568).
             let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day, "notes": notes });

@@ -78,6 +78,15 @@ impl FakeCalendar {
         });
     }
 
+    /// Somebody else changes a stored event in place: the person in another window, a sync, another program.
+    pub fn edit(&self, id: &str, change: impl FnOnce(&mut CalendarEvent)) {
+        let mut store = self.store();
+        store.writes += 1;
+        if let Some(event) = store.events.iter_mut().find(|e| e.id == id) {
+            change(event);
+        }
+    }
+
     /// The service stops listening (or comes back).
     pub fn set_down(&self, down: bool) {
         self.store().down = down;
@@ -245,6 +254,7 @@ pub fn machine(store: &FakeCalendar, clock: &Arc<FakeClock>) -> Machine {
         who: Arc::new(FakeWho),
         clock: clock.clone(),
         week_start: WeekStart::Sunday,
+        own: Arc::new(crate::own_record::OwnRecord::in_memory()),
     }
 }
 

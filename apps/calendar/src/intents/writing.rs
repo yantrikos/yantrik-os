@@ -132,6 +132,21 @@ pub fn table(table: &mut Intents<Calendar>) {
     ));
     table.add(explicit(
         Intent::new(
+            // The shell's alone, like `take_back_event`: the take-back the receipt of a correction names (#2031). It puts
+            // back what `update_own_event` changed, only while the event is exactly as that correction left it.
+            Action::new("take_back_correction", "Put back what one correction of an event a helper made had changed, by the correction's id").kind(ActionKind::Change)
+                .shell_only()
+                .arg(Param::text("id").describe("The correction's id, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `update_own_event` answered with, which only this app can make")),
+            |a| {
+                let text = |k: &str| a.raw()[k].as_str().unwrap_or_default().trim().to_string();
+                Ok(Command::TakeBackCorrection { id: text("id"), key: text("key") })
+            },
+        )
+        .reply(answer),
+    ));
+    table.add(explicit(
+        Intent::new(
             // Graded `sensitive` (#332), by `docs/sdk/grades.md`'s rule to grade an action by the
             // worst its arguments allow: the `id` names any event in the store — the person's
             // own, a Google-synced one, another caller's — so this door can rewrite an

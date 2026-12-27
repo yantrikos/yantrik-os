@@ -69,6 +69,16 @@ pub struct Moved {
     pub id: String,
     /// What the store holds after the write, read back.
     pub result: Result<CalendarEvent, String>,
+    /// What the write was, for the answer: a plain change, an agent's correction of its own event (with the receipt's
+    /// words and the take-back it leaves), or the take-back of one (#2031).
+    pub kind: Moves,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Moves {
+    Plain,
+    Correction { said: String, id: String, key: String },
+    TakenBack,
 }
 
 /// The own-creation rule said no: the event is untouched.
@@ -135,6 +145,8 @@ pub enum Command {
     SetView(ViewMode),
     Add(Box<AddAsk>),
     Delete { ask: NameAsk, own: bool, caller: crate::who::Caller },
+    /// The shell's press of a correction's take-back (`take_back_correction`, #2031): the correction's id and its key.
+    TakeBackCorrection { id: String, key: String },
     /// The shell's press of a receipt's take-back: one helper-made event, by id (`take_back_event`).
     TakeBack { id: String, key: String },
     Update { ask: Box<UpdateAsk>, own: bool, caller: crate::who::Caller },
