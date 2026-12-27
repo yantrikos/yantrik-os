@@ -92,9 +92,39 @@ fn guide_walk() {
         assert_eq!(show_where(&ui, &json!({"words":words})).unwrap()["status"], status);
     }
     assert!(show_where(&ui, &json!({"id":"shell.delete"})).is_err());
-    let words = "Where do I change the wallpaper?";
-    assert_eq!(take(&ui.as_weak(), words), Some(PLACES[0].instruction));
-    settle();
+    // A synchronous answer destroys the composer during the Enter callback.
+    // The next composer must not inherit the first question.
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = sent.clone();
+    let weak = ui.as_weak();
+    ui.on_typed_message(move |text| {
+        seen.borrow_mut().push(text.to_string());
+        take(&weak, &text);
+    });
+    for words in ["where can I turn on dark mode", "where do I change the wallpaper"] {
+        use crate::wire::shell_overlays::{Overlay, OverlayCoordinator};
+        use slint::platform::WindowEvent as Key;
+        ui.set_current_screen(1);
+        ui.set_lens_chat_mode(true);
+        assert!(OverlayCoordinator::make_room(&ui, Overlay::Lens));
+        ui.set_lens_open(true);
+        settle();
+        assert!(ui.get_lens_input_text().is_empty());
+        let key = |text: slint::SharedString| {
+            window.dispatch_event(Key::KeyPressed { text: text.clone() });
+            window.dispatch_event(Key::KeyReleased { text });
+        };
+        for c in words.chars() {
+            key(c.to_string().into());
+        }
+        draw(20);
+        assert_eq!(ui.get_lens_input_text().as_str(), words);
+        key(slint::platform::Key::Return.into());
+        settle();
+        assert_eq!(sent.borrow().last().unwrap(), words);
+        assert!(ui.get_lens_input_text().is_empty(), "leftover draft after {words}");
+    }
+    assert_eq!(sent.borrow().len(), 2);
     assert_eq!(ui.get_current_screen(), 7);
     assert_eq!(guide.get_phase(), 3, "{:?}", guide.get_layout());
     assert!(rect(&ui, &PLACES[0]).is_some());
@@ -102,6 +132,7 @@ fn guide_walk() {
     let layout = guide.get_layout();
     let image = draw(20);
     let hit = layout.wallpaper;
+    assert!(hit.w > 500. && hit.h > 200., "the whole wallpaper group {hit:?}");
     let lit = image
         .as_slice()
         .chunks(w as usize)
@@ -136,15 +167,28 @@ fn guide_walk() {
         },
     );
     assert_eq!(guide.get_phase(), 0);
-    guide.invoke_answer(true);
+    // Press Do it on the existing footer strip using the real hit path.
+    let position = slint::LogicalPosition::new(
+        w as f32 - 120.,
+        guide.get_layout().port.y + guide.get_layout().port.h + 19.,
+    );
+    let button = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
     settle();
     draw(2000);
     assert!(guide.get_asking());
     assert_eq!(ui.get_wallpaper_path(), before);
+    let picker_y = guide.get_layout().wallpaper.y;
     guide.invoke_answer(false);
     assert_eq!(guide.get_target(), 0);
 
     settle();
+    assert_eq!(
+        guide.get_layout().wallpaper.y,
+        picker_y,
+        "closing help moved the picker"
+    );
     assert_eq!(show_where(&ui, &request).unwrap()["pointing"], true);
     assert_eq!(guide.get_phase(), 3);
     assert!(guide.get_instruction().is_empty());
@@ -364,7 +408,15 @@ fn the_question_cannot_call_a_mind_or_apply_a_change() {
     let end = lane.find("lane::could_be(").unwrap();
     assert!(at < end);
     assert!(lane[at..end].contains("show_setting(ui_weak, text, line, origin)"));
-    let show = lane.split_once("fn show_setting(").unwrap().1.split_once("\n}").unwrap().0;
+    let show = lane
+        .split_once("fn show_setting(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
     assert_eq!(show.matches("streaming::person_said(").count(), 1);
-    assert!(show.contains("show_line(ui_weak, line, Vec::new(), false, Some(text.to_string()), None)"));
+    assert!(show.contains("a_mind_can_think().then(|| text.to_string())"));
+    assert!(show.contains("show_line(ui_weak, line, Vec::new(), false, asked, None)"));
+    assert!(lane[at..].contains("if !ordinary || !lane::could_be("));
 }

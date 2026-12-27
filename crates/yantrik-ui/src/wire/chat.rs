@@ -1044,10 +1044,17 @@ mod tests {
         let clear = FIELD.split_once("public function clear() {").expect("clear").1.split_once('}').unwrap().0;
         assert!(clear.contains("root.filled = false;"), "an emptied box has none");
         assert!(BOX.contains("out property <bool> filled: input.filled;"));
-        let send = LENS.split_once("send(text) => {").expect("the composer's send").1.split_once("composer.clear();").expect("then it is emptied").0;
-        let filled = send.find("if (composer.filled)").expect("filled words are told apart");
-        let (tapped, typed) = (send.find("root.send-message(text)").expect("sent as a tap"), send.find("root.typed-message(text)").expect("typed"));
-        assert!(filled < tapped && tapped < typed, "filled: `send-message`, never `typed-message`; else `typed-message`");
+        let send = LENS.split_once("send(text) => {").expect("the composer's send").1;
+        let (before, branches) = send.split_once("if (composer.filled)").expect("filled words are told apart");
+        assert!(!before.contains("composer.clear()"), "decide the origin before clearing it");
+        let (filled, typed) = branches.split_once("} else {").unwrap();
+        assert!(!filled.contains("typed-message"), "filled words must never be commands");
+        for (branch, callback) in [(filled, "root.send-message(text)"), (typed, "root.typed-message(text)")] {
+            let body = branch.split_once('}').map_or(branch, |(body, _)| body);
+            let dispatch = body.find(callback).expect("send by the original route");
+            assert!(body[..dispatch].contains("composer.clear();"));
+            assert!(body[..dispatch].contains("root.input-text = \"\";"), "clear the shared draft before dispatch");
+        }
     }
 
     #[test]

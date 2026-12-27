@@ -853,7 +853,7 @@ export component App inherits Window {
     in-out property <int> settings-category: 0;
     out property <bool> guide-blocked: root.private-mode || root.approvals-waiting > 0
         || root.pending-approvals.length > 0 || root.vault-unlock.reason != "" || root.toast-queue.length > 0
-        || root.settings-provider-panel-open || root.settings-handoff-card-open
+        || root.settings-save-error || root.settings-provider-panel-open || root.settings-handoff-card-open
         || root.mind-menu-open || root.minds-panel-open || root.taskbar-menu-open
         || root.changes-open || root.today-open || root.quick-settings-open || root.power-menu-open
         || root.clip-panel-open || root.cheat-sheet-open || root.battery-popover-open || root.network-open

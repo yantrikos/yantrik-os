@@ -74,9 +74,9 @@ export component SettingRing inherits Rectangle {
 
 export component SettingHelp inherits Rectangle {
     background: Theme.bg-elevated;
-    height: max(52px, help.preferred-height + 20px);
+    height: max(38px, help.preferred-height + 6px);
     HorizontalLayout {
-        padding-left: 18px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px; spacing: Theme.sp-2;
+        padding-left: 18px; padding-right: 16px; padding-top: 3px; padding-bottom: 3px; spacing: Theme.sp-2;
         help := Text {
             text: SettingGuide.instruction;
             vertical-alignment: center; color: Theme.text-primary;
