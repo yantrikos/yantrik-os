@@ -316,8 +316,6 @@ export component App inherits Window {
     }
     changed current-screen => {
         root.screen-shown(root.current-screen);
-        // Been back to the installer: a failure there is seen.
-        if root.current-screen == 2 { root.install-failure-seen = true; }
         root.mind-menu-open = false;
         root.minds-panel-open = false;
         root.mind-menu-confirming = false;
@@ -326,6 +324,8 @@ export component App inherits Window {
         // reason (#232) — and a lock is a screen change, so a menu can never survive onto the
         // lock screen, where its Close would act on a machine nobody has unlocked.
         root.taskbar-menu-open = false;
+        // Been back to the installer: a failure there is seen. (No braces: control_approvals' test reads this handler up to its first one.)
+        root.install-failure-seen = root.install-failure-seen || root.current-screen == 2;
         // Overlays that cannot outlive the screen they were opened over (#1709). The launcher,
         // the Lens and the palette are drawn on the desktop only; a lock, login, boot or
         // onboarding screen clears every ordinary overlay. The Lens's draft is not touched.
