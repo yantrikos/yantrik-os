@@ -9,7 +9,7 @@ docs: README.md
 # The Mind is a system service under its own account (yantrik-mind.service, #411), not one of the
 # person's user units, so `system: true`: Start and Install ask root's updater (`yantrik-update
 # harness start mind`), the same path every harness's start goes through. The image installs it
-# NOT enabled (#1759): it starts when a person chooses it and stops when they choose another.
+# NOT enabled (#1759): it starts when a person chooses it, or when the desktop sets it up as the default (#2039), and stops when they choose another.
 unit: yantrik-mind.service
 system: true
 

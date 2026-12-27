@@ -23,7 +23,11 @@
 //! The decision is kept in [`Record::default`] when the desktop starts the Mind's setup, so that
 //! the Mind's own `installed` mark, written by that setup, is not read afterwards as "somebody set
 //! another mind up" and the machine does not flip to Hermes. `yantrik-update` reads the same
-//! record (`hi_mind_chosen`) to keep the Mind running across an update.
+//! record (`hi_mind_chosen`) to keep the Mind running across an update. The record is written whole
+//! and renamed over, and one that is missing, empty or cut is not known, which never takes a Mind away.
+//!
+//! The Mind takes over the conversation only once it was seen to answer ([`settle`]: its model is
+//! wired and the gateway would take its call); `installed` alone proves only that it started.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

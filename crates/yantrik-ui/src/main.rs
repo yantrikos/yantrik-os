@@ -183,7 +183,7 @@ mod fileops;
 mod harness_catalogue;
 mod harness_request;
 mod harness_install;
-// Hermes as the mind for a person who has not chosen one, until Yantrik Mind is ready.
+// Which mind answers for a person who has not chosen one: Yantrik Mind on a new machine, and what they have for everyone else.
 mod default_mind;
 #[cfg(test)]
 mod default_mind_screen_tests;

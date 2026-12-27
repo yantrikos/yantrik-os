@@ -974,7 +974,7 @@ pub fn publish(
                         .unwrap_or(serde_json::Value::Array(Vec::new())),
                 )
                 // Which mind should answer, and whether the person chose it or it is the default
-                // (Hermes until Yantrik Mind is ready), so a gate can check it without a picture.
+                // (Yantrik Mind on a new machine, what they have otherwise), so a gate can check it without a picture.
                 // Beside `minds` rather than in it: `minds` is a list that release-check, yos-mcp,
                 // the arena and yantrik-term all read as one.
                 .with("mind_preference", mind_preference(&crate::wire::settings::chosen_mind(), crate::default_mind::which()))
