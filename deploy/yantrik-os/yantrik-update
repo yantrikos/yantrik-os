@@ -84,6 +84,7 @@ SELF_PATH="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 
 # ── Where things live ───────────────────────────────────────────────────────────────────
 PREFIX="${YANTRIK_PREFIX:-/opt/yantrik}"
+while [[ "$PREFIX" == ?*/ ]]; do PREFIX="${PREFIX%/}"; done   # paths are compared with it as text
 BIN_DIR="$PREFIX/bin"
 # Everything a release ships that is not a binary: the compositor config and window theme, the
 # house typeface, the session autostart, and the .desktop entry for every app.
@@ -3323,15 +3324,17 @@ swap_memory() {
 # name its own; assigned here unconditionally, so nothing from the environment sets it.
 ROOT_UID=0
 source_is_roots() {
-  local f="$1" d p
+  local f="$1" d p real
   local -a all
   [ ! -L "$f" ] || return 1
   d="$(dirname "$f")"
-  all=("$f" "$SHARE_DIR" "$PREFIX")
+  # The prefix alone may be a link (another disk); the folder it leads to is held to the same.
+  real="$(readlink -f "$PREFIX")" && [ -n "$real" ] || return 1
+  all=("$f" "$SHARE_DIR" "$PREFIX" "$real")
   # Every folder from the file's own up to the prefix: one the desktop's account can write is a file
   # swapped after the check, and a link in the way is somewhere else.
   p="$d"
-  case "$d" in "$PREFIX"/*) while [ "$p" != "$PREFIX" ]; do all+=("$p"); [ ! -L "$p" ] || return 1; p="$(dirname "$p")"; done ;; *) all+=("$d"); [ ! -L "$d" ] || return 1 ;; esac
+  case "$d" in "$PREFIX"/*) while [ "$p" != "$PREFIX" ] && [ "$p" != / ]; do all+=("$p"); [ ! -L "$p" ] || return 1; p="$(dirname "$p")"; done ;; *) all+=("$d"); [ ! -L "$d" ] || return 1 ;; esac
   for p in "${all[@]}"; do
     [ "$(stat -c %u "$p" 2>/dev/null)" = "$ROOT_UID" ] || return 1
   done
@@ -9688,6 +9691,15 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
   rm -f "$hp/usr-lib/yantrik-pkg"; hb_make yantrik-pkg; mv "$hp/share/root-helpers/yantrik-pkg" "$hp/real-pkg"; ln -s "$hp/real-pkg" "$hp/share/root-helpers/yantrik-pkg"; hout="$(hb_run)"
   is "and so is a link as any root helper" "no" "$([ -e "$hp/usr-lib/yantrik-pkg" ] && echo yes || echo no)"
   t "said, by its path" "refusing $hp/share/root-helpers/yantrik-pkg: not root's alone, or not what this build ships" "$hout"
+  # The prefix may be a link to another disk, and what it leads to is held to the same rule.
+  mkdir -p "$hp/disk/share"; printf 'x\n' > "$hp/disk/share/f"; chmod 0755 "$hp/disk" "$hp/disk/share"; chmod 0644 "$hp/disk/share/f"; ln -s "$hp/disk" "$hp/px"
+  hw_roots() { (PREFIX="$1" SHARE_DIR="$1/share" ROOT_UID="$(command id -u)"; source_is_roots "$1/share/f" && echo yes || echo no); }
+  is "a prefix that is a link to a folder of root's is trusted" "yes" "$(hw_roots "$hp/px")"
+  chmod 0777 "$hp/disk"
+  is "one that others can write is not, through the link either" "no no" "$(hw_roots "$hp/px") $(hw_roots "$hp/disk")"
+  chmod 0755 "$hp/disk"
+  is "a prefix written with a slash at its end does not keep the check going for ever" "no" "$(hw_roots "$hp/disk/")"
+  is "and is the same prefix to the updater" "$(YANTRIK_PREFIX="$hp/disk" "$0" status --porcelain 2>&1)" "$(YANTRIK_PREFIX="$hp/disk//" "$0" status --porcelain 2>&1)"
   # Only where the desktop starts from yantrik-session.service: without it the new consume answers no,
   # and the password is asked for twice.
   hw_make; hw_image; hbnounit=1; hout="$(hb_run)"; hbnounit=0
