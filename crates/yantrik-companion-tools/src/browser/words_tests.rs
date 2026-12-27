@@ -131,7 +131,7 @@ fn what_looks_the_same_is_sent_the_same() {
         ("1\u{2236}2 a\u{2215}b \u{2024}", "1:2 a/b ."),
         ("5 \u{b5}m", "5 \u{3bc}m"),
         ("1\u{bd} cup flour, \u{be} cup milk", "1 1/2 cup flour, 3/4 cup milk"),
-        ("10\u{b2}\u{b3} m\u{b2}", "10^23 m2"),
+        ("10\u{b2}\u{b3} m\u{b2} 10\u{207b}\u{2076}", "10^23 m2 10^-6"),
     ] {
         assert_eq!(Words::new(said).unwrap().as_str(), sent);
     }

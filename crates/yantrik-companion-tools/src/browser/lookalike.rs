@@ -35,6 +35,8 @@ fn word_of_one_script(word: &str) -> bool {
         Script::Inherited => true,
         // Digits; the long mark of kana and the stretch of Arabic. No other letter without a script.
         Script::Common => c.is_ascii_digit() || matches!(c, '\u{30fc}' | '\u{640}'),
+        // The letters of old books look like those of today, and no language is written with them now.
+        Script::Cyrillic if !matches!(c, '\u{400}'..='\u{45f}' | '\u{48a}'..='\u{52f}') => false,
         script => {
             let family = match script {
                 Script::Hiragana | Script::Katakana | Script::Bopomofo | Script::Hangul => Script::Han,
@@ -126,7 +128,7 @@ mod tests {
         let of_its_own_block = ["s\u{1c0}eep", "\u{1bf}ond", "a\u{1f3}e", "i\u{17f}", "bi\u{307}rd", "s\u{1175}eep"];
         // No Latin letter at all: "house" in four scripts, in small capitals, in Coptic, Cherokee and Lisu; two kinds of digits.
         let of_many_scripts = [
-            "\u{570}\u{3bf}\u{1d1c}\u{455}\u{435}", "\u{1d0f}\u{274}", "\u{43e}\u{3bf}", "\u{585}\u{43e}", "\u{2c9f}\u{2ca3}", "\u{13a2}\u{13da}", "\u{a4e1}\u{a4f3}", "19\u{966}5", "\u{661}\u{6f2}",
+            "\u{570}\u{3bf}\u{1d1c}\u{455}\u{435}", "\u{1d0f}\u{274}", "\u{43e}\u{3bf}", "\u{585}\u{43e}", "\u{2c9f}\u{2ca3}", "\u{13a2}\u{13da}", "\u{a4e1}\u{a4f3}", "19\u{966}5", "\u{661}\u{6f2}", "\u{1c82}\u{43d}", "\u{475}\u{430}\u{441}",
         ];
         let symbols = ["s\u{2502}eep", "\u{212e}very", "th\u{212e}", "\u{237a}pple", "b\u{a1}rds", "\u{222a}S"];
         for bad in one_foreign_letter.iter().chain(&of_its_own_block).chain(&of_many_scripts).chain(&symbols) {

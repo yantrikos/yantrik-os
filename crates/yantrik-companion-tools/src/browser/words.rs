@@ -62,7 +62,7 @@ fn in_one_way(said: &str) -> String {
     for c in said.chars() {
         match c {
             '\u{bc}'..='\u{be}' | '\u{2150}'..='\u{215e}' if after_a_digit => apart.push(' '),
-            '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{2070}' | '\u{2074}'..='\u{2079}' if after_a_digit => apart.push('^'),
+            '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{2070}' | '\u{2074}'..='\u{207b}' if after_a_digit => apart.push('^'),
             _ => {}
         }
         apart.push(c);
