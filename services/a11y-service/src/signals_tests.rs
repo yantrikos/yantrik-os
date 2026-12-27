@@ -1,9 +1,10 @@
 //! How signals are sorted, from real bus messages.
 
 use super::*;
-use zbus::zvariant::{DynamicType, Structure};
+use zbus::zvariant::DynamicType;
+use zbus::Structure;
 
-type NoProperties = HashMap<&'static str, Value<'static>>;
+type NoProperties = HashMap<&'static str, Variant<'static>>;
 
 fn source() -> Key {
     (":1.42".to_string(), "/org/a11y/atspi/accessible/7".to_string())
@@ -13,25 +14,25 @@ fn root_of(connection: &str) -> Key {
     (connection.to_string(), "/org/a11y/atspi/accessible/root".to_string())
 }
 
-fn nothing() -> Value<'static> {
-    Value::from(0i32)
+fn nothing() -> Variant<'static> {
+    Variant::from(0i32)
 }
 
-fn child(connection: &'static str, path: &'static str) -> Value<'static> {
+fn child(connection: &'static str, path: &'static str) -> Variant<'static> {
     let path = ObjectPath::try_from(path).expect("a valid path");
-    Value::from(Structure::from((connection, path)))
+    Variant::from(Structure::from((connection, path)))
 }
 
 /// A signal as it comes off the bus, from `sender`, on the object every test uses.
 fn signal<B: serde::Serialize + DynamicType>(sender: &str, interface: &str, member: &str, body: &B) -> zbus::Message {
     zbus::Message::signal("/org/a11y/atspi/accessible/7", interface, member)
-        .and_then(|builder| builder.sender(sender))
-        .and_then(|builder| builder.build(body))
+        .sender(sender)
+        .build(body)
         .expect("a well-formed signal")
 }
 
 /// An object event in the shape GTK, Chromium and Slint send.
-fn event(member: &str, detail: &str, detail1: i32, any: Value<'static>) -> zbus::Message {
+fn event(member: &str, detail: &str, detail1: i32, any: Variant<'static>) -> zbus::Message {
     signal(":1.42", OBJECT_EVENTS, member, &(detail, detail1, 0i32, any, NoProperties::new()))
 }
 
@@ -77,9 +78,9 @@ fn a_children_change_carries_the_child_it_is_about() {
 
 #[test]
 fn a_reference_wrapped_in_a_variant_is_still_read() {
-    let wrapped = Value::Value(Box::new(child(":1.42", "/org/a11y/atspi/accessible/9")));
+    let wrapped = Variant::Variant(Box::new(child(":1.42", "/org/a11y/atspi/accessible/9")));
     assert_eq!(reference_in(&wrapped), Some((":1.42".to_string(), "/org/a11y/atspi/accessible/9".to_string())));
-    assert_eq!(reference_in(&Value::from("not a reference")), None);
+    assert_eq!(reference_in(&Variant::from("not a reference")), None);
 }
 
 /// #1257 review, M5: the body of a text change is what was typed. This one's body could not be
@@ -97,7 +98,7 @@ fn a_text_change_is_sorted_without_reading_its_body() {
 
 #[test]
 fn a_new_name_is_read_from_the_signal_when_it_is_there() {
-    let renamed = parse(&event("PropertyChange", "accessible-name", 0, Value::from("todo.md")));
+    let renamed = parse(&event("PropertyChange", "accessible-name", 0, Variant::from("todo.md")));
     assert_eq!(renamed, Some(Raw::Name { source: source(), name: Some("todo.md".into()) }));
     let unnamed = parse(&event("PropertyChange", "accessible-name", 0, nothing()));
     assert_eq!(unnamed, Some(Raw::Name { source: source(), name: None }), "the watcher asks for it instead");
@@ -108,7 +109,7 @@ fn a_new_name_is_read_from_the_signal_when_it_is_there() {
 #[test]
 fn a_name_of_a_megabyte_is_cut_as_it_is_read() {
     let huge = "t".repeat(1 << 20);
-    let Some(Raw::Name { name: Some(name), .. }) = parse(&event("PropertyChange", "accessible-name", 0, Value::from(huge))) else {
+    let Some(Raw::Name { name: Some(name), .. }) = parse(&event("PropertyChange", "accessible-name", 0, Variant::from(huge))) else {
         panic!("a name change");
     };
     assert_eq!(name.len(), limits::NAME_MAX);
@@ -135,9 +136,9 @@ fn a_new_owner_of_the_registry_is_noticed() {
 #[test]
 fn a_message_that_is_not_a_signal_is_not_sorted() {
     let call = zbus::Message::method_call("/org/a11y/atspi/accessible/7", "Activate")
-        .and_then(|builder| builder.interface(WINDOW_EVENTS))
-        .and_then(|builder| builder.sender(":1.42"))
-        .and_then(|builder| builder.build(&()))
+        .interface(WINDOW_EVENTS)
+        .sender(":1.42")
+        .build(&())
         .expect("a well-formed call");
     assert_eq!(parse(&call), None);
 }

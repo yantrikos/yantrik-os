@@ -104,7 +104,7 @@ pub fn step(step: i8) -> Result<bool, String> {
 }
 
 fn set_via_logind(device: &Device, pct: u8) -> Result<(), String> {
-    let connection = zbus::blocking::Connection::system().map_err(|e| format!("no system bus: {e}"))?;
+    let connection = crate::bus::Connection::system().map_err(|e| format!("no system bus: {e}"))?;
     connection
         .call_method(
             Some("org.freedesktop.login1"),

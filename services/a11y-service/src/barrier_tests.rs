@@ -12,13 +12,13 @@ type Item = (zbus::Result<zbus::Message>, bool);
 
 fn signal(member: &str) -> zbus::Message {
     zbus::Message::signal("/org/a11y/atspi/accessible/7", WINDOW_EVENTS, member)
-        .and_then(|b| b.sender(":1.9"))
-        .and_then(|b| b.build(&()))
+        .sender(":1.9")
+        .build(&())
         .expect("a signal")
 }
 
 fn call() -> zbus::Message {
-    zbus::Message::method_call("/org/freedesktop/DBus", "Ping").and_then(|b| b.build(&())).expect("a call")
+    zbus::Message::method_call("/org/freedesktop/DBus", "Ping").build(&()).expect("a call")
 }
 
 /// The return to `call`, from the bus.
@@ -27,7 +27,7 @@ fn returned(call: &zbus::Message) -> zbus::Message {
 }
 
 fn returned_by(call: &zbus::Message, sender: &str) -> zbus::Message {
-    zbus::Message::method_return(&call.header()).and_then(|b| b.sender(sender)).and_then(|b| b.build(&())).expect("a return")
+    zbus::Message::method_return(&call.header()).sender(sender).build(&()).expect("a return")
 }
 
 /// A reader over scripted messages. `ping` hands out serials and keeps the calls it made, so a
@@ -201,30 +201,33 @@ fn a_real_bus_returns_the_barrier_to_the_iterator_behind_what_was_sent_before_it
         let stdout = daemon.stdout.take().expect("piped");
         std::io::BufReader::new(stdout).read_line(&mut address).expect("an address");
     }
-    let connect = |address: &str| {
-        zbus::blocking::connection::Builder::address(address.trim()).and_then(|b| b.build()).expect("a connection")
-    };
-    let (reader, sender) = (connect(&address), connect(&address));
-    let messages = zbus::blocking::MessageIterator::from(&reader);
-    let barrier = Barrier::start(reader.clone()).expect("a barrier thread");
-    // The signal goes first; the barrier is sent after it was received by the bus.
-    let to = reader.unique_name().expect("named").to_string();
-    sender.emit_signal(Some(to.as_str()), "/org/a11y/atspi/accessible/7", WINDOW_EVENTS, "Create", &()).expect("sent");
-    sender.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus.Peer"), "Ping", &()).expect("pinged");
-    let serial = barrier.ping().expect("queued");
-    let mut kinds = Vec::new();
-    for message in messages {
-        let message = message.expect("a message");
-        let header = message.header();
-        if header.reply_serial() == Some(serial) {
-            assert_eq!(header.sender().map(|s| s.as_str()), Some(crate::signals::BUS), "the bus stamps its own name on its return");
-            kinds.push("return");
-            break;
+    let kinds = zbus::block_on(async {
+        let connect = |address: String| async move {
+            zbus::connection::Builder::address(address.trim()).build().await.expect("a connection")
+        };
+        let (reader, sender) = (connect(address.clone()).await, connect(address.clone()).await);
+        let mut messages = zbus::MessageStream::from(&reader);
+        let barrier = Barrier::start(reader.clone()).expect("a barrier thread");
+        // The signal goes first; the barrier is sent after it was received by the bus.
+        let to = reader.unique_name().expect("named").to_string();
+        sender.emit_signal(Some(to.as_str()), "/org/a11y/atspi/accessible/7", WINDOW_EVENTS, "Create", &()).await.expect("sent");
+        sender.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus.Peer"), "Ping", &()).await.expect("pinged");
+        let serial = barrier.ping().expect("queued");
+        let mut kinds = Vec::new();
+        while let Some(message) = futures_util::StreamExt::next(&mut messages).await {
+            let message = message.expect("a message");
+            let header = message.header();
+            if header.reply_serial() == Some(serial) {
+                assert_eq!(header.sender().map(|s| s.as_str()), Some(crate::signals::BUS), "the bus stamps its own name on its return");
+                kinds.push("return");
+                break;
+            }
+            if message.message_type() == zbus::message::Type::Signal && header.member().map(|m| m.as_str()) == Some("Create") {
+                kinds.push("create");
+            }
         }
-        if message.message_type() == zbus::message::Type::Signal && header.member().map(|m| m.as_str()) == Some("Create") {
-            kinds.push("create");
-        }
-    }
+        kinds
+    });
     let _ = daemon.kill();
     assert_eq!(kinds, ["create", "return"], "the signal sent before, then the return, on the one iterator");
 }

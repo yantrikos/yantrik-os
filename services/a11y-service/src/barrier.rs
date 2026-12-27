@@ -97,11 +97,11 @@ pub struct Barrier(SyncSender<zbus::Message>);
 
 impl Barrier {
     /// Starts the sending thread; it ends when the barrier is dropped.
-    pub fn start(connection: zbus::blocking::Connection) -> std::io::Result<Self> {
+    pub fn start(connection: zbus::Connection) -> std::io::Result<Self> {
         let (tx, rx) = sync_channel::<zbus::Message>(1);
         std::thread::Builder::new().name("a11y-barrier".into()).spawn(move || {
             for message in rx {
-                let _ = connection.send(&message);
+                let _ = zbus::block_on(connection.send(&message));
             }
         })?;
         Ok(Self(tx))
@@ -110,9 +110,9 @@ impl Barrier {
     /// Queue a `Peer.Ping` to the bus, and say its serial.
     pub fn ping(&self) -> Option<NonZeroU32> {
         let message = zbus::Message::method_call("/org/freedesktop/DBus", "Ping")
-            .and_then(|builder| builder.destination(BUS))
-            .and_then(|builder| builder.interface("org.freedesktop.DBus.Peer"))
-            .and_then(|builder| builder.build(&()))
+            .destination(BUS)
+            .interface("org.freedesktop.DBus.Peer")
+            .build(&())
             .ok()?;
         let serial = message.primary_header().serial_num();
         self.0.try_send(message).ok().map(|()| serial)

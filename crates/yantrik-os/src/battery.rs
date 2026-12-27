@@ -12,9 +12,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::battery_sysfs;
+use crate::bus::Connection;
 use crate::events::{BatteryState, SystemEvent};
 
 /// One look at the battery, whichever source it came from.
@@ -60,17 +61,16 @@ pub fn run_battery_monitor(tx: Sender<SystemEvent>) {
     watch_sysfs(&tx, Path::new(battery_sysfs::POWER_SUPPLY));
 }
 
-fn upower_on_bus(connection: &zbus::blocking::Connection) -> bool {
-    let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(connection) else { return false };
-    match proxy.list_names() {
-        Ok(names) => names.iter().any(|n| n.as_str() == "org.freedesktop.UPower"),
+fn upower_on_bus(connection: &Connection) -> bool {
+    match connection.list_names() {
+        Ok(names) => names.iter().any(|n| n == "org.freedesktop.UPower"),
         Err(_) => false,
     }
 }
 
 /// Send the battery now, then again each time UPower says something changed. Returns when the
 /// signal stream ends. Sends nothing for a machine with no battery.
-fn watch_upower(connection: &zbus::blocking::Connection, tx: &Sender<SystemEvent>) {
+fn watch_upower(connection: &Connection, tx: &Sender<SystemEvent>) {
     let mut last = None;
     let mut publish = |now: Option<Reading>| {
         if now != last {
@@ -82,18 +82,13 @@ fn watch_upower(connection: &zbus::blocking::Connection, tx: &Sender<SystemEvent
     };
     publish(read_upower(connection));
 
-    let props = match zbus::blocking::fdo::PropertiesProxy::builder(connection)
-        .destination("org.freedesktop.UPower")
-        .and_then(|b| b.path("/org/freedesktop/UPower/devices/DisplayDevice"))
-        .and_then(|b| b.build())
-    {
-        Ok(p) => p,
+    let changes = match connection.properties_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice") {
+        Ok(c) => c,
         Err(e) => {
             tracing::warn!(error = %e, "Cannot watch UPower");
             return;
         }
     };
-    let Ok(changes) = props.receive_properties_changed() else { return };
     for _ in changes {
         // UPower can signal a time estimate that moved by a second; the reading is in whole
         // minutes, so an unchanged reading is not sent on.
@@ -122,7 +117,7 @@ fn watch_sysfs(tx: &Sender<SystemEvent>, root: &Path) {
 }
 
 /// Read the DisplayDevice from UPower. `None` when the machine has no battery.
-fn read_upower(connection: &zbus::blocking::Connection) -> Option<Reading> {
+fn read_upower(connection: &Connection) -> Option<Reading> {
     let msg = connection
         .call_method(
             Some("org.freedesktop.UPower"),
@@ -134,7 +129,7 @@ fn read_upower(connection: &zbus::blocking::Connection) -> Option<Reading> {
         .ok()?;
 
     let body = msg.body();
-    let props: HashMap<String, OwnedValue> = body.deserialize().ok()?;
+    let props: HashMap<String, OwnedVariant> = body.deserialize().ok()?;
 
     let device_type = props.get("Type").and_then(|v| <u32>::try_from(v).ok()).unwrap_or(0);
     let present = props.get("IsPresent").and_then(|v| <bool>::try_from(v).ok()).unwrap_or(false);

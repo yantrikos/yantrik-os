@@ -24,7 +24,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
 
-use zbus::zvariant::{ObjectPath, Value};
+use futures_util::StreamExt;
+use zbus::{ObjectPath, Variant};
 
 use crate::barrier::{self, Barrier, Catching};
 use crate::limits;
@@ -123,32 +124,32 @@ pub fn root_change(source: &Key, added: bool, child: Option<Key>, registry: &str
     }
 }
 
-fn unwrapped<'a>(mut value: &'a Value<'a>) -> &'a Value<'a> {
-    while let Value::Value(inner) = value {
+fn unwrapped<'a>(mut value: &'a Variant<'a>) -> &'a Variant<'a> {
+    while let Variant::Variant(inner) = value {
         value = inner;
     }
     value
 }
 
 /// The object reference a children-changed signal carries, when it carries one.
-fn reference_in(any: &Value<'_>) -> Option<Key> {
-    let Value::Structure(pair) = unwrapped(any) else { return None };
+fn reference_in(any: &Variant<'_>) -> Option<Key> {
+    let Variant::Structure(pair) = unwrapped(any) else { return None };
     match pair.fields() {
-        [Value::Str(bus), Value::ObjectPath(path)] => Some((bus.as_str().to_string(), path.as_str().to_string())),
+        [Variant::Str(bus), Variant::ObjectPath(path)] => Some((bus.as_str().to_string(), path.as_str().to_string())),
         _ => None,
     }
 }
 
 /// The new name a name-change signal carries, cut to the length a name is kept at.
-fn name_in(any: &Value<'_>) -> Option<String> {
+fn name_in(any: &Variant<'_>) -> Option<String> {
     match unwrapped(any) {
-        Value::Str(text) => Some(limits::name(text.as_str())),
+        Variant::Str(text) => Some(limits::name(text.as_str())),
         _ => None,
     }
 }
 
 /// Sort one object event whose body the model needs. `any` is the signal's free-form value.
-fn sort_object(member: &str, source: Key, detail: &str, detail1: i32, any: &Value<'_>) -> Option<Raw> {
+fn sort_object(member: &str, source: Key, detail: &str, detail1: i32, any: &Variant<'_>) -> Option<Raw> {
     match member {
         "StateChanged" => (detail == "focused" && detail1 != 0).then_some(Raw::Focused(source)),
         "ChildrenChanged" => {
@@ -193,8 +194,8 @@ pub fn parse(message: &zbus::Message) -> Option<Raw> {
             let body = message.body();
             // Two shapes are in use: `siiva{sv}` (GTK, Chromium, Slint) and the older
             // `siiv(so)` (Qt).
-            type Current<'a> = (&'a str, i32, i32, Value<'a>, HashMap<&'a str, Value<'a>>);
-            type Older<'a> = (&'a str, i32, i32, Value<'a>, (&'a str, ObjectPath<'a>));
+            type Current<'a> = (&'a str, i32, i32, Variant<'a>, HashMap<&'a str, Variant<'a>>);
+            type Older<'a> = (&'a str, i32, i32, Variant<'a>, (&'a str, ObjectPath<'a>));
             if let Ok((detail, detail1, _, any, _)) = body.deserialize::<Current<'_>>() {
                 return sort_object(member, source, detail, detail1, &any);
             }
@@ -206,21 +207,21 @@ pub fn parse(message: &zbus::Message) -> Option<Raw> {
 }
 
 /// Waits for the next message, and says whether it was already there.
-struct Timed(zbus::blocking::MessageIterator);
+struct Timed(zbus::MessageStream);
 
 impl Iterator for Timed {
     type Item = (zbus::Result<zbus::Message>, bool);
 
     fn next(&mut self) -> Option<Self::Item> {
         let from = std::time::Instant::now();
-        let message = self.0.next()?;
+        let message = zbus::block_on(self.0.next())?;
         Some((message, from.elapsed() < barrier::TIGHT))
     }
 }
 
 /// Read the bus until it closes, handing each sorted signal to the watcher without ever waiting
 /// for it. Returning drops the sender, which is how the watcher learns the stream ended.
-pub fn read(messages: zbus::blocking::MessageIterator, connection: zbus::blocking::Connection, raw: SyncSender<Raw>, tally: Arc<Tally>) {
+pub fn read(messages: zbus::MessageStream, connection: zbus::Connection, raw: SyncSender<Raw>, tally: Arc<Tally>) {
     let Ok(barrier) = Barrier::start(connection) else { return };
     drive(Timed(messages), &mut || barrier.ping(), raw, tally);
 }
