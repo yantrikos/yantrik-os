@@ -11393,6 +11393,7 @@ dependencies = [
  "serde_json",
  "yantrik-companion-core",
  "yantrik-ipc-contracts",
+ "yantrik-public-fetch",
 ]
 
 [[package]]
@@ -11412,12 +11413,14 @@ dependencies = [
  "tracing",
  "tungstenite",
  "ureq 2.12.1",
+ "yantrik-address-place",
  "yantrik-browser-ports",
  "yantrik-companion-core",
  "yantrik-email-text",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ml",
+ "yantrik-public-fetch",
  "yantrik-shell-core",
  "yantrik-shown-address",
  "yantrik-surface",
@@ -11490,12 +11493,12 @@ dependencies = [
  "tracing",
  "ureq 2.12.1",
  "url",
- "yantrik-address-place",
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-foundation",
  "yantrik-ipc-contracts",
+ "yantrik-public-fetch",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]
@@ -11987,6 +11990,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-public-fetch"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "ureq 2.12.1",
+ "url",
+ "yantrik-address-place",
+]
+
+[[package]]
 name = "yantrik-resident"
 version = "0.1.0"
 dependencies = [
@@ -12143,13 +12156,13 @@ dependencies = [
  "tracing-subscriber",
  "ureq 2.12.1",
  "url",
- "yantrik-address-place",
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
  "yantrik-mind",
+ "yantrik-public-fetch",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]

@@ -62,6 +62,8 @@ members = [
     "crates/yantrik-address-place",
     "crates/yantrik-egress",
     "crates/yantrik-web-search",
+    # The one checked way to fetch an address for somebody else: companion, Studio, Downloads (#2049).
+    "crates/yantrik-public-fetch",
     # The local model gateway: every mind's models through one loopback endpoint, keys kept by the OS (#673).
     "crates/yantrik-gateway",
     # The folder watch and the move decisions shared by yDoc and the Text Editor, so a file
@@ -232,6 +234,7 @@ yantrik-image-core = { path = "crates/yantrik-image-core" }
 yantrik-photos = { path = "crates/yantrik-photos" }
 yantrik-ocr-client = { path = "crates/yantrik-ocr-client" }
 yantrik-email-text = { path = "crates/yantrik-email-text" }
+yantrik-public-fetch = { path = "crates/yantrik-public-fetch" }
 yantrik-shell-core = { path = "crates/yantrik-shell-core" }
 yantrik-ui-kit = { path = "crates/yantrik-ui-kit" }
 yantrik-ipc-transport = { path = "crates/yantrik-ipc-transport" }

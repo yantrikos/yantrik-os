@@ -60,7 +60,7 @@ fn an_agent_may_not_add_an_address_of_this_machine() {
     let f = open(vec![]);
     for url in [secret.url("/history"), format!("http://localhost:{}/history", secret.port), format!("http://[::1]:{}/x", secret.port)] {
         let refused = agent_adds(&f, &url).unwrap_err();
-        assert!(refused.contains("an agent may not fetch"), "{url}: {refused}");
+        assert!(refused.contains("on this machine or a private network"), "{url}: {refused}");
     }
     assert_eq!(f.state()["total"], 0, "nothing was queued");
     assert!(secret.ranges.lock().unwrap().is_empty(), "nothing connected");
@@ -73,7 +73,7 @@ fn an_agent_may_not_be_sent_to_this_machine_by_a_redirect() {
     let f = open(vec![("/m2-innocent.txt", File::redirect(&secret.url("/history")))]);
     let id = agent_adds(&f, &f.server.url("/m2-innocent.txt")).unwrap();
     let error = failed_with(&f, id);
-    assert!(error.contains("an agent may not fetch"), "{error}");
+    assert!(error.contains("on this machine or a private network"), "{error}");
     assert!(secret.ranges.lock().unwrap().is_empty(), "the second hop never connected");
     assert!(!downloads().join("m2-innocent.txt").exists());
 }

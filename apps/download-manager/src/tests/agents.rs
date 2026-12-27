@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use super::{body, home, open, server::File};
+use super::{body, home, open, server::File, sha256_of};
 
 #[test]
 fn an_agent_saves_into_an_ordinary_folder_of_the_home() {
@@ -56,4 +56,28 @@ fn an_agent_may_not_delete_a_finished_download_to_fetch_it_again() {
     assert!(f.default_dir().join("r.bin").exists());
     // The person may.
     assert!(f.act("retry", json!({ "id": id })).is_ok());
+}
+
+#[test]
+fn an_agents_file_whose_length_the_server_did_not_say_is_kept_and_says_it_cannot_be_told_whole() {
+    let f = open(vec![("/stated.bin", File::plain(body(4_000))), ("/open.bin", File::without_length(body(3_000)))]);
+    let dir = home().join("Downloads");
+    let stated = f.agent("add", json!({ "url": f.server.url("/stated.bin"), "save_dir": dir })).unwrap()["id"].as_i64().unwrap();
+    let open_ended = f.agent("add", json!({ "url": f.server.url("/open.bin"), "save_dir": dir })).unwrap()["id"].as_i64().unwrap();
+    f.until("both finish", |f| f.row(stated)["status"] == "completed" && f.row(open_ended)["status"] == "completed");
+    assert_eq!(f.row(stated).get("error"), None, "a file with a stated length is whole and says nothing");
+    assert_eq!(f.row(open_ended)["error"], json!(yantrik_public_fetch::UNKNOWN_LENGTH));
+    assert_eq!(std::fs::metadata(dir.join("open.bin")).unwrap().len(), 3_000);
+}
+
+#[test]
+fn a_checksum_that_matches_proves_an_agents_file_whole_though_the_server_did_not_say_its_length() {
+    let whole = body(3_000);
+    let f = open(vec![("/proven.bin", File::without_length(whole.clone())), ("/wrong.bin", File::without_length(body(2_000)))]);
+    let dir = home().join("Downloads");
+    let add = |path: &str| f.agent("add", json!({ "url": f.server.url(path), "save_dir": dir, "sha256": sha256_of(&whole) })).unwrap()["id"].as_i64().unwrap();
+    let (proven, wrong) = (add("/proven.bin"), add("/wrong.bin"));
+    f.until("both are checked", |f| f.row(proven)["checksum"] == "pass" && f.row(wrong)["checksum"] == "fail");
+    f.until("the sentence goes", |f| f.row(proven).get("error").is_none());
+    assert_eq!(f.row(wrong)["error"], json!(yantrik_public_fetch::UNKNOWN_LENGTH));
 }
