@@ -232,11 +232,7 @@ hi_mark_person_installed() { # <name> <home>
 hi_ready() { # <name>
   local unit; unit="$(hi_unit "$1")"
   hi_systemd_ok || fail "this machine's systemd is older than $HI_MIN_SYSTEMD, which a harness needs to be kept apart from the Mind (PrivatePIDs=); $1 stays as it was"
-  reconcile_minds
-  reconcile_mind_egress_units
-  reconcile_mind_units
-  reconcile_egress
-  reconcile_mind_egress
+  hi_mind_reconcile
   hi_mind_isolated || fail "the Mind's unit, as loaded or as running, does not hide $HI_BASE or have its own PID namespace (a build from before this release does not): $1 would be readable from it. Run: sudo yantrik-update reconcile"
   getent passwd "$HI_USER" >/dev/null 2>&1 || fail "there is no mind account ($HI_USER); nothing was changed"
   [ -f "$HI_UNIT_DIR/$unit" ] || fail "this build ships no $unit; nothing was changed"
@@ -500,13 +496,25 @@ hi_mind_chosen() {
   d="$(runuser -u "$owner" -- sed -n 's/.*"default":[[:space:]]*"\([a-z]*\)".*/\1/p' "$home/.local/state/yantrik/default-mind.json" 2>/dev/null | head -1)"
   hi_mind_chosen_by "$v" "$d"
 }
+# The account, the door, the egress table and the units the Mind runs under: hi_ready's steps for
+# a harness, and the ones migrate-minds takes, not a copy of their contents.
+hi_mind_reconcile() {
+  reconcile_minds
+  reconcile_mind_egress_units
+  reconcile_mind_units
+  reconcile_egress
+  reconcile_mind_egress
+}
 # start|stop mind, as root.
 hi_mind_apply() { # <start|stop> <mind>
   [ "$2" = mind ] || fail "usage: yantrik-update harness $1 mind"
   [ "$(id -u)" = 0 ] || fail "run as root"
   case "$1" in
     start)
-      hi_mind_present || fail "Yantrik Mind is not installed and set up here (run: sudo yantrik-update migrate-minds); nothing was started"
+      # A machine just installed has the image's user unit and no system unit yet: lay the Mind's
+      # own units down first, the steps hi_ready takes for Hermes, so nobody is sent to a terminal.
+      hi_mind_reconcile
+      hi_mind_present || fail "Yantrik Mind is not set up on this machine: its program or its service unit is missing from this install, so nothing was started"
       systemctl enable --now "$HI_MIND_UNIT" >/dev/null 2>&1 || fail "$HI_MIND_UNIT would not start (journalctl -u $HI_MIND_UNIT)"
       info "Yantrik Mind started, and will start at boot while it is the chosen mind" ;;
     stop)

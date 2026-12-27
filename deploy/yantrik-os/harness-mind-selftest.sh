@@ -52,6 +52,24 @@ is "chose Hermes after the Mind was the default: not the Mind" "no" "$(hi_mind_c
 is "chose the built-in after the Mind was the default: not the Mind" "no" "$(hi_mind_chosen_by companion mind)"
 is "start refuses a Mind that is not installed and set up" "" "$(mind_run unchosen missing start mind)"
 no "start takes only the Mind" bash -c "$(declare -f fail hi_mind_apply); HI_MIND_UNIT=x; fail() { exit 1; }; id() { printf 0; }; hi_mind_apply start hermes"
+# #2039 point 1: on a machine that was just installed the system unit is not there yet, only the user unit the image
+# carries. Starting the Mind lays down its own units first, as hi_ready does for Hermes, and tells nobody to run a command.
+mind_start_steps() { # mind_start_steps <unit present before the reconcile: yes|no>: what ran, in order, and what was said
+  ( log="$work/mind-steps"; : > "$log"; : > "$work/said"; there="$1"
+    systemctl() { printf 'systemctl %s\n' "$*" >> "$log"; }
+    reconcile_minds() { printf 'minds\n' >> "$log"; }; reconcile_mind_egress_units() { printf 'egress-units\n' >> "$log"; }
+    reconcile_mind_units() { printf 'units\n' >> "$log"; [ "$there" = no ] && there=yes; }
+    reconcile_egress() { printf 'egress\n' >> "$log"; }; reconcile_mind_egress() { printf 'mind-egress\n' >> "$log"; }
+    hi_mind_present() { [ "$there" = yes ]; }
+    id() { if [ "${1:-}" = -u ]; then printf 0; else command id "$@"; fi; }
+    hi_mind_apply start mind ) >/dev/null 2>&1
+  tr '\n' ' ' < "$work/mind-steps"
+}
+is "start on a fresh machine lays down the Mind's units first, then starts it" "minds egress-units units egress mind-egress systemctl enable --now yantrik-mind.service " "$(mind_start_steps no)"
+mind_start_steps no >/dev/null
+lacks "... and tells nobody to run a command in a terminal" "migrate-minds" "$(cat "$work/said")"
+is "start on a machine that has the units reconciles the same and starts it" "minds egress-units units egress mind-egress systemctl enable --now yantrik-mind.service " "$(mind_start_steps yes)"
+lacks "a Mind the reconcile cannot lay down is not met with a command to type" "sudo yantrik-update" "$(sed -n '/^hi_mind_apply()/,/^}/p' "$here/harness-isolation.sh")"
 has "migrate-minds settles the Mind and never enables it itself" "hi_mind_settle" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"
 lacks "... no unconditional enable of the Mind's unit in it" "systemctl enable --now yantrik-mind" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"
 iso="$repo/deploy/yantrik-os/build-debian-iso.sh"
