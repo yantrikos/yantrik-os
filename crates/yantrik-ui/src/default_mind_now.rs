@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::default_mind::{home, keep_record, load_record, proven_marker, read_record, record_path, which, MIND};
 use crate::default_mind_settle::Route;
+use crate::provider_vault::KeyError;
 use crate::wire::provider_models::{Asked, KeyCheck};
 
 /// How long the Mind's wiring is tried, and how often: the front may attach before the engine has
@@ -82,10 +83,12 @@ fn route_for_its_size(target: &yantrik_gateway::Target) -> Route {
 
 /// The rule, over what is known of the account and what it said when it was asked (`None`: it was not; `Err`: its key could not
 /// be read).
-fn judge(need: u64, mut room: yantrik_gateway::Room, said: Option<Result<Asked, ()>>) -> Route {
+fn judge(need: u64, mut room: yantrik_gateway::Room, said: Option<Result<Asked, KeyError>>) -> Route {
     let refused = |code: &str, message: &str| Route::Refused { code: code.into(), message: message.into() };
     match said {
-        Some(Err(())) => return refused("key_missing", "its key could not be read"),
+        // Shut since a start with the disk's password, or not up yet: it opens with the next unlock, and that looks again.
+        Some(Err(KeyError::Locked | KeyError::Unavailable)) => return Route::NotKnown,
+        Some(Err(KeyError::Missing)) => return refused("key_missing", "its key is no longer in the credential vault"),
         Some(Ok(Asked { check: KeyCheck::Refused, .. })) => return refused("key_refused", "its key was refused"),
         Some(Ok(Asked { answered: false, .. })) => return refused(NOT_REACHED, "it could not be reached"),
         // Any other answer is one, also "I do not take so small a request": what it states counts, and nothing else is held against it.
@@ -101,10 +104,10 @@ const NOT_REACHED: &str = "not_reached";
 
 /// Asked of the account itself, with its own key. `None`: not one of the saved providers (a subscription, a tier), whose limits
 /// are known by other means.
-fn ask(target: &yantrik_gateway::Target) -> Option<Result<Asked, ()>> {
+fn ask(target: &yantrik_gateway::Target) -> Option<Result<Asked, KeyError>> {
     let account = crate::ai_accounts::accounts().into_iter().find(|a| a.id == target.account)?;
     let entry = crate::wire::settings::ProviderStore::load().entries.into_iter().find(|e| account.entry.as_deref() == Some(e.id.as_str()))?;
-    Some(entry.resolve_key().map_err(|_| ()).map(|key| {
+    Some(entry.resolve_key().map(|key| {
         crate::wire::provider_models::ask_account(&account.base_url, key.as_deref().unwrap_or_default(), &target.model)
     }))
 }
@@ -207,7 +210,7 @@ mod tests {
     use super::*;
     use yantrik_gateway::Room;
 
-    fn said(check: KeyCheck, answered: bool, minute: Option<u64>) -> Option<Result<Asked, ()>> {
+    fn said(check: KeyCheck, answered: bool, minute: Option<u64>) -> Option<Result<Asked, KeyError>> {
         Some(Ok(Asked { check, answered, minute }))
     }
 
@@ -228,7 +231,9 @@ mod tests {
             (Room::default(), said(KeyCheck::Works, true, Some(0)), Ok(()), "a 0 is no limit"),
             (Room::default(), said(KeyCheck::Refused, true, None), Err("key_refused"), "the key is wrong"),
             (Room::default(), said(odd(), false, None), Err(NOT_REACHED), "no connection"),
-            (Room::default(), Some(Err(())), Err("key_missing"), "the key cannot be read"),
+            (Room::default(), Some(Err(KeyError::Missing)), Err("key_missing"), "the key is gone"),
+            (Room::default(), Some(Err(KeyError::Locked)), Err("not known"), "the vault is shut: nothing is said of the model"),
+            (Room::default(), Some(Err(KeyError::Unavailable)), Err("not known"), "the vault is not up yet"),
         ] {
             let got = match judge(9_000, room, answer) {
                 Route::Takes => Ok(()),
