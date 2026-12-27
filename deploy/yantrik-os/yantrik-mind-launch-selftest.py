@@ -181,7 +181,12 @@ class Front(unittest.TestCase):
             self.assertEqual(self.choice(env)[0], "plain", "no such file")
             for text, chosen in (('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp"}}}', "plain"),
                                  ('{"mcpServers": {}}', "plain"),
-                                 ('{"mcpServers": {"yantrik-os": {}, "weather": {}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp"}, "weather": {}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/live/yos-mcp"}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp", "args": ["--x"]}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp", "env": {"YOS_MCP_NO_TAINT": "1"}}}}', "engine"),
+                                 ('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp", "args": [], "env": {}}}}', "plain"),
+                                 ('{"mcpServers": {"yantrik-os": 7}}', "engine"), ('{"mcpServers": ["weather"]}', "engine"),
                                  ("{", "engine"), ("[" * 200_000, "engine"), ("[]", "engine"), ('{"mcpServers": 7}', "engine")):
                 with open(path, "w") as f:
                     f.write(text)

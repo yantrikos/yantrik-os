@@ -161,19 +161,21 @@ ONLY_THE_ENGINE = (
 DESKTOPS_MODEL = "yantrik-gateway:"
 # A line that names or opens a model of its own: any provider's key, a pool, a role, a model in the house.
 OWN_MODEL = re.compile(r"^(?:(?!YM_GATEWAY_)[A-Z0-9_]+_KEY|YM_(?:BRAIN|ROLE|MODEL|LOCAL)[A-Z0-9_]*)$")
-DESKTOPS_SERVER = "yantrik-os"
+DESKTOPS_SERVER, DESKTOPS_BRIDGE = "yantrik-os", "/opt/yantrik/bin/yos-mcp"
 OPEN_TASK = ("pending", "inprogress", "in_progress", "blocked")
 
 
 def added_servers(path):
-    """Whether the Mind's `mcp.json` names a server beside the desktop's own. A file that is not there names none."""
+    """Whether the Mind's `mcp.json` names a server beside the desktop's own, or the desktop's through another bridge than the
+    front starts (the live machine has one). A file that is not there names none."""
     try:
         with open(path, encoding="utf-8") as f:
             servers = json.load(f)["mcpServers"]
-        return any(name != DESKTOPS_SERVER for name in servers)
+        return any(name != DESKTOPS_SERVER or (s.get("command"), s.get("args") or [], s.get("env") or {}) != (DESKTOPS_BRIDGE, [], {})
+                   for name, s in servers.items())
     except FileNotFoundError:
         return False
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return True
 
 
