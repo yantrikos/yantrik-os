@@ -80,6 +80,8 @@ SHELL_CALL_TIMEOUT = 20      # one `yos act shell …` or `yos describe …`
 # request the person had just allowed.
 APPROVAL_WAIT = int(os.environ.get("YOS_MCP_APPROVAL_WAIT", "110"))
 APPROVAL_POLL = 2.0
+# How the shell refuses the token of an agent the person has stopped (crates/yantrik-surface/src/call.rs).
+NO_LIVE_AGENT = "this agent token is not one the shell has given a live agent"
 # describe the app + describe the shell + request + poll + the action + the audit line. The grant
 # is spent by the action itself now (issue #116), so the budget that was `consume_approval` is
 # slack; it stays, because a client that had already allowed for it should not be told less.
@@ -3151,6 +3153,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
     deadline = time.monotonic() + APPROVAL_WAIT
     status = "pending"
     heard = False            # did the desktop answer a poll at all?
+    let_go = 0               # polls in a row refused because the shell knows no such agent
     silence = "it stopped answering"
     while True:
         remaining = deadline - time.monotonic()
@@ -3170,7 +3173,15 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             log("approval poll failed for %s.%s (%s), %ds of %ds left: %s"
                 % (app, action, request_id, max(0, deadline - time.monotonic()),
                    APPROVAL_WAIT, err))
+            # Stopped by the person: no later poll will be answered, and the mind takes no other request until this call ends.
+            # The shell says the same of an agent it lost sight of for a moment, so it is believed the second time running.
+            let_go = let_go + 1 if NO_LIVE_AGENT in str(err) else 0
+            if let_go > 1:
+                return False, (
+                    "this agent was stopped, or the desktop let go of it, while the person was being asked about %s.%s. "
+                    "Nothing was run. Do nothing more for this request." % (app, action)), None
             continue
+        let_go = 0
         heard = True
         status = poll.get("status", "pending")
         if status != "pending":
@@ -3208,6 +3219,11 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             "Nothing was run here. They may have allowed it; this bridge cannot tell, and it "
             "will not run it on a guess."
             % (app, action, silence, APPROVAL_POLL, APPROVAL_WAIT)), None
+
+    if status == "expired" and poll and poll.get("withdrawn"):
+        return False, (
+            "the person stopped this request while they were being asked about %s.%s, and the card was taken back. "
+            "Nothing was run. Do nothing more for this request." % (app, action)), None
 
     # `expired`, or still `pending` when the wait ran out. From the person's side these are the
     # same thing — they did not answer — and saying so is better than reporting a timeout that

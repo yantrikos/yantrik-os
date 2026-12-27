@@ -127,6 +127,21 @@ pub fn press(ui_weak: &slint::Weak<App>, observed: Option<u64>, typed: Option<&s
     }
 }
 
+/// The person typed `/stop`, `/new` or `/reset`, which goes on to the harness: the run it ends is stopped here first, as the button
+/// stops it, or it would sit behind its card until that runs out. `observed` is the turn the composer shows as running; with none,
+/// nothing is stopped, and what an earlier turn left running (a server the person asked for) stays.
+pub fn before_command(agent: &AgentId, observed: Option<u64>) {
+    if let Some(host) = super::harness::host() {
+        end_run(host, agent, observed);
+    }
+}
+
+fn end_run(host: &Host, agent: &AgentId, observed: Option<u64>) {
+    if observed.is_some() {
+        stop_now(host, agent, observed);
+    }
+}
+
 /// The button's turn: the one the composer last showed.
 pub fn pressed(ui_weak: &slint::Weak<App>) {
     let seen = SEEN.load(Ordering::Relaxed);
@@ -140,7 +155,7 @@ mod tests {
 
     use crate::agents::{launch, model::AgentId, model::Provenance, model::Question, reaches, store};
 
-    use super::{stop_now, Outcome, ALREADY_LINE, NOTHING_LINE, STOPPED_LINE};
+    use super::{end_run, stop_now, Outcome, ALREADY_LINE, NOTHING_LINE, STOPPED_LINE};
 
     /// A host with one attached harness, a turn handed to it, and the agent that turn is for.
     fn running(id: &str) -> (Host, String, AgentId, u64) {
@@ -151,6 +166,19 @@ mod tests {
         let _answer = host.send_to(&agent, Turn::new("a long task")).unwrap();
         let turn = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         (host, session, agent, turn)
+    }
+
+    /// `/new` while a turn runs: the harness hears of it only once that turn is over, so the turn is dropped first. With no turn
+    /// running, nothing is dropped.
+    #[test]
+    fn a_command_drops_the_turn_that_runs_and_nothing_when_none_does() {
+        let (host, session, agent, turn) = running("command-probe");
+        end_run(&host, &agent, None);
+        assert!(!host.stopping(&agent), "the composer showed no turn");
+        end_run(&host, &agent, Some(turn));
+        assert!(host.stopping(&agent));
+        let beat = host.handle(protocol::CHUNK, &json!({ "session": session, "turn_id": turn, "delta": "" })).unwrap();
+        assert_eq!(beat, json!({ "dropped": true }));
     }
 
     /// The Lens's Stop button: the turn is dropped, the harness's next heartbeat is answered
