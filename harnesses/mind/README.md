@@ -23,17 +23,21 @@ sudo yantrik-update migrate-minds
 
 Once attached, it is offered for *Use* like any other mind (`yos act shell use_harness id=mind`).
 
-## The front (`YANTRIK_MIND_FRONT=plain`, #1910)
+## The front (#1910)
 
-By default the engine answers the desktop, as it always has. With `YANTRIK_MIND_FRONT=plain` in
-the Mind's own settings (or a drop-in of the unit), `yantrik-mind-launch` starts two processes in
+By default (since December 2026) `yantrik-mind-launch` starts two processes in
 the one unit, as `yantrik-mind`: the engine with `YM_HARNESS=off`, and the **front**
 (`yantrik_mind.py`), the plain tool loop DeepSeek runs too (`harnesses/lib/plain_loop.py`), which
 alone attaches as `mind`. The engine ending ends the front and the unit restarts. The front ending
 ends the engine and starts both again inside the launcher; a front that ends three times within a
 minute, or is not there, is given up on: one line in the journal, and the launcher becomes the
 engine answering the desktop itself, as in `engine`, so a front that cannot start never takes memory
-and reminders down or runs the unit into systemd's start limit. Going back is removing the line.
+and reminders down or runs the unit into systemd's start limit.
+
+`YANTRIK_MIND_FRONT=engine` in the Mind's own settings (or a drop-in of the unit) goes back to the
+engine answering by itself; `plain` asks for the front whatever else is set. With neither, a Mind
+that somebody set up for what the front does not do stays with the engine, and the journal says
+why: a Telegram line, Home Assistant, Immich, or a model that is not one of the desktop's accounts.
 
 - **Voice**: `voice.txt`, only what this version does (design ARCH9, section 7), then the shared
   everyday and files lines, then how to use memory. The prompt is the same bytes every turn; the

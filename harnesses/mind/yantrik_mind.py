@@ -4,8 +4,8 @@
 ARCH9 (yantrik-mind, docs/ARCH9_THE_MIND_ON_THE_OS.md) puts a small loop in front of the Mind's
 engine. This is that loop: `harnesses/lib/plain_loop.py`, the one DeepSeek runs, with the Mind's
 voice, the desktop's tools through `yos-mcp`, and the engine's memory over HTTP
-(`mind_memory.py`). `yantrik-mind-launch` starts it beside the engine, in the one unit, when
-`YANTRIK_MIND_FRONT=plain`; the engine then runs with `YM_HARNESS=off` and no longer answers the
+(`mind_memory.py`). `yantrik-mind-launch` starts it beside the engine, in the one unit, unless
+`YANTRIK_MIND_FRONT` says `engine`; the engine then runs with `YM_HARNESS=off` and no longer answers the
 desktop.
 
 The model is the one the person picked for `mind`, through the desktop's gateway, by the hand-over

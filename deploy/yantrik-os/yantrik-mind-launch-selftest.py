@@ -136,21 +136,47 @@ class AbstractSockets(unittest.TestCase):
 
 
 class Front(unittest.TestCase):
-    def test_the_engine_answers_unless_plain_is_asked_for(self):
-        self.assertEqual(launch.front_choice({}), "engine")
-        self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": ""}), "engine")
-        self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": "engine"}), "engine")
-        self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": " Plain "}), "plain")
+    # What the hand-over writes (#673), and the unit's own environment.
+    HANDED = {"YM_PRIMARY_BRAIN": "yantrik-gateway:picked", "YM_GATEWAY_URL": "http://127.0.0.1:7460/v1", "YM_GATEWAY_KEY": "k",
+              "YM_MEMORY_SERVER": "127.0.0.1:7440", "YM_WEB": "off", "HTTPS_PROXY": "http://127.0.0.1:7450"}
 
-    def test_a_value_that_is_neither_is_the_engine_and_is_said(self):
+    def choice(self, env):
         import io
         from contextlib import redirect_stderr
         err = io.StringIO()
         with redirect_stderr(err):
-            self.assertEqual(launch.front_choice({"YANTRIK_MIND_FRONT": "plian"}), "engine")
-        self.assertIn("the engine answers", err.getvalue())
+            return launch.front_choice(env), err.getvalue()
 
-    def test_the_default_start_is_still_an_exec_of_the_mind(self):
+    def test_the_front_answers_unless_the_engine_is_asked_for(self):
+        for env in ({}, {"YANTRIK_MIND_FRONT": ""}, {"YANTRIK_MIND_FRONT": " Plain "}, self.HANDED):
+            self.assertEqual(self.choice(env), ("plain", ""), env)
+        self.assertEqual(self.choice({"YANTRIK_MIND_FRONT": "engine"}), ("engine", ""))
+
+    def test_a_mind_set_up_for_what_the_front_does_not_do_stays_as_it_is(self):
+        for line in ({"YM_TELEGRAM_TOKEN": "s3cret"}, {"YM_HA_URL": "http://s3cret"}, {"IMMICH_USER_API_KEY": "s3cret"}):
+            chosen, said = self.choice({**self.HANDED, **line})
+            self.assertEqual(chosen, "engine", line)
+            self.assertNotIn("s3cret", said)
+            self.assertEqual(len(said.splitlines()), 1)
+            self.assertEqual(self.choice({**self.HANDED, **line, "YANTRIK_MIND_FRONT": "plain"}), ("plain", ""), "the person's word wins")
+            self.assertEqual(self.choice({**self.HANDED, **dict.fromkeys(line, " ")})[0], "plain", "an empty line sets nothing up")
+
+    def test_a_mind_with_a_model_of_its_own_keeps_it(self):
+        for env in ({"YM_PRIMARY_BRAIN": "ollama-cloud:kimi-k3"}, {"ANTHROPIC_API_KEY": "s3cret"}, {"OLLAMA_CLOUD_KEY": "s3cret"},
+                    {"YM_LOCAL_OLLAMA_URL": "http://box:11434"}):
+            chosen, said = self.choice(env)
+            self.assertEqual(chosen, "engine", env)
+            self.assertNotIn("s3cret", said)
+        # An old key left in the file, and the desktop's account picked since: the front has its model.
+        self.assertEqual(self.choice({**self.HANDED, "ANTHROPIC_API_KEY": "k"}), ("plain", ""))
+
+    def test_a_value_that_is_neither_is_said_and_changes_nothing(self):
+        self.assertEqual(self.choice({"YANTRIK_MIND_FRONT": "plian"})[0], "plain")
+        chosen, said = self.choice({"YANTRIK_MIND_FRONT": "plian", "YM_TELEGRAM_TOKEN": "t"})
+        self.assertEqual(chosen, "engine")
+        self.assertIn("not plain or engine", said)
+
+    def test_a_start_as_engine_is_still_an_exec_of_the_mind(self):
         calls = []
         env = {"YM_ENV_PATH": ""}
         real = (launch.os.execv, launch.os.getuid, launch.close_abstract_sockets, launch.os.environ.copy())
@@ -158,7 +184,7 @@ class Front(unittest.TestCase):
         launch.os.getuid = lambda: 999
         launch.close_abstract_sockets = lambda: None
         saved = dict(os.environ)
-        os.environ.pop("YANTRIK_MIND_FRONT", None)
+        os.environ["YANTRIK_MIND_FRONT"] = "engine"
         os.environ.pop("YM_ENV_PATH", None)
         try:
             launch.main()
