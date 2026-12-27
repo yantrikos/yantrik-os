@@ -1131,7 +1131,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 return;
             };
             match apply_sharing(sharing) {
-                Ok(()) => update_saved(&saved, |s| s.sharing = mode.to_string()),
+                Ok(()) => {
+                    update_saved(&saved, |s| s.sharing = mode.to_string());
+                    // The Mind's setup began at the model step, before this was asked: until now
+                    // sharing counted as off.
+                    crate::default_mind::settle_soon();
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "first run: the sharing choice was not saved");
                     let words = if sharing == Sharing::PrivateLane {

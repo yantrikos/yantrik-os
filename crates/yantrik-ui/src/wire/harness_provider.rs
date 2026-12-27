@@ -210,6 +210,9 @@ pub(crate) fn pick_changed() {
         Ok(provider_handoff::PiRefresh::Skipped(why)) => tracing::info!("Pi's room files not written: {why}; {models}"),
         Err(e) => tracing::warn!(error = %e, "Pi was not told the room of the model now picked"),
     }
+    // The same moments (the shell started, the accounts were read or shared differently, another
+    // model was picked) are the ones that decide whether the default Mind can answer.
+    crate::default_mind::settle_soon();
 }
 
 /// What each catalogue model takes in one request, by id: the one rule the gateway fits a call by.
@@ -275,7 +278,10 @@ pub(crate) const WIRED_TOAST: &str = "local:wired:";
 /// After an install (any thread): wire the harness, and once onboarding is over, say so in one
 /// toast, "<Harness> now uses your model · Undo". During onboarding its summary says it instead.
 pub(crate) fn wire_after_install(harness: &str) {
-    match wire_installed(harness) {
+    // The Mind's engine may not have opened its memory socket when the front attaches: asked again
+    // for about 30 seconds before it is said that it was not wired.
+    let wired = if harness == crate::default_mind::MIND { crate::default_mind::wire_with_retry() } else { wire_installed(harness) };
+    match wired {
         Ok(provider_handoff::Wired::Now) if crate::onboarding::marker_path().exists() => {
             let Some(name) = provider_handoff::adapter_for(harness).map(|a| a.name()) else { return };
             let id = harness.to_string();

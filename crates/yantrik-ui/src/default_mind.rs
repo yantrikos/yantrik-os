@@ -177,7 +177,7 @@ pub struct Record {
     /// The Mind's own tries, in a field an older shell does not read.
     pub mind_tries: u32,
     /// The Mind is wired to the person's model and the gateway would take its call
-    /// ([`why_not_answering`]): only then does it take over the conversation, and `yantrik-update`
+    /// ([`crate::default_mind_settle::decide`]): only then does it take over the conversation, and `yantrik-update`
     /// keeps a default Mind running only then.
     pub answered: bool,
     /// "It is ready" has been said.
@@ -344,26 +344,6 @@ pub fn words(which: &str, record: &Record, proven: bool, job: Option<&JobView>) 
 /// nothing keeps its error.
 fn reason(job: &JobView) -> String {
     job.log.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| job.error.clone(), str::to_string)
-}
-
-/// Why the default Mind, set up and attached, cannot answer yet; `None` when it can. The Companion
-/// goes on answering until then, and the row says this: one sentence a person can act on.
-/// `route` is the gateway's own decision for a call from the Mind (`gateway::route_for`): its
-/// refusal's code and words.
-pub fn why_not_answering(picked: bool, wired: bool, route: &Result<(), (String, String)>) -> Option<String> {
-    if !picked {
-        return Some("Yantrik Mind is set up but cannot answer yet: no model is picked for your minds. Choose one in Settings → AI accounts.".to_string());
-    }
-    if !wired {
-        return Some("Yantrik Mind is set up but does not use your model yet. Settings → Minds → Use Yantrik models connects it.".to_string());
-    }
-    match route {
-        Ok(()) => None,
-        Err((code, _)) if code == "private_context_not_shared" => {
-            Some("Yantrik Mind is set up but cannot use your model: sharing with that account is off. Allow it in Settings → AI accounts.".to_string())
-        }
-        Err((_, message)) => Some(format!("Yantrik Mind is set up but your model does not answer: {}", message.trim().trim_end_matches('.'))),
-    }
 }
 
 /// The decision to keep when Install is pressed on `id`'s row: the Mind's, while it is the default
@@ -542,27 +522,107 @@ pub fn keep_decision(id: &str) {
     }
 }
 
-/// After the Mind's setup (and its model's wiring): see whether it can answer, say on its row why
-/// not, and let it take over only when it can. Asked again at every start of the shell until it can.
+/// How long the Mind's wiring is tried, and how often: the front may attach before the engine has
+/// opened the memory socket the provider is posted to.
+const WIRING_FOR: Duration = Duration::from_secs(30);
+const WIRING_EVERY: Duration = Duration::from_secs(3);
+
+/// The Mind's model step, tried again for [`WIRING_FOR`] when it fails: [`crate::wire::harness_provider::wire_installed`]
+/// at an install, where the engine may not have opened its socket yet.
+pub fn wire_with_retry() -> Result<crate::provider_handoff::Wired, String> {
+    crate::default_mind_settle::keep_trying(WIRING_FOR, WIRING_EVERY, || crate::wire::harness_provider::wire_installed(MIND), std::thread::sleep)
+}
+
+/// At a start of the shell: a default Mind the desktop set up that is not on the person's model yet
+/// (the engine was not up at its install, or the shell ended before) is given it, as at an install.
+/// Only one that has no provider (`needs_model`) is written to, and one the person gave its own models
+/// or a provider of their own is left alone; an attached Mind that has a provider is not "not ready",
+/// it is done. Quiet when there is nothing to do; the next start tries again.
+fn wire_again(home: &Path) {
+    let record = load_record(&record_path(home));
+    if record.default != MIND
+        || !proven_marker(home, MIND).exists()
+        || crate::provider_handoff::uses_gateway(home, MIND)
+        || crate::provider_handoff::uses_own_models(home, MIND)
+    {
+        return;
+    }
+    let tried = crate::default_mind_settle::keep_trying(
+        WIRING_FOR,
+        WIRING_EVERY,
+        || match crate::wire::harness_provider::wire_installed(MIND) {
+            Ok(crate::provider_handoff::Wired::AsksFirst) => Err("the Mind has not said that it needs a model".to_string()),
+            Ok(wired) => Ok(wired),
+            Err(e) => Err(e),
+        },
+        std::thread::sleep,
+    );
+    match tried {
+        Ok(wired) => tracing::info!(?wired, "the default mind was given the person's model at the start"),
+        Err(e) => tracing::info!(error = %e, "the default mind was not given a model at the start; the next start tries again"),
+    }
+}
+
+/// One look at a time: it reads the record and writes it back.
+static SETTLING: Mutex<()> = Mutex::new(());
+
+/// Look at whether the default Mind can answer, say on its row why not, and let it take over when it
+/// can ([`crate::default_mind_settle::decide`]; this reads what the machine says and writes what it
+/// decided). Asked when the shell starts, when the accounts have been read, after the sharing step of
+/// the first run, after a change of sharing or of the picked model, and after the Mind's setup. It
+/// can wait on files and the gateway's routing, so never on the UI thread: [`settle_soon`].
 pub fn settle() {
+    use crate::default_mind_settle::{decide, File, Route, Say, Seen};
+    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
     let home = home();
-    if which() != MIND || !proven_marker(&home, MIND).exists() {
-        return;
-    }
     let path = record_path(&home);
+    let file = match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::Missing,
+        _ => match read_record(&path) {
+            Some(_) => File::Read,
+            None => File::Unreadable,
+        },
+    };
     let mut record = load_record(&path);
-    let picked = !crate::picker::choices::load(&crate::picker::choices::path()).model.is_empty();
-    let wired = crate::provider_handoff::uses_gateway(&home, MIND);
-    let route = crate::gateway::route_for(MIND, yantrik_gateway::PICKED).map(|_| ()).map_err(|r| (r.code.to_string(), r.message));
-    let why = why_not_answering(picked, wired, &route);
-    if let Some(why) = &why {
-        crate::harness_install::refuse(MIND, why);
+    let routed = crate::gateway::route_for(MIND, yantrik_gateway::PICKED);
+    let route = match &routed {
+        // The shell starts locked and the accounts are read after the unlock: until then a refusal
+        // says nothing of the model. Private mode pauses every call, whichever model it is.
+        _ if !crate::ai_accounts::read() => Route::NotKnown,
+        Err(r) if r.code == "private_mode" => Route::NotKnown,
+        Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },
+        Ok(_) => Route::Takes,
+    };
+    let takes_tools = routed.as_ref().ok().and_then(|r| crate::ai_accounts::catalogue().find(&r.asked).map(|m| m.caps.tools));
+    let seen = Seen {
+        default_is_mind: which() == MIND,
+        installed: proven_marker(&home, MIND).exists(),
+        file,
+        decided_mind: record.default == MIND,
+        answered: record.answered,
+        picked: !crate::picker::choices::load(&crate::picker::choices::path()).model.is_empty(),
+        wired: crate::provider_handoff::uses_gateway(&home, MIND),
+        route,
+        takes_tools,
+    };
+    let verdict = decide(&seen);
+    match &verdict.say {
+        Say::Keep => {}
+        Say::Nothing => crate::harness_install::unsay(MIND),
+        Say::Why(why) => crate::harness_install::say(MIND, why),
     }
-    if record.answered == why.is_none() {
-        return;
+    if record.answered != verdict.answered {
+        record.answered = verdict.answered;
+        keep_record(&path, &record);
+        tracing::info!(answered = verdict.answered, "the default mind");
     }
-    record.answered = why.is_none();
-    keep_record(&path, &record);
+}
+
+/// [`settle`], on a thread of its own.
+pub fn settle_soon() {
+    if let Err(e) = std::thread::Builder::new().name("settle-mind".into()).spawn(settle) {
+        tracing::warn!(error = %e, "no thread to look at the default mind");
+    }
 }
 
 /// Start the default mind's install in the background if the rules say so, once the first run has
@@ -581,8 +641,11 @@ pub fn start(when: When) {
             outcome = begin(&here, when);
         }
         tracing::info!(harness = here.which(), ?when, ?outcome, "default mind");
-        // A Mind that is set up but was not seen to answer (the shell restarted, a model was picked
-        // since, sharing was allowed since): looked at again, and said on its row until it can.
+        // A Mind that is set up but not yet on the person's model gets it; then it is looked at, and
+        // its row says why not until it can answer (later changes ask again: `settle`).
+        if which() == MIND {
+            wire_again(&home());
+        }
         settle();
     });
     if let Err(e) = spawned {
@@ -617,6 +680,44 @@ pub fn handed_over() {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    /// #2039 point 3, the limit that matters most: from the facts of a machine to what the Mind does,
+    /// for everybody who uses or chose something. An update starts nothing and switches nobody.
+    #[test]
+    fn nobody_who_chose_or_uses_something_is_handed_to_the_mind() {
+        use crate::default_mind_settle::{decide, File, Route, Say, Seen};
+        let seen_for = |facts: &Facts, file: File, decided_mind: bool| Seen {
+            default_is_mind: default_for(facts) == MIND,
+            installed: true,
+            file,
+            decided_mind,
+            answered: false,
+            picked: true,
+            wired: true,
+            route: Route::Takes,
+            takes_tools: Some(true),
+        };
+        let image = Facts { mind_on_image: true, ..Default::default() };
+        // Chosen by hand, one at a time: Hermes, Pi, DeepSeek, OpenClaw, the Companion (any choice).
+        let by_hand = [
+            Facts { chose_a_mind: true, ..image },
+            Facts { chose_a_mind: true, hermes_begun: true, ..image },
+            Facts { other_mind_set_up: true, ..image },
+            Facts { hermes_begun: true, ..image },
+        ];
+        for facts in &by_hand {
+            for file in [File::Missing, File::Read, File::Unreadable] {
+                let verdict = decide(&seen_for(facts, file, false));
+                assert!(!verdict.answered && verdict.say == Say::Nothing, "{facts:?} {file:?}: {verdict:?}");
+            }
+        }
+        // The Mind installed once and never chosen, no record: the rule says Mind, the record does not.
+        let nothing_else = seen_for(&image, File::Missing, false);
+        assert!(nothing_else.default_is_mind);
+        assert!(!decide(&nothing_else).answered, "it was installed by hand and nobody asked for it to answer");
+        // What the desktop started, on the other hand, takes over once it can.
+        assert!(decide(&seen_for(&image, File::Read, true)).answered);
+    }
 
     #[derive(Default)]
     struct Fake {
@@ -1026,26 +1127,6 @@ mod tests {
         touch(proven_marker(&home, MIND));
         assert_eq!(which_in_facts(&home, true, ""), MIND);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// #2039 point 5: the Mind answers only once it is wired and the gateway would take its call.
-    #[test]
-    fn the_mind_is_not_said_to_answer_before_the_gateway_would_take_its_call() {
-        let ok: Result<(), (String, String)> = Ok(());
-        let unshared = Err(("private_context_not_shared".to_string(), "Set up a private lane.".to_string()));
-        let down = Err(("upstream".to_string(), "the model did not answer.".to_string()));
-        assert_eq!(why_not_answering(true, true, &ok), None);
-        let no_model = why_not_answering(false, false, &ok).unwrap();
-        assert!(no_model.contains("no model is picked") && no_model.contains("Settings → AI accounts"), "{no_model}");
-        let not_wired = why_not_answering(true, false, &ok).unwrap();
-        assert!(not_wired.contains("does not use your model yet") && not_wired.contains("Use Yantrik models"), "{not_wired}");
-        let off = why_not_answering(true, true, &unshared).unwrap();
-        assert!(off.contains("sharing") && off.contains("Settings → AI accounts"), "{off}");
-        let dead = why_not_answering(true, true, &down).unwrap();
-        assert_eq!(dead, "Yantrik Mind is set up but your model does not answer: the model did not answer");
-        for line in [no_model, not_wired, off, dead] {
-            assert!(line.starts_with("Yantrik Mind is set up but") && !line.contains("Hermes") && !line.contains("terminal"), "{line}");
-        }
     }
 
     /// #2039 point 5: the first run says the installer's reason, not "it exited 1".

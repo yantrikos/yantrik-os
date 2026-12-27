@@ -11,9 +11,12 @@ Its memory is its own YantrikDB, `/var/lib/yantrik-mind/mind.db`, under the Mind
 person cannot read that directory, and the Mind's unit cannot reach `/opt/yantrik/data`. Every
 other mind gets YantrikDB too, a file of its own (#677).
 
-Its model is never set by an install. "Use Yantrik models" on its row, with its card, is the one
-way it is offered the gateway (yantrik-mind E.PROV2: loopback only, kept as a provider of its
-own, never as its local private lane); until then it keeps the provider the person chose for it.
+Its model is set by an install only when it has none: a Mind that attaches saying it needs a model
+(`needs_model`, #2033) is given the person's pick, through the gateway, like every other mind. The
+engine may not have opened its memory socket when the front attaches, so the desktop asks again for
+about 30 seconds, and at the next start of the shell when that was not enough. A Mind that already
+has a provider keeps it until the person chooses "Use Yantrik models" on its row (yantrik-mind E.PROV2:
+loopback only, kept as a provider of its own, never as its local private lane).
 
 **Settings → Minds** lists it with *Install*, which runs `harnesses/lib/install/mind.sh`:
 it checks the service is running and that the Mind has attached to the desktop, and records it

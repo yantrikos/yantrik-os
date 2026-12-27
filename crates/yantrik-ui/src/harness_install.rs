@@ -59,6 +59,9 @@ impl Job {
 #[derive(Default)]
 struct Board {
     jobs: HashMap<String, Job>,
+    /// What a row says that no job did ([`say`]). A finished job is forgotten once its harness
+    /// attaches ([`clear_settled`]); this stays until it is no longer true.
+    notes: HashMap<String, String>,
 }
 
 fn board() -> &'static Mutex<Board> {
@@ -73,7 +76,36 @@ fn with_board<T>(f: impl FnOnce(&mut Board) -> T) -> T {
 
 /// What every harness with a job has been doing, for the catalogue to fold into its rows.
 pub fn views() -> HashMap<String, JobView> {
-    with_board(|board| board.jobs.iter().map(|(id, job)| (id.clone(), job.view())).collect())
+    with_board(|board| with_notes(board.jobs.iter().map(|(id, job)| (id.clone(), job.view())).collect(), &board.notes))
+}
+
+/// The jobs' views with each note as the error of its harness's row, under a job's own: a job that
+/// failed or is running says what it says.
+fn with_notes(mut views: HashMap<String, JobView>, notes: &HashMap<String, String>) -> HashMap<String, JobView> {
+    for (id, note) in notes {
+        let view = views.entry(id.clone()).or_default();
+        if !view.running && view.error.is_empty() {
+            view.error = note.clone();
+        }
+    }
+    views
+}
+
+/// Say on a harness's row why it is not doing what it was set up for, until [`unsay`]: not a job, so
+/// that opening Settings → Minds does not clear it with the jobs that finished.
+pub fn say(id: &str, why: &str) {
+    let changed = with_board(|board| board.notes.insert(id.to_string(), why.to_string()).as_deref() != Some(why));
+    if changed {
+        tracing::info!(harness = %id, why = %why, "a row says why");
+        crate::harness_catalogue::invalidate();
+    }
+}
+
+/// The row has nothing more to say about [`say`].
+pub fn unsay(id: &str) {
+    if with_board(|board| board.notes.remove(id).is_some()) {
+        crate::harness_catalogue::invalidate();
+    }
 }
 
 /// `true` while any job is running, so the refresh can keep polling while something is happening
@@ -642,5 +674,26 @@ mod tests {
         assert!(views().contains_key(id), "it is not attached; the row still needs its outcome");
         clear_settled(&[id.to_string()]);
         assert!(!views().contains_key(id), "it attached, so the row is about the present now");
+    }
+
+    /// #2039: the reason the default Mind cannot answer is on its row while Settings → Minds is open,
+    /// which forgets the jobs that finished; it goes when it is no longer true, and a running or
+    /// failed job of its own says what it says.
+    #[test]
+    fn a_reason_on_a_row_outlives_the_cleanup_of_finished_jobs() {
+        let _turn = taking_turns();
+        let id = "test-noted-mind";
+        say(id, "Yantrik Mind is set up but sharing with that account is off.");
+        clear_settled(&[id.to_string()]);
+        assert_eq!(views()[id].error, "Yantrik Mind is set up but sharing with that account is off.");
+        unsay(id);
+        assert!(!views().contains_key(id), "nothing is true any more, so nothing is said");
+
+        let note: HashMap<String, String> = [(id.to_string(), "the reason".to_string())].into();
+        let failed = JobView { error: "install failed".into(), ..Default::default() };
+        assert_eq!(with_notes([(id.to_string(), failed)].into(), &note)[id].error, "install failed");
+        let running = JobView { running: true, ..Default::default() };
+        assert!(with_notes([(id.to_string(), running)].into(), &note)[id].error.is_empty());
+        assert_eq!(with_notes(HashMap::new(), &note)[id].error, "the reason");
     }
 }
