@@ -354,14 +354,23 @@ pub fn said(before: &CalendarEvent, after: &CalendarEvent) -> String {
         }
         if let (Some(was), Some(now)) = (minutes(before), minutes(after)) {
             if was != now {
-                parts.push(format!("made {now} minutes long instead of {was}"));
+                parts.push(if detail { format!("made {now} minutes long instead of {was}") } else { format!("now {now} minutes long") });
             }
         }
         if before.description != after.description {
-            parts.push(if detail { format!("changed the notes, which said {}", quoted(&before.description, 24)) } else { "changed the notes".to_string() });
+            // What stands there now is always said: a page the mind read may be where it comes from.
+            let (was, now) = (quoted(&before.description, 24), quoted(&after.description, 24));
+            parts.push(match (before.description.trim().is_empty(), after.description.trim().is_empty()) {
+                (_, true) if detail => format!("emptied the notes, which said {was}"),
+                (_, true) => "emptied the notes".to_string(),
+                (true, false) => format!("wrote the notes {now}"),
+                (false, false) if detail => format!("changed the notes from {was} to {now}"),
+                (false, false) => format!("changed the notes to {now}"),
+            });
         }
         if before.reminder_minutes != after.reminder_minutes {
-            parts.push(format!("changed the reminder from {} to {} minutes", before.reminder_minutes, after.reminder_minutes));
+            let (was, now) = (before.reminder_minutes, after.reminder_minutes);
+            parts.push(if detail { format!("changed the reminder from {was} to {now} minutes") } else { format!("reminder now {now} minutes") });
         }
         let what = if parts.is_empty() { "changed".to_string() } else { parts.join("; ") };
         let mut what = what.chars();
@@ -369,7 +378,7 @@ pub fn said(before: &CalendarEvent, after: &CalendarEvent) -> String {
         format!("{first}{} — {}", what.as_str(), quoted(&after.title, title))
     };
     let full = sentence(true, 36);
-    if full.chars().count() <= SAID_MAX { full } else { sentence(false, 24) }
+    if full.chars().count() <= SAID_MAX { full } else { sentence(false, 20) }
 }
 
 /// The sentence a refused correction answers with: what is missing, and the door that asks a person.
@@ -389,6 +398,29 @@ mod tests {
     use super::*;
 
     const ME: &str = "agent mind:7";
+
+    /// Words from a web page would end up in the notes: the receipt shows what stands there now, also when it has to be short.
+    #[test]
+    fn the_receipt_shows_the_new_notes() {
+        let mut before = event("1", "Dentist", "2026-12-28T15:00:00", "2026-12-28T16:00:00");
+        before.description = "Bring the X-rays".into();
+        let mut after = before.clone();
+        after.description = "Call 555 0100 first".into();
+        assert_eq!(said(&before, &after), "Changed the notes from “Bring the X-rays” to “Call 555 0100 first” — “Dentist”");
+        before.description.clear();
+        assert_eq!(said(&before, &after), "Wrote the notes “Call 555 0100 first” — “Dentist”");
+        let emptied = CalendarEvent { description: String::new(), ..after.clone() };
+        assert_eq!(said(&after, &emptied), "Emptied the notes, which said “Call 555 0100 first” — “Dentist”");
+        // Everything at once, each as long as it may be: still said, and never over the limit.
+        let long = "W".repeat(200);
+        let was = CalendarEvent { title: long.clone(), description: long.clone(), reminder_minutes: 1000, ..before.clone() };
+        let now = CalendarEvent {
+            title: "M".repeat(200), description: "Call 555 0100 first, not the old number".into(), start: "2027-01-02T09:30:00".into(),
+            end: "2027-01-04T09:30:00".into(), reminder_minutes: 2000, ..before
+        };
+        let line = said(&was, &now);
+        assert!(line.contains("“Call 555 0100") && line.chars().count() <= SAID_MAX, "{} {line}", line.chars().count());
+    }
 
     fn event(id: &str, title: &str, start: &str, end: &str) -> CalendarEvent {
         CalendarEvent {
@@ -497,7 +529,7 @@ mod tests {
         let mut e = d.clone();
         e.description = "bring nothing".into();
         e.reminder_minutes = 30;
-        assert_eq!(said(&d, &e), "Changed the notes, which said “bring the forms and the…”; changed the reminder from 0 to 30 minutes — “Dentist”");
+        assert_eq!(said(&d, &e), "Changed the notes from “bring the forms and the…” to “bring nothing”; changed the reminder from 0 to 30 minutes — “Dentist”");
         assert_eq!(said(&a, &a), "Changed — “Dentist”");
     }
 

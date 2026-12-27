@@ -50,7 +50,7 @@ def run(mode, app, action, shell_says, marks=()):
         sent.append(name)
         PAYLOADS.append((name, payload))
         if shell_says == "refused":
-            return None, "yos: " + REFUSED
+            return None, "yos: shell.app.act refused: " + REFUSED   # as the real `yos` prints it (its `request`)
         if shell_says is None:
             return None, "the desktop did not answer"
         if shell_says == "not_needed":

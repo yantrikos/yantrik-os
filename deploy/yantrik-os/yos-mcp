@@ -3114,10 +3114,11 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         "args_json": args,
         "requester": requester,
     }, **({"tainted": True} if must_ask or correction_tainted(app, action) else {})))
-    if request is None and (err or "").strip().startswith("yos: " + OWN_REFUSED):
+    words = re.sub(r"^yos: (\S+\.app\.act refused: )?", "", (err or "").strip())
+    if request is None and words.startswith(OWN_REFUSED):
         # A correction the app's own facts rule out is refused by the shell before any card, in a sentence that names the way that
         # works (`update_event`). The mind reads that sentence and no other (`guard_act` returns it alone).
-        return False, re.sub(r"^yos: ", "", err.strip()), None
+        return False, words, None
     if request is None and "REACH:" in (err or ""):
         # This agent was started as a catalog role, and the act is outside its reach: the shell
         # will not put that question in front of the person. Its own words, naming the role.
