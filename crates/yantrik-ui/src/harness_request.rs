@@ -17,9 +17,10 @@ pub fn request_need(id: &str) -> u64 {
 }
 
 /// The size by which a pick of the person's is refused for `id` or gives way to another model: [`request_need`], except for the
-/// Mind, which keeps the pick whatever its size. Its declared size is that of its plain front; people with a Telegram line, a home
-/// or servers of their own are on its engine, whose first request is smaller and fits accounts of 8,000 a minute. Held to 9,000,
-/// their calls would have gone to another account of theirs without a word, from a model at home to a cloud one even (#2040).
+/// Mind, which keeps the pick whatever its size. The declared size is that of its plain front's first request; people with a
+/// Telegram line, a home or servers of their own are on its engine, which counts otherwise (some 7,100 tokens), and whether either
+/// fits is the account's to say. Held to a number, calls would go to another account of theirs without a word, from a model at home
+/// to a cloud one even (#2040).
 /// What the size decides for the Mind: whether the *default* Mind takes over (`default_mind_now::settle`) and the picker's mark.
 pub fn held_need(id: &str) -> u64 {
     held_in(&crate::harness_catalogue::manifests(), id)
