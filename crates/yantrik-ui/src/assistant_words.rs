@@ -170,10 +170,11 @@ pub fn is_refusal(text: &str) -> bool {
     text.contains("REFUSED")
 }
 
-/// Whether a step's result is the bridge's note to the mind that nobody was asked: it says why to the mind, in the names of
-/// actions, and tells the person nothing the step's own words and the receipt do not.
+/// Whether a step's result is the bridge's note to the mind on a correction of its own that needed nobody (`yos-mcp`, "it corrects
+/// something you made"): the step's words and the receipt with Take back say it to the person. Only that one: that something ran
+/// unasked in Auto or Bypass is said to them as before.
 pub fn is_unasked_note(text: &str) -> bool {
-    text.trim_start().starts_with("Nobody was asked about ")
+    text.trim_start().strip_prefix("Nobody was asked about ").is_some_and(|rest| rest.split_once(": ").is_some_and(|(_, why)| why.starts_with("it corrects something you made")))
 }
 
 /// "You didn't answer: open a web page (7:23)": an approval nobody answered, as it stays in the

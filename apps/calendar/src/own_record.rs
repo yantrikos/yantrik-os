@@ -366,6 +366,7 @@ pub fn said(before: &CalendarEvent, after: &CalendarEvent) -> String {
             // What stands there now is always said: a page the mind read may be where it comes from.
             let (was, now) = (quoted(&before.description, 24), quoted(&after.description, 24));
             parts.push(match (before.description.trim().is_empty(), after.description.trim().is_empty()) {
+                (true, true) => "changed the notes, which stay empty".to_string(),
                 (_, true) if detail => format!("emptied the notes, which said {was}"),
                 (_, true) => "emptied the notes".to_string(),
                 (true, false) => format!("wrote the notes {now}"),

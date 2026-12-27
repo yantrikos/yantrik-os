@@ -432,6 +432,9 @@ mod tests {
         let said = lines(&of(&tracker, &a, &a.turns[0], None));
         assert!(said.iter().any(|(_, text, _)| text == "Changed an event in your calendar"), "{said:?}");
         assert!(!said.iter().any(|(_, text, _)| text.contains("Nobody") || text.contains("update_own_event")), "{said:?}");
+        // What ran unasked because of the mode is said as before.
+        assert!(!crate::assistant_words::is_unasked_note("Nobody was asked about this. The desktop is in `auto` mode, so it ran straight away"));
+        assert!(!crate::assistant_words::is_unasked_note("Nobody was asked about notes.trash: the person allowed it for this session"));
     }
 
     /// The turn on VM 541, as the store has it once it ended: Hermes thought, searched, asked which
