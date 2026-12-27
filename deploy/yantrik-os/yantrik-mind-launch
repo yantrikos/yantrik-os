@@ -173,7 +173,7 @@ def added_servers(path):
         return any(name != DESKTOPS_SERVER for name in servers)
     except FileNotFoundError:
         return False
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return True
 
 
@@ -198,7 +198,7 @@ def owes_something(path, now=None):
             return False
         finally:
             db.close()
-    except (sqlite3.Error, ValueError, TypeError, AttributeError):
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, RecursionError):
         return True
 
 

@@ -182,7 +182,7 @@ class Front(unittest.TestCase):
             for text, chosen in (('{"mcpServers": {"yantrik-os": {"command": "/opt/yantrik/bin/yos-mcp"}}}', "plain"),
                                  ('{"mcpServers": {}}', "plain"),
                                  ('{"mcpServers": {"yantrik-os": {}, "weather": {}}}', "engine"),
-                                 ("{", "engine"), ("[]", "engine"), ('{"mcpServers": 7}', "engine")):
+                                 ("{", "engine"), ("[" * 200_000, "engine"), ("[]", "engine"), ('{"mcpServers": 7}', "engine")):
                 with open(path, "w") as f:
                     f.write(text)
                 self.assertEqual(self.choice(env)[0], chosen, text)
