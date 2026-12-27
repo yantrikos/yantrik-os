@@ -11,7 +11,11 @@
 #     names share/root-helpers (a later rm, a call into another root); does not hash-list both the list
 #     and root-helpers/* on its sha256sum line; or lost the guard that fails the build when a bundled
 #     helper has no line in the root-files list (marked `# root-helpers:guard`);
-#   - the list is malformed: an unknown kind, a name twice, a `ship` source that is missing;
+#   - the list is malformed: an unknown kind, a name twice, a `ship` source that is missing, a `within`
+#     line (a file an update puts inside a directory an image made, #2071) with a directory no `dir` line
+#     makes, a source that is missing, a `..`, a `/` or a leading dot in a name, or one carried twice;
+#     or the bundle puts such a file anywhere but share/root-helpers/.within/<dir>/<name>, hash-listed
+#     (build-release.sh), where no glob over the helpers takes it for a top-level helper;
 #   - a script that builds an image puts something at the top level of /usr/lib/yantrik that the
 #     list does not ship (a file it installs must be `ship`, not `retire` or `dir`): a literal name, a destination that ends at the directory (cp x dir/,
 #     install -t dir), a variable standing for it, or /usr/lib/yantrik/$name. The one legitimate
@@ -28,12 +32,23 @@ bad() { echo "check-root-helpers: $*" >&2; fails=$((fails + 1)); }
 
 [ -f "$LIST" ] || { echo "check-root-helpers: no $LIST" >&2; exit 1; }
 entries="$(grep -v '^[[:space:]]*#' "$LIST" | awk 'NF')"
-names="$(printf '%s\n' "$entries" | awk '{ print $2 }')"
+# A `within` line's own name is <dir>/<name>: its second field is a directory some `dir` line names.
+names="$(printf '%s\n' "$entries" | awk '$1 == "within" { print $2 "/" $3; next } { print $2 }')"
 dups="$(printf '%s\n' "$names" | sort | uniq -d)"
 [ -z "$dups" ] || bad "named twice in root-helpers.list: $(echo "$dups" | tr '\n' ' ')"
-while read -r kind name src _; do
+dirs="$(printf '%s\n' "$entries" | awk '$1 == "dir" { print $2 }')"
+while read -r kind name src wsrc _; do
   case "$kind" in
     ship) [ -f "$DIR/$src" ] || bad "root-helpers.list ships $name from $src, which is not there" ;;
+    within)
+      # name is the directory, src the file's name, wsrc its source
+      grep -qxF -- "$name" <<< "$dirs" || bad "root-helpers.list: within $name $src: no 'dir $name' line, and an update never makes a directory"
+      for part in "$name" "$src"; do
+        case "$part" in
+          ''|.*|*/*) bad "root-helpers.list: within $name $src: '$part' is empty, starts with a dot or has a slash" ;;
+        esac
+      done
+      [ -n "$wsrc" ] && [ -f "$DIR/$wsrc" ] || bad "root-helpers.list carries $name/$src from '${wsrc:-}', which is not there" ;;
     retire|dir) ;;
     *) bad "root-helpers.list: unknown kind '$kind' ($name)" ;;
   esac
@@ -53,6 +68,8 @@ rel_code="$(grep -vF "$GUARD" <<< "$rel_raw" | sed 's/[[:space:]]#.*//')"
 grep -qE '^bash "\$SCRIPT_DIR/bundle-root-helpers\.sh" "\$ROOT" \|\| fail ' <<< "$rel_code" \
   || bad "build-release.sh does not call: bash \"\$SCRIPT_DIR/bundle-root-helpers.sh\" \"\$ROOT\" || fail … (a call in a comment, a different root, or one that does not run does not count)"
 sumline="$(grep 'sha256sum' <<< "$rel_code" | grep -F 'root-helpers.list' || true)"
+grep -qF 'sha256sum root-helpers/.within/*/*' <<< "$rel_code" \
+  || bad "build-release.sh does not hash-list root-helpers/.within/*/*: every file the list carries within a directory would be refused by every machine"
 grep -qF 'root-helpers/*' <<< "$sumline" \
   || bad "build-release.sh's sha256sum line does not name both root-helpers.list and root-helpers/*: every helper would be refused and removed by every machine"
 others="$(grep -F 'root-helpers/' <<< "$rel_code" | grep -v 'sha256sum' || true)"
@@ -61,9 +78,22 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 if [ -f "$DIR/bundle-root-helpers.sh" ] && bash "$DIR/bundle-root-helpers.sh" "$scratch" 2>"$scratch/err"; then
   want="$(printf '%s\n' "$entries" | awk '$1 == "ship" { print $2 }' | sort)"
-  have="$(find "$scratch/share/root-helpers" -mindepth 1 -maxdepth 1 -printf "%f\n" 2>/dev/null | sort)"
+  have="$(find "$scratch/share/root-helpers" -mindepth 1 -maxdepth 1 ! -name '.*' -printf "%f\n" 2>/dev/null | sort)"
+  hidden="$(find "$scratch/share/root-helpers" -mindepth 1 -maxdepth 1 -name '.*' -printf "%f\n" 2>/dev/null | sort)"
+  [ -z "$hidden" ] || [ "$hidden" = .within ] || bad "the bundle's share/root-helpers holds [$(echo "$hidden" | tr '\n' ' ')] besides the helpers: only .within is the list's"
+  # What the bundle holds within a directory, exactly the list's lines.
+  wwant="$(printf '%s\n' "$entries" | awk '$1 == "within" { print $2 "/" $3 }' | sort)"
+  whave="$(cd "$scratch/share/root-helpers/.within" 2>/dev/null && find . -mindepth 1 -type f -printf '%P\n' | sort)"
+  [ "$wwant" = "$whave" ] || bad "the bundle's share/root-helpers/.within holds [$(echo "$whave" | tr '\n' ' ')], the list carries [$(echo "$wwant" | tr '\n' ' ')]"
   [ "$want" = "$have" ] || bad "the bundle's share/root-helpers holds [$(echo "$have" | tr '\n' ' ')], the list ships [$(echo "$want" | tr '\n' ' ')]"
-  while read -r kind name src _; do
+  while read -r kind name src wsrc _; do
+    if [ "$kind" = within ]; then
+      f="$scratch/share/root-helpers/.within/$name/$src"
+      [ -f "$f" ] || continue
+      [ "$(stat -c %a "$f")" = 755 ] || bad "bundle: $name/$src is mode $(stat -c %a "$f"), not 755"
+      cmp -s "$f" "$DIR/$wsrc" || bad "bundle: $name/$src is not identical to $wsrc"
+      continue
+    fi
     [ "$kind" = ship ] || continue
     f="$scratch/share/root-helpers/$name"
     [ -f "$f" ] || continue
