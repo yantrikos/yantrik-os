@@ -959,7 +959,7 @@ else
     sudo chmod 644 "$ROOTFS/etc/systemd/user/yantrik-mind.service" "$ROOTFS/etc/systemd/user/yantrik-memory.service"
     # Installed, NOT enabled (#1759): the unit is present and nothing starts it. A Mind nobody
     # chose would run agent code under its own account and token and, once any model is set, spend
-    # quota nobody asked for. Choosing it (Settings or the picker) starts it, via
+    # quota nobody asked for. Choosing it (Settings or the picker), or the desktop setting it up as the default (#2039), starts it, via
     # `yantrik-update harness start mind`; choosing another stops it.
 
     for required in yantrik-mind yantrik-memory; do
@@ -976,7 +976,7 @@ else
     { [ ! -e "$ROOTFS/etc/systemd/user/default.target.wants/yantrik-memory.service" ] \
         && [ ! -L "$ROOTFS/etc/systemd/user/default.target.wants/yantrik-memory.service" ]; } \
         || fail "yantrik-memory.service is enabled — it would fight the mind for the memory file"
-    ok "Yantrik Mind $(sed -n 's/^commit=//p' "$ROOTFS/opt/yantrik-mind/BUILD" 2>/dev/null) installed beside the OS and not enabled (it starts only when a person chooses it)"
+    ok "Yantrik Mind $(sed -n 's/^commit=//p' "$ROOTFS/opt/yantrik-mind/BUILD" 2>/dev/null) installed beside the OS and not enabled (it starts when a person chooses it, or when the desktop sets it up as the default)"
 fi
 
 # ═══════════════════════════════════════════════════════════════

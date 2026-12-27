@@ -286,6 +286,9 @@ pub struct Machine {
     /// Look for programs on disk now, not in the kept answer of [`crate::programs::found_kept`].
     /// A row that is only drawn leaves this off; a decision (`wire/harness.rs::row_refusal`) sets it.
     pub fresh_search: bool,
+    /// The mind that answers for a person who never chose one (`default_mind::which_in`): its row says
+    /// so. Empty marks none.
+    pub default_mind: &'static str,
 }
 
 /// Where the image puts Yantrik Mind when it carries it (deploy/yantrik-os/build-debian-iso.sh).
@@ -388,7 +391,7 @@ pub struct Row {
     pub unit: String,
     /// Where to read more. A path, because it is a file on this machine.
     pub docs: String,
-    /// The mind that answers for a person who never chose one (`settings::DEFAULT_MIND`).
+    /// The mind that answers for a person who never chose one (`default_mind::default_for`).
     pub default: bool,
     /// What the install button says: "Install again" once an install has said why it did not.
     pub install_label: String,
@@ -430,7 +433,7 @@ pub fn rows(machine: &Machine, minds: &[Entry]) -> Vec<Row> {
             can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &entry.id).is_some(),
             unit: String::new(),
             docs: String::new(),
-            default: entry.id == crate::wire::settings::DEFAULT_MIND,
+            default: entry.id == machine.default_mind,
             install_label: String::new(),
         });
     }
@@ -476,7 +479,7 @@ pub fn rows(machine: &Machine, minds: &[Entry]) -> Vec<Row> {
             can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &entry.id).is_some(),
             unit: String::new(),
             docs: String::new(),
-            default: entry.id == crate::wire::settings::DEFAULT_MIND,
+            default: entry.id == machine.default_mind,
             install_label: String::new(),
         });
     }
@@ -528,8 +531,8 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
         }
         // The default mind says how long it takes and what it needs, in the words the first run
         // used when it started it.
-        State::Installing if manifest.id == crate::wire::settings::DEFAULT_MIND => {
-            crate::default_mind::SETTING_UP.to_string()
+        State::Installing if manifest.id == machine.default_mind => {
+            crate::default_mind::says(&manifest.id).setting_up.to_string()
         }
         State::Installing => job
             .map(|j| {
@@ -615,7 +618,7 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
         } else {
             display_path(&dir.join(&manifest.docs), &machine.home)
         },
-        default: manifest.id == crate::wire::settings::DEFAULT_MIND,
+        default: manifest.id == machine.default_mind,
         install_label: if failed { "Install again" } else { "Install" }.to_string(),
     }
 }
@@ -1105,14 +1108,16 @@ fn gather() -> Machine {
     };
     let mut units = read_units_in(true, &names_of(false));
     units.extend(read_units_in(false, &names_of(true)));
+    let mind_installed = Path::new(MIND_PROGRAM).exists();
     Machine {
         config_dir: home.join(".config/yantrik"),
+        default_mind: crate::default_mind::which_in(&home, mind_installed),
         home,
         path_dirs: path_dirs(),
         units,
         manifests,
         jobs: HashMap::new(),
-        mind_installed: Path::new(MIND_PROGRAM).exists(),
+        mind_installed,
         fresh_search: false,
     }
 }
@@ -1175,6 +1180,7 @@ mod tests {
                 jobs: HashMap::new(),
                 mind_installed: false,
                 fresh_search: false,
+                default_mind: "hermes",
             }
         }
     }
@@ -1519,6 +1525,32 @@ setup:
         let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
         assert!(settings.contains("if h.is-default : Rectangle"), "the mark is drawn on the row");
         assert!(settings.contains("text: \"Default\";"), "and it is a word, not only a colour");
+    }
+
+    /// #2039: the row that says "Default" is the one `default_mind` names, and only that one.
+    #[test]
+    fn the_default_mark_stands_on_the_mind_the_machine_names() {
+        let fixture = Fixture::new("default-mark-mind");
+        fixture.harness("hermes", HERMES);
+        fixture.harness("mind", MIND);
+        let machine = Machine { default_mind: "mind", mind_installed: true, ..fixture.machine() };
+        let marked = rows(&machine, &[builtin()]);
+        assert!(row(&marked, "mind").default);
+        assert!(!row(&marked, "hermes").default && !row(&marked, "companion").default);
+        let none = rows(&Machine { default_mind: "", ..fixture.machine() }, &[builtin()]);
+        assert!(none.iter().all(|r| !r.default), "an empty name marks no row");
+    }
+
+    #[test]
+    fn the_mind_installing_as_the_default_says_it_takes_seconds_and_names_no_download() {
+        let fixture = Fixture::new("default-installing-mind");
+        fixture.harness("mind", MIND);
+        let mut machine = Machine { default_mind: "mind", mind_installed: true, ..fixture.machine() };
+        machine.jobs.insert("mind".into(), JobView { running: true, doing: "starting Yantrik Mind".into(), ..Default::default() });
+        let mind = row(&rows(&machine, &[builtin()]), "mind").clone();
+        assert_eq!(mind.state, State::Installing);
+        assert_eq!(mind.need, crate::default_mind::MIND_SAYS.setting_up);
+        assert!(!mind.need.contains("internet") && !mind.need.contains("GB"), "{}", mind.need);
     }
 
     #[test]

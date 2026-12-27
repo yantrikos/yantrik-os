@@ -192,6 +192,8 @@ pub fn of_call(name: &str, target: &str, args: &Value, preview: &str) -> Phrase 
         }
         "os_act" | "act" => return of_action(target, args, preview),
         "os_apps" | "apps" => return verb("check", " which apps are open"),
+        // The Mind's own list (harnesses/mind/lean.py): nothing is read and nothing is done.
+        "more_tools" => return verb("get", " more tools ready"),
         "os_open_app" | "open_app" => {
             let app = app_of(target, args);
             return if app.is_empty() { verb("open", " an app") } else { verb("open", &format!(" {}", app_words(&app))) };
@@ -389,6 +391,7 @@ mod tests {
     #[test]
     fn memory_is_checking_what_i_remember_or_saving_to_it() {
         assert_eq!(call("memory_recall", "", Value::Null), "Checking what I remember");
+        assert_eq!(call("more_tools", "", json!({"group": "web"})), "Getting more tools ready");
         assert_eq!(call("memory_remember", "", json!({"text": "Pranab likes tea"})), "Saving that to memory");
         assert_eq!(of_call("memory_remember", "", &Value::Null, "").done(), "Saved that to memory");
     }

@@ -16,8 +16,10 @@ yantrik-ipc-contracts = { workspace = true }
 # System monitoring (process list, CPU, memory, disk)
 sysinfo = { workspace = true }
 
-# D-Bus (pure Rust, musl-compatible). Uses async-io internally for blocking wrappers.
-zbus = "5"
+# D-Bus (pure Rust, musl-compatible). zbus 6 has no blocking API; bus.rs blocks on the async one.
+zbus = { workspace = true }
+# Reads a connection's messages as a stream (bus.rs). Already in the lock file, through zbus.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 # Overwrites a Wi-Fi password when its last holder lets go. Already in the tree (vault, TLS).
 zeroize = "1"
@@ -32,3 +34,8 @@ rusqlite = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[dev-dependencies]
+# `p2p`: the unknown-header-field test talks to a server over a socket pair, with no bus.
+zbus = { workspace = true, features = ["p2p"] }
+libc = { workspace = true }

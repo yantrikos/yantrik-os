@@ -96,7 +96,7 @@ mod tests {
         let (out, remembered, started) = stopped_choice("mind", State::Ready.key(), "hermes");
         assert_eq!(out, Ok(Chosen::Starting));
         assert_eq!(remembered, ["mind"]);
-        assert_eq!(crate::harness_install::mind_unit_change("hermes", &remembered[0]), Some("start"));
+        assert_eq!(crate::harness_install::mind_unit_change("hermes", "hermes", &remembered[0]), Some("start"));
         assert_eq!(started, 0);
     }
 

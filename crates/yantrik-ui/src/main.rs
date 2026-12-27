@@ -183,8 +183,10 @@ mod fileops;
 mod harness_catalogue;
 mod harness_request;
 mod harness_install;
-// Hermes as the mind for a person who has not chosen one, until Yantrik Mind is ready.
+// Which mind answers for a person who has not chosen one: Yantrik Mind on a new machine, and what they have for everyone else.
 mod default_mind;
+mod default_mind_now;
+mod default_mind_settle;
 #[cfg(test)]
 mod default_mind_screen_tests;
 mod config_store;
@@ -280,6 +282,7 @@ mod notice_desk;
 mod now_line;
 mod say_folders;
 mod say_lane;
+mod setting_places;
 mod question_desk;
 // The short "Sent by … · verified" line on a notification card.
 mod notification_sender;

@@ -198,13 +198,16 @@ which are not. The whole path from download to attached mind is in
 
 - **Minds.** A Mind is any agent that attaches to the desktop through the
   [harness protocol](docs/harness.md): the built-in Yantrik Mind, and Hermes, Pi, DeepSeek and
-  OpenClaw (shipped as source in [`harnesses/`](harnesses)). Hermes is the default Mind. It is set
-  up after you choose a model, and it downloads about 3 GB from GitHub and Python's package
-  index, so it needs the internet. Until it is ready the built-in Companion answers
-  ([#1166](https://github.com/yantrikos/yantrik-os/issues/1166)). The first-run pages carry this
-  note even when no model was chosen; the 16 Nov run chose none, so the download itself was not
-  tested. The others are not started until you configure them.
-  <!-- SWAP-ON-#1274: "Hermes ... is set up after a model is chosen" changes: Start free does not start Hermes. -->
+  OpenClaw (shipped as source in [`harnesses/`](harnesses)). Yantrik Mind is the default Mind of a
+  new machine whose image carries it ([#2039](https://github.com/yantrikos/yantrik-os/issues/2039)).
+  It is set up after you choose a model; it is on the disc, so nothing is downloaded and it works
+  without the internet. Until it is ready the built-in Companion answers
+  ([#1166](https://github.com/yantrikos/yantrik-os/issues/1166)). A machine that already has Hermes
+  set up, or whose person chose a Mind, keeps it: an update changes neither. Where the image has no
+  Yantrik Mind, Hermes stays the default; it is set up after you choose a model and downloads about
+  3 GB from GitHub and Python's package index, so it needs the internet. Hermes is one press away in
+  Settings → Minds. The others are not started until you configure them.
+  <!-- SWAP-ON-#1274: "set up after you choose a model" changes: Start free does not start the default Mind. -->
   A Mind keeps its own endpoint and key; the one exception is "use a saved provider", which
   copies a key from the vault into that Mind's own settings, and can be reverted. The Lens names
   the Mind that is answering. The Minds panel, opened from the mind chip, shows "Answering:" and
@@ -324,8 +327,9 @@ This is early software. Read this before you put anything you care about on it.
   - `clawhub.ai` was seen contacted at boot on one test VM, from no Yantrik code; the source is
     not yet known ([#1243](https://github.com/yantrikos/yantrik-os/issues/1243)).
 
-  After you choose a model it downloads Hermes, the default Mind: about 3 GB from GitHub and
-  Python's package index. Other calls go where you pointed the OS: whatever your weather, mail and
+  After you choose a model it sets up Yantrik Mind, the default Mind, from the disc, with nothing
+  to download. Hermes, where it is the default or where you choose it, downloads about 3 GB from
+  GitHub and Python's package index. Other calls go where you pointed the OS: whatever your weather, mail and
   calendar are configured against. A problem report leaves only when you press Send, or Allow a
   mind's request to send it.
 

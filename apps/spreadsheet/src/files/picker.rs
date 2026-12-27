@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use zbus::zvariant::{OwnedValue, Value};
+use futures_util::StreamExt;
+use zbus::{OwnedVariant, Variant};
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
@@ -45,8 +46,13 @@ pub fn save_file(current: Option<&Path>) -> Choice {
 }
 
 fn ask(method: &str, title: &str, current: Option<&Path>) -> Result<Choice, String> {
+    // From a worker thread, never from a task zbus or another runtime is running.
+    zbus::block_on(ask_async(method, title, current))
+}
+
+async fn ask_async(method: &str, title: &str, current: Option<&Path>) -> Result<Choice, String> {
     let unavailable = |e: zbus::Error| format!("the file picker could not be asked ({e})");
-    let conn = zbus::blocking::Connection::session().map_err(unavailable)?;
+    let conn = zbus::Connection::session().await.map_err(unavailable)?;
     let token = format!("ysheets_{}_{}", std::process::id(), next_token());
     let sender = conn
         .unique_name()
@@ -55,42 +61,44 @@ fn ask(method: &str, title: &str, current: Option<&Path>) -> Result<Choice, Stri
         .replace('.', "_");
     // Subscribe to the answer before asking, at the path the portal will answer on, so a quick
     // answer cannot arrive before anyone is listening.
-    let request = zbus::blocking::Proxy::new(
+    let request = zbus::Proxy::new(
         &conn,
         DESTINATION,
         format!("{OBJECT}/request/{sender}/{token}"),
         "org.freedesktop.portal.Request",
     )
+    .await
     .map_err(unavailable)?;
-    let mut responses = request.receive_signal("Response").map_err(unavailable)?;
+    let mut responses = request.receive_signal("Response").await.map_err(unavailable)?;
 
-    let chooser = zbus::blocking::Proxy::new(&conn, DESTINATION, OBJECT, "org.freedesktop.portal.FileChooser")
+    let chooser = zbus::Proxy::new(&conn, DESTINATION, OBJECT, "org.freedesktop.portal.FileChooser")
+        .await
         .map_err(unavailable)?;
-    let mut options: HashMap<&str, Value> = HashMap::new();
-    options.insert("handle_token", Value::from(token.as_str()));
-    options.insert("modal", Value::from(true));
+    let mut options: HashMap<&str, Variant> = HashMap::new();
+    options.insert("handle_token", Variant::from(token.as_str()));
+    options.insert("modal", Variant::from(true));
     let filters = vec![
         ("CSV files".to_string(), vec![(0u32, "*.csv".to_string()), (1u32, "text/csv".to_string())]),
         ("All files".to_string(), vec![(0u32, "*".to_string())]),
     ];
-    options.insert("filters", Value::from(filters));
+    options.insert("filters", Variant::from(filters));
     if let Some(path) = current {
         if let Some(name) = path.file_name() {
-            options.insert("current_name", Value::from(name.to_string_lossy().into_owned()));
+            options.insert("current_name", Variant::from(name.to_string_lossy().into_owned()));
         }
         if let Some(dir) = path.parent() {
             let mut bytes = dir.as_os_str().as_encoded_bytes().to_vec();
             bytes.push(0);
-            options.insert("current_folder", Value::from(bytes));
+            options.insert("current_folder", Variant::from(bytes));
         }
     } else if method == "SaveFile" {
-        options.insert("current_name", Value::from("sheet.csv"));
+        options.insert("current_name", Variant::from("sheet.csv"));
     }
-    let _handle: zbus::zvariant::OwnedObjectPath =
-        chooser.call(method, &("", title, options)).map_err(unavailable)?;
+    let _handle: zbus::OwnedObjectPath =
+        chooser.call(method, &("", title, options)).await.map_err(unavailable)?;
 
-    let answer = responses.next().ok_or("the file picker closed without answering")?;
-    let (code, results): (u32, HashMap<String, OwnedValue>) =
+    let answer = responses.next().await.ok_or("the file picker closed without answering")?;
+    let (code, results): (u32, HashMap<String, OwnedVariant>) =
         answer.body().deserialize().map_err(|e| format!("the file picker's answer could not be read ({e})"))?;
     match code {
         0 => {

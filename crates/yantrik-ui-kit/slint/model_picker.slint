@@ -32,7 +32,7 @@ export struct PickerModel {
     name: string,
     detail: string,     // "thinks · sees images · 131K"
     disabled: bool,
-    reason: string,     // why it cannot be used by this mind, when disabled
+    reason: string,     // why it cannot be used by this mind; on a row that can be picked, what to know first
     fix: string,        // the screen that fixes it, as an id ("ai-accounts", "minds"), or ""; what a press carries
     current: bool,
 }
@@ -466,7 +466,7 @@ export component ModelPicker inherits Rectangle {
                                 detail: m.detail;
                                 brand-kind: "brand";
                                 brand-id: m.brand;
-                                reason: m.disabled && !root.header-shown ? m.reason : "";
+                                reason: root.header-shown ? "" : m.reason;
                                 disabled: m.disabled;
                                 current: m.current;
                                 clicked => { root.choose-model(m.id); model-menu.close(); }

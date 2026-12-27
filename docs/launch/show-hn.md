@@ -118,8 +118,8 @@ pool. Once a place is saved, the weather service sends the machine's coordinates
 `api.open-meteo.com` at every start (#1244). Once Hermes is installed, its gateway contacts Nous Research and
 OpenRouter hosts (#1228). `clawhub.ai` was seen contacted at boot on one test VM, from no Yantrik
 code (#1243). IP-based location lookups are off until you allow them on a card that says what is sent
-(`YANTRIK_NO_GEOLOCATE=1` keeps them off). After you choose a model it downloads about 3 GB for
-Hermes from GitHub and Python's package index. Otherwise it reaches out where you pointed it:
+(`YANTRIK_NO_GEOLOCATE=1` keeps them off). Where Hermes is set up it downloads about 3 GB from GitHub
+and Python's package index (the default Mind, Yantrik Mind, downloads nothing). Otherwise it reaches out where you pointed it:
 whatever your weather, mail and calendar are configured
 against, and a problem report that you can read first and that leaves when you press Send, or
 when you Allow a Mind's request to send it.
