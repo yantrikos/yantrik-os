@@ -533,7 +533,7 @@ def os_describe_text(dirs=None):
 NO_COMMAND_NEEDED = "For files you need no command. "
 FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
               "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
-              "files_list, files_go. A command is for what these cannot do.")
+              "files_look path (names, dates, sizes and previews), files_go. A command is for what these cannot do.")
 
 # The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
 EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
@@ -3886,7 +3886,7 @@ def run_tool_once(tool, args, present=None):
             # zero, and 1 is the person's): nothing else is folded, graded, asked about or sent.
             return policy_answer(WINDOW_NAME_REFUSED), False
         args["app"] = surface_name(args.get("app"))
-        if (args["app"], args["action"]) in SCREEN_READS:
+        if (args["app"], args["action"]) in SCREEN_READS or (args["app"], args["action"]) == ("shell", "files_look"):
             # Before the call, not after it: a read whose answer arrives with a failure after it
             # (a state line that did not print) has still put the screen in front of the mind.
             saw_private("shell.%s" % args["action"])

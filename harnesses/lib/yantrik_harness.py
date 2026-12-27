@@ -63,7 +63,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 # (a test in yantrik-ui fails when one is renamed). Short: every token is paid on every turn.
 FILES_LINE = ("To make, rename or list files and folders, or to write a new text file, use os_act on app "
               "`shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
-              "files_list, files_go. A command is for what these cannot do.")
+              "files_look path (names, dates, sizes and previews), files_go. A command is for what these cannot do.")
 
 # The few things people ask most, said once and carried by every desktop prompt and the bridge (#1882).
 # Every name and argument is on the shell's surface (a test in yantrik-ui fails when one is renamed).

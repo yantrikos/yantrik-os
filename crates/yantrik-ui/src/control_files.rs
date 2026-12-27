@@ -411,6 +411,17 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             files_cursor::list(args, on_screen)
         },
     );
+    // Like editor.open, this can read a file by path. It must not be safe in read-only roles.
+    let surface = surface.action(
+        Action::new(
+            "files_look",
+            "Look at a folder or file in the home without opening a window. The newest 40 entries, \
+             sizes, dates, text previews and picture dimensions. For one text file, the first 40 lines.",
+        )
+        .risk("standard")
+        .arg(Param::text("path").describe("An absolute path or ~/…")),
+        crate::control_files_look::run,
+    );
     // Names under a folder that hold all the words (#1907): read only, names only, no screen.
     let surface = surface.action(
         Action::new(

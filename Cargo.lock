@@ -12259,6 +12259,7 @@ dependencies = [
  "crossbeam-channel",
  "flate2",
  "html2text",
+ "imagesize",
  "imap",
  "lettre",
  "libc",

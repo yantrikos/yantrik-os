@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 
-HANDED_BACK = ("not run yet: a command needs their yes first, and looking does not. With os_act: app `shell`, files_list path gives the "
+HANDED_BACK = ("not run yet: a command needs their yes first, and looking does not. With os_act: app `shell`, files_look path gives "
+               "the newest 40 entries with sizes, dates and previews or the first 40 lines of one text file, without opening tabs. files_list path gives the "
                "names in a folder (the first 60 and how many more), files_find words, path finds files by name; app `editor`, open path gives the words of a text file "
                "(each stays open there as a tab). Names are often enough to ask what they want. If none of these will do, send the same "
                "command again and they are asked.")

@@ -126,7 +126,8 @@ class HandedBack(unittest.TestCase):
         root = HARNESSES.parent
         shell = (root / "crates/yantrik-ui/src/control_files.rs").read_text(encoding="utf-8")
         editor = (root / "apps/text-editor/src/intents/documents.rs").read_text(encoding="utf-8")
-        for source, act, arguments in ((shell, "files_list", ("path",)), (shell, "files_find", ("words", "path")), (editor, "open", ("path",))):
+        for source, act, arguments in ((shell, "files_look", ("path",)), (shell, "files_list", ("path",)),
+                                       (shell, "files_find", ("words", "path")), (editor, "open", ("path",))):
             self.assertIn('"%s"' % act, source)
             for argument in arguments:
                 self.assertIn('"%s"' % argument, source)

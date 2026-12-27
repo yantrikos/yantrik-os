@@ -228,6 +228,9 @@ SHELL_ACTIONS = """  act: open_app(name)  [standard, settles later]
   act: read_mind_view(region?)  [safe, settles on return]
        Read the text on Mind View from its pixels.
          region?: string - x,y,w,h
+  act: files_look(path)  [standard, settles on return]
+       Names and previews from a folder, or the start of one file.
+         path: string - the path
   act: approvals_test_state()  [safe, settles on return]
        Whether a test run has turned the person's approval cards off.
   act: send_message(text)  [standard, settles later]
@@ -1931,6 +1934,12 @@ with tempfile.TemporaryDirectory() as d:
     text, is_error = module.run_tool(module.BY_NAME["web_type"], {"ref": 1, "text": "what I read"})
     check("after os_act shell read_mind_view it is, naming the read",
           text.startswith("REFUSED") and "shell.read_mind_view" in text, text)
+    module, state = case(tmp, "taint-files-look", mode="auto", machine_ceiling="dangerous", ceiling=None)
+    text, is_error = act(module, "shell", "files_look", {"path": "~/bills"})
+    check("files_look can answer", not is_error and not text.startswith("REFUSED"), text)
+    text, is_error = module.run_tool(module.BY_NAME["web_type"], {"ref": 1, "text": "what I read"})
+    check("files_look marks the conversation before a web write",
+          text.startswith("REFUSED") and "shell.files_look" in text, text)
     # The one flag of the approvals-off test mode has an action of its own so that a test run can
     # read it without describing the shell: it holds nothing of the person's, so it never taints.
     module, state = case(tmp, "taint-approvals-test-state", mode="auto", machine_ceiling="dangerous",
@@ -4169,7 +4178,7 @@ with tempfile.TemporaryDirectory() as d:
     said = module.carries_private("shell", "agent_run", True, {"args": sealed_args})
     check("the refusal of a command names the files actions, by the one sentence", module.FILES_DOOR in said, said)
     check("the sentence names the actions a mind can call",
-          all(n in module.FILES_DOOR for n in ("files_new_folder", "files_new_file", "files_rename", "files_list", "files_go")), module.FILES_DOOR)
+          all(n in module.FILES_DOOR for n in ("files_new_folder", "files_new_file", "files_rename", "files_look", "files_go")), module.FILES_DOOR)
     check("the card for a command does not say it: that is for the mind, not the person",
           module.FILES_DOOR not in module.private_card_line("shell", "agent_run", {"args": sealed_args}, "Runs a command."), None)
     check("the refusal of a web address does not say it",
