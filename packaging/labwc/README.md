@@ -17,11 +17,11 @@ Debian's labwc 0.8.3-1 carries eight patches.
 | `test/chat.sh`, `test/chat-probe.c` | Headless launch, click, restoration and dock checks. |
 | `labwc-window-switcher-renderer-unstable-v1.xml` | The switcher protocol. The one copy: `crates/yantrik-switcher` generates its bindings from it. |
 | `yantrik-window-locator-unstable-v1.xml` | The locator protocol. The patch carries the same bytes. |
-| `yantrik-launch-origin-unstable-v1.xml` | The launch origin protocol (#1724). The chat patch completes version 4 of this file. |
+| `yantrik-launch-origin-unstable-v1.xml` | The launch origin protocol (#1724). The chat patch completes version 5 of this file. |
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik20_amd64.deb` (`REVISION` in the script, now 20; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik21_amd64.deb` (`REVISION` in the script, now 21; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/voice-probe.c`, `test/voice-keys.c`, `test/voice-key.sh` | A startup client that logs the voice events, and a script that drives a nested labwc with a physical-looking keyboard and checks them (#1952). |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
@@ -152,7 +152,7 @@ the keyboard stays with the person.
 
 ## Opening an app beside chat (#2059)
 
-Version 4 of the private launch-origin interface adds `beside_chat(app_id, right)` and `focus_chat()`.
+The shell requires version 5 of the private launch-origin interface for `beside_chat(app_id, right)` and `focus_chat()`.
 The startup client gives the compositor the width to leave free on the right
 in logical pixels. The next matching normal window can come forward without
 taking the keyboard from the focused shell. A dialog still gets normal focus.
@@ -166,7 +166,7 @@ Set `WLR_POINTER_XML` to the path of `wlr-virtual-pointer-unstable-v1.xml`
 if it is outside the system or Cargo registry paths. The private headless
 compositor checks two launches, clicks between the windows, maximization
 after chat closes, and an ordinary launch of the same app taking focus.
-The voice key returns the keyboard to chat without raising the shell over the app.
+The voice key returns the keyboard without raising the shell only when all windows above it on that output leave chat visible. The volume indicator never takes the keyboard.
 An untouched fullscreen or maximized app returns to its previous state at chat close.
 An explicit move or resize keeps the new geometry. An offer only applies on
 the focused shell’s output and reserves at least 420 logical pixels.

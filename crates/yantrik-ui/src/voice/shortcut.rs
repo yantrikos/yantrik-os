@@ -217,7 +217,7 @@ pub fn listen(ui: &App) {
             let conn = Connection::from_backend(backend);
             let Ok((globals, mut queue)) = registry_queue_init::<Shortcut>(&conn) else { return };
             use wayland_client::Proxy;
-            let Ok(binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=4, ()) else {
+            let Ok(binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=5, ()) else {
                 tracing::info!("No trusted voice shortcut on this compositor");
                 return;
             };
@@ -228,7 +228,7 @@ pub fn listen(ui: &App) {
                     *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
             }
-            let _registration = (binding.version() >= 4).then(|| {
+            let _registration = (binding.version() >= 5).then(|| {
                 *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((conn.clone(), binding.clone()));
                 Registration
             });
@@ -266,13 +266,15 @@ mod tests {
         }
     }
 
-    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 4 so a
+    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 5 so a
     /// compositor of version 2 still gives it the one event.
     #[test]
     fn version_three_carries_the_key_going_down_and_up() {
         let xml = include_str!("../../../../packaging/labwc/yantrik-launch-origin-unstable-v1.xml");
-        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"4\">"));
+        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"5\">"));
         assert!(xml.contains("<request name=\"beside_chat\" since=\"4\">"));
+        assert!(xml.contains("<request name=\"focus_chat\" since=\"5\">"));
+        assert!(include_str!("shortcut.rs").split("mod tests {").next().unwrap().contains("binding.version() >= 5"));
         for event in ["voice_down", "voice_up"] {
             let body = xml.split_once(&format!("<event name=\"{event}\" since=\"3\">")).unwrap().1
                 .split_once("</event>").unwrap().0;
@@ -281,7 +283,7 @@ mod tests {
         assert!(xml.contains("<event name=\"voice\" since=\"2\">"));
         let src = include_str!("shortcut.rs").split("
 mod tests {").next().unwrap();
-        assert!(src.contains("2..=4, ()"));
+        assert!(src.contains("2..=5, ()"));
     }
 
     /// The up always reaches `hold::step`, which ends a hold with it. Its age and the lock only decide whether it

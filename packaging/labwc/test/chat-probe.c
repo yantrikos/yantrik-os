@@ -38,8 +38,8 @@ global(void *data, struct wl_registry *registry, uint32_t id, const char *type, 
 		w->wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
 	} else if (!strcmp(type, "zwlr_virtual_pointer_manager_v1")) {
 		w->pointer = wl_registry_bind(registry, id, &zwlr_virtual_pointer_manager_v1_interface, 1);
-	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 4) {
-		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 4);
+	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 5) {
+		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 5);
 	}
 }
 
@@ -98,13 +98,15 @@ open_window(struct window *w, const char *name)
 	static const struct xdg_wm_base_listener wm_listener = {ping};
 	static const struct xdg_surface_listener surface_listener = {draw};
 	static const struct xdg_toplevel_listener top_listener = {.configure = configure, .close = closed};
-	w->display = wl_display_connect(NULL);
-	assert(w->display);
-	struct wl_registry *registry = wl_display_get_registry(w->display);
-	wl_registry_add_listener(registry, &registry_listener, w);
-	assert(wl_display_roundtrip(w->display) >= 0);
-	assert(w->wm && w->compositor && w->shm);
-	xdg_wm_base_add_listener(w->wm, &wm_listener, w);
+	if (!w->display) {
+		w->display = wl_display_connect(NULL);
+		assert(w->display);
+		struct wl_registry *registry = wl_display_get_registry(w->display);
+		wl_registry_add_listener(registry, &registry_listener, w);
+		assert(wl_display_roundtrip(w->display) >= 0);
+		assert(w->wm && w->compositor && w->shm);
+		xdg_wm_base_add_listener(w->wm, &wm_listener, w);
+	}
 	w->surface = wl_compositor_create_surface(w->compositor);
 	struct xdg_surface *surface = xdg_wm_base_get_xdg_surface(w->wm, w->surface);
 	xdg_surface_add_listener(surface, &surface_listener, w);
@@ -152,6 +154,8 @@ int main(void)
 	struct window note = {.width = 1100, .height = 640, .color = 0x654321};
 	struct window calc = {.width = 950, .height = 650, .color = 0x313131, .maximized = true};
 	struct window video = {.width = 1000, .height = 630, .color = 0x808080, .fullscreen = true};
+	struct window browser = {.width = 960, .height = 600, .color = 0x536154, .maximized = true};
+	struct window half = {.width = 830, .height = 500, .color = 0x466135};
 	struct window dock = {.width = 900, .height = 640, .color = 0x87abcd};
 	setbuf(stdout, NULL);
 	open_window(&shell, "yantrik-ui");
@@ -169,14 +173,37 @@ int main(void)
 		zwlr_virtual_pointer_manager_v1_create_virtual_pointer(shell.pointer, NULL);
 	click(pointer, &shell, &note, 300);
 	assert(note.active && !shell.active);
+	/* The volume indicator has the same authenticated connection as the shell. */
+	struct window pill = {.display = shell.display, .wm = shell.wm, .compositor = shell.compositor,
+		.shm = shell.shm, .width = 130, .height = 40, .color = 0xaaaaaa};
+	open_window(&pill, "Yantrik OSD");
+	settle(&shell, &note);
 	zyantrik_launch_origin_v1_focus_chat(shell.origin);
 	settle(&shell, &note);
 	assert(!note.active && shell.active);
+	assert(!pill.active);
 	/* Reaching it a second time proves the shell did not cover the app. */
 	click(pointer, &shell, &note, 300);
 	assert(note.active && !shell.active);
 	click(pointer, &shell, &note, 1100);
 	assert(!note.active && shell.active);
+	/* An unrelated window over the chat must not receive the next click
+	 * after the voice key or a click on the exposed part of the shell. */
+	open_window(&browser, "browser");
+	settle(&shell, &browser);
+	assert(browser.active && browser.maximized);
+	zyantrik_launch_origin_v1_focus_chat(shell.origin);
+	settle(&shell, &browser);
+	assert(shell.active && !pill.active && !browser.active);
+	click(pointer, &shell, &browser, 300);
+	assert(shell.active && !browser.active);
+	open_window(&half, "partial");
+	settle(&shell, &half);
+	assert(half.active);
+	click(pointer, &shell, &half, 1230);
+	assert(shell.active && !half.active);
+	click(pointer, &shell, &half, 300);
+	assert(shell.active && !half.active);
 	zyantrik_launch_origin_v1_beside_chat(shell.origin, "yantrik-calculator", 404);
 	settle(&shell, NULL);
 	open_window(&calc, "yantrik-calculator");

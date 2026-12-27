@@ -135,7 +135,6 @@ fn due(l: &mut Live, blocked: bool) -> Vec<Request> {
     let plan = l.stack.plan();
     if l.gate.allow(&plan, now_ms()) {
         l.dirty = false;
-        l.restack_chat = false;
         plan
     } else {
         Vec::new()
@@ -189,6 +188,9 @@ fn on_turn(l: &mut Live, plan: &[Request], blocked: bool) -> Turn {
         return Turn::Skip;
     }
     if l.applies && l.stack.plan() == plan {
+        // The plan can be superseded while queued. Only the one that
+        // actually runs settles the front after the chat has closed.
+        l.restack_chat = false;
         return Turn::Run;
     }
     let (again, look) = replan_with(l, blocked);
@@ -549,9 +551,31 @@ mod tests {
             end_cover(&mut l);
             requests.extend(due(&mut l, false));
             assert_eq!(requests.iter().filter(|r| **r == Request::RaiseShell).count(), 1);
+            assert!(l.restack_chat);
+            assert_eq!(on_turn(&mut l, &requests, false), Turn::Run);
             assert!(!l.restack_chat);
             assert_eq!(settle_with(&mut l, false), (vec![], false));
         }
+    }
+
+    #[test]
+    fn the_latest_screen_keeps_the_raise_if_the_first_was_superseded() {
+        let mut l = Live::new();
+        l.set_chat(true);
+        take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+        l.set_chat(false);
+        note_screen(&mut l, Some(7), true);
+        end_cover(&mut l);
+        let first = due(&mut l, false);
+        assert!(first.contains(&Request::RaiseShell));
+        note_screen(&mut l, Some(8), true);
+        assert_eq!(on_turn(&mut l, &first, false), Turn::Replan(Vec::new(), true));
+        assert!(l.restack_chat);
+        l.gate = Gate::default(); // let the hold expire
+        let next = due(&mut l, false);
+        assert!(next.contains(&Request::ShowScreen(8)) && next.contains(&Request::RaiseShell));
+        assert_eq!(on_turn(&mut l, &next, false), Turn::Run);
+        assert!(!l.restack_chat);
     }
 
     /// The compositor's batch after Settings (screen 7) was put away with Notes open: Notes is
