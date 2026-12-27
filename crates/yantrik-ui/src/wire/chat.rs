@@ -1037,7 +1037,11 @@ mod tests {
             .map(|f| f.strip_prefix(&src).unwrap().to_string_lossy().into_owned())
             .collect();
         users.sort();
-        assert_eq!(users, ["control.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
+        assert_eq!(users, ["control.rs", "streaming.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
+        // `streaming.rs` only ever empties it, once the words stand in the chat.
+        let streaming = production(&src.join("streaming.rs"));
+        assert_eq!(streaming.matches("set_lens_input_text(").count(), 1);
+        assert!(streaming.contains("set_lens_input_text(SharedString::default())"));
         // Every one of them reaches the box through `asked`, which fills it (below).
         assert!(LENS.contains("property <string> asked: root.input-text;") && LENS.contains("composer.fill(self.asked)"));
     }

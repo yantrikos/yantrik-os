@@ -122,7 +122,8 @@ pub struct Input {
     /// The vault is open again and the accounts are being read from it (#1430): a key not found
     /// now is not found yet.
     pub unlocking: bool,
-    /// The vault is protected and shut: a key that cannot be read is locked, not missing (#2065).
+    /// This mind's key is in a vault that is shut (`held_question::must_wait`): it is locked, not missing, and whatever else is
+    /// known of the model is from before (#2065).
     pub vault_shut: bool,
 }
 
@@ -135,7 +136,7 @@ pub fn judge(i: &Input) -> Status {
     if i.unlocking && status.state == "key-missing" {
         return Status::new("checking", "Unlocking…", Fix::None);
     }
-    if i.vault_shut && status.state == "key-missing" {
+    if i.vault_shut {
         return Status::new("locked", "your keys are locked", Fix::Unlock);
     }
     status

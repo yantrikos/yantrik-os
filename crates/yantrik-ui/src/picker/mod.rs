@@ -361,10 +361,7 @@ fn status_for_with(mind: &MindSeen, gateway_down: Option<String>, fresh: bool) -
         own_model: own.map(|(_, m)| m).unwrap_or_default(),
         builtin_runs_on: mind.builtin_runs_on.clone(),
         unlocking: ai_accounts::reading_after_unlock(),
-        vault_shut: {
-            let vault = crate::vault_unlock::cached_status();
-            vault.protected && !vault.unlocked
-        },
+        vault_shut: crate::held_question::must_wait(&mind.id),
     };
     let mut judged = status::judge(&input);
     if input.answer.as_ref().is_some_and(|a| a.moved.as_ref().is_some_and(|m| m.automatic)) && judged.state == "connected" {

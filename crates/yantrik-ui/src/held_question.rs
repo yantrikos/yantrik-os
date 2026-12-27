@@ -41,8 +41,9 @@ pub fn holds(needs: Needs, known: bool, protected: bool, unlocked: bool) -> bool
 
 /// [`holds`], for the mind `active` as things are now.
 pub fn must_wait(active: &str) -> bool {
-    let vault = crate::vault_unlock::cached_status();
-    holds(needs(active), crate::vault_unlock::protection_known(), vault.protected, vault.unlocked)
+    let (known, vault) = (crate::vault_unlock::protection_known(), crate::vault_unlock::cached_status());
+    // Files are read only while the vault is shut: the mind's status asks this once a second.
+    holds(Needs::VaultKey, known, vault.protected, vault.unlocked) && holds(needs(active), known, vault.protected, vault.unlocked)
 }
 
 fn needs(active: &str) -> Needs {
@@ -129,6 +130,21 @@ mod tests {
         ] {
             assert_eq!(holds(needs, known, protected, unlocked), want, "{why}");
         }
+    }
+
+    /// The first question of an empty chat makes the chat's box, which takes the cursor a tick later: the password went into the
+    /// next field that had it, to be read by anybody (VM 543, 27 December).
+    #[test]
+    fn the_chats_box_never_takes_the_cursor_from_the_card_that_asks_for_a_password() {
+        let lens = include_str!("../../yantrik-ui-slint/ui/components/intent_lens.slint");
+        // The box takes it by itself in two places; the third is a person's press on "type instead".
+        let by_itself: Vec<&str> = lens.lines().filter(|l| l.contains("composer.focus-input();") && l.contains("if (")).collect();
+        assert_eq!(by_itself.len(), 2, "{by_itself:?}");
+        for line in by_itself {
+            assert!(line.contains("!root.password-asked"), "{line}");
+        }
+        assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;"));
+        assert!(include_str!("../../yantrik-ui-slint/ui/desktop.slint").contains("password-asked: root.password-asked;"));
     }
 
     /// The number held, as [`hold`] leaves it, without the vault's queue (process-wide) in the test.

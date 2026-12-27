@@ -1927,6 +1927,7 @@ export component App inherits Window {
             lens-input-text <=> root.lens-input-text;
             lens-results: root.lens-results;
             lens-chat-mode: root.lens-chat-mode;
+            password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
             lens-destination: root.lens-destination;
             lens-suggestions: root.lens-suggestions;
             lens-recents: root.lens-recents;

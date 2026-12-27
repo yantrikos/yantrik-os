@@ -949,6 +949,21 @@ export component VaultUnlockCard inherits Rectangle {
     height: body.preferred-height;
     background: transparent;
 
+    // The person's question waits for this: the cursor is in the field, a tick after the card is made, because a field cannot take
+    // it before it has been laid out. The chat's box makes the same claim at the same moment and yields (`password-asked`): a
+    // password typed there would stand on the screen.
+    property <bool> focus-owed: root.data.person-asked;
+    Timer {
+        interval: 40ms;
+        running: root.focus-owed;
+        triggered => {
+            root.focus-owed = false;
+            pass-input.focus();
+        }
+    }
+    changed person-asked => { if (root.person-asked) { root.focus-owed = true; } }
+    property <bool> person-asked: root.data.person-asked;
+
     body := VerticalLayout {
 
     Rectangle {
@@ -1029,7 +1044,6 @@ export component VaultUnlockCard inherits Rectangle {
                         horizontal-stretch: 1;
                         input-type: password;
                         single-line: true;
-                        init => { if (root.data.person-asked) { self.focus(); } }
                         accepted => {
                             root.submit(self.text);
                             // Cleared on the way out, whatever happens next. A wrong passphrase
@@ -1108,6 +1122,8 @@ export component VaultUnlockCard inherits Rectangle {
 
 export component IntentLens inherits Rectangle {
     in property <bool> is-open: false;
+    /// A card that asks for the person's password has the keyboard: nothing here takes it back.
+    in property <bool> password-asked: false;
     in property <bool> is-thinking: false;
     in property <[LensResult]> results: [];
     in property <string> companion-status: "idle";
@@ -2183,7 +2199,7 @@ export component IntentLens inherits Rectangle {
                 // handler in the only scope that can write it.
                 property <bool> lens-open: root.is-open;
                 changed lens-open => {
-                    if (self.lens-open) { composer.focus-input(); }
+                    if (self.lens-open && !root.password-asked) { composer.focus-input(); }
                 }
                 // ...and when this block is CREATED already open, which is the usual way in: the
                 // ask bar sets `is-open`, and only then does `open_lens` notice the conversation
@@ -2215,7 +2231,7 @@ export component IntentLens inherits Rectangle {
                     running: parent.focus-owed;
                     triggered => {
                         parent.focus-owed = false;
-                        if (parent.lens-open) { composer.focus-input(); }
+                        if (parent.lens-open && !root.password-asked) { composer.focus-input(); }
                     }
                 }
 
