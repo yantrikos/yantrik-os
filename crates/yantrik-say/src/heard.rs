@@ -578,7 +578,7 @@ pub fn aloud(said: &Said<'_>, screen: Screen) -> Option<String> {
                 && steps.iter().all(|s| {
                     matches!(
                         *s,
-                        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock" | "set_do_not_disturb" | "set_dark_style" | "open_app")
+                        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock" | "show_desktop" | "set_do_not_disturb" | "set_dark_style" | "open_app")
                     )
                 });
             known.then(|| (*done).to_string())

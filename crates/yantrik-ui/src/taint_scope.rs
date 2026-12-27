@@ -212,8 +212,13 @@ pub(crate) fn fresh_id() -> String {
 
 /// Where the scopes are kept: `$XDG_DATA_HOME/yantrik/taint-scopes.json`, beside `agents/`.
 fn path() -> PathBuf {
+    beside(FILE)
+}
+
+/// A file of the shell's own data beside the scopes, where what must last over a restart as they do is kept (`own_chats`).
+pub(crate) fn beside(name: &str) -> PathBuf {
     let agents = crate::agents::dir();
-    agents.parent().map(Path::to_path_buf).unwrap_or(agents).join(FILE)
+    agents.parent().map(Path::to_path_buf).unwrap_or(agents).join(name)
 }
 
 fn scopes() -> MutexGuard<'static, Scopes> {

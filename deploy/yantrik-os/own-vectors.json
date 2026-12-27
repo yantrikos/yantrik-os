@@ -1,0 +1,163 @@
+{
+  "_": [
+    "Hand-written, small, and read by both deciders (#2031): make_list::corrects_unasked (a Rust test in make_list.rs, which",
+    "Modes::decide reads through Declared.own) and the bridge (yos-mcp-selftest-own.py, which defers to the shell for the facts).",
+    "expect: run (no card) or ask (a card). Every fact is `false` until the machine says it is true."
+  ],
+  "vectors": [
+    {
+      "id": "all six",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "run"
+    },
+    {
+      "id": "1 no take-back published",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": false,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "2 not made by this agent in this chat",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": true,
+      "made_here": false,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "3 touched since",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": false,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "4 no open turn of the person",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": false,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "5 tainted",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": false,
+      "expect": "ask"
+    },
+    {
+      "id": "6 not inside the thing",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": false,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "nothing known",
+      "app": "calendar",
+      "action": "update_own_event",
+      "take_back": false,
+      "made_here": false,
+      "untouched": false,
+      "inside": false,
+      "persons_turn": false,
+      "untainted": false,
+      "expect": "ask"
+    },
+    {
+      "id": "update_event is not on the list",
+      "app": "calendar",
+      "action": "update_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "delete_own_event is not on the list",
+      "app": "calendar",
+      "action": "delete_own_event",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    },
+    {
+      "id": "notes.append is not on the list (step 2)",
+      "app": "notes",
+      "action": "append",
+      "take_back": true,
+      "made_here": true,
+      "untouched": true,
+      "inside": true,
+      "persons_turn": true,
+      "untainted": true,
+      "expect": "ask"
+    }
+  ],
+  "marks": [
+    {"read": [], "counts": false},
+    {"read": ["calendar.add_event"], "counts": false},
+    {"read": ["calendar.add_event", "calendar.events_between"], "counts": false},
+    {"read": ["calendar.add_event", "calendar.update_own_event", "calendar.show_date"], "counts": false},
+    {"read": ["calendar"], "counts": true},
+    {"read": ["calendar."], "counts": true},
+    {"read": ["calendar.add_event "], "counts": true},
+    {"read": ["Calendar.add_event"], "counts": true},
+    {"read": ["calendarx.read"], "counts": true},
+    {"read": ["calendar.x y"], "counts": true},
+    {"read": ["notes.new_note"], "counts": true},
+    {"read": [""], "counts": true},
+    {"read": ["calendar.add_event", "os_describe"], "counts": true},
+    {"read": ["calendar.add_event", "os_screen"], "counts": true},
+    {"read": ["calendar.add_event", "shell.read_screen"], "counts": true},
+    {"read": ["calendar.add_event", "a command's output"], "counts": true},
+    {"read": ["calendar.add_event", "read_agent"], "counts": true},
+    {"read": ["calendar.add_event", "shell.hand_off"], "counts": true},
+    {"read": ["calendar.add_event", "memory_recall"], "counts": true},
+    {"read": ["calendar.add_event", "email.read_mail"], "counts": true}
+  ]
+}

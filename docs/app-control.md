@@ -269,6 +269,69 @@ and no session rule covers it. Calendar's `delete_event` is `sensitive` and says
 rule reached the dispatch, `yos act` ran it in auto with nobody asked while the MCP bridge and the
 shell would have asked.
 
+**A mind may correct what it made in this chat (#2031).** In Ask me first every change asks, with one
+exception: an action on the short list `make_list::CORRECTIONS` (today `calendar.update_own_event`)
+runs without a card when **all** of this holds, and anything unknown is a card as before.
+
+1. Its app publishes the take-back for it (`take_backs` in `describe`: `take_back_correction`).
+2. The thing was made by this very agent in this chat: the app's own record (`own_record.rs`, the
+   creator the store kept and the maker the app kept), against the agent the shell verified, **and**
+   the chat is the same. The person's chat with a mind is always `<mind>:main`, and + does not change
+   that id: it begins a new taint scope. So when the app tells the shell it made something
+   (`record_made`), the shell keeps the taint scope of the maker's chat beside the thing's id
+   (`own_chats.json`, over a restart too), and a correction asks for the same scope now
+   (`make_list::own_for`). No scope known, then or now (a sub-agent, a gateway, a program), is a card.
+3. Nobody has changed it since: the app keeps a stamp of the event as the agent last left it, and
+   a change by the person, a sync or another program moves it.
+4. It happens in a turn the person opened and that is still open (`turn_now::persons_turn_open_for`).
+5. The conversation has read nothing private outside Calendar, and the call is not marked tainted.
+   What Calendar's own actions leave (`make_list::OWN_APP`, mirrored by the bridge) does not count
+   for this condition: a mind that adds an event and looks at the day to check itself does not spoil
+   "sorry, 16:30". A correction lets nothing leave the machine (6), so a private read is no danger by
+   itself; every other mark counts because it is the only trace there is of text from outside (a
+   mail, a screen, a command's output) that could steer it. The marks stay in the scope for
+   everything else the taint rule decides.
+6. It stays inside the thing: no remote copy, nobody on it, not a series.
+
+The app publishes how each event it holds for an agent stands in its `state` (`own_events`: `id`,
+`maker`, `untouched`, `inside`), from the events it already holds and without a call to the service;
+what it does not hold is left out, and so is an event that was corrected ten times, and that is a
+card. The shell weighs it against the agent it
+verified (`make_list::own_for`) and `Modes::decide` applies `make_list::corrects_unasked`. The bridge
+does not decide this one: with a correction it asks the shell, as it does for a run that rests on a
+session rule, tells it when the conversation has read anything besides those marks, and runs it only
+on the shell's `not_needed`. Both deciders are held to `deploy/yantrik-os/own-vectors.json`.
+
+When the app's own facts say no (the event was changed since, it is older than this version's
+record, another agent or another chat made it, it reaches outside the calendar), the shell does not
+raise a card whose Allow the app would refuse: it refuses at once, in a sentence that names
+`update_event` with the same arguments (`make_list::refused_before_card`), which asks as it always
+did, and the bridge hands that sentence to the mind as it is (it begins `OWN: `, as `REACH:` does).
+In Auto and Bypass, where `update_event` runs without a card, the sentence says so; so the
+correction is refused there as well, which is a change from before. What the shell cannot tell
+(an event the app did not publish, a scope it cannot read) and what it alone holds (the turn, the
+taint) stay a card. Every delete, every send, `update_event`, plan mode and the machine's limit stay
+as they were.
+
+The app checks 2, 3 and 6 again when it runs the action, against the store, under one lock held
+from its first read to its stamp: it reads the event, checks the stamp, reads it again, writes, and
+compares what the store holds with the event as it was checked plus the write that was sent (all of
+its fields, not only the ones asked for) before the event gets its new stamp. Every other write of the
+app (`update_event`, a make, a delete, a take-back) takes the same lock. A change of the person's that lands in between is theirs: the correction is refused,
+or the event is left unstamped (which is "touched") and no receipt is kept. The same holds for two
+corrections at once and for Take back. The service has no compare-and-set, so a change that lands
+between the second read and the write itself is found only by the comparison afterwards.
+
+Each correction answers with an `object` of kind `correction` and a `take_back` (`take_back_correction`,
+`shell_only`), so it has a receipt of its own ("Moved from 15:00 to 16:30 — “Dentist”") with Take back.
+The sentence quotes what stood there (shortened, its own quote marks made plain) and ends with the
+title, so that no title can tell another story. Taking it back puts back what that correction
+changed, and the record keeps no more than that, only while the event is
+still exactly as that correction left it; otherwise it says why not. Two corrections in a row are
+undone latest first. The take-back of the make (`take_back_event`) stays as it is. The chat a make was made in is
+recorded only while a turn the person opened is still open for its maker, and what the bridge answers
+a mind for a make or a correction is the action's own result, without the app's state line.
+
 The check is the app's own dispatch, the same on every door — the MCP bridge, `yos act`, the
 companion, and a raw JSON-RPC client on the socket all meet it. Above the machine's ceiling
 (`tool_permission` in `settings.yaml`) nothing runs:
@@ -420,6 +483,7 @@ content, and a content action a paired action takes back stays `standard` (`add_
 | shell | `open_capture` | sensitive | opens a saved screenshot or recording in Mind View's viewer or player; each is a picture of the person's desktop, so its purpose says it cannot be undone, word for word as `read_screen`'s, it asks every time and taints as a screen read. `~/Pictures/Screenshots` and `~/Videos/Recordings` are protected places (`home_paths::PROTECTED`): Files, the apps' `open` and the file tools refuse them to every agent, and this is a mind's one way to one |
 | shell | `record_start`, `record_stop` | sensitive | recording Mind View only (`target` offers `mind_view` and nothing else): the person's desktop is never recorded for a mind. The red dot shows for every recording; locking stops it. A mind's ends after 30 minutes (`RuntimeMaxSec`) at a fifth of the default CPU weight, and the person starting their own stops it |
 | shell | `files_go`, `files_enter`, `files_open`, `files_up`, `files_new_folder`, `files_new_file`, `files_select`, `files_view`, `files_rename`, `files_copy`, `files_cut`, `files_paste`, `files_trash_selected`, `files_undo_trash`, `files_toggle_trash`, `files_refresh`, `files_cancel`, `files_terminal` | standard | driving the Files screen; what they change is content, taken back by the paired verb or recovered from Trash; `files_new_folder` and `files_new_file` answer the disk's own fact, **settled**, from the create call itself (`EEXIST`), not a stat beside it: `{"created": "<absolute path>", "kind": "directory"\; `files_go` answers, **settled**, what the folder holds (`{"path", "exists": true, "entries", "first": [up to 12 names, folders end in `/`], "more"}`), and a missing folder is refused with the `files_new_folder` call that makes it; `files_new_folder` takes a nested path (`a/b`, `~/a/b`), makes the missing parents (each level judged as a single make is, `..` refused) and lists them in `made_parents`; `files_list` (safe) reads a folder with no screen involved, up to 60 names; a Mind's `files_rename` and `files_delete` are **one step**, not a check of a path and then an act on it: the folder is opened with no link on the way (a folder that is, or lies below, a link is refused), the verdict is about where that open folder really is and not the path that named it, and the entry is resolved inside that descriptor, so a folder moved or an entry replaced while it was being checked is refused and left where it is; an entry that is itself a link, in an ordinary visible folder, is renamed or trashed as the link and never what it points to (#1078). `files_open` takes a whole path (#1907) in `path`, or in `name` (`~/site/index.html`, `/home/<user>/site/index.html`), or `parent` with `name`: split by the splitter `files_new_file` uses, then the same checks as ever (the folder, the app the file opens in, the entry with links followed; no `.`/`..`, no hidden name, a file); it never reads or moves the person's screen, and a Mind's answer never says which screen the person is on. **A Mind is not let open any file with `files_open`, by whole path or by name**: it opens a window, and the app rule (`agent_verdict`, #942, #953, #978) refuses a window of every kind to a mind; that rule is unchanged. By whole path the refusal is one sentence that names the act of the mind's own that opens that file, taken from the rule that refuses (`agent_open::refusal_for_path`): the editor's `open path` for text, the image viewer's `open path`, the browser's `go url` for a web page or SVG (the local types its `go` opens, listed once in `agent_open::BROWSER_GO_TYPES` and held to the browser's own list by a test), the same `open path` of yDoc, ySheets and yPresent for their files, or, where no act of its own does (a PDF, which `go` refuses for a local file, sound and video, an office document, any other app), that the person can open it from Files. The folder is judged first, so the sentence says nothing of a folder the mind may not see. So the everyday line is `files_find words`, then `editor`: `open path` for a text file. `files_find {words, path?}` (safe) lists names under a folder (the home by default) that hold all the words in any order, ignoring case, spaces, `-`, `_` and the extension: newest first, at most 20 with whole path and date and `more`, hidden folders not entered, no link followed (each folder is opened without following a link, and the handle that is read is the one judged); bounded to 20000 entries, 3 s and 8 levels, and the answer says which bound stopped it (`stopped_early`, `not_entered`, and `not_read` when something could not be read or judged); names only. The walk is the crate `yantrik-file-find`. For a Mind only folders `files_list` would show it, asked at every level. **How the rule is asked (speed):** the protected places are worked out once per find (`home_paths::Walk`: where each really is, so a moved or linked place counts) and each name is judged against them in memory, matching or not, so a protected name costs what an ordinary name that does not match costs; the full rule (`home_paths::stat`: where the file really is, in the home, outside the protected places, no second name) is asked only of a name that matches, before it is given, and a folder is judged again by its opened handle (in the home, not protected, where it really is); the walk's root gets the full rule as spelled and as its handle is. What a Mind is told is made only of what it may see: `looked_at` counts the entries it may see (not dotfiles, links, protected names or folders it may not list), a folder it may not list sets neither `not_entered` nor `complete`, a protected name is judged before it is matched, and no folder is ever named as refused or unread. `complete` is false, without naming anything, when a folder or file was left out because it could not be read or judged: unreadable or gone, a name that is not text or that begins or ends in a space (the rule would read it as another name), a file with a second name (hard link), a folder swapped for a link or for another place after it was found, or a starting folder that changed after it was first checked. `files_new_file` takes optional `text` (#1877): a NEW text file in one step, up to 256 KiB, same grade; it never replaces a file that is there (`existed`), never follows a link, stays in the home and refuses hidden names and folders, every place that starts by itself, and what something else would act on (`home_paths::left_for_others`, the same for a mind's `files_rename` and `files_new_folder`, the editors' `save_as` and the companion's writes): `node_modules`, a git directory by its shape, and the files other minds read as instructions (`AGENTS.md`, `CLAUDE.md`, `*.mdc` and their like, any case). **A Mind never moves the person's screen (#1033):** its `files_go`, `files_enter`, `files_up` move a private per-caller cursor; `files_new_folder`, `files_new_file`, `files_rename`, `files_delete` take `path` (or `parent` + `name`) and act on it; `files_select`, `files_copy`, `files_cut`, `files_paste`, `files_trash_selected`, `files_undo_trash`, `files_toggle_trash`, `files_cancel`, `files_terminal` are refused for a Mind with a sentence; `open_app` and `show_screen` of a shell screen, the launcher, the ask bar, the workroom, the switcher, the panels and `show_desktop` are refused the same way |
+| shell | `files_look` | standard | Reads by `path` like the editor's `open` and marks the conversation as having read private data. A folder returns the newest 40 visible entries scanned with sizes, local dates and up to two lines of text (120 characters per file, 3,000 in total). Links and mounts are listed without visiting them. `counts` gives `hidden`, `more` and `partial` (scan stops after 2,048 entries or two seconds). One file returns up to 40 lines or 12,000 characters. The short `yos` answer trims previews before names to fit the Mind's limit. Use `--full` for all returned fields. Home and protected-path checks apply even to direct calls. No window or tab opens. |
 | shell | `files_delete` | dangerous | destroys without a trash |
 | shell | `check_update` | safe | reads |
 | shell | `prove` | standard | the companion proves itself on request (#1291): the first run's three checks ("Can it answer?", "Can it remember?", "Can it reach the desktop?"), by the same code and in the same order, `yos act shell prove`. Graded as `send_message` is, because it makes the companion take a turn with the person's provider. Run on a worker, one at a time (a second ask is told "already running" and shown the last result), and not twice within 5 minutes for any caller, the person included (`standard` raises no card in `ask` mode, so the gap is the limit: an ask inside it starts nothing and answers `recent` with the last result); never in Private mode or with no provider, where it says so and asks and writes nothing. The reply and the kept result hold only each proof's state, the first run's words for it, the time taken and, for a failure, the reason: no window title, file name, desktop text or model output. The last result is kept in the shell's state directory (`proofs/last.json`, private) and `describe shell` › `proofs` is `never`, or `at`, `age_secs`, `build`, `passed`, `of` and `lines` (id, label, state, words) |

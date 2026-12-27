@@ -78,6 +78,8 @@ pub struct Machine {
     /// Read once at start: the shell settings file's `week_start`, else the locale. The month
     /// grid, the week view and `show_date` all read this one value.
     pub week_start: WeekStart,
+    /// What an agent made through this app and has left as it was (`own_record`, #2031).
+    pub own: Arc<crate::own_record::OwnRecord>,
 }
 
 impl Machine {
@@ -89,6 +91,7 @@ impl Machine {
             who: Arc::new(who::Machine),
             clock: Arc::new(LocalClock),
             week_start: week_start_setting(),
+            own: Arc::new(crate::own_record::OwnRecord::in_memory()),
         }
     }
 }
@@ -104,8 +107,8 @@ fn week_start_setting() -> WeekStart {
 /// What the app started at these paths talks to: this machine, or under a test the fakes that
 /// test installed for these paths.
 #[cfg(not(test))]
-pub fn for_app(_paths: &yantrik_app::Paths) -> Machine {
-    Machine::live()
+pub fn for_app(paths: &yantrik_app::Paths) -> Machine {
+    Machine { own: Arc::new(crate::own_record::OwnRecord::kept_in(paths.data_dir())), ..Machine::live() }
 }
 
 #[cfg(test)]

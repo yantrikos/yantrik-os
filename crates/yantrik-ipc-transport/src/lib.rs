@@ -11,6 +11,7 @@ pub mod server;
 pub mod client;
 pub mod always_asked;
 pub mod make_list;
+pub mod own_chats;
 #[cfg(test)]
 mod always_asked_vectors;
 pub mod gate;

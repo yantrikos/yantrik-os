@@ -924,6 +924,11 @@ impl ShellDoer {
                 ui.invoke_lock_screen();
                 Ok(String::new())
             }),
+            // Only ever away: said twice it does not bring the windows back, as the button's second press does.
+            "show_desktop" => on_ui(&self.ui, |ui| match crate::wire::show_desktop::put_away(ui)["could_not_minimise"].as_array() {
+                Some(stayed) if !stayed.is_empty() => Err("a window stayed".to_string()),
+                _ => Ok(String::new()),
+            }),
             other => Err(format!("no way to do {other} here")),
         }
     }

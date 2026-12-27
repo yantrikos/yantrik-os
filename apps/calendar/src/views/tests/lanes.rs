@@ -100,6 +100,7 @@ fn cal(id: &str, title: &str, start: &str, end: &str, all_day: bool) -> CalEvent
         is_all_day: all_day,
         creator: None,
         place: None,
+        stamp: String::new(),
     }
 }
 

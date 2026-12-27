@@ -14,7 +14,7 @@ const DELETE: &str = "Take an event off the calendar. It is not recoverable";
 /// What an agent's `terminal.run`, `send_mail` and a delete for good are to the table.
 fn the_three() -> [(&'static str, &'static str, &'static str, Declared); 3] {
     [
-        ("terminal", "run", "sensitive", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }),
+        ("terminal", "run", "sensitive", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }),
         ("shell", "send_mail", "sensitive", Declared::default()),
         ("calendar", "delete_event", "sensitive", Declared::from_purpose(DELETE)),
     ]
@@ -90,7 +90,7 @@ fn in_auto_routine_actions_run_and_destructive_or_outward_ones_ask() {
 fn in_ask_allow_for_this_session_covers_that_agent_and_action_only() {
     let now = Instant::now();
     let mut ask = in_mode(Mode::Ask, now);
-    let run = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None };
+    let run = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
     assert_eq!(ask.decide(HERMES, "sensitive", "terminal", "run", run, "dangerous", now), Decision::Ask, "before the press");
     ask.person_add_rule_at(HERMES, "terminal", "run", "sensitive", "Run a command. What it runs can do anything you can.", now).unwrap();
     assert_eq!(ask.decide(HERMES, "sensitive", "terminal", "run", run, "dangerous", now), Decision::Run { unasked: true }, "that agent, that action");

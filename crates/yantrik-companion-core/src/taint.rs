@@ -293,6 +293,7 @@ pub fn effective<'a>(name: &'a str, category: &'a str, args: &serde_json::Value)
             _ => ("browser_type", "network"),
         },
         "shell" => match action.as_str() {
+            "files_look" => ("read_file", "files"),
             "decide" | "send_message" | "send_to_agent" | "new_agent" | "hand_off" => ("http_request", "network"),
             // A picture of a display is a read of it, and holds more than its text; so is a
             // saved one, opened again (security review of #828, finding 1).

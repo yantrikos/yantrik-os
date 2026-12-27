@@ -42,6 +42,8 @@ pub(crate) struct Fixture {
     pub store: FakeCalendar,
     pub clock: Arc<FakeClock>,
     pub mind: Arc<FakeMind>,
+    /// What the app keeps of what agents made through it (`own_record`).
+    pub own: Arc<crate::own_record::OwnRecord>,
 }
 
 /// A day with two things on it and one later in the week, as the store holds them.
@@ -69,10 +71,12 @@ pub(crate) fn open_at(store: FakeCalendar, now: &str) -> Fixture {
 fn start(store: FakeCalendar, mind: FakeMind, now: &str) -> Fixture {
     let paths = Paths::temporary(Calendar::ID);
     let clock = Arc::new(FakeClock::at(now));
-    fake::install(&paths, fake::machine(&store, &clock));
+    let machine = fake::machine(&store, &clock);
+    let own = machine.own.clone();
+    fake::install(&paths, machine);
     let mind = Arc::new(mind);
     let app = TestApp::<Calendar>::start_at_with(paths, Vec::new(), mind.clone(), Services::fakes());
-    let fixture = Fixture { app, store, clock, mind };
+    let fixture = Fixture { app, store, clock, mind, own };
     fixture.quiet();
     fixture
 }
