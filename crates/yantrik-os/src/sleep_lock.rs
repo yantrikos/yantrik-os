@@ -268,7 +268,7 @@ pub struct Hooks {
 mod bus {
     use super::*;
     use std::sync::mpsc;
-    use zbus::zvariant::OwnedFd;
+    use zbus::OwnedFd;
 
     /// Ask logind for a delay inhibitor on sleep. The inhibitor lives as long as the fd.
     pub fn take_inhibitor() -> zbus::Result<OwnedFd> {
@@ -280,7 +280,7 @@ mod bus {
             "Inhibit",
             &("sleep", "Yantrik OS", "Lock the screen before the machine sleeps", "delay"),
         )?;
-        Ok(msg.body().deserialize::<OwnedFd>()?)
+        msg.body().deserialize::<OwnedFd>()
     }
 
     /// logind's `InhibitDelayMaxUSec`, if it answers.
@@ -295,7 +295,7 @@ mod bus {
                 &("org.freedesktop.login1.Manager", "InhibitDelayMaxUSec"),
             )
             .ok()?;
-        let value: zbus::zvariant::OwnedValue = msg.body().deserialize().ok()?;
+        let value: zbus::OwnedVariant = msg.body().deserialize().ok()?;
         u64::try_from(value).ok()
     }
 
@@ -311,7 +311,7 @@ mod bus {
                 &("org.freedesktop.login1.Manager", "PreparingForSleep"),
             )
             .ok()?;
-        let value: zbus::zvariant::OwnedValue = msg.body().deserialize().ok()?;
+        let value: zbus::OwnedVariant = msg.body().deserialize().ok()?;
         bool::try_from(value).ok()
     }
 
@@ -328,18 +328,18 @@ mod bus {
 
     /// One run of the watcher: until the bus goes away. Blocks.
     fn watch(hooks: &Hooks) -> zbus::Result<()> {
-        let conn = zbus::blocking::Connection::system()?;
+        let conn = crate::bus::Connection::system()?;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
-            .sender("org.freedesktop.login1")?
-            .interface("org.freedesktop.login1.Manager")?
-            .member("PrepareForSleep")?
-            .build();
+            .sender("org.freedesktop.login1")
+            .interface("org.freedesktop.login1.Manager")
+            .member("PrepareForSleep")
+            .build()?;
         let (tx, rx) = mpsc::channel::<bool>();
-        let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None)?;
+        let signals = conn.messages(rule)?;
         // Ends the signal thread and its bus connection when this run ends, however it ends:
         // closing the connection ends the iterator, so a restart leaks neither.
-        struct Shutdown(Option<zbus::blocking::Connection>);
+        struct Shutdown(Option<crate::bus::Connection>);
         impl Drop for Shutdown {
             fn drop(&mut self) {
                 // The inhibitor goes with this run, so the status must not go on saying "held".

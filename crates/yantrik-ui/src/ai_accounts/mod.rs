@@ -44,6 +44,9 @@ use crate::wire::settings::ProviderStore;
 
 static CATALOGUE: RwLock<Option<Catalogue>> = RwLock::new(None);
 static ACCOUNTS: RwLock<Vec<Account>> = RwLock::new(Vec::new());
+/// The accounts have been read at least once in this run: before that the list is empty because
+/// nothing was read (the shell starts locked), not because there are none.
+static READ: AtomicBool = AtomicBool::new(false);
 static LISTENERS: Mutex<Vec<Box<dyn Fn() + Send + Sync>>> = Mutex::new(Vec::new());
 /// One refresh at a time; a second asked for while one runs is folded into it.
 static REFRESHING: Mutex<bool> = Mutex::new(false);
@@ -66,6 +69,11 @@ pub fn catalogue() -> Catalogue {
 pub(crate) fn set_listing_for_test(accounts: Vec<Account>, catalogue: Catalogue) {
     *ACCOUNTS.write().unwrap_or_else(|e| e.into_inner()) = accounts;
     *CATALOGUE.write().unwrap_or_else(|e| e.into_inner()) = Some(catalogue);
+}
+
+/// Whether the accounts were read yet, so that an empty [`accounts`] can be told from "none".
+pub fn read() -> bool {
+    READ.load(Ordering::SeqCst)
 }
 
 /// The accounts as last read. No keys.
@@ -215,6 +223,7 @@ fn rebuild(bridge: &CompanionBridge) -> bool {
 /// listing's last step and [`shared::prune_to_shared`] end here; `rebuild` also writes the list
 /// once, early, before the models are listed.
 pub(crate) fn install(list: Vec<Account>, catalogue: Catalogue) {
+    READ.store(true, Ordering::SeqCst);
     *ACCOUNTS.write().unwrap_or_else(|e| e.into_inner()) = list;
     *CATALOGUE.write().unwrap_or_else(|e| e.into_inner()) = Some(catalogue);
     for f in LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {

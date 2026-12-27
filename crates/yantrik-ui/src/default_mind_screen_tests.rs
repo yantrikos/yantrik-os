@@ -22,3 +22,16 @@ fn the_first_run_draws_the_sentence_before_the_pick_and_on_the_installer_carried
     assert!(set < noted, "noted as shown only after it was put on the screen");
 }
 
+
+/// The row of a default Mind that cannot answer names what to press. Each of those presses, and the end of Private mode, has to
+/// look again, or the row goes on saying what the person has just put right.
+#[test]
+fn every_press_the_row_sends_the_person_to_looks_again() {
+    let between = |src: &'static str, from: &str, to: &str| src.split_once(from).expect(from).1.split_once(to).expect(to).0;
+    let accounts = include_str!("wire/ai_accounts_card.rs");
+    assert!(between(accounts, "g.on_set_sharing(", "g.on_set_auto_switch(").contains("default_mind::settle_soon()"));
+    assert!(between(accounts, "g.on_use_as_lane(", "render(ui);").contains("default_mind::settle_soon()"));
+    let provider = include_str!("wire/harness_provider.rs");
+    assert!(between(provider, "ui.on_apply_provider(", "ui.on_cancel_provider(").contains("default_mind::settle_soon()"));
+    assert!(between(include_str!("private_mode.rs"), "private_freeze::thaw();", "\n        }").contains("default_mind::settle()"));
+}

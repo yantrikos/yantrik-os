@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::screen::WindowInfo;
-use zbus::zvariant::ObjectPath;
+use zbus::ObjectPath;
 
 fn window(id: &str) -> WindowInfo {
     WindowInfo { app: "gedit".into(), title: "notes.md".into(), role: "frame".into(), pid: 7, id: id.into() }

@@ -150,7 +150,7 @@ fn builtin_turn(
             Ok(Served::ModelFailed(_)) if !said.trim().is_empty() => Err(said.trim().to_string()),
             Ok(Served::ModelFailed(_)) => Err(yantrik_ml::THOUGHT_WITHOUT_ANSWER.to_string()),
             Ok(Served::Unreachable(_)) => Err(said),
-            _ => Err(super::onboarding::NO_ANSWER_SENTENCE.to_string()),
+            _ => Err(super::onboarding::no_answer_sentence("")),
         };
         super::onboarding::first_chat_ended(&weak, outcome);
     });
@@ -429,7 +429,7 @@ fn hand_over(
         }
         super::onboarding::first_chat_ended(
             &weak,
-            if answered && said { Ok(()) } else { Err(super::onboarding::NO_ANSWER_SENTENCE.to_string()) },
+            if answered && said { Ok(()) } else { Err(super::onboarding::no_answer_sentence(&crate::answering::mind_name(&answering))) },
         );
     });
     let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());

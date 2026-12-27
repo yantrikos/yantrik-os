@@ -300,11 +300,14 @@ Once you are past that page, you have three shapes of answer:
    from the credential vault into that harness's settings, and can be reverted). See
    **[harness.md](harness.md)** for the protocol and how to write one.
 
-<!-- SWAP-ON-#1274: "set up after a model is chosen" changes: Start free does not start Hermes. -->
-Hermes, the default Mind, is set up after a model is chosen. It downloads about 3 GB (from GitHub
-and Python's package index), so it needs the internet. Until it is ready the built-in Companion
-answers ([#1166](https://github.com/yantrikos/yantrik-os/issues/1166)). The first-run pages carry
-this note even where no model was chosen; the 16 Nov run chose none, so did not test the download.
+<!-- SWAP-ON-#1274: "set up after a model is chosen" changes: Start free does not start the default Mind. -->
+Yantrik Mind, the default Mind of a new machine whose image carries it, is set up after a model is
+chosen. It is on the disc, so nothing is downloaded and the internet is not needed. Until it is
+ready the built-in Companion answers ([#1166](https://github.com/yantrikos/yantrik-os/issues/1166)).
+A machine that already has Hermes set up, or whose person chose a Mind, keeps it. Where the image has
+no Yantrik Mind, Hermes is the default: it downloads about 3 GB (from GitHub and Python's package
+index), so it needs the internet, and the first-run pages say so before you pick a model. Hermes is
+one press away in Settings → Minds.
 
 Whichever you pick, the desktop says which mind is answering: the Lens's conversation names it.
 The Minds panel, opened from the mind chip, shows "Answering: <mind>" and what it runs on, the

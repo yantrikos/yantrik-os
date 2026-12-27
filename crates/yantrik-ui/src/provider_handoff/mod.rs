@@ -35,6 +35,12 @@ mod apply;
 mod deepseek;
 mod hermes;
 
+/// Hermes was set up here and moved to the mind account (the root-owned marker, which stands when the
+/// home shows no trace of it).
+pub(crate) fn hermes_moved() -> bool {
+    hermes::moved()
+}
+
 /// Same test as the updater: a personal installation with no root-owned move marker.
 pub(crate) fn hermes_needs_move() -> bool {
     let dir = crate::wire::harness_provider::home_dir().join(".hermes");

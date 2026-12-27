@@ -27,8 +27,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
-use zbus::blocking::Connection;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use crate::bus::Connection;
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::events::SystemEvent;
 use crate::network_model::{
@@ -65,7 +65,7 @@ const SETTLE: Duration = Duration::from_millis(400);
 /// How long one attempt to join a network is waited for before it is called failed.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 
-type Props = HashMap<String, OwnedValue>;
+type Props = HashMap<String, OwnedVariant>;
 type Sink = Box<dyn Fn(NetworkSnapshot) + Send>;
 
 static LATEST: Mutex<Option<NetworkSnapshot>> = Mutex::new(None);
@@ -198,10 +198,9 @@ pub fn run_network_monitor(tx: Sender<SystemEvent>) {
         }
     };
 
-    let has_nm = zbus::blocking::fdo::DBusProxy::new(&connection)
-        .ok()
-        .and_then(|p| p.list_names().ok())
-        .map(|names| names.iter().any(|n| n.as_str() == NM))
+    let has_nm = connection
+        .list_names()
+        .map(|names| names.iter().any(|n| n == NM))
         .unwrap_or(false);
 
     if !has_nm {
@@ -266,10 +265,11 @@ fn listen_for_signals(conn: &Connection, wake_tx: &crossbeam_channel::Sender<()>
         let subscribed = match zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(NM)
-            .and_then(|b| b.path_namespace(NM_PATH))
-            .map(|b| b.build())
+            .path_namespace(NM_PATH)
+            .build()
         {
-            Ok(rule) => zbus::blocking::MessageIterator::for_match_rule(rule, conn, None)
+            Ok(rule) => conn
+                .messages(rule)
                 .map_err(|e| format!("could not subscribe to NetworkManager signals: {e}")),
             Err(e) => Err(format!("could not build the NetworkManager match rule: {e}")),
         };
@@ -434,7 +434,7 @@ fn first_ipv4(conn: &Connection, config_path: &str) -> Option<String> {
     let rows = props
         .get("AddressData")
         .and_then(|v| v.try_clone().ok())
-        .and_then(|v| Vec::<HashMap<String, OwnedValue>>::try_from(v).ok())?;
+        .and_then(|v| Vec::<HashMap<String, OwnedVariant>>::try_from(v).ok())?;
     rows.first().and_then(|row| row.get("address")).and_then(|v| <&str>::try_from(v).ok()).map(str::to_string)
 }
 
@@ -449,7 +449,7 @@ fn saved_ssids(conn: &Connection) -> Vec<Vec<u8>> {
         let Ok(reply) = conn.call_method(Some(NM), path.as_str(), Some(SETTINGS_CONN), "GetSettings", &()) else {
             continue;
         };
-        let Ok(settings) = reply.body().deserialize::<HashMap<String, HashMap<String, OwnedValue>>>() else {
+        let Ok(settings) = reply.body().deserialize::<HashMap<String, HashMap<String, OwnedVariant>>>() else {
             continue;
         };
         if let Some(wifi) = settings.get("802-11-wireless") {
@@ -584,7 +584,7 @@ fn security_of(_flags: u32, wpa: u32, rsn: u32) -> (bool, bool) {
 
 /// A system-bus connection whose calls give up after [`CALL_TIMEOUT`].
 fn new_connection() -> zbus::Result<Connection> {
-    zbus::blocking::connection::Builder::system()?.method_timeout(CALL_TIMEOUT).build()
+    Connection::system_with_timeout(CALL_TIMEOUT)
 }
 
 /// The shared connection, made on first use. A `Connection` is a handle: cloning it opens nothing.
@@ -611,7 +611,7 @@ pub fn request_scan() -> Result<(), String> {
     let conn = system_bus()?;
     let nm = get_all(&conn, NM_PATH, NM).ok_or("NetworkManager did not answer")?;
     let device = wifi_device_path(&conn, &nm).ok_or("this machine has no Wi-Fi device")?;
-    let options: HashMap<String, Value<'_>> = HashMap::new();
+    let options: HashMap<String, Variant<'_>> = HashMap::new();
     conn.call_method(Some(NM), device.as_str(), Some(WIRELESS), "RequestScan", &(options,))
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -631,7 +631,7 @@ pub fn set_wifi_enabled(on: bool) -> Result<bool, String> {
     if wifi_device_path(&conn, &nm).is_none() {
         return Err("this machine has no Wi-Fi device".to_string());
     }
-    conn.call_method(Some(NM), NM_PATH, Some(PROPS), "Set", &(NM, "WirelessEnabled", Value::from(on)))
+    conn.call_method(Some(NM), NM_PATH, Some(PROPS), "Set", &(NM, "WirelessEnabled", Variant::from(on)))
         .map_err(|e| format!("NetworkManager refused: {e}"))?;
     // Read back: the property, not the request.
     let after = get_all(&conn, NM_PATH, NM).ok_or("NetworkManager did not answer")?;
@@ -870,7 +870,7 @@ fn saved_profile_path(conn: &Connection, ssid: &str) -> Option<String> {
     let paths = msg.body().deserialize::<Vec<OwnedObjectPath>>().ok()?;
     for path in paths {
         let reply = conn.call_method(Some(NM), path.as_str(), Some(SETTINGS_CONN), "GetSettings", &()).ok()?;
-        let settings = reply.body().deserialize::<HashMap<String, HashMap<String, OwnedValue>>>().ok()?;
+        let settings = reply.body().deserialize::<HashMap<String, HashMap<String, OwnedVariant>>>().ok()?;
         let named = settings
             .get("802-11-wireless")
             .and_then(|w| w.get("ssid"))
@@ -890,33 +890,33 @@ fn saved_profile_path(conn: &Connection, ssid: &str) -> Option<String> {
 pub(crate) fn build_settings<'a>(
     request: &'a ConnectRequest,
     decided: &Plan,
-) -> HashMap<&'static str, HashMap<&'static str, Value<'a>>> {
-    let mut connection: HashMap<&'static str, Value<'a>> = HashMap::new();
-    connection.insert("type", Value::from("802-11-wireless"));
-    connection.insert("id", Value::from(request.ssid.as_str()));
+) -> HashMap<&'static str, HashMap<&'static str, Variant<'a>>> {
+    let mut connection: HashMap<&'static str, Variant<'a>> = HashMap::new();
+    connection.insert("type", Variant::from("802-11-wireless"));
+    connection.insert("id", Variant::from(request.ssid.as_str()));
     // An open network is the easiest to impersonate. Unless a person pressed Join on it, the
     // profile made for it does not rejoin by itself.
     if matches!(decided, Plan::JoinOpen) && !request.by_person {
-        connection.insert("autoconnect", Value::from(false));
+        connection.insert("autoconnect", Variant::from(false));
     } else {
         // Retry forever after a drop. NetworkManager's default is four attempts and then no more
         // until a manual join or a restart, and a slow driver (the Mac mini's BCM4331 on `wl`)
         // spends four before the adapter is back: the machine then sat off the network with its
         // radio on and its network in range (14 October 2026). network-service sets the same on
         // the profiles it makes, and on saved ones still at the default when it starts.
-        connection.insert("autoconnect-retries", Value::from(0i32));
+        connection.insert("autoconnect-retries", Variant::from(0i32));
     }
-    let mut wireless: HashMap<&'static str, Value<'a>> = HashMap::new();
-    wireless.insert("ssid", Value::from(request.ssid.as_bytes().to_vec()));
-    wireless.insert("mode", Value::from("infrastructure"));
+    let mut wireless: HashMap<&'static str, Variant<'a>> = HashMap::new();
+    wireless.insert("ssid", Variant::from(request.ssid.as_bytes().to_vec()));
+    wireless.insert("mode", Variant::from("infrastructure"));
 
     let mut out = HashMap::new();
     out.insert("connection", connection);
     out.insert("802-11-wireless", wireless);
     if let (Plan::JoinSecured { key_mgmt }, Some(secret)) = (decided, request.secret.as_ref()) {
-        let mut security: HashMap<&'static str, Value<'a>> = HashMap::new();
-        security.insert("key-mgmt", Value::from(*key_mgmt));
-        security.insert("psk", Value::from(secret.expose()));
+        let mut security: HashMap<&'static str, Variant<'a>> = HashMap::new();
+        security.insert("key-mgmt", Variant::from(*key_mgmt));
+        security.insert("psk", Variant::from(secret.expose()));
         out.insert("802-11-wireless-security", security);
     }
     out
@@ -970,7 +970,7 @@ mod tests {
         let src = include_str!("network.rs");
         let code = src.split("#[cfg(test)]").next().unwrap();
         assert!(!code.contains("Connection::system()"), "connections come from new_connection(), which sets the timeout");
-        assert!(code.contains("method_timeout(CALL_TIMEOUT)"));
+        assert!(code.contains("system_with_timeout(CALL_TIMEOUT)"));
         assert!(code.contains(".sender(NM)"), "the signal match names NetworkManager as its sender");
         assert!(code.contains("bounded::<()>(1)") && !code.contains("unbounded"));
         assert!(code.contains("SETTLE_CAP"), "the settle loop has a total cap");
@@ -1002,7 +1002,7 @@ mod tests {
         let src = include_str!("network.rs");
         let code = src.split("#[cfg(test)]").next().unwrap();
         let nm_loop = &code[code.find("pub fn run_network_monitor").unwrap()..code.find("fn announce_link_change").unwrap()];
-        assert!(nm_loop.contains("for_match_rule"), "the NetworkManager path subscribes to signals");
+        assert!(nm_loop.contains(".messages(rule)"), "the NetworkManager path subscribes to signals");
         let monitor = &code[code.find("pub fn run_network_monitor").unwrap()..code.find("fn listen_for_signals").unwrap()];
         assert!(!monitor.contains("thread::sleep"), "the NetworkManager path has no sleep-and-ask loop");
     }
