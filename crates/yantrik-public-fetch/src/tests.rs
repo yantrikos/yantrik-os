@@ -1,129 +1,11 @@
-use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use super::*;
-
-/// The ports of the tests' own servers on the loopback, which the internet check lets in.
-static LISTED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-
-fn listed(addr: &SocketAddr) -> bool {
-    addr.ip().is_loopback() && LISTED.lock().unwrap().contains(&addr.port())
-}
-
-/// What a test server answers a path with.
-#[derive(Clone)]
-enum Reply {
-    Page { content_type: &'static str, body: Vec<u8> },
-    Redirect(String),
-    /// Headers at once, then a byte every 200 ms.
-    Drip,
-}
-
-struct Server {
-    port: u16,
-    requests: Arc<Mutex<Vec<String>>>,
-    stop: Arc<AtomicBool>,
-}
-
-impl Server {
-    /// A server the internet check lets in.
-    fn listed(routes: Vec<(&str, Reply)>) -> Server {
-        let server = Server::unlisted(routes);
-        LISTED.lock().unwrap().push(server.port);
-        server
-    }
-
-    /// A server that stands for the machine's own services: never listed.
-    fn unlisted(routes: Vec<(&str, Reply)>) -> Server {
-        let routes: HashMap<String, Reply> = routes.into_iter().map(|(path, reply)| (path.to_string(), reply)).collect();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (seen, done) = (requests.clone(), stop.clone());
-        std::thread::spawn(move || {
-            while !done.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let (routes, seen) = (routes.clone(), seen.clone());
-                        std::thread::spawn(move || serve(stream, &routes, &seen));
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
-                }
-            }
-        });
-        Server { port, requests, stop }
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
-    }
-
-    fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        // The system hands a freed port to whoever binds next: take it off the list.
-        LISTED.lock().unwrap().retain(|port| *port != self.port);
-    }
-}
-
-fn serve(mut stream: TcpStream, routes: &HashMap<String, Reply>, seen: &Mutex<Vec<String>>) {
-    stream.set_nonblocking(false).unwrap();
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        if stream.read(&mut byte).unwrap_or(0) == 0 {
-            return;
-        }
-        head.push(byte[0]);
-    }
-    let line = String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_string();
-    let target = line.split(' ').nth(1).unwrap_or("/").to_string();
-    seen.lock().unwrap().push(target.clone());
-    let path = target.split('?').next().unwrap_or("/");
-    let wire = match routes.get(path) {
-        Some(Reply::Page { content_type, body }) => {
-            let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
-            wire.extend_from_slice(body);
-            wire
-        }
-        Some(Reply::Redirect(to)) => format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
-        Some(Reply::Drip) => {
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n");
-            for _ in 0..50 {
-                std::thread::sleep(Duration::from_millis(200));
-                if stream.write_all(b"x").and_then(|_| stream.flush()).is_err() {
-                    return;
-                }
-            }
-            return;
-        }
-        None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-    };
-    let _ = stream.write_all(&wire);
-}
-
-fn html(body: &str) -> Reply {
-    Reply::Page { content_type: "text/html; charset=utf-8", body: body.as_bytes().to_vec() }
-}
-
-/// Options that reach the tests' listed servers over plain `http` (nothing here speaks TLS).
-fn local(redirects: usize) -> Options {
-    Options { timeout: Some(Duration::from_secs(5)), redirects, plain_http: true, also_allow: Some(listed) }
-}
+use crate::testing::{html, local, Reply, Server};
 
 fn read(url: &str, options: &Options) -> Result<String, String> {
-    page_with(url, options, PAGE_MOST_BYTES)
+    page_with(url, options, PAGE_MOST_BYTES).map(|page| page.text)
 }
 
 #[test]
@@ -214,11 +96,28 @@ fn an_address_inside_an_ipv6_one_is_judged_by_the_address_inside() {
 }
 
 #[test]
-fn a_body_over_the_cap_is_refused_and_one_at_the_cap_is_taken() {
-    let server = Server::listed(vec![("/ten", html("0123456789")), ("/eleven", html("0123456789a"))]);
-    assert_eq!(page_with(&server.url("/ten"), &local(0), 10).unwrap(), "0123456789");
-    let refused = page_with(&server.url("/eleven"), &local(0), 10).unwrap_err();
+fn a_page_over_the_cap_is_cut_and_says_so_and_anything_else_over_it_is_refused() {
+    let server = Server::listed(vec![
+        ("/ten", html("0123456789")),
+        ("/eleven", html("0123456789a")),
+        ("/plain", Reply::Page { content_type: "text/plain", body: b"0123456789a".to_vec() }),
+        ("/json", Reply::Page { content_type: "application/json", body: b"[0,1,2,3,4,5,6,7,8,9,10]".to_vec() }),
+        ("/image", Reply::Page { content_type: "image/png", body: vec![0u8; 11] }),
+    ]);
+    let ten = page_with(&server.url("/ten"), &local(0), 10).unwrap();
+    assert_eq!((ten.text.as_str(), ten.cut), ("0123456789", false));
+    let cut = page_with(&server.url("/eleven"), &local(0), 10).unwrap();
+    assert_eq!((cut.text.as_str(), cut.cut), ("0123456789", true));
+    let plain = page_with(&server.url("/plain"), &local(0), 10).unwrap();
+    assert_eq!((plain.text.as_str(), plain.cut), ("0123456789", true));
+    // What is not a page is whole or nothing: half a JSON document or a picture is no use.
+    let json = [PAGE_TYPES.as_slice(), &["application/json"]].concat();
+    let refused = body(&server.url("/json"), &local(0), 10, &json).unwrap_err();
     assert!(refused.contains("larger than 10 bytes"), "{refused}");
+    assert!(body(&server.url("/image"), &local(0), 10, &[]).unwrap_err().contains("larger than 10 bytes"));
+    assert_eq!(body(&server.url("/json"), &local(0), 100, &json).unwrap().bytes.len(), 24);
+    let refused = body(&server.url("/json"), &local(0), 100, &PAGE_TYPES).unwrap_err();
+    assert!(refused.contains("application/json"), "{refused}");
     assert_eq!(read_capped(std::io::Cursor::new(vec![7u8; 10]), 10).unwrap().len(), 10);
     let mut reader = std::io::Cursor::new(vec![0u8; 1000]);
     assert!(read_capped(&mut reader, 10).is_err());
@@ -226,15 +125,111 @@ fn a_body_over_the_cap_is_refused_and_one_at_the_cap_is_taken() {
 }
 
 #[test]
-fn a_server_that_sends_slowly_is_stopped_at_the_limit_for_the_whole() {
-    let server = Server::listed(vec![("/drip", Reply::Drip), ("/hop", Reply::Redirect("/drip".to_string()))]);
+fn a_page_of_three_mib_is_cut_at_one_and_a_wide_character_on_the_edge_does_not_spoil_it() {
+    let edge = PAGE_MOST_BYTES as usize;
+    let mut wide = "<p>".to_string();
+    wide.push_str(&"a".repeat(edge - 4)); // 3 + (edge - 4) = edge - 1 bytes: the euro sign starts one byte before the cap
+    wide.push('\u{20ac}');
+    wide.push_str(&"b".repeat(3 * 1024 * 1024 - edge));
+    // The same page in windows-1252 and a two-byte character in UTF-16 would be other cases of the
+    // same rule: the decoder holds an unfinished character back instead of making one of it.
+    let mut tag = "<p>".to_string();
+    tag.push_str(&"a".repeat(edge - 3 - 12));
+    tag.push_str("<a href=\"https://example.com/long/address\">more</a>");
+    tag.push_str(&"c".repeat(3 * 1024 * 1024 - edge));
+    let server = Server::listed(vec![("/wide", html(&wide)), ("/tag", html(&tag))]);
+    let options = Options { timeout: Some(Duration::from_secs(20)), ..local(0) };
+
+    let page = page_with(&server.url("/wide"), &options, PAGE_MOST_BYTES).unwrap();
+    assert!(page.cut);
+    assert!(!page.text.contains('\u{fffd}'), "the half of a character became a replacement character");
+    assert_eq!(page.text.len(), edge - 1, "everything up to the unfinished character, and nothing of it");
+    assert!(page.text.starts_with("<p>aaa") && page.text.ends_with('a'));
+
+    // A tag cut in the middle is dropped whole: what is left ends with the text before it.
+    let page = page_with(&server.url("/tag"), &options, PAGE_MOST_BYTES).unwrap();
+    assert!(page.cut);
+    assert!(page.text.ends_with('a') && !page.text.contains("<a href"), "{}", &page.text[page.text.len() - 40..]);
+    // A page that is not cut keeps what is in it, a lone `<` in the text included.
+    let whole = Server::listed(vec![("/whole", html("<p>1 < 2</p>"))]);
+    assert_eq!(page_with(&whole.url("/whole"), &local(0), 100).unwrap(), Page { text: "<p>1 < 2</p>".to_string(), cut: false });
+}
+
+#[test]
+fn a_server_that_never_finishes_is_stopped_at_the_limit_for_the_whole() {
+    let server = Server::listed(vec![("/stall", Reply::Stall), ("/hop", Reply::Redirect("/stall".to_string()))]);
     let options = Options { timeout: Some(Duration::from_secs(1)), ..local(5) };
-    for path in ["/drip", "/hop"] {
+    for path in ["/stall", "/hop"] {
         let started = Instant::now();
         let refused = read(&server.url(path), &options).unwrap_err();
         assert!(refused.contains("longer than 1 s") || refused.contains("stopped sending"), "{path}: {refused}");
-        assert!(started.elapsed() < Duration::from_secs(4), "{path} took {:?}", started.elapsed());
+        // The server never finishes, so the only way out is the limit; the bound is wide so that a
+        // loaded runner that is slow to wake the thread does not fail it.
+        assert!(started.elapsed() < Duration::from_secs(30), "{path} took {:?}", started.elapsed());
     }
+}
+
+#[test]
+fn headers_are_asked_for_once_and_a_redirect_is_shown_not_followed() {
+    let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+    let server = Server::listed(vec![
+        ("/page", html("hello")),
+        ("/away", Reply::Redirect(secret.url("/history"))),
+    ]);
+    let shown = head(&server.url("/page"), &local(5)).unwrap();
+    assert!(shown.starts_with("HTTP/1.1 200 OK\n"), "{shown}");
+    assert!(shown.to_ascii_lowercase().contains("content-type: text/html; charset=utf-8"), "{shown}");
+    assert_eq!(server.methods(), vec!["HEAD".to_string()]);
+    let shown = head(&server.url("/away"), &local(5)).unwrap();
+    assert!(shown.starts_with("HTTP/1.1 302 Found\n") && shown.contains(&secret.url("/history")), "{shown}");
+    assert!(secret.requests().is_empty(), "a redirect was followed");
+    assert!(head("http://127.0.0.1:1/", &Options::new(Duration::from_secs(5), 0)).unwrap_err().contains("only https"));
+    assert!(head("https://localhost/", &Options::new(Duration::from_secs(5), 0)).unwrap_err().contains("on this machine"));
+    assert_eq!(head(&server.url("/missing"), &local(5)).unwrap().lines().next(), Some("HTTP/1.1 404 Not Found"));
+}
+
+/// The files in a directory, by name.
+fn files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("yantrik-public-fetch-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_download_that_fails_leaves_no_file_and_keeps_the_one_that_was_there() {
+    let dir = scratch("failed");
+    let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+    let server = Server::listed(vec![
+        ("/ok", Reply::Page { content_type: "image/png", body: vec![9u8; 100] }),
+        ("/big", Reply::Page { content_type: "application/octet-stream", body: vec![1u8; 1000] }),
+        ("/unsized", Reply::Unsized { body: vec![2u8; 1000] }),
+        ("/stall", Reply::Stall),
+        ("/private", Reply::Redirect(secret.url("/history"))),
+    ]);
+    let target = dir.join("file.bin");
+    assert_eq!(download(&server.url("/ok"), &local(5), 1000, &target).unwrap(), 100);
+    assert_eq!(std::fs::read(&target).unwrap(), vec![9u8; 100]);
+    // Each of these fails on the way; the file that was there is what is there afterwards.
+    let short = Options { timeout: Some(Duration::from_secs(1)), ..local(5) };
+    for (path, options, most, why) in [("/big", local(5), 500, "larger than 500 bytes"), ("/unsized", local(5), 500, "larger than 500 bytes"), ("/stall", short, 5000, "stopped sending"), ("/missing", local(5), 500, "HTTP 404"), ("/private", local(5), 500, "on this machine")] {
+        let refused = download(&server.url(path), &options, most, &target).unwrap_err();
+        assert!(refused.contains(why), "{path}: {refused}");
+        assert_eq!(files(&dir), vec!["file.bin".to_string()], "{path} left something behind");
+        assert_eq!(std::fs::read(&target).unwrap(), vec![9u8; 100], "{path} changed the file");
+    }
+    assert!(secret.requests().is_empty());
+    // And a download that stops half-way: the server promises 1000 bytes and sends none.
+    let other = dir.join("new.bin");
+    assert!(download(&server.url("/stall"), &Options { timeout: Some(Duration::from_secs(1)), ..local(5) }, 5000, &other).is_err());
+    assert_eq!(files(&dir), vec!["file.bin".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

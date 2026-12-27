@@ -20,15 +20,22 @@
 //! - An error is a sentence a person can read. It never carries the user name, the password or the
 //!   query of an address, only the host.
 //!
+//! A long page is read, not refused: a page's first [`PAGE_MOST_BYTES`] come back with `cut` set. Anything
+//! else (a picture, a download, JSON) over its cap is an error, because half of it is no use.
+//!
 //! What a **person** fetches by hand is not decided here: that may come from a NAS at home.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use yantrik_address_place::{place_of, Place};
 
 mod text;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 pub use text::decode;
 
@@ -166,29 +173,12 @@ fn open_with(
     let deadline = options.timeout.map(|limit| (Instant::now() + limit, limit));
     let mut here = parse(location, options)?;
     for hop in 0..=options.redirects {
-        // A new agent for every hop: nothing, a cookie least of all, is carried to the next.
-        let mut builder = ureq::AgentBuilder::new().redirects(0).resolver(InternetOnly { lookup, also: options.also_allow });
-        if let Some((end, limit)) = deadline {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(too_slow(limit));
-            }
-            builder = builder.timeout(left);
-        }
-        let mut request = builder.build().get(here.as_str());
-        for (name, value) in headers {
-            request = request.set(name, value);
-        }
-        if resume_from > 0 {
-            request = request.set("Range", &format!("bytes={resume_from}-"));
-        }
-        let response = match request.call() {
-            Ok(response) => response,
-            Err(ureq::Error::Status(code, _)) => return Err(format!("server said HTTP {code}")),
-            Err(ureq::Error::Transport(t)) => return Err(transport(&t, &here, deadline.map(|(_, limit)| limit))),
-        };
+        let response = send("GET", &here, options, deadline, headers, resume_from, lookup)?;
         if !(300..400).contains(&response.status()) {
-            return Ok(response);
+            return match response.status() {
+                400.. => Err(format!("server said HTTP {}", response.status())),
+                _ => Ok(response),
+            };
         }
         let Some(location) = response.header("location") else { return Ok(response) };
         if hop == options.redirects {
@@ -200,6 +190,54 @@ fn open_with(
         0 => "the server redirected, and this fetch does not follow redirects".to_string(),
         n => format!("more than {n} redirects"),
     })
+}
+
+/// One request to `here`, whatever the status is: an `Err` is only a sentence for what kept the
+/// server from answering at all.
+fn send(
+    method: &str,
+    here: &url::Url,
+    options: &Options,
+    deadline: Option<(Instant, Duration)>,
+    headers: &[(&str, &str)],
+    resume_from: u64,
+    lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
+) -> Result<ureq::Response, String> {
+    // A new agent for every hop: nothing, a cookie least of all, is carried to the next.
+    let mut builder = ureq::AgentBuilder::new().redirects(0).resolver(InternetOnly { lookup, also: options.also_allow });
+    if let Some((end, limit)) = deadline {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(too_slow(limit));
+        }
+        builder = builder.timeout(left);
+    }
+    let mut request = builder.build().request(method, here.as_str());
+    for (name, value) in headers {
+        request = request.set(name, value);
+    }
+    if resume_from > 0 {
+        request = request.set("Range", &format!("bytes={resume_from}-"));
+    }
+    match request.call() {
+        Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
+        Err(ureq::Error::Transport(t)) => Err(transport(&t, here, deadline.map(|(_, limit)| limit))),
+    }
+}
+
+/// The status line and the headers of the response to one `HEAD` request for `location`, as text.
+/// A redirect is shown, never followed: what it says is what the person or the model asked for.
+pub fn head(location: &str, options: &Options) -> Result<String, String> {
+    let deadline = options.timeout.map(|limit| (Instant::now() + limit, limit));
+    let here = parse(location, options)?;
+    let response = send("HEAD", &here, options, deadline, &[], 0, system_lookup)?;
+    let mut shown = format!("{} {} {}\n", response.http_version(), response.status(), response.status_text());
+    for name in response.headers_names() {
+        for value in response.all(&name) {
+            shown.push_str(&format!("{name}: {value}\n"));
+        }
+    }
+    Ok(shown)
 }
 
 fn too_slow(limit: Duration) -> String {
@@ -231,43 +269,60 @@ fn transport(error: &ureq::Transport, url: &url::Url, limit: Option<Duration>) -
 /// Read `reader` to its end, refusing more than `most` bytes. One byte past the cap is read to tell
 /// a body that is exactly the cap from one that is longer.
 pub fn read_capped(reader: impl Read, most: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    reader
-        .take(most.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "the server stopped sending before the time was up".to_string(),
-            _ => format!("the body could not be read ({})", e.kind()),
-        })?;
-    if bytes.len() as u64 > most {
-        return Err(format!("the body is larger than {} bytes", most));
+    match read_most(reader, most)? {
+        (bytes, false) => Ok(bytes),
+        (_, true) => Err(larger_than(most)),
     }
-    Ok(bytes)
 }
 
-/// The types a page may have.
-const PAGE_TYPES: [&str; 3] = ["text/html", "application/xhtml+xml", "text/plain"];
-
-/// The page at `location`: its text (HTML or plain), at most [`PAGE_MOST_BYTES`], in
-/// [`PAGE_TIMEOUT`], with `redirects` hops followed.
-pub fn page(location: &str, redirects: usize) -> Result<String, String> {
-    page_with(location, &Options::page(redirects), PAGE_MOST_BYTES)
+/// The first `most` bytes of `reader`, and whether there was more.
+fn read_most(reader: impl Read, most: u64) -> Result<(Vec<u8>, bool), String> {
+    let mut bytes = Vec::new();
+    reader.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(read_failed)?;
+    let more = bytes.len() as u64 > most;
+    bytes.truncate(most as usize);
+    Ok((bytes, more))
 }
 
-/// [`page`] with the limits given.
-pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<String, String> {
-    page_through(location, options, most_bytes, system_lookup)
+fn larger_than(most: u64) -> String {
+    format!("the body is larger than {most} bytes")
 }
 
-fn page_through(
+fn read_failed(e: io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "the server stopped sending before the time was up".to_string(),
+        _ => format!("the body could not be read ({})", e.kind()),
+    }
+}
+
+/// The types a page may have. Only these are cut at the cap and read on from the beginning.
+pub const PAGE_TYPES: [&str; 3] = ["text/html", "application/xhtml+xml", "text/plain"];
+
+/// What was fetched: its bytes, its `Content-Type`, and whether it goes on past the cap (only a page
+/// does; anything else over the cap is an error).
+#[derive(Debug)]
+pub struct Body {
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+    pub cut: bool,
+}
+
+/// The body at `location`, at most `most_bytes`, of one of the `allowed` media types (any, if the
+/// list is empty). A page type over the cap comes back cut; another type over it is refused.
+pub fn body(location: &str, options: &Options, most_bytes: u64, allowed: &[&str]) -> Result<Body, String> {
+    body_through(location, options, most_bytes, allowed, system_lookup)
+}
+
+fn body_through(
     location: &str,
     options: &Options,
     most_bytes: u64,
+    allowed: &[&str],
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
-) -> Result<String, String> {
+) -> Result<Body, String> {
     let headers = [
         ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"),
-        ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9"),
+        ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"),
         ("Accept-Language", "en-US,en;q=0.5"),
     ];
     let response = open_with(location, options, &headers, 0, lookup)?;
@@ -275,14 +330,96 @@ fn page_through(
         return Err(format!("server said HTTP {}", response.status()));
     }
     let content_type = response.header("content-type").unwrap_or_default().to_string();
-    if !PAGE_TYPES.contains(&text::media_type(&content_type).as_str()) {
-        return Err(match text::media_type(&content_type).as_str() {
+    let media = text::media_type(&content_type);
+    if !allowed.is_empty() && !allowed.contains(&media.as_str()) {
+        return Err(match media.as_str() {
             "" => "the server did not say what the page is".to_string(),
             other => format!("that is {other}, not a page: only HTML and plain text are read"),
         });
     }
-    let body = read_capped(response.into_reader(), most_bytes).map_err(|e| format!("the page: {e}"))?;
-    Ok(decode(&body, &content_type))
+    let (bytes, more) = read_most(response.into_reader(), most_bytes).map_err(|e| format!("the page: {e}"))?;
+    if more && !PAGE_TYPES.contains(&media.as_str()) {
+        return Err(format!("the page: {}", larger_than(most_bytes)));
+    }
+    Ok(Body { bytes, content_type, cut: more })
+}
+
+/// A page as text, and whether it goes on past what was read.
+#[derive(Debug, PartialEq)]
+pub struct Page {
+    pub text: String,
+    pub cut: bool,
+}
+
+/// The page at `location`: its text (HTML or plain), the first [`PAGE_MOST_BYTES`] of it, in
+/// [`PAGE_TIMEOUT`], with `redirects` hops followed.
+pub fn page(location: &str, redirects: usize) -> Result<Page, String> {
+    page_with(location, &Options::page(redirects), PAGE_MOST_BYTES)
+}
+
+/// [`page`] with the limits given.
+pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<Page, String> {
+    let got = body(location, options, most_bytes, &PAGE_TYPES)?;
+    Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut })
+}
+
+/// Fetch `location` into the file `to`: at most `most_bytes`, whatever its type, through the same
+/// checks as a page. The bytes go to a new file beside `to` and are renamed over it when they are
+/// whole; a download that fails for any reason leaves nothing, and leaves what was at `to` alone.
+/// The number of bytes written.
+pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -> Result<u64, String> {
+    let response = open(location, options, &[("User-Agent", "yantrik-os")], 0)?;
+    if !(200..300).contains(&response.status()) {
+        return Err(format!("server said HTTP {}", response.status()));
+    }
+    let promised = response.header("content-length").and_then(|n| n.parse::<u64>().ok());
+    if promised.is_some_and(|n| n > most_bytes) {
+        return Err(larger_than(most_bytes));
+    }
+    let mut part = Part::beside(to)?;
+    let mut reader = response.into_reader().take(most_bytes.saturating_add(1));
+    let written = io::copy(&mut reader, &mut part.file).map_err(|e| format!("the download: {}", read_failed(e)))?;
+    if written > most_bytes {
+        return Err(larger_than(most_bytes));
+    }
+    part.file.flush().map_err(|e| format!("the file could not be written ({})", e.kind()))?;
+    part.finish(to)?;
+    Ok(written)
+}
+
+/// The file a download is written to until it is whole. Dropped without `finish`, it is removed.
+struct Part {
+    path: PathBuf,
+    file: std::fs::File,
+    finished: bool,
+}
+
+impl Part {
+    fn beside(to: &Path) -> Result<Part, String> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let name = to.file_name().ok_or("the path has no file name")?.to_string_lossy();
+        let path = to.with_file_name(format!("{name}.{}-{}.part", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| format!("the file could not be created ({})", e.kind()))?;
+        Ok(Part { path, file, finished: false })
+    }
+
+    fn finish(mut self, to: &Path) -> Result<(), String> {
+        std::fs::rename(&self.path, to).map_err(|e| format!("the file could not be put in place ({})", e.kind()))?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -49,6 +49,8 @@ ureq = { workspace = true }
 test-support = []
 
 [dev-dependencies]
+# A test server on the loopback for the fetch tools' redirect tests.
+yantrik-public-fetch = { workspace = true, features = ["test-support"] }
 # The table that shows `place_of` refuses every range the old `forbidden_address` did.
 yantrik-address-place = { path = "../yantrik-address-place" }
 # An account home of a test's own (`account_home_for_tests`); never in a release build.

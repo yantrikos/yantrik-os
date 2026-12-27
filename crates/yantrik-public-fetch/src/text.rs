@@ -28,11 +28,24 @@ fn charset_in(body: &[u8]) -> Option<String> {
 
 /// `body` as text. A byte-order mark wins, then the server's charset, then the page's own, and
 /// when none is known it is read as UTF-8; what is not valid in the charset becomes U+FFFD.
-pub fn decode(body: &[u8], content_type: &str) -> String {
+///
+/// With `cut`, `body` is the beginning of something longer: a character that is unfinished at its end
+/// is left out, not made into a replacement character, and so is a tag that is unfinished, for an
+/// HTML page. What is read is then what the page says up to there.
+pub fn decode(body: &[u8], content_type: &str, cut: bool) -> String {
     let named = charset_of(content_type).map(str::to_string).or_else(|| {
         let html = media_type(content_type) != "text/plain";
         html.then(|| charset_in(body)).flatten()
     });
     let encoding = named.and_then(|name| Encoding::for_label(name.as_bytes())).unwrap_or(UTF_8);
-    encoding.decode(body).0.into_owned()
+    let mut decoder = encoding.new_decoder();
+    let mut text = String::with_capacity(decoder.max_utf8_buffer_length(body.len()).unwrap_or(body.len()));
+    // `last` false holds an unfinished character back; true makes a replacement character of it.
+    let (_, _, _) = decoder.decode_to_string(body, &mut text, !cut);
+    if cut && media_type(content_type) != "text/plain" {
+        if let Some(open) = text.rfind('<').filter(|open| !text[*open..].contains('>')) {
+            text.truncate(open);
+        }
+    }
+    text
 }
