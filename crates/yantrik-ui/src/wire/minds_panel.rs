@@ -111,7 +111,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = weak.upgrade() else { return };
                 show(&ui, &groups, &choices, &keys, status);
-                if let After::Settings = after {
+                // Not when the person has gone and the screen has locked meanwhile: this work can end minutes later.
+                if let (After::Settings, false) = (after, crate::session_lock::is_locked()) {
                     ui.set_minds_panel_open(false);
                     ui.set_settings_category(1);
                     ui.set_current_screen(7);

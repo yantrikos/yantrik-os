@@ -79,7 +79,17 @@ thread_local! {
 /// whatever order the screens' own wiring runs in.
 pub fn install(ui: &App) {
     if !INSTALLED.with(|i| i.replace(true)) {
-        ui.on_screen_shown(|shown| {
+        let weak = ui.as_weak();
+        ui.on_screen_shown(move |shown| {
+            // The one way off the lock is `unlocked()`, which takes the lock down first. Anything else that sets a screen while
+            // it is up (a worker that ends late, a row left standing) finds the lock again before anything is drawn.
+            if leaves_the_lock(shown, crate::session_lock::is_locked()) {
+                tracing::warn!(screen = shown, "a screen was set while the desktop is locked; the lock stays");
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_current_screen(LOCK_SCREEN);
+                }
+                return;
+            }
             // The shell's window stack hears a screen put away or shown at once, from here, and
             // not only on the dock's next refresh (#1653).
             crate::wire::open_screens::feed_stack(shown);
@@ -97,6 +107,19 @@ pub fn install(ui: &App) {
     }
 }
 
+/// The shell's own lock screen.
+pub(crate) const LOCK_SCREEN: i32 = 3;
+
+/// Whether showing `screen` would leave a lock that is still up.
+pub(crate) fn leaves_the_lock(screen: i32, locked: bool) -> bool {
+    locked && !crate::control::locked_screen(screen)
+}
+
+/// The screen as everyone but the drawing must take it: the lock while it is up, whatever `current-screen` says for a moment.
+pub(crate) fn screen_seen(screen: i32, locked: bool) -> i32 {
+    if leaves_the_lock(screen, locked) { LOCK_SCREEN } else { screen }
+}
+
 /// Run `f` each time `screen` becomes the current screen. If it is current now, run it now.
 /// [`install`] must have run (it is the first thing `wire_all` does); this does not install.
 pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
@@ -109,6 +132,29 @@ pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lock holds whatever sets the screen, and an unlocked desktop goes where it is sent.
+    #[test]
+    fn no_screen_leaves_a_lock_that_is_up() {
+        for screen in [0, 1, 2, 4, 7, 9, 25] {
+            assert!(leaves_the_lock(screen, true), "screen {screen}");
+            assert!(!leaves_the_lock(screen, false), "screen {screen}");
+            assert_eq!((screen_seen(screen, true), screen_seen(screen, false)), (LOCK_SCREEN, screen));
+        }
+        for screen in [3, 32] {
+            assert!(!leaves_the_lock(screen, true) && screen_seen(screen, true) == screen, "a locked screen is no way off: {screen}");
+        }
+    }
+
+    /// Both ways in take the lock down before they set the desktop, or the guard would keep the person out.
+    #[test]
+    fn both_ways_in_take_the_lock_down_first() {
+        for (source, from) in [(include_str!("wire/callbacks.rs"), "\nfn unlocked("), (include_str!("wire/login.rs"), "Login successful")] {
+            let body = &source[source.find(from).expect(from)..];
+            let down = body.find("session_lock::screen_down()").expect("the lock is taken down");
+            assert!(down < body.find("set_current_screen(").expect("a screen is set"), "{from}");
+        }
+    }
 
     /// The handler that feeds the stack a screen also asks the dock to refresh, in the same turn.
     #[test]

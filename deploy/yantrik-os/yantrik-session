@@ -172,7 +172,8 @@ quiet_start_notice() {
 # backup the install took if the shell does not answer. It also restarts a Yantrik Mind that still runs the code
 # of the build before (`mind-front-changed`, also left by --no-restart). Neither: it does nothing.
 # A trial disk password screen also waits for this login to confirm which entry started.
-if { [ -f /opt/yantrik/update-state/restart-waiting ] || [ -d /boot/.yantrik-quiet ] || [ -f /opt/yantrik/update-state/mind-front-changed ]; } && [ -x /opt/yantrik/bin/yantrik-update ]; then
+if { [ -f /opt/yantrik/update-state/restart-waiting ] || [ -d /boot/.yantrik-quiet ] ||
+     [ -f /opt/yantrik/update-state/quiet-start-pending ] || [ -f /opt/yantrik/update-state/mind-front-changed ]; } && [ -x /opt/yantrik/bin/yantrik-update ]; then
   (
     sudo -n /opt/yantrik/bin/yantrik-update verify-pending || true
     if [ -d /boot/.yantrik-quiet ]; then

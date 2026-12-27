@@ -415,7 +415,7 @@ impl Gateway {
         if crate::asked::home_only_now() {
             crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
         }
-        if fresh.account != target.account || fresh.model != target.model {
+        if fresh.account != target.account || fresh.model != target.model || fresh.local != target.local {
             return Err(Refusal::new(
                 503,
                 "route_changed",
@@ -506,6 +506,8 @@ impl Gateway {
             call.account = r.account.clone();
             call.model = r.model.clone();
         })?;
+        // The resolved pick precedes both the private lane and a move for quota.
+        let requested_account = call.account.clone();
         let to_lane = routed.lane_for.is_some();
         // A call that may go only to a model at home goes to the one it names, and nowhere else: no lane, no
         // day's move, no fall to another account, and what is resolved again is checked again.
@@ -552,7 +554,8 @@ impl Gateway {
             }
         }
         let switch = yantrik_ml::model_caps::Reasoning::ChatTemplateThinking;
-        if target.reasoning == switch && self.template_refused.lock().is_ok_and(|s| s.contains(&target.account)) {
+        let refused_switch = target.reasoning == switch && self.template_refused.lock().is_ok_and(|s| s.contains(&target.account));
+        if refused_switch {
             target.reasoning = yantrik_ml::model_caps::Reasoning::None;
             target.efforts = Vec::new();
         }
@@ -560,7 +563,11 @@ impl Gateway {
         self.check_answered(&target)?;
         let pinned = crate::interrupt::pinned().is_some();
         let pristine = (!to_lane && !pinned && !home_only && self.can_move(&target)).then(|| body.clone());
+        let writer = self.account_history(&mut body, &requested_account, &target);
         let effort = body::rewrite(&mut body, &target)?;
+        if refused_switch {
+            body::drop_template_switch(&mut body);
+        }
         call.effort = effort.map(|e| e.as_str().to_string());
         // What this model is known to refuse goes before the first send: from the model's caps, or
         // from its provider's own 400 earlier in this run.
@@ -673,7 +680,7 @@ impl Gateway {
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
         let content_type = reply.content_type.clone();
         let (reply, watched) = self.watch(&grant.harness, &target, &body, reply);
-        self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
+        self.pump_continuing(grant, &target, pristine.as_ref(), writer.observe(reply), out, call);
         let watched_it = watched.is_some();
         if let Some(note) = watched {
             self.after_stream(&note, &body, call);

@@ -635,7 +635,7 @@ export component EditorProbe inherits TextEditorApp {
 
 // ── Installer (#400) ────────────────────────────────────────────────────────
 
-import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice } from "installer.slint";
+import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallClock } from "installer.slint";
 
 // The production installer screens with fixture disks and layouts. The rules behind every
 // field are the production ones: the runner wires these callbacks to installer_rules.rs,
@@ -705,6 +705,18 @@ export component InstallerProbe inherits Window {
     pure callback is-macos-disk(string, string) -> bool;
     pure callback target-listed(string, string) -> bool;
     pure callback layout-after([KeyboardChoice], string, int) -> string;
+
+    // The clock is the shell's, not the screen's (#2022).
+    InstallClock {
+        step <=> root.step;
+        install-progress: root.install-progress;
+        install-note: screen.install-note;
+        elapsed-s <=> screen.elapsed-s;
+        restart-in <=> screen.restart-in;
+        restart-held <=> screen.restart-held;
+        settle-s <=> screen.settle-s;
+        reboot => { root.reboots += 1; }
+    }
 
     screen := InstallerScreen {
         width: 100%; height: 100%;

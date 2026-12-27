@@ -18,7 +18,7 @@
 // below, so the message under a field, the Next button that stays disabled, and the refusal an
 // agent gets from `installer_install` are one rule, not three copies of it.
 
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { PillButton, OnboardField } from "components/onboard_kit.slint";
 import { KeyReach, LinkText, TimezoneRow, CityChoice } from "components/installer_timezone.slint";
@@ -286,6 +286,132 @@ component SegmentBlock inherits Rectangle {
     }
 }
 
+/// One clock for the install: the elapsed time, the step to "installed" when the installer reports 100, and the countdown to the
+/// restart. It lives where it always runs (app.slint, whenever there is an installer), not in InstallerScreen, which is there only
+/// while screen 2 is shown: after Super+D a good install stayed at "installed, about to restart" for good (#2022). It ticks once a
+/// second and only while there is something to count; the old wizard redrew a particle field sixty times a second on machines that
+/// were, as often as not, rendering in software.
+export component InstallClock inherits Rectangle {
+    in-out property <int> step;
+    in property <int> install-progress;
+    in property <string> install-note;
+    in-out property <int> elapsed-s: 0;
+    in-out property <int> restart-in: 10;
+    in-out property <bool> restart-held: false;
+    in-out property <int> settle-s: 0;
+    // The installer's screen (screen 2) is shown. "Installed" is reached on any screen, but the countdown to the restart runs only
+    // here: a person who left to write or browse is not restarted under their hands (#2022). Leaving puts the count back to the
+    // full 10, so coming back starts it there.
+    in property <bool> on-screen: false;
+    callback reboot();
+    width: 0px;
+    height: 0px;
+
+    changed on-screen => {
+        if root.step == 5 {
+            root.restart-in = 10;
+        }
+    }
+
+    Timer {
+        interval: 1s;
+        running: root.step == 4
+            || (root.step == 5 && root.on-screen && !root.restart-held && root.install-note == "" && root.restart-in > 0);
+        triggered => {
+            if root.step == 4 {
+                root.elapsed-s += 1;
+                if root.install-progress >= 100 {
+                    // The name in light is written first (#1989): the Installed screen, and its countdown, begin when the
+                    // name is whole; the light itself brings it to the end within 5 s and 1.2 s more, and this holds
+                    // nobody's restart for longer than 8 s whatever the light does.
+                    root.settle-s += 1;
+                    if !InstallLightState.on || InstallLightState.whole || root.settle-s >= 8 {
+                        root.restart-in = 10;
+                        root.step = 5;
+                    }
+                }
+            } else if root.step == 5 && root.on-screen {
+                root.restart-in -= 1;
+                if root.restart-in <= 0 {
+                    root.reboot();
+                }
+            }
+        }
+    }
+}
+
+/// When the way back to the installer's screen is there (#2022): while there is an install to get back to (it runs, it has ended
+/// well and only the restart is left, or it failed and the person has not been back to see it), and never over the installer itself,
+/// the lock, the login or the boot. One rule for the shell, which creates the pill only when it holds, and for the pill, which
+/// checks it again when it is pressed.
+export global InstallReturnRule {
+    pure public function shown(installer-mode: bool, installing: bool, step: int, failed: bool, screen: int) -> bool {
+        return installer-mode && (installing || step >= 4 || failed)
+            && screen != 0 && screen != 2 && screen != 3 && screen != 32;
+    }
+}
+
+/// The way back to the installer's screen for a person who left it during an install (#2022). The shell creates it only while
+/// `InstallReturnRule.shown` holds: a control that is only invisible can still be reached by its accessible action, from behind
+/// the lock too. `failed` is an install that did not finish and has not been seen yet; it is the shell's to keep.
+export component InstallReturn inherits Rectangle {
+    in property <bool> installer-mode;
+    in property <bool> installing;
+    in property <int> step;
+    in property <int> screen;
+    in property <int> install-progress;
+    in property <bool> failed;
+    callback open();
+    /// The keyboard is on the pill (Tab reached it).
+    out property <bool> keyboard-focus: keys.has-focus;
+
+    function press() {
+        if InstallReturnRule.shown(root.installer-mode, root.installing, root.step, root.failed, root.screen) {
+            root.open();
+        }
+    }
+
+    width: label.preferred-width + 2 * Theme.sp-4;
+    height: label.preferred-height + 2 * Theme.sp-2;
+    border-radius: self.height / 2;
+    background: Theme.bg-deep;
+    border-width: 1px;
+    border-color: Theme.text-secondary;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: label.text;
+    accessible-action-default => { root.press(); }
+    label := Text {
+        text: root.installing ? "Installing Yantrik OS, " + root.install-progress + "% · back to the installer"
+            : root.step >= 5 || (root.step == 4 && root.install-progress >= 100) ? "Installed · restart when you are ready"
+            : root.failed ? "The install did not finish · back to the installer"
+            : "Installing Yantrik OS, " + root.install-progress + "% · back to the installer";
+        color: Theme.text-primary;
+        font-size: Theme.fs-caption;
+    }
+    // The kit's focus ring, as on its other controls.
+    ring := Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: parent.border-radius;
+        border-width: Theme.focus-ring-width;
+        border-color: Theme.focus-ring;
+        opacity: keys.has-focus ? 1 : 0;
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == "\n" || event.text == " ") {
+                if (!event.repeat) { root.press(); }
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea {
+        clicked => { root.press(); }
+    }
+}
+
 export component InstallerScreen inherits Rectangle {
     // See the header for what each number is. `in-out` because the shell publishes the
     // installer on its control surface and an agent moves it the way a person would.
@@ -439,11 +565,12 @@ export component InstallerScreen inherits Rectangle {
     }
 
     // Seconds since Install was pressed, and until the automatic restart.
-    property <int> elapsed-s: 0;
-    property <int> restart-in: 10;
-    property <bool> restart-held: false;
+    // The numbers are the clock's (InstallClock), kept outside of this screen: it is gone from the window when the person leaves it.
+    in-out property <int> elapsed-s: 0;
+    in-out property <int> restart-in: 10;
+    in-out property <bool> restart-held: false;
     // Seconds the installer has said 100 and the Installed screen has not come yet (the light is still writing).
-    property <int> settle-s: 0;
+    in-out property <int> settle-s: 0;
     // Where the Installed screen's words begin, in the window (0: not on that screen): the light and its lines keep above it.
     property <length> words-top: 0px;
 
@@ -473,41 +600,20 @@ export component InstallerScreen inherits Rectangle {
         }
     }
 
-    // One clock for the install: the elapsed time, the step to "installed" when the installer
-    // reports 100, and the countdown to the restart. It ticks once a second and only while
-    // there is something to count; the old wizard redrew a particle field sixty times a second
-    // on machines that were, as often as not, rendering in software.
-    Timer {
-        interval: 1s;
-        running: root.step == 4
-            || (root.step == 5 && !root.restart-held && root.install-note == "" && root.restart-in > 0);
-        triggered => {
-            if root.step == 4 {
-                root.elapsed-s += 1;
-                if root.install-progress >= 100 {
-                    // The name in light is written first (#1989): the Installed screen, and its countdown, begin when the
-                    // name is whole; the light itself brings it to the end within 5 s and 1.2 s more, and this holds
-                    // nobody's restart for longer than 8 s whatever the light does.
-                    root.settle-s += 1;
-                    if !InstallLightState.on || InstallLightState.whole || root.settle-s >= 8 {
-                        root.restart-in = 10;
-                        root.step = 5;
-                    }
-                }
-            } else if root.step == 5 {
-                root.restart-in -= 1;
-                if root.restart-in <= 0 {
-                    root.reboot();
-                }
-            }
-        }
-    }
-
-    // A still glow rather than the onboarding's particle field, for the same reason.
-    Rectangle {
+    // A still glow rather than the onboarding's particle field, for the same reason. Not drawn while the light is on: the
+    // light covers the window whole, and the renderer would paint the glow all the same (#2004).
+    if !(InstallLightState.on && root.step >= 4) : Rectangle {
         width: 100%;
         height: 100%;
         background: @radial-gradient(circle, Theme.accent.transparentize(93%) 0%, Theme.bg-deep.transparentize(100%) 55%);
+    }
+
+    // The pointer is the arrow all through the install (#2010): the button that made it a hand is gone, and a pointer that has
+    // not moved keeps the cursor of what was under it. Under the screen's own controls, which keep theirs.
+    if root.step >= 4 : TouchArea {
+        mouse-cursor: default;
+        width: 100%;
+        height: 100%;
     }
 
     // The wait as the person's name in light (#1989): while it is on, steps 4 and 5 are the picture and its two lines.
@@ -1554,27 +1660,41 @@ export component InstallerScreen inherits Rectangle {
                     property <length> top: self.absolute-position.y;
                     changed top => { root.words-top = self.top; }
                     init => { root.words-top = self.top; }
+                    // The title is still on its way up through this place when the words come (#2010): they are seen when it has
+                    // passed, by a clock, so that nothing about the title's place can keep them away. The buttons do not wait.
+                    property <bool> behind-title: InstallLightState.on && InstallLightState.glide-ms != 0;
+                    Timer {
+                        interval: Motion.glide-passed;
+                        running: words.behind-title;
+                        triggered => { words.behind-title = false; }
+                    }
 
                     if !InstallLightState.on : HorizontalLayout {
                         alignment: center;
                         Icon { commands: Icons.check; size: 28px; tint: Theme.color-success; }
                     }
 
-                    Text {
+                    advice := Text {
+                        opacity: words.behind-title ? 0 : 1;
+                        animate opacity { duration: Theme.dur-slow; }
                         text: root.media-hint;
                         wrap: word-wrap;
                         color: InstallLightState.on ? InstallLightState.ink-dim : Theme.text-secondary;
                         font-size: Theme.fs-body;
                         horizontal-alignment: center;
                     }
-                    if root.install-note != "" : Text {
+                    if root.install-note != "" : note := Text {
+                        opacity: words.behind-title ? 0 : 1;
+                        animate opacity { duration: Theme.dur-slow; }
                         text: root.install-note;
                         color: InstallLightState.on ? InstallLightState.ink-note : Theme.amber;
                         font-size: Theme.fs-caption;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
-                    Text {
+                    count := Text {
+                        opacity: words.behind-title ? 0 : 1;
+                        animate opacity { duration: Theme.dur-slow; }
                         text: root.restart-held || root.install-note != "" ? "Restart when you are ready."
                             : "Restarting in " + root.restart-in + " s…";
                         color: InstallLightState.on ? InstallLightState.ink : Theme.text-primary;

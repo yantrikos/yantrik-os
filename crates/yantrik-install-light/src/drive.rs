@@ -4,9 +4,10 @@
 //!
 //! One picture: it is drawn, sent (with the picture only when it is not the same as the last, with Reduce motion a name that
 //! stands still sends none), the screen is waited for until it says it has painted it and how long that took, and then the
-//! thread rests three times as long as the light's own processor time and the screen's together ([`crate::brake`]).
+//! thread rests three times as long as the light's own processor time (its helper's too) and the screen's together
+//! ([`crate::brake`]). A picture is handed over only when the last one has been taken, however long that is (#2010).
 
-use crate::brake::{beat, Brake};
+use crate::brake::{beat, worked, Brake};
 use crate::{Light, FRAMES_A_SECOND};
 
 /// What the shell lends the loop. Times are seconds.
@@ -84,6 +85,8 @@ pub fn drive(light: &mut Light, env: &mut impl Env) -> End {
         let failed = env.failed();
         let pixels = light.frame(dt, env.percent(), failed).len();
         debug_assert!(pixels > 0);
+        // The river's helper thread drew half of it: its processor time is none of this thread's clock, and a part of the cost.
+        let helper = light.helper_cpu();
         let same = light.same_as_before() && sent.is_some();
         let words = Words { tail: light.tail(), spoken: light.spoken().to_string(), whole: light.whole(), done: light.done(), opacity: light.title_opacity() };
         // The name is whole (the Installed screen waits for that) or the light is back to dust.
@@ -100,7 +103,7 @@ pub fn drive(light: &mut Light, env: &mut impl Env) -> End {
                 return End::Whole;
             }
         }
-        let worked = env.cpu() - cpu;
+        let worked = worked(env.cpu() - cpu, helper);
         if send {
             // The screen's side of the cost is known when it has painted: until then the light is alive, not slow.
             while env.pending() {

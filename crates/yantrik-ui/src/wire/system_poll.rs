@@ -263,7 +263,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             if lock_timeout > 0
                 && snap.user_idle
                 && crate::turn_now::idle_for_lock(snap.idle_seconds).is_some_and(|idle| idle >= lock_timeout)
-                && may_auto_lock(ui.get_current_screen())
+                && may_auto_lock(ui.get_current_screen(), on_the_live_disc())
             {
                 // The one lock path: the shell's screen and the compositor's session lock (#313).
                 ui.invoke_lock_screen();
@@ -543,8 +543,15 @@ fn memory_readouts(snap: &yantrik_os::SystemSnapshot) -> MemoryReadouts {
 /// Screens the auto-lock may lock from: all but boot (0), first run (2) — no PIN to unlock with
 /// yet — and the two locked screens. Never from login (32): the PIN screen unlocks to the
 /// desktop, so locking there would trade the login password for the PIN (as `lock` refuses to).
-fn may_auto_lock(screen: i32) -> bool {
-    !matches!(screen, 0 | 2) && !crate::control::locked_screen(screen)
+fn may_auto_lock(screen: i32, live: bool) -> bool {
+    !live && !matches!(screen, 0 | 2) && !crate::control::locked_screen(screen)
+}
+
+/// The live disc never locks by itself: nobody was told its password, and a person who walks off while it installs came back to a
+/// question they could not answer. Asked once; a disc stays a disc.
+fn on_the_live_disc() -> bool {
+    static LIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LIVE.get_or_init(crate::lock::live_session)
 }
 
 #[cfg(test)]
@@ -598,10 +605,13 @@ mod tests {
     #[test]
     fn the_auto_lock_locks_from_any_screen_the_person_could_leave_open() {
         for screen in [1, 6, 7, 8, 10, 17, 23] {
-            assert!(may_auto_lock(screen), "screen {screen} left open would stay unlocked");
+            assert!(may_auto_lock(screen, false), "screen {screen} left open would stay unlocked");
         }
         for screen in [0, 2, 3, 32] {
-            assert!(!may_auto_lock(screen), "screen {screen}");
+            assert!(!may_auto_lock(screen, false), "screen {screen}");
+        }
+        for screen in [1, 2, 7] {
+            assert!(!may_auto_lock(screen, true), "the live disc, screen {screen}: nobody knows its password");
         }
     }
 

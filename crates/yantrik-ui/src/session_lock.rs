@@ -75,9 +75,9 @@ fn end_lock() {
     LOCK_ASKED.store(false, Ordering::SeqCst);
 }
 
-/// Whether a lock is up or has been asked for and not yet undone.
+/// Whether a lock is up, the shell's or the compositor's, or has been asked for and not yet undone.
 pub fn lock_asked_or_up() -> bool {
-    LOCK_ASKED.load(Ordering::SeqCst) || SCREEN_UP.load(Ordering::SeqCst)
+    LOCK_ASKED.load(Ordering::SeqCst) || SCREEN_UP.load(Ordering::SeqCst) || COMPOSITOR_LOCKED.load(Ordering::SeqCst)
 }
 
 /// The secret kind this account's lock asks for, read ahead of time so no `passwd` subprocess
@@ -146,8 +146,9 @@ pub fn install_lock_hook(ui: &App) {
     *HEADLESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(weak.clone());
     *LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
         let weak = weak.clone();
-        let asked = GENERATION.load(Ordering::SeqCst);
+        // In this order: an unlock between the two makes the request stale, and only one that came later may clear the flag.
         LOCK_ASKED.store(true, Ordering::SeqCst);
+        let asked = GENERATION.load(Ordering::SeqCst);
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if !request_is_current(asked, GENERATION.load(Ordering::SeqCst)) {
                 tracing::info!("A queued lock request is stale: the person unlocked since it was asked for");

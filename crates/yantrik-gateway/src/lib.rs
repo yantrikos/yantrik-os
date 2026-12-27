@@ -38,6 +38,7 @@ pub mod fit;
 mod context;
 pub use context::SUMMARISED;
 pub mod health;
+mod history;
 pub mod hold;
 pub mod http;
 pub mod log;

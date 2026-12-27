@@ -183,8 +183,8 @@ fn keyboards(ui: &App) -> Vec<String> {
 /// ask for them, so a caller reading `blocked_by` learns exactly what a person would learn from
 /// the message under a field or the Next button that will not press.
 pub fn blocked_by(ui: &App) -> Option<String> {
-    if !ui.get_onboard_installer_mode() {
-        return Some("this is not the installer — the machine is already installed".into());
+    if let Some(why) = standing_problem(ui.get_onboard_installer_mode(), ui.get_onboard_installing(), ui.get_onboard_phase()) {
+        return Some(why);
     }
     let form = Form {
         full_name: ui.get_onboard_input_full_name().to_string(),
@@ -210,6 +210,16 @@ pub fn blocked_by(ui: &App) -> Option<String> {
         },
     };
     form.problem(Path::new("/usr/share/zoneinfo"))
+}
+
+/// Why nothing can be installed whatever the form holds: this is no installer, an install runs, or it has ended well (`not_now`).
+/// First in `blocked_by`: in phases 4 and 5 the form is still filled in and an agent that read `null` there took it for "can
+/// install" (#2022).
+fn standing_problem(installer: bool, installing: bool, phase: i32) -> Option<String> {
+    if !installer {
+        return Some("this is not the installer — the machine is already installed".into());
+    }
+    not_now(installing, phase).map(String::from)
 }
 
 /// What the installer holds, taken off the screen so the checks can be tested without one.
@@ -354,6 +364,19 @@ pub fn state(ui: &App) -> serde_json::Value {
     })
 }
 
+/// Why the wizard cannot be changed, moved or started now: an install runs, or it has ended well. The flag goes off a second or
+/// more before the screen says "installed" (its own clock moves it, and the name in light is written to its end first), and in
+/// that time nothing may read as ready to erase the disk that was just installed. One that failed is back on the review.
+pub(crate) fn not_now(installing: bool, phase: i32) -> Option<&'static str> {
+    if installing {
+        Some("an install is already running")
+    } else if phase >= step::INSTALLING {
+        Some("Yantrik is installed on this computer; it only has to restart")
+    } else {
+        None
+    }
+}
+
 /// The line worth reading first when the machine is sitting in the wizard.
 pub fn summary(ui: &App) -> String {
     let installer = ui.get_onboard_installer_mode();
@@ -364,12 +387,8 @@ pub fn summary(ui: &App) -> String {
     // Finished is checked first. The flag and the phase are set by different threads a beat
     // apart, and reading them the other way round reports "installing, 100%" to anyone who
     // asks in between — a state that sounds like work still to do.
-    if ui.get_onboard_phase() == step::INSTALLED {
-        let note = ui.get_onboard_install_note();
-        if !note.is_empty() {
-            return format!("Yantrik installer — installed, waiting for a restart: {note}");
-        }
-        return "Yantrik installer — installed, restarting".into();
+    if let Some(done) = installed_summary(ui.get_onboard_phase(), ui.get_onboard_installing(), &ui.get_onboard_install_note()) {
+        return done;
     }
     if ui.get_onboard_installing() {
         return format!(
@@ -390,6 +409,34 @@ pub fn summary(ui: &App) -> String {
             },
             if ui.get_onboard_encrypt() { ", encrypted" } else { ", NOT encrypted" }
         ),
+    }
+}
+
+/// The summary of an install that has ended well, or `None`. In the gap between the flag going off and the screen saying
+/// "installed" (phase 4) it is the same sentence, the note included: the old one said the restart was coming while a note
+/// held it (#2022).
+fn installed_summary(phase: i32, installing: bool, note: &str) -> Option<String> {
+    if phase != step::INSTALLED && !(phase == step::INSTALLING && !installing) {
+        return None;
+    }
+    Some(if note.is_empty() {
+        "Yantrik installer — installed, restarting when the installer's screen has counted down".into()
+    } else {
+        format!("Yantrik installer — installed, waiting for a restart: {note}")
+    })
+}
+
+/// Why `installer_reboot` is refused, or `None`: an install that runs is not finished, and one that ended well is, at phase 5 or
+/// at phase 4 with the 100 % said, the few seconds before the screen says so. A failed install is back on the review, so phase 4
+/// without the flag and without 100 % is not an end (#2022).
+fn reboot_problem(installing: bool, phase: i32, progress: i32) -> Option<String> {
+    if installing {
+        return Some("an install is running; the restart is for when it has finished".into());
+    }
+    match phase {
+        step::INSTALLED => None,
+        step::INSTALLING if progress >= 100 => None,
+        other => Some(format!("the install has not finished — the installer is on the {} step", step_name(true, other))),
     }
 }
 
@@ -444,8 +491,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 let ui = set_ui()?;
                 let field = canonical_field(args["field"].as_str().unwrap_or_default());
                 let value = args["value"].as_str().unwrap_or_default().to_string();
-                if ui.get_onboard_installing() {
-                    return Err("an install is running; the form cannot be changed".into());
+                if let Some(why) = not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                    return Err(format!("{why}; the form cannot be changed"));
                 }
 
                 match field.as_str() {
@@ -573,8 +620,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     let names: Vec<&str> = STEPS.iter().map(|(n, _)| *n).collect();
                     format!("no step called `{want}`; there is: {}", names.join(", "))
                 })?;
-                if ui.get_onboard_installing() {
-                    return Err("an install is running; the installer cannot be moved".into());
+                if let Some(why) = not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                    return Err(format!("{why}; the installer cannot be moved"));
                 }
                 ui.set_onboard_phase(phase);
                 // Also the way back from "Try it first": the installer is screen 2, and a
@@ -615,8 +662,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             }),
             move |_| {
                 let ui = install_ui()?;
-                if ui.get_onboard_installing() {
-                    return Err("an install is already running".into());
+                if let Some(why) = not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                    return Err(why.into());
                 }
                 // The form's own checks, run before we promise anything, so a refusal names the
                 // field rather than failing halfway through partitioning.
@@ -647,7 +694,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     "erases_disk": into.is_none(),
                     "encrypted": ui.get_onboard_encrypt(),
                     "watch": "describe the shell and read installer.progress and installer.status; \
-                              the machine restarts by itself about ten seconds after it finishes",
+                              the machine restarts by itself about ten seconds after the installer's screen shows it finished, \
+                              and not while another screen is shown; installer_reboot restarts it at once",
                 }))
             },
         )
@@ -656,11 +704,12 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 .risk("dangerous"),
             move |_| {
                 let ui = reboot_ui()?;
-                if ui.get_onboard_phase() != step::INSTALLED {
-                    return Err(format!(
-                        "the install has not finished — the installer is on the {} step",
-                        step_name(true, ui.get_onboard_phase())
-                    ));
+                if let Some(why) = reboot_problem(
+                    ui.get_onboard_installing(),
+                    ui.get_onboard_phase(),
+                    ui.get_onboard_install_progress(),
+                ) {
+                    return Err(why);
                 }
                 ui.invoke_onboard_install_reboot();
                 Ok(serde_json::json!({ "rebooting": true }))
@@ -687,6 +736,86 @@ mod tests {
         assert_eq!(step_name(false, 4), "checks");
         assert_eq!(step_name(false, 5), "minds");
         assert_eq!(step_name(false, 9), "unknown");
+    }
+
+    /// Between the end of an install and the "installed" screen an agent read "ready to install to sda, erasing it" (#2018).
+    #[test]
+    fn nothing_can_be_started_over_a_system_that_was_just_installed() {
+        for phase in [step::WELCOME, step::YOU, step::DISK, step::REVIEW] {
+            assert_eq!(not_now(false, phase), None);
+            assert!(not_now(true, phase).unwrap().contains("running"));
+        }
+        for phase in [step::INSTALLING, step::INSTALLED] {
+            assert!(not_now(false, phase).unwrap().contains("installed"));
+        }
+        let source = include_str!("control_installer.rs").split_once("#[cfg(test)]").unwrap().0;
+        assert_eq!(source.matches("not_now(ui.get_onboard_installing(), ui.get_onboard_phase())").count(), 3, "the form, the steps, the install");
+        assert!(!source.contains("get_onboard_phase() != step::INSTALLED"), "the restart has its own rule: reboot_problem");
+        let summary = source.split_once("pub fn summary(").unwrap().1;
+        assert!(summary.find("installed_summary(").unwrap() < summary.find("ready to install").unwrap());
+        // The two other actions that change the form say the same, from the same function.
+        // (file, its uses): the consent file asks twice, for the erase confirmation and for the install card.
+        for (file, uses) in [(include_str!("control_installer_target.rs"), 1), (include_str!("control_installer_consent.rs"), 2)] {
+            let source = file.split_once("#[cfg(test)]").unwrap().0;
+            assert_eq!(source.matches("crate::control_installer::not_now(ui.get_onboard_installing(), ui.get_onboard_phase())").count(), uses);
+            assert!(!source.contains("an install is running; the form cannot be changed"), "no wording of its own");
+        }
+    }
+
+    /// An agent read `blocked_by: null` in phases 4 and 5 as "can install" (#2022).
+    #[test]
+    fn nothing_is_ready_to_install_while_it_installs_or_once_it_is_installed() {
+        assert!(standing_problem(false, false, step::WELCOME).unwrap().contains("not the installer"));
+        assert!(standing_problem(false, true, step::INSTALLING).unwrap().contains("not the installer"));
+        for phase in [step::WELCOME, step::YOU, step::DISK, step::REVIEW] {
+            assert_eq!(standing_problem(true, false, phase), None, "a form is judged by its fields");
+            assert!(standing_problem(true, true, phase).unwrap().contains("running"));
+        }
+        for phase in [step::INSTALLING, step::INSTALLED] {
+            assert!(standing_problem(true, false, phase).unwrap().contains("installed"), "{phase}");
+            assert!(standing_problem(true, true, phase).unwrap().contains("running"), "{phase}");
+        }
+        let source = include_str!("control_installer.rs").split_once("#[cfg(test)]").unwrap().0;
+        let blocked = source.split_once("pub fn blocked_by(").unwrap().1;
+        assert!(blocked.find("standing_problem(").unwrap() < blocked.find("form.problem(").unwrap(), "first");
+    }
+
+    /// With a note the Installed screen holds the restart, and the gap before it must not say the restart is about to come (#2022).
+    #[test]
+    fn the_gap_before_installed_says_what_installed_says_note_included() {
+        let note = "Choose Yantrik OS in the boot menu.";
+        for installing in [false, true] {
+            assert_eq!(installed_summary(step::INSTALLED, installing, ""), Some("Yantrik installer — installed, restarting when the installer's screen has counted down".into()));
+            assert_eq!(
+                installed_summary(step::INSTALLED, installing, note),
+                Some(format!("Yantrik installer — installed, waiting for a restart: {note}"))
+            );
+        }
+        assert_eq!(installed_summary(step::INSTALLING, false, note), installed_summary(step::INSTALLED, false, note));
+        assert_eq!(installed_summary(step::INSTALLING, false, ""), installed_summary(step::INSTALLED, false, ""));
+        // Still running, or a form: not an end.
+        assert_eq!(installed_summary(step::INSTALLING, true, note), None);
+        for phase in [step::WELCOME, step::YOU, step::DISK, step::REVIEW] {
+            assert_eq!(installed_summary(phase, false, note), None);
+        }
+        assert!(!include_str!("control_installer.rs").split_once("#[cfg(test)]").unwrap().0.contains("about to restart\""));
+    }
+
+    /// The restart is asked for when an install has ended well, with or without the screen that shows it (#2022); in doubt, refused.
+    #[test]
+    fn the_restart_is_for_an_install_that_has_ended_and_for_nothing_else() {
+        assert_eq!(reboot_problem(false, step::INSTALLED, 100), None);
+        assert_eq!(reboot_problem(false, step::INSTALLED, 0), None, "the screen said it");
+        assert_eq!(reboot_problem(false, step::INSTALLING, 100), None, "100 % said, the screen not yet");
+        for progress in [0, 42, 99] {
+            assert!(reboot_problem(false, step::INSTALLING, progress).unwrap().contains("installing"), "{progress}");
+        }
+        for phase in [step::INSTALLING, step::INSTALLED] {
+            assert!(reboot_problem(true, phase, 100).unwrap().contains("running"), "running is not finished: {phase}");
+        }
+        for phase in [step::WELCOME, step::YOU, step::DISK, step::REVIEW, 9] {
+            assert!(reboot_problem(false, phase, 100).unwrap().contains("has not finished"), "{phase}");
+        }
     }
 
     #[test]

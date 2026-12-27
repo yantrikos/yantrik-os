@@ -117,6 +117,16 @@ pub struct River {
     grit: Vec<i32>,
     /// The lower half of the picture is drawn on a thread of its own (the system may give none: [`River::without_helper`]).
     helper: bool,
+    /// What the helper thread has used of its own processor time, nanoseconds, since it was last asked for.
+    helper_ns: std::sync::atomic::AtomicU64,
+}
+
+/// The processor time this thread has used, nanoseconds (`CLOCK_THREAD_CPUTIME_ID`).
+fn thread_cpu_ns() -> u64 {
+    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes the one timespec it is given.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
+    (at.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(at.tv_nsec as u64)
 }
 
 struct Rng(u32);
@@ -228,6 +238,7 @@ impl River {
             shade,
             grit,
             helper: true,
+            helper_ns: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -560,6 +571,12 @@ impl River {
         }
     }
 
+    /// The processor time the helper thread used since this was last asked, seconds: its half of the drawing, which the thread
+    /// that draws does not see on its own clock (#2010).
+    pub fn helper_cpu(&self) -> f32 {
+        self.helper_ns.swap(0, std::sync::atomic::Ordering::AcqRel) as f32 * 1e-9
+    }
+
     /// In two halves, one on a thread of its own.
     fn develop(&self, out: &mut [u8]) {
         let top = self.h / 2;
@@ -573,7 +590,12 @@ impl River {
             }
         };
         std::thread::scope(|s| {
-            let helped = self.helper && std::thread::Builder::new().spawn_scoped(s, draw_upper).is_ok();
+            let on_helper = || {
+                let began = thread_cpu_ns();
+                draw_upper();
+                self.helper_ns.fetch_add(thread_cpu_ns().saturating_sub(began), std::sync::atomic::Ordering::AcqRel);
+            };
+            let helped = self.helper && std::thread::Builder::new().spawn_scoped(s, on_helper).is_ok();
             self.rows(top, b);
             if !helped {
                 draw_upper();
@@ -770,5 +792,22 @@ mod tests {
         alone.draw(&d, eye, 3.0, &mut out[1]);
         assert_eq!(out[0], out[1]);
         assert!(out[0].iter().any(|&b| b > 20), "and it is a picture");
+    }
+
+    // #2010: the helper's half of the drawing is counted, so that the brake sees all of a picture.
+    #[test]
+    fn the_helpers_processor_time_is_told_once_and_only_when_there_was_a_helper() {
+        let d = day(0.5, vec![Moment { at: 300.0, kind: Kind::Meeting, waits: false }]);
+        let eye = Eye::on(360.0);
+        let mut out = vec![0; 640 * 400 * 4];
+        let mut helped = River::new(640, 400, 12_000);
+        assert_eq!(helped.helper_cpu(), 0.0, "nothing was drawn");
+        helped.draw(&d, eye, 3.0, &mut out);
+        let told = helped.helper_cpu();
+        assert!(told > 0.0 && told < 5.0, "{told}");
+        assert_eq!(helped.helper_cpu(), 0.0, "told once");
+        let mut alone = River::new(640, 400, 12_000).without_helper();
+        alone.draw(&d, eye, 3.0, &mut out);
+        assert_eq!(alone.helper_cpu(), 0.0, "drawn on the one thread, its time is that thread's own");
     }
 }

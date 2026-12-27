@@ -104,6 +104,28 @@ fn a_call_the_companion_started_by_itself_to_a_tight_account_is_refused_and_neve
 }
 
 #[test]
+fn the_original_limits_but_no_private_reasoning_reach_the_fallback() {
+    let r = rig(Opts::default());
+    r.up.set("cloud", &[Out::Said(200, r#"{"choices":[{"message":{"reasoning_content":"a","reasoning":"b"}}]}"#), Out::Down]);
+    assert_eq!(ask_as(&r, &r.pi, "cloud/gpt-oss-120b", false).status, 200);
+    let req = crate::tests::request("POST", "/v1/chat/completions", Some(&r.pi), serde_json::json!({
+        "model":"cloud/gpt-oss-120b", "effort":"high", "thinking_budget_tokens":3000,
+        "messages":[{"role":"assistant","content":"prior","reasoning_content":"a","reasoning":"b"},{"role":"user","content":"hi"}]
+    }));
+    assert_eq!(crate::fall_tests::raw(&r.g, &req).status, 200);
+    let bodies = r.up.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 3);
+    let (first, next) = (&bodies[1].1, &bodies[2].1);
+    assert_eq!(first["messages"][0]["reasoning_content"], "a");
+    assert_eq!(first["messages"][0]["reasoning"], "b");
+    assert!(first.get("thinking_budget_tokens").is_none());
+    assert_eq!(first["reasoning_effort"], "high");
+    assert_eq!(next["messages"][0], serde_json::json!({"role":"assistant","content":"prior"}));
+    assert_eq!(next["thinking_budget_tokens"], 3000);
+    assert_eq!(next["think"], true);
+}
+
+#[test]
 fn a_fall_is_sent_in_the_lanes_own_words_not_the_accounts() {
     let r = rig(Opts::default());
     r.up.set("cloud", &[Out::Down]);

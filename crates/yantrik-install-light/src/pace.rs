@@ -57,6 +57,7 @@ pub fn phase(percent: i32) -> &'static str {
         18..=54 => "copying the system",
         55..=72 => "setting up your account",
         73..=89 => "installing the bootloader",
+        99 => "writing everything to the disk",
         _ => "finishing",
     }
 }
@@ -80,10 +81,14 @@ pub fn line(percent: i32, left: Option<f32>) -> String {
     format!("{}% · {}", percent.clamp(0, 100), tail(percent, left))
 }
 
+/// From here on no time is told: the steps after the copy take as long as they take, whatever the rate was, and "a few seconds
+/// left" stood there for 40 s (26 Dec), and at 99 for as long as a slow disk writes.
+const TELL_UNTIL: i32 = 55;
+
 /// What follows the percentage in [`line`]: "copying the system · about 1 minute left".
 pub fn tail(percent: i32, left: Option<f32>) -> String {
     let p = percent.clamp(0, 100);
-    match left {
+    match left.filter(|_| p < TELL_UNTIL) {
         Some(s) => format!("{} · {}", phase(p), words_left(s)),
         None => phase(p).to_string(),
     }

@@ -3,7 +3,7 @@
 //
 // A screen reader is given one thing, `spoken`, which changes only each tenth of the way. The picture and the lines carry
 // no accessible role: the line changes every second and would be read out at every change.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 
 // What the shell's thread hands the screen (wire/installer_light.rs): the picture, what follows the percentage on the second
 // line, and the one text a screen reader is told. `on` is set only when the first picture is on the screen, and goes off when
@@ -28,6 +28,9 @@ export global InstallLightState {
     in-out property <bool> done: false;
     // How much of the first line is shown, 0 to 1: "Welcome. Your computer is ready." comes in with the name's swell.
     in-out property <float> title-opacity: 1.0;
+    // How long the name takes to glide when the Installed screen's words come and move it up (crates/yantrik-install-light,
+    // glide.rs): 600 ms, and 0 with Reduce motion, which is a plain change.
+    in-out property <int> glide-ms: 600;
     // The words on the light are always light (the picture is always dark), whatever the theme is: crates/yantrik-install-light
     // (ink.rs) holds each to 4.5 to 1 on the brightest ground behind it.
     out property <color> ink: Theme.light-ink;
@@ -45,26 +48,47 @@ export component InstallLight inherits Rectangle {
     in property <length> words-top: 0px;
     property <string> spoken: InstallLightState.spoken;
     property <InstallArrangement> placed: InstallLightState.arrange(root.height, titles.preferred-height, root.words-top > 0px ? root.words-top : root.height);
+    // Where the light and its lines really go: set only when the arrangement is another one. An animation begins again each time
+    // what it follows is looked at anew, also from a value to the same value, and while it runs the window is drawn without a
+    // pause. The words' height is in the arrangement, so that was at every percent (#2010).
+    property <length> title-y;
+    property <length> shift;
+    init => {
+        root.title-y = root.placed.title-y;
+        root.shift = root.placed.shift;
+    }
+    changed placed => {
+        root.title-y = root.placed.title-y;
+        root.shift = root.placed.shift;
+    }
 
     background: Theme.bg-deep;
     accessible-role: text;
     accessible-label: root.spoken;
 
     Image {
-        y: -root.placed.shift;
+        y: -root.shift;
         width: 100%;
-        height: parent.height + root.placed.shift;
+        height: parent.height - self.y;
         source: InstallLightState.picture;
         image-fit: cover;
         accessible-role: none;
+        animate y {
+            duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;
+            easing: Motion.glide-ease;
+        }
     }
 
     // Under the name and its reflection; the Installed screen's own words are below these.
     titles := VerticalLayout {
-        y: root.placed.title-y;
+        y: root.title-y;
         width: 100%;
         height: self.preferred-height;
         spacing: Theme.sp-1;
+        animate y {
+            duration: InstallLightState.glide-ms == 0 ? 0ms : Motion.glide;
+            easing: Motion.glide-ease;
+        }
         Text {
             text: InstallLightState.done && root.progress >= 100 ? "Welcome. Your computer is ready." : "Making this computer yours";
             color: InstallLightState.ink;

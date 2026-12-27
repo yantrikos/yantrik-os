@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "The day drawn as a river of light, on the processor alone"
 
-# No dependencies: a day in, pixels out.
+# A day in, pixels out; libc only for the thread's own processor clock (the helper's share of a picture's cost, #2010).
 [dependencies]
+libc = { workspace = true }
 
 # Only for the examples: the trip found in a records file, and the name as a picture.
 [dev-dependencies]

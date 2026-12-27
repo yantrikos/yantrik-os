@@ -37,6 +37,8 @@ pub struct Holds {
     pub cards: crate::cards::Cards,
     /// Answers cut or ended while quiet, waiting for their harness to ask again ([`crate::quiet`]).
     pub cuts: crate::quiet::Cuts,
+    /// Ownership of prior thinking lives only as long as this gateway.
+    pub(crate) history: Arc<crate::history::History>,
 }
 
 impl Default for Holds {
@@ -51,7 +53,7 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), day, now: Arc::default(), cards: Default::default(), cuts: Default::default() }
+        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.

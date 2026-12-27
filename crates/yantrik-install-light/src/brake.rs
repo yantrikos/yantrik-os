@@ -59,6 +59,13 @@ impl Brake {
     }
 }
 
+/// What a picture cost the light: its own thread's processor time and its helper's (the river draws half of each picture on a
+/// thread of its own, which the first clock does not see), seconds. What makes no sense is no time.
+pub fn worked(own: f32, helper: f32) -> f32 {
+    let sane = |t: f32| if t.is_finite() && t > 0.0 { t } else { 0.0 };
+    sane(own) + sane(helper)
+}
+
 /// How long to wait after a picture that took `took` seconds of the wall's time for the next, when they are `every` seconds
 /// apart: the usual beat, or the `rest` of the verdict if that is longer.
 pub fn beat(took: f32, every: f32, rest: f32) -> f32 {

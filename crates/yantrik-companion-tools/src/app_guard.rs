@@ -78,6 +78,8 @@ pub const RESERVED: &[&str] = &["launch"];
 /// with no agent token the shell lets any caller spend any grant: the companion could burn an Allow
 /// the person gave another agent. Its own spend goes straight to the shell too (`asks.rs`).
 pub const REFUSED: &[(&str, &str)] = &[
+    // The command check is agent-only. Its dispatch form records an audit decision.
+    ("shell", "check_command"),
     ("shell", "record_unasked_action"),
     ("shell", "record_gate_decision"),
     ("shell", "record_made"),

@@ -88,3 +88,21 @@ fn a_picture_waits_the_beat_or_the_rest_whichever_is_longer() {
     assert!((beat(0.01, every, 0.0) - (every - 0.01)).abs() < 1e-5, "or the usual twelve a second");
     assert_eq!(beat(5.0, every, 0.0), 0.0);
 }
+
+#[test]
+fn what_a_picture_cost_is_the_threads_own_time_and_its_helpers() {
+    assert!((worked(0.014, 0.012) - 0.026).abs() < 1e-6);
+    assert_eq!(worked(0.014, 0.0), 0.014);
+    // What makes no sense is no time, and never takes the rest of the good half with it.
+    assert_eq!(worked(0.014, f32::NAN), 0.014);
+    assert_eq!(worked(f32::NAN, 0.01), 0.01);
+    assert_eq!(worked(-1.0, -1.0), 0.0);
+}
+
+#[test]
+fn the_helpers_half_makes_the_rest_longer() {
+    let mut b = Brake::new();
+    let alone = b.after(0.0, worked(0.014, 0.0)).rest;
+    let both = b.after(0.0, worked(0.014, 0.012)).rest;
+    assert!((both - alone - 0.036).abs() < 1e-5, "{alone} {both}");
+}
