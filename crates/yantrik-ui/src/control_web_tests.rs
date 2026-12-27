@@ -5,6 +5,10 @@ use yantrik_ipc_transport::gate::{self, Authority, Mode as GateMode};
 use super::*;
 use crate::mind_mode::{Decision, Mode};
 
+/// The most one web action may take, card and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is never given up on
+/// while the shell is still going to send.
+const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + 50);
+
 fn production() -> &'static str {
     include_str!("control_web.rs").split("#[cfg(test)]").next().unwrap()
 }

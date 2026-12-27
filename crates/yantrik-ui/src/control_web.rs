@@ -58,11 +58,6 @@ pub const FETCH_QUESTION_PURPOSE: &str = "Read a web page. This exact address is
 /// How long the person is waited for: the card's own life, and a little for the answer to be read.
 const WAIT: Duration = Duration::from_secs(approvals::REQUEST_TTL.as_secs() + 5);
 
-/// The most one web action may take, card and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is never given up on
-/// while the shell is still going to send. A test pins the ordering.
-#[cfg(test)]
-const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + 50);
-
 /// Whose records of "left alone" and "waiting" these two actions share: one waiting card per agent, for either.
 struct WebAsk;
 
