@@ -111,7 +111,7 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
     // The kept table: this is also reached from the picker on the UI thread and from the gateway per
     // request, neither of which may stat the disk. Up to one reload window old, and a harness's request
     // size changes only with its own upgrade; the refusal on a person's action reads fresh.
-    let need = if fresh { crate::harness_request::request_need_fresh(harness) } else { crate::harness_request::request_need(harness) };
+    let need = if fresh { crate::harness_request::held_need_fresh(harness) } else { crate::harness_request::held_need(harness) };
     let accounts = crate::ai_accounts::accounts();
     let room_of = |m: &str| catalogue.find(m).and_then(|cm| accounts.iter().find(|a| a.id == cm.account).map(|a| crate::gateway::accounts::room_for(a, &cm.model)));
     // The sentence when a model's provider takes fewer tokens a request than this harness sends first:
@@ -210,6 +210,9 @@ pub(crate) fn pick_changed() {
         Ok(provider_handoff::PiRefresh::Skipped(why)) => tracing::info!("Pi's room files not written: {why}; {models}"),
         Err(e) => tracing::warn!(error = %e, "Pi was not told the room of the model now picked"),
     }
+    // The same moments (the shell started, the accounts were read or shared differently, another
+    // model was picked) are the ones that decide whether the default Mind can answer.
+    crate::default_mind::settle_soon();
 }
 
 /// What each catalogue model takes in one request, by id: the one rule the gateway fits a call by.
@@ -275,7 +278,10 @@ pub(crate) const WIRED_TOAST: &str = "local:wired:";
 /// After an install (any thread): wire the harness, and once onboarding is over, say so in one
 /// toast, "<Harness> now uses your model · Undo". During onboarding its summary says it instead.
 pub(crate) fn wire_after_install(harness: &str) {
-    match wire_installed(harness) {
+    // The Mind's engine may not have opened its memory socket when the front attaches: asked again
+    // for about 30 seconds before it is said that it was not wired.
+    let wired = if harness == crate::default_mind::MIND { crate::default_mind::wire_with_retry() } else { wire_installed(harness) };
+    match wired {
         Ok(provider_handoff::Wired::Now) if crate::onboarding::marker_path().exists() => {
             let Some(name) = provider_handoff::adapter_for(harness).map(|a| a.name()) else { return };
             let id = harness.to_string();
@@ -507,6 +513,8 @@ pub(crate) fn wire(ui: &App) {
                 Ok(None) => {}
                 Err(e) => ui.set_harness_error(e.into()),
             }
+            // "Use Yantrik models connects it", says the row of a default Mind that has no model.
+            crate::default_mind::settle_soon();
         });
     }
     {
@@ -522,7 +530,14 @@ pub(crate) fn wire(ui: &App) {
         ui.on_revert_provider(move |harness| {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_harness_notice("".into());
-            match revert(&harness) {
+            let reverted = revert(&harness);
+            // The desktop gives its default Mind the person's model again at the next start; not after this press.
+            if reverted.is_ok() && harness == crate::default_mind::MIND {
+                if let Err(e) = use_own_models(&harness) {
+                    tracing::warn!(error = %e, "the Mind may be given the person's model again at the next start");
+                }
+            }
+            match reverted {
                 Ok(Some(note)) => ui.set_harness_notice(note.into()),
                 Ok(None) => {}
                 Err(e) => ui.set_harness_error(e.into()),
@@ -609,6 +624,9 @@ mod tests {
         // A dead pick whose default is the too-small model is no better.
         let dead = choose("hermes", some("gone/x"), some(groq), offered, groq_small, || Ok("aig/qwen3.8:27b".into())).unwrap();
         assert_eq!(dead.model(), "aig/qwen3.8:27b");
+        // The Mind is held to no size: the same pick stays its model, and nobody looks for another account.
+        let stays = choose("mind", some(groq), some(groq), offered, none_small, || panic!("no other model is looked for")).unwrap();
+        assert_eq!(stays, Start::Picked(groq.into()));
         // Nothing else fits: refused with the too-small words, never started on it.
         let Err(Unpicked::TooSmall(why)) = choose("hermes", some(groq), some(groq), offered, groq_small, || Err(None)) else { panic!() };
         assert!(why.starts_with("Too small for Hermes"), "{why}");

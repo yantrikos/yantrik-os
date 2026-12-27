@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
-use zbus::blocking::Connection;
-use zbus::zvariant::OwnedValue;
+use crate::bus::Connection;
+use zbus::OwnedVariant;
 
 use crate::events::SystemEvent;
 
@@ -44,7 +44,7 @@ const METHOD_TIMEOUT: Duration = Duration::from_secs(2);
 /// A system-bus connection whose calls give up after [`METHOD_TIMEOUT`]. Every D-Bus call the
 /// power code makes goes through one of these, battery.rs's too.
 pub(crate) fn system_bus() -> zbus::Result<Connection> {
-    zbus::blocking::connection::Builder::system()?.method_timeout(METHOD_TIMEOUT).build()
+    Connection::system_with_timeout(METHOD_TIMEOUT)
 }
 
 /// What the daemon says now, or `None` when there is no daemon.
@@ -58,11 +58,11 @@ fn read_from(conn: &Connection, (dest, path, iface): &(&str, &str, &str)) -> Opt
         .call_method(Some(*dest), *path, Some("org.freedesktop.DBus.Properties"), "GetAll", &(*iface,))
         .ok()?;
     let body = msg.body();
-    let props: HashMap<String, OwnedValue> = body.deserialize().ok()?;
+    let props: HashMap<String, OwnedVariant> = body.deserialize().ok()?;
     let active = props.get("ActiveProfile").and_then(|v| String::try_from(v.clone()).ok())?;
-    let profiles: Vec<HashMap<String, OwnedValue>> = props
+    let profiles: Vec<HashMap<String, OwnedVariant>> = props
         .get("Profiles")
-        .and_then(|v| Vec::<HashMap<String, OwnedValue>>::try_from(v.clone()).ok())
+        .and_then(|v| Vec::<HashMap<String, OwnedVariant>>::try_from(v.clone()).ok())
         .unwrap_or_default();
     let listed: Vec<String> = profiles
         .iter()
@@ -101,7 +101,7 @@ pub fn set(profile: &str) -> Result<PowerProfiles, String> {
         name.1,
         Some("org.freedesktop.DBus.Properties"),
         "Set",
-        &(name.2, "ActiveProfile", zbus::zvariant::Value::from(profile)),
+        &(name.2, "ActiveProfile", zbus::Variant::from(profile)),
     )
     .map_err(|e| format!("the daemon did not take it (it refused, or did not answer within {} s): {e}", METHOD_TIMEOUT.as_secs()))?;
     read_from(&conn, name).ok_or_else(|| "the daemon stopped answering after the change".to_string())
@@ -120,18 +120,13 @@ pub fn run_power_profile_monitor(tx: Sender<SystemEvent>) {
 
     // PropertiesChanged, not a poll: the daemon also changes when another tool sets a profile,
     // or when it drops to power-saver by itself on a low battery.
-    let props = match zbus::blocking::fdo::PropertiesProxy::builder(&conn)
-        .destination(name.0)
-        .and_then(|b| b.path(name.1))
-        .and_then(|b| b.build())
-    {
-        Ok(p) => p,
+    let changes = match conn.properties_changed(name.0, name.1) {
+        Ok(c) => c,
         Err(e) => {
             tracing::warn!(error = %e, "Cannot watch power profile changes");
             return;
         }
     };
-    let Ok(changes) = props.receive_properties_changed() else { return };
     for _ in changes {
         if let Some(now) = read_from(&conn, name) {
             if now != last {

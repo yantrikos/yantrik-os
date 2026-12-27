@@ -118,13 +118,21 @@ NOT_WHOLE_ENDS = "(stopped: %d of my steps held only a part of a text, so none o
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
 
-def _gateway_sentence(body: str) -> Optional[str]:
-    """What the gateway said in its own words when it marked them as for a person: `error.code` "offline"."""
+# Codes of the gateway whose sentence is its own and meant for the person: no network; a conversation or a first request that the
+# account cannot take (`yantrik-gateway`, fit.rs; the shell's `pick_too_small`). A fresh install showed the last one as JSON.
+# The two about size count only on a 413, the status the gateway gives them.
+FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
+
+
+def _gateway_sentence(body: str, status: int) -> Optional[str]:
+    """What the gateway said in its own words when it marked them as for a person (`FOR_A_PERSON`). Anything else is told by the
+    loop: a provider's error can carry a key, an address or a page of JSON."""
     try:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
         return None
-    if isinstance(error, dict) and error.get("code") == "offline" and isinstance(error.get("message"), str):
+    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON and (status == 413 or error["code"] == "offline")
+            and isinstance(error.get("message"), str)):
         return error["message"].strip() or None
     return None
 
@@ -1043,7 +1051,7 @@ class PlainLoop(Handler):
         code = exc.code
         on_gateway = host in self.gateway_hosts()
         host = shown_host(host, self.gateway_hosts())
-        said = _gateway_sentence(body) if on_gateway else None
+        said = _gateway_sentence(body, code) if on_gateway else None
         # The gateway already waited, or knows that waiting does not help: it is not asked again.
         self._told_why = bool(said) or (on_gateway and code == 429)
         if said:

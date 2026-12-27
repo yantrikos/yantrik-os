@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use super::*;
-use zbus::zvariant::ObjectPath;
+use zbus::ObjectPath;
 
 fn app(n: usize) -> Reference {
     (format!(":1.{n}"), ObjectPath::try_from("/org/a11y/atspi/accessible/root").expect("a valid path").into())

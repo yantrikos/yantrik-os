@@ -140,6 +140,8 @@ pub fn enforce(on: bool, bridge: &Arc<CompanionBridge>) {
             }
         } else {
             crate::private_freeze::thaw();
+            // While it was on nothing could be said of whether the default Mind can answer.
+            crate::default_mind::settle();
         }
     });
 }

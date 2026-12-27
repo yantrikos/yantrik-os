@@ -281,11 +281,11 @@ pub(crate) const SCREEN_ENTRY_PREFIX: &str = "shell:";
 /// report before this is ever reached.
 /// `describe shell`'s `mind_preference`: the default mind, the person's choice (`null` when they
 /// never made one), the mind that should answer, and which of the two decided it.
-fn mind_preference(chosen: &str) -> serde_json::Value {
+fn mind_preference(chosen: &str, default: &str) -> serde_json::Value {
     serde_json::json!({
-        "default": crate::wire::settings::DEFAULT_MIND,
+        "default": default,
         "chosen": if chosen.is_empty() { serde_json::Value::Null } else { chosen.into() },
-        "preferred": crate::wire::settings::preference(chosen),
+        "preferred": crate::wire::settings::preference(chosen, default),
         "by": if chosen.is_empty() { "default" } else { "choice" },
         // The default takes over only once its three proofs have passed.
         "default_proven": crate::default_mind::proven(),
@@ -974,10 +974,10 @@ pub fn publish(
                         .unwrap_or(serde_json::Value::Array(Vec::new())),
                 )
                 // Which mind should answer, and whether the person chose it or it is the default
-                // (Hermes until Yantrik Mind is ready), so a gate can check it without a picture.
+                // (Yantrik Mind on a new machine, what they have otherwise), so a gate can check it without a picture.
                 // Beside `minds` rather than in it: `minds` is a list that release-check, yos-mcp,
                 // the arena and yantrik-term all read as one.
-                .with("mind_preference", mind_preference(&crate::wire::settings::chosen_mind()))
+                .with("mind_preference", mind_preference(&crate::wire::settings::chosen_mind(), crate::default_mind::which()))
                 // What this machine could have, whether or not it is running — `minds` above is
                 // only what has attached. Published because the question "why can I not talk to
                 // Pi" has an answer the machine knows and nothing could read: it is not
@@ -4069,14 +4069,16 @@ mod auto_lock_action_tests {
 #[cfg(test)]
 mod mind_preference_tests {
     #[test]
-    fn describe_shell_says_hermes_is_the_default_and_whether_it_was_chosen() {
-        let never = super::mind_preference("");
-        assert_eq!(never["default"], "hermes");
-        assert_eq!(never["chosen"], serde_json::Value::Null);
-        assert_eq!((never["preferred"].as_str(), never["by"].as_str()), (Some("hermes"), Some("default")));
+    fn describe_shell_says_which_mind_is_the_default_and_whether_it_was_chosen() {
+        for default in ["mind", "hermes"] {
+            let never = super::mind_preference("", default);
+            assert_eq!(never["default"], default);
+            assert_eq!(never["chosen"], serde_json::Value::Null);
+            assert_eq!((never["preferred"].as_str(), never["by"].as_str()), (Some(default), Some("default")));
+        }
 
-        let chose = super::mind_preference("companion");
-        assert_eq!(chose["default"], "hermes");
+        let chose = super::mind_preference("companion", "mind");
+        assert_eq!(chose["default"], "mind");
         assert_eq!(chose["chosen"], "companion");
         assert_eq!((chose["preferred"].as_str(), chose["by"].as_str()), (Some("companion"), Some("choice")));
     }

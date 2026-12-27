@@ -99,7 +99,7 @@ export struct HarnessRowData {
     can-use-saved: bool,       // "Use a provider" writes a saved provider into its own file
     can-revert-provider: bool,
     docs: string,
-    // The mind that answers for a person who never chose one (Hermes, until Yantrik Mind is ready).
+    // The mind that answers for a person who never chose one (`default_mind::default_for`: Yantrik Mind on a new machine that has it, Hermes otherwise).
     is-default: bool,
     // "Install", or "Install again" once an install has said why it did not happen.
     install-label: string,

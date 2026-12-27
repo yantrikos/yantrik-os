@@ -112,6 +112,8 @@ pub trait Accounts: Send + Sync {
 
     /// A model explicitly reported its context limit. No request text leaves the gateway.
     fn learn_context(&self, _account: &str, _model: &str, _tokens: u64) {}
+    /// An account's refusal said how many tokens a minute it takes.
+    fn learn_minute(&self, _account: &str, _model: &str, _tokens: u64) {}
     /// The window the catalogue or the account itself states for this model: never a learned
     /// size. A size learned from a reply far under it is refused ([`crate::context`]).
     fn stated_context(&self, _account: &str, _model: &str) -> Option<u64> {

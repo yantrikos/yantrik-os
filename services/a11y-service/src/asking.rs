@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use zbus::zvariant::ObjectPath;
+use zbus::ObjectPath;
 
 use crate::budget::Patience;
 use crate::handles::Reference;

@@ -392,7 +392,11 @@ fn manifest(id: &str) -> Result<Manifest, String> {
 /// an agent can ask for, and the grading on the action is what decides whether the person is
 /// asked first.
 pub fn install(id: &str) -> Result<String, String> {
-    crate::harness_install::install(&manifest(id)?)
+    let manifest = manifest(id)?;
+    // Install on the Mind's own row while it is the default keeps that decision first, as the
+    // desktop's own start does: its `installed` mark, written by this install, is not another story.
+    crate::default_mind::keep_decision(id);
+    crate::harness_install::install(&manifest)
 }
 
 pub fn start(id: &str) -> Result<String, String> {
@@ -468,11 +472,12 @@ fn report(ui: &App, id: &str, outcome: Result<String, String>) {
 ///
 /// Silent when there is nothing to do, and it does not fight the person: choosing any mind
 /// saves that choice, so switching back to the built-in makes the built-in the preference.
-/// A person who never chose gets the default mind (`settings::DEFAULT_MIND`) the same way, once
+/// A person who never chose gets the default mind (`default_mind::which`) the same way, once
 /// it is proven, and is told so once.
 fn restore_choice(host: &Host) {
     let chosen = crate::wire::settings::chosen_mind();
-    if hand_over(host, &chosen, crate::default_mind::proven()) == Some(Handover::ByDefault) {
+    let default = crate::default_mind::which();
+    if hand_over(host, &chosen, default, crate::default_mind::proven()) == Some(Handover::ByDefault) {
         crate::default_mind::handed_over();
     }
 }
@@ -490,8 +495,8 @@ enum Handover {
 /// which nobody chose, waits for `default_proven` as well: it attaches part-way through its
 /// install, before its memory is proven, and the built-in keeps answering until all three
 /// proofs have passed.
-fn hand_over(host: &Host, chosen: &str, default_proven: bool) -> Option<Handover> {
-    let want = crate::wire::settings::preference(chosen);
+fn hand_over(host: &Host, chosen: &str, default: &str, default_proven: bool) -> Option<Handover> {
+    let want = crate::wire::settings::preference(chosen, default);
     let by_default = chosen.is_empty();
     if host.active_id() == want || (by_default && !default_proven) {
         return None;
@@ -1080,13 +1085,25 @@ mod handover_tests {
     fn the_built_in_answers_until_hermes_attaches_and_is_proven_then_hermes_does() {
         let host = host();
         assert_eq!(host.active_id(), BUILTIN_ID);
-        assert_eq!(hand_over(&host, "", true), None, "Hermes is not here yet");
+        assert_eq!(hand_over(&host, "", "hermes", true), None, "Hermes is not here yet");
         attach(&host, "hermes");
-        assert_eq!(hand_over(&host, "", false), None, "attached mid-install, its memory not proven yet");
+        assert_eq!(hand_over(&host, "", "hermes", false), None, "attached mid-install, its memory not proven yet");
         assert_eq!(host.active_id(), BUILTIN_ID);
-        assert_eq!(hand_over(&host, "", true), Some(Handover::ByDefault));
+        assert_eq!(hand_over(&host, "", "hermes", true), Some(Handover::ByDefault));
         assert_eq!(host.active_id(), "hermes");
-        assert_eq!(hand_over(&host, "", true), None, "said and done once, not at every tick");
+        assert_eq!(hand_over(&host, "", "hermes", true), None, "said and done once, not at every tick");
+    }
+
+    #[test]
+    fn the_built_in_answers_until_the_mind_attaches_and_is_proven_when_it_is_the_default() {
+        let host = host();
+        attach(&host, "hermes");
+        assert_eq!(hand_over(&host, "", "mind", true), None, "Hermes is attached and proven, but the default is the Mind, which is not here");
+        attach(&host, "mind");
+        assert_eq!(hand_over(&host, "", "mind", false), None, "attached, its proofs not passed");
+        assert_eq!(host.active_id(), BUILTIN_ID);
+        assert_eq!(hand_over(&host, "", "mind", true), Some(Handover::ByDefault));
+        assert_eq!(host.active_id(), "mind");
     }
 
     #[test]
@@ -1094,10 +1111,10 @@ mod handover_tests {
         let host = host();
         attach(&host, "pi");
         attach(&host, "hermes");
-        assert_eq!(hand_over(&host, "pi", false), Some(Handover::Chosen));
+        assert_eq!(hand_over(&host, "pi", "mind", false), Some(Handover::Chosen));
         assert_eq!(host.active_id(), "pi");
-        // Hermes chosen by name needs no proof: the person asked for it.
-        assert_eq!(hand_over(&host, "hermes", false), Some(Handover::Chosen));
+        // Hermes chosen by name needs no proof: the person asked for it, whatever the default is.
+        assert_eq!(hand_over(&host, "hermes", "mind", false), Some(Handover::Chosen));
         assert_eq!(host.active_id(), "hermes");
     }
 
@@ -1105,11 +1122,11 @@ mod handover_tests {
     fn the_default_never_overrides_a_choice_the_built_in_included() {
         let host = host();
         attach(&host, "hermes");
-        assert_eq!(hand_over(&host, BUILTIN_ID, true), None);
+        assert_eq!(hand_over(&host, BUILTIN_ID, "hermes", true), None);
         assert_eq!(host.active_id(), BUILTIN_ID);
         attach(&host, "pi");
-        assert_eq!(hand_over(&host, "pi", true), Some(Handover::Chosen));
-        assert_eq!(hand_over(&host, "pi", true), None);
+        assert_eq!(hand_over(&host, "pi", "hermes", true), Some(Handover::Chosen));
+        assert_eq!(hand_over(&host, "pi", "hermes", true), None);
         assert_eq!(host.active_id(), "pi", "a proven Hermes does not take a chosen Pi's place");
     }
 }

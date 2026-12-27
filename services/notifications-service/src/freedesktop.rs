@@ -72,7 +72,7 @@ pub fn actions_from_pairs(flat: &[String]) -> Vec<NotificationAction> {
 ///
 /// Anything else — a missing hint, a hint of the wrong type, a value outside 0..=2 — is normal.
 /// A notification is not worth losing over a malformed hint.
-pub fn urgency_from_hints(hints: &HashMap<String, zbus::zvariant::OwnedValue>) -> Urgency {
+pub fn urgency_from_hints(hints: &HashMap<String, zbus::OwnedVariant>) -> Urgency {
     hints
         .get("urgency")
         .and_then(|v| u8::try_from(v).ok())
@@ -124,7 +124,7 @@ pub fn notify_to_request(
     summary: &str,
     body: &str,
     actions: &[String],
-    hints: &HashMap<String, zbus::zvariant::OwnedValue>,
+    hints: &HashMap<String, zbus::OwnedVariant>,
 ) -> AddRequest {
     let desktop_entry = hints
         .get("desktop-entry")
@@ -154,7 +154,7 @@ pub fn notify_to_request(
 /// notification has to come back out of this door.
 pub struct Link {
     status: Mutex<String>,
-    connection: Mutex<Option<zbus::blocking::Connection>>,
+    connection: Mutex<Option<zbus::Connection>>,
 }
 
 impl Link {
@@ -190,27 +190,33 @@ impl Link {
             return;
         }
         let Some(id) = fd_id(n) else { return };
-        self.emit("ActionInvoked", &(id, action_id));
+        zbus::block_on(self.emit("ActionInvoked", &(id, action_id)));
     }
 
     /// Tell the sender its notification is gone, and why.
     pub fn closed(&self, n: &Notification, reason: CloseReason) {
+        zbus::block_on(self.closed_async(n, reason));
+    }
+
+    /// [`Link::closed`] for a method of the served interface, which runs inside the connection's
+    /// own task, where `block_on` panics.
+    async fn closed_async(&self, n: &Notification, reason: CloseReason) {
         if n.source != Source::Freedesktop {
             return;
         }
         let Some(id) = fd_id(n) else { return };
-        self.emit("NotificationClosed", &(id, reason as u32));
+        self.emit("NotificationClosed", &(id, reason as u32)).await;
     }
 
-    fn emit<B>(&self, signal: &str, body: &B)
+    async fn emit<B>(&self, signal: &str, body: &B)
     where
         B: serde::ser::Serialize + zbus::zvariant::DynamicType,
     {
-        let guard = match self.connection.lock() {
-            Ok(g) => g,
-            Err(e) => e.into_inner(),
+        let conn = match self.connection.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => e.into_inner().clone(),
         };
-        let Some(conn) = guard.as_ref() else {
+        let Some(conn) = conn else {
             // No bus, or the name was taken. Not worth a warning per press: the reason is
             // already standing in `describe`.
             return;
@@ -219,7 +225,7 @@ impl Link {
         // interface, not by being addressed, and unicasting to the well-known name would send
         // the signal to ourselves, which is where the previous implementation's `dbus-send
         // --dest=org.freedesktop.Notifications` was quietly delivering every one of these.
-        if let Err(e) = conn.emit_signal(None::<&str>, PATH, INTERFACE, signal, body) {
+        if let Err(e) = conn.emit_signal(None::<&str>, PATH, INTERFACE, signal, body).await {
             tracing::warn!(signal, error = %e, "could not emit a freedesktop notification signal");
         }
     }
@@ -264,7 +270,7 @@ impl Server {
         summary: &str,
         body: &str,
         actions: Vec<String>,
-        hints: HashMap<String, zbus::zvariant::OwnedValue>,
+        hints: HashMap<String, zbus::OwnedVariant>,
         expire_timeout: i32,
     ) -> u32 {
         let request = notify_to_request(app_name, replaces_id, summary, body, &actions, &hints);
@@ -286,7 +292,7 @@ impl Server {
     /// The spec says an id that is not known is not an error, so a sender closing something
     /// already gone is answered the same as one closing something live — but the signal only
     /// goes out for a notification that was really there, because that is what the signal means.
-    fn close_notification(&self, id: u32) {
+    async fn close_notification(&self, id: u32) {
         let key = id.to_string();
         let Some(n) = self.store.get(&key) else {
             tracing::debug!(id, "CloseNotification for an id this store does not have");
@@ -295,7 +301,7 @@ impl Server {
         // Not as the desktop: any program on the session bus can call this with any number, and a
         // mind's notice is the person's to dismiss.
         if self.store.dismiss_by(&key, false).unwrap_or(false) {
-            self.link.closed(&n, CloseReason::ClosedByApi);
+            self.link.closed_async(&n, CloseReason::ClosedByApi).await;
         }
     }
 
@@ -310,99 +316,98 @@ impl Server {
     }
 }
 
-/// Claim the name and serve the interface. Blocks; run it on a thread of its own.
+/// How [`serve`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The door was never opened: no session bus, or the name is taken. The service socket
+    /// still works and `describe` says why.
+    NeverServed,
+    /// The door was open and the bus connection ended. Nothing answers on it any more while the
+    /// name may still look held, so the process has to end and be started again.
+    Lost,
+}
+
+/// Claim the name and serve the interface. Blocks until the bus connection ends; run it on a
+/// thread of its own, which is also the thread that drives the connection.
 ///
-/// Never panics and never returns an error to the caller: a desktop whose notification service
-/// refuses to start because another daemon has a bus name is worse than one whose freedesktop
-/// door is shut and says so.
-pub fn serve(store: Arc<Store>, link: Arc<Link>) {
+/// Never panics. A desktop whose notification service refuses to start because another daemon
+/// has a bus name is worse than one whose freedesktop door is shut and says so, so a name that
+/// cannot be claimed is [`Ended::NeverServed`]. A connection that ends after serving is
+/// [`Ended::Lost`]: the caller ends the process.
+pub fn serve(store: Arc<Store>, link: Arc<Link>) -> Ended {
     let server = Server {
         store,
         link: link.clone(),
     };
 
-    let connection = match zbus::blocking::connection::Builder::session() {
-        Ok(builder) => builder,
-        Err(e) => {
-            let why = format!("unavailable — no session bus ({e})");
-            tracing::warn!(
-                "{why}. notify-send and ordinary applications cannot reach this store; \
-                 everything posted over the service socket still works"
-            );
-            link.set_status(why);
-            return;
-        }
-    }
-    .name(BUS_NAME)
-    .and_then(|b| b.serve_at(PATH, server))
-    .and_then(|b| b.build());
+    // `block_on` runs the connection on this thread for as long as this thread is inside it,
+    // and `watch` below stays inside it.
+    zbus::block_on(async move {
+        // The builder keeps its errors for `build`, so "no session bus" and "name taken" both
+        // arrive there, and `name_owner` tells them apart.
+        let connection = zbus::connection::Builder::session()
+            .name(BUS_NAME)
+            .serve_at(PATH, server)
+            .build()
+            .await;
 
-    let connection = match connection {
-        Ok(c) => c,
-        Err(e) => {
-            let why = match name_owner() {
-                Some(owner) => format!("unavailable — {BUS_NAME} is owned by {owner}"),
-                None => format!("unavailable — could not claim {BUS_NAME} ({e})"),
-            };
-            // Plainly, once. Not a retry loop: see the note at the top of this file.
-            tracing::warn!(
-                "{why}. This machine is probably still starting mako from its labwc autostart; \
-                 remove that line and restart the session. The service socket keeps working, so \
-                 `yos notify` and our own apps still reach this store."
-            );
-            link.set_status(why);
-            return;
-        }
-    };
-
-    tracing::info!(
-        unique_name = %connection.unique_name().map(|n| n.as_str().to_string()).unwrap_or_default(),
-        "serving {BUS_NAME}"
-    );
-    link.set_status(format!("serving {BUS_NAME}"));
-    match link.connection.lock() {
-        Ok(mut slot) => *slot = Some(connection),
-        Err(e) => *e.into_inner() = Some(connection),
-    }
-
-    // The connection's own reactor answers method calls; this thread only has to stay alive and
-    // notice if the bus goes away. Parking forever would leave a dead connection serving
-    // nothing and `describe` still claiming the name.
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        let lost = {
-            let guard = match link.connection.lock() {
-                Ok(g) => g,
-                Err(e) => e.into_inner(),
-            };
-            guard
-                .as_ref()
-                .map(|c| c.unique_name().is_none())
-                .unwrap_or(true)
-        };
-        if lost {
-            tracing::warn!("the session bus connection went away; {BUS_NAME} is no longer served");
-            link.set_status("unavailable — the session bus connection was lost".to_string());
-            match link.connection.lock() {
-                Ok(mut slot) => *slot = None,
-                Err(e) => *e.into_inner() = None,
+        let connection = match connection {
+            Ok(c) => c,
+            Err(e) => {
+                let why = match name_owner().await {
+                    Some(owner) => format!("unavailable — {BUS_NAME} is owned by {owner}"),
+                    None => format!("unavailable — no session bus, or {BUS_NAME} could not be claimed ({e})"),
+                };
+                // Plainly, once. Not a retry loop: see the note at the top of this file.
+                tracing::warn!(
+                    "{why}. If the name is taken, this machine is probably still starting mako from its labwc autostart; \
+                     remove that line and restart the session. Notify-send and ordinary applications cannot reach this store; \
+                     the service socket keeps working, so `yos notify` and our own apps still do."
+                );
+                link.set_status(why);
+                return Ended::NeverServed;
             }
-            return;
+        };
+
+        tracing::info!(
+            unique_name = %connection.unique_name().map(|n| n.as_str().to_string()).unwrap_or_default(),
+            "serving {BUS_NAME}"
+        );
+        link.set_status(format!("serving {BUS_NAME}"));
+        match link.connection.lock() {
+            Ok(mut slot) => *slot = Some(connection.clone()),
+            Err(e) => *e.into_inner() = Some(connection.clone()),
         }
+        watch(&link, &connection).await
+    })
+}
+
+/// Wait until the bus connection ends, then say so. The connection's own reactor answers method
+/// calls; this only has to notice if the bus goes away, because a dead connection serves nothing
+/// while `describe` still claims the name.
+async fn watch(link: &Link, connection: &zbus::Connection) -> Ended {
+    connection.closed().await;
+    tracing::error!("the session bus connection went away; {BUS_NAME} is no longer served");
+    link.set_status("unavailable — the session bus connection was lost".to_string());
+    match link.connection.lock() {
+        Ok(mut slot) => *slot = None,
+        Err(e) => *e.into_inner() = None,
     }
+    Ended::Lost
 }
 
 /// Who holds the name, in a word a person can act on: the process's name if we can read it,
 /// otherwise its unique bus name.
-fn name_owner() -> Option<String> {
-    let conn = zbus::blocking::Connection::session().ok()?;
-    let dbus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
+async fn name_owner() -> Option<String> {
+    let conn = zbus::Connection::session().await.ok()?;
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok()?;
     let wanted = zbus::names::BusName::try_from(BUS_NAME).ok()?;
-    let owner = dbus.get_name_owner(wanted).ok()?;
+    let owner = dbus.get_name_owner(wanted).await.ok()?;
     let unique = owner.as_str().to_string();
-    let pid = zbus::names::BusName::try_from(unique.clone())
-        .ok()
-        .and_then(|n| dbus.get_connection_unix_process_id(n).ok());
+    let pid = match zbus::names::BusName::try_from(unique.clone()) {
+        Ok(n) => dbus.get_connection_unix_process_id(n).await.ok(),
+        Err(_) => None,
+    };
     match pid {
         Some(pid) => {
             let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
@@ -421,9 +426,9 @@ fn name_owner() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
-    fn hints(pairs: Vec<(&str, OwnedValue)>) -> HashMap<String, OwnedValue> {
+    fn hints(pairs: Vec<(&str, OwnedVariant)>) -> HashMap<String, OwnedVariant> {
         pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
     }
 
@@ -459,7 +464,7 @@ mod tests {
             (1, Urgency::Normal),
             (2, Urgency::Critical),
         ] {
-            let h = hints(vec![("urgency", OwnedValue::from(byte))]);
+            let h = hints(vec![("urgency", OwnedVariant::from(byte))]);
             assert_eq!(urgency_from_hints(&h), expected);
         }
     }
@@ -471,10 +476,10 @@ mod tests {
         // its notification through.
         let wrong = hints(vec![(
             "urgency",
-            OwnedValue::try_from(zbus::zvariant::Value::from("critical")).unwrap(),
+            OwnedVariant::try_from(zbus::Variant::from("critical")).unwrap(),
         )]);
         assert_eq!(urgency_from_hints(&wrong), Urgency::Normal);
-        let out_of_range = hints(vec![("urgency", OwnedValue::from(7u8))]);
+        let out_of_range = hints(vec![("urgency", OwnedVariant::from(7u8))]);
         assert_eq!(urgency_from_hints(&out_of_range), Urgency::Normal);
     }
 
@@ -512,7 +517,7 @@ mod tests {
         // The popup's life is the shell's rule, the same one for every sender. This is the test
         // that says so: -1 ("server decides"), 0 ("never expire") and a real number all produce
         // the same stored notification, so no sender can pin a message to the screen.
-        let h = hints(vec![("urgency", OwnedValue::from(1u8))]);
+        let h = hints(vec![("urgency", OwnedVariant::from(1u8))]);
         let a = notify_to_request("app", 0, "s", "b", &[], &h);
         // `notify_to_request` does not take expire_timeout at all — that is the mechanism, and
         // this assertion is that its absence is not an oversight but the whole shape.
@@ -526,10 +531,10 @@ mod tests {
     #[test]
     fn a_whole_notify_call_maps_across() {
         let h = hints(vec![
-            ("urgency", OwnedValue::from(2u8)),
+            ("urgency", OwnedVariant::from(2u8)),
             (
                 "desktop-entry",
-                OwnedValue::try_from(zbus::zvariant::Value::from("chromium")).unwrap(),
+                OwnedVariant::try_from(zbus::Variant::from("chromium")).unwrap(),
             ),
         ]);
         let flat = vec!["open".to_string(), "Open".to_string()];
@@ -548,5 +553,119 @@ mod tests {
         assert_eq!(CloseReason::Expired as u32, 1);
         assert_eq!(CloseReason::DismissedByUser as u32, 2);
         assert_eq!(CloseReason::ClosedByApi as u32, 3);
+    }
+
+    /// A connection over a socket pair, with no bus: the far end is a plain `zbus` peer.
+    fn pair() -> (zbus::Connection, zbus::Connection) {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let guid = "0123456789abcdef0123456789abcdef";
+        std::thread::scope(|scope| {
+            let ours = scope.spawn(|| {
+                zbus::block_on(
+                    zbus::connection::Builder::unix_stream(a).server(guid).p2p().build(),
+                )
+                .unwrap()
+            });
+            let theirs = zbus::block_on(zbus::connection::Builder::unix_stream(b).p2p().build()).unwrap();
+            (ours.join().unwrap(), theirs)
+        })
+    }
+
+    #[test]
+    fn a_bus_connection_that_ends_is_reported_lost() {
+        let (ours, theirs) = pair();
+        let link = Arc::new(Link::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Detached: if the end is never noticed, the test fails instead of waiting for it.
+        let watched = link.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(zbus::block_on(watch(&watched, &ours)));
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+            "a live connection is not reported lost"
+        );
+        zbus::block_on(theirs.close()).unwrap();
+        let ended = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(ended, Ok(Ended::Lost), "the end of the connection was not noticed within 5 s");
+        assert!(link.status().contains("lost"), "{}", link.status());
+    }
+
+    #[test]
+    fn a_signal_can_be_emitted_from_a_tokio_worker() {
+        // The service's handler runs on tokio; `emit` waits on the connection with `block_on`.
+        let (ours, theirs) = pair();
+        let link = Arc::new(Link::new());
+        *link.connection.lock().unwrap() = Some(ours);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+            runtime.block_on(async {
+                tokio::spawn(async move {
+                    zbus::block_on(link.emit("NotificationClosed", &(1u32, 3u32)));
+                    let _ = tx.send(());
+                })
+                .await
+                .unwrap();
+            });
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "emit did not return");
+        drop(theirs);
+    }
+
+    /// A sender that closes its notification over the bus gets an answer, and the signal.
+    /// `CloseNotification` runs inside the connection's own task, where `block_on` panics.
+    #[test]
+    fn closing_a_notification_over_the_bus_is_answered_and_signalled() {
+        let path = std::env::temp_dir().join(format!("fd-close-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let link = Arc::new(Link::new());
+        let server = Server { store: Arc::new(Store::open(path.clone())), link: link.clone() };
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let guid = "0123456789abcdef0123456789abcdef";
+        let serving = std::thread::spawn(move || {
+            zbus::block_on(async {
+                let ours = zbus::connection::Builder::unix_stream(a)
+                    .server(guid)
+                    .p2p()
+                    .serve_at(PATH, server)
+                    .build()
+                    .await
+                    .unwrap();
+                *link.connection.lock().unwrap() = Some(ours.clone());
+                ours.closed().await;
+            })
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = zbus::block_on(async {
+                let theirs = zbus::connection::Builder::unix_stream(b).p2p().build().await.map_err(|e| e.to_string())?;
+                let mut signals = zbus::MessageStream::from(&theirs);
+                let id: u32 = theirs
+                    .call_method(None::<&str>, PATH, Some(INTERFACE), "Notify", &("app", 0u32, "", "s", "b", Vec::<String>::new(), HashMap::<String, zbus::Variant>::new(), -1i32))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .body()
+                    .deserialize()
+                    .map_err(|e| e.to_string())?;
+                theirs
+                    .call_method(None::<&str>, PATH, Some(INTERFACE), "CloseNotification", &(id,))
+                    .await
+                    .map_err(|e| format!("CloseNotification was not answered: {e}"))?;
+                while let Some(Ok(msg)) = futures_util::StreamExt::next(&mut signals).await {
+                    if msg.header().member().is_some_and(|m| m.as_str() == "NotificationClosed") {
+                        let (closed, reason): (u32, u32) = msg.body().deserialize().map_err(|e| e.to_string())?;
+                        return Ok((id, closed, reason));
+                    }
+                }
+                Err("no NotificationClosed signal".to_string())
+            });
+            let _ = tx.send(outcome);
+        });
+        let outcome = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("no answer within 10 s");
+        let (id, closed, reason) = outcome.unwrap();
+        assert_eq!((closed, reason), (id, CloseReason::ClosedByApi as u32));
+        drop(serving);
+        let _ = std::fs::remove_file(&path);
     }
 }

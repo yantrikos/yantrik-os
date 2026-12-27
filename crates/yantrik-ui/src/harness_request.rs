@@ -16,10 +16,27 @@ pub fn request_need(id: &str) -> u64 {
     need_in(&crate::harness_catalogue::manifests(), id)
 }
 
-/// [`request_need`] for a decision on a person's action (a refusal of a model for a harness): the
-/// manifests as they are on disk now. Not for a timer or the UI thread.
-pub fn request_need_fresh(id: &str) -> u64 {
-    need_in(&crate::harness_catalogue::manifests_fresh(), id)
+/// The size by which a pick of the person's is refused for `id` or gives way to another model: [`request_need`], except for the
+/// Mind, which keeps the pick whatever its size. Its declared size is that of its plain front; people with a Telegram line, a home
+/// or servers of their own are on its engine, whose first request is smaller and fits accounts of 8,000 a minute. Held to 9,000,
+/// their calls would have gone to another account of theirs without a word, from a model at home to a cloud one even (#2040).
+/// What the size decides for the Mind: whether the *default* Mind takes over (`default_mind_now::settle`) and the picker's mark.
+pub fn held_need(id: &str) -> u64 {
+    held_in(&crate::harness_catalogue::manifests(), id)
+}
+
+/// [`held_need`] with the manifests as they are on disk now, for a person's action. Not for a timer or the UI thread.
+pub fn held_need_fresh(id: &str) -> u64 {
+    held_in(&crate::harness_catalogue::manifests_fresh(), id)
+}
+
+fn held_in(table: &std::collections::HashMap<String, crate::harness_catalogue::Manifest>, id: &str) -> u64 {
+    if keeps_the_pick(id) { 0 } else { need_in(table, id) }
+}
+
+/// Whether `id` answers with the person's pick even when its first request may be too large for it.
+pub fn keeps_the_pick(id: &str) -> bool {
+    id == crate::default_mind::MIND
 }
 
 /// `id`'s declared request size in an already-read table: a lookup, no file.
@@ -82,7 +99,7 @@ fn models_with_room() -> Vec<(String, Room)> {
 /// A Settings → Minds row, with the warning in its `need` line when the harness declares a request
 /// size and no model the person has can take it: said before the first message, not after a 413.
 pub fn warned(mut row: crate::harness_catalogue::Row) -> crate::harness_catalogue::Row {
-    let need = request_need(&row.id);
+    let need = held_need(&row.id); // the Mind's own reason stands on its row already (`default_mind_settle`)
     if need == 0 {
         return row;
     }
@@ -121,7 +138,7 @@ mod tests {
         let table = crate::harness_catalogue::ManifestTable::new(vec![root]);
         let now = std::time::Instant::now();
         assert_eq!(need_in(&table.fresh(now), "hermes"), 12_000);
-        // A person's action asks again (`request_need_fresh` is this): a stat sweep, no parse.
+        // A person's action asks again (`held_need_fresh` is this): a stat sweep, no parse.
         assert_eq!(need_in(&table.fresh(now), "hermes"), 12_000);
         assert_eq!(table.loads(), 1, "the second ask read no manifest");
     }
@@ -163,11 +180,32 @@ mod tests {
         assert!(too_small_words("Hermes", 12_000, &room(None, Some(8_192))).ends_with("8,192 tokens at a time."));
     }
 
+    /// Each was answered with a 413 by Groq's free tier on a machine (#1519, #2039).
     #[test]
-    fn hermes_declares_a_need_above_groqs_free_cap() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../harnesses/hermes/harness.yaml")).unwrap();
-        let need = serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens;
+    fn hermes_and_the_mind_declare_a_need_above_groqs_free_cap() {
         let groq = yantrik_ml::provider::pool::tiers::tier("groq").unwrap();
-        assert!(need > groq.tokens_per_minute().unwrap(), "{need}");
+        for harness in ["hermes", "mind"] {
+            let text = std::fs::read_to_string(format!("{}/../../harnesses/{harness}/harness.yaml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let need = serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens;
+            assert!(need > groq.tokens_per_minute().unwrap(), "{harness}: {need}");
+        }
+    }
+
+    /// The Mind's size never takes a pick away: people on its engine work today with an account of 8,000 a minute, or a model at
+    /// home with a window of 8,192. Hermes's does, as before.
+    #[test]
+    fn the_minds_size_never_moves_or_refuses_a_pick() {
+        use crate::harness_catalogue::Manifest;
+        let table: std::collections::HashMap<_, _> =
+            [("mind", 9_000), ("hermes", 12_000)].map(|(id, n)| (id.to_string(), Manifest { id: id.into(), request_tokens: n, ..Default::default() })).into();
+        assert_eq!((need_in(&table, "mind"), held_in(&table, "mind")), (9_000, 0), "known, for the default and the picker's mark");
+        assert_eq!((need_in(&table, "hermes"), held_in(&table, "hermes")), (12_000, 12_000));
+        for room in [room(Some(8_000), Some(131_072)), room(None, Some(8_192))] {
+            assert!(!too_small(held_in(&table, "mind"), &room) && too_small(held_in(&table, "hermes"), &room));
+        }
+        // Everything that refuses a pick or puts another model in its place asks for the held size.
+        for (file, src) in [("harness_provider.rs", include_str!("wire/harness_provider.rs")), ("control_harness_model.rs", include_str!("control_harness_model.rs"))] {
+            assert!(src.contains("harness_request::held_need_fresh(") && !src.contains("harness_request::request_need"), "{file}");
+        }
     }
 }
