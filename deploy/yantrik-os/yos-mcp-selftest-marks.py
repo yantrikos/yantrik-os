@@ -305,7 +305,7 @@ OTHER = "Zebrafish"
 LEVEL = {"available": True, "level": 30}
 VALUE = {"set": 30}
 PANEL = {"raised": True}
-WHERE = {"path": None, "entries": 3}
+FOLDER = {"path": "/home/p/Documents", "entries": 3, "free_space": "5.5 GB free", "loading": False, "operation_busy": False, "notice": "", "view": "list"}
 SHAPES = {
     # apps/notes/src/describe.rs `written`, answered by `Expect::Made`: the note the mind gave, and the window's notice.
     ("notes", "new_note"): {"filename": "groceries.md", "title": "Groceries", "path": "/home/p/Notes/groceries.md", "lines": 1,
@@ -322,9 +322,13 @@ SHAPES = {
                             "app": {"state": "Mail: %s from Dr. Rao" % OTHER, "actions": ["open_message {id}", "search {query}"]}},
     ("shell", "show_app"): {"showing": "email"},                                # control.rs `show_app`
     ("shell", "lock"): {"locked": True},                                        # control.rs `lock`
-    ("shell", "files_list"): {"path": "/home/p/Documents", "entries": 3},       # control_files.rs `where_now`: names only
-    ("shell", "files_find"): {"path": "/home/p/Documents", "entries": 3},
-    **{("shell", n): {"path": "/home/p/Documents/new", "entries": 3} for n in ("files_new_folder", "files_new_file", "files_rename")},
+    # setting_places.rs `show_where` and `place`: the index's own words, never the page's.
+    ("shell", "show_where"): {"status": "matched", "place": {"id": "shell.set_wallpaper", "words": ["wallpaper"], "page": "Appearance",
+                                                             "help": "Choose a wallpaper, or Custom for your own.", "visible": False}},
+    # control_files.rs `where_now`: the folder on screen and names, never a file's text.
+    ("shell", "files_list"): FOLDER,
+    ("shell", "files_find"): FOLDER,
+    **{("shell", n): FOLDER for n in ("files_new_folder", "files_new_file", "files_rename")},
     ("shell", "show_to_person"): {"shown": "notes", "answer": "Notes is in front of the person."},   # the shell's receipt
     **{("shell", n): LEVEL for n in ("set_volume", "set_mute", "set_brightness")},          # control_levels_actions.rs
     **{("shell", n): {"mic_muted": True} for n in ("set_mic_mute", "mute_mic")},
@@ -336,7 +340,8 @@ SHAPES = {
     # crates/yantrik-ui/src/approval_answer.rs: the request's id and its status, the grant it authorises.
     **{("shell", n): {"request_id": "r1", "status": "pressed"} for n in ("approvals_test_state", "request_approval", "approval_status")},
     ("shell", "consume_approval"): {"request_id": "r1", "consumed": True, "authorises": "notes.new_note"},
-    **{("shell", n): {"mode": "ask"} for n in ("set_mind_mode", "record_unasked_action", "show_mind_audit", "close_mind_menu")},
+    **{("shell", n): {"mode": "ask"} for n in ("set_mind_mode", "record_unasked_action", "close_mind_menu")},
+    ("shell", "show_mind_audit"): {"showing": "the record of unasked actions", "entries": 4, "note": "it is on the person's screen now"},
     **{("shell", n): {"agent": "pi:1"} for n in ("new_agent", "send_to_agent", "stop_agent", "show_agent")},   # control_agents.rs: the agent's id
 }
 for key in sorted(mcp.LEAVES_NO_MARK):
