@@ -16,6 +16,11 @@
 #     makes, a source that is missing, a `..`, a `/` or a leading dot in a name, or one carried twice;
 #     or the bundle puts such a file anywhere but share/root-helpers/.within/<dir>/<name>, hash-listed
 #     (build-release.sh), where no glob over the helpers takes it for a top-level helper;
+#   - yantrik-update's WITHIN_SHIPPED (the versions of a `within` file an update may replace, #2071) lacks
+#       the sha256 of the tree's own file, which the next nightly's images carry and an updater without
+#       it would leave for ever; or lacks a line that origin/main has (a version once shipped, dropped).
+#       The second needs main: `git fetch origin main` in CI, or ROOT_HELPERS_MAIN_UPDATER naming a copy of
+#       main's yantrik-update. When main's cannot be read the check fails, it does not pass;
 #   - a script that builds an image puts something at the top level of /usr/lib/yantrik that the
 #     list does not ship (a file it installs must be `ship`, not `retire` or `dir`): a literal name, a destination that ends at the directory (cp x dir/,
 #     install -t dir), a variable standing for it, or /usr/lib/yantrik/$name. The one legitimate
@@ -53,6 +58,22 @@ while read -r kind name src wsrc _; do
     *) bad "root-helpers.list: unknown kind '$kind' ($name)" ;;
   esac
 done <<< "$entries"
+
+# WITHIN_SHIPPED, one `<dir>/<name> <sha256>` per line of the assignment in yantrik-update's text.
+within_shipped() { awk '/^WITHIN_SHIPPED="/ { f = 1; sub(/^WITHIN_SHIPPED="/, "") } f { e = ($0 ~ /"[[:space:]]*$/); sub(/"[[:space:]]*$/, ""); if ($0 ~ /[^[:space:]]/) print; if (e) exit }'; }
+tree_shipped="$(within_shipped < "$DIR/yantrik-update" 2>/dev/null || true)"
+while read -r kind name src wsrc _; do
+  [ "$kind" = within ] && [ -f "$DIR/$wsrc" ] || continue
+  grep -qxF -- "$name/$src $(sha256sum "$DIR/$wsrc" | cut -d' ' -f1)" <<< "$tree_shipped"     || bad "yantrik-update's WITHIN_SHIPPED lacks $name/$src $(sha256sum "$DIR/$wsrc" | cut -d' ' -f1) ($wsrc as it is in this tree): an update would leave this version where it finds it"
+done <<< "$entries"
+if main_updater="$( if [ -n "${ROOT_HELPERS_MAIN_UPDATER:-}" ]; then cat -- "$ROOT_HELPERS_MAIN_UPDATER"; else git -C "$DIR" show origin/main:deploy/yantrik-os/yantrik-update; fi 2>/dev/null )"; then
+  while read -r line; do
+    [ -n "$line" ] || continue
+    grep -qxF -- "$line" <<< "$tree_shipped" || bad "yantrik-update's WITHIN_SHIPPED lost the line origin/main has: $line (a version stays in the list for ever)"
+  done < <(within_shipped <<< "$main_updater")
+else
+  bad "could not read yantrik-update from origin/main, so a WITHIN_SHIPPED line dropped from it cannot be seen (in CI: git fetch origin main; elsewhere: ROOT_HELPERS_MAIN_UPDATER=<a copy of main's yantrik-update>)"
+fi
 
 # The bundle step, run: what it makes is held to the list. First, how build-release.sh uses it.
 REL="$DIR/build-release.sh"

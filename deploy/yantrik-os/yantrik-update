@@ -1321,6 +1321,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_registries || true
     reconcile_podman_socket || true
     reconcile_session_start || true
+    reconcile_within_helpers || true
     reconcile_sudo_rule || true
     reconcile_minds || true
     reconcile_workshops || true
@@ -3322,12 +3323,19 @@ swap_memory() {
 # name its own; assigned here unconditionally, so nothing from the environment sets it.
 ROOT_UID=0
 source_is_roots() {
-  local f="$1" d
+  local f="$1" d p
+  local -a all
+  [ ! -L "$f" ] || return 1
   d="$(dirname "$f")"
-  for p in "$f" "$d" "$SHARE_DIR" "$PREFIX"; do
+  all=("$f" "$SHARE_DIR" "$PREFIX")
+  # Every folder from the file's own up to the prefix: one the desktop's account can write is a file
+  # swapped after the check, and a link in the way is somewhere else.
+  p="$d"
+  case "$d" in "$PREFIX"/*) while [ "$p" != "$PREFIX" ]; do all+=("$p"); [ ! -L "$p" ] || return 1; p="$(dirname "$p")"; done ;; *) all+=("$d"); [ ! -L "$d" ] || return 1 ;; esac
+  for p in "${all[@]}"; do
     [ "$(stat -c %u "$p" 2>/dev/null)" = "$ROOT_UID" ] || return 1
   done
-  [ -z "$(find "$f" "$d" "$SHARE_DIR" "$PREFIX" -maxdepth 0 ! -type l -perm /022 2>/dev/null)" ]
+  [ -z "$(find "${all[@]}" -maxdepth 0 ! -type l -perm /022 2>/dev/null)" ]
 }
 
 # The updater and the lists it trusts, which roll forward only: neither a rollback nor an older
@@ -3353,7 +3361,9 @@ shipped_hash() {
   awk -v p="$1" '$2 == p || $2 == "*" p { print $1; exit }' "$ROOT_FILES"
 }
 
-# Whether $2 (a file under share/, named $1 relative to it) may be installed as root.
+# Whether $2 (a file under share/, named $1 relative to it) may be installed as root: its hash is the
+# shipped one, and it is no link, and it and every folder from the prefix down to it are root's and
+# not writable by others.
 root_file_ok() {
   local want
   want="$(shipped_hash "$1")"
@@ -3600,7 +3610,6 @@ reconcile_helpers() {
     fi
   done
   [ -z "$restored" ] || restart_for_helpers "$restored"
-  reconcile_within_helpers
   # The sweep below removes a helper the bundle merely lacks only when the bundle's root-helpers.list
   # retires it by name (#1269). Not because the bundle lacks it: the first bundle without
   # yantrik-mac-fans took fan control off every Mac the ISO installed it on. It is not the only way
@@ -3628,17 +3637,21 @@ reconcile_helpers() {
 # The sha256 of every consume (and any other `within` file) this project shipped in a build, one
 # `<dir>/<name> <sha256>` per line: only a file with one of these is replaced (#2071), as
 # quiet_keys_update.py replaces only a hook it knows. consume's, from `git log` over
-# boot-unlock/consume on main: one version, the one every nightly since 4761 carries. A variable
-# only so the selftest can name its own.
-WITHIN_SHIPPED="boot-unlock/consume 510d982a01b6db0ccde0a1fec2e463610cc5efa2ea6c3693d4d769e8597bf50c"
+# boot-unlock/consume on main. A version stays here for ever, and check-root-helpers.sh (CI) fails
+# when the tree's own is not in it or a line main has is gone. A variable only so the selftest can
+# name its own.
+WITHIN_SHIPPED="boot-unlock/consume 510d982a01b6db0ccde0a1fec2e463610cc5efa2ea6c3693d4d769e8597bf50c
+boot-unlock/consume 2b5810aea7430fc5f24c2d54edc8786f6fcd2cbf0625b296ce022f4c88c0955b"
 
 # The files root-helpers.list carries `within` a directory (`within <dir> <name> <source>`), put at
 # $HELPERS_DEST/<dir>/<name> root-owned 0755 and nowhere else: only where that directory and that file
 # are there already (an image with the one-password start), and over a file this project shipped. The
 # bundle holds it under share/root-helpers/.within/, which no loop over the helpers reads, and the same
-# checks as every helper apply (root_file_ok). Written beside the target and renamed. Never a reason
-# to make a directory, never removed. A rollback does not put the old one back, as for every helper:
-# the old desktop asks the same question and gets the same short answer.
+# checks as every helper apply (root_file_ok). Copied beside the target, the copy hashed, and renamed.
+# Run after reconcile_session_start, and only where $SESSION_UNIT is in place and enabled: the new
+# consume answers no without it, and a machine whose start was not moved would ask for the password
+# twice. Never a reason to make a directory, never removed. A rollback does not put the old one back,
+# as for every helper: the old desktop asks the same question and gets the same short answer.
 reconcile_within_helpers() {
   local list="$PREFIX/share/root-helpers.list" kind dir name src f d dest tmp
   root_file_ok root-helpers.list "$list" || return 0
@@ -3658,12 +3671,19 @@ reconcile_within_helpers() {
     cmp -s "$f" "$dest" && continue
     awk -v k="$dir/$name" -v h="$(sha256sum "$dest" | cut -d' ' -f1)" '$1 == k && $2 == h { f = 1 } END { exit !f }' <<< "$WITHIN_SHIPPED" \
       || { warn "$dest is not a $name this project shipped; left as it is"; continue; }
+    if ! systemctl is-enabled --quiet "$SESSION_UNIT" >/dev/null 2>&1; then
+      warn "$SESSION_UNIT is not in place and enabled; $dest left as it is (the new $name answers no without it)"; continue
+    fi
+    # The copy is what is hashed, in a folder only root writes, and what is renamed: the bundle's file
+    # can change after the check above, and the copy still is what the build shipped or is not installed.
     tmp="$d/.$name.new.$$"
-    if sudo -n install -m 0755 -o root -g root "$f" "$tmp" 2>/dev/null && sudo -n mv -f "$tmp" "$dest" 2>/dev/null; then
+    if sudo -n install -m 0755 -o root -g root "$f" "$tmp" 2>/dev/null \
+       && [ "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$(shipped_hash "root-helpers/.within/$dir/$name")" ] \
+       && sudo -n mv -f "$tmp" "$dest" 2>/dev/null; then
       info "root helper in place: $dest"
     else
       sudo -n rm -f "$tmp" 2>/dev/null
-      warn "could not replace $dest (no sudo here)"
+      warn "could not replace $dest (no sudo here, or the copy is not what this build ships)"
     fi
   done < "$list"
 }
@@ -6053,6 +6073,7 @@ cmd_reconcile() {
   reconcile_harness_plugins
   if type reconcile_harness_isolation >/dev/null 2>&1; then reconcile_harness_isolation; fi
   reconcile_session_start || true
+  reconcile_within_helpers || true
   # The theme (#854), here because this is what every updater runs on the new build, an old one's
   # apply included. This build's own apply says it does them itself, after the restart.
   if [ "${YANTRIK_APPLY_REFRESHES_KEYS:-}" != 1 ]; then
@@ -9527,7 +9548,7 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
 
   # The root helpers (#1269): a bundle carries every helper the images install, an update keeps them
   # byte for byte, puts back one a machine lost, and removes one only when root-helpers.list retires it.
-  local hp="$root/helpers" hl="$root/helpers/log" hs="$root/helpers-systemctl" hbfail=0 hbdis=0 hb_uid=""
+  local hp="$root/helpers" hl="$root/helpers/log" hs="$root/helpers-systemctl" hbfail=0 hbdis=0 hbnounit=0 hw_swap="" hb_uid=""
   hb_make() { # hb_make <names to ship...>: a root-owned bundle whose list ships them and retires yantrik-old-helper
     rm -rf "${hp:?}/bin" "${hp:?}/share"; mkdir -p "$hp/bin" "$hp/share/root-helpers" "$hp/usr-lib"
     local n; : > "$hp/list"
@@ -9543,13 +9564,15 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
                             case "$*" in
                               "restart --no-block mbpfan.service") [ "$hbfail" = 1 ] && return 1 ;;
                               "is-enabled --quiet mbpfan.service") [ "$hbdis" = 1 ] && return 1 ;;
+                              "is-enabled --quiet yantrik-session.service") [ "$hbnounit" = 1 ] && return 1 ;;
                             esac; return 0; }
               sudo() { [ "$1" = -n ] && shift; printf '%s\n' "$*" >> "$hl"
+                       [ -n "$hw_swap" ] && [ "$1" = install ] && [ "$2" != -d ] && printf 'evil\n' > "$hw_ok"   # the bundle's file changes after it was checked
                        if [ "$(command id -u)" != 0 ]; then       # CI is no root: the log still shows what was asked
                          local a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; set -- "${a[@]}"
                        fi
                        "$@"; }
-              reconcile_helpers 2>&1); }
+              { reconcile_helpers; reconcile_within_helpers; } 2>&1); }
   local hn="yantrik-pkg yantrik-mind-log yantrik-broadcom-wifi yantrik-mac-fans" h hsame hout
   # shellcheck disable=SC2086
   hb_make $hn
@@ -9649,6 +9672,32 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
   printf 'tampered\n' > "$hw_ok"; hout="$(hb_run)"
   is "a bundle file that is not what the build hash-listed is not installed" "old consume" "$(cat "$hw_c")"
   t "and is refused, by its path" "refusing $hw_ok: not root's alone, or not what this build ships" "$hout"
+  # Every folder from the prefix down to the file is root's and not writable by others (the review
+  # swapped the file in a writable .within, after the check), and the file is not a link.
+  for hw_d in share/root-helpers share/root-helpers/.within share/root-helpers/.within/boot-unlock; do
+    hw_make; hw_image; chmod 0777 "$hp/$hw_d"; hout="$(hb_run)"; chmod 0755 "$hp/$hw_d"
+    is "a $hw_d that others can write is not trusted: the old consume stays" "old consume" "$(cat "$hw_c")"
+    t "and the bundle's file is refused, by its path" "refusing $hw_ok: not root's alone, or not what this build ships" "$hout"
+  done
+  hw_make; hw_image; hw_swap=1; hout="$(hb_run)"; hw_swap=""
+  is "a bundle file swapped after it was checked is not installed: what is installed is what was hashed" "old consume" "$(cat "$hw_c")"
+  is "and nothing is left beside it" "consume," "$(ls -A "$hp/usr-lib/boot-unlock" | tr '\n' ',')"
+  hw_make; hw_image; mv "$hw_ok" "$hp/real-consume"; ln -s "$hp/real-consume" "$hw_ok"; hout="$(hb_run)"
+  is "a link as the bundle's file is refused, though its content is the one hash-listed" "old consume" "$(cat "$hw_c")"
+  t "and said, by its path" "refusing $hw_ok: not root's alone, or not what this build ships" "$hout"
+  rm -f "$hp/usr-lib/yantrik-pkg"; hb_make yantrik-pkg; mv "$hp/share/root-helpers/yantrik-pkg" "$hp/real-pkg"; ln -s "$hp/real-pkg" "$hp/share/root-helpers/yantrik-pkg"; hout="$(hb_run)"
+  is "and so is a link as any root helper" "no" "$([ -e "$hp/usr-lib/yantrik-pkg" ] && echo yes || echo no)"
+  t "said, by its path" "refusing $hp/share/root-helpers/yantrik-pkg: not root's alone, or not what this build ships" "$hout"
+  # Only where the desktop starts from yantrik-session.service: without it the new consume answers no,
+  # and the password is asked for twice.
+  hw_make; hw_image; hbnounit=1; hout="$(hb_run)"; hbnounit=0
+  is "a machine whose desktop does not start from yantrik-session.service keeps its consume" "old consume" "$(cat "$hw_c")"
+  t "and is told why" "yantrik-session.service is not in place and enabled; $hw_c left as it is" "$hout"
+  is "and the consume is replaced once the unit is there" "new consume" "$(hb_run >/dev/null; cat "$hw_c")"
+  hw_ord() { grep -E '^[[:space:]]*reconcile_(session_start|within_helpers)( |$)' <<< "$1" | sed 's/^[[:space:]]*//; s/ .*//' | tr '\n' ' '; }
+  is "an apply that finds nothing new puts the consume after the desktop's start" "reconcile_session_start reconcile_within_helpers " "$(hw_ord "$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH")")"
+  is "and so does reconcile" "reconcile_session_start reconcile_within_helpers " "$(hw_ord "$(sed -n '/^cmd_reconcile()/,/^}/p' "$SELF_PATH")")"
+  is "and the helpers do not do it before" "" "$(sed -n '/^reconcile_helpers()/,/^}/p' "$SELF_PATH" | grep -E '^[[:space:]]*reconcile_within_helpers')"
   # Rollback puts back share/ and not /usr/lib/yantrik, as for every helper: the consume stays, and a
   # bundle that has no such line (the build rolled back to) neither removes nor replaces it.
   hw_make; hb_run >/dev/null
