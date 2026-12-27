@@ -23,7 +23,8 @@ struct window {
 	struct zyantrik_launch_origin_v1 *origin;
 	struct zwlr_virtual_pointer_manager_v1 *pointer;
 	int width, height, color;
-	bool active, maximized, fullscreen;
+	bool active, maximized, fullscreen, terminal;
+	struct xdg_toplevel *top, *parent;
 };
 
 static void
@@ -63,6 +64,10 @@ configure(void *data, struct xdg_toplevel *top, int width, int height, struct wl
 	if (width > 0 && height > 0) {
 		w->width = width;
 		w->height = height;
+		if (w->terminal && !w->maximized) {
+			w->width -= w->width % 13;
+			w->height -= w->height % 21;
+		}
 	}
 }
 
@@ -111,6 +116,10 @@ open_window(struct window *w, const char *name)
 	struct xdg_surface *surface = xdg_wm_base_get_xdg_surface(w->wm, w->surface);
 	xdg_surface_add_listener(surface, &surface_listener, w);
 	struct xdg_toplevel *top = xdg_surface_get_toplevel(surface);
+	w->top = top;
+	if (w->parent) {
+		xdg_toplevel_set_parent(top, w->parent);
+	}
 	xdg_toplevel_add_listener(top, &top_listener, w);
 	xdg_toplevel_set_app_id(top, name);
 	xdg_toplevel_set_title(top, name);
@@ -135,17 +144,23 @@ settle(struct window *a, struct window *b)
 }
 
 static void
-click(struct zwlr_virtual_pointer_v1 *pointer, struct window *shell, struct window *app, int x)
+press(struct zwlr_virtual_pointer_v1 *pointer, struct window *shell, struct window *app, int x, uint32_t button)
 {
 	static uint32_t now = 500;
 	now += 500;
 	zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, 320, 1280, 720);
 	zwlr_virtual_pointer_v1_frame(pointer);
-	zwlr_virtual_pointer_v1_button(pointer, now + 10, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
-	zwlr_virtual_pointer_v1_button(pointer, now + 20, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+	zwlr_virtual_pointer_v1_button(pointer, now + 10, button, WL_POINTER_BUTTON_STATE_PRESSED);
+	zwlr_virtual_pointer_v1_button(pointer, now + 20, button, WL_POINTER_BUTTON_STATE_RELEASED);
 	zwlr_virtual_pointer_v1_frame(pointer);
 	settle(shell, app);
 	printf("click at %d: shell active %d, app active %d\n", x, shell->active, app->active);
+}
+
+static void
+click(struct zwlr_virtual_pointer_v1 *pointer, struct window *shell, struct window *app, int x)
+{
+	press(pointer, shell, app, x, BTN_LEFT);
 }
 
 int main(void)
@@ -154,6 +169,7 @@ int main(void)
 	struct window note = {.width = 1100, .height = 640, .color = 0x654321};
 	struct window calc = {.width = 950, .height = 650, .color = 0x313131, .maximized = true};
 	struct window video = {.width = 1000, .height = 630, .color = 0x808080, .fullscreen = true};
+	struct window term = {.width = 990, .height = 630, .color = 0x212121, .terminal = true, .maximized = true};
 	struct window browser = {.width = 960, .height = 600, .color = 0x536154, .maximized = true};
 	struct window half = {.width = 830, .height = 500, .color = 0x466135};
 	struct window dock = {.width = 900, .height = 640, .color = 0x87abcd};
@@ -187,6 +203,35 @@ int main(void)
 	assert(note.active && !shell.active);
 	click(pointer, &shell, &note, 1100);
 	assert(!note.active && shell.active);
+	/* Move Notes 100 px left. The point at 780 is now over the shell.
+	 * Clicking there must still leave Notes reachable. */
+	press(pointer, &shell, &note, 300, BTN_MIDDLE);
+	click(pointer, &shell, &note, 780);
+	assert(shell.active && !note.active);
+	click(pointer, &shell, &note, 1100);
+	click(pointer, &shell, &note, 300);
+	assert(note.active && !shell.active);
+	struct window dialog = {.display = note.display, .wm = note.wm, .compositor = note.compositor,
+		.shm = note.shm, .width = 290, .height = 170, .color = 0x664433, .parent = note.top};
+	open_window(&dialog, "note-dialog");
+	settle(&shell, &note);
+	assert(dialog.active);
+	click(pointer, &shell, &note, 1100);
+	assert(shell.active && !dialog.active);
+	click(pointer, &shell, &note, 300);
+	assert(dialog.active && !shell.active);
+	click(pointer, &shell, &note, 1100);
+	assert(shell.active);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "terminal", 420);
+	settle(&shell, NULL);
+	open_window(&term, "terminal");
+	settle(&shell, &term);
+	assert(shell.active && !term.maximized && term.width == 858);
+	click(pointer, &shell, &term, 1100);
+	click(pointer, &shell, &term, 300);
+	assert(term.active);
+	click(pointer, &shell, &term, 1100);
+	assert(shell.active);
 	/* An unrelated window over the chat must not receive the next click
 	 * after the voice key or a click on the exposed part of the shell. */
 	open_window(&browser, "browser");
@@ -214,6 +259,9 @@ int main(void)
 	settle(&shell, &calc);
 	printf("restored active %d, maximized %d width %d\n", calc.active, calc.maximized, calc.width);
 	assert(calc.maximized && calc.width == 1280);
+	settle(&shell, &term);
+	printf("restored terminal active %d, maximized %d width %d\n", term.active, term.maximized, term.width);
+	assert(term.maximized && term.width == 1280);
 	zyantrik_launch_origin_v1_focus_chat(shell.origin);
 	settle(&shell, &calc);
 	assert(shell.active);

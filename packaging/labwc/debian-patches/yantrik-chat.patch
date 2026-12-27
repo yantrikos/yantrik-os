@@ -82,7 +82,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	struct chat_offer chat[8];
 +	struct server *server;
 +	struct wl_global *global;
-@@ -166,7 +175,209 @@
+@@ -166,7 +175,221 @@
 -}
 -
 -static const struct zyantrik_launch_origin_v1_interface impl = {
@@ -113,6 +113,12 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	}
 +	/* Front to back: focus alone is safe only when every window above
 +	 * this shell on its output leaves the chat visible. */
++	if (shell->chat_right <= 0) {
++		return false;
++	}
++	struct wlr_box strip = output_usable_area_in_layout_coords(shell->output);
++	strip.x += strip.width - shell->chat_right;
++	strip.width = shell->chat_right;
 +	bool beside = false;
 +	struct view *app;
 +	for_each_view(app, &shell->server->views,
@@ -120,10 +126,13 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		if (app == shell) {
 +			return beside;
 +		}
-+		if (!app->mapped || app->minimized || app->output != shell->output) {
++		if (!app->mapped || app->minimized) {
 +			continue;
 +		}
-+		if (!app->beside_chat || !wlr_box_equal(&app->pending, &app->chat_box)) {
++		/* A dialog, a moved view and a terminal rounded down to whole
++		 * cells can all stay above the shell if they leave the strip free. */
++		struct wlr_box overlap;
++		if (wlr_box_intersection(&overlap, &app->current, &strip)) {
 +			return false;
 +		}
 +		beside = true;
@@ -164,6 +173,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	launch_origin_cancel_chat(server);
 +	struct view *view;
 +	for_each_view(view, &server->views, LAB_VIEW_CRITERIA_NONE) {
++		view->chat_right = 0;
 +		if (!view->beside_chat) {
 +			continue;
 +		}
@@ -281,7 +291,9 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			view->chat_fullscreen = view->fullscreen;
 +			view->chat_maximized = view->maximized;
 +		}
++		shell->chat_right = right;
 +		view->beside_chat = true;
++		view->chat_settling = true;
 +		view->chat_box = box;
 +		view_set_fullscreen(view, false);
 +		view_set_untiled(view);
@@ -299,7 +311,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	.focus_chat = handle_focus_chat,
 +};
 +
-@@ -314,4 +525,5 @@
+@@ -314,4 +537,5 @@
 -	struct launch_origin *lo = server->launch_origin;
 -	if (lo) {
 -		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
@@ -309,7 +321,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(server);
 +		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
 +	}
-@@ -324,4 +536,5 @@
+@@ -324,4 +548,5 @@
 -	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
 -	if (lo->server->session && !lo->server->session->active) {
 -		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
@@ -319,7 +331,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(lo->server);
 +		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
 +	}
-@@ -400,4 +613,5 @@
+@@ -400,4 +625,5 @@
 -	wl_list_init(&lo->trusted_destroy.link);
 -	lo->trusted = NULL;
 -	/* Nobody is left to be told of an up */
@@ -392,9 +404,28 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			if (view && !(cursor_ctx && launch_origin_chat_click(view))) {
 +				view_move_to_front(view);
 +			}
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -286,4 +286,12 @@
+-		if (!view->pending_configure_serial) {
+-			snap_constraints_update(view);
+-			view->pending = view->current;
+-
++		if (!view->pending_configure_serial) {
++			snap_constraints_update(view);
++			/* Adopt only the geometry that acknowledges our placement.
++			 * A later move or resize belongs to the person. */
++			if (view->beside_chat && view->chat_settling) {
++				if (wlr_box_equal(&view->pending, &view->chat_box)) {
++					view->chat_box = view->current;
++				}
++				view->chat_settling = false;
++			}
++			view->pending = view->current;
++
 --- a/include/view.h
 +++ b/include/view.h
-@@ -209,4 +209,9 @@
+@@ -209,4 +209,11 @@
 -	/* window-locator.c: id for the locator, 0 until an answer names it */
 -	uint32_t locator_id;
 -	enum view_axis maximized;
@@ -404,6 +435,8 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	/* While the chat has lent this app the left side of the desktop. */
 +	bool beside_chat;
 +	bool chat_fullscreen;
++	bool chat_settling;
++	int chat_right; /* on the trusted shell only */
 +	enum view_axis chat_maximized;
 +	struct wlr_box chat_box;
 +	enum view_axis maximized;
