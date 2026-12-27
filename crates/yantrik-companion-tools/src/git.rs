@@ -163,7 +163,7 @@ impl Tool for GitDiffTool {
 /// by a redirect or a `ext::`-like transport.
 fn clone_command(url: &str, dest: &str, shallow: bool, protocol: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
-    cmd.args(["-c", "protocol.allow=never", "-c", &format!("protocol.{protocol}.allow=always"), "-c", "http.followRedirects=false"]);
+    cmd.args(["-c", "protocol.allow=never", "-c", &format!("protocol.{protocol}.allow=always"), "-c", "http.followRedirects=false"]); // fixed-program: git
     cmd.arg("clone").arg("--config").arg("core.symlinks=false");
     if shallow {
         cmd.args(["--depth", "1"]);
