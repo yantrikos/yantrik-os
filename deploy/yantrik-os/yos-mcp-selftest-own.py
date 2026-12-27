@@ -145,6 +145,16 @@ check("an action off the list is told as it was", not told_tainted(["os_describe
 refusal, note, asked, sent = run("ask", "calendar", "update_own_event", "refused")
 check("the refusal before a card is the shell's sentence, whole", refusal == REFUSED, refusal)
 
+# #2031, round three, 4: what a make and a correction answer is the action's own result. The line of the app's small state fields
+# (`yos act` prints it after the result) can hold titles and notes of other events, and these two are the ones whose reading does
+# not count; every other action is answered as before.
+ANSWER = "Moved from 15:00 to 16:30\naccepted: True, settled: True\n{\"id\": \"ev-1\"}\nstate: {\"events\":[\"Therapy, 9:00\"]}\n(more state: `yos describe calendar`)"
+check("the state line is left out of a correction's answer", "state:" not in mcp.answer_of("calendar", "update_own_event", ANSWER) and "Therapy" not in mcp.answer_of("calendar", "update_own_event", ANSWER))
+check("and the result stays", mcp.answer_of("calendar", "update_own_event", ANSWER).startswith("Moved from 15:00 to 16:30\naccepted") and '{"id": "ev-1"}' in mcp.answer_of("calendar", "add_event", ANSWER))
+check("a make's answer too", "state:" not in mcp.answer_of("calendar", "add_event", ANSWER) and "more state" not in mcp.answer_of("calendar", "add_event", ANSWER))
+for app, action in [("calendar", "update_event"), ("calendar", "list_events"), ("notes", "add_event"), ("shell", "open_app")]:
+    check("%s.%s is answered as before" % (app, action), mcp.answer_of(app, action, ANSWER) == ANSWER)
+
 if FAILED:
     print("\n%d failed" % len(FAILED))
     sys.exit(1)

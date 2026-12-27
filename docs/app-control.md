@@ -303,7 +303,8 @@ When the app's own facts say no (the event was changed since, it is older than t
 record, another agent or another chat made it, it reaches outside the calendar), the shell does not
 raise a card whose Allow the app would refuse: it refuses at once, in a sentence that names
 `update_event` with the same arguments (`make_list::refused_before_card`), which asks as it always
-did. In Auto and Bypass, where `update_event` runs without a card, the sentence says so; so the
+did, and the bridge hands that sentence to the mind as it is (it begins `OWN: `, as `REACH:` does).
+In Auto and Bypass, where `update_event` runs without a card, the sentence says so; so the
 correction is refused there as well, which is a change from before. What the shell cannot tell
 (an event the app did not publish, a scope it cannot read) and what it alone holds (the turn, the
 taint) stay a card. Every delete, every send, `update_event`, plan mode and the machine's limit stay
@@ -311,8 +312,9 @@ as they were.
 
 The app checks 2, 3 and 6 again when it runs the action, against the store, under one lock held
 from its first read to its stamp: it reads the event, checks the stamp, reads it again, writes, and
-compares what the store holds with what was asked for and nothing else changed before the event gets
-its new stamp. A change of the person's that lands in between is theirs: the correction is refused,
+compares what the store holds with the event as it was checked plus the write that was sent (all of
+its fields, not only the ones asked for) before the event gets its new stamp. Every other write of the
+app (`update_event`, a make, a delete, a take-back) takes the same lock. A change of the person's that lands in between is theirs: the correction is refused,
 or the event is left unstamped (which is "touched") and no receipt is kept. The same holds for two
 corrections at once and for Take back. The service has no compare-and-set, so a change that lands
 between the second read and the write itself is found only by the comparison afterwards.
@@ -323,7 +325,9 @@ The sentence quotes what stood there (shortened, its own quote marks made plain)
 title, so that no title can tell another story. Taking it back puts back what that correction
 changed, and the record keeps no more than that, only while the event is
 still exactly as that correction left it; otherwise it says why not. Two corrections in a row are
-undone latest first. The take-back of the make (`take_back_event`) stays as it is.
+undone latest first. The take-back of the make (`take_back_event`) stays as it is. The chat a make was made in is
+recorded only while a turn the person opened is still open for its maker, and what the bridge answers
+a mind for a make or a correction is the action's own result, without the app's state line.
 
 The check is the app's own dispatch, the same on every door — the MCP bridge, `yos act`, the
 companion, and a raw JSON-RPC client on the socket all meet it. Above the machine's ceiling

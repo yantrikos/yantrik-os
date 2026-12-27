@@ -2661,6 +2661,16 @@ OWN_MARKS = ("calendar.add_event", "calendar.update_own_event")
 OWN_REFUSED = "OWN: "
 
 
+def answer_of(surface, action, out):
+    """What the mind is told of an act that went through. A make and a correction of the own list (`OWN_MARKS`) answer with the
+    action's own result: the app's small state fields (`yos act` prints them in a `state:` line, then `(more state: ...)`) can hold
+    titles and notes of other events, and these two are the actions whose reading does not count against a correction. Every
+    other action is answered as it was."""
+    if "%s.%s" % (surface, action) not in OWN_MARKS:
+        return out
+    return "\n".join(l for l in out.split("\n") if not l.startswith(("state: ", "(more state: ")))
+
+
 def correction_tainted(app, action):
     """Whether a correction's request tells the shell the conversation is tainted for it (#2031, condition 5): any read besides
     `OWN_MARKS`, or a desktop that could not say. The shell's own record is read too, and either is enough for a card. Not for
@@ -4126,6 +4136,8 @@ def run_tool_once(tool, args, present=None):
         saw_private(tool["name"])
     if tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) in PRIVATE_ACT_SURFACES:
         saw_private("%s.%s" % (surface_name(app), args.get("action")))
+    if tool["name"] == "os_act" and p.returncode == 0:
+        out = answer_of(surface_name(app), args.get("action"), out)
     if agent_call and args.get("action") in AGENT_COMMANDS:
         saw_private("a command's output")   # defence in depth, NOT the guard: the shell's cards are (#164)
     if (tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) == "shell"
