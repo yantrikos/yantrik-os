@@ -304,6 +304,7 @@ fn add_event_keeps_a_place_and_the_people_and_names_who_made_it() {
         .unwrap();
     let answer = f.settled(made).unwrap();
     assert_eq!(answer["made_by"], "agent mind:7", "the receipt names the helper the store recorded");
+    assert_eq!(answer["to_change_it"], "update_own_event with this id and only what changes", "the way that needs no card is said where it is needed");
     let e = f.store.stored().into_iter().find(|e| e.title == "Review").unwrap();
     assert_eq!(e.location.as_deref(), Some("Room 4"));
     assert_eq!(e.attendees.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["a@example.com", "b@example.com"]);

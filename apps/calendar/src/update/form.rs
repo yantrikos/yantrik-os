@@ -265,6 +265,9 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             // Who made it, as the store recorded it: the receipt names that helper (#1557).
             if let Some(creator) = &saved.creator {
                 answer["made_by"] = json!(creator);
+                // Said here, where the mind reads it when it is told "sorry, 16:30": on a test desktop it knew the other door only,
+                // `update_event`, which asks the person each time (#2031).
+                answer["to_change_it"] = json!("update_own_event with this id and only what changes");
             }
             answer["take_back"] = json!({ "action": "take_back_event", "args": { "id": id, "key": crate::take_back_key::mint(&id) } });
             answers::settle(m, fx, answer);
