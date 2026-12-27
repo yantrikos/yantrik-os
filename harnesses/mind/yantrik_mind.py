@@ -300,6 +300,10 @@ class MindFront(PlainLoop):
     def user_content(self, turn: Turn) -> str:
         return now_before(turn)
 
+    def pick(self, step: int, schemas: List[Dict[str, Any]]) -> Tuple[Optional[Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        shown = getattr(self.tools, "shown", None)
+        return None, shown(schemas) if shown is not None else schemas, None
+
     def reset(self) -> None:
         super().reset()
         fresh = getattr(self.tools, "new_chat", None)
@@ -312,6 +316,9 @@ class MindFront(PlainLoop):
         begin = getattr(self.tools, "begin_turn", None)
         if begin is not None:
             begin(turn.memory_credential, turn.agent_token, turn.conversation, read=not theirs_alone(turn))
+        heard = getattr(self.tools, "heard", None)
+        if heard is not None:
+            heard(turn.text)
         try:
             super().answer(turn)
         finally:
@@ -334,7 +341,10 @@ def handler(config: FrontConfig, make_tools: Optional[Any] = None, log: Optional
     def tools_for(token: str) -> Any:
         if make_tools is not None:
             return make_tools(token)
-        desktop = McpTools("Yantrik Mind", VERSION, env={AGENT_TOKEN_ENV: token} if token else None)
+        env = {"YOS_MCP_BRIEF": "1"}        # the desktop's tools in few words, as Pi has them (#2058)
+        if token:
+            env[AGENT_TOKEN_ENV] = token
+        desktop = McpTools("Yantrik Mind", VERSION, env=env)
         return mind_memory.MindTools(desktop, door or make_door)
 
     def make(conversation: str, token: str) -> MindFront:

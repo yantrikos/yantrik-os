@@ -28,6 +28,8 @@ import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import lean
+
 HOST = "127.0.0.1"
 PORT = 7440
 PATH = "/mcp"
@@ -44,6 +46,12 @@ PREFIX = "memory_"
 # What these return can hold what the person said, so they mark the conversation private-read.
 # `remember` returns only that it kept something. `forget` is a read too: it can echo the memory.
 READS = ("recall", "beliefs", "explain", "forget")
+# The ones used every day, in few words and with the arguments that count; the rest as the engine describes them.
+IN_FEW_WORDS: Dict[str, Tuple[str, Dict[str, str]]] = {
+    "recall": ("What was noted on other days about the person, their work or a decision.", {"query": "a short question"}),
+    "remember": ("Keep one fact, decision or preference for other days.", {"text": "one whole sentence, in their words", "importance": "0 to 1; a decision 0.8"}),
+    "forget": ("Forget one note or belief that they named. Recall it first.", {"kind": "memory or belief", "target": "as the recalled line gives it"}),
+}
 MAX_BODY = 1 << 20
 PROTOCOL_VERSION = "2024-11-05"
 AGENT_TOKEN_ENV = "YANTRIK_AGENT_TOKEN"
@@ -275,14 +283,19 @@ class MemoryDoor:
             return []
         self._tools = [t for t in listed if isinstance(t, dict) and t.get("name") in TOOLS
                        and (self.reads or t.get("name") not in READS)]
-        return [{
-            "type": "function",
-            "function": {
-                "name": PREFIX + t["name"],
-                "description": str(t.get("description") or "")[:4000],
-                "parameters": t.get("inputSchema") or {"type": "object", "properties": {}},
-            },
-        } for t in self._tools]
+        return [{"type": "function", "function": dict(self._described(t), name=PREFIX + t["name"])} for t in self._tools]
+
+    @staticmethod
+    def _described(tool: Dict[str, Any]) -> Dict[str, Any]:
+        words, arguments = IN_FEW_WORDS.get(tool["name"], ("", {}))
+        schema = tool.get("inputSchema") or {"type": "object", "properties": {}}
+        theirs, needed = schema.get("properties") or {}, list(schema.get("required") or ())
+        # Whole, as the engine has it, when the engine's tool no longer takes what is said here, or needs more.
+        if not words or set(needed) - set(arguments) or set(arguments) - set(theirs):
+            return {"description": str(tool.get("description") or "")[:4000], "parameters": schema}
+        return {"description": words, "parameters": {
+            "type": "object", "properties": {k: {"type": theirs[k].get("type", "string"), "description": v} for k, v in arguments.items()},
+            "required": needed}}
 
     def owns(self, name: str) -> bool:
         return name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS
@@ -478,6 +491,7 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
+        self._lean = lean.Lean()
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
         probe = getattr(self.desktop, "would_run", None)
@@ -499,6 +513,15 @@ class MindTools:
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
         self._read = False
+        self._lean.new_chat()
+
+    def heard(self, words: str) -> None:
+        """What the person just wrote, for which descriptions this chat needs (`lean`)."""
+        self._lean.heard(words)
+
+    def shown(self, schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The tools as this step sends them: short, and the rare ones once the chat needs them."""
+        return self._lean.shown(schemas)
 
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False) -> None:
@@ -527,6 +550,9 @@ class MindTools:
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
+        if name == lean.MORE:
+            return self._lean.more(arguments)       # about its own list: nothing is read and nothing asked of the desktop
+        self._lean.called(name)
         if name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS:
             if self._door is None:
                 return ("%s is not a tool of this conversation" % name, True)
