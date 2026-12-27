@@ -124,12 +124,16 @@ pub(crate) fn callers_scope_id() -> Option<String> {
 }
 
 /// The taint scope the chat of `maker` (as an app records a maker: `agent <mind>:<conversation>`) is in now, for a make the app has just
-/// told the shell about (#2031). Only the person's chat with the mind (`<mind>:main`) has one; any other maker has none.
+/// told the shell about (#2031). Only the person's chat with the mind (`<mind>:main`) has one, and only while a turn the person opened
+/// is still open for it (`make_list::scope_to_record`); any other maker, and any other time, has none.
 pub(crate) fn scope_of_maker(maker: &str) -> Option<String> {
     match yantrik_ipc_transport::identity::Identity::parse(maker) {
         yantrik_ipc_transport::identity::Identity::Agent(id) => {
             let agent = AgentId(id);
-            (agent.conversation() == AgentId::MAIN).then(|| taint_scope::current(agent.harness()).id)
+            if agent.conversation() != AgentId::MAIN {
+                return None;
+            }
+            yantrik_ipc_transport::make_list::scope_to_record(crate::turn_now::persons_turn_open_for(&agent.0), || Some(taint_scope::current(agent.harness()).id))
         }
         yantrik_ipc_transport::identity::Identity::Program(_) => None,
     }

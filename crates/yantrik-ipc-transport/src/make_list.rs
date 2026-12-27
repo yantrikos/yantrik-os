@@ -140,6 +140,12 @@ pub fn reads_beyond_own(read: &[String]) -> bool {
 /// How the sentence of [`refused_before_card`] begins, so that the bridge hands it to the mind as it is (`OWN_REFUSED` in `yos-mcp`).
 pub const REFUSED_PREFIX: &str = "OWN: ";
 
+/// The taint scope a make is recorded in (#2031): the chat's, read only while a turn the person opened is still open for its maker
+/// (`turn_open`). A make reported after the turn ended, or after the person's +, records nothing, and a correction of it asks.
+pub fn scope_to_record(turn_open: bool, scope: impl FnOnce() -> Option<String>) -> Option<String> {
+    if turn_open { scope() } else { None }
+}
+
 /// The sentence a correction is refused with before any card, when the app's own facts say no (#2031): an event it published
 /// that this agent did not make in this chat, that somebody changed since, or that reaches outside the calendar. What is not known
 /// (an event the app did not publish, a scope the shell cannot read) and what the shell alone holds stay a card. `asks` is whether
@@ -524,6 +530,15 @@ mod tests {
         for (app, action) in [("calendar", "update_event"), ("calendar", "delete_own_event"), ("notes", "append")] {
             assert_eq!(refused_before_card(app, action, &args, &facts, "agent mind:main", here, true), None, "{app}.{action}");
         }
+    }
+
+    /// #2031, round three, 3: the chat a make is recorded in is read only while a turn the person opened is still open for its
+    /// maker; else nothing is recorded, so a make reported after the person's + cannot put the old event into the new chat.
+    #[test]
+    fn the_chat_of_a_make_is_recorded_only_in_a_turn_the_person_opened() {
+        assert_eq!(scope_to_record(true, || Some("s-1".into())), Some("s-1".to_string()));
+        assert_eq!(scope_to_record(true, || None), None, "no scope known: nothing");
+        assert_eq!(scope_to_record(false, || panic!("the scope is not even read when no turn is open")), None);
     }
 
     #[test]
