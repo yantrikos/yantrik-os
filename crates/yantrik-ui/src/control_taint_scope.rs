@@ -198,6 +198,8 @@ mod tests {
         for maker in ["agent pi:c-7f3a91", "agent hermes:gateway", "agent deepseek:c-role1", "forge.py", "", "agent pi", "pi:main", "agent pi:main x"] {
             assert_eq!(scope_of_maker(maker), None, "{maker:?}");
         }
+        // The person's own chat, with no turn of the person's open for that mind: nothing is recorded either.
+        assert_eq!(scope_of_maker("agent no-turn-is-open-here:main"), None);
     }
 
     /// A caller with no token is a gateway's bridge, shared by the Lens and the gateway's cron
