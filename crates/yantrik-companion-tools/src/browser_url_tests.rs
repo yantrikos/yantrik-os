@@ -37,8 +37,19 @@ fn a_link_a_mind_opens_is_refused_when_it_leads_to_this_machine_or_the_home_netw
 #[test]
 fn a_link_is_opened_as_it_was_parsed_and_one_two_readers_would_read_differently_is_refused() {
     // Chromium ends a host at `\` and drops a tab, as the check does; the check must still not rely on it.
-    for url in ["https://example.com\\@127.0.0.1:7443/", "https://example.com%5c@127.0.0.1/", "https://example.com\t@127.0.0.1/", "https://example.com/a b", "https://example.com/\u{200b}"] {
+    for url in ["https://example.com\\@127.0.0.1:7443/", "https://example.com\t@127.0.0.1/", "https://example.com/a b", "https://example.com/\u{200b}"] {
         let refused = open_url_refusal(url).unwrap_err();
         assert!(refused.contains("backslash, white space or a hidden character"), "{url:?}: {refused}");
+    }
+    assert!(open_url_refusal("https://example.com%5c@127.0.0.1/").unwrap_err().contains("user name or password"));
+    // Ordinary addresses that were refused while the text itself went to the browser.
+    for (url, given) in [
+        ("https://zh.wikipedia.org/wiki/中文", "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87"),
+        ("https://de.wikipedia.org/wiki/Köln", "https://de.wikipedia.org/wiki/K%C3%B6ln"),
+        ("https://example.com/s?q=a&page=2;x$1", "https://example.com/s?q=a&page=2;x$1"),
+        ("https://example.com/s?path=C%3A%5CUsers", "https://example.com/s?path=C%3A%5CUsers"),
+        (" https://example.com/a \n", "https://example.com/a"),
+    ] {
+        assert_eq!(open_url_shape(url).as_deref(), Ok(given), "{url:?}");
     }
 }

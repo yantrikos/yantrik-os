@@ -6,10 +6,7 @@
 
 use std::time::Duration;
 
-use yantrik_public_fetch::Options;
-
-const USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+use yantrik_public_fetch::{Options, USER_AGENT};
 
 const HTML_URL: &str = "https://html.duckduckgo.com/html/?q=";
 const LITE_URL: &str = "https://lite.duckduckgo.com/lite/?q=";

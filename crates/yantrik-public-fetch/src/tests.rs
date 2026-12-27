@@ -373,6 +373,41 @@ fn a_download_without_a_stated_length_is_kept_and_never_called_whole() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part that nobody asked for has a length of its own, and it matches.
+#[test]
+fn a_part_of_a_file_is_not_the_file() {
+    let dir = scratch("part");
+    let server = Server::listed(vec![("/a.zip", Reply::Part { body: vec![7u8; 7], of: 9_000 })]);
+    let target = dir.join("a.zip");
+    std::fs::write(&target, b"the good file").unwrap();
+    assert!(download(&server.url("/a.zip"), &local(0), 10_000, &target).unwrap_err().contains("206"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"the good file");
+    assert_eq!(files(&dir).len(), 1, "{:?}", files(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where the file system has no links the file is copied, and still never over another.
+#[test]
+fn a_copy_takes_the_place_of_a_link_and_never_of_a_file() {
+    let dir = scratch("copy");
+    let (part, name) = (dir.join("part"), dir.join("name"));
+    std::fs::write(&part, b"new").unwrap();
+    copy_new(&part, &name).unwrap();
+    assert_eq!(std::fs::read(&name).unwrap(), b"new");
+    std::fs::write(&part, b"newer").unwrap();
+    assert_eq!(copy_new(&part, &name).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&name).unwrap(), b"new");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_page_is_asked_for_under_our_own_name() {
+    let server = Server::listed(vec![("/", html("<p>hello</p>"))]);
+    page_with(&server.url("/"), &local(0), 1_000).unwrap();
+    let head = server.heads().join("\n").to_lowercase();
+    assert!(head.contains("yantrikos") && !head.contains("chrome"), "{head}");
+}
+
 #[test]
 fn a_file_of_unknown_completeness_never_replaces_one_that_exists() {
     let dir = scratch("beside");
@@ -458,13 +493,18 @@ fn a_host_is_checked_before_a_program_that_connects_itself_is_given_it() {
 #[test]
 fn an_address_that_two_readers_would_end_the_host_of_differently_is_ambiguous() {
     for location in [
-        "https://example.com\\@127.0.0.1/", "https://example.com%5c@127.0.0.1/", "https://example.com%5C@127.0.0.1/", "https://example.com\t@127.0.0.1/",
-        "https://example.com\n", "https://example.com @127.0.0.1/", "https://exa\u{7}mple.com/", "https://example.com/\u{200b}", "https://example.com/\u{2028}",
+        "https://example.com\\@127.0.0.1/", "https://example.com\t@127.0.0.1/",
+        "https://exam\nple.com", "https://example.com @127.0.0.1/", "https://exa\u{7}mple.com/", "https://example.com/\u{200b}", "https://example.com/\u{2028}",
         "https://example.com/\u{feff}", "https://example.com/\u{0}", "https://example.com/\u{a0}",
     ] {
         assert!(ambiguity(location).is_some(), "{location:?}");
     }
-    for location in ["https://example.com/", "https://example.com:8443/a/b?c=d&e=f;g#h", "https://example.com/%7Euser/%2F", "git@example.com:o/r.git", "https://example.com/é"] {
+    for location in ["https://example.com/", "https://example.com:8443/a/b?c=d&e=f;g#h", "https://example.com/%7Euser/%2F", "git@example.com:o/r.git", "https://example.com/é",
+        "https://example.com/?q=C%3A%5CUsers", " https://example.com/\n"] {
         assert_eq!(ambiguity(location), None, "{location:?}");
+    }
+    // A coded backslash before the host makes a user name, which is refused for itself.
+    for location in ["https://example.com%5c@127.0.0.1/", "https://example.com%5C@127.0.0.1/"] {
+        assert!(parse(location, &Options::page(0)).unwrap_err().contains("user name or password"), "{location}");
     }
 }

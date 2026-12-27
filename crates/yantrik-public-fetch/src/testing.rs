@@ -30,6 +30,8 @@ pub enum Reply {
     /// A body that breaks off: the server promises 1,024 bytes (as one chunk, or by `Content-Length`)
     /// and sends only `sent`, then closes the connection.
     Broken { chunked: bool, sent: Vec<u8> },
+    /// A 206 with a part of a file, though none was asked for.
+    Part { body: Vec<u8>, of: u64 },
     /// Headers at once, then nothing, until the server is dropped: a response that never finishes.
     Stall,
 }
@@ -123,6 +125,16 @@ fn serve(mut stream: TcpStream, routes: &HashMap<String, Reply>, seen: &Seen, st
             if method != "HEAD" {
                 wire.extend_from_slice(body);
             }
+            wire
+        }
+        Some(Reply::Part { body, of }) => {
+            let mut wire = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-{}/{of}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len().saturating_sub(1),
+                body.len()
+            )
+            .into_bytes();
+            wire.extend_from_slice(body);
             wire
         }
         Some(Reply::Unsized { body }) => {

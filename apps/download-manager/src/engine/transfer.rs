@@ -258,6 +258,16 @@ impl Engine {
         });
         self.save();
         self.hash_and_compare(id);
+        // A checksum that matches proves the file whole, whatever the server did not say.
+        let unknown = unknown && self.get(id).is_none_or(|d| d.checksum_status != "pass");
+        if !unknown {
+            self.edit(id, |d| {
+                if d.error == yantrik_public_fetch::UNKNOWN_LENGTH {
+                    d.error.clear();
+                }
+            });
+            self.save();
+        }
 
         // Told after hashing, not before: on a file with an expected checksum the interesting
         // news is whether it matched, and a "finished" that arrives a second before "checksum

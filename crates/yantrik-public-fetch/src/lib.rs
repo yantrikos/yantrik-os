@@ -69,6 +69,9 @@ impl Options {
 
 /// The time a page may take.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Who asks, said as it is. As "Chrome/136" the reader was turned away by Wikipedia (429) and Medium (403) and given an empty page
+/// by ESPN, which see that the connection is not Chrome's; none of the twenty sites tried was better with that name (27 Dec 2026).
+pub const USER_AGENT: &str = "Mozilla/5.0 (compatible; YantrikOS/1.0; +https://yantrikos.com)";
 /// The most a page may be.
 pub const PAGE_MOST_BYTES: u64 = 1024 * 1024;
 /// How many redirects a page's fetch follows.
@@ -152,8 +155,11 @@ fn only(options: &Options) -> &'static str {
 /// [`parse`] wrote it back, never as it came.
 pub fn ambiguity(location: &str) -> Option<String> {
     let odd = |c: char| c == '\\' || c.is_control() || c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
-    (location.contains(odd) || location.to_ascii_lowercase().contains("%5c"))
-        .then(|| "the address has a backslash, white space or a hidden character in it".to_string())
+    // Not `%5c`: before the host it can only be part of a user name, which is refused, and after it a search for a Windows path has it.
+    location
+        .trim_matches([' ', '\t', '\r', '\n']) // as the parser does; nothing else that is white or hidden
+        .contains(odd)
+        .then(|| "the address has a backslash, white space or a hidden character in it; write it percent-encoded".to_string())
 }
 
 /// What a redirect from `base` to `location` leads to, or why not.
@@ -388,7 +394,7 @@ fn body_through(
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
 ) -> Result<Body, String> {
     let headers = [
-        ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"),
+        ("User-Agent", USER_AGENT),
         ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"),
         ("Accept-Language", "en-US,en;q=0.5"),
     ];
@@ -439,7 +445,8 @@ pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<P
 pub fn download(location: &str, options: &Options, most_bytes: u64, to: &Path) -> Result<Downloaded, String> {
     // `identity`: the bytes as the server has them, so that a `.gz` is stored as it is.
     let response = open(location, options, &[("User-Agent", "yantrik-os"), ("Accept-Encoding", "identity")], 0)?;
-    if !(200..300).contains(&response.status()) {
+    // Only a 200 is the file: a 206 that nobody asked for is a part of it, with the part's own length.
+    if response.status() != 200 {
         return Err(format!("server said HTTP {}", response.status()));
     }
     // A stated length is the only way to know a download is whole: ureq 2 takes a body that is chunked, or
@@ -520,7 +527,7 @@ impl Part {
             }
             Complete::Unknown => (1..)
                 .map(|n| numbered(to, n))
-                .find_map(|name| match std::fs::hard_link(&self.path, &name) {
+                .find_map(|name| match place_new(&self.path, &name) {
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
                     other => Some(other.map(|()| name)),
                 })
@@ -530,6 +537,23 @@ impl Part {
         self.finished = complete == Complete::Yes;
         Ok(path)
     }
+}
+
+/// Put `part` at `name`, only if nothing is there: a link where the file system has them, a copy where not (a USB stick).
+fn place_new(part: &Path, name: &Path) -> io::Result<()> {
+    match std::fs::hard_link(part, name) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => copy_new(part, name),
+        linked => linked,
+    }
+}
+
+fn copy_new(part: &Path, name: &Path) -> io::Result<()> {
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(name)?;
+    let copied = std::fs::File::open(part).and_then(|mut from| io::copy(&mut from, &mut to)).and_then(|_| to.flush());
+    if copied.is_err() {
+        let _ = std::fs::remove_file(name);
+    }
+    copied
 }
 
 /// `to` for the first try, and `name (2).ext` and on for the next ones.

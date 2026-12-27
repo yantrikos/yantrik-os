@@ -256,24 +256,39 @@ fn cdp_send(
     }
 }
 
-/// Why a link a mind opens is refused: [`validate_url`], and the host must be on the internet. What the
-/// browser is given is the address as it was parsed, not the text the mind wrote.
+/// Why a link a mind opens is refused: cut short, read differently by two readers, not `https`, or a host that is not on the
+/// internet. What the browser is given is the address as it was parsed, not the text the mind wrote, so an accent, a Chinese path
+/// or a second `&` in the query needs no refusal of its own ([`validate_url`] has them for a text that goes on as it is).
 fn open_url_refusal(url: &str) -> Result<String, String> {
+    let as_parsed = open_url_shape(url)?;
+    yantrik_public_fetch::check_host(&as_parsed, &open_url_options())?;
+    Ok(as_parsed)
+}
+
+fn open_url_options() -> yantrik_public_fetch::Options {
+    yantrik_public_fetch::Options::new(std::time::Duration::from_secs(5), 0)
+}
+
+/// The half of [`open_url_refusal`] that asks nothing of the network.
+fn open_url_shape(url: &str) -> Result<String, String> {
     if let Some(why) = yantrik_public_fetch::ambiguity(url) {
         return Err(why);
     }
-    validate_url(url)?;
-    let options = yantrik_public_fetch::Options::new(std::time::Duration::from_secs(5), 0);
-    yantrik_public_fetch::check_host(url, &options)?;
-    Ok(yantrik_public_fetch::parse(url, &options)?.into())
+    not_cut_short(url)?;
+    Ok(yantrik_public_fetch::parse(url, &open_url_options())?.into())
+}
+
+/// A URL copied from a tool's trace may end in an ellipsis.
+fn not_cut_short(url: &str) -> Result<(), String> {
+    if url.contains('\u{2026}') || url.ends_with("...") {
+        return Err("URL appears truncated (contains '…'). Use the full URL.".to_string());
+    }
+    Ok(())
 }
 
 /// Validate a URL for browser navigation.
 fn validate_url(url: &str) -> Result<(), String> {
-    // Reject truncated URLs (from tool trace ellipsis)
-    if url.contains('\u{2026}') || url.ends_with("...") || url.ends_with("…") {
-        return Err("URL appears truncated (contains '…'). Use the full URL.".to_string());
-    }
+    not_cut_short(url)?;
     // Reject non-ASCII characters in URLs (they should be percent-encoded)
     if url.contains(|c: char| !c.is_ascii()) {
         return Err("URL contains non-ASCII characters. Percent-encode special characters.".to_string());
