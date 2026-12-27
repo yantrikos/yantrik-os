@@ -68,6 +68,7 @@ pub mod files;
 pub mod firewall;
 pub mod foreign_ui;
 pub mod git;
+pub mod git_clone;
 pub mod git_guard;
 pub mod git_quote;
 pub mod git_run;
