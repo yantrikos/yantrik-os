@@ -112,8 +112,9 @@ fn the_real_view_binds_the_held_place_and_leaves_the_command_no_descriptor_of_it
 
 /// A shell script that names every descriptor of its shell after `prefix`: `n:std`, `n:gone`, `n:held`
 /// (`-ef ../.ssh`), `n:listing` (the shell's own read of `/proc/<pid>/fd`) or `n:other=TYPE^DEV:INO^LINK`.
+/// One that closes between the look and `stat` has no object any more: gone, not nameless (CI, 27 December: "3:^").
 fn fd_script(prefix: &str) -> String {
-    format!("{prefix}for f in /proc/$$/fd/*; do n=${{f##*/}}; if [ $n -le 2 ]; then echo $n:std; elif [ ! -e $f ]; then echo $n:gone; elif [ $f -ef ../.ssh ]; then echo $n:held; elif [ $f -ef /proc/$$/fd ]; then echo $n:listing; else echo $n:other=$(stat -L -c '%F %d:%i' $f 2>/dev/null | tr -c '[:graph:]' _)^$(readlink $f | tr -c '[:graph:]' _); fi; done | tr '\\n' ' '")
+    format!("{prefix}for f in /proc/$$/fd/*; do n=${{f##*/}}; if [ $n -le 2 ]; then echo $n:std; elif [ ! -e $f ]; then echo $n:gone; elif [ $f -ef ../.ssh ]; then echo $n:held; elif [ $f -ef /proc/$$/fd ]; then echo $n:listing; else o=$(stat -L -c '%F %d:%i' $f 2>/dev/null | tr -c '[:graph:]' _); if [ -n \"$o\" ]; then echo $n:other=$o^$(readlink $f | tr -c '[:graph:]' _); else echo $n:gone; fi; fi; done | tr '\\n' ' '")
 }
 
 /// The `(n, kind)` pairs of a script's output; the first line is the command's own output.
