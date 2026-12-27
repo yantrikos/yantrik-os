@@ -70,7 +70,7 @@ fn the_mind_menu_puts_the_answering_mind_first_and_says_what_the_others_need() {
     minds[2].attached = false;
     minds[2].active = false;
     minds[2].state = State::NotInstalled.key().into();
-    let rows = mind_rows(&minds);
+    let rows = mind_rows(&minds, |_| false);
     assert_eq!(rows[0].id, "mind");
     assert!(rows[0].current && rows[0].words.contains("its own models"));
     assert_eq!(rows[1].words, "ready · Yantrik models");
@@ -289,6 +289,21 @@ fn a_mind_with_its_own_models_is_connected_only_once_it_answered() {
     assert_eq!(judge(&Input { own_answered_at: Some(1), ..own }).state, "own", "long ago is not now");
 }
 
+/// The list said "answering" and "ready" of minds whose keys were locked, beside a chip that said Unlock (VM 543, 27 December).
+#[test]
+fn a_mind_whose_key_is_locked_is_not_listed_as_answering_or_ready() {
+    let mut minds = vec![mind("companion", true, true), mind("mind", true, true), mind("home", true, true), mind("hermes", false, true)];
+    minds.iter_mut().skip(1).for_each(|m| m.active = false);
+    minds[3].attached = false;
+    minds[3].state = State::NotInstalled.key().into();
+    let rows = mind_rows(&minds, |id| id != "home");
+    let words = |id: &str| rows.iter().find(|r| r.id == id).map(|r| (r.words.as_str(), r.selectable)).unwrap();
+    assert_eq!(words("companion"), ("your keys are locked", true));
+    assert_eq!(words("mind"), ("your keys are locked", true));
+    assert_eq!(words("home"), ("ready · Yantrik models", true), "a mind that needs no key");
+    assert_eq!(words("hermes"), ("not installed · set it up in Settings", false), "what it needs first");
+}
+
 /// 13 Oct: the composer and the mind panel said "Yantrik Companion · uses its own models" while the
 /// companion answered from the endpoint the first run had just put it on. The built-in companion's
 /// provider is the desktop's own configuration, and every label says it.
@@ -296,7 +311,7 @@ fn a_mind_with_its_own_models_is_connected_only_once_it_answered() {
 fn the_built_in_companion_says_what_it_runs_on_never_its_own_models() {
     let line = "192.168.1.5:8080 · qwen3.8-flash".to_string();
     let companion = MindSeen { name: "Yantrik Companion".into(), builtin_runs_on: Some(line.clone()), ..mind("companion", false, true) };
-    let rows = mind_rows(std::slice::from_ref(&companion));
+    let rows = mind_rows(std::slice::from_ref(&companion), |_| false);
     assert_eq!(rows[0].words, format!("answering · {line}"));
     assert_eq!(companion.runs_on_words(), line);
     let (catalogue, accounts) = fixture();
@@ -388,7 +403,7 @@ fn an_installed_stopped_mind_says_it_starts_when_chosen_and_is_selectable() {
     m.attached = false;
     m.active = false;
     m.state = State::Ready.key().into();
-    let rows = mind_rows(&[mind("hermes", false, true), m]);
+    let rows = mind_rows(&[mind("hermes", false, true), m], |_| false);
     assert!(rows[0].current && rows[0].id == "hermes");
     assert_eq!(rows[1].words, "starts when you choose it");
     assert!(rows[1].selectable);
@@ -404,7 +419,7 @@ fn minds_that_need_settings_do_not_offer_to_start() {
         ("hermes", State::Ready),
     ] {
         let m = MindSeen { attached: false, active: false, state: state.key().into(), ..mind(id, false, true) };
-        let rows = mind_rows(&[m]);
+        let rows = mind_rows(&[m], |_| false);
         assert!(!rows[0].selectable && rows[0].words.contains("Settings"));
         assert!(!super::picker_choice_goes_to_choose(id, false, state.key()));
     }

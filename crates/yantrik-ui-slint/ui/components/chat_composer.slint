@@ -78,7 +78,14 @@ export component ChatComposer inherits Rectangle {
     out property <length> buttons-left: box.x + row.x + ends.x;
     out property <length> buttons-right: box.x + row.x + ends.x + ends.width;
     out property <length> pickers-right: box.x + row.x + pick.x + pick.width;
+    // The same edge if nothing were cut off.
+    out property <length> pickers-uncut-right: box.x + row.x + pick.x + picker.width;
 
+    // No words are taken: a card beside it asks for a password.
+    in property <bool> closed: false;
+    callback closed-pressed();
+    // Words put in by code leave the cursor where it is.
+    in property <bool> yields: false;
     callback send(string);
     // Enter with nothing typed (#1971).
     callback empty-enter();
@@ -120,7 +127,7 @@ export component ChatComposer inherits Rectangle {
         forward-focus: input;
         clip: true;
 
-        TouchArea { mouse-cursor: text; clicked => { input.focus-input(); } }
+        TouchArea { mouse-cursor: text; clicked => { if (!root.closed) { input.focus-input(); } } }
 
         AttachmentChips {
             x: Theme.sp-3;
@@ -140,10 +147,21 @@ export component ChatComposer inherits Rectangle {
             placeholder: root.placeholder != "" ? root.placeholder
                 : root.run-active ? "Send a follow-up to " + root.mind-name + "\u{2026}"
                 : "Message " + root.mind-name + "\u{2026}";
-            send(words) => { if (root.mode != "retry") { root.send(words); } }
-            empty-enter => { root.empty-enter(); }
+            closed: root.closed;
+            yields: root.yields;
+            send(words) => { if (root.mode != "retry" && !root.closed) { root.send(words); } }
+            empty-enter => { if (!root.closed) { root.empty-enter(); } }
             enter-released => { root.enter-released(); }
             escape => { root.escape(); }
+        }
+
+        // Over the words' place only: the buttons below stay in reach.
+        if root.closed : TouchArea {
+            x: input.x;
+            y: input.y;
+            width: input.width;
+            height: input.height;
+            clicked => { root.closed-pressed(); }
         }
 
         // Where the message text goes, immediately above Send and ending where Send ends: an
@@ -199,7 +217,7 @@ export component ChatComposer inherits Rectangle {
                 clip: true;
                 VerticalLayout {
                     alignment: center;
-                    BoundPicker {
+                    picker := BoundPicker {
                         lean: true;
                         icons-only: root.pick-room < root.labels-need;
                         mind-label: PickerState.mind-label == "Pi" ? root.mind-name : PickerState.mind-label;
@@ -255,7 +273,7 @@ export component ChatComposer inherits Rectangle {
                     if root.mode != "retry" && input.text != "" : ChatPill {
                         label: root.mode == "answer" ? "Answer" : root.mode == "queue" ? "Queue" : "Send";
                         primary: true;
-                        clicked => { root.send(input.text); }
+                        clicked => { if (!root.closed) { root.send(input.text); } }
                     }
                 }
             }

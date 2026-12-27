@@ -48,6 +48,7 @@ fn no_button_of_the_row_ends_past_the_box() {
             out property <length> buttons-left: c.buttons-left;
             out property <length> buttons-right: c.buttons-right;
             out property <length> pickers-right: c.pickers-right;
+            out property <length> pickers-uncut-right: c.pickers-uncut-right;
             public function type-words() { c.fill("a second message"); }
             c := ChatComposer {
                 x: 0px; y: 0px; width: parent.width; height: self.bar-height;
@@ -97,6 +98,21 @@ fn no_button_of_the_row_ends_past_the_box() {
                     assert!(get("pickers-right") <= get("buttons-left") + 0.5, "pickers cover the buttons: {ctx}");
                 }
             }
+        }
+    }
+
+    // A problem's one press stands beside the pickers and is never cut off ("Unloc", VM 543, 27 December), in the Lens as it is.
+    probe.set_global_property("TextScale", "factor", Value::Number(1.0)).unwrap();
+    probe.set_property("turn", Value::String("".into())).unwrap();
+    probe.set_property("mode", Value::String("".into())).unwrap();
+    probe.set_global_property("PickerState", "status-words", Value::String("your keys are locked".into())).unwrap();
+    for mind in ["Hermes", "Yantrik Companion"] {
+        probe.set_global_property("PickerState", "mind-label", Value::String(mind.into())).unwrap();
+        for fix in ["Unlock", "Add key", "Try again", "Pick again"] {
+            probe.set_global_property("PickerState", "fix-label", Value::String(fix.into())).unwrap();
+            settle(440);
+            let get = |p: &str| num(probe.get_property(p).unwrap());
+            assert!(get("pickers-uncut-right") <= get("pickers-right") + 0.5, "{fix} beside {mind}: {} of {}", get("pickers-uncut-right"), get("pickers-right"));
         }
     }
 }

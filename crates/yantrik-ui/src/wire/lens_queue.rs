@@ -441,6 +441,11 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
 /// The queued message, if its mind has finished: its bubble becomes the person's ordinary one,
 /// and the words are handed back, with whether the person typed them and whether they go with no files, to be sent as a turn. Taken once.
 pub fn due(ui: &App) -> Option<(String, bool, bool)> {
+    // Its mind may finish behind the lock: the vault is shut then, and the words wait for the person, and after the unlock for the
+    // password they just typed to have been tried on the vault (a second or so).
+    if crate::vault_unlock::screen_locked() || crate::vault_unlock::being_opened() {
+        return None;
+    }
     let transcript = crate::streaming::transcript();
     let working = |agent: &AgentId| {
         super::harness::host().is_some_and(|host| host.active_id() != agent.harness() || host.live_turn(agent).is_some())

@@ -275,11 +275,19 @@ jobs:
       # below prove it fails: an unlisted install, the bundle going back to hard-coded installs, a
       # call that is only a comment, helpers dropped from the root-files list, a helper retired that an
       # image installs, a call into another root, a later line that removes a helper from the bundle, and
-      # destinations that name the directory and not the file.
+      # destinations that name the directory and not the file; and each way a `within` line (a file an
+      # update puts inside a directory an image made, #2071) can be wrong, or the bundle can carry it
+      # where a helper loop would take it for a top-level helper. The updater's list of the `within` file's
+      # versions it may replace must hold the tree's own, and every line main has: main's updater is
+      # fetched here (the scratch copies below are no repository, so they are given a copy of it), and a
+      # check that cannot read main fails.
       - name: Every root helper an image installs is in the bundle or retired on purpose
         run: |
           check=deploy/yantrik-os/check-root-helpers.sh
+          git fetch --no-tags --depth=1 origin '+refs/heads/main:refs/remotes/origin/main'
           bash "$check"
+          export ROOT_HELPERS_MAIN_UPDATER="$RUNNER_TEMP/main-yantrik-update"
+          git show origin/main:deploy/yantrik-os/yantrik-update > "$ROOT_HELPERS_MAIN_UPDATER"
           negative() { # negative <what> <command run in a scratch copy of deploy/yantrik-os>
             scratch="$(mktemp -d)"; cp -r deploy/yantrik-os "$scratch/d"
             (cd "$scratch/d" && eval "$2")
@@ -318,6 +326,37 @@ jobs:
             "echo 'rm -f \"\$ROOT/share/root-helpers/yantrik-mac-fans\" # root-helpers:guard' >> build-release.sh"
           negative "an image copies into the directory and then handles the error" \
             "echo 'sudo cp -r src/* \"\$ROOTFS/usr/lib/yantrik\" 2>/dev/null || true' >> build-debian-iso.sh"
+          negative "a within line names a directory no dir line makes" \
+            "echo 'within nowhere consume boot-unlock/consume' >> root-helpers.list"
+          negative "a within line names a source that is not there" \
+            "sed -i 's|^within boot-unlock consume .*|within boot-unlock consume boot-unlock/none|' root-helpers.list"
+          negative "a within name climbs out of its directory" \
+            "echo 'within boot-unlock ../consume boot-unlock/consume' >> root-helpers.list"
+          negative "a within directory climbs out of /usr/lib/yantrik" \
+            "printf 'dir ..\nwithin .. consume boot-unlock/consume\n' >> root-helpers.list"
+          negative "a within name has a slash" \
+            "echo 'within boot-unlock a/consume boot-unlock/consume' >> root-helpers.list"
+          negative "a within line is given no source" \
+            "echo 'within boot-unlock other' >> root-helpers.list"
+          negative "a within file is named twice" \
+            "echo 'within boot-unlock consume boot-unlock/consume' >> root-helpers.list"
+          negative "the within files leave the root-files list" \
+            "sed -i 's|sha256sum root-helpers/\\.within/\\*/\\*|true|' build-release.sh"
+          negative "the bundle puts a within file where the helpers' glob takes it" \
+            "sed -i 's|/\\.within/|/|' bundle-root-helpers.sh"
+          negative "the updater's list lacks the tree's own consume" \
+            "sed -i 's/$(sha256sum deploy/yantrik-os/boot-unlock/consume | cut -d' ' -f1)/0000/' yantrik-update"
+          negative_main() { # negative_main <what> <main's updater, as the check is told>: the scratch copy is no repository
+            scratch="$(mktemp -d)"; cp -r deploy/yantrik-os "$scratch/d"
+            if ROOT_HELPERS_MAIN_UPDATER="$2" bash "$check" "$scratch/d" >/dev/null 2>&1; then
+              echo "::error::check-root-helpers.sh passed with: $1"; exit 1
+            fi
+            echo "fails, as it must: $1"
+          }
+          printf 'WITHIN_SHIPPED="boot-unlock/consume %064d"\n' 0 > "$RUNNER_TEMP/main-more"
+          negative_main "the updater's list lost a line main has" "$RUNNER_TEMP/main-more"
+          negative_main "main's updater cannot be read" "$RUNNER_TEMP/none"
+          negative_main "main is not there and no copy is given" ""
 
       # labwc throws away the whole of an rc.xml that is not well-formed: every key binding, the
       # Y's locator and the private list go with it, and the session starts on labwc's defaults.

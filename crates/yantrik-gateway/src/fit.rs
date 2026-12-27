@@ -21,12 +21,11 @@
 //! Nothing of the content reaches a log, a header or an error: only counts.
 
 use std::io::Read as _;
-use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::fall::{Cause, Fall};
-use crate::log::{Call, Paced, Shrunk};
+use crate::log::{Call, Shrunk};
 use crate::policy::{Refusal, Target};
 use crate::server::Gateway;
 use crate::upstream::Reply;
@@ -256,23 +255,15 @@ impl Gateway {
                 return Err(refusal);
             }
         }
-        self.holds.note_request(&key);
         if let Some(per_minute) = room.per_minute {
-            // A call larger than a whole minute never fits one: it is sent, not waited for.
-            let wait = if tokens <= per_minute {
-                let pace = self.holds.pace(&key, tokens, per_minute, room.refill == Refill::Steady);
-                tracing::info!(account = %target.account, wait_ms = pace.wait.as_millis() as u64, left = ?pace.left, decided = pace.decided.as_str(), "a call's wait for room in the minute");
-                call.paced = Some(Paced { decided: pace.decided.as_str().into(), left: pace.left });
-                pace.wait
+            if tokens > per_minute {
+                // A call larger than a whole minute never fits one: it is sent, not waited for.
+                self.holds.spend(&key, call.rid, tokens);
             } else {
-                Duration::ZERO
-            };
-            if wait > Duration::ZERO && self.sit_out_minute(wait, per_minute, &target.provider, call) {
-                // After a wait the call is routed again, as every resend is.
-                self.resolve_again(grant, asked, target)?;
+                self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?;
             }
-            self.holds.spend(&key, call.rid, tokens);
         }
+        self.holds.note_request(&key);
         // The answer length fitted to the day and the context, and the call counted against the day.
         self.day_fit(grant, target, body, tokens, call);
         Self::encode(body)

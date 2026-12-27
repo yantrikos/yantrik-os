@@ -149,42 +149,65 @@ fn an_answer_that_comes_later_but_was_sent_earlier_does_not_replace_a_newer_one(
     clock.advance(ms(300));
     // The first call's answer, counted before the second call was: it says 7,000.
     h.hear(KEY, 1, &said(7_000, LIMIT, 7.5));
-    let pace = h.pace(KEY, 3_000, LIMIT, false);
+    let pace = h.pace(KEY, 7_000, LIMIT, true);
     assert_eq!(pace.decided, Decided::Account);
-    assert!(pace.wait > s(10), "believed 1,000, not 7,000: {:?}", pace.wait);
+    assert!(pace.wait > s(40) && pace.wait < s(45), "believed 1,000, not 7,000: {:?}", pace.wait);
     // And the other way round: a newer answer replaces an older one.
     h.spend(KEY, 3, 100);
     h.hear(KEY, 3, &said(7_800, LIMIT, 1.5));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).wait, Duration::ZERO);
+    assert_eq!(h.pace(KEY, 7_000, LIMIT, true).wait, Duration::ZERO);
 }
 
 #[test]
-fn an_account_that_empties_and_refills_at_a_fixed_moment_gives_nothing_before_its_reset() {
-    // The ledger counts 1,000 sent; the account says 500 left and 45 s to its reset (the rest was
-    // spent from somewhere else).
-    // A steady account may be shorter than the ledger, never longer: the ledger says now.
-    let table = [(false, s(40), Decided::Account), (true, Duration::ZERO, Decided::Ledger)];
-    for (steady, wait, decided) in table {
-        let (h, clock) = holds();
-        call(&h, 1, 1_000, &said(500, LIMIT, 45.0));
-        clock.advance(s(5));
-        assert_eq!(h.until_room(KEY, 3_000, LIMIT), Duration::ZERO, "the ledger knows nothing of it");
-        let pace = h.pace(KEY, 3_000, LIMIT, steady);
-        assert_eq!((pace.wait, pace.decided), (wait, decided), "steady {steady}");
+fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() {
+    // Little left and a reset soon; much left; a reset of six minutes, longer than a call may wait (the review:
+    // such a call was not made to wait at all).
+    for theirs in [said(500, LIMIT, 45.0), said(7_000, LIMIT, 30.0), said(10, LIMIT, 360.0)] {
+        for sent in [1_000, 7_000] {
+            let (h, clock) = holds();
+            call(&h, 1, sent, &theirs);
+            clock.advance(s(1));
+            let pace = h.pace(KEY, 3_000, LIMIT, false);
+            assert_eq!((pace.wait, pace.decided, pace.left), (h.until_room(KEY, 3_000, LIMIT), Decided::Ledger, None), "{theirs:?} after {sent}");
+        }
     }
-}
-
-#[test]
-fn a_fixed_account_never_waits_less_than_the_ledger() {
+    // One that fills steadily may wait less than the ledger, never longer.
     let (h, clock) = holds();
     call(&h, 1, 7_000, &said(7_000, LIMIT, 30.0));
     clock.advance(s(1));
-    // The account says 7,000 left; the ledger knows 7,000 were sent a second ago.
     assert_eq!(h.until_room(KEY, 3_000, LIMIT), s(59));
-    let pace = h.pace(KEY, 3_000, LIMIT, false);
-    assert_eq!((pace.wait, pace.decided), (s(59), Decided::Ledger));
     let pace = h.pace(KEY, 3_000, LIMIT, true);
-    assert_eq!((pace.wait, pace.decided), (Duration::ZERO, Decided::Account), "a steady one may be shorter");
+    assert_eq!((pace.wait, pace.decided), (Duration::ZERO, Decided::Account));
+    let (h, clock) = holds();
+    call(&h, 1, 1_000, &said(500, LIMIT, 45.0));
+    clock.advance(s(5));
+    let pace = h.pace(KEY, 3_000, LIMIT, true);
+    assert_eq!((pace.wait, pace.decided), (Duration::ZERO, Decided::Ledger));
+}
+
+#[test]
+fn room_is_taken_in_the_step_that_finds_it() {
+    let (h, clock) = holds();
+    call(&h, 1, 6_000, &said(2_000, LIMIT, 45.0));
+    // Two calls found the same wait, and come back when it is over.
+    let wait = h.take(KEY, 2, 3_000, LIMIT, true).wait;
+    assert_eq!(h.take(KEY, 3, 3_000, LIMIT, true).wait, wait, "a call that waits is not counted");
+    clock.advance(wait + ms(250));
+    assert_eq!(h.take(KEY, 2, 3_000, LIMIT, true).wait, Duration::ZERO);
+    let second = h.take(KEY, 3, 3_000, LIMIT, true);
+    assert!(second.wait > s(20), "the first took it: {second:?}");
+    assert_eq!(h.used_last_minute(KEY), 9_000, "the second is still not counted");
+}
+
+#[test]
+fn a_count_near_the_largest_number_does_not_wrap() {
+    let (h, _clock) = holds();
+    for rid in 1..=3 {
+        h.spend(KEY, rid, 10);
+        h.correct(KEY, rid, u64::MAX - 1);
+    }
+    assert_eq!(h.used_last_minute(KEY), u64::MAX);
+    assert_eq!(h.until_room(KEY, 100, LIMIT), s(60));
 }
 
 #[test]
@@ -200,19 +223,17 @@ fn numbers_that_make_no_sense_are_not_believed() {
         ("no reset said", Observed { reset_tokens: None, ..said(500, LIMIT, 20.0) }),
     ];
     for (what, nonsense) in table {
-        for steady in [true, false] {
-            let (h, clock) = holds();
-            call(&h, 1, 1_000, &nonsense);
-            clock.advance(s(5));
-            let pace = h.pace(KEY, 3_000, LIMIT, steady);
-            assert_eq!((pace.wait, pace.decided, pace.left), (h.until_room(KEY, 3_000, LIMIT), Decided::Ledger, None), "{what}, steady {steady}");
-        }
+        let (h, clock) = holds();
+        call(&h, 1, 1_000, &nonsense);
+        clock.advance(s(5));
+        let pace = h.pace(KEY, 7_500, LIMIT, true);
+        assert_eq!((pace.wait, pace.decided, pace.left), (h.until_room(KEY, 7_500, LIMIT), Decided::Ledger, None), "{what}");
     }
     // The same numbers, sensible, are believed.
     let (h, clock) = holds();
     call(&h, 1, 1_000, &said(500, LIMIT, 20.0));
     clock.advance(s(5));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Account);
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
 }
 
 #[test]
@@ -220,10 +241,10 @@ fn an_answer_older_than_its_own_reset_is_not_believed() {
     let (h, clock) = holds();
     call(&h, 1, 1_000, &said(500, LIMIT, 30.0));
     clock.advance(s(29));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Account);
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
     clock.advance(s(1));
-    let pace = h.pace(KEY, 3_000, LIMIT, false);
-    assert_eq!((pace.wait, pace.decided, pace.left), (Duration::ZERO, Decided::Ledger, None));
+    let pace = h.pace(KEY, 7_500, LIMIT, true);
+    assert_eq!((pace.wait, pace.decided, pace.left), (s(30), Decided::Ledger, None));
 }
 
 #[test]
@@ -231,7 +252,7 @@ fn a_call_the_ledger_does_not_know_is_not_matched_to_an_answer() {
     let (h, clock) = holds();
     h.hear(KEY, 9, &said(500, LIMIT, 45.0));
     clock.advance(s(1));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Ledger);
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Ledger);
 }
 
 #[test]
@@ -256,21 +277,21 @@ fn an_account_with_no_headers_waits_to_the_second_as_today() {
 fn a_refusal_drops_the_account_s_count_and_a_doubted_account_is_on_the_ledger_for_five_minutes() {
     let (h, clock) = holds();
     call(&h, 1, 1_000, &said(500, LIMIT, 45.0));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Account);
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
     h.unsay(KEY);
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Ledger);
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Ledger);
     call(&h, 2, 1_000, &said(500, LIMIT, 45.0));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Account, "unsaying is not doubting: the next answer is believed");
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account, "unsaying is not doubting: the next answer is believed");
     h.doubt(KEY);
     let begun = clock.now();
     for (rid, at) in [(10, 0), (11, 120), (12, 299)] {
         clock.advance((s(at) + begun).saturating_sub(clock.now()));
-        call(&h, rid, 10, &said(500, LIMIT, 45.0));
-        assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Ledger, "{at} s after");
+        call(&h, rid, 1_000, &said(500, LIMIT, 45.0));
+        assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Ledger, "{at} s after");
     }
     clock.advance(s(2));
-    call(&h, 13, 10, &said(500, LIMIT, 45.0));
-    assert_eq!(h.pace(KEY, 3_000, LIMIT, false).decided, Decided::Account, "five minutes are over");
+    call(&h, 13, 1_000, &said(500, LIMIT, 45.0));
+    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account, "five minutes are over");
 }
 
 // ---- the whole gateway, against a stand-in account ----
@@ -279,6 +300,7 @@ fn a_refusal_drops_the_account_s_count_and_a_doubted_account_is_on_the_ledger_fo
 struct Metered {
     inner: Fake,
     refill: Refill,
+    paused: Arc<AtomicBool>,
 }
 
 impl Accounts for Metered {
@@ -289,7 +311,7 @@ impl Accounts for Metered {
         self.inner.target(account, model)
     }
     fn private_mode(&self) -> bool {
-        self.inner.private_mode()
+        self.paused.load(Ordering::SeqCst)
     }
     fn room(&self, _account: &str, _model: &str) -> Room {
         Room { per_minute: Some(LIMIT), refill: self.refill, ..Room::default() }
@@ -348,7 +370,7 @@ pub(crate) fn rig(headers: bool, refill: Refill) -> Rig {
     let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), refuse_once: Mutex::default(), waits: Mutex::default(), sent: Mutex::default(), watch: Mutex::default() });
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill }),
+        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default() }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -451,4 +473,121 @@ fn a_429_names_its_wait_and_holds_the_account_whatever_the_headers_said() {
     assert_eq!(row.paced.as_ref().map(|p| p.decided.as_str()), Some("refusal"));
     assert!(r.g.holds.refusing("cloud").is_some(), "refuse and the wait it names stay as they are");
     assert_eq!(r.g.holds.pace(KEY, 500, LIMIT, true).decided, Decided::Ledger, "after one the header's count is dropped");
+}
+
+/// The review ran the issue's case with two calls of 3,749 at once: they believed the same number, and the second
+/// was refused. Here the second arrives while the first sits its wait out.
+#[test]
+fn two_calls_that_wait_together_are_both_taken() {
+    struct Crowded {
+        account: Arc<Account>,
+        second: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl Upstream for Crowded {
+        fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+            self.account.chat(base_url, key, body)
+        }
+        fn wait(&self, d: Duration) {
+            // Before the first wait is over, another call is taken in whole.
+            let second = self.second.lock().unwrap().take();
+            if let Some(second) = second {
+                second();
+            }
+            self.account.wait(d);
+        }
+    }
+    let r = rig(true, Refill::Steady);
+    ask(&r, 2_953);
+    r.clock.advance(ms(500));
+    ask(&r, 3_063);
+    r.clock.advance(ms(500));
+    let (up, pi, holds) = (r.up.clone(), r.pi.clone(), r.g.holds.clone());
+    let clock = r.clock.clone();
+    let taken = up.clone();
+    // The other call finds room after its own wait and is sent; its answer is heard.
+    let second = move || {
+        let wait = holds.take(KEY, 99, 3_749, LIMIT, true).wait;
+        clock.advance(wait + ms(250));
+        assert_eq!(holds.take(KEY, 99, 3_749, LIMIT, true).wait, Duration::ZERO);
+        let said = taken.bucket.lock().unwrap().take(clock.now(), 3_749).expect("the account has room for the first to come back");
+        holds.hear(KEY, 99, &said);
+    };
+    let crowded = Rig { g: Gateway { upstream: Arc::new(Crowded { account: up.clone(), second: Mutex::new(Some(Box::new(second))) }), ..r.g }, up, clock: r.clock, pi };
+    let (status, row) = ask(&crowded, 3_749);
+    assert_eq!((status, row.paced.as_ref().map(|p| p.decided.as_str())), (200, Some("account")), "{row:?}");
+    assert_eq!(crowded.up.sent.lock().unwrap().len(), 3, "sent once, not refused and sent again");
+    assert!(waited(&crowded) > s(25) && waited(&crowded) < s(65), "{:?}", waited(&crowded));
+}
+
+/// An account that is always being filled by somebody else: the call waits as long as one may and then goes, counted
+/// once; the refusal it may get says nothing against the account's own count.
+#[test]
+fn a_call_that_never_finds_room_goes_when_its_time_is_used_up() {
+    struct Busy {
+        account: Arc<Account>,
+        holds: Arc<Holds>,
+        rid: std::sync::atomic::AtomicU64,
+    }
+    impl Upstream for Busy {
+        fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+            self.account.chat(base_url, key, body)
+        }
+        fn wait(&self, d: Duration) {
+            self.account.wait(d);
+            self.holds.spend(KEY, self.rid.fetch_add(1, Ordering::SeqCst), 3_000);
+        }
+    }
+    let r = rig(true, Refill::Steady);
+    ask(&r, 6_000);
+    r.clock.advance(ms(500));
+    let busy = Busy { account: r.up.clone(), holds: r.g.holds.clone(), rid: 1_000.into() };
+    let r = Rig { g: Gateway { upstream: Arc::new(busy), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+    r.up.refuse.store(true, Ordering::SeqCst);
+    let begun = r.clock.now();
+    let (status, row) = ask(&r, 3_749);
+    assert_eq!(status, 429);
+    assert!(r.clock.now() - begun < s(75), "the minute's budget and the 429's own waits: {:?}", r.clock.now() - begun);
+    assert_eq!(row.paced.as_ref().map(|p| p.decided.as_str()), Some("refusal"));
+    // Not doubted: the next answer is believed again.
+    r.up.refuse.store(false, Ordering::SeqCst);
+    r.clock.advance(s(61));
+    ask(&r, 100);
+    let (_, row) = ask(&r, 100);
+    assert!(row.paced.is_some_and(|p| p.left.is_some()), "the account's count is still read");
+}
+
+/// Stop pressed, or everything paused, while a call waits: it was never sent, so the person's next question does
+/// not wait for its tokens (the review: 39.6 s in place of 11.5).
+#[test]
+fn a_call_that_ends_in_its_wait_is_not_counted() {
+    struct Ends {
+        account: Arc<Account>,
+        by: Box<dyn Fn() + Send + Sync>,
+    }
+    impl Upstream for Ends {
+        fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+            self.account.chat(base_url, key, body)
+        }
+        fn wait(&self, d: Duration) {
+            self.account.wait(d);
+            (self.by)();
+        }
+    }
+    let paused = Arc::new(AtomicBool::new(false));
+    let flag = paused.clone();
+    let stop: Box<dyn Fn() + Send + Sync> = Box::new(|| crate::interrupt::cancel_handle().expect("a call that can be stopped")());
+    let pause: Box<dyn Fn() + Send + Sync> = Box::new(move || flag.store(true, Ordering::SeqCst));
+    for (what, by, expected) in [("stopped", stop, Some(409)), ("paused", pause, None)] {
+        let r = rig(true, Refill::Steady);
+        ask(&r, 2_953);
+        ask(&r, 3_063);
+        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: paused.clone() });
+        let r = Rig { g: Gateway { accounts, upstream: Arc::new(Ends { account: r.up.clone(), by }), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+        let (_client, server) = crate::interrupt_tests::pair();
+        let _scope = r.g.register_call(&server).unwrap();
+        let (status, row) = ask(&r, 3_749);
+        assert!(status >= 400 && expected.is_none_or(|e| e == status), "{what}: {status} {row:?}");
+        assert_eq!(r.up.sent.lock().unwrap().len(), 2, "{what}: nothing was sent");
+        assert_eq!((r.g.holds.sent(KEY, row.rid), r.g.holds.requests_last_minute(KEY)), (None, 2), "{what}: nor counted");
+    }
 }

@@ -7,8 +7,12 @@
 //! is over.
 //!
 //! What the account said is believed only as far as it can be checked: not past its own reset, not
-//! when its numbers make no sense, and never against a refusal, which keeps the last word. A
-//! tier that fills steadily waits the shorter of the two reckonings, any other the longer.
+//! when its numbers make no sense, never against a refusal, which keeps the last word, and only of a
+//! tier that fills steadily: it waits the shorter of the two reckonings. Any other waits by the ledger.
+//!
+//! A call is counted in the same step in which it is found to have room ([`Holds::take`]), so two that
+//! waited together do not both go for the room of one.
+//!
 //! Numbers only; nothing of what a header said but its numbers is kept.
 
 use std::collections::HashMap;
@@ -19,9 +23,11 @@ use yantrik_ml::provider::pool::headers::Observed;
 
 use crate::hold::Holds;
 use crate::log::{Call, Paced};
-use crate::policy::Target;
+use crate::policy::{Refusal, Target};
 use crate::server::Gateway;
+use crate::tokens::Grant;
 use crate::upstream::Reply;
+use crate::wait::Sat;
 
 /// The longest reset an answer may name and be believed.
 const LONGEST_RESET: Duration = Duration::from_secs(600);
@@ -38,6 +44,8 @@ pub enum Decided {
     Account,
     /// A 429 and the wait it named.
     Refusal,
+    /// Nobody: the call had waited as long as one may, and went without room.
+    Budget,
 }
 
 impl Decided {
@@ -46,6 +54,7 @@ impl Decided {
             Decided::Ledger => "ledger",
             Decided::Account => "account",
             Decided::Refusal => "refusal",
+            Decided::Budget => "budget",
         }
     }
 }
@@ -112,9 +121,10 @@ impl Heard {
         }
     }
 
-    /// The wait for `need` tokens by what `key` last said, with `in_flight` tokens sent after that
-    /// answer's call and not counted by an answer yet. `None` when nothing believable is said.
-    fn wait(&self, key: &str, now: Duration, need: u64, in_flight: impl Fn(Duration) -> u64, steady: bool) -> Option<(Duration, u64)> {
+    /// The wait for `need` tokens by what `key` last said, for an account that fills up steadily, with
+    /// `in_flight` tokens sent after that answer's call and not counted by an answer yet. `None` when
+    /// nothing believable is said.
+    fn wait(&self, key: &str, now: Duration, need: u64, in_flight: impl Fn(Duration) -> u64) -> Option<(Duration, u64)> {
         let all = self.said.lock().ok()?;
         let said = all.get(key)?;
         let elapsed = now.saturating_sub(said.heard);
@@ -124,23 +134,18 @@ impl Heard {
         let (remaining, limit) = (said.remaining as f64, said.limit as f64);
         let (elapsed, reset) = (elapsed.as_secs_f64(), said.reset.as_secs_f64());
         let sent = in_flight(said.began) as f64;
-        // From what is left to the limit, evenly over the reset, when the account fills up steadily;
-        // nothing before the reset when it refills at a fixed moment.
-        let rate = if steady { (limit - remaining) / reset } else { 0.0 };
+        // From what is left to the limit, evenly over the reset.
+        let rate = (limit - remaining) / reset;
         let there = remaining + rate * elapsed - sent;
         let left = there.max(0.0) as u64;
         if there >= need as f64 {
             return Some((Duration::ZERO, left));
         }
-        let wait = if steady {
-            // Never enough, however long: the ledger decides.
-            if rate <= 0.0 || (need as f64 + sent) > limit {
-                return None;
-            }
-            (need as f64 + sent - remaining) / rate - elapsed
-        } else {
-            reset - elapsed
-        };
+        // Never enough, however long: the ledger decides.
+        if rate <= 0.0 || (need as f64 + sent) > limit {
+            return None;
+        }
+        let wait = (need as f64 + sent - remaining) / rate - elapsed;
         Some((Duration::from_secs_f64(wait.max(0.0)), left))
     }
 }
@@ -165,19 +170,65 @@ impl Holds {
     }
 
     /// How long a call of `need` tokens waits for room in the minute of `key` (`per_minute`): the
-    /// ledger's reckoning, and the account's when it said one. A tier that fills `steady`ly waits the
-    /// shorter of the two; any other, the longer.
+    /// ledger's reckoning, or the account's own when its tier fills `steady`ly and that is shorter.
     pub fn pace(&self, key: &str, need: u64, per_minute: u64, steady: bool) -> Pace {
         let ledger = self.until_room(key, need, per_minute);
         let by_ledger = Pace { wait: ledger, left: None, decided: Decided::Ledger };
-        let now = self.now();
-        let Some((account, left)) = self.heard.wait(key, now, need, |began| self.sent_after(key, began), steady) else { return by_ledger };
-        let account_decides = if steady { account < ledger } else { account > ledger };
-        if account_decides { Pace { wait: account, left: Some(left), decided: Decided::Account } } else { Pace { left: Some(left), ..by_ledger } }
+        if !steady {
+            return by_ledger;
+        }
+        let Some((account, left)) = self.heard.wait(key, self.now(), need, |began| self.sent_after(key, began)) else { return by_ledger };
+        if account < ledger { Pace { wait: account, left: Some(left), decided: Decided::Account } } else { Pace { left: Some(left), ..by_ledger } }
+    }
+}
+
+impl Holds {
+    /// Call `rid` of `need` tokens takes its room in the minute of `key`, if there is some now: it is counted
+    /// before any other call can look. Otherwise the wait is said and nothing is counted.
+    pub(crate) fn take(&self, key: &str, rid: u64, need: u64, per_minute: u64, steady: bool) -> Pace {
+        let _one_at_a_time = self.taking.lock();
+        let pace = self.pace(key, need, per_minute, steady);
+        if pace.wait.is_zero() {
+            self.spend(key, rid, need);
+        }
+        pace
     }
 }
 
 impl Gateway {
+    /// Call `call` of `need` tokens gets its room in the minute of `key`: it waits, is routed again as every
+    /// resend is, looks again, and is counted in the step that finds the room. When the budget of one call
+    /// ([`crate::wait::BUDGET`]) is used up, or a wait would pass it, the call is counted and goes as it is. One
+    /// that is stopped meanwhile, or whose account changed, was never sent and is not counted.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn room_in_the_minute(&self, grant: &Grant, asked: &str, target: &Target, key: &str, need: u64, per_minute: u64, steady: bool, call: &mut Call) -> Result<(), Refusal> {
+        let mut waited = Duration::ZERO;
+        let mut left = None;
+        loop {
+            let pace = self.holds.take(key, call.rid, need, per_minute, steady);
+            tracing::info!(account = %target.account, wait_ms = pace.wait.as_millis() as u64, left = ?pace.left, decided = pace.decided.as_str(), "a call's wait for room in the minute");
+            // What was left when the call came, and the reckoning that let it go.
+            if waited.is_zero() {
+                left = pace.left;
+            }
+            call.paced = Some(Paced { decided: pace.decided.as_str().into(), left });
+            if pace.wait.is_zero() {
+                return Ok(());
+            }
+            match self.sit_out_minute(pace.wait, &mut waited, per_minute, &target.provider, call) {
+                Sat::Out => {
+                    self.resolve_again(grant, asked, target)?;
+                }
+                Sat::Stopped => return Err(crate::wait::stopped()),
+                Sat::NoTime => {
+                    call.paced = Some(Paced { decided: Decided::Budget.as_str().into(), left });
+                    self.holds.spend(key, call.rid, need);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     /// What the account's first answer says of its tokens is kept for the next call's wait; a 429
     /// drops it, and doubts the account when its own count had let the call go.
     pub(crate) fn hear_account(&self, target: &Target, reply: &Reply, call: &Call) {

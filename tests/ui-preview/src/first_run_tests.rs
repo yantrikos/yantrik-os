@@ -65,7 +65,7 @@ fn featured() -> Vec<FirstRunProvider> {
         provider("this-computer", "On this computer", "private, slower", "already here (2.7 GB)", "this-computer", "", false),
         FirstRunProvider {
             recommended: "Recommended: free to start, and it does not train on what you send".into(),
-            ..provider("groq", "Groq", "free, fast open models", "needs a free Groq account; 1,000 requests and 200K tokens a day per model", "free", "gsk_…", true)
+            ..provider("groq", "Groq", "free, fast open models", "needs a free Groq account; 100 requests and 200K tokens a day per model", "free", "gsk_…", true)
         },
         provider("anthropic", "Claude", "online, careful with words", "needs an Anthropic account", "cloud", "sk-ant-…", true),
         provider("openai", "OpenAI", "online, a good all-rounder", "needs an OpenAI account", "cloud", "sk-…", true),

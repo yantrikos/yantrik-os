@@ -362,7 +362,7 @@ pub fn say(ui_weak: &slint::Weak<App>, asked: Option<&str>, role: &str, said: &s
             mind: Default::default(),
             model: Default::default(),
         });
-        ui.set_lens_chat_mode(true);
+        enter_chat(&ui, text);
     }
     model.push(MessageData {
         run: Default::default(),
@@ -373,6 +373,15 @@ pub fn say(ui_weak: &slint::Weak<App>, asked: Option<&str>, role: &str, said: &s
         mind: Default::default(),
         model: Default::default(),
     });
+}
+
+/// The chat is up with `text` in it, and the search field no longer holds those words: the reply box is made from that field, so
+/// the first question of an empty chat stood in it a second time, to be sent again with whatever was typed next.
+fn enter_chat(ui: &App, text: &str) {
+    if ui.get_lens_input_text().trim() == text.trim() {
+        ui.set_lens_input_text(SharedString::default());
+    }
+    ui.set_lens_chat_mode(true);
 }
 
 /// Put the person's own words in the conversation at once, and say which row they are. The line
@@ -390,7 +399,7 @@ pub fn person_said(ui_weak: &slint::Weak<App>, text: &str) -> Option<usize> {
         mind: Default::default(),
         model: Default::default(),
     });
-    ui.set_lens_chat_mode(true);
+    enter_chat(&ui, text);
     Some(model.row_count() - 1)
 }
 
@@ -474,9 +483,9 @@ fn open_bubbles(ui_weak: &slint::Weak<App>, asked: Option<&str>, speaker: &Speak
     // Readable from the companion worker thread, which cannot touch a Slint property and must
     // not put an unprompted message into a transcript that is mid-answer.
     crate::wire::notifications::note_answer_started();
-    if asked.is_some() {
+    if let Some(text) = asked {
         // Shown, not merely recorded.
-        ui.set_lens_chat_mode(true);
+        enter_chat(&ui, text);
     }
     Some(bubble)
 }

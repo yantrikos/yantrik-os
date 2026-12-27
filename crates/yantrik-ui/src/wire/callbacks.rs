@@ -235,7 +235,11 @@ fn unlocked(
         // boot (#415), this is where that happens on a machine that logs in by itself.
         crate::vault_unlock::note_session_password_seen();
         let (bridge, password) = (bridge.clone(), secret.to_string());
-        std::thread::spawn(move || crate::wire::login::adopt_session_password(&bridge, &password));
+        let opening = crate::vault_unlock::Opening::begin();
+        std::thread::spawn(move || {
+            crate::wire::login::adopt_session_password(&bridge, &password);
+            drop(opening);
+        });
     } else {
         offer_screen_secret_to_vault(bridge, secret);
     }
@@ -260,7 +264,9 @@ fn offer_screen_secret_to_vault(bridge: &std::sync::Arc<crate::bridge::Companion
 
     let bridge = bridge.clone();
     let secret = secret.to_string();
+    let opening = vault_unlock::Opening::begin();
     std::thread::spawn(move || {
+        let _opening = opening;
         // Open, never Adopt: unlocking a screen must not wrap an unprotected vault under what was
         // typed (on an account without a password, the PIN every mind can read).
         match bridge.vault(Op::Open(secret), std::time::Duration::from_secs(20)) {

@@ -29,6 +29,8 @@ pub struct Holds {
     /// What this gateway sent each `<account>/<model>` in the last minute: (when, estimated
     /// tokens, the call's key). Counts only, bounded; what [`crate::fit`] sets against a per-minute allowance.
     spent: Mutex<HashMap<String, VecDeque<(Duration, u64, u64)>>>,
+    /// Held while a call looks for room and is counted ([`Holds::take`]).
+    pub(crate) taking: Mutex<()>,
     /// What each `<account>/<model>` last said it has left of its minute ([`crate::pace`]).
     pub(crate) heard: crate::pace::Heard,
     /// What each account has been sent today, against its day limits ([`crate::budget`]).
@@ -45,6 +47,11 @@ pub struct Holds {
     pub learned: Arc<crate::learned::Learned>,
 }
 
+/// The tokens of `calls`. A provider's count is any number it likes, so the sum stops at the largest.
+fn total<'a>(calls: impl Iterator<Item = &'a (Duration, u64, u64)>) -> u64 {
+    calls.fold(0, |all, (_, t, _)| all.saturating_add(*t))
+}
+
 impl Default for Holds {
     fn default() -> Self {
         Holds::with_clock(Arc::new(crate::health::RealClock::new()))
@@ -57,7 +64,7 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default(), learned: Arc::default() }
+        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), taking: Mutex::new(()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default(), learned: Arc::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.
@@ -167,7 +174,7 @@ impl Holds {
     pub(crate) fn sent_after(&self, key: &str, began: Duration) -> u64 {
         let now = self.clock.now();
         let Ok(spent) = self.spent.lock() else { return 0 };
-        spent.get(key).map_or(0, |q| q.iter().filter(|(at, _, _)| *at > began && now.saturating_sub(*at) < MINUTE).map(|(_, t, _)| t).sum())
+        spent.get(key).map_or(0, |q| total(q.iter().filter(|(at, _, _)| *at > began && now.saturating_sub(*at) < MINUTE)))
     }
 
     /// The real prompt tokens of call `rid`, sent to `key`, in place of its own estimate: found by
@@ -183,7 +190,7 @@ impl Holds {
     pub fn used_last_minute(&self, key: &str) -> u64 {
         let now = self.clock.now();
         let Ok(spent) = self.spent.lock() else { return 0 };
-        spent.get(key).map_or(0, |q| q.iter().filter(|(at, _, _)| now.saturating_sub(*at) < MINUTE).map(|(_, t, _)| t).sum())
+        spent.get(key).map_or(0, |q| total(q.iter().filter(|(at, _, _)| now.saturating_sub(*at) < MINUTE)))
     }
 
     /// How long until a request of `need` tokens fits what `key` takes a minute (`per_minute`)
@@ -192,7 +199,7 @@ impl Holds {
         let now = self.clock.now();
         let Ok(spent) = self.spent.lock() else { return Duration::ZERO };
         let Some(q) = spent.get(key) else { return Duration::ZERO };
-        let mut used: u64 = q.iter().filter(|(at, _, _)| now.saturating_sub(*at) < MINUTE).map(|(_, t, _)| t).sum();
+        let mut used = total(q.iter().filter(|(at, _, _)| now.saturating_sub(*at) < MINUTE));
         for (at, t, _) in q.iter().filter(|(at, _, _)| now.saturating_sub(*at) < MINUTE) {
             if used.saturating_add(need) <= per_minute {
                 break;
