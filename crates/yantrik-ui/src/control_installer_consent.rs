@@ -27,10 +27,16 @@ pub struct InstallView {
     /// "931.5G, APPLE HDD HTS541010A9E662", when the installer listed it.
     pub disk_line: Option<String>,
     pub disk_holds_macos: bool,
+    /// Why nothing can be installed now (`control_installer::not_now`): it runs, or it has ended well.
+    pub not_now: Option<String>,
 }
 
 /// The approval card's sentence for installer_install.
 pub fn install_card(v: &InstallView) -> String {
+    // First: a card that read "ERASE /dev/sda" over an install that is not going to happen would be approved for nothing (#2022).
+    if let Some(why) = &v.not_now {
+        return format!("Refused: install — {why}");
+    }
     if v.into_partition {
         if v.target.trim().is_empty() {
             return "Refused: install beside what is on a disk — nothing is chosen to install into".into();
@@ -103,6 +109,7 @@ pub fn install_view(ui: &App) -> InstallView {
         disk_holds_macos: listed.as_ref().is_some_and(|d| d.holds_macos)
             || installer_rules::disk_in_list(&disk, &ui.get_onboard_macos_disks()),
         disk,
+        not_now: crate::control_installer::not_now(ui.get_onboard_installing(), ui.get_onboard_phase()).map(String::from),
     }
 }
 
@@ -134,8 +141,8 @@ pub fn add_erase_macos(surface: ControlSurface, ui: &App) -> ControlSurface {
         }),
         move |args| {
             let ui = weak.upgrade().ok_or_else(|| "the shell is gone".to_string())?;
-            if ui.get_onboard_installing() {
-                return Err("an install is running; the form cannot be changed".into());
+            if let Some(why) = crate::control_installer::not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                return Err(format!("{why}; the form cannot be changed"));
             }
             let want = args["disk"].as_str().unwrap_or("").trim().trim_start_matches("/dev/").to_string();
             if !want.is_empty() {
@@ -215,6 +222,16 @@ mod tests {
         assert_eq!(install_card(&erase("sda", Some("931.5G, APPLE HDD"), true)), "ERASE /dev/sda, which holds macOS; macOS and everything else on it is lost");
         assert_eq!(install_card(&erase("sdb", Some("1.8T, USB · T7"), false)), "ERASE /dev/sdb (1.8T, USB · T7); everything on it is lost");
         assert_eq!(install_card(&erase("", None, false)), "Refused: erase a whole disk — no disk is chosen to erase");
+        // While it runs, or once it is installed, the card says so first, whatever the form still holds (#2022).
+        let over = |mut v: InstallView, why: &str| {
+            v.not_now = Some(why.into());
+            install_card(&v)
+        };
+        assert_eq!(over(erase("sda", Some("931.5G, APPLE HDD"), true), "an install is already running"), "Refused: install — an install is already running");
+        assert_eq!(
+            over(beside("sda4", Some(card)), "Yantrik is installed on this computer; it only has to restart"),
+            "Refused: install — Yantrik is installed on this computer; it only has to restart"
+        );
         // Every sentence about a beside install says nothing else changes; every erase says ERASE.
         for v in [beside("sda4", Some(card)), beside("sda@1-2", None), beside("nvme0n1p5", None)] {
             assert!(install_card(&v).ends_with("nothing else changes") && !install_card(&v).contains("ERASE"), "{v:?}");

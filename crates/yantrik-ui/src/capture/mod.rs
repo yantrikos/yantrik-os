@@ -81,7 +81,7 @@ pub fn locked_now() -> bool {
     let Some(weak) = ui() else { return true };
     let (tx, rx) = std::sync::mpsc::channel();
     let asked = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
-        let _ = tx.send(crate::control::locked_screen(ui.get_current_screen()));
+        let _ = tx.send(crate::control::locked_screen(ui.get_current_screen()) || crate::session_lock::lock_asked_or_up());
     });
     if asked.is_err() {
         return true;

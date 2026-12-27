@@ -84,13 +84,12 @@ pub fn make_text_checked(dir: &Path, name: &str, text: &str, home: &Path) -> Res
     }
 }
 
-/// What a folder holds, for `files_go`'s answer: how many entries, the first few names (folders end
-/// in `/`), and how many more. Dot-files are left out as Files leaves them out. For a mind
+/// What a folder holds: how many entries, the first `most` names (folders end in `/`), and how many
+/// more. Dot-files are left out as Files leaves them out. For a mind
 /// (`for_mind`) the protected files and places it never reads are left out too, and `hidden` counts
 /// them: a name says where a secret is kept (#1247, review M3); the person's own listing keeps
 /// them. Does file I/O: call it off the UI thread. A missing folder is an error that names the call that makes it.
-pub fn listing(path: &str, for_mind: bool) -> Result<Value, String> {
-    const FIRST: usize = 12;
+pub fn listing(path: &str, for_mind: bool, most: usize) -> Result<Value, String> {
     let full = crate::filebrowser::expand_home(path);
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let read = match std::fs::read_dir(&full) {
@@ -120,8 +119,8 @@ pub fn listing(path: &str, for_mind: bool) -> Result<Value, String> {
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     let entries = names.len();
-    let more = entries.saturating_sub(FIRST);
-    names.truncate(FIRST);
+    let more = entries.saturating_sub(most);
+    names.truncate(most);
     Ok(json!({ "path": full.display().to_string(), "exists": true, "entries": entries, "first": names, "more": more, "hidden": hidden }))
 }
 
@@ -542,16 +541,18 @@ mod nested_tests {
             std::fs::write(dir.join(name), "FAKE-SECRET-DO-NOT-PRINT").unwrap();
         }
         let path = dir.display().to_string();
-        let mind = listing(&path, true).unwrap();
+        let mind = listing(&path, true, 60).unwrap();
         let shown = mind["first"].to_string();
         assert!(shown.contains("notes.md") && shown.contains("keynote.txt"), "{shown}");
         for name in ["tokens.json", "server.pem", "id_ed25519", "client_secret_1.json"] {
             assert!(!shown.contains(name), "{name}: {shown}");
         }
         assert_eq!((mind["entries"].as_u64(), mind["hidden"].as_u64()), (Some(2), Some(5)));
-        let person = listing(&path, false).unwrap();
+        let person = listing(&path, false, 60).unwrap();
         assert!(person["first"].to_string().contains("tokens.json"));
         assert_eq!(person["hidden"], 0);
+        let few = listing(&path, false, 3).unwrap();
+        assert_eq!((few["first"].as_array().map(Vec::len), few["more"].as_u64(), few["entries"].as_u64()), (Some(3), Some(4), Some(7)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
