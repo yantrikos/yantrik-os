@@ -185,6 +185,7 @@ mod harness_request;
 mod harness_install;
 // Which mind answers for a person who has not chosen one: Yantrik Mind on a new machine, and what they have for everyone else.
 mod default_mind;
+mod default_mind_now;
 mod default_mind_settle;
 #[cfg(test)]
 mod default_mind_screen_tests;

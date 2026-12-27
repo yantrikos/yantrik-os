@@ -1,0 +1,113 @@
+//! What the default Mind does on this machine after its setup: look at whether it can answer
+//! ([`settle`], which only reads what the machine says and writes what
+//! [`crate::default_mind_settle::decide`] decided) and be given the person's model ([`wire_with_retry`],
+//! [`wire_again`]). The rule is `default_mind`'s and `default_mind_settle`'s.
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::default_mind::{home, keep_record, load_record, proven_marker, read_record, record_path, which, MIND};
+
+/// How long the Mind's wiring is tried, and how often: the front may attach before the engine has
+/// opened the memory socket the provider is posted to.
+const WIRING_FOR: Duration = Duration::from_secs(30);
+const WIRING_EVERY: Duration = Duration::from_secs(3);
+
+/// The Mind's model step, tried again for [`WIRING_FOR`] when it fails: [`crate::wire::harness_provider::wire_installed`]
+/// at an install, where the engine may not have opened its socket yet.
+pub fn wire_with_retry() -> Result<crate::provider_handoff::Wired, String> {
+    crate::default_mind_settle::keep_trying(WIRING_FOR, WIRING_EVERY, || crate::wire::harness_provider::wire_installed(MIND), std::thread::sleep)
+}
+
+/// At a start of the shell: a default Mind the desktop set up that is not on the person's model yet
+/// (the engine was not up at its install, or the shell ended before) is given it, as at an install.
+/// Only one that has no provider (`needs_model`) is written to, and one the person gave its own models
+/// or a provider of their own is left alone; an attached Mind that has a provider is not "not ready",
+/// it is done. Quiet when there is nothing to do; the next start tries again.
+pub(crate) fn wire_again(home: &Path) {
+    let record = load_record(&record_path(home));
+    if record.default != MIND
+        || !proven_marker(home, MIND).exists()
+        || crate::provider_handoff::uses_gateway(home, MIND)
+        || crate::provider_handoff::uses_own_models(home, MIND)
+    {
+        return;
+    }
+    let tried = crate::default_mind_settle::keep_trying(
+        WIRING_FOR,
+        WIRING_EVERY,
+        || match crate::wire::harness_provider::wire_installed(MIND) {
+            Ok(crate::provider_handoff::Wired::AsksFirst) => Err("the Mind has not said that it needs a model".to_string()),
+            Ok(wired) => Ok(wired),
+            Err(e) => Err(e),
+        },
+        std::thread::sleep,
+    );
+    match tried {
+        Ok(wired) => tracing::info!(?wired, "the default mind was given the person's model at the start"),
+        Err(e) => tracing::info!(error = %e, "the default mind was not given a model at the start; the next start tries again"),
+    }
+}
+
+/// One look at a time: it reads the record and writes it back.
+static SETTLING: Mutex<()> = Mutex::new(());
+
+/// Look at whether the default Mind can answer, say on its row why not, and let it take over when it
+/// can ([`crate::default_mind_settle::decide`]; this reads what the machine says and writes what it
+/// decided). Asked when the shell starts, when the accounts have been read, after the sharing step of
+/// the first run, after a change of sharing or of the picked model, and after the Mind's setup. It
+/// can wait on files and the gateway's routing, so never on the UI thread: [`settle_soon`].
+pub fn settle() {
+    use crate::default_mind_settle::{decide, File, Route, Say, Seen};
+    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+    let home = home();
+    let path = record_path(&home);
+    let file = match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::Missing,
+        _ => match read_record(&path) {
+            Some(_) => File::Read,
+            None => File::Unreadable,
+        },
+    };
+    let mut record = load_record(&path);
+    let routed = crate::gateway::route_for(MIND, yantrik_gateway::PICKED);
+    let route = match &routed {
+        // The shell starts locked and the accounts are read after the unlock: until then a refusal
+        // says nothing of the model. Private mode pauses every call, whichever model it is.
+        _ if !crate::ai_accounts::read() => Route::NotKnown,
+        Err(r) if r.code == "private_mode" => Route::NotKnown,
+        Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },
+        Ok(_) => Route::Takes,
+    };
+    let takes_tools = routed.as_ref().ok().and_then(|r| crate::ai_accounts::catalogue().find(&r.asked).map(|m| m.caps.tools));
+    let seen = Seen {
+        default_is_mind: which() == MIND,
+        installed: proven_marker(&home, MIND).exists(),
+        file,
+        decided_mind: record.default == MIND,
+        answered: record.answered,
+        picked: !crate::picker::choices::load(&crate::picker::choices::path()).model.is_empty(),
+        wired: crate::provider_handoff::uses_gateway(&home, MIND),
+        route,
+        takes_tools,
+    };
+    let verdict = decide(&seen);
+    match &verdict.say {
+        Say::Keep => {}
+        Say::Nothing => crate::harness_install::unsay(MIND),
+        Say::Why(why) => crate::harness_install::say(MIND, why),
+    }
+    if record.answered != verdict.answered {
+        record.answered = verdict.answered;
+        keep_record(&path, &record);
+        tracing::info!(answered = verdict.answered, "the default mind");
+    }
+}
+
+/// [`settle`], on a thread of its own.
+pub fn settle_soon() {
+    if let Err(e) = std::thread::Builder::new().name("settle-mind".into()).spawn(settle) {
+        tracing::warn!(error = %e, "no thread to look at the default mind");
+    }
+}
