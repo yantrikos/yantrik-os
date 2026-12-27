@@ -62,6 +62,12 @@ pub fn mint(id: &str) -> String {
     Sha256::digest(format!("{secret}:take-back:{id}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A fresh, unguessable id for one correction (#2031); `None` when there is no source of randomness.
+pub fn fresh_id() -> Option<String> {
+    let bytes = random();
+    (bytes.len() == 64).then(|| bytes[..32].to_string())
+}
+
 /// Whether `key` is the key this app made for `id`.
 pub fn opens(id: &str, key: &str) -> bool {
     let want = mint(id);

@@ -32,6 +32,9 @@ struct Store {
     /// Methods whose call panics, as a parser bug would.
     panics: Vec<String>,
     asked: Vec<(String, Value)>,
+    /// What runs once after the nth call of a method from now, outside the store's lock: somebody else's change landing in the
+    /// middle of a job.
+    after: Vec<(String, usize, Box<dyn FnOnce(&FakeCalendar) + Send>)>,
 }
 
 /// The fake service. Cloning shares it.
@@ -76,6 +79,21 @@ impl FakeCalendar {
             creator: creator.map(str::to_string),
             reminder_minutes: DEFAULT_REMINDER_MINUTES,
         });
+    }
+
+    /// Somebody else changes a stored event in place: the person in another window, a sync, another program.
+    pub fn edit(&self, id: &str, change: impl FnOnce(&mut CalendarEvent)) {
+        let mut store = self.store();
+        store.writes += 1;
+        if let Some(event) = store.events.iter_mut().find(|e| e.id == id) {
+            change(event);
+        }
+    }
+
+    /// `act` runs once, right after the `nth` (1 is the next) call of `method` has been answered: a change of somebody else's that
+    /// lands between two steps of one job.
+    pub fn after(&self, method: &str, nth: usize, act: impl FnOnce(&FakeCalendar) + Send + 'static) {
+        self.store().after.push((method.into(), nth, Box::new(act)));
     }
 
     /// The service stops listening (or comes back).
@@ -197,10 +215,24 @@ impl FakeCalendar {
             drop(store);
             panic!("the fake calendar service was told to panic on {method_name}");
         }
-        if let Some(failure) = store.failing.get_mut(method_name).and_then(VecDeque::pop_front) {
-            return Err(failure);
+        let answer = match store.failing.get_mut(method_name).and_then(VecDeque::pop_front) {
+            Some(failure) => Err(failure),
+            None => FakeCalendar::answer(&mut store, method_name, params),
+        };
+        let mut due = Vec::new();
+        for (_, left, _) in store.after.iter_mut().filter(|(m, _, _)| m == method_name) {
+            *left = left.saturating_sub(1);
         }
-        FakeCalendar::answer(&mut store, method_name, params)
+        let mut waiting = Vec::new();
+        for (method, left, act) in std::mem::take(&mut store.after) {
+            if method == method_name && left == 0 { due.push(act) } else { waiting.push((method, left, act)) }
+        }
+        store.after = waiting;
+        drop(store);
+        for act in due {
+            act(self);
+        }
+        answer
     }
 }
 
@@ -245,6 +277,7 @@ pub fn machine(store: &FakeCalendar, clock: &Arc<FakeClock>) -> Machine {
         who: Arc::new(FakeWho),
         clock: clock.clone(),
         week_start: WeekStart::Sunday,
+        own: Arc::new(crate::own_record::OwnRecord::in_memory()),
     }
 }
 

@@ -104,6 +104,57 @@ pub(crate) fn caller_has_read_private() -> bool {
     }
 }
 
+/// For a correction (#2031, condition 5): has the caller's conversation read anything private besides what the thing's own app
+/// left (`make_list::OWN_APP`)? The marks stay in the scope; only here are those not counted. A caller the
+/// shell does not follow as the Lens keeps the whole rule of [`caller_has_read_private`].
+pub(crate) fn caller_has_read_beyond_own() -> bool {
+    match callers_conversation() {
+        Ok(Caller::Lens(harness)) => yantrik_ipc_transport::make_list::reads_beyond_own(&taint_scope::current(&harness).read),
+        _ => crate::conversation_allow::caller_turn_has_read_private(),
+    }
+}
+
+/// The taint scope of the caller's chat now: only for a believed `<harness>:main` token, the person's chat with that mind. `None`
+/// for any other caller, and then nothing is "made in this chat" (#2031).
+pub(crate) fn callers_scope_id() -> Option<String> {
+    match callers_conversation() {
+        Ok(Caller::Lens(harness)) => Some(taint_scope::current(&harness).id),
+        _ => None,
+    }
+}
+
+/// The taint scope the chat of `maker` (as an app records a maker: `agent <mind>:<conversation>`) is in now, for a make the app has just
+/// told the shell about (#2031). Only the person's chat with the mind (`<mind>:main`) has one, and only while a turn the person opened
+/// is still open for it (`make_list::scope_to_record`); any other maker, and any other time, has none.
+pub(crate) fn scope_of_maker(maker: &str) -> Option<String> {
+    match yantrik_ipc_transport::identity::Identity::parse(maker) {
+        yantrik_ipc_transport::identity::Identity::Agent(id) => {
+            let agent = AgentId(id);
+            if agent.conversation() != AgentId::MAIN {
+                return None;
+            }
+            yantrik_ipc_transport::make_list::scope_to_record(crate::turn_now::persons_turn_open_for(&agent.0), || Some(taint_scope::current(agent.harness()).id))
+        }
+        yantrik_ipc_transport::identity::Identity::Program(_) => None,
+    }
+}
+
+/// Where each thing an agent made was made, by its taint scope, kept beside the scopes (`own_chats.json`).
+fn made_in_chats() -> std::sync::MutexGuard<'static, yantrik_ipc_transport::own_chats::OwnChats> {
+    static CHATS: std::sync::OnceLock<std::sync::Mutex<yantrik_ipc_transport::own_chats::OwnChats>> = std::sync::OnceLock::new();
+    CHATS.get_or_init(|| std::sync::Mutex::new(yantrik_ipc_transport::own_chats::OwnChats::kept_in(taint_scope::beside("own-chats.json")))).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The make of `id` was recorded (the receipt) while its maker's chat was in `scope`.
+pub(crate) fn remember_made(id: &str, scope: &str) {
+    made_in_chats().remember(id, scope);
+}
+
+/// The scope `id` was made in, if the shell recorded it.
+pub(crate) fn made_in(id: &str) -> Option<String> {
+    made_in_chats().scope_of(id).map(str::to_string)
+}
+
 /// The caller's conversation, from what the desktop itself can establish; an error when a token
 /// is presented and not believed.
 fn callers_conversation() -> Result<Caller, String> {
@@ -140,6 +191,17 @@ mod tests {
         assert_eq!(attributed(Some(&AgentId::new("hermes", AgentId::GATEWAY))), Caller::Own(AN_AGENTS_OWN));
     }
 
+    /// #2031: a make is recorded with the scope of the person's chat with its maker, and with no other: a sub-agent, a gateway, a
+    /// program and a maker spelled any other way have none, so what they made is never corrected unasked.
+    #[test]
+    fn only_the_persons_chat_with_a_mind_is_a_scope_a_make_is_recorded_in() {
+        for maker in ["agent pi:c-7f3a91", "agent hermes:gateway", "agent deepseek:c-role1", "forge.py", "", "agent pi", "pi:main", "agent pi:main x"] {
+            assert_eq!(scope_of_maker(maker), None, "{maker:?}");
+        }
+        // The person's own chat, with no turn of the person's open for that mind: nothing is recorded either.
+        assert_eq!(scope_of_maker("agent no-turn-is-open-here:main"), None);
+    }
+
     /// A caller with no token is a gateway's bridge, shared by the Lens and the gateway's cron
     /// jobs, background tasks and other chats. The desktop cannot say which of them is calling,
     /// so it never follows the Lens: the person's + does not clear it (fail closed).
@@ -162,8 +224,9 @@ mod tests {
         }
         assert_eq!(code.matches(".risk(\"safe\")").count(), 2);
         assert!(!code.contains("begin_by_person"), "nothing on the surface begins a scope");
-        // One rule makes a caller the Lens's; the two actions and the approval's taint check read it.
-        assert_eq!(code.matches("Caller::Lens(").count(), 4, "one rule, three readers");
+        // One rule makes a caller the Lens's; the two actions and the approval's taint check read it, and so do the two readers a
+        // correction needs (#2031): the taint besides its own marks, and the scope of the chat it is in.
+        assert_eq!(code.matches("Caller::Lens(").count(), 6, "one rule, five readers");
         assert!(code.contains("Ok(Caller::Lens(harness)) => !taint_scope::current(&harness).read.is_empty()"), "the approval check only reads the record");
         assert!(code.contains("fn caller_has_read_private"), "named, so a fifth reader is a decision");
         assert!(!code.contains("caller_identity::resolve"), "a process walk names the mind, not the session");
