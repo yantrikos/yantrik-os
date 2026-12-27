@@ -46,3 +46,4 @@ Shopping list…5 | open notes app => shell.open_app {"name":"notes"} | says Not
 Shopping list…5 | open the notes app => shell.open_app {"name":"notes"} | says Notes is open.
 Shopping list…5 | turn up the volume => shell.set_volume {"level":65} | says Volume 65. | undo shell.set_volume {"level":55}
 Shopping list…3 | turn the volume down to 20 => shell.set_volume {"level":20} | says Volume 20. | undo shell.set_volume {"level":55}
+Shopping list…5 | turn the volume up to 80 => shell.set_volume {"level":80} | says Volume 80. | undo shell.set_volume {"level":55}
