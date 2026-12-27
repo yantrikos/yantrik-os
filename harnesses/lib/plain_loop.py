@@ -165,6 +165,14 @@ class ProviderError(Exception):
     """The API refused or could not be reached. The message is already redacted."""
 
 
+class HiddenTool(ProviderError):
+    """The provider refused a call of a tool that was not on the list it was sent: `group` brings it. `said` was shown before that."""
+
+    def __init__(self, sentence: str, group: str, said: str = "") -> None:
+        super().__init__(sentence)
+        self.group, self.said = group, said
+
+
 class TooLong(ProviderError):
     """The model holds less than it was sent."""
 
@@ -431,6 +439,10 @@ class PlainLoop(Handler):
 
     def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
         """Before the first step, with the tool schemas."""
+
+    def _hidden(self, sentence: str) -> str:
+        """The group of tools to ask for, when this refusal is of a tool that was kept off the list."""
+        return ""
 
     def pick(self, step: int, schemas: List[Dict[str, Any]]) -> Tuple[Optional[Any],
                                                                        List[Dict[str, Any]],
@@ -874,6 +886,8 @@ class PlainLoop(Handler):
             sentence = self._http_sentence(exc)
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
+            if exc.code == 400 and self._hidden(sentence):
+                raise HiddenTool(sentence, self._hidden(sentence)) from None
             if exc.code in (400, 422) and not self._plain and (
                     self._forget_thoughts(self.history) or self.thinks_at_most or self._act_now):
                 if turn.cancelled.is_set():
@@ -936,6 +950,8 @@ class PlainLoop(Handler):
                 if event.get("error"):
                     err = event["error"]
                     message = err.get("message") if isinstance(err, dict) else str(err)
+                    if self._hidden(str(message)):
+                        raise HiddenTool(str(message)[:300], self._hidden(str(message)), content)
                     raise ProviderError(redact("%s reported: %s" % (self.config.host, message),
                                                self.config.secrets))
                 if isinstance(event.get("usage"), dict):

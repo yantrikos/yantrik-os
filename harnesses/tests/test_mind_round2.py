@@ -1115,7 +1115,7 @@ class NoReadsWhereNoneCanBeMarked(Rig):
 
     def names(self, conversation):
         mind = self.front()
-        mind.answer(self.turn(conversation=conversation)[0])
+        mind.answer(self.turn("how do you know that?", conversation=conversation)[0])
         return {n for n in self.tool_names(self.provider.requests[-1]) if n.startswith("memory_")}
 
     def test_the_main_chat_is_offered_all_five(self):
@@ -1408,7 +1408,7 @@ class Wiring(Rig):
             self.ask(mind, "c-1", "token-one-1234", c1)
         self.assertEqual(len(bridges), 2, "one bridge a chat")
         self.assertEqual([b.env for b in bridges],
-                         [{yantrik_mind.AGENT_TOKEN_ENV: "token-one-1234"}, {yantrik_mind.AGENT_TOKEN_ENV: "token-two-5678"}])
+                         [{yantrik_mind.AGENT_TOKEN_ENV: t, "YOS_MCP_BRIEF": "1"} for t in ("token-one-1234", "token-two-5678")])
         self.assertEqual(doors, [(c1, "token-one-1234"), (c2, "token-two-5678"), (c1, "token-one-1234")],
                          "a memory connection a turn, with that chat's credential and token")
         mind.close()
@@ -1424,7 +1424,7 @@ class Wiring(Rig):
         mind = self.handler()
         with mock.patch.object(yantrik_mind, "McpTools", Bridge):
             self.ask(mind, "main", AGENT_TOKEN, CREDENTIAL)
-        self.assertEqual(seen, [{yantrik_mind.AGENT_TOKEN_ENV: AGENT_TOKEN}])
+        self.assertEqual(seen, [{yantrik_mind.AGENT_TOKEN_ENV: AGENT_TOKEN, "YOS_MCP_BRIEF": "1"}], "in few words, as Pi has them")
         mind.close()
 
     def test_the_mark_is_made_with_the_chats_token_by_the_real_handler(self):
