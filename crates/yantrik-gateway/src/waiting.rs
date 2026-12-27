@@ -33,11 +33,14 @@ pub const SHOWN_FROM: Duration = Duration::from_secs(3);
 /// The longest a provider's name is shown.
 const NAME_LONGEST: usize = 40;
 
+/// One wait: its guard's id, when it ends, whose account, why.
+type Row = (u64, Duration, String, Why);
+
 /// The waits of open turns, by harness, each with the moment it ends and an id for its guard.
 #[derive(Default)]
 pub(crate) struct Waits {
     next: AtomicU64,
-    by_harness: Mutex<HashMap<String, Vec<(u64, Duration, String, Why)>>>,
+    by_harness: Mutex<HashMap<String, Vec<Row>>>,
 }
 
 /// Ends the wait it was made for when it drops, however the wait ends.
