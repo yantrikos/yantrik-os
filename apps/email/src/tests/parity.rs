@@ -275,7 +275,9 @@ fn the_summary_says_what_it_always_said() {
 
     act(&app, "compose", json!({ "to": "", "subject": "Hi", "body": "Hello" })).unwrap();
     assert_eq!(summary(&app), "Email — composing to (nobody yet)");
-    app.run(crate::command::Command::Edited { text: crate::state::Draft::default(), query: String::new() });
+    // Emptied on the screen, as a person does it. Emptied in the model alone, the window's late report of the text it still shows
+    // put the draft back now and then (CI, 27 December).
+    super::compose::type_into_composer(&app, &crate::state::Draft::default());
     act(&app, "compose", json!({ "to": "ananya@example.com", "subject": "Hi", "body": "Hello" })).unwrap();
     assert_eq!(summary(&app), "Email — composing to ananya@example.com");
 }

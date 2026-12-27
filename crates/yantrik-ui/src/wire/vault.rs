@@ -30,6 +30,7 @@ use crate::{App, VaultUnlockRequest};
 const VAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn wire(ui: &App, ctx: &AppContext) {
+    take_down_when_open(ui);
     wire_submit(ui, ctx);
     wire_dismiss(ui);
     wire_settings_button(ui);
@@ -62,6 +63,20 @@ fn wire_settings_button(ui: &App) {
     });
 }
 
+/// The vault can be opened by the screen's password too: the card that asked for it goes then as well.
+fn take_down_when_open(ui: &App) {
+    let weak = ui.as_weak();
+    yantrik_foundation::vault::opening::on_open(move || {
+        vault_unlock::dismiss_when_open();
+        let weak = weak.clone();
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+            if let Some(ui) = weak.upgrade() {
+                render(&ui);
+            }
+        });
+    });
+}
+
 /// A person typed a passphrase. This is the only function in the shell that receives one from
 /// outside a verified login.
 fn wire_submit(ui: &App, ctx: &AppContext) {
@@ -70,8 +85,13 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 
     ui.on_vault_unlock_submit(move |typed| {
         let passphrase = typed.to_string();
+        let card = vault_unlock::pending().map(|p| p.raise);
         if passphrase.is_empty() {
-            vault_unlock::set_prompt_error("Type the passphrase, then press Enter.");
+            // A second Enter while the first password is tried.
+            if vault_unlock::being_opened() {
+                return;
+            }
+            vault_unlock::set_prompt_error(card, "Type the passphrase, then press Enter.");
             if let Some(ui) = ui_weak.upgrade() {
                 render(&ui);
             }
@@ -80,10 +100,21 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 
         let bridge = bridge.clone();
         let weak = ui_weak.clone();
+        let opening = vault_unlock::Opening::begin();
+        // What was wrong with the last one is not said of this one.
+        vault_unlock::set_prompt_error(card, "");
+        if let Some(ui) = ui_weak.upgrade() {
+            render(&ui);
+        }
         // On a thread, because the derivation is deliberately slow and the desktop must not
         // freeze while a person's password is being turned into a key.
         std::thread::spawn(move || {
+            let secret = passphrase.clone();
             let result = bridge.vault(Op::Adopt(passphrase), VAULT_TIMEOUT);
+            if result.as_ref().is_ok_and(|r| r.outcome.as_ref().is_some_and(Outcome::opened)) {
+                crate::held_question::never_the_password(&secret);
+            }
+            drop(secret);
             // `passphrase` was moved into the call and the reply carries nothing derived from it.
             // Everything below this line is a fixed sentence.
             let message = match &result {
@@ -106,9 +137,10 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
             };
 
             match message {
-                None => vault_unlock::dismiss(),
-                Some(text) => vault_unlock::set_prompt_error(text),
+                None => vault_unlock::dismiss_answered(card),
+                Some(text) => vault_unlock::set_prompt_error(card, text),
             }
+            drop(opening);
 
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
@@ -117,6 +149,14 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
             });
         });
     });
+}
+
+/// The person put the card away with a press, so the next words are for the chat, if it is open. Never after a password, right
+/// or not, nor when the card went by itself: whoever types it a second time would do so in a box that shows it.
+fn cursor_to_the_chat(ui: &App) {
+    if !vault_unlock::screen_locked() && vault_unlock::pending().is_none() {
+        ui.set_chat_cursor_asked(ui.get_chat_cursor_asked().wrapping_add(1));
+    }
 }
 
 /// "Not now". Takes the card down and changes nothing.
@@ -128,8 +168,12 @@ fn wire_dismiss(ui: &App) {
     let ui_weak = ui.as_weak();
     ui.on_vault_unlock_dismiss(move || {
         vault_unlock::dismiss();
+        if crate::held_question::let_go() {
+            crate::streaming::say(&ui_weak, None, "desktop", crate::held_question::NOT_SENT);
+        }
         if let Some(ui) = ui_weak.upgrade() {
             render(&ui);
+            cursor_to_the_chat(&ui);
         }
         tracing::info!("The vault unlock prompt was dismissed; the vault stays as it was");
     });
@@ -179,6 +223,9 @@ fn poll_for_requests(ui: &App, ctx: &AppContext) {
         if let Some((reason, first_time)) = yantrik_companion::tools::vault::take_unlock_request() {
             vault_unlock::raise(reason, first_time);
         }
+        if let Some(line) = crate::held_question::take_unsaid() {
+            crate::streaming::say(&ui_weak, None, "desktop", line);
+        }
         render(&ui);
     });
 
@@ -188,7 +235,7 @@ fn poll_for_requests(ui: &App, ctx: &AppContext) {
 }
 
 /// Put the prompt's current state on the window, or take it off — and keep Settings honest.
-fn render(ui: &App) {
+pub(super) fn render(ui: &App) {
     // The Settings row reads from the same cached status `describe shell` does, so the panel and
     // the control surface cannot tell a person two different things about their own machine.
     let status = vault_unlock::cached_status();
@@ -201,6 +248,9 @@ fn render(ui: &App) {
             reason: prompt.reason.into(),
             error: prompt.error.into(),
             first_time: prompt.first_time,
+            person_asked: prompt.person_asked,
+            raise: prompt.raise,
+            busy: vault_unlock::being_opened(),
         },
         // An empty reason is what the card checks; there is no separate "visible" flag to get out
         // of step with it.
@@ -208,6 +258,9 @@ fn render(ui: &App) {
             reason: String::new().into(),
             error: String::new().into(),
             first_time: false,
+            person_asked: false,
+            raise: 0,
+            busy: false,
         },
     };
     ui.set_vault_unlock(request);
