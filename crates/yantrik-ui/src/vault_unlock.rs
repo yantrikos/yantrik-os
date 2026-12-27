@@ -560,10 +560,11 @@ pub fn dismiss_answered(raise: Option<i32>) {
     }
 }
 
-/// Leave the prompt up and say what was wrong with the last answer.
-pub fn set_prompt_error(message: impl Into<String>) {
+/// Leave the card up and say what was wrong with the answer typed into it: `raise` is that card's, and another one that came up
+/// since says nothing.
+pub fn set_prompt_error(raise: Option<i32>, message: impl Into<String>) {
     if let Ok(mut guard) = PROMPT.lock() {
-        if let Some(prompt) = guard.as_mut() {
+        if let Some(prompt) = guard.as_mut().filter(|p| Some(p.raise) == raise) {
             prompt.error = message.into();
         }
     }
@@ -953,7 +954,7 @@ mod vault_unlock_tests {
         seen.push(format!("{:?}", cached_status()));
 
         raise("a mind asked for a credential", false);
-        set_prompt_error(Outcome::Wrong.message());
+        set_prompt_error(pending().map(|p| p.raise), Outcome::Wrong.message());
         seen.push(format!("{:?}", pending()));
         dismiss();
 

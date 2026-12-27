@@ -85,12 +85,13 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 
     ui.on_vault_unlock_submit(move |typed| {
         let passphrase = typed.to_string();
+        let card = vault_unlock::pending().map(|p| p.raise);
         if passphrase.is_empty() {
             // A second Enter while the first password is tried.
             if vault_unlock::being_opened() {
                 return;
             }
-            vault_unlock::set_prompt_error("Type the passphrase, then press Enter.");
+            vault_unlock::set_prompt_error(card, "Type the passphrase, then press Enter.");
             if let Some(ui) = ui_weak.upgrade() {
                 render(&ui);
             }
@@ -99,10 +100,9 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 
         let bridge = bridge.clone();
         let weak = ui_weak.clone();
-        let card = vault_unlock::pending().map(|p| p.raise);
         let opening = vault_unlock::Opening::begin();
         // What was wrong with the last one is not said of this one.
-        vault_unlock::set_prompt_error("");
+        vault_unlock::set_prompt_error(card, "");
         if let Some(ui) = ui_weak.upgrade() {
             render(&ui);
         }
@@ -138,7 +138,7 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
 
             match message {
                 None => vault_unlock::dismiss_answered(card),
-                Some(text) => vault_unlock::set_prompt_error(text),
+                Some(text) => vault_unlock::set_prompt_error(card, text),
             }
             drop(opening);
 

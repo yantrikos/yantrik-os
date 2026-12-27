@@ -2342,7 +2342,10 @@ export component IntentLens inherits Rectangle {
                     if root.messages.length == 0 && !root.deciding : ChatEmpty {
                         mind-name: root.mind-name;
                         first-run: root.first-run;
-                        starter(words) => { composer.fill(words); composer.focus-input(); }
+                        starter(words) => {
+                            composer.fill(words);
+                            if (root.password-asked) { root.password-wanted(); } else { composer.focus-input(); }
+                        }
                         task(words) => {
                             transcript.jump();
                             root.first-task(words);

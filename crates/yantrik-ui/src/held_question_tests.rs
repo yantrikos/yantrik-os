@@ -90,8 +90,12 @@ fn while_the_card_asks_for_a_password_no_box_takes_keys() {
     let by_itself: Vec<&str> = lens.lines().map(str::trim).filter(|l| l.contains("composer.focus-input();") && l.contains("if (")).collect();
     assert_eq!(
         by_itself,
-        ["if (self.lens-open && !root.yields) { composer.focus-input(); }", "if (root.password-asked) { root.password-wanted(); } else if (!root.yields) { composer.focus-input(); }"],
-        "the others are a person's press on \"type instead\" and on a starter"
+        [
+            "if (self.lens-open && !root.yields) { composer.focus-input(); }",
+            "if (root.password-asked) { root.password-wanted(); } else if (!root.yields) { composer.focus-input(); }",
+            "if (root.password-asked) { root.password-wanted(); } else { composer.focus-input(); }",
+        ],
+        "the third is a person's press on a starter, and the one with no condition on \"type instead\""
     );
     assert_eq!(lens.matches("composer.focus-input();").count(), 4);
     assert!(lens.contains("if (root.is-open && !root.chat-mode && !root.yields) {"), "nor the search field");
@@ -193,10 +197,10 @@ fn the_guards_lock_ends_a_question_from_before_it_and_not_one_from_after() {
     take_unsaid();
 }
 
-/// Two tries in flight: the second right answer took down whatever card was up by then.
+/// Two tries in flight: the second answer took down, or put its words on, whatever card was up by then.
 #[test]
-fn an_answer_takes_down_only_the_card_it_was_typed_into() {
-    use crate::vault_unlock::{dismiss, dismiss_answered, pending, raise};
+fn an_answer_is_only_for_the_card_it_was_typed_into() {
+    use crate::vault_unlock::{dismiss, dismiss_answered, pending, raise, set_prompt_error};
     let _serial = crate::vault_unlock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     dismiss();
     raise("one", false);
@@ -205,6 +209,9 @@ fn an_answer_takes_down_only_the_card_it_was_typed_into() {
     assert!(pending().is_none());
     raise("two", false);
     dismiss_answered(first);
-    assert_eq!(pending().map(|p| p.reason), Some("two".to_string()));
+    set_prompt_error(first, "That did not open it.");
+    assert_eq!(pending().map(|p| (p.reason, p.error)), Some(("two".to_string(), String::new())));
+    set_prompt_error(pending().map(|p| p.raise), "That did not open it.");
+    assert!(pending().is_some_and(|p| !p.error.is_empty()));
     dismiss();
 }

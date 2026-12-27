@@ -161,6 +161,8 @@ impl Desk {
 /// The field of the card, and the box of the chat.
 const FIELD: (f32, f32) = (700.0, 117.0);
 const BOX: (f32, f32) = (450.0, 540.0);
+/// "Plan something", which an empty chat offers.
+const STARTER: (f32, f32) = (400.0, 316.0);
 
 #[test]
 fn a_password_never_lands_in_the_box_that_shows_it() {
@@ -183,6 +185,16 @@ fn a_password_never_lands_in_the_box_that_shows_it() {
     desk.click(BOX.0, BOX.1);
     desk.typed("secret\n");
     desk.holds("secret|", "a press on the closed box");
+
+    desk.fresh();
+    desk.set("lens-open", Value::Bool(true));
+    desk.card("locked", true);
+    desk.click(STARTER.0, STARTER.1);
+    assert_ne!(desk.text("words"), "", "the starter was pressed");
+    desk.typed("secret
+");
+    assert!(!desk.text("words").contains("secret"));
+    assert_eq!((desk.text("sent"), desk.text("tried")), (String::new(), "secret|".into()), "a starter pressed while the card is up");
 
     desk.fresh();
     desk.card("locked", true);
