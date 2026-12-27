@@ -27,7 +27,6 @@ pub(crate) fn ai_page(screen: i32, category: i32, visible: f32, viewport: f32, y
 pub(crate) fn section(ui: &App, screen: i32) -> serde_json::Value {
     let mut section = serde_json::json!({
         "category": ui.get_settings_category(),
-        "guide": crate::setting_places::catalogue(ui),
         "query": ui.get_settings_query().to_string(),
         "dark": ui.get_settings_dark_mode(),
         "accent": ui.get_settings_accent_color().to_string(),
@@ -41,6 +40,9 @@ pub(crate) fn section(ui: &App, screen: i32) -> serde_json::Value {
         "mail_sense": crate::control_mail_sense::status(),
         "web_search": crate::wire::web_search::describe(),
     });
+    if screen == SETTINGS_SCREEN {
+        section["guide"] = crate::setting_places::catalogue(ui);
+    }
     if let Some(page) = ai_page(
         screen,
         ui.get_settings_category(),

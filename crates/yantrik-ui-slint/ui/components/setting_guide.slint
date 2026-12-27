@@ -10,6 +10,8 @@ export struct PlaceLayout {
 export global SettingGuide {
     in-out property <PlaceLayout> layout;
     in-out property <bool> measured-on-page: false;
+    // At most one successful program request between real input events.
+    in-out property <bool> mind-pointed: false;
     in-out property <int> revision;
     in-out property <int> ticket;
     in-out property <int> target;
@@ -32,12 +34,20 @@ export global SettingGuide {
         revision += 1;
         stop();
     }
+    public function unlight() {
+        phase = 0;
+        if (instruction == "") { target = 0; }
+    }
+    public function moved() {
+        revision += 1;
+        unlight();
+    }
     public function measured(boxes: PlaceLayout) {
         measured-on-page = true;
         if (layout != boxes) {
             layout = boxes;
             revision += 1;
-            if (phase == 3) { stop(); }
+            if (phase == 3) { unlight(); }
         }
     }
 }

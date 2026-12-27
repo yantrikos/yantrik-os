@@ -18,36 +18,25 @@ static PLACES: [Place; 3] = [
     Place {
         id: "shell.set_wallpaper",
         target: 1,
-        words: &[
-            "wallpaper",
-            "desktop wallpaper",
-            "background",
-            "desktop background",
-            "wallpaper picker",
-            "background picture",
-        ],
-        instruction: "In Appearance, pick a wallpaper or use Custom for your own picture.",
+        words: crate::config_store::WALLPAPER_WORDS,
+        instruction: "In Settings, under Appearance, pick a wallpaper or use Custom for your own picture.",
     },
     Place {
         id: "shell.set_dark_style.dark",
         target: 2,
-        words: &["dark", "dark mode", "dark appearance", "dark theme"],
-        instruction: "Choose Dark in Appearance to switch to dark mode.",
+        words: crate::config_store::DARK_WORDS,
+        instruction: "In Settings, under Appearance, choose Dark to switch to dark mode.",
     },
     Place {
         id: "shell.set_dark_style.light",
         target: 3,
-        words: &["light", "light mode", "light appearance", "light theme"],
-        instruction: "Choose Light in Appearance to switch to light mode.",
+        words: crate::config_store::LIGHT_WORDS,
+        instruction: "In Settings, under Appearance, choose Light to switch to light mode.",
     },
 ];
 
 fn by_id(id: &str) -> Option<&'static Place> {
     PLACES.iter().find(|p| p.id == id)
-}
-
-pub fn appearance_word(words: &str) -> bool {
-    PLACES.iter().any(|p| p.words.contains(&words))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,9 +103,13 @@ fn question(text: &str) -> Option<Found> {
     ] {
         rest = group.iter().find_map(|word| rest.strip_prefix(word)).unwrap_or(rest);
     }
+    // These are useful catalogue aliases but not enough evidence of intent.
+    if matches!(rest, "light" | "dark" | "background") {
+        return None;
+    }
     match lookup(rest) {
-        Found::None => None,
-        found => Some(found),
+        found @ (Found::One(_) | Found::Pair) => Some(found),
+        _ => None,
     }
 }
 
@@ -134,7 +127,7 @@ fn allowed(ui: &App) -> bool {
     !ui.get_guide_blocked() && !crate::session_lock::lock_asked_or_up() && !crate::private_mode::is_on()
 }
 
-fn rect(ui: &App, p: &Place) -> Option<Value> {
+fn rect(ui: &App, p: &Place) -> Option<PlaceBox> {
     if !ui.global::<SettingGuide>().get_measured_on_page() {
         return None;
     }
@@ -145,18 +138,13 @@ fn rect(ui: &App, p: &Place) -> Option<Value> {
         3 => layout.light,
         _ => return None,
     };
-    visible(&hit, &layout.port, ui.get_guide_clear() && allowed(ui))
-        .then(|| json!({"x": hit.x, "y": hit.y, "width": hit.w, "height": hit.h}))
+    visible(&hit, &layout.port, ui.get_guide_clear() && allowed(ui)).then_some(hit)
 }
 
+// The shell alone needs the rectangle, window and revision to place the ring.
 fn place(ui: &App, p: &Place) -> Value {
-    let mut item = json!({"id": p.id, "words": p.words, "page": "Appearance", "help": p.instruction});
-    if let Some(bounds) = rect(ui, p) {
-        item["rect"] = bounds;
-        item["window"] = json!("shell");
-        item["revision"] = json!(ui.global::<SettingGuide>().get_revision());
-    }
-    item
+    json!({"id":p.id, "words":p.words, "page":"Appearance", "help":p.instruction,
+           "visible": rect(ui, p).is_some()})
 }
 
 pub fn catalogue(ui: &App) -> Value {
@@ -181,7 +169,7 @@ fn point(ui: &App, p: &Place, navigate: bool) {
         if let Some(ui) = weak.upgrade() {
             let g = ui.global::<SettingGuide>();
             if g.get_ticket() == ticket {
-                g.invoke_stop();
+                g.invoke_unlight();
             }
         }
     });
@@ -210,8 +198,16 @@ fn show_where(ui: &App, args: &Value) -> Result<Value, String> {
     if !id.is_empty() {
         let p = by_id(id).ok_or("Unknown Settings place id.")?;
         let item = place(ui, p);
-        let shown = item.get("rect").is_some() && ui.global::<SettingGuide>().get_target() == 0;
+        let guide = ui.global::<SettingGuide>();
+        // Keep this list explicit. Future sharing, mode or permission controls
+        // must never become pointable just by joining the search catalogue.
+        let ordinary = matches!(
+            p.id,
+            "shell.set_wallpaper" | "shell.set_dark_style.dark" | "shell.set_dark_style.light"
+        );
+        let shown = ordinary && item["visible"] == true && guide.get_target() == 0 && !guide.get_mind_pointed();
         if shown {
+            guide.set_mind_pointed(true);
             point(ui, p, false);
         }
         return Ok(json!({"place": item, "pointing": shown}));
@@ -241,10 +237,8 @@ pub fn take(weak: &slint::Weak<App>, words: &str) -> Option<&'static str> {
             }
             p.instruction
         }
-        Found::Pair => "In Appearance, do you mean Dark or Light?",
-        Found::Page(i) => crate::config_store::setting_hint(i),
-        Found::Pages(a, b) => page_choices(a, b),
-        Found::None => return None,
+        Found::Pair => "In Settings, under Appearance, do you mean Dark or Light?",
+        _ => return None,
     })
 }
 
@@ -266,9 +260,19 @@ pub fn window_event(ui: &App, event: &WindowEvent) {
             }
         }
         WindowEvent::MouseInput { state, .. } => input(ui, *state),
-        WindowEvent::KeyboardInput { event, .. } => input(ui, event.state),
-        WindowEvent::Touch(_) => input(ui, ElementState::Pressed),
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::MouseWheel { .. } => guide.invoke_invalidate(),
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } if !event.repeat => input(ui, event.state),
+        WindowEvent::Touch(t) if t.phase == slint::winit_030::winit::event::TouchPhase::Started => {
+            input(ui, ElementState::Pressed)
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => guide.invoke_moved(),
+        WindowEvent::MouseWheel { .. } => {
+            guide.set_mind_pointed(false);
+            guide.invoke_moved();
+        }
         _ => {}
     }
 }
@@ -278,13 +282,8 @@ fn input(ui: &App, state: ElementState) {
         return;
     }
     let guide = ui.global::<SettingGuide>();
-    if guide.get_instruction().is_empty() {
-        if guide.get_target() != 0 {
-            guide.invoke_stop();
-        }
-    } else {
-        guide.set_phase(0);
-    }
+    guide.set_mind_pointed(false);
+    guide.invoke_unlight();
 }
 
 pub fn wire(ui: &App) {

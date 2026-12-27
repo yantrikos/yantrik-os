@@ -154,6 +154,11 @@ pub fn save(path: impl AsRef<Path>, yaml: &str) -> Result<(), String> {
         .save(yaml)
 }
 
+// Search and the shell guide share these names. This module also builds without the UI.
+pub const WALLPAPER_WORDS: &[&str] = &["wallpaper", "desktop wallpaper", "background", "desktop background", "wallpaper picker", "background picture"];
+pub const DARK_WORDS: &[&str] = &["dark", "dark mode", "dark appearance", "dark theme"];
+pub const LIGHT_WORDS: &[&str] = &["light", "light mode", "light appearance", "light theme"];
+
 const INDEX: [&str; 9] = [
     "appearance theme dark light accent color colour wallpaper background display",
     "ai intelligence provider model api endpoint routing budget usage privacy local cloud",
@@ -197,7 +202,7 @@ pub fn setting_hint(id: i32) -> &'static str {
 /// Search the controls a person is looking for, not only category names.
 pub fn search_categories(query: &str) -> Vec<i32> {
     let query = query.to_lowercase();
-    if crate::setting_places::appearance_word(query.trim()) {
+    if [WALLPAPER_WORDS, DARK_WORDS, LIGHT_WORDS].iter().any(|words| words.contains(&query.trim())) {
         return vec![0];
     }
     let words: Vec<_> = query.split_whitespace().collect();

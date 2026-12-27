@@ -202,11 +202,7 @@ pub fn take(
     // The person's own words stay as they were said, for the conversation.
     let Some(read_as) = lane::reads(origin, text) else { return false };
     if let Some(line) = crate::setting_places::take(ui_weak, &read_as) {
-        // A known setting gets a fixed instruction, never the transcript as a voice reply.
-        streaming::offer(ui_weak, Some(text), line, "");
-        if matches!(origin, Origin::Pressed(_)) {
-            aloud(&heard::Said::Setting(line));
-        }
+        show_setting(ui_weak, text, line, origin);
         return true;
     }
     if !lane::could_be(&read_as, Local::now().naive_local()) {
@@ -361,6 +357,16 @@ fn aloud(said: &heard::Said<'_>) {
     }
     if let Some(words) = heard::aloud(said, screen) {
         crate::wire::onboarding::speak(words);
+    }
+}
+
+/// A local answer has no worker to append the question. Keep its original
+/// words for "Ask the Mind instead" and speak only the fixed instruction.
+fn show_setting(ui_weak: &slint::Weak<App>, text: &str, line: &'static str, origin: Origin) {
+    let _ = streaming::person_said(ui_weak, text);
+    show_line(ui_weak, line, Vec::new(), false, Some(text.to_string()), None);
+    if matches!(origin, Origin::Pressed(_)) {
+        aloud(&heard::Said::Setting(line));
     }
 }
 

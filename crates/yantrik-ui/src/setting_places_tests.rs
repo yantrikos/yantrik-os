@@ -82,7 +82,7 @@ fn guide_walk() {
     assert_eq!(ui.get_current_screen(), 1);
     let list = show_where(&ui, &json!({})).unwrap();
     assert_eq!(list["places"].as_array().unwrap().len(), PLACES.len());
-    assert!(list["places"][0].get("rect").is_none());
+    assert_eq!(list["places"][0]["visible"], false);
     for (words, status) in [
         ("wallpaper", "matched"),
         ("appearance", "ambiguous"),
@@ -111,9 +111,10 @@ fn guide_walk() {
         .any(|p| p.r > 240 && p.g > 200 && p.g < 230 && p.b > 140 && p.b < 180);
     assert!(lit, "the ring must be beside the measured hit {hit:?}");
     let details = show_where(&ui, &json!({"words":"background"})).unwrap();
-    assert_eq!(details["place"]["window"], "shell");
-    assert_eq!(details["place"]["revision"], guide.get_revision());
-    assert_eq!(details["place"]["rect"]["width"], json!(hit.w));
+    assert_eq!(details["place"]["visible"], true);
+    for key in ["rect", "window", "revision"] {
+        assert!(details["place"].get(key).is_none());
+    }
     assert_eq!(show_where(&ui, &json!({"id":PLACES[1].id})).unwrap()["pointing"], false);
     assert_eq!(
         show_where(&ui, &request).unwrap()["pointing"],
@@ -125,6 +126,7 @@ fn guide_walk() {
         dpi::PhysicalPosition,
         event::{DeviceId, MouseButton},
     };
+    draw(6600);
     window_event(
         &ui,
         &WindowEvent::MouseInput {
@@ -136,6 +138,7 @@ fn guide_walk() {
     assert_eq!(guide.get_phase(), 0);
     guide.invoke_answer(true);
     settle();
+    draw(2000);
     assert!(guide.get_asking());
     assert_eq!(ui.get_wallpaper_path(), before);
     guide.invoke_answer(false);
@@ -149,6 +152,13 @@ fn guide_walk() {
     window_event(&ui, &WindowEvent::Moved(PhysicalPosition::new(54, 23)));
     assert_eq!(guide.get_target(), 0);
     assert_ne!(guide.get_revision(), revision);
+    assert_eq!(show_where(&ui, &request).unwrap()["pointing"], false);
+    input(&ui, ElementState::Pressed);
+    assert_eq!(show_where(&ui, &request).unwrap()["pointing"], true);
+    draw(8001);
+    assert_eq!(guide.get_target(), 0);
+    assert_eq!(show_where(&ui, &request).unwrap()["pointing"], false);
+    input(&ui, ElementState::Pressed);
 
     assert_eq!(show_where(&ui, &request).unwrap()["pointing"], true);
     input(&ui, ElementState::Released);
@@ -168,6 +178,9 @@ fn guide_walk() {
         assert!(rect(&ui, p).is_some(), "{:?}", guide.get_layout());
         assert_eq!(guide.get_phase(), 3);
         draw(8001);
+        assert_eq!(guide.get_phase(), 0);
+        assert_eq!(guide.get_instruction().as_str(), p.instruction);
+        guide.invoke_answer(false);
         assert_eq!(guide.get_target(), 0);
     }
     for blocked in 0..9 {
@@ -256,7 +269,7 @@ fn every_published_word_names_its_control_and_a_search_page() {
 #[test]
 fn two_choices_and_missing_places_never_point() {
     assert_eq!(question("Where do I change my appearance?"), Some(Found::Pair));
-    assert!(matches!(question("Where can I change Wi-Fi?"), Some(Found::Page(3))));
+    assert_eq!(lookup("wi-fi"), Found::Page(3));
     for s in [
         "change wallpaper",
         "where do I change wallpaper and delete files?",
@@ -267,12 +280,41 @@ fn two_choices_and_missing_places_never_point() {
     ] {
         assert_eq!(question(s), None, "{s}");
     }
-    assert_eq!(question("Where can I change notifications?"), Some(Found::Pages(5, 6)));
-    assert_eq!(question("Where do I change the accent color?"), Some(Found::Page(0)));
+    assert_eq!(lookup("notifications"), Found::Pages(5, 6));
+    assert_eq!(lookup("accent color"), Found::Page(0));
     assert_eq!(question("Where do I work?"), None);
     assert_eq!(question("Where do I start?"), None);
     assert_eq!(lookup("unknown"), Found::None);
     assert!(by_id("shell.delete").is_none());
+}
+
+#[test]
+fn the_sidebar_is_not_a_reason_to_answer_a_person() {
+    for s in [
+        "where can I find my email",
+        "where can I find my inbox",
+        "where can I find my drafts",
+        "where do I set reminders",
+        "where do I change my address",
+        "where can I sign in",
+        "where can I find my desktop",
+        "where can I find my windows",
+        "where can I turn on the light",
+        "where do I turn on dark",
+        "where can I change the background",
+        "where can I find my flight",
+        "where do I change it",
+        "where can I change the wallpaper in Teams",
+        "where can I change the wallpaper on my phone",
+        "where can I change notifications",
+        "where do I change the accent color",
+        "where can I change Wi-Fi?",
+    ] {
+        assert_eq!(question(s), None, "{s}");
+    }
+    for p in &PLACES {
+        assert!(p.instruction.starts_with("In Settings, under Appearance,"));
+    }
 }
 
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> crate::PlaceBox {
@@ -319,5 +361,10 @@ fn the_question_cannot_call_a_mind_or_apply_a_change() {
     let at = lane.find("setting_places::take(").unwrap();
     assert!(lane.find("lane::may_ask(").unwrap() < at);
     assert!(lane.find("lane::reads(").unwrap() < at);
-    assert!(at < lane.find("lane::could_be(").unwrap());
+    let end = lane.find("lane::could_be(").unwrap();
+    assert!(at < end);
+    assert!(lane[at..end].contains("show_setting(ui_weak, text, line, origin)"));
+    let show = lane.split_once("fn show_setting(").unwrap().1.split_once("\n}").unwrap().0;
+    assert_eq!(show.matches("streaming::person_said(").count(), 1);
+    assert!(show.contains("show_line(ui_weak, line, Vec::new(), false, Some(text.to_string()), None)"));
 }
