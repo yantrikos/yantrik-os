@@ -28,5 +28,11 @@ def only_looks(command: object) -> bool:
     command = _HARMLESS.sub(" ", command)
     if _DOES_MORE.search(command) or _ELSEWHERE.search(command):
         return False
-    first = [re.sub(r"^(?:do|then)\s+", "", part.strip()).split(None, 1)[0] for part in re.split(r"[;&|\n]+", command) if part.strip()]
-    return any(w in _LOOKS for w in first) and all(w in _LOOKS or w in _BESIDE for w in first)
+    looks, parts = False, re.split(r"([;&|\n]+)", command)
+    for before, part in zip([""] + parts[1::2], parts[::2]):
+        words = re.sub(r"^\s*(?:do|then)\s", "", part).split(None, 1)
+        if words and words[0] not in _LOOKS and words[0] not in _BESIDE:
+            return False
+        if words and words[0] in _LOOKS and before.strip() != "|":       # `grep ... | head` looks at nothing itself
+            looks = True
+    return looks

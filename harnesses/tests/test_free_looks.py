@@ -43,7 +43,8 @@ class OnlyLooks(unittest.TestCase):
         for command in (LS, "ls -la ~/a && find ~/a -type f | head -50",
                         "cd ~/a && ls -la && echo '--- draft.txt ---' && cat draft.txt && file photo.ppm && head -c 200 photo.ppm | xxd | head -5",
                         'cd ~/a && ls -la && for f in a.txt b.txt; do echo "== $f =="; head -c 300 "$f"; echo; done && file photo.ppm',
-                        "ls ~/a 2>/dev/null || true", "cat notes.txt 2>&1", "\nls\n", "find . -name '*.txt'", "ls -la /home/maya/a | grep draft"):
+                        "ls ~/a 2>/dev/null || true", "cat notes.txt 2>&1", "\nls\n", "find . -name '*.txt'", "ls -la /home/maya/a | grep draft",
+                        "du -sh ~/a | tail -1; ls ~/a", "grep x a || cat a"):
             self.assertTrue(free_looks.only_looks(command), command)
 
     def test_what_does_anything_else_runs_as_it_always_did(self):
@@ -51,7 +52,8 @@ class OnlyLooks(unittest.TestCase):
                         "cat `x`", "python3 a.py", "ls | xargs rm", "sudo ls /root", "cd ~/a", "echo hi", "", "   ", None, 7, ["ls"],
                         "grep -r plumber ~", "cat <(rm a)", "ls & rm a", "head a | tee b", "sort -o a a", "ls -la; do rm a",
                         # and what the free ways cannot show
-                        "cat /proc/meminfo", "ls /etc", "ls ~ /etc", "tail '/var/log/syslog'", "du -sh ~", "file a", "wc -l a"):
+                        "cat /proc/meminfo", "ls /etc", "ls ~ /etc", "tail '/var/log/syslog'", "du -sh ~", "file a", "wc -l a",
+                        "grep -r plumber ~/Documents | head -20", "du -sh ~/* | sort -h | tail -5", "wc -l *.txt |tail -1"):
             self.assertFalse(free_looks.only_looks(command), command)
 
 
