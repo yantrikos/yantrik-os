@@ -559,7 +559,7 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
             }
             return resolved(Do::Brightness, fit, world);
         }
-        Do::Desktop => done(vec![step("shell", "show_desktop", json!({}))], "Your windows are put away, in the dock.", vec![]),
+        Do::Desktop => done(vec![step("shell", "show_desktop", json!({}))], "This is your desktop. Open windows are in the dock.", vec![]),
         Do::VolumeMax => {
             let mut steps = Vec::new();
             let mut undo = Vec::new();

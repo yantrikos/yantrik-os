@@ -21,7 +21,7 @@ fn nothing_here_moves_an_event_or_raises_a_card() {
     assert!(!code.contains("fn may_move_events"), "the switch stays at the crate's default, off");
     assert!(!code.contains("update_event"));
     for gone in ["close_window", "focus_window", "minimise_window", "maximise_window", "files_find", "files_new_folder"] {
-        assert!(!code.contains(gone), "{gone}: no window, no file in this step");
+        assert!(!code.contains(gone), "{gone}: windows are only ever put away (show_desktop), and no file is made");
     }
     for forbidden in ["approval", "grant", "must_be_the_shell", "set_ceiling", "tool_permission"] {
         assert!(!code.contains(forbidden), "{forbidden}");

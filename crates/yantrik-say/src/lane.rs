@@ -111,7 +111,7 @@ const CLOSES: [&str; 11] = [
 const FAREWELL: &str = "help assist do for you need want would like me to with today now right i can d";
 /// One thing under its names: a command that has a word of a group names the thing when the message has any word of it.
 const SAME: [&str; 3] = [
-    "volume sound sounds loud louder quiet quieter mute muted unmute noise",
+    "volume sound sounds loud louder quiet quieter mute muted unmute noise tv speaker speakers music",
     "brightness bright brighter dim dims dimmed dimmer screen light lights lighter dark darker theme mode",
     "disturb dnd notification notifications quiet silence silent",
 ];
@@ -565,7 +565,7 @@ pub enum Road {
 }
 
 /// The road for a step, or [`Road::None`]. The list is the whole of what the lane may do: an action
-/// the crate gains later has no road until it is added here on purpose. No window, no file, no move
+/// the crate gains later has no road until it is added here on purpose. Windows only ever put away, no file, no move
 /// of an event (#1931).
 pub fn route(step: &Step) -> Road {
     match (step.app, step.action) {
