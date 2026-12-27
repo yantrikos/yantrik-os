@@ -148,6 +148,9 @@ pub fn install(manifest: &Manifest) -> Result<String, String> {
         Some(Box::new(move || {
             if crate::provider_handoff::adapter_for(&manifest.id).is_some() {
                 crate::wire::harness_provider::wire_after_install(&manifest.id);
+                // The default Mind takes over the conversation only once it is wired and the gateway
+                // would take its call: seen here, after `installed` was written and the model wired.
+                crate::default_mind::settle();
                 if crate::provider_handoff::uses_gateway(&crate::wire::harness_provider::home_dir(), &manifest.id) {
                     return;
                 }
@@ -233,14 +236,22 @@ pub fn system_unit_command(verb: &str, id: &str) -> String {
     format!("sudo -n /opt/yantrik/bin/yantrik-update harness {verb} {}", shell_quote(id))
 }
 
-/// What choosing a mind does to Yantrik Mind's service (#1759). The image carries the Mind but does
-/// not start it: choosing it starts it, and choosing another mind stops it. `None` when the choice
-/// does not change whether the Mind is the chosen one.
-pub fn mind_unit_change(previous: &str, now: &str) -> Option<&'static str> {
+/// What choosing a mind does to Yantrik Mind's service (#1759, #2039). The image carries the Mind but
+/// does not start it: choosing it starts it, and choosing another mind stops it, whether it ran
+/// because it was chosen or because it is the default. `previous` is the saved choice, empty for a
+/// person who never chose, and `default` the mind that answers for such a person
+/// (`default_mind::which`); both are as they were before this choice was saved.
+///
+/// "start" when the Mind is chosen and was not by choice before (idempotent, whatever ran); "stop"
+/// when it ran, by choice or by default, and what answers now is another mind. `None` otherwise.
+pub fn mind_unit_change(previous: &str, default: &str, now: &str) -> Option<&'static str> {
     const MIND: &str = crate::memory_grants::FIRST_PARTY_MIND;
-    match (previous == MIND, now == MIND) {
-        (false, true) => Some("start"),
-        (true, false) => Some("stop"),
+    let was_chosen = previous == MIND;
+    let ran = crate::wire::settings::preference(previous, default) == MIND;
+    let runs = crate::wire::settings::preference(now, default) == MIND;
+    match (was_chosen, ran, runs) {
+        (false, _, true) => Some("start"),
+        (_, true, false) => Some("stop"),
         _ => None,
     }
 }
@@ -554,12 +565,27 @@ mod tests {
 
     #[test]
     fn choosing_the_mind_starts_it_and_choosing_another_stops_it() {
-        assert_eq!(mind_unit_change("", "mind"), Some("start"));
-        assert_eq!(mind_unit_change("hermes", "mind"), Some("start"));
-        assert_eq!(mind_unit_change("mind", "hermes"), Some("stop"));
-        assert_eq!(mind_unit_change("mind", ""), Some("stop"));
-        assert_eq!(mind_unit_change("hermes", "companion"), None, "no Mind either side: its service is not touched");
-        assert_eq!(mind_unit_change("mind", "mind"), None);
+        // (previous choice, default, now) -> what is done to the Mind's service.
+        let table = [
+            ("", "hermes", "mind", Some("start")),
+            ("hermes", "hermes", "mind", Some("start")),
+            ("mind", "hermes", "hermes", Some("stop")),
+            ("mind", "hermes", "", Some("stop")),
+            ("hermes", "hermes", "companion", None),
+            ("mind", "hermes", "mind", None),
+            // #2039 point 3: the default Mind runs without ever being chosen.
+            ("", "mind", "hermes", Some("stop")),
+            ("", "mind", "companion", Some("stop")),
+            ("", "mind", "pi", Some("stop")),
+            ("", "mind", "mind", Some("start")),
+            ("pi", "mind", "mind", Some("start")),
+            ("mind", "mind", "hermes", Some("stop")),
+            ("mind", "mind", "", None),
+            ("hermes", "mind", "", Some("start")),
+        ];
+        for (previous, default, now, want) in table {
+            assert_eq!(mind_unit_change(previous, default, now), want, "{previous:?} -> {now:?}, default {default:?}");
+        }
         assert_eq!(system_unit_command("start", "mind"), "sudo -n /opt/yantrik/bin/yantrik-update harness start 'mind'");
     }
 

@@ -339,6 +339,9 @@ pub fn preference<'a>(chosen: &'a str, default: &'a str) -> &'a str {
 /// nothing about this field having changed on disk.
 pub fn set_preferred_mind(id: &str) {
     let previous = chosen_mind();
+    // The default as it was before this choice: a Mind that ran as the default is stopped by choosing
+    // another, though `previous` is empty then.
+    let default = crate::default_mind::which();
     if let Some(shared) = LIVE.get() {
         if let Ok(mut settings) = shared.lock() {
             if settings.preferred_mind == id {
@@ -357,7 +360,7 @@ pub fn set_preferred_mind(id: &str) {
     }
     // The image carries Yantrik Mind but never starts it (#1759): choosing it starts its service,
     // and choosing another mind stops it.
-    if let Some(verb) = crate::harness_install::mind_unit_change(&previous, id) {
+    if let Some(verb) = crate::harness_install::mind_unit_change(&previous, default, id) {
         crate::harness_install::apply_mind_unit_change(verb);
     }
 }

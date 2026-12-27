@@ -392,7 +392,11 @@ fn manifest(id: &str) -> Result<Manifest, String> {
 /// an agent can ask for, and the grading on the action is what decides whether the person is
 /// asked first.
 pub fn install(id: &str) -> Result<String, String> {
-    crate::harness_install::install(&manifest(id)?)
+    let manifest = manifest(id)?;
+    // Install on the Mind's own row while it is the default keeps that decision first, as the
+    // desktop's own start does: its `installed` mark, written by this install, is not another story.
+    crate::default_mind::keep_decision(id);
+    crate::harness_install::install(&manifest)
 }
 
 pub fn start(id: &str) -> Result<String, String> {

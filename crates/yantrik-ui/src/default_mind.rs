@@ -107,10 +107,12 @@ pub struct Facts {
     /// The person chose a mind at some time (`preferred_mind` is not empty).
     pub chose_a_mind: bool,
     /// Hermes is, or was, set up or begun here: its `installed` mark, `~/.hermes` (or the copy the
-    /// move to the mind account leaves), or a try of the desktop's own.
+    /// move to the mind account leaves), the marker of that move (which stands when the home shows no
+    /// trace), or a try of the desktop's own.
     pub hermes_begun: bool,
-    /// Another mind is set up here (Yantrik Mind's, Pi's, DeepSeek's or OpenClaw's `installed` mark),
-    /// which somebody did by hand or from Settings → Minds.
+    /// Another mind is set up here (Pi's, DeepSeek's or OpenClaw's `installed` mark), which somebody
+    /// did by hand or from Settings → Minds. Yantrik Mind's own mark is not one: it is what the
+    /// default, or Install on its own row, leaves, and it never makes Hermes the default.
     pub other_mind_set_up: bool,
 }
 
@@ -132,7 +134,7 @@ pub fn default_for(facts: &Facts) -> &'static str {
 }
 
 /// The facts on this machine, for the person whose home is `home`.
-pub fn facts(home: &Path, mind_on_image: bool, chosen: &str) -> Facts {
+pub fn facts(home: &Path, mind_on_image: bool, chosen: &str, hermes_moved: bool) -> Facts {
     let record = load_record(&record_path(home));
     let decided_mind = record.default == MIND;
     let state = home.join(".local/state/yantrik/harnesses");
@@ -144,14 +146,15 @@ pub fn facts(home: &Path, mind_on_image: bool, chosen: &str) -> Facts {
         hermes_begun: proven_marker(home, HERMES).exists()
             || home.join(".hermes").exists()
             || home.join(".hermes.yantrik-moved").exists()
+            || hermes_moved
             || (record.tries > 0 && !decided_mind),
-        other_mind_set_up: ["pi", "deepseek", "openclaw", MIND].iter().any(|id| state.join(id).join("installed").exists()),
+        other_mind_set_up: ["pi", "deepseek", "openclaw"].iter().any(|id| state.join(id).join("installed").exists()),
     }
 }
 
 /// The default mind of the person whose home is `home`.
 pub fn which_in(home: &Path, mind_on_image: bool) -> &'static str {
-    default_for(&facts(home, mind_on_image, &crate::wire::settings::chosen_mind()))
+    default_for(&facts(home, mind_on_image, &crate::wire::settings::chosen_mind(), crate::provider_handoff::hermes_moved()))
 }
 
 /// The default mind of this machine.
@@ -163,14 +166,47 @@ pub fn which() -> &'static str {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Record {
-    /// Installs started by the desktop itself, never by a button.
+    /// Installs started by the desktop itself, never by a button: Hermes's. For the Mind it stands at
+    /// [`MOST_TRIES`] whatever was tried ([`Record::count`]), so that an older shell, which reads only
+    /// this field, finds nothing left to start after a rollback.
     pub tries: u32,
+    /// The Mind's own tries, in a field an older shell does not read.
+    pub mind_tries: u32,
+    /// The Mind is wired to the person's model and the gateway would take its call
+    /// ([`why_not_answering`]): only then does it take over the conversation, and `yantrik-update`
+    /// keeps a default Mind running only then.
+    pub answered: bool,
     /// "It is ready" has been said.
     pub announced: bool,
     /// The default mind the desktop started setting up (`mind`), kept so that the Mind's own marks,
     /// written by that setup, do not change who the default is. Empty: nothing was started, or
     /// Hermes was, before this field existed.
     pub default: String,
+}
+
+impl Record {
+    /// The tries made at the default `which`.
+    pub fn tries_of(&self, which: &str) -> u32 {
+        if which == MIND {
+            self.mind_tries
+        } else {
+            self.tries
+        }
+    }
+
+    /// One more try at `which`, and the decision kept with it for the Mind: its own marks, written by
+    /// the setup that follows, must not read as another mind set up by somebody.
+    fn count(&mut self, which: &str) {
+        if which == MIND {
+            self.mind_tries += 1;
+            self.default = MIND.to_string();
+            // What an older shell reads: no try left, so a rollback starts nothing, least of all
+            // three gigabytes of Hermes.
+            self.tries = self.tries.max(MOST_TRIES);
+        } else {
+            self.tries += 1;
+        }
+    }
 }
 
 /// Why the first run asked, which decides what may start.
@@ -188,6 +224,8 @@ pub enum Outcome {
     Started,
     /// Installed and proven already; nothing to do.
     Proven,
+    /// The desktop is locked: nothing was tried or counted, and it is asked again.
+    Locked,
     /// The first run has not yet put [`BEFORE_NEXT`] on a screen: nothing was tried or counted.
     NotShown,
     /// Started before (the first run), or tried as often as it may be (a restart).
@@ -212,6 +250,8 @@ pub trait Machine {
     /// started that is still going.
     fn installing(&self) -> bool;
     fn online(&self) -> bool;
+    /// The desktop is locked (the Mind attaches to an unlocked one).
+    fn locked(&self) -> bool;
     /// The default's `before_next` sentence has been put on the first run's screen in this shell.
     fn sentence_shown(&self) -> bool;
     fn install(&self) -> Result<(), String>;
@@ -230,12 +270,24 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
         return Outcome::Proven;
     }
     let mut record = machine.record();
+    let tries = record.tries_of(which);
     let may = match when {
-        When::FirstRun => record.tries == 0,
-        When::Restart => record.tries > 0 && record.tries < MOST_TRIES,
+        When::FirstRun => tries == 0,
+        When::Restart => tries > 0 && tries < MOST_TRIES,
     };
     if !may {
+        // A Mind that was never tried and has no model to use: the row says so, whatever the reason
+        // the first run ended without one ("Not now"). Said again at every start, nothing is counted.
+        if which == MIND && tries == 0 && !machine.picked() && !machine.installing() {
+            machine.refuse(says.no_model);
+            return Outcome::NoModel;
+        }
         return Outcome::NotAgain;
+    }
+    // A locked desktop cannot attach the Mind, and a setup that fails on that has used the last try:
+    // nothing is started, or counted, until it is unlocked.
+    if which == MIND && machine.locked() {
+        return Outcome::Locked;
     }
     // A download the person was not told about is not started: the first run's start waits for the
     // sentence (a restart carries on one that was started after it).
@@ -252,12 +304,7 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
     }
     // Counted before anything runs, so a shell that dies in the next second does not get a
     // fresh try out of it at the next boot.
-    record.tries += 1;
-    // The decision is kept with the try: the Mind's own marks, written by the setup that follows,
-    // must not read as another mind set up by somebody.
-    if which == MIND {
-        record.default = MIND.to_string();
-    }
+    record.count(which);
     machine.keep(&record);
     if says.downloads && !machine.online() {
         machine.refuse(says.no_internet);
@@ -276,15 +323,50 @@ pub fn begin(machine: &dyn Machine, when: When) -> Outcome {
 /// will download ([`Says::before_next`], nothing for the Mind); then the row's own words.
 pub fn words(which: &str, record: &Record, proven: bool, job: Option<&JobView>) -> String {
     let says = says(which);
+    let tried = record.tries_of(which) > 0;
     if proven {
-        return if record.tries > 0 { says.ready.to_string() } else { String::new() };
+        return if tried { says.ready.to_string() } else { String::new() };
     }
     match job {
         Some(job) if job.running => says.setting_up.to_string(),
-        Some(job) if !job.error.is_empty() => job.error.clone(),
-        _ if record.tries > 0 => says.setting_up.to_string(),
+        Some(job) if !job.error.is_empty() => reason(job),
+        _ if tried => says.setting_up.to_string(),
         _ => says.before_next.to_string(),
     }
+}
+
+/// Why a setup failed, in the installer's own last line ("Yantrik Mind would not start …") and not
+/// in "install failed: it exited 1", which says nothing a person can act on. A job that printed
+/// nothing keeps its error.
+fn reason(job: &JobView) -> String {
+    job.log.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| job.error.clone(), str::to_string)
+}
+
+/// Why the default Mind, set up and attached, cannot answer yet; `None` when it can. The Companion
+/// goes on answering until then, and the row says this: one sentence a person can act on.
+/// `route` is the gateway's own decision for a call from the Mind (`gateway::route_for`): its
+/// refusal's code and words.
+pub fn why_not_answering(picked: bool, wired: bool, route: &Result<(), (String, String)>) -> Option<String> {
+    if !picked {
+        return Some("Yantrik Mind is set up but cannot answer yet: no model is picked for your minds. Choose one in Settings → AI accounts.".to_string());
+    }
+    if !wired {
+        return Some("Yantrik Mind is set up but does not use your model yet. Settings → Minds → Use Yantrik models connects it.".to_string());
+    }
+    match route {
+        Ok(()) => None,
+        Err((code, _)) if code == "private_context_not_shared" => {
+            Some("Yantrik Mind is set up but cannot use your model: sharing with that account is off. Allow it in Settings → AI accounts.".to_string())
+        }
+        Err((_, message)) => Some(format!("Yantrik Mind is set up but your model does not answer: {}", message.trim().trim_end_matches('.'))),
+    }
+}
+
+/// The decision to keep when Install is pressed on `id`'s row: the Mind's, while it is the default
+/// and was not yet kept (`which` is the rule's answer before anything is written). Its own `installed`
+/// mark, written by that install, would otherwise be one more thing set up here.
+fn decision_to_keep(record: &Record, which: &str, id: &str) -> Option<Record> {
+    (id == MIND && which == MIND && record.default != MIND).then(|| Record { default: MIND.to_string(), ..record.clone() })
 }
 
 // ── This machine ────────────────────────────────────────────────────────────────────────────
@@ -299,30 +381,52 @@ pub fn proven_marker(home: &Path, id: &str) -> PathBuf {
     home.join(".local/state/yantrik/harnesses").join(id).join("installed")
 }
 
-/// Whether the default mind is installed and proven on this machine.
+/// Whether the default mind may answer: installed and proven on this machine, and for the Mind
+/// also wired and seen to be taken by the gateway (`Record::answered`). `installed` alone is no proof
+/// of that: its proof of an answer is "its own" until the model is wired, after `installed` is written.
 pub fn proven() -> bool {
-    proven_marker(&home(), which()).exists()
+    let home = home();
+    answers(&home, which(), &load_record(&record_path(&home)))
+}
+
+fn answers(home: &Path, which: &str, record: &Record) -> bool {
+    proven_marker(home, which).exists() && (which != MIND || record.answered)
 }
 
 fn record_path(home: &Path) -> PathBuf {
     home.join(".local/state/yantrik/default-mind.json")
 }
 
-pub fn load_record(path: &Path) -> Record {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// What the record says, or `None` when it is missing, empty or cut: not known, which is never a
+/// reason to take a Mind away that is set up (the facts do not read it as one).
+pub fn read_record(path: &Path) -> Option<Record> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
 
+pub fn load_record(path: &Path) -> Record {
+    read_record(path).unwrap_or_default()
+}
+
+/// Written beside the record, flushed, and renamed over it: a crash leaves the old record or the new
+/// one, never half of either.
 fn keep_record(path: &Path, record: &Record) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match serde_json::to_string(record) {
-        Ok(text) => {
-            if let Err(e) = std::fs::write(path, text + "\n") {
-                tracing::warn!(error = %e, "could not keep what was done about the default mind");
-            }
+    use std::io::Write as _;
+    let text = match serde_json::to_string(record) {
+        Ok(text) => text + "\n",
+        Err(e) => return tracing::warn!(error = %e, "could not write what was done about the default mind"),
+    };
+    let written = (|| -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
-        Err(e) => tracing::warn!(error = %e, "could not write what was done about the default mind"),
+        let temporary = path.with_extension("json.tmp");
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if let Err(e) = written {
+        tracing::warn!(error = %e, "could not keep what was done about the default mind");
     }
 }
 
@@ -381,6 +485,9 @@ impl Machine for Here {
     fn online(&self) -> bool {
         reachable(WAIT_FOR_INTERNET)
     }
+    fn locked(&self) -> bool {
+        crate::session_lock::is_locked()
+    }
     fn sentence_shown(&self) -> bool {
         SENTENCE_SHOWN.load(Ordering::SeqCst)
     }
@@ -420,6 +527,40 @@ pub fn published(words: &str) {
     }
 }
 
+/// Install was pressed on `id`'s row: if that is the Mind and it is the default, keep that first, as
+/// [`begin`] does, so that its own `installed` mark is not read afterwards as a different story.
+pub fn keep_decision(id: &str) {
+    let home = home();
+    let path = record_path(&home);
+    let record = load_record(&path);
+    if let Some(record) = decision_to_keep(&record, which(), id) {
+        keep_record(&path, &record);
+    }
+}
+
+/// After the Mind's setup (and its model's wiring): see whether it can answer, say on its row why
+/// not, and let it take over only when it can. Asked again at every start of the shell until it can.
+pub fn settle() {
+    let home = home();
+    if which() != MIND || !proven_marker(&home, MIND).exists() {
+        return;
+    }
+    let path = record_path(&home);
+    let mut record = load_record(&path);
+    let picked = !crate::picker::choices::load(&crate::picker::choices::path()).model.is_empty();
+    let wired = crate::provider_handoff::uses_gateway(&home, MIND);
+    let route = crate::gateway::route_for(MIND, yantrik_gateway::PICKED).map(|_| ()).map_err(|r| (r.code.to_string(), r.message));
+    let why = why_not_answering(picked, wired, &route);
+    if let Some(why) = &why {
+        crate::harness_install::refuse(MIND, why);
+    }
+    if record.answered == why.is_none() {
+        return;
+    }
+    record.answered = why.is_none();
+    keep_record(&path, &record);
+}
+
 /// Start the default mind's install in the background if the rules say so, once the first run has
 /// shown [`BEFORE_NEXT`] (a first start waits for it, however long that takes). Never on the live
 /// image: the person has not installed yet, and what it would download is lost at reboot.
@@ -431,11 +572,14 @@ pub fn start(when: When) {
         let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let here = Here { home: home() };
         let mut outcome = begin(&here, when);
-        while outcome == Outcome::NotShown {
+        while matches!(outcome, Outcome::NotShown | Outcome::Locked) {
             std::thread::sleep(WAIT_FOR_SENTENCE);
             outcome = begin(&here, when);
         }
         tracing::info!(harness = here.which(), ?when, ?outcome, "default mind");
+        // A Mind that is set up but was not seen to answer (the shell restarted, a model was picked
+        // since, sharing was allowed since): looked at again, and said on its row until it can.
+        settle();
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "no thread to set up the default mind");
@@ -447,7 +591,8 @@ pub fn words_now() -> String {
     let home = home();
     let which = which_in(&home, Path::new(crate::harness_catalogue::MIND_PROGRAM).exists());
     let job = crate::harness_install::views().remove(which);
-    words(which, &load_record(&record_path(&home)), proven_marker(&home, which).exists(), job.as_ref())
+    let record = load_record(&record_path(&home));
+    words(which, &record, answers(&home, which, &record), job.as_ref())
 }
 
 /// The desktop has just handed the conversation to the default mind, which nobody chose: say so,
@@ -477,6 +622,7 @@ mod tests {
         proven: bool,
         installing: Cell<bool>,
         offline: bool,
+        locked: bool,
         /// The first run has not drawn `BEFORE_NEXT` yet.
         unshown: Cell<bool>,
         fails: bool,
@@ -504,6 +650,9 @@ mod tests {
         }
         fn online(&self) -> bool {
             !self.offline
+        }
+        fn locked(&self) -> bool {
+            self.locked
         }
         fn sentence_shown(&self) -> bool {
             !self.unshown.get()
@@ -720,12 +869,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("default-mind-record-{}", std::process::id()));
         let path = record_path(&dir);
         assert_eq!(load_record(&path), Record::default());
-        let kept = Record { tries: 1, announced: true, default: MIND.into() };
+        let kept = Record { tries: MOST_TRIES, mind_tries: 1, announced: true, default: MIND.into(), answered: true };
         keep_record(&path, &kept);
         assert_eq!(load_record(&path), kept);
         // A record from before the decision was kept reads as Hermes's: the field is empty.
         std::fs::write(&path, "{\"tries\":1,\"announced\":true}\n").unwrap();
-        assert_eq!(load_record(&path), Record { tries: 1, announced: true, default: String::new() });
+        assert_eq!(load_record(&path), Record { tries: 1, announced: true, ..Default::default() });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -772,44 +921,183 @@ mod tests {
     #[test]
     fn the_facts_come_from_the_records_there_are() {
         let home = a_home("facts");
-        assert_eq!(facts(&home, true, ""), NEW_MACHINE);
+        assert_eq!(facts(&home, true, "", false), NEW_MACHINE);
         assert_eq!(which_in_facts(&home, true, ""), MIND);
-        assert!(!facts(&home, false, "").mind_on_image);
-        assert!(facts(&home, true, "pi").chose_a_mind, "any chosen mind, the built-in included");
+        assert!(!facts(&home, false, "", false).mind_on_image);
+        assert!(facts(&home, true, "pi", false).chose_a_mind, "any chosen mind, the built-in included");
 
         touch(proven_marker(&home, HERMES));
-        assert!(facts(&home, true, "").hermes_begun, "the installer's mark");
+        assert!(facts(&home, true, "", false).hermes_begun, "the installer's mark");
         let _ = std::fs::remove_dir_all(&home);
 
         for what in [".hermes/config.yaml", ".hermes.yantrik-moved/x"] {
             let home = a_home("hermes-files");
             touch(home.join(what));
-            assert!(facts(&home, true, "").hermes_begun, "{what}");
+            assert!(facts(&home, true, "", false).hermes_begun, "{what}");
             let _ = std::fs::remove_dir_all(&home);
         }
 
         let home = a_home("tries");
         keep_record(&record_path(&home), &Record { tries: 1, ..Default::default() });
-        assert!(facts(&home, true, "").hermes_begun, "a try of the desktop's own, from before the decision was kept, was Hermes's");
+        assert!(facts(&home, true, "", false).hermes_begun, "a try of the desktop's own, from before the decision was kept, was Hermes's");
         assert_eq!(which_in_facts(&home, true, ""), HERMES);
-        keep_record(&record_path(&home), &Record { tries: 1, default: MIND.into(), ..Default::default() });
+        keep_record(&record_path(&home), &Record { tries: MOST_TRIES, mind_tries: 1, default: MIND.into(), ..Default::default() });
         touch(proven_marker(&home, MIND));
-        let f = facts(&home, true, "");
-        assert!(f.decided_mind && !f.hermes_begun && f.other_mind_set_up);
+        let f = facts(&home, true, "", false);
+        assert!(f.decided_mind && !f.hermes_begun && !f.other_mind_set_up);
         assert_eq!(default_for(&f), MIND, "the Mind's own mark, written by the setup the default started, changes nothing");
         let _ = std::fs::remove_dir_all(&home);
 
-        for id in ["pi", "deepseek", "openclaw", MIND] {
+        for id in ["pi", "deepseek", "openclaw"] {
             let home = a_home(id);
             touch(proven_marker(&home, id));
-            assert!(facts(&home, true, "").other_mind_set_up, "{id}");
+            assert!(facts(&home, true, "", false).other_mind_set_up, "{id}");
             assert_eq!(which_in_facts(&home, true, ""), HERMES, "{id}: set up by somebody, so nobody is moved");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+
+        // The Mind's own mark is never a reason for Hermes, whoever wrote it (the default, Install on
+        // its row, or a hand): #2039 point 2.
+        let home = a_home("mind-mark");
+        touch(proven_marker(&home, MIND));
+        assert_eq!(which_in_facts(&home, true, ""), MIND);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // The marker of Hermes's move to the mind account stands when the home shows no trace.
+        let home = a_home("moved");
+        assert_eq!(default_for(&facts(&home, true, "", true)), HERMES);
+        assert!(facts(&home, true, "", true).hermes_begun);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2039 point 4: a record that is missing, empty or cut is not known, and never takes the Mind
+    /// away from a machine where it is installed.
+    #[test]
+    fn a_damaged_record_never_takes_an_installed_mind_away() {
+        for (what, text) in [("missing", None), ("empty", Some("")), ("cut", Some("{\"tries\":2,\"mind_tries\":1,\"defa")), ("not json", Some("\0\0\0"))] {
+            let home = a_home(what);
+            touch(proven_marker(&home, MIND));
+            if let Some(text) = text {
+                std::fs::create_dir_all(record_path(&home).parent().unwrap()).unwrap();
+                std::fs::write(record_path(&home), text).unwrap();
+            }
+            assert_eq!(read_record(&record_path(&home)), None, "{what}");
+            assert_eq!(load_record(&record_path(&home)), Record::default(), "{what}");
+            assert_eq!(which_in_facts(&home, true, ""), MIND, "{what}");
             let _ = std::fs::remove_dir_all(&home);
         }
     }
 
+    /// #2039 point 4: the record is written beside itself and renamed over, so a crash leaves the
+    /// old one or the new one.
+    #[test]
+    fn the_record_is_written_whole_or_not_at_all() {
+        let home = a_home("atomic");
+        let path = record_path(&home);
+        keep_record(&path, &Record { mind_tries: 1, ..Default::default() });
+        keep_record(&path, &Record { mind_tries: 2, answered: true, ..Default::default() });
+        assert_eq!(load_record(&path).mind_tries, 2);
+        let beside: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(beside, ["default-mind.json"], "no temporary file is left");
+        // A temporary left by a crash is not the record, and the next write replaces it.
+        std::fs::write(path.with_extension("json.tmp"), "{\"tries\":").unwrap();
+        assert_eq!(load_record(&path).mind_tries, 2);
+        keep_record(&path, &Record { mind_tries: 3, ..Default::default() });
+        assert_eq!(load_record(&path).mind_tries, 3);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2039 point 2: Install on the Mind's own row, while it is the default, keeps the decision.
+    #[test]
+    fn install_on_the_minds_row_keeps_the_decision_while_it_is_the_default() {
+        let fresh = Record::default();
+        let kept = Record { default: MIND.into(), mind_tries: 1, tries: MOST_TRIES, ..Default::default() };
+        assert_eq!(decision_to_keep(&fresh, MIND, MIND), Some(Record { default: MIND.into(), ..Default::default() }));
+        assert_eq!(decision_to_keep(&kept, MIND, MIND), None, "already kept");
+        assert_eq!(decision_to_keep(&fresh, HERMES, MIND), None, "Hermes is the default here: the Mind's Install is a choice to make, not a decision to keep");
+        assert_eq!(decision_to_keep(&fresh, MIND, HERMES), None, "Install on another row keeps nothing");
+        // And with it kept, the Mind's own mark changes nothing.
+        let home = a_home("install-row");
+        keep_record(&record_path(&home), &decision_to_keep(&fresh, MIND, MIND).unwrap());
+        touch(proven_marker(&home, MIND));
+        assert_eq!(which_in_facts(&home, true, ""), MIND);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2039 point 5: the Mind answers only once it is wired and the gateway would take its call.
+    #[test]
+    fn the_mind_is_not_said_to_answer_before_the_gateway_would_take_its_call() {
+        let ok: Result<(), (String, String)> = Ok(());
+        let unshared = Err(("private_context_not_shared".to_string(), "Set up a private lane.".to_string()));
+        let down = Err(("upstream".to_string(), "the model did not answer.".to_string()));
+        assert_eq!(why_not_answering(true, true, &ok), None);
+        let no_model = why_not_answering(false, false, &ok).unwrap();
+        assert!(no_model.contains("no model is picked") && no_model.contains("Settings → AI accounts"), "{no_model}");
+        let not_wired = why_not_answering(true, false, &ok).unwrap();
+        assert!(not_wired.contains("does not use your model yet") && not_wired.contains("Use Yantrik models"), "{not_wired}");
+        let off = why_not_answering(true, true, &unshared).unwrap();
+        assert!(off.contains("sharing") && off.contains("Settings → AI accounts"), "{off}");
+        let dead = why_not_answering(true, true, &down).unwrap();
+        assert_eq!(dead, "Yantrik Mind is set up but your model does not answer: the model did not answer");
+        for line in [no_model, not_wired, off, dead] {
+            assert!(line.starts_with("Yantrik Mind is set up but") && !line.contains("Hermes") && !line.contains("terminal"), "{line}");
+        }
+    }
+
+    /// #2039 point 5: the first run says the installer's reason, not "it exited 1".
+    #[test]
+    fn a_failed_setup_is_said_by_its_reason() {
+        let started = Record { tries: MOST_TRIES, mind_tries: 1, default: MIND.into(), ..Default::default() };
+        let failed = JobView {
+            error: "install failed: it exited 1".into(),
+            log: "starting Yantrik Mind\nYantrik Mind would not start (journalctl -u yantrik-mind)\n".into(),
+            ..Default::default()
+        };
+        assert_eq!(words(MIND, &started, false, Some(&failed)), "Yantrik Mind would not start (journalctl -u yantrik-mind)");
+        let quiet = JobView { error: "install failed: it exited 1".into(), ..Default::default() };
+        assert_eq!(words(MIND, &started, false, Some(&quiet)), "install failed: it exited 1", "a job that said nothing keeps its error");
+    }
+
+    /// #2039 point 6: a rollback to a shell that reads only `tries` finds no try left for any start.
+    #[test]
+    fn an_older_shell_finds_nothing_to_start_after_the_mind_was_tried() {
+        let m = Fake { mind: true, picked: true, ..Default::default() };
+        assert_eq!(begin(&m, When::FirstRun), Outcome::Started);
+        let record = m.record();
+        assert_eq!((record.mind_tries, record.default.as_str()), (1, MIND));
+        // The older shell's rule, as it was (begin before #2039): a first run starts at 0, a restart at 1 only.
+        let old_first_run = record.tries == 0;
+        let old_restart = record.tries > 0 && record.tries < MOST_TRIES;
+        assert!(!old_first_run && !old_restart, "tries = {}", record.tries);
+        // Hermes keeps counting in the old field, as before.
+        let h = picked();
+        begin(&h, When::FirstRun);
+        assert_eq!((h.record().tries, h.record().mind_tries), (1, 0));
+    }
+
+    /// #2039 point 5: a locked desktop is not a failed try.
+    #[test]
+    fn a_locked_desktop_uses_up_no_try_and_is_asked_again() {
+        let m = Fake { mind: true, picked: true, locked: true, ..Default::default() };
+        assert_eq!(begin(&m, When::FirstRun), Outcome::Locked);
+        assert_eq!((m.installs.get(), m.record()), (0, Record::default()));
+    }
+
+    /// "Not now" at the model step: nothing is installed or counted, and the Mind's row says no model is picked.
+    #[test]
+    fn after_not_now_the_minds_row_says_no_model_is_picked_at_every_start() {
+        let m = Fake { mind: true, ..Default::default() };
+        assert_eq!(begin(&m, When::Restart), Outcome::NoModel);
+        assert_eq!(*m.refused.borrow(), [MIND_SAYS.no_model]);
+        assert_eq!(m.record(), Record::default());
+        // Hermes's row is not told anything it was not told before: a Hermes default restarts silently.
+        let h = Fake::default();
+        assert_eq!(begin(&h, When::Restart), Outcome::NotAgain);
+        assert!(h.refused.borrow().is_empty());
+    }
+
     fn which_in_facts(home: &Path, on_image: bool, chosen: &str) -> &'static str {
-        default_for(&facts(home, on_image, chosen))
+        default_for(&facts(home, on_image, chosen, false))
     }
 
     #[test]
@@ -820,7 +1108,7 @@ mod tests {
         assert_eq!(m.installs.get(), 1);
         assert!(m.refused.borrow().is_empty());
         assert_eq!(m.record().default, MIND, "kept with the try, for the Mind's own marks and for yantrik-update");
-        assert_eq!(m.record().tries, 1);
+        assert_eq!(m.record().mind_tries, 1);
         // A restart carries on once, as for Hermes, and a proven one is left alone.
         m.installing.set(false);
         assert_eq!(begin(&m, When::Restart), Outcome::Started);
@@ -854,7 +1142,7 @@ mod tests {
     #[test]
     fn the_minds_sentences_announce_no_download() {
         let fresh = Record::default();
-        let started = Record { tries: 1, default: MIND.into(), ..Default::default() };
+        let started = Record { tries: MOST_TRIES, mind_tries: 1, default: MIND.into(), ..Default::default() };
         assert_eq!(words(MIND, &fresh, false, None), "", "nothing to say before the pick: nothing is downloaded");
         assert_eq!(words(MIND, &started, false, None), MIND_SAYS.setting_up);
         assert_eq!(words(MIND, &started, true, None), "Yantrik Mind is ready; it answers from now on.");
