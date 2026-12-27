@@ -11413,6 +11413,7 @@ dependencies = [
  "tracing",
  "tungstenite",
  "ureq 2.12.1",
+ "url",
  "yantrik-address-place",
  "yantrik-browser-ports",
  "yantrik-companion-core",

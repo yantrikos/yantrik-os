@@ -133,7 +133,7 @@ const HTTP_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_FETCH_MOST_BYTES: u64 = 1024 * 1024;
 
 /// What the page reader says when a page goes on past what was read.
-const PAGE_CUT: &str = "the page is longer; this is its beginning";
+pub(crate) const PAGE_CUT: &str = "the page is longer; this is its beginning";
 
 /// What `http_fetch` returns for `url`: the text of the page, its JSON, or the headers of one
 /// request that is not followed.

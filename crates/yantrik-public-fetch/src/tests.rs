@@ -152,7 +152,8 @@ fn a_page_of_three_mib_is_cut_at_one_and_a_wide_character_on_the_edge_does_not_s
     assert!(page.text.ends_with('a') && !page.text.contains("<a href"), "{}", &page.text[page.text.len() - 40..]);
     // A page that is not cut keeps what is in it, a lone `<` in the text included.
     let whole = Server::listed(vec![("/whole", html("<p>1 < 2</p>"))]);
-    assert_eq!(page_with(&whole.url("/whole"), &local(0), 100).unwrap(), Page { text: "<p>1 < 2</p>".to_string(), cut: false });
+    let whole_page = page_with(&whole.url("/whole"), &local(0), 100).unwrap();
+    assert_eq!((whole_page.text.as_str(), whole_page.cut), ("<p>1 < 2</p>", false));
 }
 
 #[test]
@@ -507,4 +508,23 @@ fn an_address_that_two_readers_would_end_the_host_of_differently_is_ambiguous() 
     for location in ["https://example.com%5c@127.0.0.1/", "https://example.com%5C@127.0.0.1/"] {
         assert!(parse(location, &Options::page(0)).unwrap_err().contains("user name or password"), "{location}");
     }
+}
+
+#[test]
+fn a_page_says_the_address_it_really_came_from_after_its_redirects() {
+    let server = Server::listed(vec![("/old", Reply::Redirect("/new?a=1&b=2".to_string())), ("/new", html("here")), ("/same", html("same"))]);
+    let moved = page_with(&server.url("/old"), &local(5), PAGE_MOST_BYTES).unwrap();
+    assert_eq!(moved.address, server.url("/new?a=1&b=2"));
+    assert_eq!(page_with(&server.url("/same"), &local(5), PAGE_MOST_BYTES).unwrap().address, server.url("/same"));
+}
+
+#[test]
+fn what_is_hidden_is_one_set_for_everyone_who_asks() {
+    for c in ['\u{0}', '\n', '\u{7}', '\u{200b}', '\u{200f}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{061c}', '\u{feff}'] {
+        assert!(is_hidden(c), "{c:?}");
+    }
+    for c in ['a', ' ', 'é', '中', '"', '&', '%', '\\', '\u{a0}', '\u{3000}'] {
+        assert!(!is_hidden(c), "{c:?}");
+    }
+    assert!(ambiguity("https://example.com/\u{2067}").is_some());
 }

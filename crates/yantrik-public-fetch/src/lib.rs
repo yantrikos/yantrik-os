@@ -154,12 +154,18 @@ fn only(options: &Options) -> &'static str {
 /// `example.com`, the one that connects reads `127.0.0.1`. Whatever passes should still be handed on as
 /// [`parse`] wrote it back, never as it came.
 pub fn ambiguity(location: &str) -> Option<String> {
-    let odd = |c: char| c == '\\' || c.is_control() || c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
+    let odd = |c: char| c == '\\' || c.is_whitespace() || is_hidden(c);
     // Not `%5c`: before the host it can only be part of a user name, which is refused, and after it a search for a Windows path has it.
     location
         .trim_matches([' ', '\t', '\r', '\n']) // as the parser does; nothing else that is white or hidden
         .contains(odd)
         .then(|| "the address has a backslash, white space or a hidden character in it; write it percent-encoded".to_string())
+}
+
+/// Whether `c` cannot be seen but is read: a control character, a zero-width or direction mark. The one
+/// set for every caller that keeps such a character out of an address, a search or a line a model reads.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// What a redirect from `base` to `location` leads to, or why not.
@@ -378,6 +384,8 @@ pub struct Body {
     pub bytes: Vec<u8>,
     pub content_type: String,
     pub cut: bool,
+    /// The address it came from, after the redirects.
+    pub address: String,
 }
 
 /// The body at `location`, at most `most_bytes`, of one of the `allowed` media types (any, if the
@@ -403,6 +411,7 @@ fn body_through(
         return Err(format!("server said HTTP {}", response.status()));
     }
     let content_type = response.header("content-type").unwrap_or_default().to_string();
+    let address = response.get_url().to_string();
     let media = text::media_type(&content_type);
     if !allowed.is_empty() && !allowed.contains(&media.as_str()) {
         return Err(match media.as_str() {
@@ -414,7 +423,7 @@ fn body_through(
     if more && !PAGE_TYPES.contains(&media.as_str()) {
         return Err(format!("the page: {}", larger_than(most_bytes)));
     }
-    Ok(Body { bytes, content_type, cut: more })
+    Ok(Body { bytes, content_type, cut: more, address })
 }
 
 /// A page as text, and whether it goes on past what was read.
@@ -422,6 +431,8 @@ fn body_through(
 pub struct Page {
     pub text: String,
     pub cut: bool,
+    /// The address it came from, after the redirects.
+    pub address: String,
 }
 
 /// The page at `location`: its text (HTML or plain), the first [`PAGE_MOST_BYTES`] of it, in
@@ -433,7 +444,7 @@ pub fn page(location: &str, redirects: usize) -> Result<Page, String> {
 /// [`page`] with the limits given.
 pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<Page, String> {
     let got = body(location, options, most_bytes, &PAGE_TYPES)?;
-    Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut })
+    Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut, address: got.address })
 }
 
 /// Fetch `location` into the file `to`: at most `most_bytes`, whatever its type, through the same

@@ -13,7 +13,7 @@ fn a_redirect_from_duckduckgo_to_this_machine_is_refused_and_not_followed() {
     let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
     let front = Server::listed(vec![("/html/", Reply::Redirect(secret.url("/history"))), ("/ok", html("results"))]);
     let refused = fetch_with(&front.url("/html/"), &local(5)).err().unwrap();
-    assert!(refused.starts_with("Error: DuckDuckGo search failed:") && refused.contains("on this machine or a private network"), "{refused}");
+    assert!(refused.starts_with("DuckDuckGo search failed:") && refused.contains("on this machine or a private network"), "{refused}");
     assert!(secret.requests().is_empty());
     let ok = fetch_with(&front.url("/ok"), &local(5)).unwrap();
     assert_eq!((ok.status, ok.body.as_str()), (200, "results"));
@@ -27,24 +27,24 @@ fn page(status: u16, body: &str) -> Result<(u16, String), String> {
 #[test]
 fn a_challenge_is_an_error_not_no_results() {
     let out = search_with("rust", |_| page(202, CHALLENGE));
-    assert!(out.starts_with("Error:"), "{out}");
-    assert!(!out.contains("No results"), "{out}");
+    assert!(out.is_err(), "{out:?}");
 }
 
 #[test]
 fn lite_answers_when_html_is_challenged() {
     let out = search_with("rust", |url| {
         if url.starts_with(HTML_URL) { page(202, CHALLENGE) } else { page(200, LITE_RESULTS) }
-    });
-    assert!(out.contains("First & best"), "{out}");
-    assert!(out.contains("https://example.org/one?q=a+b"), "{out}");
-    assert!(out.contains("https://example.com/two"), "{out}");
-    assert!(!out.contains("uddg"), "{out}");
+    })
+    .unwrap();
+    assert_eq!(out[0].title, "First & best");
+    assert_eq!(out[0].url, "https://example.org/one?q=a+b");
+    assert_eq!(out[1].url, "https://example.com/two");
+    assert!(out.iter().all(|hit| !hit.url.contains("uddg")), "{out:?}");
 }
 
 #[test]
 fn a_challenge_on_both_pages_is_the_error() {
-    assert_eq!(search_with("rust", |_| page(202, CHALLENGE)), CHALLENGE_ERROR);
+    assert_eq!(search_with("rust", |_| page(202, CHALLENGE)), Err(CHALLENGE_ERROR.to_string()));
     assert!(is_challenge(200, CHALLENGE));
 }
 
@@ -68,12 +68,12 @@ fn lite_results_parse_to_title_and_url() {
 
 #[test]
 fn a_real_empty_result_still_says_no_results() {
-    assert_eq!(search_with("zzz", |_| page(200, HTML_EMPTY)), "No results found for: zzz");
+    assert_eq!(search_with("zzz", |_| page(200, HTML_EMPTY)), Ok(vec![]));
 }
 
 #[test]
 fn a_network_failure_is_an_error() {
-    assert!(search_with("x", |_| Err("Error: DuckDuckGo search failed: down".into())).starts_with("Error:"));
+    assert_eq!(search_with("x", |_| Err("DuckDuckGo search failed: down".into())), Err("DuckDuckGo search failed: down".to_string()));
 }
 
 #[test]
@@ -88,9 +88,9 @@ fn queries_are_encoded_as_utf8() {
 fn a_refusal_without_challenge_text_is_an_error_not_no_results() {
     // A plain 429 or 403 page has no result links and no bot-check words.
     let out = search_with("rust", |_| page(429, "<html><body>Too Many Requests</body></html>"));
-    assert_eq!(out, "Error: DuckDuckGo answered HTTP 429, so this search could not run.");
+    assert_eq!(out, Err("DuckDuckGo answered HTTP 429, so this search could not run.".to_string()));
     let out = search_with("rust", |url| {
         if url.starts_with(HTML_URL) { page(403, "Forbidden") } else { page(200, LITE_RESULTS) }
     });
-    assert!(out.contains("https://example.com/two"), "Lite answers after a refusal: {out}");
+    assert_eq!(out.unwrap()[1].url, "https://example.com/two", "Lite answers after a refusal");
 }
