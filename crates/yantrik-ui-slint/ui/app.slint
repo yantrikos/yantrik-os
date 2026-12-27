@@ -324,6 +324,8 @@ export component App inherits Window {
         // reason (#232) — and a lock is a screen change, so a menu can never survive onto the
         // lock screen, where its Close would act on a machine nobody has unlocked.
         root.taskbar-menu-open = false;
+        // And the quick switcher: its rows change who answers and open Settings, which is the way off a lock screen.
+        root.ai-quick-switcher-open = false;
         // Been back to the installer: a failure there is seen. (No braces: control_approvals' test reads this handler up to its first one.)
         root.install-failure-seen = root.install-failure-seen || root.current-screen == 2;
         // Overlays that cannot outlive the screen they were opened over (#1709). The launcher,
@@ -3495,7 +3497,7 @@ export component App inherits Window {
         //
         // The fast path, deliberately: Settings > Minds is where you read about a mind, and
         // this is where you change to one without leaving what you were doing.
-        if root.ai-quick-switcher-open : Rectangle {
+        if root.ai-quick-switcher-open && root.current-screen != 3 && root.current-screen != 32 : Rectangle {
             width: 100%;
             height: 100%;
 
@@ -3624,7 +3626,8 @@ export component App inherits Window {
 
         // Toast notification banners (top-right, stacking)
         // Not while a screenshot is being taken: a toast is never in the picture.
-        if toast-queue.length > 0 && !CaptureState.hiding : ToastBanner {
+        // Nor over the lock or the login screen: its words are the person's.
+        if toast-queue.length > 0 && !CaptureState.hiding && root.current-screen != 3 && root.current-screen != 32 : ToastBanner {
             width: 100%; height: 100%;
             toasts: root.toast-queue;
             overflow: root.toast-overflow;
@@ -3863,7 +3866,7 @@ export component App inherits Window {
         // it was summoned from would be worse than no menu. Clamped inside the screen like that
         // one, and the clamp is doing real work here: the taskbar sits at the bottom edge, so
         // `height - 200px` is what puts the panel ABOVE the bar instead of off the display.
-        if root.taskbar-menu-open : YContextMenu {
+        if root.taskbar-menu-open && root.current-screen != 3 && root.current-screen != 32 : YContextMenu {
             open: true;
             actions: root.taskbar-menu-actions;
             menu-x: min(root.taskbar-menu-x, root.width - 232px);
@@ -3877,7 +3880,7 @@ export component App inherits Window {
         // The window overview, over every screen: a switcher that only drew on the desktop would be
         // unreachable from Files or Settings, where the shell is in front too.
         AltTab {
-            is-open: root.alt-tab-open;
+            is-open: root.alt-tab-open && root.current-screen != 3 && root.current-screen != 32;
             cells: root.alt-tab-cells;
             selected: root.alt-tab-selected;
             status: root.alt-tab-status;

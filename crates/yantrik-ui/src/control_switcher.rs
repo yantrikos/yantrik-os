@@ -164,6 +164,8 @@ fn front_window() -> Option<Origin> {
 
 /// Hand the page being shown to the card. On the UI thread.
 fn publish(ui: &App, s: Option<&Switcher>) {
+    // The windows were read on a worker; a lock that came between shows none of them.
+    let s = s.filter(|_| !crate::session_lock::is_locked());
     let Some(s) = s else {
         ui.set_alt_tab_open(false);
         ui.set_alt_tab_cells(ModelRc::default());
