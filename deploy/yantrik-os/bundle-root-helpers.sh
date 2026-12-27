@@ -2,7 +2,10 @@
 # bundle-root-helpers.sh — put the root helpers into a release bundle, from root-helpers.list (#1269).
 #
 #   bundle-root-helpers.sh ROOT     ROOT is the bundle's root: share/root-helpers/<name> for every
-#                                   `ship` line, and share/root-helpers.list, a copy of the list.
+#                                   `ship` line, share/root-helpers/.within/<dir>/<name> for every
+#                                   `within` line (a hidden name: no glob over the helpers, in this
+#                                   updater or an older one, takes it for a top-level helper), and
+#                                   share/root-helpers.list, a copy of the list.
 #
 # Called by build-release.sh, and by check-root-helpers.sh (CI) into a scratch folder, which holds
 # the result against the list: a bundle that stops carrying a helper an image installs is removed
@@ -13,9 +16,15 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 LIST="$HERE/root-helpers.list"
 [ -f "$LIST" ] || { echo "bundle-root-helpers: no $LIST" >&2; exit 1; }
 mkdir -p "$ROOT/share/root-helpers"
-while read -r kind name src _; do
-  [ "$kind" = ship ] || continue
-  [ -f "$HERE/$src" ] || { echo "bundle-root-helpers: root-helpers.list ships $name from $src, which is not there" >&2; exit 1; }
-  install -m 0755 "$HERE/$src" "$ROOT/share/root-helpers/$name"
+while read -r kind a b c _; do
+  case "$kind" in
+    ship)    # ship <name> <source>
+      [ -f "$HERE/$b" ] || { echo "bundle-root-helpers: root-helpers.list ships $a from $b, which is not there" >&2; exit 1; }
+      install -m 0755 "$HERE/$b" "$ROOT/share/root-helpers/$a" ;;
+    within)  # within <dir> <name> <source>
+      [ -f "$HERE/$c" ] || { echo "bundle-root-helpers: root-helpers.list carries $a/$b from $c, which is not there" >&2; exit 1; }
+      install -d -m 0755 "$ROOT/share/root-helpers/.within/$a"
+      install -m 0755 "$HERE/$c" "$ROOT/share/root-helpers/.within/$a/$b" ;;
+  esac
 done < <(grep -v '^[[:space:]]*#' "$LIST")
 install -m 0644 "$LIST" "$ROOT/share/root-helpers.list"

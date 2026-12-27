@@ -61,7 +61,7 @@ fn free(id: &str, name: &str, state: &str, trains: bool) -> FreeAiRow {
         name: name.into(),
         state: state.into(),
         state_words: state.into(),
-        offer: "1,000 requests and 200K tokens a day per model.".into(),
+        offer: "100 requests and 200K tokens a day per model.".into(),
         needs: "Needs: an account · about 3 min".into(),
         detail: "".into(),
         trains,

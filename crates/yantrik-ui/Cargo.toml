@@ -17,6 +17,7 @@ yantrik-foundation = { workspace = true }
 # The lock screen's helpers shared with yantrik-lock (yantrik_ui_kit::lock_shared).
 yantrik-ui-kit = { workspace = true }
 yantrik-harness = { workspace = true }
+yantrik-invisible = { workspace = true }
 # The local model gateway the shell serves (#673): every mind's models, keys kept here.
 yantrik-gateway = { workspace = true }
 yantrik-offline = { workspace = true }

@@ -1,6 +1,10 @@
 //! Network tools — download_file, http_fetch, web_fetch.
 
-use std::io::Read as _;
+use std::path::Path;
+use std::time::Duration;
+
+use yantrik_public_fetch::{Complete, Options, Page, UNKNOWN_LENGTH};
+
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_write_path};
 
 /// Register network tools. `ollama_base` and `model` are optional —
@@ -50,8 +54,10 @@ impl Tool for DownloadFileTool {
             return "Error: url and path are required".to_string();
         }
 
-        if !url.starts_with("https://") && !url.starts_with("http://localhost") {
-            return "Error: URL must start with https:// (or http://localhost)".to_string();
+        // The address is held to the internet like a page's: `https` only, no sign-in in it, no
+        // `localhost` however it is written, and every redirect and every address its name gives.
+        if let Err(e) = validate_fetch_url(url) {
+            return format!("Error: {e}");
         }
 
         // A download is a write: never into a dotfile or hidden folder in the home, where
@@ -60,24 +66,27 @@ impl Tool for DownloadFileTool {
             Ok(p) => p,
             Err(e) => return format!("Error: {e}"),
         };
-        let path = path.as_str();
+        download(url, &path, &Options::new(DOWNLOAD_TIMEOUT, yantrik_public_fetch::PAGE_REDIRECTS))
+    }
+}
 
-        match std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", "60", "--max-filesize", "10485760", "-o", path, url])
-            .output()
-        {
-            Ok(output) if output.status.success() => {
-                let size = std::fs::metadata(path)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                format!("Downloaded {} bytes to {path}", size)
-            }
-            Ok(output) => {
-                let err = String::from_utf8_lossy(&output.stderr);
-                format!("Download failed: {err}")
-            }
-            Err(e) => format!("Error: {e}"),
+/// How long a download may take, and the most it may be.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_MOST_BYTES: u64 = 10 * 1024 * 1024;
+
+/// What `download_file` says of fetching `url` into `path`: the file is whole or not there.
+fn download(url: &str, path: &str, options: &Options) -> String {
+    match yantrik_public_fetch::download(url, options, DOWNLOAD_MOST_BYTES, Path::new(path)) {
+        Ok(got) if got.complete == Complete::Yes => format!("Downloaded {} bytes to {path}", got.bytes),
+        Ok(got) => {
+            let kept = if got.path == Path::new(path) {
+                String::new()
+            } else {
+                format!(" It was saved as {}; the file that was there is unchanged.", got.path.display())
+            };
+            format!("Downloaded {} bytes to {}.{kept} {UNKNOWN_LENGTH}", got.bytes, got.path.display())
         }
+        Err(e) => format!("Download failed: {e}"),
     }
 }
 
@@ -115,54 +124,51 @@ impl Tool for HttpFetchTool {
         if let Err(e) = validate_fetch_url(url) {
             return format!("Error: {e}");
         }
-
-        if extract == "headers" {
-            return match std::process::Command::new("curl")
-                .args(["-fsS", "-I", "--max-time", "10", url])
-                .output()
-            {
-                Ok(output) if output.status.success() => {
-                    let headers = String::from_utf8_lossy(&output.stdout);
-                    let truncated = if headers.len() > 2000 { &headers[..headers.floor_char_boundary(2000)] } else { &headers };
-                    truncated.to_string()
-                }
-                Ok(output) => {
-                    let err = String::from_utf8_lossy(&output.stderr);
-                    format!("Fetch failed: {err}")
-                }
-                Err(e) => format!("Error (curl not available?): {e}"),
-            };
-        }
-
-        // Fetch body content
-        match std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", "10", "--max-filesize", "1048576", url])
-            .output()
-        {
-            Ok(output) if output.status.success() => {
-                let body = String::from_utf8_lossy(&output.stdout);
-
-                let processed = if extract == "json" {
-                    body.to_string()
-                } else {
-                    // Use html2text for clean readable output
-                    yantrik_email_text::page_text(&body, 100)
-                };
-
-                if processed.len() > 6000 {
-                    let boundary = processed.floor_char_boundary(6000);
-                    format!("{}\n... (truncated, {} total chars)", &processed[..boundary], processed.len())
-                } else {
-                    processed
-                }
-            }
-            Ok(output) => {
-                let err = String::from_utf8_lossy(&output.stderr);
-                format!("Fetch failed: {err}")
-            }
-            Err(e) => format!("Error (curl not available?): {e}"),
-        }
+        http_fetch(url, extract, &Options::new(HTTP_FETCH_TIMEOUT, yantrik_public_fetch::PAGE_REDIRECTS))
     }
+}
+
+/// How long `http_fetch` may take, and the most of a body it reads.
+const HTTP_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_FETCH_MOST_BYTES: u64 = 1024 * 1024;
+
+/// What the page reader says when a page goes on past what was read.
+pub(crate) const PAGE_CUT: &str = "the page is longer; this is its beginning";
+
+/// A fetched page's text, and whether the page goes on past it: past what was fetched, or past what is laid
+/// out (`yantrik_email_text::MAX_HTML`, far less than a fetch takes).
+pub(crate) fn read_page(html: &str, fetch_cut: bool) -> (String, bool) {
+    let read = yantrik_email_text::page_text_checked(html, 100);
+    (read.text, fetch_cut || read.cut)
+}
+
+/// What `http_fetch` returns for `url`: the text of the page, its JSON, or the headers of one
+/// request that is not followed.
+fn http_fetch(url: &str, extract: &str, options: &Options) -> String {
+    if extract == "headers" {
+        return match yantrik_public_fetch::head(url, options) {
+            Ok(headers) => headers[..headers.floor_char_boundary(2000)].to_string(),
+            Err(e) => format!("Fetch failed: {e}"),
+        };
+    }
+    let json = [yantrik_public_fetch::PAGE_TYPES.as_slice(), &["application/json"]].concat();
+    let allowed = if extract == "json" { json.as_slice() } else { yantrik_public_fetch::PAGE_TYPES.as_slice() };
+    let got = match yantrik_public_fetch::body(url, options, HTTP_FETCH_MOST_BYTES, allowed) {
+        Ok(got) => got,
+        Err(e) => return format!("Fetch failed: {e}"),
+    };
+    let body = yantrik_public_fetch::decode(&got.bytes, &got.content_type, got.cut);
+    // html2text for clean readable output, unless the JSON itself was asked for.
+    let (processed, cut) = if extract == "json" { (body, got.cut) } else { read_page(&body, got.cut) };
+    let mut shown = if processed.len() > 6000 {
+        format!("{}\n... (truncated, {} total chars)", &processed[..processed.floor_char_boundary(6000)], processed.len())
+    } else {
+        processed
+    };
+    if cut {
+        shown.push_str(&format!("\n[{PAGE_CUT}]"));
+    }
+    shown
 }
 
 // ── Web Fetch (AI-powered, like Claude Code's WebFetch) ──
@@ -222,32 +228,33 @@ impl Tool for WebFetchTool {
         // no address on this machine or its network is asked.
         if args.get("plain").and_then(|v| v.as_bool()).unwrap_or(false) {
             return match fetch_plain(url) {
-                Ok(html) => {
-                    let text = yantrik_email_text::page_text(&html, 100);
+                Ok(page) => {
+                    let (text, cut) = read_page(&page.text, page.cut);
                     let end = text.floor_char_boundary(PLAIN_MAX);
-                    format!("Page: {url}\n\n{}", &text[..end])
+                    format!("Page: {url}\n\n{}{}", &text[..end], cut_note(cut))
                 }
                 Err(e) => format!("Fetch error: {e}"),
             };
         }
 
         // Step 1: Fetch HTML via ureq (pure Rust, no curl dependency)
-        let html = match fetch_html(url) {
-            Ok(h) => h,
+        let page = match fetch_html(url) {
+            Ok(page) => page,
             Err(e) => return format!("Fetch error: {e}"),
         };
 
         // Step 2: Convert HTML → clean markdown via html2text
-        let markdown = yantrik_email_text::page_text(&html, 100);
+        let (markdown, cut) = read_page(&page.text, page.cut);
 
         // Truncate to reasonable size for LLM context
         let max_content = 12000;
-        let content = if markdown.len() > max_content {
+        let mut content = if markdown.len() > max_content {
             let boundary = markdown.floor_char_boundary(max_content);
             format!("{}\n\n[Content truncated — {} total chars]", &markdown[..boundary], markdown.len())
         } else {
             markdown
         };
+        content.push_str(&cut_note(cut));
 
         // Step 3: If LLM is available, extract with AI
         if !self.ollama_base.is_empty() {
@@ -279,141 +286,36 @@ impl Tool for WebFetchTool {
 
 // ── Shared helpers ──
 
-/// Validate a URL for fetch operations.
+/// Validate a URL for fetch operations: what only a model can get wrong. The rest (`https`, a host,
+/// no user name or password, where it leads) is `yantrik_public_fetch`'s, and a character is
+/// never a reason: `&` and `;` are ordinary in an address.
 fn validate_fetch_url(url: &str) -> Result<(), String> {
     if url.is_empty() {
         return Err("url is required".to_string());
-    }
-    if !url.starts_with("https://") {
-        return Err("URL must start with https://".to_string());
     }
     // Reject truncated URLs (from tool trace ellipsis in memory)
     if url.contains('\u{2026}') || url.ends_with("...") {
         return Err("URL appears truncated (contains '...'). Construct the full URL instead of copying from memory traces.".to_string());
     }
-    // Reject non-ASCII characters
-    if url.contains(|c: char| !c.is_ascii()) {
-        return Err("URL contains non-ASCII characters. Use percent-encoding for special characters.".to_string());
-    }
-    if url.contains(|c: char| c == '`' || c == '$' || c == ';' || c == '|' || c == '&') {
-        return Err("URL contains invalid characters".to_string());
-    }
-    Ok(())
+    yantrik_public_fetch::parse(url, &yantrik_public_fetch::Options::page(yantrik_public_fetch::PAGE_REDIRECTS)).map(drop)
 }
 
 /// The most of a page's text a plain fetch returns.
 pub const PLAIN_MAX: usize = 12_000;
 
-/// Whether `ip` is an address a background fetch must never ask: this machine, a private network,
-/// link-local (the metadata address is in it), unique-local, multicast, broadcast or unspecified.
-pub fn forbidden_address(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || o[0] == 0
-                || (o[0] == 100 && (64..128).contains(&o[1])) // shared address space (CGNAT)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking 198.18.0.0/15
-                || o[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return forbidden_address(IpAddr::V4(v4));
-            }
-            let seg = v6.segments();
-            let first = seg[0];
-            // v4-compatible ::a.b.c.d (deprecated) carries a v4 in its last 32 bits.
-            if seg[..6].iter().all(|s| *s == 0) && !(v6.is_loopback() || v6.is_unspecified()) {
-                return forbidden_address(IpAddr::V4(std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8)));
-            }
-            // 6to4 2002::/16 carries a v4 in its next 32 bits.
-            if first == 0x2002 && forbidden_address(IpAddr::V4(std::net::Ipv4Addr::new((seg[1] >> 8) as u8, seg[1] as u8, (seg[2] >> 8) as u8, seg[2] as u8))) {
-                return true;
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (first & 0xfe00) == 0xfc00 // unique-local fc00::/7
-                || (first & 0xffc0) == 0xfe80 // link-local fe80::/10
-                || (first & 0xffc0) == 0xfec0 // deprecated site-local fec0::/10
-                || (first == 0x64 && seg[1] == 0xff9b) // NAT64 64:ff9b::/96 and local-use 64:ff9b:1::/48 can carry any v4
-        }
-    }
+/// [`fetch_html`] for a background job: no redirect is followed (a 3xx is an error).
+fn fetch_plain(url: &str) -> Result<Page, String> {
+    yantrik_public_fetch::page(url, 0)
 }
 
-/// Resolves a name for a plain fetch and drops every forbidden address, at the moment of the
-/// connection (so a name that changes its answer between a check and the connect gains nothing).
-/// A name with only forbidden answers fails.
-struct PublicOnly;
-
-impl ureq::Resolver for PublicOnly {
-    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
-        use std::net::ToSocketAddrs;
-        let all: Vec<_> = netloc.to_socket_addrs()?.collect();
-        let public: Vec<_> = all.iter().copied().filter(|a| !forbidden_address(a.ip())).collect();
-        if public.is_empty() || public.len() != all.len() {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "that name points at an address on this machine or a private network"));
-        }
-        Ok(public)
-    }
+/// What follows a page's text when the page goes on past what was read.
+fn cut_note(cut: bool) -> String {
+    if cut { format!("\n\n[{PAGE_CUT}]") } else { String::new() }
 }
 
-/// [`fetch_html`] for a background job: `https` only, **no redirect is followed** (a 3xx is an
-/// error), and the name may resolve only to public addresses.
-fn fetch_plain(url: &str) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .resolver(PublicOnly)
-        .timeout(std::time::Duration::from_secs(20))
-        .build();
-    let resp = match agent
-        .get(url)
-        .set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
-        .set("Accept", "text/html,text/plain;q=0.9")
-        .call()
-    {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => return Err(format!("HTTP {code}")),
-        Err(e) => return Err(format!("HTTP request failed: {}", yantrik_shown_address::without_sign_in(&e.to_string()))),
-    };
-    let status = resp.status();
-    if status >= 300 {
-        return Err(format!("HTTP {status} (a job does not follow redirects)"));
-    }
-    let mut body = String::new();
-    resp.into_reader().take(1_048_576).read_to_string(&mut body).map_err(|e| format!("Read error: {e}"))?;
-    Ok(body)
-}
-
-/// Fetch HTML content from a URL using ureq.
-fn fetch_html(url: &str) -> Result<String, String> {
-    let resp = ureq::get(url)
-        .set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
-        .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        .set("Accept-Language", "en-US,en;q=0.5")
-        .call()
-        .map_err(|e| format!("HTTP request failed: {e}"))?;
-
-    let status = resp.status();
-    if status >= 400 {
-        return Err(format!("HTTP {status}"));
-    }
-
-    // Read body with size limit (1MB)
-    let mut body = String::new();
-    resp.into_reader()
-        .take(1_048_576)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Read error: {e}"))?;
-
-    Ok(body)
+/// Fetch HTML content from a URL: `https` only, at most five redirects, each to a public address.
+fn fetch_html(url: &str) -> Result<Page, String> {
+    yantrik_public_fetch::page(url, yantrik_public_fetch::PAGE_REDIRECTS)
 }
 
 /// Call LLM to extract/summarize content from a web page.
@@ -570,25 +472,148 @@ mod tests {
         assert!(!err.contains("user") && !err.contains("pw") && !err.contains('@'), "{err}");
     }
 
+    /// What `forbidden_address` refused before the page reader was one crate's: every range in this
+    /// table is not the internet to `place_of`, the one answer the proxy and Downloads also use.
     #[test]
-    fn a_plain_fetch_refuses_loopback_private_link_local_unique_local_and_metadata_addresses() {
-        for bad in ["127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fc00::1", "fd12:3456::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.1", "64:ff9b::7f00:1", "ff02::1", "198.18.0.1", "198.19.255.254", "2002:a00:1::1", "2002:7f00:1::1", "64:ff9b:1::a00:1", "fec0::1", "::a00:1", "::7f00:1"] {
-            assert!(forbidden_address(bad.parse().unwrap()), "{bad} must be refused");
+    fn what_the_old_forbidden_address_refused_is_not_the_internet_to_place_of() {
+        use yantrik_address_place::{place_of, Place};
+        for bad in ["127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fc00::1", "fd12:3456::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.1", "64:ff9b::7f00:1", "ff02::1", "198.18.0.1", "198.19.255.254", "2002:a00:1::1", "2002:7f00:1::1", "64:ff9b:1::a00:1", "fec0::1", "::a00:1", "::7f00:1", "192.0.0.1", "240.0.0.1", "250.1.2.3"] {
+            assert_ne!(place_of(bad.parse().unwrap()), Place::Internet, "{bad} must be refused");
         }
         for good in ["93.184.216.34", "8.8.8.8", "172.32.0.1", "1.1.1.1", "2606:4700:4700::1111", "2a00:1450:4001::200e"] {
-            assert!(!forbidden_address(good.parse().unwrap()), "{good} is public");
+            assert_eq!(place_of(good.parse().unwrap()), Place::Internet, "{good} is public");
         }
     }
 
     #[test]
-    fn the_resolver_of_a_plain_fetch_will_not_answer_with_a_local_address() {
-        use ureq::Resolver;
-        // A name that is really a loopback (a rebinding name behaves the same), and the numbers.
-        for netloc in ["localhost:443", "127.0.0.1:443", "[::1]:443", "169.254.169.254:80", "10.0.0.5:443"] {
-            assert!(PublicOnly.resolve(netloc).is_err(), "{netloc}");
+    fn a_plain_fetch_will_not_reach_this_machine_or_follow_a_redirect() {
+        for url in ["https://localhost/", "https://127.0.0.1/", "https://[::1]/", "https://169.254.169.254/latest/meta-data/", "https://10.0.0.5/", "http://example.com/", "https://user:pw@example.com/"] {
+            let refused = fetch_plain(url).unwrap_err();
+            assert!(!refused.contains("pw@"), "{refused}");
         }
-        assert!(fetch_plain("https://localhost/").is_err());
-        assert!(fetch_plain("https://169.254.169.254/latest/meta-data/").is_err());
+    }
+
+    use yantrik_public_fetch::testing::{html, local, Reply, Server};
+
+    /// A folder of the test's own, empty, in the home: `download_file` writes only there.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from(std::env::var_os("HOME").expect("a home")).join(format!("yantrik-network-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_redirect_to_a_private_address_is_refused_by_each_of_the_three_tools() {
+        let secret = Server::unlisted(vec![("/history", html("SECRET-LOCAL-SERVICE-BODY"))]);
+        let front = Server::listed(vec![("/away", Reply::Redirect(secret.url("/history")))]);
+        let away = front.url("/away");
+        for extract in ["text", "json"] {
+            let out = http_fetch(&away, extract, &local(5));
+            assert!(out.starts_with("Fetch failed:") && out.contains("on this machine or a private network"), "{extract}: {out}");
+        }
+        // The headers are of one request: the redirect is shown, and nothing is asked of its target.
+        let out = http_fetch(&away, "headers", &local(5));
+        assert!(out.starts_with("HTTP/1.1 302 Found") && !out.contains("SECRET"), "{out}");
+        let dir = scratch("redirect");
+        let target = dir.join("got.html");
+        let out = download(&away, target.to_str().unwrap(), &local(5));
+        assert!(out.starts_with("Download failed:") && out.contains("on this machine or a private network"), "{out}");
+        assert!(!target.exists());
+        assert!(secret.requests().is_empty(), "the server on this machine was asked: {:?}", secret.requests());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_without_a_length_says_it_cannot_be_told_whole_and_says_where_it_went() {
+        let server = Server::listed(vec![("/a.zip", Reply::Chunked { body: vec![3u8; 50] }), ("/b.bin", Reply::Page { content_type: "application/octet-stream", body: vec![5u8; 9] })]);
+        let dir = scratch("unknown");
+        let target = dir.join("a.zip");
+        std::fs::write(&target, b"the good file").unwrap();
+        let out = download(&server.url("/a.zip"), target.to_str().unwrap(), &local(0));
+        assert!(out.contains("The server did not say how long this file is, so it cannot be told whether it is complete."), "{out}");
+        assert!(out.contains("a (2).zip") && out.contains("the file that was there is unchanged"), "{out}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"the good file");
+        let fresh = dir.join("fresh.zip");
+        let out = download(&server.url("/a.zip"), fresh.to_str().unwrap(), &local(0));
+        assert!(out.contains("cannot be told whether it is complete") && out.contains("fresh.zip") && !out.contains("(2)"), "{out}");
+        let whole = download(&server.url("/b.bin"), dir.join("b.bin").to_str().unwrap(), &local(0));
+        assert_eq!(whole, format!("Downloaded 9 bytes to {}", dir.join("b.bin").display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_file_takes_https_only_and_no_address_that_merely_begins_with_localhost() {
+        let secret = Server::unlisted(vec![("/f", html("SECRET-LOCAL-SERVICE-BODY"))]);
+        let dir = scratch("localhost");
+        let target = dir.join("got.html");
+        let port = secret.url("/").rsplit(':').next().unwrap().trim_end_matches('/').to_string();
+        for url in [
+            format!("http://localhost@127.0.0.1:{port}/f"),
+            format!("http://localhost.example.com:{port}/f"),
+            format!("http://localhost:{port}/f"),
+            format!("http://127.0.0.1:{port}/f"),
+            format!("https://localhost@127.0.0.1:{port}/f"),
+        ] {
+            let db = yantrikdb_core::YantrikDB::new(":memory:", 384).expect("in-memory database");
+            let ctx = ToolContext { db: &db, max_permission: PermissionLevel::Dangerous, registry_metadata: None, task_manager: None, incognito: true, agent_spawner: None };
+            let out = DownloadFileTool.execute(&ctx, &serde_json::json!({"url": url, "path": target.to_str().unwrap()}));
+            assert!(out.starts_with("Error:") && (out.contains("only https") || out.contains("user name or password")), "{url}: {out}");
+        }
+        assert!(secret.requests().is_empty(), "the server on this machine was asked: {:?}", secret.requests());
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_page_is_read_from_its_beginning_and_says_so() {
+        let mut long = String::from("<p>the beginning</p>");
+        long.push_str(&"<p>and on and on</p>".repeat(3 * 1024 * 1024 / 20));
+        let server = Server::listed(vec![
+            ("/long", html(&long)),
+            ("/short", html("<p>all of it</p>")),
+            ("/json", Reply::Page { content_type: "application/json", body: b"{\"a\":1}".to_vec() }),
+            ("/huge-json", Reply::Page { content_type: "application/json", body: vec![b' '; 2 * 1024 * 1024] }),
+            ("/picture", Reply::Page { content_type: "image/png", body: vec![0u8; 16] }),
+        ]);
+        let options = yantrik_public_fetch::Options { timeout: Some(Duration::from_secs(20)), ..local(0) };
+        let out = http_fetch(&server.url("/long"), "text", &options);
+        assert!(out.starts_with("the beginning") && out.ends_with(&format!("[{PAGE_CUT}]")), "{}", &out[..80.min(out.len())]);
+        assert_eq!(http_fetch(&server.url("/short"), "text", &options).trim(), "all of it");
+        assert_eq!(http_fetch(&server.url("/json"), "json", &options), "{\"a\":1}");
+        // JSON is only for `json`; a document that is cut is no document; a picture is not read.
+        assert!(http_fetch(&server.url("/json"), "text", &options).contains("application/json"));
+        assert!(http_fetch(&server.url("/huge-json"), "json", &options).contains("larger than"));
+        assert!(http_fetch(&server.url("/picture"), "text", &options).contains("image/png"));
+        let page = yantrik_public_fetch::page_with(&server.url("/long"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap();
+        assert!(page.cut && cut_note(page.cut).contains(PAGE_CUT));
+        assert_eq!(cut_note(yantrik_public_fetch::page_with(&server.url("/short"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap().cut), "");
+    }
+
+    #[test]
+    fn a_page_past_what_is_laid_out_says_it_is_longer_though_all_of_it_was_fetched() {
+        // 900,000 bytes: under what a fetch takes (1 MiB), over what is laid out (256 KB).
+        let body = format!("<p>the beginning</p>{}", "<p>and on and on</p>".repeat(45_000));
+        let server = Server::listed(vec![("/mid", html(&body)), ("/short", html("<p>all of it</p>"))]);
+        let options = yantrik_public_fetch::Options { timeout: Some(Duration::from_secs(20)), ..local(0) };
+        let page = yantrik_public_fetch::page_with(&server.url("/mid"), &options, yantrik_public_fetch::PAGE_MOST_BYTES).unwrap();
+        assert!(!page.cut && page.text.len() > 800_000, "the fetch took all of it");
+        let out = http_fetch(&server.url("/mid"), "text", &options);
+        assert!(out.starts_with("the beginning") && out.ends_with(&format!("[{PAGE_CUT}]")), "{}", &out[out.len().saturating_sub(80)..]);
+        assert!(read_page(&page.text, page.cut).1, "the plain fetch and web_fetch say it too");
+        assert!(!http_fetch(&server.url("/short"), "text", &options).contains(PAGE_CUT));
+        assert!(!read_page("<p>all of it</p>", false).1);
+    }
+
+    #[test]
+    fn an_address_is_judged_as_an_address_not_by_its_characters() {
+        for url in ["https://example.com/search?q=salt&pepper=1", "https://example.com/a;b", "https://example.com/a|b$c`d", "https://example.com/caf\u{e9}"] {
+            assert_eq!(validate_fetch_url(url), Ok(()), "{url}");
+        }
+        assert_eq!(validate_fetch_url(""), Err("url is required".to_string()));
+        assert!(validate_fetch_url("https://example.com/the-article...").unwrap_err().contains("truncated"));
+        assert!(validate_fetch_url("http://example.com/").unwrap_err().contains("only https"));
+        assert!(validate_fetch_url("https://admin:pw@example.com/").unwrap_err().contains("user name or password"));
     }
 }
 

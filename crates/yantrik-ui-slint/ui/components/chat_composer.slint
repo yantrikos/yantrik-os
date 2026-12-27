@@ -78,6 +78,8 @@ export component ChatComposer inherits Rectangle {
     out property <length> buttons-left: box.x + row.x + ends.x;
     out property <length> buttons-right: box.x + row.x + ends.x + ends.width;
     out property <length> pickers-right: box.x + row.x + pick.x + pick.width;
+    // The same edge if nothing were cut off.
+    out property <length> pickers-uncut-right: box.x + row.x + pick.x + picker.width;
 
     // No words are taken: a card beside it asks for a password.
     in property <bool> closed: false;
@@ -215,7 +217,7 @@ export component ChatComposer inherits Rectangle {
                 clip: true;
                 VerticalLayout {
                     alignment: center;
-                    BoundPicker {
+                    picker := BoundPicker {
                         lean: true;
                         icons-only: root.pick-room < root.labels-need;
                         mind-label: PickerState.mind-label == "Pi" ? root.mind-name : PickerState.mind-label;

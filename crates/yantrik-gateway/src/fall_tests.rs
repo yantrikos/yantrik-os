@@ -98,7 +98,7 @@ impl Upstream for Hosts {
         let json = |status: u16, text: String, retry: Option<u64>| Reply {
             status,
             content_type: "application/json".into(),
-            retry_after: retry.map(Duration::from_secs),
+            retry_after: retry.map(Duration::from_secs), observed: Default::default(),
             body: Box::new(Cursor::new(text.into_bytes())),
         };
         match step {
@@ -106,10 +106,10 @@ impl Upstream for Hosts {
             Out::Ok => Ok(json(200, json!({"choices": [{"message": {"content": format!("from {host}")}}]}).to_string(), None)),
             Out::Status(n) => Ok(json(n, json!({"error": {"message": format!("status {n}")}}).to_string(), None)),
             Out::Limited(s) => Ok(json(429, json!({"error": {"message": "slow down"}}).to_string(), Some(s))),
-            Out::Cut => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, body: Box::new(Cutting(false, b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n")) }),
-            Out::CutMid => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, body: Box::new(Cutting(false, b"data: {\"choices\":[{\"delta\":{\"content\":\"par")) }),
+            Out::Cut => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, observed: Default::default(), body: Box::new(Cutting(false, b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n")) }),
+            Out::CutMid => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, observed: Default::default(), body: Box::new(Cutting(false, b"data: {\"choices\":[{\"delta\":{\"content\":\"par")) }),
             Out::Said(n, body) => Ok(json(n, body.to_string(), None)),
-            Out::Events(text) => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, body: Box::new(Cursor::new(text.as_bytes().to_vec())) }),
+            Out::Events(text) => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(text.as_bytes().to_vec())) }),
             Out::Busy(n, s) => Ok(json(n, json!({"error": {"message": "overloaded"}}).to_string(), Some(s))),
         }
     }

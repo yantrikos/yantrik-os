@@ -31,7 +31,7 @@ impl Upstream for Steps {
     fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         self.sent.lock().unwrap().push(body.to_vec());
         let (status, text) = self.steps.lock().unwrap().remove(0);
-        Ok(Reply { status, content_type: if status == 200 { self.content_type } else { "application/json" }.into(), retry_after: None, body: Box::new(Cursor::new(text.into_bytes())) })
+        Ok(Reply { status, content_type: if status == 200 { self.content_type } else { "application/json" }.into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(text.into_bytes())) })
     }
 }
 

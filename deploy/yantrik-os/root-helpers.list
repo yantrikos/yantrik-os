@@ -13,6 +13,17 @@
 #          never also shipped.
 #   dir    <name>
 #          A directory an image build makes under /usr/lib/yantrik. The updater leaves it alone.
+#   within <dir> <name> <source, relative to deploy/yantrik-os>
+#          The bundle carries it, under share/root-helpers/.within/<dir>/<name>: a name no glob over
+#          the helpers takes (an updater that does not know this kind reads the bundle and installs
+#          nothing of it at the top level). An update puts it at /usr/lib/yantrik/<dir>/<name>,
+#          root-owned 0755, only where that directory (a `dir` line) and that file are there already,
+#          and only over a file this project shipped. Never the reason a directory is made, never removed.
+#          Put in only after the desktop's start is moved and yantrik-session.service is in place and enabled,
+#          and only from a bundle whose folders down to the file are root's, not writable by others, and no link.
+#
+# A rollback of the desktop never brings a helper back (it puts back share/, not /usr/lib/yantrik): a helper
+# must go on answering an older desktop, as the new consume answers the question the old one asked.
 #
 # A helper an image installs and no line here names fails CI (check-root-helpers.sh).
 ship   yantrik-pkg            yantrik-pkg
@@ -22,3 +33,4 @@ ship   yantrik-mac-fans       yantrik-mac-fans
 ship   yantrik-sleep-guard    yantrik-sleep-guard
 ship   security-cache-hook    security-cache-hook
 dir    boot-unlock
+within boot-unlock consume boot-unlock/consume

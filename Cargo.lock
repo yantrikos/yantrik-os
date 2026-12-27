@@ -11402,6 +11402,7 @@ dependencies = [
  "serde_json",
  "yantrik-companion-core",
  "yantrik-ipc-contracts",
+ "yantrik-public-fetch",
 ]
 
 [[package]]
@@ -11420,13 +11421,19 @@ dependencies = [
  "syn 2.0.117",
  "tracing",
  "tungstenite",
+ "unicode-normalization",
+ "unicode-script",
  "ureq 2.12.1",
+ "url",
+ "yantrik-address-place",
  "yantrik-browser-ports",
  "yantrik-companion-core",
  "yantrik-email-text",
+ "yantrik-invisible",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ml",
+ "yantrik-public-fetch",
  "yantrik-shell-core",
  "yantrik-shown-address",
  "yantrik-surface",
@@ -11499,12 +11506,12 @@ dependencies = [
  "tracing",
  "ureq 2.12.1",
  "url",
- "yantrik-address-place",
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-foundation",
  "yantrik-ipc-contracts",
+ "yantrik-public-fetch",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]
@@ -11688,6 +11695,10 @@ dependencies = [
  "serde_json",
  "sha2",
 ]
+
+[[package]]
+name = "yantrik-invisible"
+version = "0.1.0"
 
 [[package]]
 name = "yantrik-ipc-contracts"
@@ -11996,6 +12007,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-public-fetch"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "ureq 2.12.1",
+ "url",
+ "yantrik-address-place",
+ "yantrik-invisible",
+]
+
+[[package]]
 name = "yantrik-resident"
 version = "0.1.0"
 dependencies = [
@@ -12152,13 +12174,13 @@ dependencies = [
  "tracing-subscriber",
  "ureq 2.12.1",
  "url",
- "yantrik-address-place",
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
  "yantrik-mind",
+ "yantrik-public-fetch",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]
@@ -12342,6 +12364,7 @@ dependencies = [
  "yantrik-harness",
  "yantrik-install-light",
  "yantrik-install-target",
+ "yantrik-invisible",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ml",

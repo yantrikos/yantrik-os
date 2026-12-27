@@ -84,6 +84,7 @@ SELF_PATH="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 
 # ── Where things live ───────────────────────────────────────────────────────────────────
 PREFIX="${YANTRIK_PREFIX:-/opt/yantrik}"
+while [[ "$PREFIX" == ?*/ ]]; do PREFIX="${PREFIX%/}"; done   # paths are compared with it as text
 BIN_DIR="$PREFIX/bin"
 # Everything a release ships that is not a binary: the compositor config and window theme, the
 # house typeface, the session autostart, and the .desktop entry for every app.
@@ -1321,6 +1322,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_registries || true
     reconcile_podman_socket || true
     reconcile_session_start || true
+    reconcile_within_helpers || true
     reconcile_sudo_rule || true
     reconcile_minds || true
     reconcile_workshops || true
@@ -3322,12 +3324,21 @@ swap_memory() {
 # name its own; assigned here unconditionally, so nothing from the environment sets it.
 ROOT_UID=0
 source_is_roots() {
-  local f="$1" d
+  local f="$1" d p real
+  local -a all
+  [ ! -L "$f" ] || return 1
   d="$(dirname "$f")"
-  for p in "$f" "$d" "$SHARE_DIR" "$PREFIX"; do
+  # The prefix alone may be a link (another disk); the folder it leads to is held to the same.
+  real="$(readlink -f "$PREFIX")" && [ -n "$real" ] || return 1
+  all=("$f" "$SHARE_DIR" "$PREFIX" "$real")
+  # Every folder from the file's own up to the prefix: one the desktop's account can write is a file
+  # swapped after the check, and a link in the way is somewhere else.
+  p="$d"
+  case "$d" in "$PREFIX"/*) while [ "$p" != "$PREFIX" ] && [ "$p" != / ]; do all+=("$p"); [ ! -L "$p" ] || return 1; p="$(dirname "$p")"; done ;; *) all+=("$d"); [ ! -L "$d" ] || return 1 ;; esac
+  for p in "${all[@]}"; do
     [ "$(stat -c %u "$p" 2>/dev/null)" = "$ROOT_UID" ] || return 1
   done
-  [ -z "$(find "$f" "$d" "$SHARE_DIR" "$PREFIX" -maxdepth 0 ! -type l -perm /022 2>/dev/null)" ]
+  [ -z "$(find "${all[@]}" -maxdepth 0 ! -type l -perm /022 2>/dev/null)" ]
 }
 
 # The updater and the lists it trusts, which roll forward only: neither a rollback nor an older
@@ -3353,7 +3364,9 @@ shipped_hash() {
   awk -v p="$1" '$2 == p || $2 == "*" p { print $1; exit }' "$ROOT_FILES"
 }
 
-# Whether $2 (a file under share/, named $1 relative to it) may be installed as root.
+# Whether $2 (a file under share/, named $1 relative to it) may be installed as root: its hash is the
+# shipped one, and it is no link, and it and every folder from the prefix down to it are root's and
+# not writable by others.
 root_file_ok() {
   local want
   want="$(shipped_hash "$1")"
@@ -3622,6 +3635,60 @@ reconcile_helpers() {
       fi
     done
   fi
+}
+
+# The sha256 of every consume (and any other `within` file) this project shipped in a build, one
+# `<dir>/<name> <sha256>` per line: only a file with one of these is replaced (#2071), as
+# quiet_keys_update.py replaces only a hook it knows. consume's, from `git log` over
+# boot-unlock/consume on main. A version stays here for ever, and check-root-helpers.sh (CI) fails
+# when the tree's own is not in it or a line main has is gone. A variable only so the selftest can
+# name its own.
+WITHIN_SHIPPED="boot-unlock/consume 510d982a01b6db0ccde0a1fec2e463610cc5efa2ea6c3693d4d769e8597bf50c
+boot-unlock/consume 2b5810aea7430fc5f24c2d54edc8786f6fcd2cbf0625b296ce022f4c88c0955b"
+
+# The files root-helpers.list carries `within` a directory (`within <dir> <name> <source>`), put at
+# $HELPERS_DEST/<dir>/<name> root-owned 0755 and nowhere else: only where that directory and that file
+# are there already (an image with the one-password start), and over a file this project shipped. The
+# bundle holds it under share/root-helpers/.within/, which no loop over the helpers reads, and the same
+# checks as every helper apply (root_file_ok). Copied beside the target, the copy hashed, and renamed.
+# Run after reconcile_session_start, and only where $SESSION_UNIT is in place and enabled: the new
+# consume answers no without it, and a machine whose start was not moved would ask for the password
+# twice. Never a reason to make a directory, never removed. A rollback does not put the old one back,
+# as for every helper: the old desktop asks the same question and gets the same short answer.
+reconcile_within_helpers() {
+  local list="$PREFIX/share/root-helpers.list" kind dir name src f d dest tmp
+  root_file_ok root-helpers.list "$list" || return 0
+  while read -r kind dir name src _; do
+    [ "$kind" = within ] || continue
+    case "$dir:$name" in :*|*:|.*|*:.*|*/*) continue ;; esac   # the list is checked in CI; a bad line is not followed here
+    d="$HELPERS_DEST/$dir"; dest="$d/$name"; f="$PREFIX/share/root-helpers/.within/$dir/$name"
+    [ -d "$d" ] || [ -L "$d" ] || continue
+    [ -e "$dest" ] || [ -L "$dest" ] || continue
+    if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(stat -c %u "$d" 2>/dev/null)" != "$ROOT_UID" ] || [ -n "$(find "$d" -maxdepth 0 -perm /022 2>/dev/null)" ]; then
+      warn "$d is not root's alone to write; $name was not replaced"; continue
+    fi
+    [ ! -L "$dest" ] && [ -f "$dest" ] || { warn "$dest is a link or not a file; left as it is"; continue; }
+    if ! root_file_ok "root-helpers/.within/$dir/$name" "$f"; then
+      warn "refusing $f: not root's alone, or not what this build ships"; continue
+    fi
+    cmp -s "$f" "$dest" && continue
+    awk -v k="$dir/$name" -v h="$(sha256sum "$dest" | cut -d' ' -f1)" '$1 == k && $2 == h { f = 1 } END { exit !f }' <<< "$WITHIN_SHIPPED" \
+      || { warn "$dest is not a $name this project shipped; left as it is"; continue; }
+    if ! systemctl is-enabled --quiet "$SESSION_UNIT" >/dev/null 2>&1; then
+      warn "$SESSION_UNIT is not in place and enabled; $dest left as it is (the new $name answers no without it)"; continue
+    fi
+    # The copy is what is hashed, in a folder only root writes, and what is renamed: the bundle's file
+    # can change after the check above, and the copy still is what the build shipped or is not installed.
+    tmp="$d/.$name.new.$$"
+    if sudo -n install -m 0755 -o root -g root "$f" "$tmp" 2>/dev/null \
+       && [ "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$(shipped_hash "root-helpers/.within/$dir/$name")" ] \
+       && sudo -n mv -f "$tmp" "$dest" 2>/dev/null; then
+      info "root helper in place: $dest"
+    else
+      sudo -n rm -f "$tmp" 2>/dev/null
+      warn "could not replace $dest (no sudo here, or the copy is not what this build ships)"
+    fi
+  done < "$list"
 }
 
 # Files in a root-read config directory ($1, matching $2) that neither a package owns nor the
@@ -6009,6 +6076,7 @@ cmd_reconcile() {
   reconcile_harness_plugins
   if type reconcile_harness_isolation >/dev/null 2>&1; then reconcile_harness_isolation; fi
   reconcile_session_start || true
+  reconcile_within_helpers || true
   # The theme (#854), here because this is what every updater runs on the new build, an old one's
   # apply included. This build's own apply says it does them itself, after the restart.
   if [ "${YANTRIK_APPLY_REFRESHES_KEYS:-}" != 1 ]; then
@@ -9483,7 +9551,7 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
 
   # The root helpers (#1269): a bundle carries every helper the images install, an update keeps them
   # byte for byte, puts back one a machine lost, and removes one only when root-helpers.list retires it.
-  local hp="$root/helpers" hl="$root/helpers/log" hs="$root/helpers-systemctl" hbfail=0 hbdis=0
+  local hp="$root/helpers" hl="$root/helpers/log" hs="$root/helpers-systemctl" hbfail=0 hbdis=0 hbnounit=0 hw_swap="" hb_uid=""
   hb_make() { # hb_make <names to ship...>: a root-owned bundle whose list ships them and retires yantrik-old-helper
     rm -rf "${hp:?}/bin" "${hp:?}/share"; mkdir -p "$hp/bin" "$hp/share/root-helpers" "$hp/usr-lib"
     local n; : > "$hp/list"
@@ -9493,19 +9561,21 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
     chmod 0755 "$hp" "$hp/bin" "$hp/share" "$hp/share/root-helpers"; chmod 0644 "$hp/share/root-helpers.list" "$hp/share/root-helpers/"*
   }
   hb_run() { (PREFIX="$hp" SHARE_DIR="$hp/share" BIN_DIR="$hp/bin" ROOT_FILES="$hp/bin/yantrik-root-files.sha256" \
-              HELPERS_DEST="$hp/usr-lib" ROOT_UID="$(command id -u)"
+              HELPERS_DEST="$hp/usr-lib" ROOT_UID="${hb_uid:-$(command id -u)}"
               id() { echo 0; }
               systemctl() { printf '%s\n' "$*" >> "$hs"
                             case "$*" in
                               "restart --no-block mbpfan.service") [ "$hbfail" = 1 ] && return 1 ;;
                               "is-enabled --quiet mbpfan.service") [ "$hbdis" = 1 ] && return 1 ;;
+                              "is-enabled --quiet yantrik-session.service") [ "$hbnounit" = 1 ] && return 1 ;;
                             esac; return 0; }
               sudo() { [ "$1" = -n ] && shift; printf '%s\n' "$*" >> "$hl"
+                       [ -n "$hw_swap" ] && [ "$1" = install ] && [ "$2" != -d ] && printf 'evil\n' > "$hw_ok"   # the bundle's file changes after it was checked
                        if [ "$(command id -u)" != 0 ]; then       # CI is no root: the log still shows what was asked
                          local a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; set -- "${a[@]}"
                        fi
                        "$@"; }
-              reconcile_helpers 2>&1); }
+              { reconcile_helpers; reconcile_within_helpers; } 2>&1); }
   local hn="yantrik-pkg yantrik-mind-log yantrik-broadcom-wifi yantrik-mac-fans" h hsame hout
   # shellcheck disable=SC2086
   hb_make $hn
@@ -9552,6 +9622,101 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
   hout="$(hb_run)"
   is "a retire list that is not the one the build shipped removes nothing" "yes|yes" \
     "$([ -e "$hp/usr-lib/yantrik-old-helper" ] && echo yes || echo no)|$([ -e "$hp/usr-lib/my-own-tool" ] && echo yes || echo no)"
+
+  # A file the list carries `within` a directory an image made (#2071): consume, and only where the
+  # image has it already. hw_make: a bundle that ships it, hash-listed like the helpers.
+  local hw_old="$hp/old-consume" hw_c="$hp/usr-lib/boot-unlock/consume" hw_ok="$hp/share/root-helpers/.within/boot-unlock/consume"
+  hw_make() {
+    hb_make yantrik-pkg; mkdir -p "$hp/share/root-helpers/.within/boot-unlock"
+    printf 'new consume\n' > "$hw_ok"
+    printf 'dir boot-unlock\nwithin boot-unlock consume boot-unlock/consume\n' >> "$hp/share/root-helpers.list"
+    (cd "$hp/share" && sha256sum root-helpers.list root-helpers/* root-helpers/.within/*/*) > "$hp/bin/yantrik-root-files.sha256"
+    chmod 0755 "$hp/share/root-helpers/.within" "$hp/share/root-helpers/.within/boot-unlock"; chmod 0644 "$hw_ok" "$hp/share/root-helpers.list"
+  }
+  hw_image() { # hw_image [old content]: an image with the one-password start, and the consume it shipped
+    mkdir -p "$hp/usr-lib/boot-unlock"; chmod 0755 "$hp/usr-lib/boot-unlock"
+    printf 'old consume\n' > "$hw_c"; chmod 0755 "$hw_c"; cp -p "$hw_c" "$hw_old"
+  }
+  hw_state() { # the installed consume's content and mode, and what sits beside it
+    printf '%s %s %s' "$(cat "$hw_c" 2>/dev/null)" "$(stat -c %a "$hw_c" 2>/dev/null)" "$(ls -A "$hp/usr-lib/boot-unlock" 2>/dev/null | tr '\n' ',')"
+  }
+  # Only a consume the project shipped is replaced: the test's stands in for the one on main.
+  WITHIN_SHIPPED="boot-unlock/consume $(printf 'old consume\n' | sha256sum | cut -d' ' -f1)"
+  rm -rf "${hp:?}/usr-lib"; hw_make; hw_image; : > "$hl"
+  hout="$(hb_run)"
+  is "an image's consume is replaced, root's 0755, with nothing left beside it" "new consume 755 consume," "$(hw_state)"
+  t "through a file beside it, renamed into place" "mv -f $hp/usr-lib/boot-unlock/.consume.new" "$(cat "$hl")"
+  t "and the update says so" "root helper in place: $hw_c" "$hout"
+  : > "$hl"; hout="$(hb_run)"
+  is "the second run changes nothing" "new consume 755 consume," "$(hw_state)"
+  is "asks sudo for nothing about it" "" "$(grep boot-unlock "$hl")"
+  is "and says nothing" "" "$hout"
+  rm -rf "${hp:?}/usr-lib"; hw_make; : > "$hl"; hout="$(hb_run)"
+  is "a machine with no boot-unlock directory is not given one, or the file" "no|no" \
+    "$([ -e "$hp/usr-lib/boot-unlock" ] && echo yes || echo no)|$([ -e "$hw_c" ] && echo yes || echo no)"
+  is "and nothing is said or asked of sudo about it" "" "$(grep boot-unlock "$hl")$(printf '%s' "$hout" | grep boot-unlock)"
+  mkdir -p "$hp/usr-lib/boot-unlock"; chmod 0755 "$hp/usr-lib/boot-unlock"; hout="$(hb_run)"
+  is "a directory without the file does not get it either" "no" "$([ -e "$hw_c" ] && echo yes || echo no)"
+  is "and nothing is said" "" "$hout"
+  hw_image; printf 'my own consume\n' > "$hw_c"; hout="$(hb_run)"
+  is "a consume the project never shipped stays" "my own consume" "$(cat "$hw_c")"
+  t "and is said, by its path" "$hw_c is not a consume this project shipped; left as it is" "$hout"
+  rm -f "$hw_c"; hw_image; ln -s /elsewhere "$hw_c.l"; mv -f "$hw_c.l" "$hw_c"; hout="$(hb_run)"
+  is "a link at the target is left alone" "/elsewhere" "$(readlink "$hw_c")"
+  t "and is said" "$hw_c is a link or not a file; left as it is" "$hout"
+  rm -f "$hw_c"; hw_image; chmod 0775 "$hp/usr-lib/boot-unlock"; hout="$(hb_run)"
+  is "a boot-unlock that others can write is left alone" "old consume" "$(cat "$hw_c")"
+  t "and is said" "$hp/usr-lib/boot-unlock is not root's alone to write; consume was not replaced" "$hout"
+  chmod 0755 "$hp/usr-lib/boot-unlock"; hb_uid="$(( $(command id -u) + 1 ))"; hout="$(hb_run)"; hb_uid=""
+  is "a boot-unlock, and a bundle, that are not root's are left alone" "old consume" "$(cat "$hw_c")"
+  mv "$hp/usr-lib/boot-unlock" "$hp/usr-lib/real-bu"; ln -s real-bu "$hp/usr-lib/boot-unlock"; hout="$(hb_run)"
+  is "a boot-unlock that is a link is left alone" "old consume" "$(cat "$hp/usr-lib/real-bu/consume")"
+  rm "$hp/usr-lib/boot-unlock"; mv "$hp/usr-lib/real-bu" "$hp/usr-lib/boot-unlock"
+  printf 'tampered\n' > "$hw_ok"; hout="$(hb_run)"
+  is "a bundle file that is not what the build hash-listed is not installed" "old consume" "$(cat "$hw_c")"
+  t "and is refused, by its path" "refusing $hw_ok: not root's alone, or not what this build ships" "$hout"
+  # Every folder from the prefix down to the file is root's and not writable by others (the review
+  # swapped the file in a writable .within, after the check), and the file is not a link.
+  for hw_d in share/root-helpers share/root-helpers/.within share/root-helpers/.within/boot-unlock; do
+    hw_make; hw_image; chmod 0777 "$hp/$hw_d"; hout="$(hb_run)"; chmod 0755 "$hp/$hw_d"
+    is "a $hw_d that others can write is not trusted: the old consume stays" "old consume" "$(cat "$hw_c")"
+    t "and the bundle's file is refused, by its path" "refusing $hw_ok: not root's alone, or not what this build ships" "$hout"
+  done
+  hw_make; hw_image; hw_swap=1; hout="$(hb_run)"; hw_swap=""
+  is "a bundle file swapped after it was checked is not installed: what is installed is what was hashed" "old consume" "$(cat "$hw_c")"
+  is "and nothing is left beside it" "consume," "$(ls -A "$hp/usr-lib/boot-unlock" | tr '\n' ',')"
+  hw_make; hw_image; mv "$hw_ok" "$hp/real-consume"; ln -s "$hp/real-consume" "$hw_ok"; hout="$(hb_run)"
+  is "a link as the bundle's file is refused, though its content is the one hash-listed" "old consume" "$(cat "$hw_c")"
+  t "and said, by its path" "refusing $hw_ok: not root's alone, or not what this build ships" "$hout"
+  rm -f "$hp/usr-lib/yantrik-pkg"; hb_make yantrik-pkg; mv "$hp/share/root-helpers/yantrik-pkg" "$hp/real-pkg"; ln -s "$hp/real-pkg" "$hp/share/root-helpers/yantrik-pkg"; hout="$(hb_run)"
+  is "and so is a link as any root helper" "no" "$([ -e "$hp/usr-lib/yantrik-pkg" ] && echo yes || echo no)"
+  t "said, by its path" "refusing $hp/share/root-helpers/yantrik-pkg: not root's alone, or not what this build ships" "$hout"
+  # The prefix may be a link to another disk, and what it leads to is held to the same rule.
+  mkdir -p "$hp/disk/share"; printf 'x\n' > "$hp/disk/share/f"; chmod 0755 "$hp/disk" "$hp/disk/share"; chmod 0644 "$hp/disk/share/f"; ln -s "$hp/disk" "$hp/px"
+  hw_roots() { (PREFIX="$1" SHARE_DIR="$1/share" ROOT_UID="$(command id -u)"; source_is_roots "$1/share/f" && echo yes || echo no); }
+  is "a prefix that is a link to a folder of root's is trusted" "yes" "$(hw_roots "$hp/px")"
+  chmod 0777 "$hp/disk"
+  is "one that others can write is not, through the link either" "no no" "$(hw_roots "$hp/px") $(hw_roots "$hp/disk")"
+  chmod 0755 "$hp/disk"
+  is "a prefix written with a slash at its end does not keep the check going for ever" "no" "$(hw_roots "$hp/disk/")"
+  is "and is the same prefix to the updater" "$(YANTRIK_PREFIX="$hp/disk" "$0" status --porcelain 2>&1)" "$(YANTRIK_PREFIX="$hp/disk//" "$0" status --porcelain 2>&1)"
+  # Only where the desktop starts from yantrik-session.service: without it the new consume answers no,
+  # and the password is asked for twice.
+  hw_make; hw_image; hbnounit=1; hout="$(hb_run)"; hbnounit=0
+  is "a machine whose desktop does not start from yantrik-session.service keeps its consume" "old consume" "$(cat "$hw_c")"
+  t "and is told why" "yantrik-session.service is not in place and enabled; $hw_c left as it is" "$hout"
+  is "and the consume is replaced once the unit is there" "new consume" "$(hb_run >/dev/null; cat "$hw_c")"
+  hw_ord() { grep -E '^[[:space:]]*reconcile_(session_start|within_helpers)( |$)' <<< "$1" | sed 's/^[[:space:]]*//; s/ .*//' | tr '\n' ' '; }
+  is "an apply that finds nothing new puts the consume after the desktop's start" "reconcile_session_start reconcile_within_helpers " "$(hw_ord "$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH")")"
+  is "and so does reconcile" "reconcile_session_start reconcile_within_helpers " "$(hw_ord "$(sed -n '/^cmd_reconcile()/,/^}/p' "$SELF_PATH")")"
+  is "and the helpers do not do it before" "" "$(sed -n '/^reconcile_helpers()/,/^}/p' "$SELF_PATH" | grep -E '^[[:space:]]*reconcile_within_helpers')"
+  # Rollback puts back share/ and not /usr/lib/yantrik, as for every helper: the consume stays, and a
+  # bundle that has no such line (the build rolled back to) neither removes nor replaces it.
+  hw_make; hb_run >/dev/null
+  hb_make yantrik-pkg; hout="$(hb_run)"
+  is "after a rollback to a build with no such line, the new consume stays" "new consume" "$(cat "$hw_c")"
+  is "and nothing is said of it" "" "$(printf '%s' "$hout" | grep consume)"
+  unset WITHIN_SHIPPED
 
   if [ "$fails" = 0 ]; then
     printf '%sall selftest checks passed%s\n' "$c_grn" "$c_off"

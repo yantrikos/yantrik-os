@@ -19,7 +19,15 @@ use super::browser_side::{self, CDP_HOST};
 mod duckduckgo;
 mod engines;
 mod headless;
+mod hits;
+mod lookalike;
+mod page_text;
 mod search;
+mod words;
+pub use hits::{Found, Hit};
+pub use page_text::PageText;
+pub use search::search;
+pub use words::{Place, Words};
 use duckduckgo::{duckduckgo_html_search, encode_query};
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
 
@@ -256,12 +264,39 @@ fn cdp_send(
     }
 }
 
-/// Validate a URL for browser navigation.
-fn validate_url(url: &str) -> Result<(), String> {
-    // Reject truncated URLs (from tool trace ellipsis)
-    if url.contains('\u{2026}') || url.ends_with("...") || url.ends_with("…") {
+/// Why a link a mind opens is refused: cut short, read differently by two readers, not `https`, or a host that is not on the
+/// internet. What the browser is given is the address as it was parsed, not the text the mind wrote, so an accent, a Chinese path
+/// or a second `&` in the query needs no refusal of its own ([`validate_url`] has them for a text that goes on as it is).
+fn open_url_refusal(url: &str) -> Result<String, String> {
+    let as_parsed = open_url_shape(url)?;
+    yantrik_public_fetch::check_host(&as_parsed, &open_url_options())?;
+    Ok(as_parsed)
+}
+
+fn open_url_options() -> yantrik_public_fetch::Options {
+    yantrik_public_fetch::Options::new(std::time::Duration::from_secs(5), 0)
+}
+
+/// The half of [`open_url_refusal`] that asks nothing of the network.
+fn open_url_shape(url: &str) -> Result<String, String> {
+    if let Some(why) = yantrik_public_fetch::ambiguity(url) {
+        return Err(why);
+    }
+    not_cut_short(url)?;
+    Ok(yantrik_public_fetch::parse(url, &open_url_options())?.into())
+}
+
+/// A URL copied from a tool's trace may end in an ellipsis.
+fn not_cut_short(url: &str) -> Result<(), String> {
+    if url.contains('\u{2026}') || url.ends_with("...") {
         return Err("URL appears truncated (contains '…'). Use the full URL.".to_string());
     }
+    Ok(())
+}
+
+/// Validate a URL for browser navigation.
+fn validate_url(url: &str) -> Result<(), String> {
+    not_cut_short(url)?;
     // Reject non-ASCII characters in URLs (they should be percent-encoded)
     if url.contains(|c: char| !c.is_ascii()) {
         return Err("URL contains non-ASCII characters. Percent-encode special characters.".to_string());
@@ -488,10 +523,13 @@ fn cleanup_after_data_extraction(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) 
 /// `open_url`: a page opened in the companion's own browser, on a mind's display. Reuses the
 /// browser that is already up (navigating its first tab), else launches one headed.
 pub(crate) fn open_url_for_mind(url: &str) -> String {
+    // Not this machine and not the home network, by name or by number: the browser's own `go` asks
+    // the person, an opened link does not.
+    let url = &match open_url_refusal(url) {
+        Ok(parsed) => parsed,
+        Err(e) => return format!("Error: {e}"),
+    };
     if is_browser_running() {
-        if let Err(e) = validate_url(url) {
-            return format!("Error: {e}");
-        }
         let (mut ws, _tab) = match connect_first_tab() {
             Ok(v) => v,
             Err(e) => return format!("Failed to open URL: {e}"),
@@ -535,6 +573,12 @@ impl Tool for LaunchBrowserTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
+        // `open_url` hands over an address it has parsed; this one comes as it was written.
+        if let Some(url) = args.get("url").and_then(|v| v.as_str()).filter(|url| *url != "about:blank") {
+            if let Err(e) = validate_url(url) {
+                return format!("Error: {e}");
+            }
+        }
         launch_browser(args)
     }
 }
@@ -578,7 +622,7 @@ fn chrome_args(headless: bool, profile: &std::path::Path, url: &str) -> Vec<Stri
     chrome_args
 }
 
-/// `launch_browser`'s work, also what `open_url` does when no browser is up yet.
+/// `launch_browser`'s work, also what `open_url` does when no browser is up yet. The caller has judged the address.
 fn launch_browser(args: &serde_json::Value) -> String {
     // Run watchdog check before launch — kill zombies from previous sessions
     if let Some(warning) = super::browser_lifecycle::watchdog_check() {
@@ -587,11 +631,6 @@ fn launch_browser(args: &serde_json::Value) -> String {
 
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("about:blank");
     let headless = args.get("headless").and_then(|v| v.as_bool()).unwrap_or(false);
-    if url != "about:blank" {
-        if let Err(e) = validate_url(url) {
-            return format!("Error: {e}");
-        }
-    }
 
     // Launch Chromium with CDP + Wayland support
     // Ensure Wayland env vars are set (worker thread may not have them)
@@ -1227,9 +1266,6 @@ impl Tool for WebSearchTool {
         let query = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
         if query.is_empty() {
             return "Error: query is required".to_string();
-        }
-        if query.len() > 500 {
-            return "Error: query too long (max 500 chars)".to_string();
         }
 
         search::web_search(query)

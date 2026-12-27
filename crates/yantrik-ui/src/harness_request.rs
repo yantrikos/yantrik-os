@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     fn room(per_minute: Option<u64>, context: Option<u64>) -> Room {
-        Room { per_minute, context, requests_per_minute: None }
+        Room { per_minute, context, ..Room::default() }
     }
 
     #[test]

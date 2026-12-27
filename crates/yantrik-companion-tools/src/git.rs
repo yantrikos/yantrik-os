@@ -2,6 +2,7 @@
 //! git_commit, git_show, git_stash, git_diff_file.
 //! Read-heavy: most operations are Safe. Clone/commit/stash write to disk.
 
+use super::git_clone::{clone_command, clone_refusal};
 use super::git_run::{run_git, run_git_names, run_git_stat};
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_path, validate_write_path};
 
@@ -149,24 +150,6 @@ impl Tool for GitDiffTool {
 
 // ── Git Clone ──
 
-/// Build the `git clone` command for a clone the model asked for.
-///
-/// A repository can carry symlinks pointing anywhere the person can write (e.g.
-/// `~/.config/autostart/x.desktop`), and any later writer that follows links under the clone
-/// would be steered through them past the home_paths rule (#664). `core.symlinks=false` makes
-/// git materialise each link as a small plain file holding the target text instead, closing the
-/// planting at its source; the `clone --config` form also writes it into the new repo's
-/// `.git/config`, so later checkouts/pulls in that repo stay link-free too.
-fn clone_command(url: &str, dest: &str, shallow: bool) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("clone").arg("--config").arg("core.symlinks=false");
-    if shallow {
-        cmd.args(["--depth", "1"]);
-    }
-    cmd.arg("--").arg(url).arg(dest);
-    cmd
-}
-
 pub struct GitCloneTool;
 
 impl Tool for GitCloneTool {
@@ -210,6 +193,10 @@ impl Tool for GitCloneTool {
         if url.contains(|c: char| c == '`' || c == '$' || c == ';' || c == '|' || c == '&') {
             return "Error: URL contains invalid characters".to_string();
         }
+        let clone = match clone_refusal(url) {
+            Ok(clone) => clone,
+            Err(e) => return format!("Error: {e}"),
+        };
 
         // A clone writes a whole tree, .git/config (which git runs from) included.
         let expanded = match validate_write_path(dest) {
@@ -217,7 +204,7 @@ impl Tool for GitCloneTool {
             Err(e) => return format!("Error: {e}"),
         };
 
-        let mut cmd = clone_command(url, &expanded, shallow);
+        let mut cmd = clone_command(&clone.address, &expanded, shallow, clone.protocol);
 
         match cmd.output() {
             Ok(o) if o.status.success() => {
@@ -531,7 +518,7 @@ mod tests {
         run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "x"]);
 
         let dest = dir.join("dest");
-        let mut cmd = clone_command(src.to_str().unwrap(), dest.to_str().unwrap(), false);
+        let mut cmd = clone_command(src.to_str().unwrap(), dest.to_str().unwrap(), false, "file");
         // The command must carry the config that turns links into plain files.
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.iter().any(|a| a == "core.symlinks=false"), "args: {args:?}");

@@ -89,7 +89,7 @@ mod tests {
     use yantrik_gateway::Room;
 
     fn groq() -> Room {
-        Room { per_minute: Some(8_000), context: Some(131_072), requests_per_minute: None }
+        Room { per_minute: Some(8_000), context: Some(131_072), ..Room::default() }
     }
 
     #[test]

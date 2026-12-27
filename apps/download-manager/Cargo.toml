@@ -28,8 +28,8 @@ ureq = { workspace = true }
 sha2 = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
-# The one classifier of "internet, local network, or never a destination" (an agent's fetches).
-yantrik-address-place = { path = "../../crates/yantrik-address-place" }
+# The one checked fetch (an agent's): internet addresses only, redirects followed by hand.
+yantrik-public-fetch = { path = "../../crates/yantrik-public-fetch" }
 # The one atomic writer: unique temporary, owner-only.
 yantrik-foundation = { workspace = true }
 # Joining a redirect's `Location` and reading a host out of a URL.
