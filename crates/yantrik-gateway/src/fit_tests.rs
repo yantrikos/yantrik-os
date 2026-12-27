@@ -289,7 +289,7 @@ fn a_call_nothing_can_be_cut_from_is_sent_and_the_accounts_413_ends_it_in_our_wo
     let v: Value = serde_json::from_str(&a.body).unwrap();
     assert_eq!(v["error"]["code"], "upstream_413");
     let msg = v["error"]["message"].as_str().unwrap();
-    assert!(msg.contains("cloud provider") && msg.contains("too long") && msg.contains("new chat"), "{msg}");
+    assert!(msg.contains("cloud provider") && msg.contains("this much at once") && msg.contains("new chat"), "{msg}");
     assert!(!a.body.contains(SECRET) && !a.body.contains("status 413"));
     assert_eq!(r.up.count("cloud"), 1, "sent once; the estimate refused nothing, and nothing was left to cut");
     assert_eq!(last(&r).outcome, "upstream_413");
