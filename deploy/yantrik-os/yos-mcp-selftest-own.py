@@ -120,8 +120,8 @@ check("a correction that ran is reported as the shell's own", refusal is None an
 refusal, note, _, _ = run("ask", "calendar", "update_event", "not_needed")
 check("update_event is not a correction: its note is the old one", refusal is None and (not note or "Take back" not in note), (refusal, note))
 
-# #2031, 2: what the bridge tells the shell of the taint, for a correction. The marks a make and a correction of this agent left
-# do not count; one other mark does, and so does a conversation the desktop could not read. Nothing else is told differently.
+# #2031, 2: what the bridge tells the shell of the taint, for a correction. The marks the same app left
+# do not count; any other mark does, and so does a conversation the desktop could not read. Nothing else is told differently.
 def told_tainted(marks, app="calendar", action="update_own_event", unread=False):
     UNREAD[0] = unread
     try:
@@ -132,10 +132,8 @@ def told_tainted(marks, app="calendar", action="update_own_event", unread=False)
     return bool(requests) and requests[0].get("tainted") is True
 
 
-check("the marks of a make and a correction of this agent are not a taint", not told_tainted(["calendar.add_event", "calendar.update_own_event"]))
-check("no marks is not a taint", not told_tainted([]))
-for other in ["calendar.list_events", "calendar.update_event", "os_describe", "shell.read_screen", "calendar", "calendar.add_event "]:
-    check("%r beside the two is a taint" % other, told_tainted(["calendar.add_event", other]))
+for row in json.load(open(os.path.join(HERE, "own-vectors.json")))["marks"]:
+    check("%r: %s" % (row["read"], "a card" if row["counts"] else "no taint"), told_tainted(row["read"]) is row["counts"])
 check("a conversation the desktop could not read is a taint", told_tainted([], unread=True))
 check("the exact marks are the list's", list(mcp.OWN_MARKS) == ["calendar.add_event", "calendar.update_own_event"], mcp.OWN_MARKS)
 check("an action off the list is told as it was", not told_tainted(["os_describe"], "calendar", "update_event"))

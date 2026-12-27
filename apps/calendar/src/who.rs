@@ -48,12 +48,9 @@ impl Who for Machine {
     /// `ownership::may_delete_unasked` is the rule those two facts are worth.
     fn identify(&self, caller: &Caller) -> Option<String> {
         if let Some(token) = &caller.agent_token {
-            // A token the shell does not know is no agent — the shell refuses a token whose
-            // reach it cannot read before the call gets here at all — so this falls through to
-            // the program rather than refusing again.
-            if let Some(agent) = reach::identity_of(token) {
-                return Some(agent);
-            }
+            // A token the shell does not know, or does not answer for in time, names nobody: filed under
+            // the program's name instead, a mind would own what every other run of that program made.
+            return reach::identity_of(token);
         }
         let pid = caller.pid?;
         let name = peer_identity::resolve(Some(pid)).name();
@@ -78,7 +75,7 @@ mod tests {
     fn a_mind_with_no_role_is_still_the_agent_it_is() {
         reach::read_reach_with(|_| None);
         reach::read_agent_with(|token| (token == "tok-desk").then(|| "mind:main".to_string()));
-        let who = |token: &str| Machine.identify(&Caller { agent_token: Some(token.into()), pid: None });
+        let who = |token: &str| Machine.identify(&Caller { agent_token: Some(token.into()), pid: Some(std::process::id() as i32) });
         assert_eq!(who("tok-desk").as_deref(), Some("agent mind:main"));
         assert_eq!(who("tok-made-up"), None, "a token the shell does not know names nobody");
     }

@@ -104,8 +104,8 @@ pub(crate) fn caller_has_read_private() -> bool {
     }
 }
 
-/// For a correction (#2031, condition 5): has the caller's conversation read anything private besides the marks of a make and a
-/// correction of the list (`make_list::OWN_MARKS`)? The marks stay in the scope; only here are those two not counted. A caller the
+/// For a correction (#2031, condition 5): has the caller's conversation read anything private besides what the thing's own app
+/// left (`make_list::OWN_APP`)? The marks stay in the scope; only here are those not counted. A caller the
 /// shell does not follow as the Lens keeps the whole rule of [`caller_has_read_private`].
 pub(crate) fn caller_has_read_beyond_own() -> bool {
     match callers_conversation() {

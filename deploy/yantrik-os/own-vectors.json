@@ -137,5 +137,27 @@
       "untainted": true,
       "expect": "ask"
     }
+  ],
+  "marks": [
+    {"read": [], "counts": false},
+    {"read": ["calendar.add_event"], "counts": false},
+    {"read": ["calendar.add_event", "calendar.events_between"], "counts": false},
+    {"read": ["calendar.add_event", "calendar.update_own_event", "calendar.show_date"], "counts": false},
+    {"read": ["calendar"], "counts": true},
+    {"read": ["calendar."], "counts": true},
+    {"read": ["calendar.add_event "], "counts": true},
+    {"read": ["Calendar.add_event"], "counts": true},
+    {"read": ["calendarx.read"], "counts": true},
+    {"read": ["calendar.x y"], "counts": true},
+    {"read": ["notes.new_note"], "counts": true},
+    {"read": [""], "counts": true},
+    {"read": ["calendar.add_event", "os_describe"], "counts": true},
+    {"read": ["calendar.add_event", "os_screen"], "counts": true},
+    {"read": ["calendar.add_event", "shell.read_screen"], "counts": true},
+    {"read": ["calendar.add_event", "a command's output"], "counts": true},
+    {"read": ["calendar.add_event", "read_agent"], "counts": true},
+    {"read": ["calendar.add_event", "shell.hand_off"], "counts": true},
+    {"read": ["calendar.add_event", "memory_recall"], "counts": true},
+    {"read": ["calendar.add_event", "email.read_mail"], "counts": true}
   ]
 }

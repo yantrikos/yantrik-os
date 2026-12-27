@@ -2656,6 +2656,8 @@ CORRECTIONS = (("calendar", "update_own_event"),)
 # against a correction, and no other mark does: an exact list, kept equal to `make_list::OWN_MARKS` by the same test. The marks
 # stay in the scope; what the taint rule does elsewhere does not change.
 OWN_MARKS = ("calendar.add_event", "calendar.update_own_event")
+# The app whose own marks do not count against a correction, whatever the action (`make_list::OWN_APP`, `reads_beyond_own`).
+OWN_APP = "calendar."
 
 # How the shell's refusal of a correction before any card begins (`make_list::REFUSED_PREFIX`, kept equal by the same test).
 OWN_REFUSED = "OWN: "
@@ -2673,12 +2675,12 @@ def answer_of(surface, action, out):
 
 def correction_tainted(app, action):
     """Whether a correction's request tells the shell the conversation is tainted for it (#2031, condition 5): any read besides
-    `OWN_MARKS`, or a desktop that could not say. The shell's own record is read too, and either is enough for a card. Not for
+    what the same app left (`OWN_APP`), or a desktop that could not say. The shell's own record is read too, and either is enough for a card. Not for
     anything off the list, and never a reason to ask where the shell would not."""
     if TAINT_OFF or (surface_name(app), action) not in CORRECTIONS:
         return False
     sync_scope()
-    return bool(getattr(_CALL, "unread", False)) or any(mark not in OWN_MARKS for mark in _SAW_PRIVATE)
+    return bool(getattr(_CALL, "unread", False)) or any(not re.fullmatch(re.escape(OWN_APP) + "[a-z_]+", mark) for mark in _SAW_PRIVATE)
 
 
 def unbacked_make(state, app, action, published):

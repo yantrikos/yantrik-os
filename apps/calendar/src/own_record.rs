@@ -123,6 +123,10 @@ struct Data {
     steps: Vec<Step>,
 }
 
+/// The corrections of one event that need nobody; the next one asks. A mind in a loop would push the first step, and with it what
+/// the person had seen, out of the record.
+const UNASKED: usize = 10;
+
 /// Why a change is not one the mind may make unasked, or a take-back does not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -139,7 +143,7 @@ pub enum Why {
 }
 
 /// Whether a change to `event` stays inside this calendar: no remote copy, nobody invited, not a series.
-fn is_inside(event: &CalendarEvent) -> bool {
+pub fn is_inside(event: &CalendarEvent) -> bool {
     event.remote_id.is_none() && event.attendees.is_empty() && event.recurrence.is_none()
 }
 
@@ -239,8 +243,8 @@ impl OwnRecord {
     }
 
     /// How the latest events an agent made stand, for `describe` (`own_events`), from the events the app already holds: it asks the
-    /// service for nothing. What it does not hold (outside the range in hand, or an older record) is left out, and the shell then
-    /// asks as for anything unknown. The shell weighs this against the agent it verified; the app checks again, against the store,
+    /// service for nothing. What it does not hold (outside the range in hand, or an older record) is left out, and so is one that
+    /// was corrected [`UNASKED`] times, and the shell then asks as for anything unknown. The shell weighs this against the agent it verified; the app checks again, against the store,
     /// when it is asked to change one.
     pub fn published(&self, held: &[CalEvent]) -> Vec<serde_json::Value> {
         let data = self.data();
@@ -248,6 +252,7 @@ impl OwnRecord {
             .iter()
             .rev()
             .take(PUBLISHED)
+            .filter(|made| data.steps.iter().filter(|s| s.event == made.id).count() < UNASKED)
             .filter_map(|made| {
                 let event = held.iter().find(|e| e.id == made.id)?;
                 let made_here = ownership::may_change_unasked(event.creator.as_deref(), Some(&made.maker));
@@ -398,6 +403,23 @@ mod tests {
     use super::*;
 
     const ME: &str = "agent mind:7";
+
+    /// After ten corrections the event is not published as the agent's own any more, so the eleventh asks; taking one back frees it.
+    #[test]
+    fn an_event_corrected_ten_times_asks_the_next_time() {
+        let (record, mut now) = made();
+        let as_held = |e: &CalendarEvent| crate::events::from_store(std::slice::from_ref(e)).remove(0);
+        for n in 0..UNASKED {
+            assert_eq!(record.published(&[as_held(&now)]).len(), 1, "correction {n} needs nobody");
+            let mut next = now.clone();
+            next.title = format!("Dentist {n}");
+            record.corrected(&format!("c-{n}"), ME, &now, &next);
+            now = next;
+        }
+        assert!(record.published(&[as_held(&now)]).is_empty(), "the next one asks");
+        record.stepped_back("c-9", &now);
+        assert_eq!(record.published(&[as_held(&now)]).len(), 1);
+    }
 
     /// Words from a web page would end up in the notes: the receipt shows what stands there now, also when it has to be short.
     #[test]

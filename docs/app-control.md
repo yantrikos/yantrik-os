@@ -284,19 +284,22 @@ runs without a card when **all** of this holds, and anything unknown is a card a
 3. Nobody has changed it since: the app keeps a stamp of the event as the agent last left it, and
    a change by the person, a sync or another program moves it.
 4. It happens in a turn the person opened and that is still open (`turn_now::persons_turn_open_for`).
-5. The conversation has read nothing private, and the call is not marked tainted. The marks that
-   `calendar.add_event` and `calendar.update_own_event` themselves leave (`make_list::OWN_MARKS`, an
-   exact list of two, mirrored by the bridge) do not count for this condition, so "add it at 15:00"
-   does not spoil "sorry, 16:30"; any other mark does, and the marks stay in the scope for
+5. The conversation has read nothing private outside Calendar, and the call is not marked tainted.
+   What Calendar's own actions leave (`make_list::OWN_APP`, mirrored by the bridge) does not count
+   for this condition: a mind that adds an event and looks at the day to check itself does not spoil
+   "sorry, 16:30". A correction lets nothing leave the machine (6), so a private read is no danger by
+   itself; every other mark counts because it is the only trace there is of text from outside (a
+   mail, a screen, a command's output) that could steer it. The marks stay in the scope for
    everything else the taint rule decides.
 6. It stays inside the thing: no remote copy, nobody on it, not a series.
 
 The app publishes how each event it holds for an agent stands in its `state` (`own_events`: `id`,
 `maker`, `untouched`, `inside`), from the events it already holds and without a call to the service;
-what it does not hold is left out, and that is a card. The shell weighs it against the agent it
+what it does not hold is left out, and so is an event that was corrected ten times, and that is a
+card. The shell weighs it against the agent it
 verified (`make_list::own_for`) and `Modes::decide` applies `make_list::corrects_unasked`. The bridge
 does not decide this one: with a correction it asks the shell, as it does for a run that rests on a
-session rule, tells it when the conversation has read anything besides `OWN_MARKS`, and runs it only
+session rule, tells it when the conversation has read anything besides those marks, and runs it only
 on the shell's `not_needed`. Both deciders are held to `deploy/yantrik-os/own-vectors.json`.
 
 When the app's own facts say no (the event was changed since, it is older than this version's

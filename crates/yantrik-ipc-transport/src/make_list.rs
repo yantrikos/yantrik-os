@@ -127,14 +127,19 @@ pub fn own_for(published: &Published, id: &str, agent: &str, scopes: Option<(&st
     }
 }
 
-/// The marks of a conversation's private reads that a correction does not count (#2031): what a make and a correction of this
-/// same list leave behind when they succeed (`yos-mcp`'s `PRIVATE_ACT_SURFACES`). An exact list, never "anything from calendar".
-/// For the one condition of a correction that asks about the taint, and for nothing else: the marks stay in the scope.
+/// The make and the correction of this list whose answers a mind is given without the app's state fields (`answer_of` in `yos-mcp`).
 pub const OWN_MARKS: [&str; 2] = ["calendar.add_event", "calendar.update_own_event"];
 
-/// Whether a conversation's marks (`taint_scope::Scope::read`) hold any read besides [`OWN_MARKS`].
+/// The marks of a conversation's private reads that a correction does not count (#2031): what the thing's own app left, whatever
+/// the action. On a test desktop the Mind added an event, looked at the day to check itself, and from then on every "sorry, 16:30"
+/// asked. A correction lets nothing leave (`Own::inside`), so what was read is no danger by itself; every other mark still counts,
+/// because until there is a list of outside text (#2049) they are the only trace of a mail, a screen or a command's output that
+/// could be steering it. For this one condition and nothing else: the marks stay in the scope.
+pub const OWN_APP: &str = "calendar.";
+
+/// Whether a conversation's marks (`taint_scope::Scope::read`) hold any read besides the ones [`OWN_APP`] left.
 pub fn reads_beyond_own(read: &[String]) -> bool {
-    read.iter().any(|mark| !OWN_MARKS.contains(&mark.as_str()))
+    read.iter().any(|mark| !mark.strip_prefix(OWN_APP).is_some_and(|action| !action.is_empty() && action.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')))
 }
 
 /// How the sentence of [`refused_before_card`] begins, so that the bridge hands it to the mind as it is (`OWN_REFUSED` in `yos-mcp`).
@@ -347,6 +352,7 @@ mod tests {
         let marks = bridge.lines().find(|l| l.starts_with("OWN_MARKS = (")).expect("the bridge names the marks a correction does not count");
         let names: Vec<String> = OWN_MARKS.iter().map(|m| format!("\"{m}\"")).collect();
         assert_eq!(marks, format!("OWN_MARKS = ({})", names.join(", ")), "the bridge and the list name the same two marks");
+        assert!(bridge.contains(&format!("\nOWN_APP = \"{OWN_APP}\"\n")), "the bridge does not count the same app's marks");
         assert!(bridge.contains(&format!("\nOWN_REFUSED = \"{REFUSED_PREFIX}\"\n")), "the bridge knows how the refusal before a card begins");
     }
 
@@ -472,17 +478,16 @@ mod tests {
         assert!(published_facts("calendar", &serde_json::json!({ "state": { "x": { "own_events": held } } }), "update_own_event").own_events.is_empty());
     }
 
-    /// #2031, 2: the marks the make and the correction of this same app left do not count against a correction, and nothing else
-    /// does: an exact list of two, never "anything from calendar".
+    /// #2031, 2: what the same app left does not count against a correction, and nothing else is let through. The same marks give
+    /// the same answer in the bridge (`yos-mcp-selftest-own.py` reads this table too).
     #[test]
-    fn only_the_marks_of_a_make_and_a_correction_are_not_a_read_beyond() {
-        let read = |marks: &[&str]| reads_beyond_own(&marks.iter().map(|m| m.to_string()).collect::<Vec<_>>());
-        assert!(!read(&[]));
-        assert!(!read(&["calendar.add_event"]));
-        assert!(!read(&["calendar.add_event", "calendar.update_own_event", "calendar.add_event"]));
-        for other in ["calendar.list_events", "calendar.update_event", "calendar", "calendar.add_event ", "Calendar.add_event", "notes.new_note", "os_describe", "shell.read_screen", "a command's output", ""] {
-            assert!(read(&[other]), "{other:?} counts");
-            assert!(read(&["calendar.add_event", other]), "{other:?} counts beside the two");
+    fn only_the_same_apps_marks_are_not_a_read_beyond() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/own-vectors.json")).unwrap();
+        let rows = table["marks"].as_array().expect("the table of marks");
+        assert!(rows.len() >= 15, "{}", rows.len());
+        for row in rows {
+            let marks: Vec<String> = serde_json::from_value(row["read"].clone()).unwrap();
+            assert_eq!(reads_beyond_own(&marks), row["counts"].as_bool().unwrap(), "{marks:?}");
         }
     }
 
