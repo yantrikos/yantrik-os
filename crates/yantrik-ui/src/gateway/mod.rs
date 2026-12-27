@@ -47,6 +47,11 @@ pub fn day_path() -> PathBuf {
     home().join(".local/state/yantrik/gateway-day.json")
 }
 
+/// What the accounts' own answers taught the gateway about their day, numbers only, next to the day's.
+pub fn learned_path() -> PathBuf {
+    home().join(".local/state/yantrik/gateway-learned.json")
+}
+
 /// The sampling parameters each model's provider refused, parameter names only, next to the day's
 /// ledger so a restart does not pay the refused first call again.
 pub fn refused_path() -> PathBuf {
@@ -59,6 +64,18 @@ pub fn refused_path() -> PathBuf {
 /// publishes no daily limit.
 pub fn today_words(account: &str, provider: &str) -> Vec<String> {
     GATEWAY.get().map(|g| g.day_lines(account).iter().map(|l| l.words(provider)).collect()).unwrap_or_default()
+}
+
+/// The wait the open turn of `harness` is in at an account's minute, if the gateway is up and it is
+/// worth showing ([`yantrik_gateway::waiting`]).
+pub(crate) fn waiting(harness: &str) -> Option<yantrik_gateway::waiting::Shown> {
+    GATEWAY.get()?.holds.waiting(harness)
+}
+
+/// The fewest requests a day any model of `account` has said it takes (`yantrik_gateway::learned`),
+/// when it has said.
+pub(crate) fn learned_day(account: &str) -> Option<u64> {
+    GATEWAY.get()?.holds.learned.per_day_of_account(account)
 }
 
 pub(crate) fn cancel_agent(agent: &str) {
@@ -224,7 +241,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
         template_refused: Default::default(),
         params_refused: Arc::new(yantrik_gateway::refused_store::Remembered::with_state(refused_path())),
         health: Default::default(),
-        holds: Arc::new(yantrik_gateway::hold::Holds::with_state(day_path())),
+        holds: Arc::new(yantrik_gateway::hold::Holds::with_state(day_path()).with_learned(learned_path())),
         ahead: Default::default(),
     });
     if GATEWAY.set(gateway.clone()).is_ok() {
