@@ -415,8 +415,10 @@ fn the_question_rule_looks_past_the_desktops_lines_to_the_minds_last_message() {
     assert!(!mind_is_asking_in(&[row("desktop", "Locked."), row("user", "hi")], false, "volume 40"), "no mind has spoken");
     assert!(!mind_is_asking_in(&[], false, "volume 40"));
     assert!(mind_is_asking_in(&[], true, "volume 40"), "a question card is open");
-    let streaming = [Row { role: "assistant", content: "Let me think", streaming: true }];
-    assert!(mind_is_asking_in(&streaming, false, "volume 40"), "a mind that is still speaking may be about to ask");
+    let writing = |content: &'static str| [Row { role: "assistant", content, streaming: true }];
+    assert!(!mind_is_asking_in(&writing(""), false, "volume 40"), "it works and has said nothing");
+    assert!(!mind_is_asking_in(&writing("Let me look at the folder first."), false, "volume 40"));
+    assert!(mind_is_asking_in(&writing("Which level do you want? I can also"), false, "volume 40"), "seen already");
 }
 
 // ── Spoken, with the push-to-talk key held (#1945) ──────────────────
@@ -731,6 +733,22 @@ fn what_a_trip_verdict_prints_is_no_word_of_the_person() {
     let shown = format!("{v:?} {:#?}", v);
     assert!(!shown.contains("secret") && !shown.contains("Bangalore"), "{shown}");
     assert!(shown.contains("Trip"));
+}
+
+/// A mind writes into the note that is open. No command of the person's may open another one under it.
+#[test]
+fn a_note_is_not_opened_under_a_mind_that_works() {
+    let plan = |steps: &[(&'static str, &'static str)]| Plan {
+        steps: steps.iter().map(|(app, action)| Step { app, action, args: serde_json::json!({}) }).collect(),
+        done: String::new(),
+        undo: Vec::new(),
+    };
+    for steps in [&[("notes", "open_note"), ("notes", "append")][..], &[("shell", "open_app"), ("notes", "open_note")], &[("notes", "new_note")]] {
+        assert!(!plan(steps).may_run_beside_a_mind(), "{steps:?}");
+    }
+    for steps in [&[("shell", "set_volume")][..], &[("shell", "open_app")], &[("shell", "lock")], &[("shell", "set_dark_style")]] {
+        assert!(plan(steps).may_run_beside_a_mind(), "{steps:?}");
+    }
 }
 
 /// Which words go on as a command after a mind's question, and which may be its answer.

@@ -168,10 +168,11 @@ pub struct Row<'a> {
 
 /// The question rule over the whole conversation: it looks back past every row that is not a mind's (the desktop's
 /// own lines, the person's words, rows queued or withdrawn) to the mind's last message. That one asks if `said` may
-/// answer it, or while it is still being written; or a question card is open.
+/// answer it; or a question card is open. One still being written asks what it shows so far: nobody answers a question
+/// they have not seen, and a mind can work for minutes without a word ("volume 29" waited 22 s for it, 27 December).
 pub fn mind_is_asking_in(rows: &[Row<'_>], question_card_open: bool, said: &str) -> bool {
     let minds_last = rows.iter().rev().find(|r| r.role == "assistant");
-    question_card_open || minds_last.is_some_and(|r| r.streaming || mind_is_asking(true, r.content, false, said))
+    question_card_open || minds_last.is_some_and(|r| mind_is_asking(true, r.content, false, said))
 }
 
 /// What the shell keeps of the last volume line it put in a conversation: where it is, and what it says. A row number alone is
@@ -306,6 +307,15 @@ pub struct Plan {
     pub done: String,
     /// What puts back exactly what the steps changed, in order; empty when nothing changed or nothing can.
     pub undo: Vec<Step>,
+}
+
+impl Plan {
+    /// Whether it may be done while a mind works or a card waits. Not when it opens or makes a note: that changes which note is
+    /// open in Notes, and a mind's next `set_content`, `append` or `trash` goes to the open one, whichever it is by then; an Allow
+    /// too would fall on another note than the one the person read. Then the words wait for the mind, as they always did.
+    pub fn may_run_beside_a_mind(&self) -> bool {
+        self.steps.iter().all(|s| s.app != "notes")
+    }
 }
 
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
