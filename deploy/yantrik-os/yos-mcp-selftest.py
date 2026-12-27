@@ -3504,10 +3504,15 @@ with tempfile.TemporaryDirectory() as d:
         module, state = case(tmp, "declared-clean-%s" % mode, mode=mode, machine_ceiling="dangerous",
                              ceiling=None, apps_text=apps, rules=[{"app": "downloads", "action": "add"},
                                                                   {"app": "reporter", "action": "report"}])
-        act(module, "downloads", "add", {"url": NEW})
         act(module, "reporter", "report", {"note": "x"})
+        asked = read(state).get("requests", [])
+        # An act that went through marks (#2056), so the second sink is asked of a conversation of its own.
+        module, state = case(tmp, "declared-clean-fetch-%s" % mode, mode=mode, machine_ceiling="dangerous",
+                             ceiling=None, apps_text=apps, rules=[{"app": "downloads", "action": "add"}])
+        act(module, "downloads", "add", {"url": NEW})
+        asked += read(state).get("requests", [])
         check("untainted, a declared sink is the mode's own answer, with no taint on the request (%s)" % mode,
-              not any("tainted" in r for r in read(state).get("requests", [])), read(state).get("requests"))
+              not any("tainted" in r for r in asked), asked)
     module, state = case(tmp, "declared-fetch-bypass_all-clean", mode="bypass_all", machine_ceiling="dangerous",
                          ceiling=None, apps_text=apps)
     act(module, "downloads", "add", {"url": NEW})
@@ -3964,8 +3969,8 @@ with tempfile.TemporaryDirectory() as d:
 
     # A Mind re-reading an app it just changed reads real state: private if the app is.
     module, state = case(tmp, "describe-readback", mode="auto", machine_ceiling="dangerous", ceiling=None)
-    act(module, "browser", "go", {"url": "https://news.example/today"})
-    check("changing the browser taints nothing by itself", not tainted(module))
+    act(module, "shell", "set_volume", {"level": 25})
+    check("setting the volume taints nothing by itself", not tainted(module))
     module.run_tool(module.BY_NAME["os_describe"], {"app": "browser"})
     check("reading it back is a private read: its describe holds the page, its title and its tabs",
           tainted(module) and refused_to_type(module))
