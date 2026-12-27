@@ -62,12 +62,28 @@ fn answering(routed: &yantrik_gateway::server::Routed) -> String {
     format!("{}/{}", routed.target.account, routed.target.model)
 }
 
-/// Whether the first request of the Mind a new person gets is more than `model`'s account takes at once.
-fn too_small_for_the_mind(model: &str) -> bool {
-    let catalogue = crate::ai_accounts::catalogue();
-    let accounts = crate::ai_accounts::accounts();
-    let room = catalogue.find(model).and_then(|m| accounts.iter().find(|a| a.id == m.account).map(|a| crate::gateway::accounts::room_for(a, &m.model)));
-    room.is_some_and(|room| crate::harness_request::too_small(crate::harness_request::request_need(MIND), &room))
+/// Whether the first request of the Mind a new person gets is more than the account that would answer takes at once. A key
+/// somebody typed in says nothing of its plan, so an account on the internet whose limit is not known is asked, once, with
+/// one token: a new person's Groq key took 8,000 a minute, and the Mind's first request was refused (27 December).
+fn too_small_for_the_mind(target: &yantrik_gateway::Target) -> bool {
+    use crate::gateway::accounts::{learn_minute, room_of};
+    let need = crate::harness_request::request_need(MIND);
+    let mut room = room_of(&target.account, &target.model);
+    if need > 0 && room.per_minute.is_none() && !target.local {
+        if let Some(minute) = stated_minute(target) {
+            learn_minute(&target.account, &target.model, minute);
+            room.per_minute = Some(minute);
+        }
+    }
+    crate::harness_request::too_small(need, &room)
+}
+
+/// The tokens a minute the account says it takes, asked with the smallest request there is.
+fn stated_minute(target: &yantrik_gateway::Target) -> Option<u64> {
+    let account = crate::ai_accounts::accounts().into_iter().find(|a| a.id == target.account)?;
+    let entry = crate::wire::settings::ProviderStore::load().entries.into_iter().find(|e| account.entry.as_deref() == Some(e.id.as_str()))?;
+    let key = entry.resolve_key().ok()?;
+    crate::wire::provider_models::check_key_and_minute(&account.base_url, key.as_deref().unwrap_or(""), &target.model).1
 }
 
 /// One look at a time: it reads the record and writes it back.
@@ -101,7 +117,7 @@ pub fn settle() {
         Err(r) if r.code == "private_context_not_shared" && !sharing_was_asked() => Route::NotKnown,
         Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },
         // The gateway holds the Mind to no size (`harness_request::held_need`), so the default asks here, before it takes over.
-        Ok(r) if too_small_for_the_mind(&answering(r)) => Route::Refused { code: "pick_too_small".into(), message: String::new() },
+        Ok(r) if !record.answered && too_small_for_the_mind(&r.target) => Route::Refused { code: "pick_too_small".into(), message: String::new() },
         Ok(_) => Route::Takes,
     };
     let takes_tools = routed.as_ref().ok().and_then(|r| crate::ai_accounts::catalogue().find(&answering(r)).map(|m| m.caps.tools));

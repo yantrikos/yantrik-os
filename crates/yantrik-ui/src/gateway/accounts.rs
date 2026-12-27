@@ -100,6 +100,10 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         }
     }
 
+    fn learn_minute(&self, account: &str, model: &str, limit: u64) {
+        learn_minute(account, model, limit);
+    }
+
     fn stated_context(&self, account: &str, model: &str) -> Option<u64> {
         let accounts = ai_accounts::accounts();
         let a = accounts.iter().find(|a| a.id == account)?;
@@ -305,8 +309,15 @@ mod tests {
     }
 }
 
-/// What `model` of `account` takes in one request. Only a free tier publishes what it takes a
-/// minute; the rest is unknown, and a request to it is sent as it is. The one reading both the
+/// The account said how many tokens a minute it takes for `model`.
+pub(crate) fn learn_minute(account: &str, model: &str, limit: u64) {
+    if let Some(a) = ai_accounts::accounts().iter().find(|a| a.id == account) {
+        super::windows::learn_minute(account, &a.base_url, model, limit);
+    }
+}
+
+/// What `model` of `account` takes in one request. A free tier publishes what it takes a minute, and
+/// an account may have said it; the rest is unknown, and a request to it is sent as it is. The one reading both the
 /// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
@@ -323,6 +334,10 @@ pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> 
     let mut room = yantrik_gateway::Room::of_tier(tier, model);
     if let Some(window) = super::windows::get(&account.id, &account.base_url, model) {
         room.context = Some(window);
+    }
+    // What the account said itself stands before what its tier publishes: the same provider sells more.
+    if let Some(minute) = super::windows::minute(&account.id, &account.base_url, model) {
+        room.per_minute = Some(minute);
     }
     room
 }

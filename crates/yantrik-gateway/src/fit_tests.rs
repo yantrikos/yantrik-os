@@ -44,6 +44,9 @@ impl Accounts for Roomy {
     fn learn_context(&self, account: &str, model: &str, n: u64) {
         self.learned.lock().unwrap().insert((account.to_string(), model.to_string()), n);
     }
+    fn learn_minute(&self, account: &str, _model: &str, n: u64) {
+        self.learned.lock().unwrap().insert((account.to_string(), "a minute".to_string()), n);
+    }
     fn stated_context(&self, account: &str, _model: &str) -> Option<u64> {
         self.rooms.get(account).and_then(|r| r.context)
     }
@@ -51,6 +54,9 @@ impl Accounts for Roomy {
         let mut room = self.rooms.get(account).copied().unwrap_or_default();
         if let Some(n) = self.learned.lock().unwrap().get(&(account.to_string(), model.to_string())) {
             room.context = Some(*n);
+        }
+        if let Some(n) = self.learned.lock().unwrap().get(&(account.to_string(), "a minute".to_string())) {
+            room.per_minute = Some(*n);
         }
         room
     }
@@ -402,6 +408,21 @@ fn the_numbers_an_account_gives_in_a_413_are_read_and_nothing_else() {
     assert_eq!(counted_by(openai), (Some(9100), Some(8192)));
     assert_eq!(counted_by("status 413"), (None, None), "an account that states neither leaves both out");
     assert_eq!(counted_by("Limit abc"), (None, None));
+}
+
+/// Only a limit of tokens a minute: a context window, or a number with no name, is not one.
+#[test]
+fn a_413_that_names_the_tokens_a_minute_teaches_them() {
+    for (said, want) in [
+        (r#"{"error":{"message":"Request too large for model `m` on tokens per minute (TPM): Limit 8000, Requested 8909"}}"#, Some(8000)),
+        (r#"{"error":{"message":"Limit 8000, Requested 9500"}}"#, None),
+        (r#"{"error":{"message":"maximum context length is 8192 tokens. However, your messages resulted in 9100 tokens."}}"#, None),
+    ] {
+        let r = rig(Opts { fall: false, ..Opts::default() }, &[]);
+        r.up.set("cloud", &[Out::Said(413, said)]);
+        ask(&r, huge_user_call());
+        assert_eq!(r.g.accounts.room("cloud", "m").per_minute, want, "{said}");
+    }
 }
 
 #[test]

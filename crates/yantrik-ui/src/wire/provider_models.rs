@@ -201,6 +201,22 @@ pub(crate) fn list_is_public(base_url: &str, auth_type: &str) -> bool {
 /// and remembered for the turns that follow, so "Connected" means a real turn will work. Only
 /// for OpenAI-compatible providers — the ones whose lists can be public.
 pub(crate) fn check_key(base_url: &str, api_key: &str, model: &str) -> KeyCheck {
+    check_key_and_minute(base_url, api_key, model).0
+}
+
+/// [`check_key`], and the tokens a minute the provider says the account takes for this model, when its answer says it
+/// (`x-ratelimit-limit-tokens`: Groq, OpenAI).
+pub(crate) fn check_key_and_minute(base_url: &str, api_key: &str, model: &str) -> (KeyCheck, Option<u64>) {
+    let minute = std::cell::Cell::new(None);
+    let check = check_key_noting(base_url, api_key, model, &|resp| {
+        if let Some(n) = resp.header("x-ratelimit-limit-tokens").and_then(|v| v.trim().parse().ok()) {
+            minute.set(Some(n));
+        }
+    });
+    (check, minute.get())
+}
+
+fn check_key_noting(base_url: &str, api_key: &str, model: &str, note: &dyn Fn(&ureq::Response)) -> KeyCheck {
     let base = listing_base(base_url);
     let host = host_of(&base);
     if host.is_empty() {
@@ -213,8 +229,14 @@ pub(crate) fn check_key(base_url: &str, api_key: &str, model: &str) -> KeyCheck 
     let url = format!("{base}/chat/completions");
     let post = |body: &serde_json::Value| -> anyhow::Result<Result<Result<(), ureq::Transport>, (u16, String)>> {
         Ok(match agent.post(&url).set("Authorization", &format!("Bearer {api_key}")).send_json(body) {
-            Ok(_) => Ok(Ok(())),
-            Err(ureq::Error::Status(code, resp)) => Err((code, resp.into_string().unwrap_or_default())),
+            Ok(resp) => {
+                note(&resp);
+                Ok(Ok(()))
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                note(&resp);
+                Err((code, resp.into_string().unwrap_or_default()))
+            }
             Err(ureq::Error::Transport(t)) => Ok(Err(t)),
         })
     };
@@ -437,6 +459,11 @@ mod tests {
     /// A one-shot HTTP server on a local port: answers each request with the
     /// next `(status, body)` and hands back what it was sent.
     fn serve(replies: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>) {
+        serve_with("", replies)
+    }
+
+    /// [`serve`], each answer with these header lines too.
+    fn serve_with(headers: &'static str, replies: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -446,7 +473,7 @@ mod tests {
                 let _ = tx.send(read_request(&mut stream));
                 let reason = match status { 200 => "OK", 401 => "Unauthorized", 404 => "Not Found", _ => "Error" };
                 let reply = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(reply.as_bytes());
@@ -475,6 +502,20 @@ mod tests {
                 Ok(0) | Err(_) => return String::from_utf8_lossy(&got).to_string(),
                 Ok(n) => got.extend_from_slice(&buf[..n]),
             }
+        }
+    }
+
+    /// Groq's own header on 27 December 2026, on a free key.
+    #[test]
+    fn the_test_request_reads_what_the_account_takes_a_minute() {
+        for (headers, status, want) in [
+            ("x-ratelimit-limit-tokens: 8000\r\n", 200, Some(8000)),
+            ("x-ratelimit-limit-tokens: 8000\r\n", 429, Some(8000)),
+            ("x-ratelimit-limit-tokens: a lot\r\n", 200, None),
+            ("", 200, None),
+        ] {
+            let (base, _) = serve_with(headers, vec![(status, r#"{"choices":[{"message":{"content":"OK"}}]}"#)]);
+            assert_eq!(check_key_and_minute(&format!("{base}/v1"), "k", "m"), (KeyCheck::Works, want), "{headers:?}");
         }
     }
 
