@@ -97,7 +97,7 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
             _ => crate::turn_source::a_persons_turn_is_running(),
         },
         shown_this_turn: crate::turn_source::shown_this_turn(attached.as_ref()),
-        locked: locked_screen(ui.get_current_screen()) || crate::session_lock::is_locked(),
+        locked: locked_screen(ui.get_current_screen()) || crate::session_lock::lock_asked_or_up(),
         private: crate::private_mode::is_on(),
         installed: catalogue,
     };
@@ -565,7 +565,7 @@ pub fn publish(
             let Some(ui) = weak.upgrade() else {
                 return View::new("Yantrik — shutting down");
             };
-            let screen = crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::is_locked());
+            let screen = crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up());
 
             // A locked desktop still answers — a caller has to be able to learn that the
             // machine is waiting for its person rather than hung — but about nothing else.
@@ -1214,7 +1214,7 @@ pub fn publish(
         .state_rule(move |action| {
             // Fail closed: a rule that cannot read the screen cannot know the desktop is open.
             let ui = rule_ui()?;
-            match locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::is_locked()), action) {
+            match locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up()), action) {
                 Some(refusal) => Err(refusal),
                 None => Ok(()),
             }
@@ -3713,7 +3713,7 @@ pub(crate) mod locked_state_tests {
              action crosses it whether its handler remembers to or not (#203)"
         );
         assert!(
-            src.contains("locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::is_locked()), action)"),
+            src.contains("locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up()), action)"),
             "the installed rule must decide with `locked_refusal` against the screen the shell \
              is showing: the state IS the screen, so there is nothing to fall out of sync"
         );
@@ -3797,11 +3797,11 @@ pub(crate) mod locked_state_tests {
                 .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
         }
         let needle = "crate::control::locked_screen(ui.get_current_screen())";
-        // (file, how many of its own doors the predicate must hold) — notifications has two:
-        // the toast body and a toast button's action, which reaches an app's own surface.
+        // (file, how many of its own doors the predicate must hold) — notifications has three: the toast body, a toast's own
+        // buttons, and a notification's action, which reaches an app's own surface.
         for (file, doors) in [
             ("src/wire/command_palette.rs", 1),
-            ("src/wire/notifications.rs", 2),
+            ("src/wire/notifications.rs", 3),
             ("src/wire/morning_brief.rs", 1),
         ] {
             let src = wire(file);
