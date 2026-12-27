@@ -924,6 +924,8 @@ export struct VaultUnlockRequest {
     error: string,
     /// True when answering this will protect the vault for the first time rather than open it.
     first-time: bool,
+    /// The person's own question waits for it: the field has the keyboard at once. Never for a mind's wish.
+    person-asked: bool,
 }
 
 /// The only way a vault passphrase gets into this machine.
@@ -978,7 +980,7 @@ export component VaultUnlockCard inherits Rectangle {
                 }
                 Text {
                     text: root.data.first-time ? "Choose a passphrase for your vault"
-                        : "Your vault passphrase";
+                        : root.data.person-asked ? "Your keys are locked" : "Your vault passphrase";
                     color: Theme.text-primary;
                     font-size: Theme.fs-body-strong;
                     horizontal-stretch: 1;
@@ -1027,6 +1029,7 @@ export component VaultUnlockCard inherits Rectangle {
                         horizontal-stretch: 1;
                         input-type: password;
                         single-line: true;
+                        init => { if (root.data.person-asked) { self.focus(); } }
                         accepted => {
                             root.submit(self.text);
                             // Cleared on the way out, whatever happens next. A wrong passphrase

@@ -128,6 +128,9 @@ fn wire_dismiss(ui: &App) {
     let ui_weak = ui.as_weak();
     ui.on_vault_unlock_dismiss(move || {
         vault_unlock::dismiss();
+        if crate::held_question::let_go() {
+            crate::streaming::say(&ui_weak, None, "desktop", crate::held_question::NOT_SENT);
+        }
         if let Some(ui) = ui_weak.upgrade() {
             render(&ui);
         }
@@ -188,7 +191,7 @@ fn poll_for_requests(ui: &App, ctx: &AppContext) {
 }
 
 /// Put the prompt's current state on the window, or take it off — and keep Settings honest.
-fn render(ui: &App) {
+pub(super) fn render(ui: &App) {
     // The Settings row reads from the same cached status `describe shell` does, so the panel and
     // the control surface cannot tell a person two different things about their own machine.
     let status = vault_unlock::cached_status();
@@ -201,6 +204,7 @@ fn render(ui: &App) {
             reason: prompt.reason.into(),
             error: prompt.error.into(),
             first_time: prompt.first_time,
+            person_asked: prompt.person_asked,
         },
         // An empty reason is what the card checks; there is no separate "visible" flag to get out
         // of step with it.
@@ -208,6 +212,7 @@ fn render(ui: &App) {
             reason: String::new().into(),
             error: String::new().into(),
             first_time: false,
+            person_asked: false,
         },
     };
     ui.set_vault_unlock(request);

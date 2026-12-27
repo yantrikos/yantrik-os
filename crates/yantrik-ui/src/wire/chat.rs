@@ -286,6 +286,19 @@ fn hand_over(
         return;
     }
 
+    // The keys are locked (every start of an encrypted machine, until the first unlock): nothing is sent yet. The person's words
+    // stand, the vault's card is up, and they go out by themselves once it is open (`held_question`).
+    if crate::held_question::must_wait(&active) {
+        streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_LINE);
+        crate::vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
+        if let Some(ui) = ui_weak.upgrade() {
+            super::vault::render(&ui);
+        }
+        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        crate::held_question::hold(move || hand_over(&ui_weak, &bridge, &text, &streams, true, typed));
+        return;
+    }
+
     // The builtin keeps its own path: it carries tool calls, the __REPLACE__ convention and the
     // job board, none of which the harness protocol has or needs.
     if active == super::harness::BUILTIN_ID {
