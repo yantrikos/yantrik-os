@@ -64,6 +64,11 @@ class LeanTests(unittest.TestCase):
         whole = len(yantrik_mind.system_text()) + len(json.dumps(bridge_tools(brief=False), ensure_ascii=False))
         self.assertGreater(whole, 2.5 * BUDGET, "the count sees what it was before")
 
+    def test_the_manifest_says_what_the_first_request_needs(self):
+        manifest = (Path(__file__).resolve().parents[1] / "mind" / "harness.yaml").read_text(encoding="utf-8")
+        said = int(next(line for line in manifest.splitlines() if line.startswith("request_tokens:")).split(":")[1])
+        self.assertGreaterEqual(said, BUDGET // 3.4, "words and JSON come to some 3.4 to 4 characters a token")
+
     def test_every_tool_is_shown_or_can_be_asked_for(self):
         chat = lean.Lean()
         first = names(chat.shown(self.all))

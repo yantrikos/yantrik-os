@@ -180,15 +180,17 @@ mod tests {
         assert!(too_small_words("Hermes", 12_000, &room(None, Some(8_192))).ends_with("8,192 tokens at a time."));
     }
 
-    /// Each was answered with a 413 by Groq's free tier on a machine (#1519, #2039).
+    /// Hermes was answered with a 413 by Groq's free tier on a machine (#1519). So was the Mind, until it sent less (#2058): two of
+    /// its steps go into one minute there.
     #[test]
-    fn hermes_and_the_mind_declare_a_need_above_groqs_free_cap() {
-        let groq = yantrik_ml::provider::pool::tiers::tier("groq").unwrap();
-        for harness in ["hermes", "mind"] {
+    fn hermes_declares_a_need_above_groqs_free_cap_and_the_mind_half_of_it() {
+        let cap = yantrik_ml::provider::pool::tiers::tier("groq").unwrap().tokens_per_minute().unwrap();
+        let need = |harness: &str| {
             let text = std::fs::read_to_string(format!("{}/../../harnesses/{harness}/harness.yaml", env!("CARGO_MANIFEST_DIR"))).unwrap();
-            let need = serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens;
-            assert!(need > groq.tokens_per_minute().unwrap(), "{harness}: {need}");
-        }
+            serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens
+        };
+        assert!(need("hermes") > cap, "{}", need("hermes"));
+        assert!(need("mind") > 0 && 2 * need("mind") <= cap, "{}", need("mind"));
     }
 
     /// The Mind's size never takes a pick away: people on its engine work today with an account of 8,000 a minute, or a model at
