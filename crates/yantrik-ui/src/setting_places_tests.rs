@@ -101,19 +101,19 @@ fn guide_walk() {
         seen.borrow_mut().push(text.to_string());
         take(&weak, &text);
     });
+    let key = |text: slint::SharedString| {
+        use slint::platform::WindowEvent as Key;
+        window.dispatch_event(Key::KeyPressed { text: text.clone() });
+        window.dispatch_event(Key::KeyReleased { text });
+    };
     for words in ["where can I turn on dark mode", "where do I change the wallpaper"] {
         use crate::wire::shell_overlays::{Overlay, OverlayCoordinator};
-        use slint::platform::WindowEvent as Key;
         ui.set_current_screen(1);
         ui.set_lens_chat_mode(true);
         assert!(OverlayCoordinator::make_room(&ui, Overlay::Lens));
         ui.set_lens_open(true);
         settle();
         assert!(ui.get_lens_input_text().is_empty());
-        let key = |text: slint::SharedString| {
-            window.dispatch_event(Key::KeyPressed { text: text.clone() });
-            window.dispatch_event(Key::KeyReleased { text });
-        };
         for c in words.chars() {
             key(c.to_string().into());
         }
@@ -270,6 +270,29 @@ fn guide_walk() {
         assert_eq!(guide.get_phase(), 3);
         guide.invoke_answer(false);
         settle();
+    }
+    // A 720p window at 150% scale cannot show the full picker. Keep the
+    // offer and its keyboard path without advertising a clipped target.
+    window.set_size(slint::PhysicalSize::new(853, 480));
+    for answer in [slint::platform::Key::Escape, slint::platform::Key::Return] {
+        ui.set_current_screen(1);
+        settle();
+        take(&ui.as_weak(), "where do I change the wallpaper").unwrap();
+        settle();
+        assert!(rect(&ui, &PLACES[0]).is_none(), "{:?}", guide.get_layout());
+        assert_eq!(guide.get_phase(), 0);
+        assert_eq!(guide.get_instruction().as_str(), PLACES[0].instruction);
+        key(answer.into());
+        settle();
+        if answer == slint::platform::Key::Escape {
+            assert!(guide.get_instruction().is_empty());
+        } else {
+            assert!(guide.get_asking(), "Enter should open the picture field");
+            assert_eq!(ui.get_wallpaper_path().as_str(), "lake");
+            let layout = guide.get_layout();
+            assert!(layout.wallpaper.y + layout.wallpaper.h <= layout.port.y + layout.port.h);
+            guide.invoke_answer(false);
+        }
     }
     let calls = Rc::new(Cell::new(0));
     let count = calls.clone();

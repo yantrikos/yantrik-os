@@ -73,6 +73,11 @@ export component SettingRing inherits Rectangle {
 }
 
 export component SettingHelp inherits Rectangle {
+    out property <bool> holds-focus: accept-button.keyboard-focus || thanks.keyboard-focus;
+    public function focus-answer() {
+        if (SettingGuide.asking) { thanks.focus-button(); }
+        else { accept-button.focus-button(); }
+    }
     background: Theme.bg-elevated;
     height: max(38px, help.preferred-height + 6px);
     HorizontalLayout {
@@ -82,10 +87,12 @@ export component SettingHelp inherits Rectangle {
             vertical-alignment: center; color: Theme.text-primary;
             font-size: Theme.fs-body; wrap: word-wrap; horizontal-stretch: 1;
         }
-        if !SettingGuide.asking : YButton {
+        accept-button := YButton {
+            visible: !SettingGuide.asking;
+            disabled: SettingGuide.asking;
             label: "Do it"; size: 0; clicked => { SettingGuide.answer(true); }
         }
-        YButton {
+        thanks := YButton {
             label: "Thanks"; variant: 1; size: 0; clicked => { SettingGuide.answer(false); }
         }
     }
