@@ -130,6 +130,7 @@ mod tests {
             ("control_files_cursor.rs", include_str!("control_files_cursor.rs")),
             ("control_files_find.rs", include_str!("control_files_find.rs")),
             ("control_files_look.rs", include_str!("control_files_look.rs")),
+            ("control_files_look_tests.rs", include_str!("control_files_look_tests.rs")),
             ("control_files_make.rs", include_str!("control_files_make.rs")),
             ("control_files_open.rs", include_str!("control_files_open.rs")),
             ("control_files_mind.rs", include_str!("control_files_mind.rs")),
