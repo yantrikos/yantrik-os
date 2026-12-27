@@ -3153,6 +3153,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
     deadline = time.monotonic() + APPROVAL_WAIT
     status = "pending"
     heard = False            # did the desktop answer a poll at all?
+    let_go = 0               # polls in a row refused because the shell knows no such agent
     silence = "it stopped answering"
     while True:
         remaining = deadline - time.monotonic()
@@ -3168,17 +3169,19 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         except Exception as e:
             poll, err = None, "%s: %s" % (type(e).__name__, e)
         if poll is None:
-            if NO_LIVE_AGENT in str(err):
-                # Stopped by the person: the card is gone with the agent, and no later poll will be answered. The mind takes no
-                # other request until this call ends, so it ends now.
-                return False, (
-                    "this agent was stopped while the person was being asked about %s.%s, and the card was taken away. "
-                    "Nothing was run. Do nothing more for this request." % (app, action)), None
             silence = err
             log("approval poll failed for %s.%s (%s), %ds of %ds left: %s"
                 % (app, action, request_id, max(0, deadline - time.monotonic()),
                    APPROVAL_WAIT, err))
+            # Stopped by the person: no later poll will be answered, and the mind takes no other request until this call ends.
+            # The shell says the same of an agent it lost sight of for a moment, so it is believed the second time running.
+            let_go = let_go + 1 if NO_LIVE_AGENT in str(err) else 0
+            if let_go > 1:
+                return False, (
+                    "this agent was stopped, or the desktop let go of it, while the person was being asked about %s.%s. "
+                    "Nothing was run. Do nothing more for this request." % (app, action)), None
             continue
+        let_go = 0
         heard = True
         status = poll.get("status", "pending")
         if status != "pending":

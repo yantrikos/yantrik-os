@@ -1085,7 +1085,7 @@ impl Store {
 
     /// Take back every request still waiting for `agent`: it was stopped, or its harness went, and
     /// a card for work that is no longer happening must not become a grant (design, "When a
-    /// harness dies"). The ids withdrawn.
+    /// harness dies"). An Allow it has not used yet goes too: the person said stop after it. The ids withdrawn.
     ///
     /// This only ever makes the desktop less permissive — a withdrawn request is refused, never
     /// granted — so it is not a decision a person has to make, and it is not reachable from any
@@ -1096,7 +1096,7 @@ impl Store {
         }
         let mut withdrawn = Vec::new();
         for record in self.records.iter_mut() {
-            if record.verified.agent == agent && record.status(now) == Status::Pending {
+            if record.verified.agent == agent && matches!(record.status(now), Status::Pending | Status::Granted) {
                 record.state = Status::Expired;
                 record.withdrawn = true;
                 record.decided = Some(now);
@@ -2622,6 +2622,25 @@ mod approvals_tests {
         assert!(record.starts_with("Withdrawn: start a helper — 12:04"), "{record}");
         assert_eq!(store.outcome(&pi, now), Some((Outcome::Withdrawn, record)));
         assert_eq!(store.status(&ds, now), Some(Status::Pending), "another agent's card stays up");
+    }
+
+    /// Allow, and Stop a moment later: the bridge reads the answer up to two seconds after the press, and must not run it then.
+    #[test]
+    fn approvals_an_allow_that_is_not_used_yet_ends_with_the_agent() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let args = serde_json::json!({"command": "rm -rf build"});
+        let pi = ask_as(&mut store, "pi:c-7f3a91", now).id;
+        store.grant(&pi, now, "12:04").unwrap();
+        assert_eq!(store.withdraw_for_agent("pi:c-7f3a91", now, "12:05"), vec![pi.clone()]);
+        assert_eq!(store.status(&pi, now), Some(Status::Expired));
+        assert!(store.consume(&pi, "shell", "agent_run", &args, now).is_err(), "nothing runs on it");
+        // What has run is not rewritten.
+        let ran = ask_as(&mut store, "pi:c-7f3a91", now).id;
+        store.grant(&ran, now, "12:06").unwrap();
+        store.consume(&ran, "shell", "agent_run", &args, now).unwrap();
+        assert!(store.withdraw_for_agent("pi:c-7f3a91", now, "12:07").is_empty());
+        assert_eq!(store.outcome(&ran, now).map(|o| o.0), Some(Outcome::Allowed));
     }
 
     /// #137: the app's sentence about ONE call rides the card beside the arguments — and rides

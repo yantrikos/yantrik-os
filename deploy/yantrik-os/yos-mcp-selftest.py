@@ -752,7 +752,7 @@ if argv[:1] == ["act"]:
         # whatever the bridge gives it. Both are what the live failure looked like from here.
         state["polls"] = state.get("polls", 0) + 1
         # The person pressed Stop: the shell knows the agent's token no more, and refuses every act that carries it.
-        if state["polls"] > state.get("stopped_after", 1 << 30):
+        if state.get("stopped_after", 1 << 30) < state["polls"] <= state.get("back_after", 1 << 30):
             save(state)
             die("shell.app.act refused: MIND: this agent token is not one the shell has given a live agent. Nothing was run.")
         if state.get("poll_fails", 0) > 0:
@@ -2611,6 +2611,12 @@ with tempfile.TemporaryDirectory() as d:
     check("and it is told that it was stopped, not that nobody answered or that the desktop is gone",
           text.startswith("REFUSED") and "was stopped" in text and "did not answer" not in text
           and "stopped answering" not in text, text)
+    check("and each refused poll is on stderr", len(poll_failures(noise)) == 2, noise)
+    # The shell says the same of a harness it lost sight of for a moment: once is not believed, the card is still up.
+    module, state = case(tmp, "lost-for-a-moment", answer="granted", stopped_after=0, back_after=1)
+    text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})
+    s = read(state)
+    check("one such refusal does not throw a card away", not is_error and s.get("spent") == ["appr-1"], (text, s))
     check("the words it goes by are the shell's own", module.NO_LIVE_AGENT in
           (HERE.parent.parent / "crates/yantrik-surface/src/call.rs").read_text(encoding="utf-8"), module.NO_LIVE_AGENT)
 

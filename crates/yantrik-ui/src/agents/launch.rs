@@ -333,13 +333,6 @@ pub fn stop_turn(host: &Host, agent: &AgentId, turn: u64) -> Stopped {
     Stopped { stopped: true, commands: killed.len(), approvals: withdraw(agent), children: Vec::new() }
 }
 
-/// The person typed `/stop`, `/new` or `/reset`: the harness ends its run itself when it hears that, but not while it waits for a
-/// card or a command of its own. Both end here.
-pub fn end_waits(agent: &AgentId) {
-    crate::control_agent_terminal::jobs().kill_agent(agent);
-    withdraw(agent);
-}
-
 /// Whether an agent can still be spoken to: its harness attached, and — for a harness with
 /// conversations — the conversation still live. `<harness>:main` is always there while its harness
 /// is attached.
