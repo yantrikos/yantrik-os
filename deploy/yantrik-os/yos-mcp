@@ -80,6 +80,8 @@ SHELL_CALL_TIMEOUT = 20      # one `yos act shell …` or `yos describe …`
 # request the person had just allowed.
 APPROVAL_WAIT = int(os.environ.get("YOS_MCP_APPROVAL_WAIT", "110"))
 APPROVAL_POLL = 2.0
+# How the shell refuses the token of an agent the person has stopped (crates/yantrik-surface/src/call.rs).
+NO_LIVE_AGENT = "this agent token is not one the shell has given a live agent"
 # describe the app + describe the shell + request + poll + the action + the audit line. The grant
 # is spent by the action itself now (issue #116), so the budget that was `consume_approval` is
 # slack; it stays, because a client that had already allowed for it should not be told less.
@@ -531,9 +533,9 @@ def os_describe_text(dirs=None):
 # private state, from this one place. The names are the shell's own `files_*` actions; a test in
 # yantrik-ui fails when one is renamed. Not said for a web address or a hand-off: they are not files.
 NO_COMMAND_NEEDED = "For files you need no command. "
-FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
-              "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
-              "files_list, files_go. A command is for what these cannot do.")
+FILES_DOOR = ("Use os_act on `shell` for files: files_look path (dates, sizes and previews), "
+              "files_list for names alone, files_go, files_new_folder, files_new_file (with `text`), "
+              "files_rename. Use a command only if needed.")
 
 # The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
 EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
@@ -2646,6 +2648,43 @@ def action_detail(app, action):
 MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_note", "take_back_note"), ("email", "compose", "take_back_draft"))
 
 
+# The corrections the bridge knows (#2031): kept equal to `make_list::CORRECTIONS` by a test in `yantrik-ipc-transport`. The bridge
+# never decides one itself: the facts (made by this agent in this chat, untouched, inside the app, a turn the person opened,
+# nothing tainted) are the shell's and the app's. A correction asks like any change (`by_kind`), the shell is asked, and it goes
+# ahead only on the shell's `not_needed`; a shell that cannot say, or says it needs a card, is a card.
+CORRECTIONS = (("calendar", "update_own_event"),)
+
+# The marks a successful make and correction of this list leave in a conversation (`PRIVATE_ACT_SURFACES`), which do not count
+# against a correction, and no other mark does: an exact list, kept equal to `make_list::OWN_MARKS` by the same test. The marks
+# stay in the scope; what the taint rule does elsewhere does not change.
+OWN_MARKS = ("calendar.add_event", "calendar.update_own_event")
+# The app whose own marks do not count against a correction, whatever the action (`make_list::OWN_APP`, `reads_beyond_own`).
+OWN_APP = "calendar."
+
+# How the shell's refusal of a correction before any card begins (`make_list::REFUSED_PREFIX`, kept equal by the same test).
+OWN_REFUSED = "OWN: "
+
+
+def answer_of(surface, action, out):
+    """What the mind is told of an act that went through. A make and a correction of the own list (`OWN_MARKS`) answer with the
+    action's own result: the app's small state fields (`yos act` prints them in a `state:` line, then `(more state: ...)`) can hold
+    titles and notes of other events, and these two are the actions whose reading does not count against a correction. Every
+    other action is answered as it was."""
+    if "%s.%s" % (surface, action) not in OWN_MARKS:
+        return out
+    return "\n".join(l for l in out.split("\n") if not l.startswith(("state: ", "(more state: ")))
+
+
+def correction_tainted(app, action):
+    """Whether a correction's request tells the shell the conversation is tainted for it (#2031, condition 5): any read besides
+    what the same app left (`OWN_APP`), or a desktop that could not say. The shell's own record is read too, and either is enough for a card. Not for
+    anything off the list, and never a reason to ask where the shell would not."""
+    if TAINT_OFF or (surface_name(app), action) not in CORRECTIONS:
+        return False
+    sync_scope()
+    return bool(getattr(_CALL, "unread", False)) or any(not re.fullmatch(re.escape(OWN_APP) + "[a-z_]+", mark) for mark in _SAW_PRIVATE)
+
+
 def unbacked_make(state, app, action, published):
     """Is `app.action` a listed make (#1554) that asks for want of a take-back: it asks like an action that runs whatever
     it is given, in `ask` and `auto`, answered by a session rule, never in a bypass (`Modes::decide`'s
@@ -3078,7 +3117,12 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         "purpose": purpose,
         "args_json": args,
         "requester": requester,
-    }, **({"tainted": True} if must_ask else {})))
+    }, **({"tainted": True} if must_ask or correction_tainted(app, action) else {})))
+    words = re.sub(r"^yos: (\S+\.app\.act refused: )?", "", (err or "").strip())
+    if request is None and words.startswith(OWN_REFUSED):
+        # A correction the app's own facts rule out is refused by the shell before any card, in a sentence that names the way that
+        # works (`update_event`). The mind reads that sentence and no other (`guard_act` returns it alone).
+        return False, words, None
     if request is None and "REACH:" in (err or ""):
         # This agent was started as a catalog role, and the act is outside its reach: the shell
         # will not put that question in front of the person. Its own words, naming the role.
@@ -3121,6 +3165,11 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
     # mode, so the bridge wanted a card for something the desktop would have run quietly. The
     # shell will not put a question on screen that its own mode already answers — a person shown
     # one learns that cards are noise — so it says so and the action goes ahead.
+    if request.get("status") == "not_needed" and (surface_name(app), action) in CORRECTIONS:
+        return True, (
+            "Nobody was asked about %s.%s: it corrects something you made in this chat, in a turn the person opened, and "
+            "nobody has changed it since. A receipt with Take back was kept. Report it as something you did."
+            % (app, action)), None
     if request.get("status") == "not_needed":
         return True, (
             "This bridge would have asked about %s.%s, because YOS_MCP_MAX_PERMISSION caps it at "
@@ -3151,6 +3200,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
     deadline = time.monotonic() + APPROVAL_WAIT
     status = "pending"
     heard = False            # did the desktop answer a poll at all?
+    let_go = 0               # polls in a row refused because the shell knows no such agent
     silence = "it stopped answering"
     while True:
         remaining = deadline - time.monotonic()
@@ -3170,7 +3220,15 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             log("approval poll failed for %s.%s (%s), %ds of %ds left: %s"
                 % (app, action, request_id, max(0, deadline - time.monotonic()),
                    APPROVAL_WAIT, err))
+            # Stopped by the person: no later poll will be answered, and the mind takes no other request until this call ends.
+            # The shell says the same of an agent it lost sight of for a moment, so it is believed the second time running.
+            let_go = let_go + 1 if NO_LIVE_AGENT in str(err) else 0
+            if let_go > 1:
+                return False, (
+                    "this agent was stopped, or the desktop let go of it, while the person was being asked about %s.%s. "
+                    "Nothing was run. Do nothing more for this request." % (app, action)), None
             continue
+        let_go = 0
         heard = True
         status = poll.get("status", "pending")
         if status != "pending":
@@ -3208,6 +3266,11 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
             "Nothing was run here. They may have allowed it; this bridge cannot tell, and it "
             "will not run it on a guess."
             % (app, action, silence, APPROVAL_POLL, APPROVAL_WAIT)), None
+
+    if status == "expired" and poll and poll.get("withdrawn"):
+        return False, (
+            "the person stopped this request while they were being asked about %s.%s, and the card was taken back. "
+            "Nothing was run. Do nothing more for this request." % (app, action)), None
 
     # `expired`, or still `pending` when the wait ran out. From the person's side these are the
     # same thing — they did not answer — and saying so is better than reporting a timeout that
@@ -3391,7 +3454,7 @@ def _guard_act(args, wire=None):
     elif verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
         request, _ = shell_call("request_approval", {"app": wire, "action": action, "grade": level,
                                 "purpose": purpose, "args_json": bound, "requester": requester_name(state),
-                                **({"tainted": True} if was_tainted else {})})
+                                **({"tainted": True} if was_tainted or correction_tainted(app, action) else {})})
         if request and request.get("request_id"):
             verdict = "ask"
         elif rests_on_rule and not (isinstance(request, dict) and request.get("status") == "not_needed"):
@@ -3455,6 +3518,8 @@ def _guard_act(args, wire=None):
         _LOCAL.go_approved = go_url(args)
     if allowed:
         return None, join(unreadable, join(asked_anyway, message)), None, grant
+    if message.startswith(OWN_REFUSED):
+        return message, None, None, None
     # What the person answered comes first, why they were asked after it: the Mind's loop knows a no of the person by
     # these first words and keeps it for the whole request (`no_of` in harnesses/lib/plain_loop.py; #1956).
     if " and said no. " in message:
@@ -3886,7 +3951,7 @@ def run_tool_once(tool, args, present=None):
             # zero, and 1 is the person's): nothing else is folded, graded, asked about or sent.
             return policy_answer(WINDOW_NAME_REFUSED), False
         args["app"] = surface_name(args.get("app"))
-        if (args["app"], args["action"]) in SCREEN_READS:
+        if (args["app"], args["action"]) in SCREEN_READS or (args["app"], args["action"]) == ("shell", "files_look"):
             # Before the call, not after it: a read whose answer arrives with a failure after it
             # (a state line that did not print) has still put the screen in front of the mind.
             saw_private("shell.%s" % args["action"])
@@ -4090,6 +4155,8 @@ def run_tool_once(tool, args, present=None):
         saw_private(tool["name"])
     if tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) in PRIVATE_ACT_SURFACES:
         saw_private("%s.%s" % (surface_name(app), args.get("action")))
+    if tool["name"] == "os_act" and p.returncode == 0:
+        out = answer_of(surface_name(app), args.get("action"), out)
     if agent_call and args.get("action") in AGENT_COMMANDS:
         saw_private("a command's output")   # defence in depth, NOT the guard: the shell's cards are (#164)
     if (tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) == "shell"

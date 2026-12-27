@@ -30,10 +30,11 @@
 //! comes back is what someone would say if you asked them what was on screen.
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 use serde::Serialize;
-use zbus::proxy::{CacheProperties, ProxyImpl};
-use zbus::zvariant::ObjectPath;
+use zbus::proxy::{CacheProperties, Defaults, ProxyImpl};
+use zbus::ObjectPath;
 use zbus::{proxy, Connection};
 
 use crate::handles::{self, Reference};
@@ -59,7 +60,7 @@ const MAX_TEXT: usize = 400;
 /// Messages the connection may hold for a reader of everything that arrives on it. The reader
 /// does nothing but sort, so a full queue means the machine is starved; a deep one rides out a
 /// page load without the watcher's own questions waiting behind a backlog (#1257 review, N9).
-const QUEUED: usize = 4096;
+const QUEUED: NonZeroUsize = NonZeroUsize::new(4096).expect("not zero");
 
 #[proxy(interface = "org.a11y.Bus", default_service = "org.a11y.Bus", default_path = "/org/a11y/bus")]
 trait A11yBus {
@@ -144,11 +145,10 @@ impl Atspi {
         })?;
 
         let conn = zbus::connection::Builder::address(address.as_str())
-            .map_err(|e| format!("accessibility bus address {address:?} is not usable: {e}"))?
             .max_queued(QUEUED)
             .build()
             .await
-            .map_err(|e| format!("cannot connect to the accessibility bus: {e}"))?;
+            .map_err(|e| format!("cannot connect to the accessibility bus at {address:?}: {e}"))?;
 
         Ok(Self { conn, handles })
     }
@@ -164,12 +164,11 @@ impl Atspi {
     /// fetches descriptions and help texts nobody asked for (#1257 review, M4).
     async fn proxy<P>(&self, r: &Reference) -> Result<P, String>
     where
-        P: ProxyImpl<'static> + From<zbus::Proxy<'static>>,
+        P: ProxyImpl<'static> + Defaults + From<zbus::Proxy<'static>>,
     {
         P::builder(&self.conn)
             .destination(r.0.clone())
-            .and_then(|b| b.path(r.1.clone()))
-            .map_err(|e| e.to_string())?
+            .path(r.1.clone())
             .cache_properties(CacheProperties::No)
             .build()
             .await
@@ -266,9 +265,9 @@ impl Atspi {
     pub async fn subscribe(&self) -> Result<(), String> {
         let signal = || zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal);
         let rules = [
-            signal().interface(WINDOW_EVENTS).map(|b| b.build()),
-            signal().interface(OBJECT_EVENTS).map(|b| b.build()),
-            signal().sender(BUS).and_then(|b| b.member("NameOwnerChanged")).map(|b| b.build()),
+            signal().interface(WINDOW_EVENTS).build(),
+            signal().interface(OBJECT_EVENTS).build(),
+            signal().sender(BUS).member("NameOwnerChanged").build(),
         ];
         let bus = zbus::fdo::DBusProxy::new(&self.conn).await.map_err(|e| e.to_string())?;
         for rule in rules {

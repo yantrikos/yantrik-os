@@ -19,7 +19,7 @@ import yantrik_openclaw  # noqa: E402
 import yantrik_pi  # noqa: E402
 
 BRIDGE = Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp"
-NAMES = ("files_new_folder", "files_new_file", "files_rename", "files_list", "files_go")
+NAMES = ("files_new_folder", "files_new_file", "files_rename", "files_look", "files_list", "files_go")
 
 
 class FilesLineTests(unittest.TestCase):

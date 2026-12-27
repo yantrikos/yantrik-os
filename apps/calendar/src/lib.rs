@@ -41,6 +41,7 @@ mod follow;
 mod intents;
 mod model;
 mod notice;
+mod own_record;
 mod ownership;
 mod rail;
 mod take_back_key;

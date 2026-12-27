@@ -1,9 +1,13 @@
 """Looking costs the person nothing (#2028): a command that only looks is handed back once where it would raise a card."""
 
+import contextlib
+import io
 import json
+import runpy
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HARNESSES = Path(__file__).resolve().parents[1]
 for part in ("lib", "mind", "tests"):
@@ -11,12 +15,53 @@ for part in ("lib", "mind", "tests"):
 
 import free_looks  # noqa: E402
 import yantrik_mind  # noqa: E402
-from plain_loop import PlainLoop  # noqa: E402
+from plain_loop import PlainLoop, capped  # noqa: E402
 from test_diligence import call  # noqa: E402
 from test_mind_front import frame  # noqa: E402
 from test_mind_round2 import Config, DONE, Refusing, Tools, paired, recording_turn, text_frames  # noqa: E402
 
 LS = "ls -la ~/stuff && du -sh ~/stuff"
+
+
+class PrintedLook(unittest.TestCase):
+    def printed(self, result):
+        act = runpy.run_path(str(HARNESSES.parent / "deploy/yantrik-os/yos"))["cmd_act"]
+        answer = dict(result=result, accepted=True, settled=True, state={"irrelevant": "x" * 5000})
+        output = io.StringIO()
+        with patch.dict(act.__globals__, start_framework_app=lambda *a: None,
+                        declared_types=lambda *a: {"path": "string"}, request=lambda *a, **k: answer):
+            with contextlib.redirect_stdout(output):
+                act(["shell", "files_look", "path=~/Documents", "--no-ask"])
+        shown = output.getvalue()
+        self.assertLessEqual(len(shown), 5500)
+        self.assertEqual(capped("os_act", shown), shown)
+        self.assertEqual(len(shown.splitlines()), 2)
+        return json.loads(shown.splitlines()[1])
+
+    def test_all_names_and_counts_survive_the_real_mind_cut(self):
+        rows = [dict(name=f"Übung सूची {i}.txt", date="2026-12-25 10:00", size=121, kind="text",
+                     text="üवा" * 40, truncated=True) for i in range(40)]
+        rows[0]["name"] += "\u2028\u0085\u202e"
+        result = dict(entries=rows, counts=dict(more=30, hidden=2, partial=True), kind="directory", path="~/Docs")
+        answer = self.printed(result)
+        self.assertEqual([r["name"] for r in answer["entries"]], [r["name"] for r in rows])
+        self.assertEqual(list(answer)[0], "counts")
+        for key, value in result["counts"].items():
+            self.assertEqual(answer["counts"][key], value)
+        self.assertTrue(all("date" in row for row in answer["entries"]))
+        self.assertIn("text", answer["entries"][0])
+        for row in rows:
+            row["name"] = "x" * 250
+        answer = self.printed(result)
+        self.assertEqual(len(answer["entries"]) + answer["counts"]["more"], 70)
+        self.assertTrue(all(r == {"name": "x" * 250} for r in answer["entries"]))
+
+    def test_a_long_single_preview_says_where_the_rest_is(self):
+        text = 'ü"\n' * 4000
+        answer = self.printed(dict(text=text, kind="text", name="one"))
+        self.assertTrue(text.startswith(answer["text"]))
+        self.assertTrue(answer["truncated"])
+        self.assertIn("editor.read", answer["rest"])
 
 
 class Desk(Tools):
@@ -126,7 +171,8 @@ class HandedBack(unittest.TestCase):
         root = HARNESSES.parent
         shell = (root / "crates/yantrik-ui/src/control_files.rs").read_text(encoding="utf-8")
         editor = (root / "apps/text-editor/src/intents/documents.rs").read_text(encoding="utf-8")
-        for source, act, arguments in ((shell, "files_list", ("path",)), (shell, "files_find", ("words", "path")), (editor, "open", ("path",))):
+        for source, act, arguments in ((shell, "files_look", ("path",)), (shell, "files_list", ("path",)),
+                                       (shell, "files_find", ("words", "path")), (editor, "open", ("path",))):
             self.assertIn('"%s"' % act, source)
             for argument in arguments:
                 self.assertIn('"%s"' % argument, source)

@@ -35,8 +35,8 @@ fn listen(runtime: &tokio::runtime::Runtime, atspi: &Atspi, sight: &Sight, handl
     // The reader first, before anything is asked of the bus. Every message that arrives on the
     // connection goes through its queue, and a full queue stops the answers arriving too: a
     // busy bus must never be able to fill it while the watcher waits for an answer behind it.
-    let connection = zbus::blocking::Connection::from(atspi.connection().clone());
-    let messages = zbus::blocking::MessageIterator::from(&connection);
+    let connection = atspi.connection().clone();
+    let messages = zbus::MessageStream::from(&connection);
     let reader_connection = connection.clone();
     let (raw_tx, raw_rx) = mpsc::sync_channel(RAW_QUEUE);
     let tally = sight.tally();

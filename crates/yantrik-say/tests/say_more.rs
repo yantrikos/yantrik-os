@@ -164,6 +164,7 @@ fn expand(code: &str) -> String {
         "mute" => r#"shell.set_mute {"muted":true} | says Muted. | undo shell.set_mute {"muted":false}"#.into(),
         "unmute" => r#"shell.set_mute {"muted":false} | says Sound is on."#.into(),
         "lock" => r#"shell.lock {} | says Locked."#.into(),
+        "desktop" => r#"shell.show_desktop {} | says This is your desktop. Open windows are in the dock."#.into(),
         "dnd" if rest == "on" => r#"shell.set_do_not_disturb {"on":true} | says Nothing will disturb you. | undo shell.set_do_not_disturb {"on":false}"#.into(),
         "dnd" => r#"shell.set_do_not_disturb {"on":false} | says Notifications are back."#.into(),
         "dark" if rest == "on" => r#"shell.set_dark_style {"dark":true} | says Dark. | undo shell.set_dark_style {"dark":false}"#.into(),

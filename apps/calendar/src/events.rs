@@ -24,6 +24,9 @@ pub struct CalEvent {
     pub creator: Option<String>,
     /// Where it is, as the store sent it: trimmed, `None` when there is none to say.
     pub place: Option<String>,
+    /// The stamp of the whole stored event (`own_record::stamp_of`), so what an agent left can be told from what was changed since
+    /// without asking the service again.
+    pub stamp: String,
 }
 
 /// The store's events, in the order it returned them.
@@ -39,6 +42,7 @@ pub fn from_store(events: &[CalendarEvent]) -> Vec<CalEvent> {
             is_all_day: e.is_all_day,
             creator: e.creator.clone(),
             place: e.location.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string),
+            stamp: crate::own_record::stamp_of(e),
         })
         .collect()
 }

@@ -284,10 +284,17 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(announced["tools"])
         self.assertFalse(announced["memory"])
         self.assertNotIn("handover_context", announced)
+        self.assertNotIn("needs_model", announced)
 
         turn = self.desktop.ask("what is open?")
         self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
         self.assertEqual(self.desktop.text(turn), "You said: what is open?")
+
+    def test_a_mind_without_a_model_says_so_as_it_attaches(self):
+        for none, said in ((True, True), (False, None)):
+            self.desktop.attachments.clear()
+            self.start(Echo(), needs_model=lambda: none)
+            self.assertIs(self.desktop.attachments[0].get("needs_model"), said)
 
     def test_the_context_the_desktop_offers_reaches_the_handler(self):
         seen = []
@@ -824,6 +831,23 @@ class ConversationTests(unittest.TestCase):
         self.desktop.wait_closed(turn)
         time.sleep(0.2)
         self.assertEqual(len(self.desktop.closes_for(turn)), 1)
+
+    def test_a_stop_word_behind_the_desktops_own_stop_does_not_say_nothing_was_running(self):
+        handler = Waiting()
+        self.start(handler)
+        turn = self.desktop.ask("a long job")
+        self.assertTrue(handler.started.wait(3))
+        self.desktop.stop_agent(turn_id=turn)
+        self.desktop.wait_closed(turn)
+        stop = self.desktop.ask("/stop")
+        self.desktop.wait_closed(stop)
+        self.assertEqual(self.desktop.text(stop), "stopped.")
+
+    def test_a_stop_with_nothing_running_says_so(self):
+        self.start(Waiting())
+        stop = self.desktop.ask("/stop")
+        self.desktop.wait_closed(stop)
+        self.assertEqual(self.desktop.text(stop), "nothing was running.")
 
     def test_an_ended_conversation_lets_its_mind_go(self):
         minds = Minds()

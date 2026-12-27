@@ -258,6 +258,13 @@ pub fn held_of(token: Option<&str>) -> Result<Held, String> {
     ask_the_shell(token).map(|(agent, reach)| Held { tokened: true, agent, reach })
 }
 
+/// The agent `token` belongs to, as a record spells it (`agent <mind>:<conversation>`); `None` for a token the shell does not know
+/// and when it did not answer. For EVERY live agent, a role or not: asked of the token's reach alone, the person's own mind (which
+/// has none) was no agent, and what it made was filed under its program's name (#2031).
+pub fn identity_of(token: &str) -> Option<String> {
+    held_of(Some(token)).ok()?.agent.map(|agent| crate::identity::Identity::agent(agent).render())
+}
+
 /// `reach_of` over the shell's socket, asked by the token's digest; the token itself is never
 /// sent to anything but the process it was issued by.
 #[cfg(unix)]

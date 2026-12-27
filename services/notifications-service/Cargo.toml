@@ -18,7 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 # This process *is* the session notification daemon, so that mako and the shell are not both
-# racing it for the bus name. `zbus::blocking` on a thread of its own, as the shell's old
+# racing it for the bus name. `zbus::block_on` on a thread of its own, as the shell's old
 # implementation did — the service's own runtime is tokio, and blocking inside a tokio worker
 # panics.
 zbus = { workspace = true }
@@ -28,5 +28,9 @@ tracing = { workspace = true }
 unicode-normalization = { workspace = true }
 
 [dev-dependencies]
+# `p2p`: the connection-loss test runs over a socket pair, with no bus.
+zbus = { workspace = true, features = ["p2p"] }
+# `next` on the signals the test receives; already in the lock file through zbus.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # One test serves the real handler on a real socket, as `run_service` does.
 tokio = { workspace = true }

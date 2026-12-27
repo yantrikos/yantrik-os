@@ -183,7 +183,7 @@ mod tests {
         for mode in Mode::ALL {
             let modes = in_mode(mode, now);
             for grade in GRADES {
-                for declared in [Declared::default(), Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }] {
+                for declared in [Declared::default(), Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }] {
                     let table = modes.decide("", grade, "shell", "agent_run", declared, "dangerous", now);
                     // Not tainted: exactly the table.
                     assert_eq!(settle(table.clone(), false), table, "{mode:?}/{grade}");

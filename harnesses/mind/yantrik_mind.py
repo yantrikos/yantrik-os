@@ -4,8 +4,8 @@
 ARCH9 (yantrik-mind, docs/ARCH9_THE_MIND_ON_THE_OS.md) puts a small loop in front of the Mind's
 engine. This is that loop: `harnesses/lib/plain_loop.py`, the one DeepSeek runs, with the Mind's
 voice, the desktop's tools through `yos-mcp`, and the engine's memory over HTTP
-(`mind_memory.py`). `yantrik-mind-launch` starts it beside the engine, in the one unit, when
-`YANTRIK_MIND_FRONT=plain`; the engine then runs with `YM_HARNESS=off` and no longer answers the
+(`mind_memory.py`). `yantrik-mind-launch` starts it beside the engine, in the one unit, unless
+`YANTRIK_MIND_FRONT` says `engine`; the engine then runs with `YM_HARNESS=off` and no longer answers the
 desktop.
 
 The model is the one the person picked for `mind`, through the desktop's gateway, by the hand-over
@@ -72,8 +72,8 @@ REMINDER_RULE = ("- \"Remind me\" is a calendar event: os_act calendar.add_event
 # of 190 answers that used a tool (24 December 2026), some three seconds each, nearly always for one of these. A test
 # holds every name and argument to the apps' own sources.
 DAY_AND_NOTES = ("The same, no describe first: `calendar`: events_between from, to (YYYY-MM-DD) reads the days, each event with its id; "
-                 "update_event id and only what changes (title, date, time, duration_min) moves or renames one, "
-                 "update_own_event the same for one you added yourself. "
+                 "update_own_event id and only what changes (title, date, time, duration_min) moves or renames one you added "
+                 "in this chat, update_event the same for any other. "
                  "`notes`: read_notes query gives the text of the notes that hold it, open_note title shows one, and only then append text, title adds to it. "
                  "`shell` files_new_file and files_new_folder take path (~/trip/list.txt) in place of name when they said where; "
                  "the answer says what was written, so do not read it back.")
@@ -258,6 +258,10 @@ class FrontConfig:
                                 "models\" on its row again.")
         self.base_url, self.api_key, self.model = url, key, (model.strip() or "picked")
 
+    def has_none(self) -> bool:
+        """Whether no model was ever chosen for this Mind. One that is there and wrong is the person's to look at."""
+        return not read_settings(self.settings_path, ("YM_PRIMARY_BRAIN",)).get("YM_PRIMARY_BRAIN", "").strip()
+
 
 class MindFront(PlainLoop):
     """The Mind's loop: the shared plain loop, the Mind's prompt, and nothing hooked in."""
@@ -266,6 +270,7 @@ class MindFront(PlainLoop):
     trim_headroom = 0.25  # room for two full command results and their calls
     keeps_thoughts = True
     thinks_at_most = 3000
+    long_thoughts = 12_000  # of 137 bench runs no solved one ever needed as much, and 23 of the 67 lost ones did
     leaves_gist = True
     diligent = True
     looks_free = True
@@ -375,7 +380,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = FrontConfig()
     mind = handler(config, log=journal(lambda: config.secrets))
     harness = Harness(id="mind", name="Yantrik Mind", handler=mind,
-                      detail=DETAIL, tools=True, memory=True, handover_context=True)
+                      detail=DETAIL, tools=True, memory=True, handover_context=True, needs_model=config.has_none)
     print("Yantrik Mind front: attaching as mind", file=sys.stderr)
     try:
         harness.run()

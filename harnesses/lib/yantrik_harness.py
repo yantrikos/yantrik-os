@@ -61,9 +61,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 # OpenClaw all carry this line (#1877). A command from a conversation that has read private state
 # asks a person, whatever the mode; these actions do not, and each name is on the shell's surface
 # (a test in yantrik-ui fails when one is renamed). Short: every token is paid on every turn.
-FILES_LINE = ("To make, rename or list files and folders, or to write a new text file, use os_act on app "
-              "`shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
-              "files_list, files_go. A command is for what these cannot do.")
+FILES_LINE = ("Use os_act on `shell` for files: files_look path (dates, sizes and previews), "
+              "files_list for names alone, files_go, files_new_folder, files_new_file (with `text`), "
+              "files_rename. Use a command only if needed.")
 
 # The few things people ask most, said once and carried by every desktop prompt and the bridge (#1882).
 # Every name and argument is on the shell's surface (a test in yantrik-ui fails when one is renamed).
@@ -129,6 +129,8 @@ RETRY_SECONDS = 5.0
 # What the person is told when they type while the mind is mid-answer. A message that arrives
 # during a turn is a turn too, and it is owed an answer — queueing it is how a chat app behaves
 # and here it leaves the desktop waiting on something nobody will ever close.
+# A "/stop" this many seconds after the desktop stopped the turn itself is that same stop.
+JUST_STOPPED = 10.0
 BUSY_REPLY = "still working on the previous request — ask again in a moment, or say /stop"
 
 
@@ -998,6 +1000,7 @@ class Harness:
     def __init__(self, id: str, name: str, handler: Handler, detail: Optional[str] = None,
                  tools: bool = False, memory: bool = False, address: Optional[str] = None,
                  handover_context: bool = False,
+                 needs_model: Optional[Callable[[], bool]] = None,
                  log: Optional[Callable[[str], None]] = None,
                  heartbeat_seconds: float = HEARTBEAT_SECONDS,
                  poll_interval: float = POLL_INTERVAL,
@@ -1011,6 +1014,8 @@ class Harness:
         self.memory = memory
         # The hand-over from another mind comes in the context, not in front of the person's words.
         self.handover_context = handover_context
+        # Asked at each attach: has this mind no model yet? The first run then gives it the person's pick (`Announce::needs_model`).
+        self.needs_model = needs_model
         # None means "find it each time we attach", so a harness started before the desktop
         # picks it up when it appears.
         self.address = address
@@ -1028,6 +1033,8 @@ class Harness:
         self.session: Optional[str] = None
         self._resolved: Optional[str] = address
         self._open: Dict[int, Turn] = {}
+        # When the desktop last stopped a turn of a conversation: the "/stop" that comes behind it finds nothing open any more.
+        self._stopped_at: Dict[str, float] = {}
         # Questions a turn is waiting on (#25), by (turn id, request id): the answer, once it came.
         self._questions: Dict[Tuple[int, str], Dict[str, Any]] = {}
         self._asked = 0
@@ -1146,6 +1153,7 @@ class Harness:
         for turn in running:
             self._drop(turn)
         self._seen.discard(conversation)
+        self._stopped_at.pop(conversation, None)
         end = getattr(self.handler, "end", None)
         if end is None:
             return
@@ -1204,6 +1212,8 @@ class Harness:
             params["detail"] = self.detail
         if self.handover_context:
             params["handover_context"] = True
+        if self.needs_model is not None and self.needs_model():
+            params["needs_model"] = True
         if self.id == "pi":
             params["turn_leases"] = 1
         self._asked_resume = self._resume_list()
@@ -1403,7 +1413,8 @@ class Harness:
             except Exception as exc:  # a mind that cannot be stopped must not break /stop
                 self.log("cancel raised: %s" % exc)
         if command == "/stop":
-            turn.emit("stopping." if running else "nothing was running.")
+            just = time.monotonic() - self._stopped_at.get(turn.conversation, -JUST_STOPPED) < JUST_STOPPED
+            turn.emit("stopping." if running else "stopped." if just else "nothing was running.")
         else:
             try:
                 reset = getattr(self.handler, "reset_conversation", None)
@@ -1608,6 +1619,7 @@ class Harness:
         if turn.dropped:
             return
         turn.dropped = True
+        self._stopped_at[turn.conversation] = time.monotonic()
         turn.cancelled.set()
         try:
             self.handler.cancel(turn)
