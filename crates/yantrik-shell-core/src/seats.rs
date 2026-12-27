@@ -107,12 +107,31 @@ impl Seats {
         report: impl Fn(&str) -> Option<Report>,
     ) -> Vec<Record> {
         let mut out = self.records(alive);
-        out.retain(|a| match framework::by_program(&a.binary).and(report(&a.binary)) {
-            Some(r) => r.person > 0,
-            None => !in_mind_view.contains(&a.pid),
+        out.retain(|a| {
+            // Drawn in Mind View's compositor: named there and nowhere else, whatever any report says.
+            if in_mind_view.contains(&a.pid) {
+                return false;
+            }
+            let app = framework::by_program(&a.binary);
+            // The report is the default instance's. A numbered instance (`terminal.i3`) is its own
+            // process, on the desktop since Mind View does not have it: the launch pid's account.
+            if app.is_some_and(|f| instance_number(&a.app_id, f.id).is_some()) {
+                return true;
+            }
+            app.and(report(&a.binary)).is_none_or(|r| r.person > 0)
         });
         out
     }
+}
+
+/// Whether a launch record may be listed once the desktop's compositor has been asked. The
+/// compositor gives no process for a window, so windows are matched to records by program: a
+/// numbered instance (`is_instance`) is listed only when each of the `records` of its program has
+/// one of the `windows` of that program. Otherwise it cannot be told which window is whose, the
+/// window is the person's, and the instance is not listed: never a tile that stands for nothing.
+/// The person's own launch is listed before its window maps.
+pub fn instance_listed(is_instance: bool, windows: usize, records: usize) -> bool {
+    !is_instance || windows >= records.max(1)
 }
 
 /// The report the instance of the framework app `app` (default profile) keeps in `dir`, the
@@ -174,3 +193,7 @@ fn ours(_meta: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 #[path = "seats_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "seats_displays_tests.rs"]
+mod displays_tests;

@@ -173,6 +173,7 @@ pub(crate) fn merge_windows(
 ) -> Vec<WindowEntry> {
     let mut merged: Vec<WindowEntry> = launched
         .iter()
+        .filter(|app| instance_has_window(app, launched, &discovered))
         .map(|app| {
             let app_id = app.app_id.clone();
             let seen = discovered
@@ -200,6 +201,18 @@ pub(crate) fn merge_windows(
     merged.append(&mut discovered);
     put_front_first(&mut merged, front);
     merged
+}
+
+/// Whether a launch record may be listed: a Mind's numbered instance (`terminal.i3`) on the
+/// person's desktop only when the compositor has a window for it (#2083). Windows carry no process,
+/// so they are matched by program, and only when each record of the program has one; else the window
+/// is the person's and the instance is not listed.
+fn instance_has_window(app: &crate::running::RunningApp, launched: &[crate::running::RunningApp], discovered: &[WindowEntry]) -> bool {
+    let is_instance = yantrik_shell_core::framework::by_program(&app.binary)
+        .is_some_and(|f| yantrik_shell_core::seats::instance_number(&app.app_id, f.id).is_some());
+    let windows = discovered.iter().filter(|w| same_program(&app.binary, &w.wayland_app_id)).count();
+    let records = launched.iter().filter(|a| a.binary == app.binary).count();
+    yantrik_shell_core::seats::instance_listed(is_instance, windows, records)
 }
 
 /// Move the window titled `front` to index 0, leaving the rest in order. Does nothing when
@@ -912,7 +925,8 @@ pub(crate) fn is_ours(declared_id: &str) -> bool {
 /// started keeps the id it was started under. Without this a Chromium the dock opened as `browser`
 /// was the Browser on the dock and "Chromium" in the window overview.
 pub(crate) fn stream_app_id(declared_id: &str, title: &str) -> String {
-    crate::running::running()
+    // The person's own: an instance drawing in Mind View is not on this compositor (#2083).
+    crate::running::persons(&crate::mind_view::app_pids())
         .into_iter()
         .find(|app| same_program(&app.binary, declared_id))
         .map(|app| app.app_id)

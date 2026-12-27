@@ -47,7 +47,7 @@ impl World for Desk {
     }
     fn apps(&self) -> Option<Vec<(String, String)>> {
         Some(
-            [("notes", "Notes"), ("calendar", "Calendar"), ("files", "Files"), ("terminal", "Terminal"), ("editor", "Editor"), ("weather", "Weather"), ("music", "Music Player")]
+            [("notes", "Notes"), ("calendar", "Calendar"), ("files", "Files"), ("terminal", "Terminal"), ("editor", "Editor"), ("weather", "Weather"), ("music", "Music Player"), ("browser", "Browser"), ("calculator", "Calculator"), ("settings", "Settings")]
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .into(),
         )

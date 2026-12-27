@@ -118,6 +118,8 @@ const ACTS: &[(&str, &str, &str)] = &[
     ("Shopping list…3", "open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
     ("Shopping list…3", "can you open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
     ("Shopping list…3", "could you please open notes", r#"shell.open_app {"name":"notes"} | says Notes is open."#),
+    ("Shopping list…3", "open the terminal", r#"shell.open_app {"name":"terminal"} | says Terminal is open."#),
+    ("Shopping list…3", "open the editor", r#"shell.open_app {"name":"editor"} | says Editor is open."#),
     ("Shopping list…3", "volume 30", r#"shell.set_volume {"level":30} | says Volume 30. | undo shell.set_volume {"level":55}"#),
     ("Shopping list…3", "brightness up", r#"shell.set_brightness {"level":60} | says Brightness 60. | undo shell.set_brightness {"level":50}"#),
     ("Shopping list…3", "brightness fifty", r#"shell.set_brightness {"level":50} | says Brightness 50."#),
