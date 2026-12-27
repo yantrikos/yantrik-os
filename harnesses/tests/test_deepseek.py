@@ -398,7 +398,7 @@ class DeepSeekTests(unittest.TestCase):
 
     def test_a_request_too_large_for_the_account_is_said_in_the_gateways_words(self):
         from plain_loop import FOR_A_PERSON, _gateway_sentence
-        says = "Groq cannot take this conversation: it is too long for it. Start a new chat, or use an account with more room."
+        says = "Groq cannot take this much at once. A new chat is shorter; if it says this there too, use an account with more room."
         for code in FOR_A_PERSON:
             self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": code, "message": says, "type": "invalid_request_error"}}), 413), says)
             other = _gateway_sentence(json.dumps({"error": {"code": code, "message": says}}), 502)

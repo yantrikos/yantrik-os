@@ -90,7 +90,7 @@ pub fn shrunk_words(s: Shrunk) -> String {
 
 /// The sentence that ends a turn nothing could fit, naming the account and the fix.
 fn too_long_words(provider: &str) -> String {
-    format!("{provider} cannot take this conversation: it is too long for it. Start a new chat, or use an account with more room.")
+    format!("{provider} cannot take this much at once. A new chat is shorter; if it says this there too, use an account with more room.")
 }
 
 /// The refusal for a call that cannot fit before it is sent.

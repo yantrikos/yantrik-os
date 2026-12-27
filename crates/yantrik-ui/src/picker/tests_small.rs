@@ -31,6 +31,8 @@ fn a_model_too_small_for_the_mind_is_marked_and_can_be_picked() {
     let rows = model_rows(&seen, &catalogue, &accounts, &Consent::default(), false, "", &[], "");
     let groq: Vec<_> = rows.iter().filter(|r| r.kind == "model" && r.id.starts_with("free-groq/")).collect();
     assert!(!groq.is_empty() && groq.iter().all(|r| !r.disabled && r.reason.starts_with("Too small for Yantrik Mind")));
+    // The menu draws the sentence on a row that can be picked, too: it was first kept for the disabled ones.
+    assert!(include_str!("../../../yantrik-ui-kit/slint/model_picker.slint").contains(r#"reason: root.header-shown ? "" : m.reason;"#));
 }
 
 #[test]

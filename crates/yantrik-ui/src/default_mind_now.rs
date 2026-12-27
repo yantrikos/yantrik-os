@@ -56,6 +56,12 @@ fn sharing_was_asked() -> bool {
     consent::was_asked(&consent::load(&consent::path()))
 }
 
+/// The model a call really reaches, `<account>/<model>`: the private lane's when personal things stay on this computer, whatever
+/// was picked.
+fn answering(routed: &yantrik_gateway::server::Routed) -> String {
+    format!("{}/{}", routed.target.account, routed.target.model)
+}
+
 /// Whether the first request of the Mind a new person gets is more than `model`'s account takes at once.
 fn too_small_for_the_mind(model: &str) -> bool {
     let catalogue = crate::ai_accounts::catalogue();
@@ -95,10 +101,10 @@ pub fn settle() {
         Err(r) if r.code == "private_context_not_shared" && !sharing_was_asked() => Route::NotKnown,
         Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },
         // The gateway holds the Mind to no size (`harness_request::held_need`), so the default asks here, before it takes over.
-        Ok(r) if too_small_for_the_mind(&r.asked) => Route::Refused { code: "pick_too_small".into(), message: String::new() },
+        Ok(r) if too_small_for_the_mind(&answering(r)) => Route::Refused { code: "pick_too_small".into(), message: String::new() },
         Ok(_) => Route::Takes,
     };
-    let takes_tools = routed.as_ref().ok().and_then(|r| crate::ai_accounts::catalogue().find(&r.asked).map(|m| m.caps.tools));
+    let takes_tools = routed.as_ref().ok().and_then(|r| crate::ai_accounts::catalogue().find(&answering(r)).map(|m| m.caps.tools));
     let seen = Seen {
         default_is_mind: which() == MIND,
         installed: proven_marker(&home, MIND).exists(),
