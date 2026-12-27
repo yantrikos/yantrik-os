@@ -134,16 +134,19 @@ struct Talk {
     volume_line: bool,
     /// A mind has spoken in this conversation.
     mind_spoke: bool,
+    /// A mind is still at its answer.
+    mind_works: bool,
 }
 
 fn conversation(ui_weak: &slint::Weak<App>) -> Talk {
-    let Some(ui) = ui_weak.upgrade() else { return Talk { volume_line: false, mind_spoke: true } };
+    let Some(ui) = ui_weak.upgrade() else { return Talk { volume_line: false, mind_spoke: true, mind_works: true } };
     let messages = ui.get_messages();
     let rows: Vec<(String, String, bool)> = (0..messages.row_count()).filter_map(|i| messages.row_data(i)).map(|r| (r.role.to_string(), r.content.to_string(), r.is_streaming)).collect();
     let rows: Vec<lane::Row<'_>> = rows.iter().map(|(role, content, streaming)| lane::Row { role, content, streaming: *streaming }).collect();
     let volume_line = KEPT.with(|k| lane::volume_line_is_last(k.borrow().as_ref(), &rows));
     let mind_spoke = rows.iter().any(|r| r.role == "assistant");
-    Talk { volume_line, mind_spoke }
+    let mind_works = rows.iter().any(|r| r.role == "assistant" && r.streaming);
+    Talk { volume_line, mind_spoke, mind_works }
 }
 
 /// A new conversation was begun (New chat): the volume line of the one before is not in it.
@@ -277,6 +280,10 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
     let by_voice = matches!(origin, Origin::Pressed(_));
     match lane::read_for(origin, said, Arc::new(ShellWorld { talk }), READING_BUDGET) {
         Verdict::ToMind => {
+            let _ = tx.send(Msg::ToMind);
+        }
+        // Under a mind that works, or a card that waits, no note is opened (`Plan::may_run_beside_a_mind`).
+        Verdict::Do(plan) if !plan.may_run_beside_a_mind() && (talk.mind_works || crate::card_watch::hold_windows("open_note").is_err()) => {
             let _ = tx.send(Msg::ToMind);
         }
         Verdict::Ask(question) => {
@@ -1044,6 +1051,16 @@ mod tests {
         let saved = app.find("lane::saved(step, &v)").expect("the append's answer is read");
         let accepted = app.find("Ok(v) if v[\"accepted\"].as_bool().unwrap_or(true) => Ok(v)").expect("and then it is accepted");
         assert!(saved < accepted && app.contains("failure::NOT_SAVED"));
+    }
+
+    /// The note a mind writes into stays open: its plan goes to the queue before the worker claims the sentence.
+    #[test]
+    fn no_note_is_opened_under_a_mind_or_a_card() {
+        let code = code();
+        let work = code.split_once("fn work(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let held = work.find("!plan.may_run_beside_a_mind() && (talk.mind_works || crate::card_watch::hold_windows(\"open_note\").is_err())").expect("asked");
+        assert!(held < work.find("lane::run(&plan").unwrap());
+        assert!(code.contains("r.role == \"assistant\" && r.streaming"));
     }
 
     #[test]

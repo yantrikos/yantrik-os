@@ -309,6 +309,15 @@ pub struct Plan {
     pub undo: Vec<Step>,
 }
 
+impl Plan {
+    /// Whether it may be done while a mind works or a card waits. Not when it opens or makes a note: that changes which note is
+    /// open in Notes, and a mind's next `set_content`, `append` or `trash` goes to the open one, whichever it is by then; an Allow
+    /// too would fall on another note than the one the person read. Then the words wait for the mind, as they always did.
+    pub fn may_run_beside_a_mind(&self) -> bool {
+        self.steps.iter().all(|s| s.app != "notes")
+    }
+}
+
 /// Read the sentence against the machine within `budget`. Reading is done on a thread of its own:
 /// if it is not back in time the answer is [`Verdict::ToMind`], and what it finds later is dropped.
 pub fn read(said: &str, world: Arc<dyn World + Send + Sync>, budget: Duration) -> Verdict {

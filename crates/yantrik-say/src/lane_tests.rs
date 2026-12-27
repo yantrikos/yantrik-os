@@ -735,6 +735,22 @@ fn what_a_trip_verdict_prints_is_no_word_of_the_person() {
     assert!(shown.contains("Trip"));
 }
 
+/// A mind writes into the note that is open. No command of the person's may open another one under it.
+#[test]
+fn a_note_is_not_opened_under_a_mind_that_works() {
+    let plan = |steps: &[(&'static str, &'static str)]| Plan {
+        steps: steps.iter().map(|(app, action)| Step { app, action, args: serde_json::json!({}) }).collect(),
+        done: String::new(),
+        undo: Vec::new(),
+    };
+    for steps in [&[("notes", "open_note"), ("notes", "append")][..], &[("shell", "open_app"), ("notes", "open_note")], &[("notes", "new_note")]] {
+        assert!(!plan(steps).may_run_beside_a_mind(), "{steps:?}");
+    }
+    for steps in [&[("shell", "set_volume")][..], &[("shell", "open_app")], &[("shell", "lock")], &[("shell", "set_dark_style")]] {
+        assert!(plan(steps).may_run_beside_a_mind(), "{steps:?}");
+    }
+}
+
 /// Which words go on as a command after a mind's question, and which may be its answer.
 #[test]
 fn an_offer_at_the_end_does_not_hold_the_next_command() {
