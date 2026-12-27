@@ -4,7 +4,8 @@
 //! [`Place`] says where, read from the setting as it is now. `search` refuses to send when the
 //! setting is not the same any more when the person allows.
 
-use yantrik_invisible::{hides_in_text, unseen};
+use unicode_normalization::UnicodeNormalization;
+use yantrik_invisible::{hides_in_text, mixes_lookalikes, unseen};
 use yantrik_web_search::{SearxUrl, Target};
 
 /// The most characters a search may have.
@@ -13,8 +14,9 @@ const MOST: usize = 300;
 const MOST_UNSEEN: usize = 10;
 
 /// Words to search for: trimmed, one line, 1 to 300 characters, nothing hidden in them (a heart, or
-/// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: every
-/// kind of white space is an ordinary space first, so the card and the search read the same.
+/// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: what can be
+/// written in several ways that look the same is written in one first (white space of any kind and length is
+/// one space, an accent and its letter are one character), so the card and the search read the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words(String);
 
@@ -28,9 +30,12 @@ impl Words {
         if said.chars().any(|c| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
             return Err("The words have a line break in them; they must be one line.".to_string());
         }
-        let said: String = said.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect();
         if hides_in_text(&said) || unseen(&said) > MOST_UNSEEN {
             return Err("The words have a control character, a hidden one or a direction mark in them, which is not sent.".to_string());
+        }
+        if mixes_lookalikes(&said) {
+            return Err("A word mixes letters of two alphabets that look the same, so the card could not show what is sent. Write it in one.".to_string());
         }
         if said.chars().count() > MOST {
             return Err(format!("The words are longer than {MOST} characters."));
@@ -51,7 +56,8 @@ impl Words {
 /// only a mark.
 fn has_a_bang(said: &str) -> bool {
     const MARKS: [char; 2] = ['!', '\u{ff01}'];
-    said.starts_with(['!', '\u{ff01}', '\\'])
+    let first = said.trim_start_matches(|c: char| !c.is_alphanumeric() && !MARKS.contains(&c) && !matches!(c, '\\' | '\u{ff3c}'));
+    first.starts_with(['!', '\u{ff01}', '\\', '\u{ff3c}'])
         || said.split(' ').any(|word| {
             let word = word.trim_start_matches(|c: char| !c.is_alphanumeric() && !MARKS.contains(&c));
             let rest = word.trim_start_matches(MARKS);

@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn ordinary_words_are_kept_exactly_as_written() {
-    for said in ["rust async", "café au lait", "日本語 の 検索", "\"exact phrase\" & more 100%", "a  b   c", "it's 5 < 6 > 4"] {
+    for said in ["rust async", "café au lait", "日本語 の 検索", "\"exact phrase\" & more 100%", "it's 5 < 6 > 4"] {
         assert_eq!(Words::new(said).unwrap().as_str(), said);
     }
     assert_eq!(Words::new("  padded \t").unwrap().as_str(), "padded", "the ends are trimmed, not refused");
@@ -111,10 +111,20 @@ fn a_key_does_not_fit_unseen_between_the_letters_and_a_few_joiners_do_no_harm() 
 
 #[test]
 fn a_bang_behind_a_quote_a_bracket_or_in_full_width_is_a_bang() {
-    for bad in ["\"!w Dallas\"", "(!g) secret", "\u{ff01}w Dallas", "Dallas \u{ff01}w", "see [!!w] x"] {
+    for bad in ["\"!w Dallas\"", "(!g) secret", "\u{ff01}w Dallas", "Dallas \u{ff01}w", "see [!!w] x", "\"\\evil\"", "\u{ff3c}evil"] {
         assert!(Words::new(bad).is_err(), "{bad}");
     }
-    for ok in ["(5!) = 120", "\"Hello!\" song", "a != b", "wow (!) really", "what does ! mean"] {
+    for ok in ["(5!) = 120", "\"Hello!\" song", "a != b", "C:\\Users", "what does ! mean"] {
         assert!(Words::new(ok).is_ok(), "{ok}");
     }
+}
+
+#[test]
+fn what_looks_the_same_is_sent_the_same() {
+    // One to four spaces between words, or an accent written in two ways, carried what the card could not show.
+    assert_eq!(Words::new("birds   on \t the\u{a0}\u{a0}water").unwrap().as_str(), "birds on the water");
+    assert_eq!(Words::new("cafe\u{301}").unwrap().as_str(), "caf\u{e9}");
+    let said = Words::new("which birds sleep on the w\u{430}ter").unwrap_err();
+    assert!(said.contains("two alphabets"), "{said}");
+    assert!(Words::new("\u{41f}\u{443}\u{442}\u{438}\u{43d} news TGF\u{3b2}").is_ok());
 }

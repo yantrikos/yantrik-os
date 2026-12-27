@@ -41,6 +41,7 @@ yantrik-email-text = { workspace = true }
 yantrik-public-fetch = { workspace = true }
 # What cannot be seen in a search, a title or a page.
 yantrik-invisible = { workspace = true }
+unicode-normalization = { workspace = true }
 url = { workspace = true }
 serde_yaml = { workspace = true }
 tungstenite = { workspace = true }
