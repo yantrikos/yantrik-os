@@ -9,7 +9,8 @@
 //! The answer opens the desktop only for the account it names, the one whose password was
 //! enrolled at install and is still unchanged, while the disk's LUKS header still has only the
 //! one keyslot enrolled with it (so no other secret opens the disk). Only that account may ask
-//! (group yantrik-boot-unlock, and the helper checks the asker's uid). Every other answer, and
+//! (group yantrik-boot-unlock; the helper checks the asker's uid, that it runs in the desktop session's
+//! cgroup, and that it is this program). Every other answer, and
 //! every failure to get one (no socket, a timeout, nonsense), is `no`, and the lock screen asks as
 //! it always has. The password itself is never here: the helper knows only that it was typed.
 
