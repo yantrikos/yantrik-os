@@ -5,8 +5,10 @@
 //! setting is not the same any more when the person allows.
 
 use unicode_normalization::UnicodeNormalization;
-use yantrik_invisible::{hides_in_text, mixes_lookalikes, unseen};
+use yantrik_invisible::{hides_in_text, unseen};
 use yantrik_web_search::{SearxUrl, Target};
+
+use super::lookalike;
 
 /// The most characters a search may have.
 const MOST: usize = 300;
@@ -34,8 +36,8 @@ impl Words {
         if hides_in_text(&said) || unseen(&said) > MOST_UNSEEN {
             return Err("The words have a control character, a hidden one or a direction mark in them, which is not sent.".to_string());
         }
-        if mixes_lookalikes(&said) {
-            return Err("A word mixes Latin letters with others that can look the same, so the card could not show what is sent. Write it in one alphabet.".to_string());
+        if lookalike::may_deceive(&said) {
+            return Err("A word has a letter or a symbol of another alphabet that can look like its own, so the card could not show what is sent. Write each word in one alphabet.".to_string());
         }
         if said.chars().count() > MOST {
             return Err(format!("The words are longer than {MOST} characters."));
@@ -53,9 +55,20 @@ impl Words {
 
 /// `said` with one spelling for what is drawn the same: the form NFKC (an accent and its letter, a ligature, a full-width
 /// letter, a Roman numeral), one kind of dash, quote, slash, colon and star, and one space for white space of any kind and
-/// length.
+/// length. "1½" stays one and a half ("1 1/2"), and "10²" ten squared ("10^2").
 fn in_one_way(said: &str) -> String {
-    let said: String = said.nfkc().map(plain_mark).collect();
+    let mut apart = String::with_capacity(said.len());
+    let mut after_a_digit = false;
+    for c in said.chars() {
+        match c {
+            '\u{bc}'..='\u{be}' | '\u{2150}'..='\u{215e}' if after_a_digit => apart.push(' '),
+            '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{2070}' | '\u{2074}'..='\u{2079}' if after_a_digit => apart.push('^'),
+            _ => {}
+        }
+        apart.push(c);
+        after_a_digit = c.is_ascii_digit();
+    }
+    let said: String = apart.nfkc().map(plain_mark).collect();
     said.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

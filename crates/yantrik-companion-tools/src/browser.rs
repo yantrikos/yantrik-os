@@ -20,6 +20,7 @@ mod duckduckgo;
 mod engines;
 mod headless;
 mod hits;
+mod lookalike;
 mod page_text;
 mod search;
 mod words;

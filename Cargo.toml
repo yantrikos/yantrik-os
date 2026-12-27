@@ -186,6 +186,8 @@ regex = "1"
 # NFKD and combining marks, for telling a lookalike of the desktop's name from a name of its own
 # (notifications-service, #614).
 unicode-normalization = "0.1"
+# Which alphabet a letter is of, for the words of a web search (#2049).
+unicode-script = "0.5"
 html2text = "0.12"
 mailparse = "0.15"
 base64 = "0.22"

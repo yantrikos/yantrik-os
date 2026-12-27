@@ -130,11 +130,13 @@ fn what_looks_the_same_is_sent_the_same() {
         ("what\u{2019}s a mid\u{2011}air \u{201c}stall\u{201d}", "what's a mid-air \"stall\""),
         ("1\u{2236}2 a\u{2215}b \u{2024}", "1:2 a/b ."),
         ("5 \u{b5}m", "5 \u{3bc}m"),
+        ("1\u{bd} cup flour, \u{be} cup milk", "1 1/2 cup flour, 3/4 cup milk"),
+        ("10\u{b2}\u{b3} m\u{b2}", "10^23 m2"),
     ] {
         assert_eq!(Words::new(said).unwrap().as_str(), sent);
     }
     // No letter of the review's question can be changed for one that passes for it.
-    for bad in ["which birds sleep on the w\u{430}ter", "bird\u{455}", "bi\u{307}rds", "the \u{570}ouse", "sin\u{261}", "\u{1d0f}n", "s\u{3163}eep"] {
+    for bad in ["which birds sleep on the w\u{430}ter", "bird\u{455}", "bi\u{307}rds", "the \u{570}ouse", "sin\u{261}", "\u{1d0f}n", "s\u{3163}eep", "old \u{570}\u{3bf}\u{1d1c}\u{455}\u{435}", "s\u{2502}eep"] {
         let said = Words::new(bad).unwrap_err();
         assert!(said.contains("one alphabet"), "{bad}: {said}");
     }
