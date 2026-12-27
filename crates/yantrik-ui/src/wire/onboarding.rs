@@ -655,7 +655,39 @@ static BRIDGE: std::sync::OnceLock<Arc<crate::bridge::CompanionBridge>> = std::s
 static PENDING: Mutex<Option<ProviderStoreEntry>> = Mutex::new(None);
 static ATTEMPTS: Attempts = Attempts(std::sync::atomic::AtomicU64::new(0));
 // Keep slow catalogue rebuilds off the UI thread, and serialize the writes of successive picks.
-static SAVING: Mutex<()> = Mutex::new(());
+static SAVING: Mutex<Option<String>> = Mutex::new(None);
+static SAVED: std::sync::Condvar = std::sync::Condvar::new();
+
+struct Saving;
+
+impl Saving {
+    // Admit only the newest answer. Once the first write begins, finish the
+    // account and its pick together even if the person has left the page.
+    fn begin(attempt: u64, name: &str, weak: &slint::Weak<App>) -> Option<Self> {
+        let say = |words: String| {
+            let _ = crate::timer_census::upgrade(weak, concat!(file!(), ":", line!()), move |ui| {
+                if ATTEMPTS.current(attempt) { ui.set_fr_connect_words(words.into()); }
+            });
+        };
+        let mut saving = lock(&SAVING);
+        while let Some(earlier) = saving.as_ref() {
+            if !ATTEMPTS.current(attempt) { return None; }
+            say(format!("Finishing {earlier} first."));
+            saving = SAVED.wait(saving).unwrap_or_else(|e| e.into_inner());
+        }
+        if !ATTEMPTS.current(attempt) { return None; }
+        *saving = Some(name.into());
+        say("Saving your choice…".into());
+        Some(Self)
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        *lock(&SAVING) = None;
+        SAVED.notify_all();
+    }
+}
 
 struct Attempts(std::sync::atomic::AtomicU64);
 
@@ -770,11 +802,10 @@ fn saved_account(accounts: &[crate::ai_accounts::account::Account], entry_id: &s
     accounts.iter().find(|a| a.entry.as_deref() == Some(entry_id)).map(|a| a.id.clone())
 }
 
-fn make_the_pick(entry: &ProviderStoreEntry, minute: Option<u64>, attempt: u64) -> Result<&'static str, String> {
+fn make_the_pick(entry: &ProviderStoreEntry, minute: Option<u64>) -> Result<&'static str, String> {
     if let Some(bridge) = BRIDGE.get() {
         crate::ai_accounts::refresh_now(bridge);
     }
-    if !ATTEMPTS.current(attempt) { return Err("the account changed".into()); }
     let account = saved_account(&crate::ai_accounts::accounts(), &entry.id).ok_or("the account is not listed yet")?;
     if let Some(limit) = minute {
         crate::gateway::accounts::learn_minute(&account, &entry.model, limit);
@@ -1364,17 +1395,18 @@ fn prove_and_pick(ui: &App) {
         // Saved only once it has answered: a refused key or a runtime that is not running
         // leaves nothing behind, and the account that worked before stays the primary.
         let answered = prove_answer(&entry);
-        let _writing = lock(&SAVING);
-        if !ATTEMPTS.current(attempt) { return; }
+        let _writing = if answered.is_ok() {
+            let Some(guard) = Saving::begin(attempt, &name, &weak) else { return };
+            Some(guard)
+        } else { None };
         let result = answered.and_then(|minute| {
             adopt(&entry).map_err(|e| format!("it answered, but could not be saved ({e})"))?;
             Ok(minute)
         });
         let picked = match &result {
             Ok(minute) => {
-                if !ATTEMPTS.current(attempt) { return; }
                 update_saved(&saved_path(), |s| s.provider_chosen = true);
-                make_the_pick(&entry, *minute, attempt)
+                make_the_pick(&entry, *minute)
             }
             Err(_) => Ok(""),
         };
@@ -1441,9 +1473,8 @@ fn retry_pick(ui: &App) {
     ui.set_fr_connect_words(format!("Checking (started {})", clock(chrono::Local::now())).into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let _writing = lock(&SAVING);
-        if !ATTEMPTS.current(attempt) { return; }
-        let picked = make_the_pick(&entry, None, attempt);
+        let Some(_writing) = Saving::begin(attempt, &name, &weak) else { return };
+        let picked = make_the_pick(&entry, None);
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if !ATTEMPTS.current(attempt) { return; }
             let Some(ui) = weak.upgrade() else { return };

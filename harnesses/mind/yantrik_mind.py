@@ -303,14 +303,19 @@ class MindFront(PlainLoop):
         schemas.clear()
         if "memory_remember" in names:
             turn.status("Memory offered to save a note")
-        if "os_apps" in names:
-            # Discovery also works offline. Keep the reply out of the model and history.
+        if "os_describe" in names:
+            # os_apps also returns an empty list offline. Ask for just the
+            # action signature, never state. A refusal can itself mention open_app.
             try:
-                reply, failed = self.tools.call("os_apps", {}, timeout=5.0)
-            except Exception:
+                reply, failed = self.tools.call("os_describe", {"app": "shell", "actions": "open_app"}, timeout=5.0)
+            except Exception as exc:
+                if isinstance(exc, TimeoutError) or "did not answer within" in str(exc):
+                    turn.status("Desktop timed out")
                 return
-            if not failed and reply.strip():
-                turn.status("Desktop listed its apps")
+            if re.search(r"timed out|did not answer within|deadline exceeded|desktop is busy", reply, re.I):
+                turn.status("Desktop timed out")
+            elif not failed and "REFUSED" not in reply and re.search(r"^ *act: open_app\(", reply, re.M):
+                turn.status("Desktop described open_app")
 
     def request_headers(self) -> Dict[str, str]:
         # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read

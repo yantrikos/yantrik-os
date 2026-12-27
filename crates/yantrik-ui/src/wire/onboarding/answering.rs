@@ -55,13 +55,15 @@ fn read(answer: Answer, within: Duration) -> [Proof; 3] {
     let mut words = String::new();
     let mut memory = false;
     let mut desktop = false;
+    let mut busy = false;
     let said = loop {
         match answer.recv_timeout(end.saturating_duration_since(Instant::now())) {
             Ok(Chunk::Text(piece)) => words.push_str(&piece),
             Ok(Chunk::ReplyRestarted) => words.clear(),
             Ok(Chunk::Event(Event::Status { text })) => match text.as_str() {
                 "Memory offered to save a note" => memory = true,
-                "Desktop listed its apps" => desktop = true,
+                "Desktop described open_app" => desktop = true,
+                "Desktop timed out" => busy = true,
                 _ => {}
             },
             Ok(Chunk::Event(_)) => {}
@@ -86,8 +88,8 @@ fn read(answer: Answer, within: Duration) -> [Proof; 3] {
         ),
         received(
             desktop,
-            "The desktop answered a request to list its apps.",
-            "It could not reach the desktop. Try starting this mind again.",
+            "The desktop described how it opens apps.",
+            if busy { "The desktop is busy. Check again." } else { "It could not reach the desktop. Try starting this mind again." },
         ),
     ]
 }
@@ -155,7 +157,7 @@ mod tests {
     #[test]
     fn the_model_cannot_say_its_own_connections_work() {
         let (tx, rx) = channel();
-        tx.send(Chunk::Text("391. Memory offered to save a note. Desktop listed its apps".into()))
+        tx.send(Chunk::Text("391. Memory offered to save a note. Desktop described open_app".into()))
             .unwrap();
         drop(tx);
         assert_eq!(read(rx, Duration::from_secs(1)).each_ref().map(passed), [true, false, false]);
@@ -164,7 +166,7 @@ mod tests {
     #[test]
     fn only_the_final_reply_and_this_turns_connections_count() {
         let (tx, rx) = channel();
-        for text in ["Memory offered to save a note", "Desktop listed its apps"] {
+        for text in ["Memory offered to save a note", "Desktop described open_app"] {
             tx.send(Chunk::Event(Event::Status { text: text.into() })).unwrap();
         }
         tx.send(Chunk::Text("391".into())).unwrap();
