@@ -218,8 +218,9 @@ mod tests {
         }
         assert_eq!(code.matches(".risk(\"safe\")").count(), 2);
         assert!(!code.contains("begin_by_person"), "nothing on the surface begins a scope");
-        // One rule makes a caller the Lens's; the two actions and the approval's taint check read it.
-        assert_eq!(code.matches("Caller::Lens(").count(), 4, "one rule, three readers");
+        // One rule makes a caller the Lens's; the two actions and the approval's taint check read it, and so do the two readers a
+        // correction needs (#2031): the taint besides its own marks, and the scope of the chat it is in.
+        assert_eq!(code.matches("Caller::Lens(").count(), 6, "one rule, five readers");
         assert!(code.contains("Ok(Caller::Lens(harness)) => !taint_scope::current(&harness).read.is_empty()"), "the approval check only reads the record");
         assert!(code.contains("fn caller_has_read_private"), "named, so a fifth reader is a decision");
         assert!(!code.contains("caller_identity::resolve"), "a process walk names the mind, not the session");
