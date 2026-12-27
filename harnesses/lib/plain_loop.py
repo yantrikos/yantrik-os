@@ -118,13 +118,21 @@ NOT_WHOLE_ENDS = "(stopped: %d of my steps held only a part of a text, so none o
 GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 
 
-def _gateway_sentence(body: str) -> Optional[str]:
-    """What the gateway said in its own words when it marked them as for a person: `error.code` "offline"."""
+# Codes of the gateway whose sentence is its own and meant for the person: no network; a conversation or a first request that the
+# account cannot take (`yantrik-gateway`, fit.rs; the shell's `pick_too_small`). A fresh install showed the last one as JSON.
+# The two about size count only on a 413, the status the gateway gives them.
+FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
+
+
+def _gateway_sentence(body: str, status: int) -> Optional[str]:
+    """What the gateway said in its own words when it marked them as for a person (`FOR_A_PERSON`). Anything else is told by the
+    loop: a provider's error can carry a key, an address or a page of JSON."""
     try:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
         return None
-    if isinstance(error, dict) and error.get("code") == "offline" and isinstance(error.get("message"), str):
+    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON and (status == 413 or error["code"] == "offline")
+            and isinstance(error.get("message"), str)):
         return error["message"].strip() or None
     return None
 
@@ -155,6 +163,14 @@ def no_of(content: Any) -> str:
 
 class ProviderError(Exception):
     """The API refused or could not be reached. The message is already redacted."""
+
+
+class HiddenTool(ProviderError):
+    """The provider refused a call of a tool that was not on the list it was sent: `group` brings it. `said` was shown before that."""
+
+    def __init__(self, sentence: str, group: str, said: str = "") -> None:
+        super().__init__(sentence)
+        self.group, self.said = group, said
 
 
 class TooLong(ProviderError):
@@ -423,6 +439,10 @@ class PlainLoop(Handler):
 
     def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
         """Before the first step, with the tool schemas."""
+
+    def _hidden(self, sentence: str) -> str:
+        """The group of tools to ask for, when this refusal is of a tool that was kept off the list."""
+        return ""
 
     def pick(self, step: int, schemas: List[Dict[str, Any]]) -> Tuple[Optional[Any],
                                                                        List[Dict[str, Any]],
@@ -866,6 +886,8 @@ class PlainLoop(Handler):
             sentence = self._http_sentence(exc)
             if exc.code in (400, 413) and _TOO_LONG.search(sentence):
                 raise TooLong(sentence) from None
+            if exc.code == 400 and self._hidden(sentence):
+                raise HiddenTool(sentence, self._hidden(sentence)) from None
             if exc.code in (400, 422) and not self._plain and (
                     self._forget_thoughts(self.history) or self.thinks_at_most or self._act_now):
                 if turn.cancelled.is_set():
@@ -928,6 +950,8 @@ class PlainLoop(Handler):
                 if event.get("error"):
                     err = event["error"]
                     message = err.get("message") if isinstance(err, dict) else str(err)
+                    if self._hidden(str(message)):
+                        raise HiddenTool(str(message)[:300], self._hidden(str(message)), content)
                     raise ProviderError(redact("%s reported: %s" % (self.config.host, message),
                                                self.config.secrets))
                 if isinstance(event.get("usage"), dict):
@@ -1043,7 +1067,7 @@ class PlainLoop(Handler):
         code = exc.code
         on_gateway = host in self.gateway_hosts()
         host = shown_host(host, self.gateway_hosts())
-        said = _gateway_sentence(body) if on_gateway else None
+        said = _gateway_sentence(body, code) if on_gateway else None
         # The gateway already waited, or knows that waiting does not help: it is not asked again.
         self._told_why = bool(said) or (on_gateway and code == 429)
         if said:

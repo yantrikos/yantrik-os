@@ -90,7 +90,7 @@ pub fn shrunk_words(s: Shrunk) -> String {
 
 /// The sentence that ends a turn nothing could fit, naming the account and the fix.
 fn too_long_words(provider: &str) -> String {
-    format!("{provider} cannot take this conversation: it is too long for it. Start a new chat, or use an account with more room.")
+    format!("{provider} cannot take this much at once. A new chat is shorter; if it says this there too, use an account with more room.")
 }
 
 /// The refusal for a call that cannot fit before it is sent.
@@ -120,11 +120,14 @@ pub(crate) fn counted_by(body: &str) -> (Option<u64>, Option<u64>) {
 }
 
 /// What an upstream 413 said, read for its two numbers and then dropped (the body is the provider's
-/// own words, which never go on): at most the first 8 KiB of it.
-fn note_refusal(call: &mut Call, refused: Reply) {
+/// own words, which never go on): at most the first 8 KiB of it. The answer: its limit, when it is one
+/// of tokens a minute (Groq: "on tokens per minute (TPM): Limit 8000, Requested 8909").
+fn note_refusal(call: &mut Call, refused: Reply) -> Option<u64> {
     let mut text = Vec::new();
     let _ = std::io::Read::take(refused.body, 8192).read_to_end(&mut text);
-    (call.counted, call.limit) = counted_by(&String::from_utf8_lossy(&text));
+    let text = String::from_utf8_lossy(&text);
+    (call.counted, call.limit) = counted_by(&text);
+    call.limit.filter(|_| text.contains("tokens per minute"))
 }
 
 /// `s` cut to at most `at` bytes, on a line end when there is one in it, never inside a character.
@@ -280,7 +283,9 @@ impl Gateway {
     /// moved or ended in the gateway's own words.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn refit_after_413(&self, grant: &crate::tokens::Grant, asked: &str, target: &Target, pristine: Option<&Value>, body: &mut Value, call: &mut Call, refused: Reply) -> Result<Refit, Refusal> {
-        note_refusal(call, refused);
+        if let Some(minute) = note_refusal(call, refused) {
+            self.accounts.learn_minute(&target.account, &target.model, minute);
+        }
         let tokens = estimate(body);
         let window = call.limit.or(self.accounts.room(&target.account, &target.model).context);
         let goal = window.map_or(tokens / 2, |n| crate::context::goal(body, n, call.counted).min(tokens * 3 / 4));

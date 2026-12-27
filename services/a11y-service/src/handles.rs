@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 /// An AT-SPI object reference: which connection, and where on it.
 pub type Reference = (String, OwnedObjectPath);
@@ -119,7 +119,7 @@ pub fn forget(shared: &Shared, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::ObjectPath;
+    use zbus::ObjectPath;
 
     fn reference(n: usize) -> Reference {
         let path = ObjectPath::try_from(format!("/org/a11y/atspi/accessible/{n}")).expect("a valid path");

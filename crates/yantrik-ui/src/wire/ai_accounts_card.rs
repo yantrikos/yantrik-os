@@ -232,6 +232,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         if let Err(e) = consent::set(&consent::path(), &a.id, sharing) {
             tracing::warn!(error = %e, "the private-context choice was not saved");
         }
+        // The row of a default Mind that could not answer sends the person here.
+        crate::default_mind::settle_soon();
         // A mind on the gateway may now be refused, or sent again: the composer's line says so.
         crate::wire::runs_on_card::publish(&ui);
         render(&ui);
@@ -251,6 +253,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             if let Err(e) = consent::set_lane(&consent::path(), Some(&model)) {
                 tracing::warn!(error = %e, "the private lane was not saved");
             }
+            crate::default_mind::settle_soon();
         }
         crate::wire::runs_on_card::publish(&ui);
         render(&ui);

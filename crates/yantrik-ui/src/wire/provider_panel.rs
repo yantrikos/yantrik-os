@@ -4,7 +4,7 @@
 //! the person picks from what the provider actually serves, and Save stores
 //! that model with the provider. When the list is one anyone can read
 //! (NVIDIA's, OpenRouter's), the list proves nothing about the key, so Connect
-//! also sends one one-token request with it (`check_key`) before it says so.
+//! also sends one small request with it (`check_key`) before it says so.
 //! A provider row's Models action opens the same panel on that provider and
 //! re-lists, so a saved model can be changed later.
 

@@ -574,7 +574,7 @@ fn browse(ui: &App, asked: &str) {
     *lock(&BROWSE) = Some(dir);
 }
 
-fn open_settings(ui: &App, section: i32) {
+pub(crate) fn open_settings(ui: &App, section: i32) {
     ui.set_lens_open(false);
     ui.set_settings_category(section);
     ui.set_current_screen(SETTINGS_SCREEN);
@@ -715,6 +715,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let (w, b) = (ui.as_weak(), bridge.clone());
         ui.window().on_winit_window_event(move |_, event| {
             let Some(ui) = w.upgrade() else { return EventResult::Propagate };
+            crate::setting_places::window_event(&ui, event);
             match event {
                 WindowEvent::HoveredFile(_) => ui.global::<PickerState>().set_drop_hover(true),
                 WindowEvent::HoveredFileCancelled => ui.global::<PickerState>().set_drop_hover(false),

@@ -402,8 +402,11 @@ class Memory_(Rig):
 
     def test_memory_is_offered_as_memory_tools_and_only_the_five(self):
         mind = self.front()
-        mind.answer(self.turn()[0])
-        names = self.tool_names(self.provider.requests[0])
+        mind.answer(self.turn("hi")[0])
+        self.assertEqual(sorted(n for n in self.tool_names(self.provider.requests[0]) if n.startswith("memory_")),
+                         ["memory_forget", "memory_recall", "memory_remember"], "the two about where it came from wait (lean.py)")
+        mind.answer(self.turn("how do you know that?")[0])
+        names = self.tool_names(self.provider.requests[1])
         self.assertEqual(sorted(n for n in names if n.startswith("memory_")),
                          ["memory_beliefs", "memory_explain", "memory_forget", "memory_recall", "memory_remember"])
         self.assertIn("os_apps", names)
