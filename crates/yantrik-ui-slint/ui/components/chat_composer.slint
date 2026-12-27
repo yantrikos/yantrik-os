@@ -144,7 +144,7 @@ export component ChatComposer inherits Rectangle {
                 : "Message " + root.mind-name + "\u{2026}";
             closed: root.closed;
             send(words) => { if (root.mode != "retry" && !root.closed) { root.send(words); } }
-            empty-enter => { root.empty-enter(); }
+            empty-enter => { if (!root.closed) { root.empty-enter(); } }
             enter-released => { root.enter-released(); }
             escape => { root.escape(); }
         }

@@ -33,7 +33,8 @@ export component ComposerField inherits Rectangle {
     out property <length> scroll-offset: -flick.viewport-y;
     out property <length> visible-height: flick.height;
 
-    // Takes no keys while something beside it asks for a password.
+    // Takes no keys, no paste and no cursor while something beside it asks for a password. Not `read-only`: an input method and
+    // words put in by code still get into that.
     in property <bool> closed: false;
     callback send(string);
     // Enter with nothing typed: not a message. The desktop's own line may take it as "Add" (#1971).
@@ -79,7 +80,7 @@ export component ComposerField inherits Rectangle {
         interactive: false;
 
         input := TextInput {
-                read-only: root.closed;
+                enabled: !root.closed;
             x: 0;
             y: 0;
             width: parent.width;

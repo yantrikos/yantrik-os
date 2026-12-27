@@ -94,9 +94,9 @@ fn while_the_card_asks_for_a_password_no_box_takes_keys() {
     assert!(lens.contains("closed: root.password-asked;"), "the reply box takes no words meanwhile");
     assert!(lens.contains("changed raise => { root.focus-owed = root.data.person-asked; }"), "each question brings the cursor back");
     let field = include_str!("../../yantrik-ui-kit/slint/composer_field.slint");
-    assert!(field.contains("read-only: root.closed;"));
+    assert!(field.contains("enabled: !root.closed;"));
     let composer = include_str!("../../yantrik-ui-slint/ui/components/chat_composer.slint");
-    assert_eq!(composer.matches("!root.closed").count(), 2, "Enter and the button send nothing");
+    assert_eq!(composer.matches("!root.closed").count(), 3, "Enter, an empty Enter and the button do nothing");
     assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;"));
     assert!(include_str!("../../yantrik-ui-slint/ui/desktop.slint").contains("password-asked: root.password-asked;"));
 }
@@ -113,5 +113,17 @@ fn a_program_never_raises_the_card_and_every_end_of_a_hold_is_wired() {
     assert!(vault.contains("held_question::never_the_password(") && vault.contains("held_question::take_unsaid()"));
     assert!(vault.contains("on_open(") && vault.contains("vault_unlock::dismiss_when_open()"), "however the vault was opened, the card goes");
     let queue = include_str!("wire/lens_queue.rs");
-    assert!(queue.contains("if crate::vault_unlock::screen_locked() {"), "a queued message waits for the screen");
+    assert!(queue.contains("if crate::vault_unlock::screen_locked() || crate::vault_unlock::being_opened() {"), "a queued message waits for the screen, and for its password at the vault");
+}
+
+#[test]
+fn the_vault_is_being_opened_until_every_try_has_ended() {
+    use crate::vault_unlock::{being_opened, Opening};
+    let _serial = crate::vault_unlock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(!being_opened());
+    let (first, second) = (Opening::begin(), Opening::begin());
+    drop(first);
+    assert!(being_opened());
+    drop(second);
+    assert!(!being_opened());
 }

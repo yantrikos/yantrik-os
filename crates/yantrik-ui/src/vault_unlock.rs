@@ -341,6 +341,29 @@ pub fn screen_locked() -> bool {
 
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
 
+/// The password that unlocked the screen is being tried on the vault, from [`Opening::begin`] until this is dropped.
+pub struct Opening(());
+
+static OPENINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Opening {
+    pub fn begin() -> Opening {
+        OPENINGS.fetch_add(1, Ordering::SeqCst);
+        Opening(())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENINGS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether the vault may be open in a moment without anybody being asked.
+pub fn being_opened() -> bool {
+    OPENINGS.load(Ordering::SeqCst) > 0
+}
+
 /// The engine's failure, sorted into "that was the wrong passphrase" and everything else.
 ///
 /// The engine maps an AEAD authentication failure — the only thing a wrong passphrase can
