@@ -112,8 +112,9 @@ actions, so what counts as a private read is as narrow as the data and no narrow
   answers hold window titles.
 - **A refusal that comes from an app marks as an act that went through does**, since the app's own no can carry its words (the
   calendar's "nothing called X on that day; the day holds: ..."). A refusal of the desktop (a card said no, a mode, a grade, a
-  grant) or of the bridge, and the surface's check before any handler, marks nothing. `GRANT:`, `REACH:` and `no socket for`
-  count only at the start of the refusal, after `yos: `: an event titled "REACH: 5k run" is still the calendar's.
+  grant) or of the bridge, and the surface's check before any handler, marks nothing. `GRANT:` and `REACH:` count only at the
+  start of the refusal, after `yos: ` and `<app>.app.act refused: `, and `no socket for` only in an error that is not an app's
+  refusal: an event titled "REACH: 5k run" is still the calendar's.
 - **A page read marks (`browser.*`), and does not refuse typing and clicking in a page.** The mark counts for commands,
   hand-offs, addresses, sends and a calendar correction; the card for typing or clicking in a page stays, with one more line,
   "A page was read in this conversation." Any other private mark still refuses them. `yos-mcp-selftest-marks.py` holds every entry to an action some app's source declares, and every other

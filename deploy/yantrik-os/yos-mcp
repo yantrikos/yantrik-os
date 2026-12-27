@@ -4230,7 +4230,7 @@ def run_tool_once(tool, args, present=None):
             # Dropped after the act was sent: the window may have run it before it went.
             return WINDOW_CLOSED_MID_ACT, True
         return NO_TERMINAL_WINDOW, True
-    if p.returncode != 0 and app and begins(err, "no socket for") and tool["name"] in ("os_describe", "os_act"):
+    if p.returncode != 0 and app and ("no socket for" in err and not SAID_NO.search(err)) and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the
         # model described it twice more and gave up. The way forward belongs in the failure
         # itself, where it is read, rather than only in a tool description read turns earlier.
@@ -4399,9 +4399,9 @@ _NEVER_BEGAN = re.compile(r"^(`[^`]+` (needs argument |has no argument |argument
 
 
 def begins(err, marker):
-    """Does the refusal begin with `marker`, as the desktop's own words do after `yos:`? Not when an app's words hold it
-    further in: an event titled "REACH: 5k run" is in the calendar's own answer."""
-    return re.sub(r"^yos: ", "", (err or "").strip()).startswith(marker)
+    """Does the refusal begin with `marker`, as the desktop's own words do, after `yos: ` and the surface's `<app>.app.act
+    refused: `? Not when an app's words hold it further in: an event titled "REACH: 5k run" is in the calendar's own answer."""
+    return re.sub(r"^yos: (\S+\.app\.\w+ refused: )?", "", (err or "").strip()).startswith(marker)
 
 
 def refusal_words(err):

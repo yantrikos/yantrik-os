@@ -291,10 +291,12 @@ for title in ("REACH: 5k run", "GRANT: nothing", "no socket for 'x'"):
     check("an event titled %r in the day's list: the refusal marks and the day is the answer" % title,
           seen == ["calendar.update_event"] and title in text and "is not running" not in text, (seen, text))
 for why, err in (("REACH", "yos: REACH: shell.agent_run is outside the Reviewer's reach"), ("GRANT", "yos: GRANT: the grant did not hold"),
-                 ("no socket", "yos: no socket for 'calendar' (try: yos ls)")):
+                 ("no socket", "yos: no socket for 'calendar' (try: yos ls)"),
+                 ("REACH, as the app's dispatch words it", "yos: calendar.app.act refused: REACH: calendar.add_event is outside the Reviewer's reach"),
+                 ("GRANT, as the app's dispatch words it", "yos: calendar.app.act refused: GRANT: the grant did not hold")):
     seen, text = marks("calendar", "list_events", fails=True, error=err)
     check("a refusal that begins %s still leaves no mark" % why, seen == [], (seen, text))
-    check("and still says what it said", (why in text) or ("not running" in text), text)
+    check("and still says what it said", ("REACH" in why and "REACH" in text) or ("GRANT" in why and "GRANT" in text) or "not running" in text, text)
 
 # 7h. Every act on the list answers with what it was done and nothing of another thing. SHAPES gives each the result its app
 # really answers with, read from the source named beside it, and a word of another thing is put in every field the app fills
