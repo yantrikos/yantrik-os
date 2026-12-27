@@ -53,6 +53,11 @@ impl Options {
     pub fn new(timeout: Duration, redirects: usize) -> Options {
         Options { timeout: Some(timeout), redirects, plain_http: false, also_allow: None }
     }
+
+    /// What a page is held to: [`PAGE_TIMEOUT`], and `redirects` hops.
+    pub fn page(redirects: usize) -> Options {
+        Options::new(PAGE_TIMEOUT, redirects)
+    }
 }
 
 /// The time a page may take.
@@ -95,8 +100,8 @@ impl ureq::Resolver for InternetOnly {
 /// `location` as an address this crate will fetch: parsed, `https` (or `http` if allowed), with a
 /// host and no user name or password.
 pub fn parse(location: &str, options: &Options) -> Result<url::Url, String> {
-    let parsed = url::Url::parse(location).map_err(|_| "that is not an address".to_string())?;
-    vet(parsed, options)
+    let parsed = url::Url::parse(location).map_err(|_| "this is not an address".to_string())?;
+    vet(parsed, options).map_err(|why| format!("this is {why}"))
 }
 
 fn vet(parsed: url::Url, options: &Options) -> Result<url::Url, String> {
@@ -246,7 +251,7 @@ const PAGE_TYPES: [&str; 3] = ["text/html", "application/xhtml+xml", "text/plain
 /// The page at `location`: its text (HTML or plain), at most [`PAGE_MOST_BYTES`], in
 /// [`PAGE_TIMEOUT`], with `redirects` hops followed.
 pub fn page(location: &str, redirects: usize) -> Result<String, String> {
-    page_with(location, &Options::new(PAGE_TIMEOUT, redirects), PAGE_MOST_BYTES)
+    page_with(location, &Options::page(redirects), PAGE_MOST_BYTES)
 }
 
 /// [`page`] with the limits given.

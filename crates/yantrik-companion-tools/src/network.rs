@@ -1,6 +1,5 @@
 //! Network tools — download_file, http_fetch, web_fetch.
 
-use std::io::Read as _;
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_write_path};
 
 /// Register network tools. `ollama_base` and `model` are optional —
@@ -279,141 +278,31 @@ impl Tool for WebFetchTool {
 
 // ── Shared helpers ──
 
-/// Validate a URL for fetch operations.
+/// Validate a URL for fetch operations: what only a model can get wrong. The rest (`https`, a host,
+/// no user name or password, where it leads) is `yantrik_public_fetch`'s, and a character is
+/// never a reason: `&` and `;` are ordinary in an address.
 fn validate_fetch_url(url: &str) -> Result<(), String> {
     if url.is_empty() {
         return Err("url is required".to_string());
-    }
-    if !url.starts_with("https://") {
-        return Err("URL must start with https://".to_string());
     }
     // Reject truncated URLs (from tool trace ellipsis in memory)
     if url.contains('\u{2026}') || url.ends_with("...") {
         return Err("URL appears truncated (contains '...'). Construct the full URL instead of copying from memory traces.".to_string());
     }
-    // Reject non-ASCII characters
-    if url.contains(|c: char| !c.is_ascii()) {
-        return Err("URL contains non-ASCII characters. Use percent-encoding for special characters.".to_string());
-    }
-    if url.contains(|c: char| c == '`' || c == '$' || c == ';' || c == '|' || c == '&') {
-        return Err("URL contains invalid characters".to_string());
-    }
-    Ok(())
+    yantrik_public_fetch::parse(url, &yantrik_public_fetch::Options::page(yantrik_public_fetch::PAGE_REDIRECTS)).map(drop)
 }
 
 /// The most of a page's text a plain fetch returns.
 pub const PLAIN_MAX: usize = 12_000;
 
-/// Whether `ip` is an address a background fetch must never ask: this machine, a private network,
-/// link-local (the metadata address is in it), unique-local, multicast, broadcast or unspecified.
-pub fn forbidden_address(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || o[0] == 0
-                || (o[0] == 100 && (64..128).contains(&o[1])) // shared address space (CGNAT)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking 198.18.0.0/15
-                || o[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return forbidden_address(IpAddr::V4(v4));
-            }
-            let seg = v6.segments();
-            let first = seg[0];
-            // v4-compatible ::a.b.c.d (deprecated) carries a v4 in its last 32 bits.
-            if seg[..6].iter().all(|s| *s == 0) && !(v6.is_loopback() || v6.is_unspecified()) {
-                return forbidden_address(IpAddr::V4(std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8)));
-            }
-            // 6to4 2002::/16 carries a v4 in its next 32 bits.
-            if first == 0x2002 && forbidden_address(IpAddr::V4(std::net::Ipv4Addr::new((seg[1] >> 8) as u8, seg[1] as u8, (seg[2] >> 8) as u8, seg[2] as u8))) {
-                return true;
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (first & 0xfe00) == 0xfc00 // unique-local fc00::/7
-                || (first & 0xffc0) == 0xfe80 // link-local fe80::/10
-                || (first & 0xffc0) == 0xfec0 // deprecated site-local fec0::/10
-                || (first == 0x64 && seg[1] == 0xff9b) // NAT64 64:ff9b::/96 and local-use 64:ff9b:1::/48 can carry any v4
-        }
-    }
-}
-
-/// Resolves a name for a plain fetch and drops every forbidden address, at the moment of the
-/// connection (so a name that changes its answer between a check and the connect gains nothing).
-/// A name with only forbidden answers fails.
-struct PublicOnly;
-
-impl ureq::Resolver for PublicOnly {
-    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
-        use std::net::ToSocketAddrs;
-        let all: Vec<_> = netloc.to_socket_addrs()?.collect();
-        let public: Vec<_> = all.iter().copied().filter(|a| !forbidden_address(a.ip())).collect();
-        if public.is_empty() || public.len() != all.len() {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "that name points at an address on this machine or a private network"));
-        }
-        Ok(public)
-    }
-}
-
-/// [`fetch_html`] for a background job: `https` only, **no redirect is followed** (a 3xx is an
-/// error), and the name may resolve only to public addresses.
+/// [`fetch_html`] for a background job: no redirect is followed (a 3xx is an error).
 fn fetch_plain(url: &str) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .resolver(PublicOnly)
-        .timeout(std::time::Duration::from_secs(20))
-        .build();
-    let resp = match agent
-        .get(url)
-        .set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
-        .set("Accept", "text/html,text/plain;q=0.9")
-        .call()
-    {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => return Err(format!("HTTP {code}")),
-        Err(e) => return Err(format!("HTTP request failed: {}", yantrik_shown_address::without_sign_in(&e.to_string()))),
-    };
-    let status = resp.status();
-    if status >= 300 {
-        return Err(format!("HTTP {status} (a job does not follow redirects)"));
-    }
-    let mut body = String::new();
-    resp.into_reader().take(1_048_576).read_to_string(&mut body).map_err(|e| format!("Read error: {e}"))?;
-    Ok(body)
+    yantrik_public_fetch::page(url, 0)
 }
 
-/// Fetch HTML content from a URL using ureq.
+/// Fetch HTML content from a URL: `https` only, at most five redirects, each to a public address.
 fn fetch_html(url: &str) -> Result<String, String> {
-    let resp = ureq::get(url)
-        .set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
-        .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        .set("Accept-Language", "en-US,en;q=0.5")
-        .call()
-        .map_err(|e| format!("HTTP request failed: {e}"))?;
-
-    let status = resp.status();
-    if status >= 400 {
-        return Err(format!("HTTP {status}"));
-    }
-
-    // Read body with size limit (1MB)
-    let mut body = String::new();
-    resp.into_reader()
-        .take(1_048_576)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Read error: {e}"))?;
-
-    Ok(body)
+    yantrik_public_fetch::page(url, yantrik_public_fetch::PAGE_REDIRECTS)
 }
 
 /// Call LLM to extract/summarize content from a web page.
@@ -570,25 +459,36 @@ mod tests {
         assert!(!err.contains("user") && !err.contains("pw") && !err.contains('@'), "{err}");
     }
 
+    /// What `forbidden_address` refused before the page reader was one crate's: every range in this
+    /// table is not the internet to `place_of`, the one answer the proxy and Downloads also use.
     #[test]
-    fn a_plain_fetch_refuses_loopback_private_link_local_unique_local_and_metadata_addresses() {
-        for bad in ["127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fc00::1", "fd12:3456::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.1", "64:ff9b::7f00:1", "ff02::1", "198.18.0.1", "198.19.255.254", "2002:a00:1::1", "2002:7f00:1::1", "64:ff9b:1::a00:1", "fec0::1", "::a00:1", "::7f00:1"] {
-            assert!(forbidden_address(bad.parse().unwrap()), "{bad} must be refused");
+    fn what_the_old_forbidden_address_refused_is_not_the_internet_to_place_of() {
+        use yantrik_address_place::{place_of, Place};
+        for bad in ["127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "224.0.0.1", "255.255.255.255", "::1", "::", "fc00::1", "fd12:3456::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.1", "64:ff9b::7f00:1", "ff02::1", "198.18.0.1", "198.19.255.254", "2002:a00:1::1", "2002:7f00:1::1", "64:ff9b:1::a00:1", "fec0::1", "::a00:1", "::7f00:1", "192.0.0.1", "240.0.0.1", "250.1.2.3"] {
+            assert_ne!(place_of(bad.parse().unwrap()), Place::Internet, "{bad} must be refused");
         }
         for good in ["93.184.216.34", "8.8.8.8", "172.32.0.1", "1.1.1.1", "2606:4700:4700::1111", "2a00:1450:4001::200e"] {
-            assert!(!forbidden_address(good.parse().unwrap()), "{good} is public");
+            assert_eq!(place_of(good.parse().unwrap()), Place::Internet, "{good} is public");
         }
     }
 
     #[test]
-    fn the_resolver_of_a_plain_fetch_will_not_answer_with_a_local_address() {
-        use ureq::Resolver;
-        // A name that is really a loopback (a rebinding name behaves the same), and the numbers.
-        for netloc in ["localhost:443", "127.0.0.1:443", "[::1]:443", "169.254.169.254:80", "10.0.0.5:443"] {
-            assert!(PublicOnly.resolve(netloc).is_err(), "{netloc}");
+    fn a_plain_fetch_will_not_reach_this_machine_or_follow_a_redirect() {
+        for url in ["https://localhost/", "https://127.0.0.1/", "https://[::1]/", "https://169.254.169.254/latest/meta-data/", "https://10.0.0.5/", "http://example.com/", "https://user:pw@example.com/"] {
+            let refused = fetch_plain(url).unwrap_err();
+            assert!(!refused.contains("pw@"), "{refused}");
         }
-        assert!(fetch_plain("https://localhost/").is_err());
-        assert!(fetch_plain("https://169.254.169.254/latest/meta-data/").is_err());
+    }
+
+    #[test]
+    fn an_address_is_judged_as_an_address_not_by_its_characters() {
+        for url in ["https://example.com/search?q=salt&pepper=1", "https://example.com/a;b", "https://example.com/a|b$c`d", "https://example.com/caf\u{e9}"] {
+            assert_eq!(validate_fetch_url(url), Ok(()), "{url}");
+        }
+        assert_eq!(validate_fetch_url(""), Err("url is required".to_string()));
+        assert!(validate_fetch_url("https://example.com/the-article...").unwrap_err().contains("truncated"));
+        assert!(validate_fetch_url("http://example.com/").unwrap_err().contains("only https"));
+        assert!(validate_fetch_url("https://admin:pw@example.com/").unwrap_err().contains("user name or password"));
     }
 }
 
