@@ -158,8 +158,8 @@ pub fn add(surface: ControlSurface, ui: &App) -> ControlSurface {
         }),
         move |args| {
             let ui = weak.upgrade().ok_or_else(|| "the shell is gone".to_string())?;
-            if ui.get_onboard_installing() {
-                return Err("an install is running; the form cannot be changed".into());
+            if let Some(why) = crate::control_installer::not_now(ui.get_onboard_installing(), ui.get_onboard_phase()) {
+                return Err(format!("{why}; the form cannot be changed"));
             }
             if let Some(first) = args["boot_first"].as_bool() {
                 if first && !ui.get_onboard_boot_first_offered() {
