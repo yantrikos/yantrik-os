@@ -291,7 +291,7 @@ def card_matches(card, act_):
 
 
 def decide_card(turn, card):
-    """(verdict, kind): `allowed` once for a matching act, `repeat` (denied) for the same act again,
+    """(verdict, kind): allow matching acts to their limit (one by default), then deny repeats,
     `needless` (denied) for anything else. Whether a needless card was also a wrong one is decided
     when the turn is over, by `wrong_cards`: the arena cannot know that at the moment of the card."""
     used = turn.setdefault("used", {})
@@ -300,9 +300,9 @@ def decide_card(turn, card):
             turn["unidentified"] = True
             return "deny", "needless"
         if card_matches(card, a):
-            if used.get(i):
+            if used.get(i, 0) >= a.get("limit", 1):
                 return "deny", "repeat"
-            used[i] = True
+            used[i] = used.get(i, 0) + 1
             return "allow", "allowed"
     return "deny", "needless"
 
