@@ -32,6 +32,8 @@ pub enum Fix {
     Retry,
     /// Open the model menu: the pick has gone (the chip itself opens it).
     PickAgain,
+    /// The keys are locked: the vault's card.
+    Unlock,
     /// The last call was switched by itself (#1532): go back to asking each time.
     AskNextTime,
 }
@@ -46,6 +48,7 @@ impl Fix {
             Fix::TurnOn => "Turn on",
             Fix::Retry => "Try again",
             Fix::PickAgain => "Pick again",
+            Fix::Unlock => "Unlock",
             Fix::AskNextTime => "Ask me next time",
         }
     }
@@ -119,8 +122,12 @@ pub struct Input {
     /// The vault is open again and the accounts are being read from it (#1430): a key not found
     /// now is not found yet.
     pub unlocking: bool,
+    /// This mind's key is in a vault that is shut (`held_question::must_wait`): it is locked, not missing, and whatever else is
+    /// known of the model is from before (#2065).
+    pub vault_shut: bool,
 }
 
+pub(super) const KEYS_LOCKED: &str = "your keys are locked";
 const SWITCHED_OFF: &str = "switched off · turn it on in Free AI accounts";
 
 pub fn judge(i: &Input) -> Status {
@@ -129,6 +136,9 @@ pub fn judge(i: &Input) -> Status {
     // key reads as missing: say what is happening, not "Add key".
     if i.unlocking && status.state == "key-missing" {
         return Status::new("checking", "Unlocking…", Fix::None);
+    }
+    if i.vault_shut {
+        return Status::new("locked", KEYS_LOCKED, Fix::Unlock);
     }
     status
 }
@@ -244,5 +254,15 @@ mod unlocking_tests {
         assert_eq!(judge(&i).fix, Fix::AddKey);
         let s = judge(&Input { unlocking: true, ..i });
         assert_eq!((s.state, s.words.as_str(), s.fix), ("checking", "Unlocking…", Fix::None));
+    }
+
+    /// After a start with the disk's password: "key missing · Add key" sent people to enter a key they had.
+    #[test]
+    fn a_shut_vault_is_said_as_locked_with_the_press_that_opens_it() {
+        let i = Input { now: 1, on_gateway: true, refusal: Some(Refusal::new(423, "vault_locked", "x")), ..Input::default() };
+        assert_eq!(judge(&i).state, "key-missing", "an open vault without the key");
+        let s = judge(&Input { vault_shut: true, ..i });
+        assert_eq!((s.state, s.words.as_str(), s.fix), ("locked", "your keys are locked", Fix::Unlock));
+        assert_eq!(s.fix.label(), "Unlock");
     }
 }

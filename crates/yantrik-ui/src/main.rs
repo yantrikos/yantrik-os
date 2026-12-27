@@ -182,6 +182,7 @@ mod fileops;
 // What minds this machine could have, before any of them is running.
 mod harness_catalogue;
 mod harness_request;
+mod held_question;
 mod harness_install;
 // Which mind answers for a person who has not chosen one: Yantrik Mind on a new machine, and what they have for everyone else.
 mod default_mind;
