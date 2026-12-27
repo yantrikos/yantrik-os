@@ -2,6 +2,7 @@
 //! The path is always held to the Mind's home rules. Even a preview reads private
 //! text, so the action is standard and marks the caller's conversation.
 
+use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -11,7 +12,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use yantrik_ipc_contracts::home_paths;
@@ -24,6 +25,7 @@ const PREVIEW: usize = 120;
 const TOGETHER: usize = 3000;
 const SINGLE: usize = 12_000;
 const WAIT: Duration = Duration::from_secs(3);
+const SCAN_TIME: Duration = Duration::from_secs(2);
 // apps/text-editor/src/text/limits.rs. Validate the entire document before returning even one line.
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_LINES: usize = 20_000;
@@ -57,7 +59,7 @@ fn bounded(asked: &str, home: PathBuf) -> Result<Value, String> {
     let slot = Slot;
     let asked = asked.to_owned();
     let (tx, rx) = mpsc::sync_channel(1);
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + SCAN_TIME;
     std::thread::Builder::new()
         .name("files-look".into())
         .spawn(move || {
@@ -81,6 +83,9 @@ fn look(asked: &str, home: &Path, deadline: Instant) -> Result<Value, String> {
     let meta = file.metadata().map_err(|e| e.to_string())?;
     let mut item = describe(&path, &meta);
     preview(&mut item, file, 40, SINGLE);
+    if item["truncated"] == true {
+        item["rest"] = json!("Use editor.open and editor.read for the rest.");
+    }
     item["path"] = json!(path);
     Ok(item)
 }
@@ -127,21 +132,48 @@ fn describe(path: &Path, meta: &Metadata) -> Value {
     } else {
         "other"
     };
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
-    let date = modified
-        .and_then(|s| chrono::DateTime::from_timestamp(s as i64, 0))
-        .map(|d| d.to_rfc3339());
+    let date = meta.modified().ok().map(|t| {
+        let local: chrono::DateTime<chrono::Local> = t.into();
+        local.format("%Y-%m-%d %H:%M").to_string()
+    });
     json!({"name": path.file_name().unwrap_or_default().to_string_lossy(), "kind": kind,
-           "size": meta.len(), "modified": modified, "date": date})
+           "size": meta.len(), "date": date})
+}
+
+// Even lstat of a mounted directory can wait forever. Read mount names from the kernel
+// before asking the filesystem for any child metadata. mountinfo field five is escaped.
+fn mount_names(root: &Path, table: &str) -> HashSet<String> {
+    table
+        .lines()
+        .filter_map(|row| {
+            let at = row
+                .split_ascii_whitespace()
+                .nth(4)?
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\");
+            let path = Path::new(&at);
+            if path.parent()? != root {
+                return None;
+            }
+            Some(path.file_name()?.to_str()?.to_owned())
+        })
+        .collect()
 }
 
 fn folder(path: &Path, home: &Path, deadline: Instant) -> Result<Value, String> {
     let dir = checked_open(path, home, true)?;
     let pinned = fd_path(&dir);
+    let root = fs::read_link(&pinned).map_err(|e| e.to_string())?;
+    let mut table = Vec::new();
+    File::open("/proc/self/mountinfo")
+        .map_err(|e| e.to_string())?
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut table)
+        .map_err(|e| e.to_string())?;
+    let mounts = mount_names(&root, &String::from_utf8_lossy(&table));
+    let walk = home_paths::Walk::in_home(path, Some(home.to_owned()));
     let mut candidates = Vec::new();
     let mut hidden = 0;
     let mut partial = false;
@@ -162,25 +194,56 @@ fn folder(path: &Path, home: &Path, deadline: Instant) -> Result<Value, String> 
             continue;
         }
         let child = path.join(&name);
-        if home_paths::is_protected(&child) || home_paths::stat(&child.to_string_lossy(), home)["reason"] == "protected"
+        if home_paths::is_listed_place(&child)
+            || home_paths::names_a_protected_copy(&name)
+            || (path != root && home_paths::is_listed_place(&root.join(&name)))
         {
             hidden += 1;
+            continue;
+        }
+        if mounts.contains(&name) {
+            candidates.push((None, name, None));
             continue;
         }
         let Ok(meta) = entry.metadata() else {
             partial = true;
             continue;
         };
-        candidates.push((meta.modified().ok(), name, meta));
+        // A link gets its own name and lstat only. Never resolve a target on a sleeping mount.
+        let protected = if meta.is_symlink() {
+            entry
+                .path()
+                .read_link()
+                .is_ok_and(|to| home_paths::is_listed_place(&root.join(to)))
+        } else {
+            walk.is_protected(&child, &meta)
+        };
+        if protected {
+            hidden += 1;
+            continue;
+        }
+        candidates.push((meta.modified().ok(), name, Some(meta)));
     }
     candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let more = candidates.len().saturating_sub(SHOW);
+    let mut more = 0;
     let mut left = TOGETHER;
     let mut entries = Vec::new();
-    for (_, name, meta) in candidates.into_iter().take(SHOW) {
+    for (_, name, meta) in candidates {
+        if entries.len() == SHOW {
+            more += 1;
+            continue;
+        }
+        let Some(meta) = meta else {
+            entries.push(json!({"name": name, "kind": "mount"}));
+            continue;
+        };
         let child = path.join(name);
+        if !meta.is_symlink() && home_paths::stat(&child.to_string_lossy(), home)["reason"] == "protected" {
+            hidden += 1;
+            continue;
+        }
         let mut item = describe(&child, &meta);
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline + Duration::from_millis(750) {
             partial = true;
         } else if meta.is_file() && home_paths::may_read_file(&child.to_string_lossy(), home).is_ok() {
             if let Ok(file) = checked_open(&child, home, false) {
@@ -198,9 +261,35 @@ fn folder(path: &Path, home: &Path, deadline: Instant) -> Result<Value, String> 
     if path.canonicalize().as_ref().ok() != Some(&held) {
         return Err("The folder moved during the read.".into());
     }
-    Ok(
-        json!({"path": path, "kind": "directory", "entries": entries, "more": more, "hidden": hidden, "partial": partial}),
-    )
+    Ok(json!({"path": path, "kind": "directory", "entries": entries,
+               "counts": {"more": more, "hidden": hidden, "partial": partial}}))
+}
+
+// A plain PNM is text too. Require a whole raster of numbers, not just something
+// that looks like a header ("P2 200 300 chairs"). No allocation from an image size.
+fn plain_pnm(text: &str) -> Option<(usize, usize)> {
+    let mut words = text
+        .lines()
+        .flat_map(|l| l.split('#').next().unwrap_or("").split_ascii_whitespace());
+    let magic = words.next()?;
+    let channels = match magic {
+        "P1" | "P2" => 1,
+        "P3" => 3,
+        _ => return None,
+    };
+    let w: usize = words.next()?.parse().ok()?;
+    let h: usize = words.next()?.parse().ok()?;
+    let max: u16 = if magic == "P1" { 1 } else { words.next()?.parse().ok()? };
+    let samples = w.checked_mul(h)?.checked_mul(channels)?;
+    if max == 0 || samples == 0 || samples > text.len() {
+        return None;
+    }
+    for _ in 0..samples {
+        if words.next()?.parse::<u16>().ok()? > max {
+            return None;
+        }
+    }
+    words.next().is_none().then_some((w, h))
 }
 
 // Inspect a bounded byte slice, never decompress an image. A long single line is
@@ -212,22 +301,24 @@ fn preview(item: &mut Value, file: File, lines: usize, limit: usize) -> usize {
     if file.take(bound).read_to_end(&mut bytes).is_err() {
         return 0;
     }
-    if let Ok(dimensions) = imagesize::blob_size(&bytes) {
+    let text = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|text| !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')));
+    let dimensions = match text {
+        Some(t) => plain_pnm(t),
+        None => imagesize::blob_size(&bytes).ok().map(|d| (d.width, d.height)),
+    };
+    if let Some((w, h)) = dimensions {
         item["kind"] = json!("image");
-        item["width"] = json!(dimensions.width);
-        item["height"] = json!(dimensions.height);
+        item["width"] = json!(w);
+        item["height"] = json!(h);
         return 0;
     }
-    if size > MAX_BYTES || bytes.len() as u64 != size {
-        return 0;
-    }
-    item["kind"] = json!("binary");
-    let Ok(text) = std::str::from_utf8(&bytes) else {
+    let Some(text) = text else {
+        item["kind"] = json!("binary");
         return 0;
     };
-    if text.bytes().filter(|&b| b == b'\n').count() > MAX_LINES
-        || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
+    if size > MAX_BYTES || bytes.len() as u64 != size || text.bytes().filter(|&b| b == b'\n').count() > MAX_LINES {
         return 0;
     }
     item["kind"] = json!("text");
@@ -249,6 +340,7 @@ fn preview(item: &mut Value, file: File, lines: usize, limit: usize) -> usize {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::time::UNIX_EPOCH;
 
     fn put(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -320,7 +412,7 @@ mod tests {
         }
         put(&h.join("notes.md"), "text\nline two\nnot shown");
         let answer = read(h, "~");
-        assert_eq!(answer["hidden"], 5, "{answer}");
+        assert_eq!(answer["counts"]["hidden"], 5, "{answer}");
         assert_eq!(answer["entries"].as_array().unwrap().len(), 1);
         assert_eq!(answer["entries"][0]["text"], "text\nline two\n");
         for s in ["secret", "tokens", "pem", "not shown", ".dot"] {
@@ -342,12 +434,13 @@ mod tests {
         let answer = read(tmp.path(), "~");
         let rows = answer["entries"].as_array().unwrap();
         assert_eq!(rows.len(), SHOW);
-        assert_eq!(answer["more"], 3);
-        assert_eq!(answer["partial"], false);
+        assert_eq!(answer["counts"]["more"], 3);
+        assert_eq!(answer["counts"]["partial"], false);
         assert_eq!(rows[0]["name"], "file43");
         assert_eq!(rows[0]["size"], 720);
-        assert_eq!(rows[0]["modified"], 43);
-        assert!(rows[0]["date"].as_str().unwrap().contains("1970-01-01"));
+        let local: chrono::DateTime<chrono::Local> = (UNIX_EPOCH + Duration::from_secs(43)).into();
+        assert_eq!(rows[0]["date"], local.format("%Y-%m-%d %H:%M").to_string());
+        assert!(rows[0].get("modified").is_none());
         assert_eq!(rows[39]["name"], "file4");
         let counts: Vec<_> = rows
             .iter()
@@ -369,6 +462,7 @@ mod tests {
         let one = read(h, "~/alias");
         assert_eq!(one["text"], "abc\n".repeat(40));
         assert_eq!(one["truncated"], true);
+        assert!(one["rest"].as_str().unwrap().contains("editor.read"));
         put(&h.join("file"), "ä".repeat(SINGLE + 1));
         assert_eq!(read(h, "~/file")["text"], "ä".repeat(SINGLE));
     }
@@ -394,6 +488,50 @@ mod tests {
     }
 
     #[test]
+    fn large_folders_return_a_partial_answer_before_the_caller_times_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..3000 {
+            put(&tmp.path().join(format!("note{i}")), "a short note");
+        }
+        let answer = bounded("~", tmp.path().to_owned()).unwrap();
+        assert_eq!(answer["counts"]["partial"], true);
+        assert_eq!(answer["entries"].as_array().unwrap().len(), SHOW);
+        assert!(answer["counts"]["more"].as_u64().unwrap() <= (SCAN - SHOW) as u64);
+    }
+
+    #[test]
+    fn links_and_mounts_are_named_without_visiting_their_contents() {
+        let mounts = mount_names(
+            Path::new("/home/test"),
+            "1 2 3 / /home/test/Cloud\\040Drive rw\n1 2 3 / /other rw",
+        );
+        assert_eq!(mounts, HashSet::from(["Cloud Drive".into()]));
+        let tmp = tempfile::tempdir().unwrap();
+        symlink(tmp.path().join("missing"), tmp.path().join("link")).unwrap();
+        let answer = read(tmp.path(), "~");
+        assert_eq!(answer["entries"][0]["kind"], "link");
+        assert!(answer["entries"][0].get("text").is_none());
+    }
+
+    #[test]
+    fn words_which_start_like_picture_headers_are_still_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        for words in [
+            "BMW service is due on Friday",
+            "P2 200 300 chairs",
+            "GIF89a is a format",
+            "DDS stands for",
+        ] {
+            put(&tmp.path().join("note"), words);
+            assert_eq!(read(tmp.path(), "~/note")["text"], words);
+        }
+        put(&tmp.path().join("photo"), b"GIF89a\x08\x00\x05\x00\x00\x00\x00");
+        let image = read(tmp.path(), "~/photo");
+        assert_eq!(image["width"], 8);
+        assert_eq!(image["height"], 5);
+    }
+
+    #[test]
     fn unreadable_entries_still_have_names_and_no_words() {
         let tmp = tempfile::tempdir().unwrap();
         let h = tmp.path();
@@ -406,7 +544,7 @@ mod tests {
         for name in ["one", "two", "three"] {
             assert!(look(&format!("~/{name}"), h, Instant::now() + WAIT).is_err());
         }
-        assert_eq!(look("~", h, Instant::now()).unwrap()["partial"], true);
+        assert_eq!(look("~", h, Instant::now()).unwrap()["counts"]["partial"], true);
     }
 
     #[test]

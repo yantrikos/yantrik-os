@@ -1999,6 +1999,11 @@ def cmd_act(argv):
     if full:
         print(json.dumps(reply, indent=2))
         return
+    if target.lower() in ("shell", "app-shell") and action == "files_look" and reply.get("result"):
+        # This read has no window state. Keep the complete answer inside plain_loop.capped.
+        print("accepted: %s, settled: %s" % (reply.get("accepted"), reply.get("settled")))
+        print(render_files_look(reply["result"]))
+        return
     print(reply.get("summary", "(no summary)"))
     # `settled` is the one field a caller must not miss: false means the work was accepted and
     # has not finished, so it is printed even when everything went well.
@@ -2019,6 +2024,59 @@ def cmd_act(argv):
         print("state: %s" % json.dumps(head, separators=(",", ":"), ensure_ascii=False))
     if left_out:
         print("(more state: `yos describe %s`)" % target)
+
+
+def render_files_look(result, budget=5400):
+    """Keep the counts and whole names ahead of previews in the Mind's 6,000 characters.
+    --full still gives the entire structured reply. Escape terminal controls and bidi overrides
+    without charging every Hindi or German letter six characters."""
+    def show(value):
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        return re.sub(r"[\x7f-\x9f\u2028-\u202e\u2066-\u2069\ud800-\udfff]",
+                      lambda m: "\\u%04x" % ord(m[0]), raw)
+
+    shown = show(result)
+    if len(shown) <= budget:
+        return shown
+    view = dict(result)
+    view.pop("path", None)
+    if "entries" not in view:
+        if len(show(view)) > budget and "text" in view:
+            view["truncated"] = True
+            view["rest"] = "Use editor.open and editor.read for the rest."
+            text = view.pop("text")
+            # Cut on a character boundary, including the cost of JSON escaping.
+            lo, hi = 0, len(text)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if len(show(dict(view, text=text[:mid]))) <= budget:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            view["text"] = text[:lo]
+        return show(view)
+
+    counts = view["counts"] = dict(view["counts"])
+    rows = view["entries"] = [dict(row) for row in view["entries"]]
+    for row in rows:
+        row.pop("truncated", None)  # Folder text is always a preview.
+    for row in reversed(rows):
+        if len(show(view)) <= budget:
+            return show(view)
+        if row.pop("text", None) is not None:
+            counts["previews_shortened"] = True
+    if len(show(view)) > budget:
+        counts["details_shortened"] = True
+        for row in reversed(rows):
+            if len(show(view)) <= budget:
+                break
+            name = row["name"]
+            row.clear()
+            row["name"] = name
+    while rows and len(show(view)) > budget:
+        rows.pop()
+        counts["more"] += 1
+    return show(view)
 
 
 def is_reading(result):

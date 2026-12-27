@@ -61,9 +61,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 # OpenClaw all carry this line (#1877). A command from a conversation that has read private state
 # asks a person, whatever the mode; these actions do not, and each name is on the shell's surface
 # (a test in yantrik-ui fails when one is renamed). Short: every token is paid on every turn.
-FILES_LINE = ("To make, rename or list files and folders, or to write a new text file, use os_act on app "
-              "`shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
-              "files_look path (names, dates, sizes and previews), files_go. A command is for what these cannot do.")
+FILES_LINE = ("Use os_act on `shell` for files: files_look path (dates, sizes and previews), "
+              "files_list for names alone, files_go, files_new_folder, files_new_file (with `text`), "
+              "files_rename. Use a command only if needed.")
 
 # The few things people ask most, said once and carried by every desktop prompt and the bridge (#1882).
 # Every name and argument is on the shell's surface (a test in yantrik-ui fails when one is renamed).

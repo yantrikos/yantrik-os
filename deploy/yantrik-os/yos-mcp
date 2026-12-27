@@ -531,9 +531,9 @@ def os_describe_text(dirs=None):
 # private state, from this one place. The names are the shell's own `files_*` actions; a test in
 # yantrik-ui fails when one is renamed. Not said for a web address or a hand-off: they are not files.
 NO_COMMAND_NEEDED = "For files you need no command. "
-FILES_DOOR = ("To make, rename or list files and folders, or to write a new text file, use os_act on "
-              "app `shell`: files_new_folder, files_new_file (with `text` to write one), files_rename, "
-              "files_look path (names, dates, sizes and previews), files_go. A command is for what these cannot do.")
+FILES_DOOR = ("Use os_act on `shell` for files: files_look path (dates, sizes and previews), "
+              "files_list for names alone, files_go, files_new_folder, files_new_file (with `text`), "
+              "files_rename. Use a command only if needed.")
 
 # The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
 EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
