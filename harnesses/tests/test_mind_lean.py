@@ -171,11 +171,12 @@ class StrictProvider:
     """Groq's way: a model that calls what was not on the list is refused, before the stream or in the middle of it."""
 
     def __init__(self, tool, in_stream):
-        self.tool, self.in_stream, self.sent = tool, in_stream, []
+        self.tool, self.in_stream, self.sent, self.heard = tool, in_stream, [], ""
 
     def __call__(self, request, timeout=None):
         body = json.loads(request.data)
         self.sent.append(names(body.get("tools") or []))
+        self.heard += request.data.decode()
         last = body["messages"][-1]
         if last["role"] == "tool" and last.get("name") != lean.MORE:
             frames = [{"choices": [{"delta": {"content": "I noted it on Tuesday."}, "finish_reason": "stop"}]}]
@@ -209,6 +210,7 @@ class AskedAgain(unittest.TestCase):
         provider = StrictProvider(tool, in_stream)
         front = yantrik_mind.MindFront(Config("/nowhere"), Tools(Desktop(), lambda c, t: None), log=lambda m: None, opener=provider)
         turn, recorder = recording_turn("what do you make of it?")
+        front._thought = "an earlier step's"
         try:
             front.answer(turn)
         except yantrik_mind.ProviderError as exc:
@@ -223,6 +225,7 @@ class AskedAgain(unittest.TestCase):
             self.assertEqual((error, done), ("", ["read_agent"]), in_stream)
             self.assertEqual([("read_agent" in n) for n in provider.sent], [False, True, True], "asked again once, with its group")
             self.assertEqual(self.said.count("Let me look."), int(in_stream), "what was said stands once")
+            self.assertNotIn("an earlier step's", provider.heard, "nobody else's thinking goes along")
 
     def test_a_tool_there_is_not_ends_as_before(self):
         provider, done, error = self.ask("made_up", True, bridge_tools())

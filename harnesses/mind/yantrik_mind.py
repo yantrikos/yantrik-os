@@ -315,6 +315,7 @@ class MindFront(PlainLoop):
             return super()._stream_that_fits(turn, schemas, tool_choice)
         except HiddenTool as hidden:
             # As if it had asked for the group itself: what it said stands, and the next step has the tool.
+            self._thought = ""      # an earlier step's: this one ended before it could leave its own
             return hidden.said, [{"id": "call_more_%d" % len(self.history), "name": lean.MORE, "arguments": json.dumps({"group": hidden.group})}]
 
     def reset(self) -> None:
