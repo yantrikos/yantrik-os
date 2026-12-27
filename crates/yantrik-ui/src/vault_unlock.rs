@@ -222,7 +222,7 @@ impl Outcome {
                     .into()
             }
             Outcome::Unlocked => "The vault is open.".into(),
-            Outcome::Wrong => "That did not open the vault.".into(),
+            Outcome::Wrong => "That did not open it. If you changed your password, an earlier one may be the right one.".into(),
             Outcome::Unusable(why) => format!("The vault could not be opened: {why}"),
         }
     }
@@ -323,6 +323,9 @@ pub fn rewrap(conn: &Connection, old: &str, new: &str) -> Outcome {
 /// worth wiring to it: a locked screen with the key still in memory protects a screen.
 pub fn on_screen_lock() {
     SCREEN_LOCKED.store(true, Ordering::SeqCst);
+    // A question that waited for the vault does not go out after somebody unlocks the screen, and its card goes with it.
+    crate::held_question::let_go_unsaid();
+    dismiss_when_open();
     vault::lock();
 }
 
@@ -336,8 +339,15 @@ pub fn on_screen_unlock() {
 /// client still holds the screen. When the person has unlocked there already, no unlock of ours follows, and a flag left standing
 /// would keep the vault shut on an open desktop until the next Super+L. Apart from our own lock's flag, so that a note never
 /// says of a screen we just locked that it is open.
+///
+/// Called twice for one sleep: while its client holds the screen, and up to three seconds after the person has unlocked there.
+/// Only the first ends a held question and takes the card down: by the second the person may be typing their password into it.
 pub fn on_guards_lock(held: bool) {
-    GUARD_HOLDS.store(held, Ordering::SeqCst);
+    let was_held = GUARD_HOLDS.swap(held, Ordering::SeqCst);
+    if held || !was_held {
+        crate::held_question::let_go_unsaid();
+        dismiss_when_open();
+    }
     vault::lock();
 }
 
@@ -348,6 +358,30 @@ pub fn screen_locked() -> bool {
 
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
 static GUARD_HOLDS: AtomicBool = AtomicBool::new(false);
+
+/// A password is being tried on the vault, the one that unlocked the screen or one typed into the card, from
+/// [`Opening::begin`] until this is dropped.
+pub struct Opening(());
+
+static OPENINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Opening {
+    pub fn begin() -> Opening {
+        OPENINGS.fetch_add(1, Ordering::SeqCst);
+        Opening(())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENINGS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether the vault may be open in a moment without anybody being asked.
+pub fn being_opened() -> bool {
+    OPENINGS.load(Ordering::SeqCst) > 0
+}
 
 /// The engine's failure, sorted into "that was the wrong passphrase" and everything else.
 ///
@@ -457,6 +491,16 @@ pub struct Prompt {
     pub error: String,
     /// Whether answering it will protect the vault for the first time rather than open it.
     pub first_time: bool,
+    /// The person's own question waits for it: the card takes the keyboard. A mind's never does, or a password typed into the
+    /// chat a moment later would land somewhere else than the person looks.
+    pub person_asked: bool,
+    /// Which card it is. The person's asks count too: each one brings the cursor to the card again, also when it is up already.
+    pub raise: i32,
+}
+
+fn next_card() -> i32 {
+    static CARDS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    CARDS.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// Put the unlock prompt on the screen, or leave the one that is already there.
@@ -470,7 +514,28 @@ pub fn raise(reason: impl Into<String>, first_time: bool) {
             reason: reason.into(),
             error: String::new(),
             first_time,
+            person_asked: false,
+            raise: next_card(),
         });
+    }
+}
+
+/// Put the prompt up for the person's own question. It takes the place of one that a mind or mail raised: "Not now" then
+/// answers the question the person asked, and the reason on the card is theirs.
+pub fn raise_for_the_person(reason: impl Into<String>) {
+    let raise = next_card();
+    if let Ok(mut guard) = PROMPT.lock() {
+        *guard = Some(Prompt { reason: reason.into(), error: String::new(), first_time: false, person_asked: true, raise });
+    }
+}
+
+/// The vault is open, whoever opened it: a card that asked for its passphrase is answered. One that asks for a first or a new
+/// passphrase is not.
+pub fn dismiss_when_open() {
+    if let Ok(mut guard) = PROMPT.lock() {
+        if guard.as_ref().is_some_and(|p| p.person_asked) {
+            *guard = None;
+        }
     }
 }
 
@@ -486,10 +551,20 @@ pub fn dismiss() {
     }
 }
 
-/// Leave the prompt up and say what was wrong with the last answer.
-pub fn set_prompt_error(message: impl Into<String>) {
+/// Take down the card a try was typed into, and no other that came up since.
+pub fn dismiss_answered(raise: Option<i32>) {
     if let Ok(mut guard) = PROMPT.lock() {
-        if let Some(prompt) = guard.as_mut() {
+        if guard.as_ref().map(|p| p.raise) == raise {
+            *guard = None;
+        }
+    }
+}
+
+/// Leave the card up and say what was wrong with the answer typed into it: `raise` is that card's, and another one that came up
+/// since says nothing.
+pub fn set_prompt_error(raise: Option<i32>, message: impl Into<String>) {
+    if let Ok(mut guard) = PROMPT.lock() {
+        if let Some(prompt) = guard.as_mut().filter(|p| Some(p.raise) == raise) {
             prompt.error = message.into();
         }
     }
@@ -879,7 +954,7 @@ mod vault_unlock_tests {
         seen.push(format!("{:?}", cached_status()));
 
         raise("a mind asked for a credential", false);
-        set_prompt_error(Outcome::Wrong.message());
+        set_prompt_error(pending().map(|p| p.raise), Outcome::Wrong.message());
         seen.push(format!("{:?}", pending()));
         dismiss();
 
