@@ -96,36 +96,50 @@ pub fn mind_is_asking(last_is_a_minds: bool, last_text: &str, question_card_open
 }
 
 /// How a question begins that is answered with yes or no.
-const YES_OR_NO: [&str; 34] = [
-    "want", "would", "shall", "should", "do", "does", "did", "is", "are", "was", "were", "can", "could", "may", "will", "have", "has", "need",
-    "anything", "something", "ok", "okay", "ready", "sound", "sounds", "right", "like", "care", "wanna", "got", "make", "sure", "done", "so",
+const YES_OR_NO: &str = "want would shall should do does did is are were can could may will have has need anything something ready sound sounds \
+    like care wanna got sure done ok okay right";
+/// Words that may stand before it.
+const FIRST: &str = "and also then but so well";
+/// A question with one of these asks for a choice or for words, however it begins ("Can you tell me how it should be called?").
+const ASKS_FOR_WORDS: &str = "or which what how when where who whom whose why name title heading call called word words";
+/// Questions that close the subject: nothing said before them is meant.
+const CLOSES: [&str; 8] = [
+    "anything else", "something else", "need anything else", "is there anything else", "what else can i", "how can i help", "how else can i help", "what can i do for you",
 ];
 /// Words that say nothing about what is meant.
-const SMALL: [&str; 40] = [
-    "a", "an", "the", "my", "your", "me", "you", "i", "it", "its", "this", "that", "to", "of", "in", "on", "at", "for", "from", "with", "and",
-    "please", "up", "down", "off", "is", "be", "do", "can", "could", "would", "want", "now", "all", "any", "percent", "s", "t", "ll", "d",
-];
+const SMALL: &str = "a an the my your me you i it its this that to of in on at for from with and please up down off is be do not can could would want \
+    now all any percent s t ll d open show turn set put make go";
 
-/// May `said` answer one of the questions in `text`? Yes, when in doubt. No only where every question is one of yes or no with no
-/// choice in it, and `said` is more than a word and names nothing the question names: "Want me to open them?", "volume 40".
+/// May `said` answer one of the questions in `text`? Yes, when in doubt. No only where every question is one of yes or no that asks
+/// for no words and offers no choice, and `said` is more than a word and names nothing the message names: "Want me to open them?",
+/// "volume 40". The whole message counts, because "Does that look right?" is about all that was said before it.
 pub fn may_answer(text: &str, said: &str) -> bool {
     let words = |s: &str| -> Vec<String> { s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect() };
+    let of = |list: &str, w: &str| list.split_whitespace().any(|l| l == w);
+    let begins = |q: &[String]| q.iter().find(|w| !of(FIRST, w)).is_some_and(|w| of(YES_OR_NO, w));
     let said = words(said);
+    let whole = words(text);
     let mut rest = text;
     while let Some(at) = rest.find(['?', '\u{ff1f}']) {
-        // The sentence the mark ends. A dash or a colon can stand before it: "Notes is open - want me to show one?"
-        let head = &rest[..at];
-        let from = head.rfind(['.', '!', '\n', ':', ';', '\u{2014}', '\u{2013}', '\u{2026}']).map_or(0, |i| i + head[i..].chars().next().map_or(1, char::len_utf8));
-        let question = words(&head[from..]);
-        let plain = question.first().is_some_and(|w| YES_OR_NO.contains(&w.as_str())) && !question.iter().any(|w| w == "or" || w == "which" || w == "what");
-        // "Shall I go ahead?" is about all that was said before it: a plan the words may change.
-        let go = question.iter().any(|w| matches!(w.as_str(), "ahead" | "proceed" | "continue" | "start"));
-        let about = if go { words(text) } else { question.clone() };
-        let named = said.iter().any(|w| !SMALL.contains(&w.as_str()) && about.contains(w));
-        if !plain || named || said.len() < 2 {
+        let (head, after) = (&rest[..at], rest[at..].trim_start_matches(['?', '\u{ff1f}']));
+        // The sentence the mark ends. A dash, a colon or a bracket can stand before it: "Notes is open - want me to show one?"
+        let cut = |c: char| matches!(c, '.' | '!' | '\n' | ':' | ';' | '(' | '[' | '\u{2014}' | '\u{2013}' | '\u{2026}');
+        let sentence = head.rsplit(cut).next().unwrap_or(head);
+        // "The note is saved, want me to open it?"
+        let sentence = sentence.rsplit(',').next().filter(|last| begins(&words(last))).unwrap_or(sentence);
+        let question = words(sentence);
+        let asked: Vec<&str> = question.iter().map(String::as_str).skip_while(|w| of(FIRST, w)).collect();
+        let closes = CLOSES.iter().any(|c| asked.join(" ").starts_with(c));
+        let plain = closes || (begins(&question) && !question.iter().any(|w| of(ASKS_FOR_WORDS, w)));
+        // The choices can stand in a list after the question.
+        let listed = after.lines().map(str::trim_start).find(|l| !l.is_empty() && !l.chars().all(|c| "*_)\"'".contains(c)));
+        let listed = after.contains('\n') && listed.is_some_and(|l| l.starts_with(['-', '*', '\u{2022}']) || l.split(['.', ')']).next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())));
+        let about = if closes { &question } else { &whole };
+        let named = said.iter().any(|w| !of(SMALL, w) && about.contains(w));
+        if !plain || listed || named || said.len() < 2 {
             return true;
         }
-        rest = &rest[at + rest[at..].chars().next().map_or(1, char::len_utf8)..];
+        rest = after;
     }
     false
 }

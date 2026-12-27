@@ -737,9 +737,9 @@ fn what_a_trip_verdict_prints_is_no_word_of_the_person() {
 #[test]
 fn an_offer_at_the_end_does_not_hold_the_next_command() {
     let command = |minds: &str, said: &str| !mind_is_asking(true, minds, false, said);
-    // The very ends of answers on the test desktop, 27 December.
+    // The ends of answers on the test desktop, 27 December, and the other common ones.
     for minds in [
-        "Notes is open in front of you now. You have the Party list and Shopping list in there \u{2014} want me to show you either?",
+        "You have the Party list and Shopping list in there \u{2014} want me to show you either?",
         "Volume is still at 25%, unchanged. Anything else?",
         "The Downloads folder has five files. Want me to open any of them?",
         "It has been there since your last request. Want me to change it to something else?",
@@ -747,10 +747,17 @@ fn an_offer_at_the_end_does_not_hold_the_next_command() {
         "Fertig. Anything else\u{ff1f}",
         "Is it done? Yes.\nThe note is saved.",
         "Here is the plan for the garden.\nShall I go ahead?",
+        "Hello! How can I help?",
+        "Done. What else can I do for you?",
+        "The note is saved, want me to open it?",
+        "Saved it (want me to open it?)",
+        "It is there now. And do you want a copy as a file?",
+        "**Done.** Want me to open it?**",
     ] {
         assert!(command(minds, "volume 40"), "{minds}");
         assert!(command(minds, "do not disturb on"), "{minds}");
     }
+    assert!(command("The Downloads folder has five files. Want me to open any of them?", "open notes"));
     // It may be meant: the same thing is named, a choice is offered, words are asked for, or it is one word.
     for (minds, said) in [
         ("Want me to open Notes?", "open notes"),
@@ -766,6 +773,16 @@ fn an_offer_at_the_end_does_not_hold_the_next_command() {
         ("Anything else? And what shall I call the folder?", "open notes"),
         ("Do you know which one?", "open notes"),
         ("The name?", "open notes"),
+        // Found by the reviewer: the lane had acted on what was an answer.
+        ("The recipe Evening sets the volume to 30 and dims the light. Does that look right?", "volume 40"),
+        ("I made the recipe: volume 30, then the film. Want me to save it?", "volume 40"),
+        ("Every morning at 8: brightness 80 and the news. Is that OK?", "brightness 60"),
+        ("Do you have a title in mind for the note?", "do not disturb"),
+        ("Can you tell me how the note should be called?", "do not disturb"),
+        ("Okay, how loud should the alarm be?", "volume 40"),
+        ("Do you want one of these as the heading?\n\n- Dark mode\n- Night", "dark mode"),
+        ("Do you want one of these?\n1. Dark mode\n2. Night", "light mode"),
+        ("Was soll ich schreiben?", "volume 40"),
     ] {
         assert!(!command(minds, said), "{minds} / {said}");
     }
