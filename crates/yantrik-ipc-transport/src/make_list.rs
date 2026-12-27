@@ -88,6 +88,36 @@ pub struct Published {
     pub take_backs: Vec<String>,
     /// `None` for an app still on `NOT_YET_DECLARED`; otherwise the kind, `change` when the action declares none.
     pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>,
+    /// The things an agent made through the app that it still holds, and how they stand (`describe`'s `own_events`, #2031).
+    pub own_events: Vec<OwnEvent>,
+}
+
+/// One thing an agent made, as its app publishes how it stands: who made it (`agent <mind>:<conversation>`), and whether it
+/// is untouched since and would stay inside the app. The shell weighs these against the agent it verified; the app checks
+/// them again when it runs the action.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnEvent {
+    pub id: String,
+    pub maker: String,
+    pub untouched: bool,
+    pub inside: bool,
+}
+
+/// The most `own_events` one `describe` is read for.
+const OWN_EVENTS_MAX: usize = 50;
+
+/// The `Own` of a call to correct thing `id`: the facts the app published for it, set against `agent` (the identity the shell
+/// verified, as `agent <mind>:<conversation>`; empty when none was), and the two the shell holds itself. Anything not
+/// published, or published for another maker, is `false`.
+pub fn own_for(published: &Published, id: &str, agent: &str, persons_turn: bool, untainted: bool) -> Own {
+    let held = published.own_events.iter().find(|e| !id.is_empty() && e.id == id);
+    Own {
+        made_here: held.is_some_and(|e| !agent.trim().is_empty() && e.maker == agent),
+        untouched: held.is_some_and(|e| e.untouched),
+        inside: held.is_some_and(|e| e.inside),
+        persons_turn,
+        untainted,
+    }
 }
 
 /// One read of one `describe` reply, so the take-back and the kind cannot come from two revisions of the app.
@@ -95,7 +125,12 @@ pub fn published_facts(app: &str, reply: &serde_json::Value, action: &str) -> Pu
     let known: Vec<&str> = take_back_actions().collect();
     let take_backs = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str()).filter(|n| known.contains(n)).map(String::from).collect()).unwrap_or_default();
     let kind = reply["actions"].as_array().and_then(|list| yantrik_ipc_contracts::action_kind::table_kind(app, list, action));
-    Published { take_backs, kind }
+    let own_events = reply["own_events"].as_array().map(|l| {
+        l.iter().take(OWN_EVENTS_MAX).filter_map(|e| {
+            Some(OwnEvent { id: e["id"].as_str()?.to_string(), maker: e["maker"].as_str()?.to_string(), untouched: e["untouched"].as_bool() == Some(true), inside: e["inside"].as_bool() == Some(true) })
+        }).collect()
+    }).unwrap_or_default();
+    Published { take_backs, kind, own_events }
 }
 
 /// Whether Ask me first puts a card up for `app.action` by its declared kind (#1576): `None` (a table that has not
@@ -149,6 +184,9 @@ pub struct Own {
 }
 
 impl Own {
+    /// Nothing is known: every fact false.
+    pub const NOTHING: Own = Own { made_here: false, untouched: false, inside: false, persons_turn: false, untainted: false };
+
     /// Every fact holds.
     pub fn holds(self) -> bool {
         self.made_here && self.untouched && self.inside && self.persons_turn && self.untainted
@@ -253,6 +291,18 @@ mod tests {
         assert_eq!(published[1], serde_json::json!({ "app": "notes", "action": "new_note", "take_back": "take_back_note" }));
     }
 
+    /// The bridge names the same corrections (`CORRECTIONS` in `yos-mcp`), so one added here and forgotten there fails this test.
+    #[test]
+    fn the_bridge_names_the_same_corrections() {
+        let bridge = include_str!("../../../deploy/yantrik-os/yos-mcp");
+        let start = bridge.find("\nCORRECTIONS = (").expect("the bridge names them") + 1;
+        let table = bridge[start..].lines().next().unwrap();
+        for c in &CORRECTIONS {
+            assert!(table.contains(&format!("(\"{}\", \"{}\")", c.app, c.action)), "{}.{} is missing from CORRECTIONS in the bridge", c.app, c.action);
+        }
+        assert_eq!(table.matches("(\"").count(), CORRECTIONS.len(), "the bridge names a correction this list does not");
+    }
+
     #[test]
     fn a_kind_decides_the_ask_and_a_make_needs_the_list_and_its_take_back() {
         use yantrik_ipc_contracts::action_kind::ActionKind::*;
@@ -265,6 +315,7 @@ mod tests {
         let sneaky = serde_json::json!({ "take_backs": ["kind:read", "take_back_note"], "actions": [{ "name": "append", "kind": "change" }] });
         let facts = published_facts("notes", &sneaky, "append");
         assert_eq!((facts.take_backs, facts.kind), (vec!["take_back_note".to_string()], Some(Change)));
+        assert!(facts.own_events.is_empty());
         for k in [Change, Send, Delete] {
             assert!(asks_by_kind(Some(k), "notes", "append", true));
         }
@@ -334,6 +385,34 @@ mod tests {
             let runs = corrects_unasked(v["app"].as_str().unwrap(), v["action"].as_str().unwrap(), flag("take_back"), own);
             assert_eq!(runs, v["expect"] == "run", "{}", v["id"]);
         }
+    }
+
+    /// The facts the app publishes are weighed against the agent the shell verified, and a fact not published is a fact not true.
+    #[test]
+    fn the_published_facts_of_an_event_are_set_against_the_verified_agent() {
+        let reply = serde_json::json!({ "take_backs": ["take_back_correction"], "actions": [{ "name": "update_own_event", "kind": "change" }], "own_events": [
+            { "id": "ev-1", "maker": "agent mind:7", "untouched": true, "inside": true },
+            { "id": "ev-2", "maker": "agent mind:7", "untouched": false, "inside": true },
+            { "id": "ev-3", "maker": "agent mind:7", "untouched": true },
+            { "id": "ev-4", "maker": "agent mind:7", "untouched": "yes", "inside": 1 },
+            { "maker": "agent mind:7" },
+        ] });
+        let facts = published_facts("calendar", &reply, "update_own_event");
+        let own = |id: &str, agent: &str| own_for(&facts, id, agent, true, true);
+        assert!(own("ev-1", "agent mind:7").holds());
+        assert!(!own("ev-1", "agent mind:8").made_here, "another conversation is another agent");
+        assert!(!own("ev-1", "").made_here, "no verified agent");
+        assert!(!own("ev-1", "forge.py").made_here, "a program is not the maker");
+        assert!(!own("ev-2", "agent mind:7").untouched);
+        assert!(!own("ev-3", "agent mind:7").inside, "a missing fact is false");
+        assert!(!own("ev-4", "agent mind:7").untouched && !own("ev-4", "agent mind:7").inside, "only a boolean true counts");
+        assert_eq!(own("ev-9", "agent mind:7"), Own { persons_turn: true, untainted: true, ..Own::NOTHING }, "an event the app did not publish");
+        assert_eq!(own("", "agent mind:7").made_here, false);
+        assert_eq!(own_for(&facts, "ev-1", "agent mind:7", false, true).holds(), false, "no open turn of the person");
+        assert_eq!(own_for(&facts, "ev-1", "agent mind:7", true, false).holds(), false, "tainted");
+        assert!(published_facts("calendar", &serde_json::json!({}), "update_own_event").own_events.is_empty());
+        let many: Vec<_> = (0..80).map(|i| serde_json::json!({ "id": format!("e{i}"), "maker": "agent mind:7", "untouched": true, "inside": true })).collect();
+        assert_eq!(published_facts("calendar", &serde_json::json!({ "own_events": many }), "update_own_event").own_events.len(), 50, "bounded");
     }
 
     #[test]

@@ -456,3 +456,19 @@ fn a_correction_survives_the_app_restarting_only_as_far_as_its_record_does() {
     other.store.put(&id, "Dentist", "2026-09-30T15:00:00", "2026-09-30T16:00:00", Some("agent mind:7"));
     assert!(correct(&other, "mind:7", &id, json!({ "time": "16:30" })).is_err(), "a creator on file is not enough without the record");
 }
+
+/// What the shell weighs for a correction is published by the app, from the store as it is now (#2031).
+#[test]
+fn describe_says_how_what_an_agent_made_stands() {
+    let f = open(a_week());
+    assert!(f.state().get("own_events").is_none(), "nothing made by an agent, nothing said");
+    let id = made_by(&f, "mind:7");
+    let own = |f: &super::Fixture| f.state()["own_events"].clone();
+    assert_eq!(own(&f), json!([{ "id": id, "maker": "agent mind:7", "untouched": true, "inside": true }]));
+    f.store.edit(&id, |e| e.title = "Dentist (mine)".into());
+    assert_eq!(own(&f)[0]["untouched"], json!(false), "somebody else changed it");
+    f.store.edit(&id, |e| e.remote_id = Some("g-1".into()));
+    assert_eq!(own(&f)[0]["inside"], json!(false), "it has a copy elsewhere");
+    f.store.edit(&id, |e| e.creator = None);
+    assert!(f.state().get("own_events").is_none(), "no longer recorded as made by that agent");
+}

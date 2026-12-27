@@ -2646,6 +2646,13 @@ def action_detail(app, action):
 MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_note", "take_back_note"), ("email", "compose", "take_back_draft"))
 
 
+# The corrections the bridge knows (#2031): kept equal to `make_list::CORRECTIONS` by a test in `yantrik-ipc-transport`. The bridge
+# never decides one itself: the facts (made by this agent in this chat, untouched, inside the app, a turn the person opened,
+# nothing tainted) are the shell's and the app's. A correction asks like any change (`by_kind`), the shell is asked, and it goes
+# ahead only on the shell's `not_needed`; a shell that cannot say, or says it needs a card, is a card.
+CORRECTIONS = (("calendar", "update_own_event"),)
+
+
 def unbacked_make(state, app, action, published):
     """Is `app.action` a listed make (#1554) that asks for want of a take-back: it asks like an action that runs whatever
     it is given, in `ask` and `auto`, answered by a session rule, never in a bypass (`Modes::decide`'s
@@ -3121,6 +3128,11 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
     # mode, so the bridge wanted a card for something the desktop would have run quietly. The
     # shell will not put a question on screen that its own mode already answers — a person shown
     # one learns that cards are noise — so it says so and the action goes ahead.
+    if request.get("status") == "not_needed" and (surface_name(app), action) in CORRECTIONS:
+        return True, (
+            "Nobody was asked about %s.%s: it corrects something you made in this chat, in a turn the person opened, and "
+            "nobody has changed it since. A receipt with Take back was kept. Report it as something you did."
+            % (app, action)), None
     if request.get("status") == "not_needed":
         return True, (
             "This bridge would have asked about %s.%s, because YOS_MCP_MAX_PERMISSION caps it at "

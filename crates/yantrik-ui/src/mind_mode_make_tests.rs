@@ -3,7 +3,7 @@ use crate::mind_mode::{Bypass, Declared, Decision, Mode, Modes};
 use std::time::Instant;
 use yantrik_ipc_transport::make_list::MAKES;
 
-const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
+const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
 const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::Bypass];
 
 fn in_mode(mode: Mode, now: Instant) -> Modes {
@@ -146,6 +146,41 @@ fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
         };
         assert_eq!(got, v["expect"], "{}", v["id"]);
     }
+}
+
+/// #2031: what Ask and Auto do with a correction by the facts the machine established, held to `own-vectors.json` (the
+/// bridge, which asks the shell for them, is held to the same file in `yos-mcp-selftest-own.py`). A correction runs without
+/// a card only with every fact true; plan refuses it, and the bypasses run it as they run any change.
+#[test]
+fn the_shell_answers_the_own_correction_vectors() {
+    use yantrik_ipc_contracts::action_kind::ActionKind;
+    use yantrik_ipc_transport::make_list::Own;
+    let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/own-vectors.json")).unwrap();
+    let now = Instant::now();
+    let vectors = file["vectors"].as_array().unwrap();
+    assert!(vectors.len() >= 10);
+    for v in vectors {
+        let flag = |k: &str| v[k].as_bool().unwrap();
+        let own = Own { made_here: flag("made_here"), untouched: flag("untouched"), inside: flag("inside"), persons_turn: flag("persons_turn"), untainted: flag("untainted") };
+        let declared = Declared { take_back: flag("take_back"), own, kind: Some(ActionKind::Change), ..Declared::default() };
+        let (app, action) = (v["app"].as_str().unwrap(), v["action"].as_str().unwrap());
+        let runs = v["expect"] == "run";
+        let in_ask = decide(&in_mode(Mode::Ask, now), "standard", app, action, declared, now);
+        assert_eq!(in_ask, if runs { Decision::Run { unasked: false } } else { Decision::Ask }, "{} in Ask", v["id"]);
+        // Auto runs a `standard` change as it always did, and writes down the ones Ask would have put a card up for.
+        let in_auto = decide(&in_mode(Mode::Auto, now), "standard", app, action, declared, now);
+        assert_eq!(in_auto, Decision::Run { unasked: !runs }, "{} in Auto", v["id"]);
+        assert!(matches!(decide(&in_mode(Mode::Plan, now), "standard", app, action, declared, now), Decision::Refuse { .. }), "{}: plan is a setting, not a rule to correct under", v["id"]);
+        assert!(matches!(decide(&in_mode(Mode::Bypass, now), "standard", app, action, declared, now), Decision::Run { unasked: true }), "{}: a bypass is as it was", v["id"]);
+    }
+    // The list and the facts are the whole of it: the grade does not move it, and `update_event` (sensitive) is never exempt.
+    let all = Own { made_here: true, untouched: true, inside: true, persons_turn: true, untainted: true };
+    let ask = in_mode(Mode::Ask, now);
+    let declared = Declared { take_back: true, own: all, kind: Some(ActionKind::Change), ..Declared::default() };
+    assert_eq!(decide(&ask, "sensitive", "calendar", "update_own_event", declared, now), Decision::Ask, "a sensitive grade still asks");
+    assert_eq!(decide(&ask, "sensitive", "calendar", "update_event", declared, now), Decision::Ask);
+    assert_eq!(decide(&ask, "standard", "calendar", "delete_own_event", Declared { kind: Some(ActionKind::Delete), ..declared }, now), Decision::Ask, "every delete asks");
+    assert_eq!(decide(&ask, "standard", "calendar", "update_own_event", Declared { cannot_be_undone: true, ..declared }, now), Decision::Ask, "what cannot be undone asks");
 }
 
 /// An undeclared kind in a declared table reaches the shell as `change` (`table_kind`), so it asks in Ask.

@@ -30,6 +30,9 @@ use crate::ownership;
 /// The most events and steps kept; the oldest go first.
 const KEPT: usize = 500;
 
+/// The most events `describe` says anything about.
+const PUBLISHED: usize = 8;
+
 /// What a correction may put back: the fields `update_own_event` can change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Earlier {
@@ -142,18 +145,38 @@ impl OwnRecord {
     /// May `me` change `event` without a person being asked, as far as this app can tell: made here, untouched since, and
     /// staying inside this calendar.
     pub fn may_correct(&self, event: &CalendarEvent, me: &str) -> Result<(), Why> {
-        if !ownership::may_change_unasked(event.creator.as_deref(), Some(me)) {
-            return Err(Why::NotMadeHere);
+        let (made_here, untouched, inside) = self.facts(event, me);
+        match (made_here, inside, untouched) {
+            (false, _, _) => Err(Why::NotMadeHere),
+            (_, false, _) => Err(Why::Outside),
+            (_, _, false) => Err(Why::Touched),
+            _ => Ok(()),
         }
+    }
+
+    /// The three facts about `event` for `me`, each on its own: made here, untouched since, and inside this calendar.
+    fn facts(&self, event: &CalendarEvent, me: &str) -> (bool, bool, bool) {
         let data = self.data();
-        let Some(made) = data.made.iter().find(|m| m.id == event.id && m.maker == me) else { return Err(Why::NotMadeHere) };
-        if event.remote_id.is_some() || !event.attendees.is_empty() || event.recurrence.is_some() {
-            return Err(Why::Outside);
-        }
-        if made.stamp != stamp_of(event) {
-            return Err(Why::Touched);
-        }
-        Ok(())
+        let made = data.made.iter().find(|m| m.id == event.id && m.maker == me);
+        let made_here = ownership::may_change_unasked(event.creator.as_deref(), Some(me)) && made.is_some();
+        let untouched = made.is_some_and(|m| m.stamp == stamp_of(event));
+        let inside = event.remote_id.is_none() && event.attendees.is_empty() && event.recurrence.is_none();
+        (made_here, untouched, inside)
+    }
+
+    /// How the latest events an agent made stand, for `describe` (`own_events`): the shell weighs this against the agent it
+    /// verified, and the app checks again when it is asked to change one. An event the store no longer has, or that has
+    /// another creator than the one on record, is not listed.
+    pub fn published(&self, api: &dyn crate::backend::CalendarApi) -> Vec<serde_json::Value> {
+        let latest: Vec<(String, String)> = self.data().made.iter().rev().take(PUBLISHED).map(|m| (m.id.clone(), m.maker.clone())).collect();
+        latest
+            .into_iter()
+            .filter_map(|(id, maker)| {
+                let event = crate::backend::calls::get(api, &id).ok()?;
+                let (made_here, untouched, inside) = self.facts(&event, &maker);
+                made_here.then(|| serde_json::json!({ "id": id, "maker": maker, "untouched": untouched, "inside": inside }))
+            })
+            .collect()
     }
 
     /// `before` became `after` by a correction of `maker`'s: the step to take back, and the event as left.

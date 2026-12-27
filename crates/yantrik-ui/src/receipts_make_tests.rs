@@ -39,6 +39,30 @@ fn a_make_names_the_take_back_the_receipts_press() {
     }
 }
 
+/// #2031: a correction names the take-back its app publishes, and each correction is an object of its own, so two in a row
+/// leave two receipts, each pressing its own step.
+#[test]
+fn a_correction_leaves_a_receipt_of_its_own_with_the_take_back_its_app_publishes() {
+    use yantrik_ipc_transport::make_list::CORRECTIONS;
+    for c in &CORRECTIONS {
+        let object = Object { kind: "correction".into(), id: "c-1".into(), label: "Moved “Dentist” from 15:00 to 16:30".into() };
+        let (press, confirms) = take_back_for(c.app, c.action, &object, &"ab".repeat(32)).expect("a take-back row");
+        assert_eq!(press.action, c.take_back);
+        assert_eq!(confirms, "restored", "the word Calendar answers a put-back with");
+        assert!(take_back_for(c.app, c.action, &Object { kind: "event".into(), id: "c-1".into(), label: String::new() }, &"ab".repeat(32)).is_none(), "an event is not a correction");
+        assert!(take_back_for(c.app, c.action, &object, "").is_none(), "no key, no take-back");
+    }
+    let f = file("two-corrections");
+    for i in 1..=2 {
+        let id = format!("c-{i}");
+        let answer = json!({ "object": { "kind": "correction", "id": id, "label": "Moved “Dentist”" }, "take_back": { "args": { "id": id, "key": key() } } });
+        assert!(said(&f, "calendar", "update_own_event", &answer), "correction {i}");
+    }
+    let made: Vec<_> = fold(&f).into_iter().filter(|r| r.action == "update_own_event").collect();
+    assert_eq!(made.len(), 2, "one receipt for each");
+    assert!(made.iter().all(|r| r.take_back.is_some()));
+}
+
 /// Nothing outside the list has a take-back row that the list leaves out: a row for a new make action
 /// is a prompt to add it to the list, in the one place.
 #[test]

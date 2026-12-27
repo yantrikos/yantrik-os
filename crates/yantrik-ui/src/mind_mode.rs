@@ -337,12 +337,14 @@ pub struct Declared {
     pub open_ended: bool,
     /// The app publishes the take-back for this action (`make_list::backed_by`). Only a listed make reads it (#1554).
     pub take_back: bool,
+    /// What the machine established about an own correction (#2031): read only by a listed correction, and `NOTHING` (a card) until it is.
+    pub own: yantrik_ipc_transport::make_list::Own,
     pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, // the kind its app's table declares (`make_list::published_facts`, #1576); `None`: a table that declares none
 }
 
 impl From<bool> for Declared {
     fn from(cannot_be_undone: bool) -> Self {
-        Declared { cannot_be_undone, open_ended: false, take_back: false, kind: None }
+        Declared { cannot_be_undone, open_ended: false, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }
     }
 }
 
@@ -352,7 +354,7 @@ impl Declared {
         Declared {
             cannot_be_undone: approvals::unrecoverable(purpose),
             open_ended: approvals::open_ended(purpose),
-            take_back: false, kind: None,
+            take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING,
         }
     }
 }
@@ -1013,7 +1015,7 @@ impl Modes {
         // the only place the phrase "unasked" means anything. It carries `irreversible` and
         // `open` so that an action `ask` would now have stopped for is still logged when a
         // looser mode runs it.
-        let would_ask = rank >= SENSITIVE || irreversible || open || yantrik_ipc_transport::make_list::asks_by_kind(declared.kind, app, action, declared.take_back); // + a declared change, send or delete (#1576)
+        let would_ask = rank >= SENSITIVE || irreversible || open || yantrik_ipc_transport::make_list::asks_by_kind_own(declared.kind, app, action, declared.take_back, declared.own); // + a declared change, send or delete (#1576), unless an own correction (#2031)
 
         match self.mode(now) {
             Mode::Plan => {
@@ -1770,7 +1772,7 @@ mod mind_mode_tests {
     // ── The standing rules of an unattended machine (15 October 2026) ──
 
     /// `shell.agent_run` as the shell publishes it: sensitive, and it runs whatever it is given.
-    const AGENT_RUN: Declared = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None };
+    const AGENT_RUN: Declared = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
 
     fn standing(mode: Mode, rules: &[(&str, &str)], now: Instant) -> Modes {
         let mut modes = at(Mode::Ask).with_standing_rules(
@@ -1972,13 +1974,13 @@ mod mind_mode_tests {
                 if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask },
                 "{mode:?}: a dangerous command is asked about in auto, and runs in a bypass (#1353)"
             );
-            let gone = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
+            let gone = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
             assert_eq!(
                 modes.decide("", "sensitive", "calendar", "delete_event", gone, "dangerous", now),
                 if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask },
                 "{mode:?}: what cannot be undone is asked about every time, but in Bypass, which asks nothing"
             );
-            let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
+            let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
             assert_eq!(
                 modes.decide("", "sensitive", "shell", "agent_run", both, "dangerous", now),
                 if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask }
@@ -2196,7 +2198,7 @@ mod mind_mode_tests {
     #[test]
     fn mind_mode_a_command_that_can_do_anything_asks_once_per_session() {
         let now = Instant::now();
-        let open = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None };
+        let open = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
         for mode in Mode::ALL {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
@@ -2272,7 +2274,7 @@ mod mind_mode_tests {
         let after = now + Duration::from_secs(15 * 60 + 1);
         assert!(modes.rules_at(after).is_empty(), "the clock has lowered it already");
         assert_eq!(
-            modes.decide("", "sensitive", "terminal", "run", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }, "dangerous", after),
+            modes.decide("", "sensitive", "terminal", "run", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }, "dangerous", after),
             Decision::Ask,
             "a rule given in bypass does not answer after it lapsed"
         );
@@ -2317,7 +2319,7 @@ mod mind_mode_tests {
     #[test]
     fn mind_mode_what_cannot_be_undone_wins_over_a_command() {
         let now = Instant::now();
-        let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
+        let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING };
         for mode in [Mode::Ask, Mode::Auto] {
             let mut modes = at(Mode::Ask);
             modes.rules = vec![Rule { app: "terminal".into(), action: "run_and_clean".into(), agent: String::new() }];
@@ -2330,7 +2332,7 @@ mod mind_mode_tests {
         let said = "Run it, then delete what it made. It cannot be undone. What it runs can do anything you can.";
         assert!(!approvals::may_offer_session_rule("sensitive", said));
         assert_eq!(Declared::from_purpose(said), both);
-        assert_eq!(Declared::from(true), Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None });
+        assert_eq!(Declared::from(true), Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING });
     }
 
     /// Nothing above the machine ceiling is put in front of a person, this rule included.
@@ -3222,7 +3224,7 @@ mod mind_mode_tests {
                                 rules.iter().map(|(a, b, who)| (a.as_str(), b.as_str(), who.as_str())).collect();
                             let modes = modes_for(mode, &borrowed, now);
                             let decision =
-                                modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
+                                modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }, ceiling, now);
                             // The id names every input, in the order the file's `_` note
                             // explains them, so a failing vector can be read without looking it
                             // up. `unrecoverable=` spells the field it comes from rather than
@@ -3256,7 +3258,7 @@ mod mind_mode_tests {
                             standing.iter().map(|(a, b)| Rule { app: a.clone(), action: b.clone(), agent: String::new() }).collect(),
                         );
                         let decision =
-                            modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
+                            modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }, ceiling, now);
                         out.push(serde_json::json!({
                             "id": format!(
                                 "act/{}/{grade}/unrecoverable={cannot_undo}/open_ended={open}/ceiling={ceiling}/rule=standing",
@@ -3299,7 +3301,7 @@ mod mind_mode_tests {
                                 rules.iter().map(|(a, b, who)| (a.as_str(), b.as_str(), who.as_str())).collect();
                             let modes = modes_for(mode, &borrowed, now);
                             let decision =
-                                modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
+                                modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }, "dangerous", now);
                             let decision = capped(decision, grade, Some(cap));
                             let id = format!(
                                 "cap/{}/{grade}/unrecoverable={cannot_undo}/open_ended={open}/cap={cap}/rule={rule_name}",
@@ -3336,7 +3338,7 @@ mod mind_mode_tests {
                 let (app, action) = subject(cannot_undo, open);
                 let modes = modes_for(mode, &[], now);
                 let decision =
-                    modes.decide(ASKER, "sensitive", app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
+                    modes.decide(ASKER, "sensitive", app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None, own: yantrik_ipc_transport::make_list::Own::NOTHING }, "dangerous", now);
                 let decision = capped(decision, "sensitive", Some("nonsense"));
                 out.push(serde_json::json!({
                     "id": format!(

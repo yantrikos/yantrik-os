@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""The bridge never quiets an own correction by itself; it goes ahead only on the shell's word (#2031).
+
+    python3 deploy/yantrik-os/yos-mcp-selftest-own.py
+
+`calendar.update_own_event` is a `change`, so `guard_act` asks. What makes it a correction that needs no card (made by this
+agent in this chat, untouched since, inside the app, a turn the person opened, nothing tainted) is the shell's and the app's
+to establish, so the bridge asks the shell and runs the call only on its `not_needed`. The fake shell here answers
+`not_needed` exactly when `own-vectors.json` says `run`, and a card otherwise; the bridge must follow it in every mode, run a
+shell that cannot answer as a card, and leave everything off the list asking as before.
+"""
+import importlib.util
+import json
+import os
+import sys
+from importlib.machinery import SourceFileLoader
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+loader = SourceFileLoader("yosmcp_own", os.path.join(HERE, "yos-mcp"))
+spec = importlib.util.spec_from_loader("yosmcp_own", loader)
+mcp = importlib.util.module_from_spec(spec)
+loader.exec_module(mcp)
+
+FAILED = []
+VECTORS = json.load(open(os.path.join(HERE, "own-vectors.json")))["vectors"]
+
+
+def check(name, ok, detail=""):
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else "  -- " + str(detail)))
+    if not ok:
+        FAILED.append(name)
+
+
+def run(mode, app, action, shell_says):
+    """guard_act in `mode`, the shell answering the card request with `shell_says` (a status, or None for no answer).
+    Returns the refusal, the note that came back, and the requests the shell was sent."""
+    sent = []
+
+    def shell_call(name, payload, timeout=None):
+        sent.append(name)
+        if shell_says is None:
+            return None, "the desktop did not answer"
+        if shell_says == "not_needed":
+            return {"status": "not_needed", "mode": mode}, None
+        return {"request_id": "r-1"}, None
+
+    def detail(app_, action_):
+        mcp._LOCAL.take_backs = {"take_back_correction"}
+        mcp._LOCAL.kinds = {action_: "change"}
+        return "standard", "Move or rename an event this caller created itself."
+
+    saved = {k: getattr(mcp, k) for k in ("shell_state", "mind_mode", "machine_ceiling", "standing_rules", "action_detail",
+                                          "carries_private", "shell_call", "approval_decision")} if hasattr(mcp, "approval_decision") else \
+            {k: getattr(mcp, k) for k in ("shell_state", "mind_mode", "machine_ceiling", "standing_rules", "action_detail", "carries_private", "shell_call")}
+    mcp.shell_state = lambda: {"mind_mode": {"make_list": [], "kinds_not_declared": []}}
+    mcp.mind_mode = lambda s: (mode, [])
+    mcp.machine_ceiling = lambda s: "dangerous"
+    mcp.standing_rules = lambda s: []
+    mcp.action_detail = detail
+    mcp.carries_private = lambda *a, **k: ""
+    mcp.shell_call = shell_call
+    # A card the person is shown is never answered here: the wait for an answer is cut short, so "ask" is what was put up.
+    asked = []
+    original_ask = mcp.ask_the_person
+
+    def ask(app_, action_, grade, purpose_, bound, requester, must_ask=False):
+        asked.append((app_, action_))
+        return original_ask(app_, action_, grade, purpose_, bound, requester, must_ask) if shell_says in ("not_needed", None) else (False, "card raised", None)
+
+    mcp.ask_the_person = ask
+    try:
+        refusal, note, _, _ = mcp.guard_act({"app": app, "action": action, "args": {"id": "ev-1"}})
+    finally:
+        mcp.ask_the_person = original_ask
+        for k, v in saved.items():
+            setattr(mcp, k, v)
+    return refusal, note, asked, sent
+
+
+for v in VECTORS:
+    shell = "not_needed" if v["expect"] == "run" else "card"
+    refusal, note, asked, sent = run("ask", v["app"], v["action"], shell)
+    ok = (refusal is None and bool(sent)) if v["expect"] == "run" else refusal is not None
+    check("%s/ask: the bridge follows the shell" % v["id"], ok, (refusal, note, asked, sent))
+    # Auto runs a `standard` change as it always has (only `dangerous`, what cannot be undone and what runs anything ask there):
+    # a correction changes nothing in it, and the ones the rule would have asked about are written down as unasked, as before.
+    refusal, note, asked, sent = run("auto", v["app"], v["action"], shell)
+    check("%s/auto: as it was" % v["id"], refusal is None and not asked, (refusal, note, asked))
+    # The bridge never decides it alone: a shell that cannot answer is a card, whatever the facts.
+    refusal, note, asked, sent = run("ask", v["app"], v["action"], None)
+    check("%s: a shell that cannot answer is not a yes" % v["id"], refusal is not None, (refusal, note))
+    # Plan refuses; a bypass asks nothing, as for every change.
+    refusal, note, asked, sent = run("plan", v["app"], v["action"], "not_needed")
+    check("%s: plan refuses" % v["id"], refusal is not None and not asked, (refusal, asked))
+    refusal, note, asked, sent = run("bypass_all", v["app"], v["action"], "not_needed")
+    check("%s: a bypass is as it was" % v["id"], refusal is None, (refusal, note))
+
+# The words of a correction that ran say what it was; nothing else gets them.
+refusal, note, _, _ = run("ask", "calendar", "update_own_event", "not_needed")
+check("a correction that ran is reported as the shell's own", refusal is None and note and "Take back" in note, (refusal, note))
+refusal, note, _, _ = run("ask", "calendar", "update_event", "not_needed")
+check("update_event is not a correction: its note is the old one", refusal is None and (not note or "Take back" not in note), (refusal, note))
+
+if FAILED:
+    print("\n%d failed" % len(FAILED))
+    sys.exit(1)
+print("\nall passed")

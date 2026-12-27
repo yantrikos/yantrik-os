@@ -269,6 +269,35 @@ and no session rule covers it. Calendar's `delete_event` is `sensitive` and says
 rule reached the dispatch, `yos act` ran it in auto with nobody asked while the MCP bridge and the
 shell would have asked.
 
+**A mind may correct what it made in this chat (#2031).** In Ask me first every change asks, with one
+exception: an action on the short list `make_list::CORRECTIONS` (today `calendar.update_own_event`)
+runs without a card when **all** of this holds, and anything unknown is a card as before.
+
+1. Its app publishes the take-back for it (`take_backs` in `describe`: `take_back_correction`).
+2. The thing was made by this very agent in this chat: the app's own record (`own_record.rs`, the
+   creator the store kept and the maker the app kept), against the agent the shell verified. A new
+   chat (+) is a new agent id, so what an earlier chat made is not "made here".
+3. Nobody has changed it since: the app keeps a stamp of the event as the agent last left it, and
+   a change by the person, a sync or another program moves it.
+4. It happens in a turn the person opened and that is still open (`turn_now::persons_turn_open_for`).
+5. The conversation has read nothing private, and the call is not marked tainted.
+6. It stays inside the thing: no remote copy, nobody on it, not a series.
+
+The app publishes how each event it holds for an agent stands (`own_events`: `id`, `maker`,
+`untouched`, `inside`); the shell weighs that against the agent it verified (`make_list::own_for`)
+and `Modes::decide` applies `make_list::corrects_unasked`. The bridge does not decide this one: with
+a correction it asks the shell, as it does for a run that rests on a session rule, and runs it only
+on the shell's `not_needed`. The app checks 2, 3 and 6 again when it runs the action and refuses, in
+a sentence that names `update_event`, so that a stale yes changes nothing. Both deciders are held to
+`deploy/yantrik-os/own-vectors.json`. Every delete, every send, `update_event` and the plan mode, the
+machine's limit, Auto and Bypass stay as they were.
+
+Each correction answers with an `object` of kind `correction` and a `take_back` (`take_back_correction`,
+`shell_only`), so it has a receipt of its own ("Moved “Dentist” from 15:00 to 16:30") with Take back.
+Taking it back puts the earlier title, time, length, notes and reminder back, only while the event is
+still exactly as that correction left it; otherwise it says why not. Two corrections in a row are
+undone latest first. The take-back of the make (`take_back_event`) stays as it is.
+
 The check is the app's own dispatch, the same on every door — the MCP bridge, `yos act`, the
 companion, and a raw JSON-RPC client on the socket all meet it. Above the machine's ceiling
 (`tool_permission` in `settings.yaml`) nothing runs:

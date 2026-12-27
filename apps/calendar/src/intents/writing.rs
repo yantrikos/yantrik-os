@@ -168,9 +168,12 @@ pub fn table(table: &mut Intents<Calendar>) {
             // Graded `standard`, and the only events it can reach are the ones the store records
             // as created by this very caller — the rule in `ownership`, the same comparison
             // `delete_own_event` keys off, with both sides established by the machine and nothing
-            // the request says consulted (#332, on #201's door). An unattended harness can move
-            // the events it made without a person being asked; everything else is refused here
-            // in a sentence that points at `update_event` above, where the person sees the card.
+            // the request says consulted (#332, on #201's door). In Ask me first it asks, as every
+            // change has since #1576, unless it is a correction an agent makes of what it made
+            // itself in this chat (#2031): made by that agent, untouched since, inside this
+            // calendar (`own_record`). Then it runs without a card and leaves a receipt with a
+            // take-back. An agent's event that is not so is refused here in a sentence that names
+            // `update_event` above, where the person sees the card; a program's keeps #332's rule.
             update_door_args(Action::new(
                 "update_own_event",
                 "Move or rename an event this caller created itself. Anything else is \
