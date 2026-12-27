@@ -292,14 +292,6 @@ class MindFront(PlainLoop):
     def _system(self) -> str:
         return self._system_text
 
-    def request_headers(self) -> Dict[str, str]:
-        # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read
-        # it while the person types (`yantrik_gateway::ahead`). Never say this of a text that holds anything of theirs.
-        return {"X-Yantrik-Beginning": "fixed"}
-
-    def user_content(self, turn: Turn) -> str:
-        return now_before(turn)
-
     def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
         # The first run uses a separate conversation. Report the results of this turn's
         # authenticated tool discovery, never the model's claims or any personal data.
@@ -310,6 +302,14 @@ class MindFront(PlainLoop):
             turn.status("Memory offered to save a note")
         if "os_apps" in names:
             turn.status("Desktop offered its apps")
+
+    def request_headers(self) -> Dict[str, str]:
+        # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read
+        # it while the person types (`yantrik_gateway::ahead`). Never say this of a text that holds anything of theirs.
+        return {"X-Yantrik-Beginning": "fixed"}
+
+    def user_content(self, turn: Turn) -> str:
+        return now_before(turn)
 
     def reset(self) -> None:
         super().reset()
