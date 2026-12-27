@@ -14,6 +14,7 @@ Debian's labwc 0.8.3-1 carries eight patches.
 | File | What it is |
 |---|---|
 | `debian-patches/yantrik-chat.patch` | Placement, keyboard focus and restoration on chat close. |
+| `test/title-bar.sh` | A window that came up with its animation has a whole title bar: corners, title and buttons, looked at in a picture. |
 | `test/chat.sh`, `test/chat-probe.c` | Headless launch, click, restoration and dock checks. |
 | `labwc-window-switcher-renderer-unstable-v1.xml` | The switcher protocol. The one copy: `crates/yantrik-switcher` generates its bindings from it. |
 | `yantrik-window-locator-unstable-v1.xml` | The locator protocol. The patch carries the same bytes. |
