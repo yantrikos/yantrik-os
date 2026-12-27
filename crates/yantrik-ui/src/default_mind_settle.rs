@@ -134,7 +134,7 @@ pub fn why_not_answering(picked: bool, wired: bool, route: &Result<(), (String, 
             Some("Yantrik Mind is set up but cannot use your model: sharing with that account is off. Allow it in Settings → AI accounts.".to_string())
         }
         Err((code, _)) if code == "pick_too_small" => Some(
-            "Yantrik Mind is set up but does not take over: it sends more at once than this account takes. Yantrik Companion answers. A model with more room, picked in Settings → AI accounts, lets the Mind take over."
+            "Yantrik Mind is set up but does not take over: it sends more at once than your model's account takes. Yantrik Companion answers. A model with more room, picked in Settings → AI accounts, lets the Mind take over."
                 .to_string(),
         ),
         Err((_, message)) => Some(format!("Yantrik Mind is set up but your model does not answer: {}", message.trim().trim_end_matches('.'))),
@@ -251,7 +251,7 @@ mod tests {
         let none = decide(&Seen { takes_tools: Some(false), ..ready() });
         assert!(!none.answered && why(&none).contains("tools"), "{none:?}");
         let small = decide(&Seen { route: refused("pick_too_small", "gpt-x takes 8,000 tokens a request; Yantrik Mind sends more."), ..ready() });
-        assert!(!small.answered && why(&small).contains("more at once than this account takes") && why(&small).contains("Yantrik Companion answers"), "{small:?}");
+        assert!(!small.answered && why(&small).contains("more at once than your model's account takes") && why(&small).contains("Yantrik Companion answers"), "{small:?}");
         // Unknown is not "no": the catalogue does not list it, so nothing is held against it.
         assert!(decide(&Seen { takes_tools: None, ..ready() }).answered);
     }

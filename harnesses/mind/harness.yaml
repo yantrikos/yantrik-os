@@ -15,8 +15,9 @@ system: true
 
 # The first request the Mind sends: its rules plus its tool list (two thirds of it). Measured on a fresh install on
 # 27 December 2026: the gateway counted 8,909 for "add Dentist tomorrow at 15:00", and Groq's free tier, which takes 8,000 a
-# minute, answered 413 to the first thing a new person asked. With this the Mind does not take over on such an account, and its
-# row says why. A leaner request is #2058.
+# minute, answered 413 to the first thing a new person asked. So the default Mind does not take over on such an account, and
+# its row says why. Somebody's own pick is never moved or refused by this number (`harness_request::held_need`). A leaner
+# request is #2058.
 request_tokens: 9000
 
 requires:

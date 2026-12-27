@@ -56,6 +56,14 @@ fn sharing_was_asked() -> bool {
     consent::was_asked(&consent::load(&consent::path()))
 }
 
+/// Whether the first request of the Mind a new person gets is more than `model`'s account takes at once.
+fn too_small_for_the_mind(model: &str) -> bool {
+    let catalogue = crate::ai_accounts::catalogue();
+    let accounts = crate::ai_accounts::accounts();
+    let room = catalogue.find(model).and_then(|m| accounts.iter().find(|a| a.id == m.account).map(|a| crate::gateway::accounts::room_for(a, &m.model)));
+    room.is_some_and(|room| crate::harness_request::too_small(crate::harness_request::request_need(MIND), &room))
+}
+
 /// One look at a time: it reads the record and writes it back.
 static SETTLING: Mutex<()> = Mutex::new(());
 
@@ -86,6 +94,8 @@ pub fn settle() {
         // The first run asks about sharing after the Mind's setup began: until then nobody turned it off.
         Err(r) if r.code == "private_context_not_shared" && !sharing_was_asked() => Route::NotKnown,
         Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },
+        // The gateway holds the Mind to no size (`harness_request::held_need`), so the default asks here, before it takes over.
+        Ok(r) if too_small_for_the_mind(&r.asked) => Route::Refused { code: "pick_too_small".into(), message: String::new() },
         Ok(_) => Route::Takes,
     };
     let takes_tools = routed.as_ref().ok().and_then(|r| crate::ai_accounts::catalogue().find(&r.asked).map(|m| m.caps.tools));

@@ -400,9 +400,11 @@ class DeepSeekTests(unittest.TestCase):
         from plain_loop import FOR_A_PERSON, _gateway_sentence
         says = "Groq cannot take this conversation: it is too long for it. Start a new chat, or use an account with more room."
         for code in FOR_A_PERSON:
-            self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": code, "message": says, "type": "invalid_request_error"}})), says)
+            self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": code, "message": says, "type": "invalid_request_error"}}), 413), says)
+            other = _gateway_sentence(json.dumps({"error": {"code": code, "message": says}}), 502)
+            self.assertEqual(other, says if code == "offline" else None, code)
         for body in ('{"error":{"code":"invalid_api_key","message":"gsk_x is wrong"}}', '{"error":"upstream_413"}', "upstream_413", ""):
-            self.assertIsNone(_gateway_sentence(body))
+            self.assertIsNone(_gateway_sentence(body, 413))
         # The two that are the gateway's stand in its source, so that a new name there fails here.
         fit = (Path(__file__).resolve().parents[2] / "crates/yantrik-gateway/src/fit.rs").read_text(encoding="utf-8")
         self.assertIn('"upstream_413"', fit)

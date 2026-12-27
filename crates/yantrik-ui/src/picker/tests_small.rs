@@ -23,6 +23,16 @@ fn groqs_free_models_are_too_small_for_hermes_and_a_gateway_is_not() {
     assert!(!home.disabled && home.reason.is_empty(), "a private model publishes no cap");
 }
 
+/// The Mind's engine works on accounts its plain front does not fit: marked, and still the person's to pick.
+#[test]
+fn a_model_too_small_for_the_mind_is_marked_and_can_be_picked() {
+    let (catalogue, accounts) = fixture();
+    let seen = MindSeen { name: "Yantrik Mind".into(), request_need: 9_000, ..mind("mind", true, false) };
+    let rows = model_rows(&seen, &catalogue, &accounts, &Consent::default(), false, "", &[], "");
+    let groq: Vec<_> = rows.iter().filter(|r| r.kind == "model" && r.id.starts_with("free-groq/")).collect();
+    assert!(!groq.is_empty() && groq.iter().all(|r| !r.disabled && r.reason.starts_with("Too small for Yantrik Mind")));
+}
+
 #[test]
 fn a_mind_that_declares_no_need_is_offered_everything() {
     let (catalogue, accounts) = fixture();
