@@ -751,6 +751,10 @@ if argv[:1] == ["act"]:
         # survive. `poll_fails` refuses the next few polls; `poll_hang` makes every poll outlast
         # whatever the bridge gives it. Both are what the live failure looked like from here.
         state["polls"] = state.get("polls", 0) + 1
+        # The person pressed Stop: the shell knows the agent's token no more, and refuses every act that carries it.
+        if state["polls"] > state.get("stopped_after", 1 << 30):
+            save(state)
+            die("shell.app.act refused: MIND: this agent token is not one the shell has given a live agent. Nothing was run.")
         if state.get("poll_fails", 0) > 0:
             state["poll_fails"] -= 1
             save(state)
@@ -2594,6 +2598,21 @@ with tempfile.TemporaryDirectory() as d:
           text.startswith("REFUSED") and "stopped answering" in text and "never replied" in text
           and "away from the keyboard" not in text, text)
     check("with the reason on stderr", poll_failures(noise), noise or "(nothing was logged)")
+
+    # 21b. The person pressed Stop while the card was up. The shell takes the card away and knows the agent's token no more; the
+    # bridge must not sit out the rest of the wait, because the mind answers nobody until this call is over.
+    module, state = case(tmp, "stopped-while-asking", answer="pending", stopped_after=2, wait=8)
+    started = time.monotonic()
+    text, is_error, noise = act_aloud(module, "calendar", "delete_event", {"id": "evt-3"})
+    elapsed = time.monotonic() - started
+    s = read(state)
+    check("a stopped agent does not wait for its card (%.1fs of 8s)" % elapsed, elapsed < 4, elapsed)
+    check("nothing runs for it", not s.get("acted") and not s.get("spent"), s)
+    check("and it is told that it was stopped, not that nobody answered or that the desktop is gone",
+          text.startswith("REFUSED") and "was stopped" in text and "did not answer" not in text
+          and "stopped answering" not in text, text)
+    check("the words it goes by are the shell's own", module.NO_LIVE_AGENT in
+          (HERE.parent.parent / "crates/yantrik-surface/src/call.rs").read_text(encoding="utf-8"), module.NO_LIVE_AGENT)
 
     # The person can see what the mind is doing: one raise per change of app, never per action,
     # never for the shell, and never in the way of the action it follows.

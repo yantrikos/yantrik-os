@@ -80,6 +80,8 @@ SHELL_CALL_TIMEOUT = 20      # one `yos act shell …` or `yos describe …`
 # request the person had just allowed.
 APPROVAL_WAIT = int(os.environ.get("YOS_MCP_APPROVAL_WAIT", "110"))
 APPROVAL_POLL = 2.0
+# How the shell refuses the token of an agent the person has stopped (crates/yantrik-surface/src/call.rs).
+NO_LIVE_AGENT = "this agent token is not one the shell has given a live agent"
 # describe the app + describe the shell + request + poll + the action + the audit line. The grant
 # is spent by the action itself now (issue #116), so the budget that was `consume_approval` is
 # slack; it stays, because a client that had already allowed for it should not be told less.
@@ -3166,6 +3168,12 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         except Exception as e:
             poll, err = None, "%s: %s" % (type(e).__name__, e)
         if poll is None:
+            if NO_LIVE_AGENT in str(err):
+                # Stopped by the person: the card is gone with the agent, and no later poll will be answered. The mind takes no
+                # other request until this call ends, so it ends now.
+                return False, (
+                    "this agent was stopped while the person was being asked about %s.%s, and the card was taken away. "
+                    "Nothing was run. Do nothing more for this request." % (app, action)), None
             silence = err
             log("approval poll failed for %s.%s (%s), %ds of %ds left: %s"
                 % (app, action, request_id, max(0, deadline - time.monotonic()),
