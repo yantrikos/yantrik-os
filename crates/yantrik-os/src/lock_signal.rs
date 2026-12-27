@@ -54,7 +54,7 @@ pub fn next_pause(pause: std::time::Duration, ran_for: std::time::Duration) -> s
     if ran_for > Duration::from_secs(60) {
         Duration::from_secs(1)
     } else {
-        (pause * 2).min(Duration::from_secs(30))
+        (pause * 2).clamp(Duration::from_secs(1), Duration::from_secs(30))
     }
 }
 
@@ -79,7 +79,7 @@ pub fn keep_listening<I>(
     I: Iterator<Item = Signal>,
 {
     use std::time::{Duration, Instant};
-    let mut wait = Duration::from_secs(1);
+    let mut wait = Duration::ZERO;
     let mut deaf_since: Option<Instant> = None;
     loop {
         let started = Instant::now();
@@ -98,12 +98,13 @@ pub fn keep_listening<I>(
             }
             Err(e) => e,
         };
+        // Decided when the run ends, not after the wait: a drop after a healthy day is tried again in a second.
+        wait = next_pause(wait, started.elapsed());
         deaf_since.get_or_insert_with(Instant::now);
         tracing::warn!(%why, retry_in_s = wait.as_secs(), "Not hearing logind's lock signal; trying again");
         if !pause(wait) {
             return;
         }
-        wait = next_pause(wait, started.elapsed());
     }
 }
 
@@ -213,6 +214,7 @@ mod tests {
     #[test]
     fn the_pause_grows_to_a_cap_and_starts_over_after_a_healthy_run() {
         let s = Duration::from_secs;
+        assert_eq!(next_pause(s(0), s(0)), s(1), "the first");
         assert_eq!(next_pause(s(1), s(0)), s(2));
         assert_eq!(next_pause(s(20), s(0)), s(30));
         assert_eq!(next_pause(s(30), s(0)), s(30));
