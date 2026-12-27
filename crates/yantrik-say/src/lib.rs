@@ -221,10 +221,15 @@ enum Do {
     VolumeBy(i64),
     /// "turn it up": only right after a volume line.
     VolumeIt(i64),
+    /// "turn the sound down to 25": a level and a direction. When the two do not agree it is the mind's.
+    VolumeTo(i64),
     VolumeMax,
     Mute(bool),
     Brightness,
     BrightnessBy(i64),
+    BrightnessTo(i64),
+    /// Every window away. A mind may not do this (#1033); the person's own words may.
+    Desktop,
     Lock,
     Quiet(bool),
     Dark(bool),
@@ -260,9 +265,11 @@ const PHRASES: &[(Do, &[&str])] = &[
 /// of an event: then the person may mean that, and the sentence is the mind's (see [`clash`]). One meaning is left
 /// and Undo puts it back, or nothing is changed.
 const MORE: &[(Do, &[&str])] = &[
-    (Do::Volume, &["volume to {n}", "set volume to {n}", "turn the volume to {n}"]),
-    (Do::VolumeBy(10), &["turn up the volume", "louder", "raise the volume"]),
-    (Do::VolumeBy(-10), &["turn down the volume", "quieter", "lower the volume"]),
+    (Do::Volume, &["volume to {n}", "set volume to {n}", "turn the volume to {n}", "set|turn the sound to {n}"]),
+    (Do::VolumeBy(10), &["turn up the volume", "louder", "raise the volume", "turn the sound up", "turn up the sound"]),
+    (Do::VolumeBy(-10), &["turn down the volume", "quieter", "lower the volume", "turn the sound down", "turn down the sound"]),
+    (Do::VolumeTo(1), &["turn the volume|sound up to {n}", "turn up the volume|sound to {n}", "raise the volume to {n}", "volume up to {n}"]),
+    (Do::VolumeTo(-1), &["turn the volume|sound down to {n}", "turn down the volume|sound to {n}", "lower the volume to {n}", "volume down to {n}"]),
     (Do::VolumeIt(10), &["turn it up"]),
     (Do::VolumeIt(-10), &["turn it down"]),
     (Do::VolumeMax, &["max volume"]),
@@ -271,6 +278,9 @@ const MORE: &[(Do, &[&str])] = &[
     (Do::Brightness, &["brightness to {n}", "set brightness to {n}"]),
     (Do::BrightnessBy(10), &["turn up the brightness", "make the screen brighter"]),
     (Do::BrightnessBy(-10), &["turn down the brightness", "make the screen darker", "dim the screen"]),
+    (Do::BrightnessTo(1), &["turn the brightness up to {n}", "turn up the brightness to {n}"]),
+    (Do::BrightnessTo(-1), &["turn the brightness down to {n}", "turn down the brightness to {n}", "dim the screen to {n}"]),
+    (Do::Desktop, &["show the desktop", "show desktop", "show me the desktop", "minimize|minimise all windows"]),
     (Do::Lock, &["lock", "lock screen"]),
     (Do::Quiet(true), &["do not disturb", "do not disturb on", "dnd on", "enable do not disturb", "enable dnd"]),
     (Do::Quiet(false), &["do not disturb off", "dnd off", "disable do not disturb", "disable dnd"]),
@@ -528,6 +538,28 @@ fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
             }
             return resolved(Do::VolumeBy(by), fit, world);
         }
+        Do::VolumeTo(way) => {
+            let (n, before) = (fit.number("n").ok_or_else(not)?, world.volume().ok_or_else(not)?);
+            // "Down to 60" at 40 is a slip in one of the two, and which one is not for this crate to say.
+            if (n - before) * way < 0 {
+                return Err(not());
+            }
+            let mut plan = resolved(Do::Volume, fit, world)?;
+            // Up while muted unmutes, as "volume up" does.
+            if let (Answer::Do { steps, undo, .. }, true) = (&mut plan, way > 0 && world.muted() == Some(true)) {
+                steps.insert(0, step("shell", "set_mute", json!({ "muted": false })));
+                undo.insert(0, step("shell", "set_mute", json!({ "muted": true })));
+            }
+            return Ok(plan);
+        }
+        Do::BrightnessTo(way) => {
+            let (n, before) = (fit.number("n").ok_or_else(not)?, world.brightness().ok_or_else(not)?);
+            if (n - before) * way < 0 {
+                return Err(not());
+            }
+            return resolved(Do::Brightness, fit, world);
+        }
+        Do::Desktop => done(vec![step("shell", "show_desktop", json!({}))], "Your windows are put away, in the dock.", vec![]),
         Do::VolumeMax => {
             let mut steps = Vec::new();
             let mut undo = Vec::new();

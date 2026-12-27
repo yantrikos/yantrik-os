@@ -30,6 +30,44 @@
 = volume to 5 => vol 5
 = raise the volume please => vol 65
 = turn the volume to 100 percent => vol 100
+= turn the sound down to 25 percent => vol 25
+= turn the volume down to 20 => vol 20
+= turn down the sound to 30% => vol 30
+= lower the volume to 40 => vol 40
+= volume down to 10 => vol 10
+= turn the volume up to 80 => vol 80
+= turn up the sound to ninety => vol 90
+= raise the volume to 70 => vol 70
+= turn the volume up to 55 => vol 55
+= turn the sound to 40 => vol 40
+= set the sound to 40 => vol 40
+= turn the sound down => vol 45
+= turn up the sound => vol 65
+# The direction and the number do not agree (it is 55): the mind asks.
+- turn the volume up to 20
+- turn the sound down to 80
+- lower the volume to 60
+- turn the volume down 20
+- turn the volume down by 20
+- turn the sound down to 2
+- turn the sound down on the TV
+- turn the sound down to a whisper
+= turn the brightness down to 30 => bri 30
+= dim the screen to 40 => bri 40
+= turn up the brightness to 80 => bri 80
+- dim the screen to 80
+- turn the brightness up to 20
+- dim the screen to 5
+= show the desktop => desktop
+= show desktop => desktop
+= show me the desktop => desktop
+= please show the desktop => desktop
+= minimize all windows => desktop
+= minimise all windows => desktop
+- show the desktop and lock it
+- show the desktop icons
+- minimize notes
+- do not show the desktop
 = turn up the brightness => bri 60
 = turn down the brightness => bri 40
 = make the screen brighter => bri 60

@@ -571,7 +571,7 @@ pub fn route(step: &Step) -> Road {
     match (step.app, step.action) {
         ("shell", "open_app") => Road::Dock,
         ("shell", "set_do_not_disturb" | "set_dark_style") => Road::SettingsToggle,
-        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock") => Road::Shell,
+        ("shell", "set_volume" | "set_mute" | "set_brightness" | "lock" | "show_desktop") => Road::Shell,
         ("notes", "open_note" | "append") => Road::AppAct,
         ("notes", "take_back_line") => Road::TakeBackLine,
         // A note made, and only taking back the one that was made (#1989). No other new note, no other trash.
