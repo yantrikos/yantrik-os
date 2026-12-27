@@ -4,11 +4,13 @@
 //! [`Place`] says where, read from the setting as it is now. `search` refuses to send when the
 //! setting is not the same any more when the person allows.
 
-use yantrik_invisible::hides_in_text;
+use yantrik_invisible::{hides_in_text, unseen};
 use yantrik_web_search::{SearxUrl, Target};
 
 /// The most characters a search may have.
 const MOST: usize = 300;
+/// The most characters in them that are not seen, though writing needs them (a joiner in a Persian word).
+const MOST_UNSEEN: usize = 10;
 
 /// Words to search for: trimmed, one line, 1 to 300 characters, nothing hidden in them (a heart, or
 /// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: every
@@ -27,7 +29,7 @@ impl Words {
             return Err("The words have a line break in them; they must be one line.".to_string());
         }
         let said: String = said.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
-        if hides_in_text(&said) {
+        if hides_in_text(&said) || unseen(&said) > MOST_UNSEEN {
             return Err("The words have a control character, a hidden one or a direction mark in them, which is not sent.".to_string());
         }
         if said.chars().count() > MOST {
@@ -45,11 +47,14 @@ impl Words {
 }
 
 /// Whether a search engine would take `said` as an order to go to another site: DuckDuckGo's `!w` and
-/// `\\`, SearXNG's `!!w`. A `!` that no letter follows ("Hello!", "5! = 120", "a != b") is only a mark.
+/// `\\`, SearXNG's `!!w`, also behind a quote or a bracket. A `!` that no letter follows ("Hello!", "5! = 120", "a != b") is
+/// only a mark.
 fn has_a_bang(said: &str) -> bool {
-    said.starts_with(['!', '\\'])
+    const MARKS: [char; 2] = ['!', '\u{ff01}'];
+    said.starts_with(['!', '\u{ff01}', '\\'])
         || said.split(' ').any(|word| {
-            let rest = word.trim_start_matches('!');
+            let word = word.trim_start_matches(|c: char| !c.is_alphanumeric() && !MARKS.contains(&c));
+            let rest = word.trim_start_matches(MARKS);
             rest.len() < word.len() && rest.chars().next().is_some_and(char::is_alphanumeric)
         })
 }

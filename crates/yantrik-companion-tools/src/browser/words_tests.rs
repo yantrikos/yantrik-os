@@ -98,3 +98,23 @@ fn another_address_is_another_place() {
     assert_ne!(on("http://127.0.0.1:8888"), Place::Browser);
     assert!(check("http://127.0.0.1:8888").is_ok());
 }
+
+#[test]
+fn a_key_does_not_fit_unseen_between_the_letters_and_a_few_joiners_do_no_harm() {
+    let question: String = "which birds sleep on the water".chars().flat_map(|c| [Some(c), (c != ' ').then_some('\u{200d}')]).flatten().collect();
+    assert!(Words::new(&question).is_err());
+    let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+    assert!(Words::new(persian).is_ok());
+    assert!(Words::new(&[persian; 10].join(" ")).is_ok());
+    assert!(Words::new(&[persian; 11].join(" ")).is_err(), "more than writing a search needs");
+}
+
+#[test]
+fn a_bang_behind_a_quote_a_bracket_or_in_full_width_is_a_bang() {
+    for bad in ["\"!w Dallas\"", "(!g) secret", "\u{ff01}w Dallas", "Dallas \u{ff01}w", "see [!!w] x"] {
+        assert!(Words::new(bad).is_err(), "{bad}");
+    }
+    for ok in ["(5!) = 120", "\"Hello!\" song", "a != b", "wow (!) really", "what does ! mean"] {
+        assert!(Words::new(ok).is_ok(), "{ok}");
+    }
+}

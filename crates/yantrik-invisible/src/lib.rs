@@ -58,55 +58,70 @@ pub fn hides_in_text(text: &str) -> bool {
     shown_text(text) != text
 }
 
-/// `text` for a card, a line or a sentence, with every hidden character taken out but two that
-/// writing needs, and white space as it was:
-/// - U+FE0F after a visible character ("❤️");
-/// - one joiner (U+200C, U+200D) between two letters or emoji ("می‌خواهم", Hindi, 👩‍👧).
+/// `text` for a card, a line or a sentence, with every hidden character taken out but those that
+/// writing needs, where writing needs them, and white space as it was:
+/// - U+FE0F after an emoji or a symbol ("❤️"), and in a keycap ("1️⃣");
+/// - U+200D between two emoji (👩‍👧), and after the virama of an Indic script;
+/// - U+200C between two letters of the Arabic script ("می‌خواهم"), or of an Indic one.
 ///
-/// An address keeps neither: it is read with [`is_hidden`].
+/// Nowhere else: between ordinary letters they do nothing, and "one of these or none" after every
+/// letter spells a secret nobody sees (review of #2074). An address keeps none ([`is_hidden`]).
 pub fn shown_text(text: &str) -> String {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Before {
-        /// Nothing kept before, white space, or a character that was taken out.
-        Nothing,
-        Letter,
-        Visible,
-        /// A kept U+FE0F: the emoji before it can be joined.
-        Selector,
-        Joiner,
-    }
-    let chars: Vec<char> = text.chars().collect();
     let mut kept = String::with_capacity(text.len());
-    let mut before = Before::Nothing;
-    for (i, &c) in chars.iter().enumerate() {
+    // The visible character just before, and whether a selector stands after it. White space and a
+    // character taken out leave none.
+    let mut before: Option<(char, bool)> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
         if c.is_whitespace() {
             kept.push(c);
-            before = Before::Nothing;
+            before = None;
         } else if !is_hidden(c) {
             kept.push(c);
-            before = if is_letter_or_emoji(c) { Before::Letter } else { Before::Visible };
-        } else if c == '\u{fe0f}' && matches!(before, Before::Letter | Before::Visible) {
-            kept.push(c);
-            before = Before::Selector;
-        } else if matches!(c, '\u{200c}' | '\u{200d}')
-            && matches!(before, Before::Letter | Before::Selector)
-            && chars.get(i + 1).is_some_and(|&next| !is_hidden(next) && is_letter_or_emoji(next))
-        {
-            kept.push(c);
-            before = Before::Joiner;
+            before = Some((c, false));
         } else {
-            before = Before::Nothing;
+            let needed = match (c, before) {
+                (SELECTOR, Some((b, false))) => is_emoji(b) || (matches!(b, '0'..='9' | '#' | '*') && next == Some(KEYCAP)),
+                (JOINER, Some((b, _))) => next.is_some_and(|n| (is_emoji(b) && is_emoji(n)) || (is_virama(b) && is_indic(n))),
+                (NON_JOINER, Some((b, false))) => next.is_some_and(|n| (is_arabic(b) && is_arabic(n)) || (is_indic(b) && is_indic(n))),
+                _ => false,
+            };
+            if needed {
+                kept.push(c);
+            }
+            before = before.filter(|_| needed && c == SELECTOR).map(|(b, _)| (b, true));
         }
     }
     kept
 }
 
-/// Whether a joiner may stand next to `c`: a letter or digit, a mark that goes on a letter (the
-/// Hindi virama is one), or an emoji.
-fn is_letter_or_emoji(c: char) -> bool {
-    c.is_alphanumeric()
-        || is_combining_mark(c)
-        || matches!(c as u32, 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x25A0..=0x27BF | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F000..=0x1FAFF)
+/// How many characters of `text` cannot be seen but were kept by [`shown_text`]. Writing needs a few.
+pub fn unseen(text: &str) -> usize {
+    text.chars().filter(|&c| is_hidden(c) && !c.is_whitespace()).count()
+}
+
+const SELECTOR: char = '\u{fe0f}';
+const NON_JOINER: char = '\u{200c}';
+const JOINER: char = '\u{200d}';
+const KEYCAP: char = '\u{20e3}';
+
+fn is_emoji(c: char) -> bool {
+    matches!(c as u32, 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x25A0..=0x27BF | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F000..=0x1FAFF)
+}
+
+/// A letter or mark of the Arabic script (Persian, Urdu and others write with it).
+fn is_arabic(c: char) -> bool {
+    matches!(c as u32, 0x0620..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC)
+}
+
+/// Devanagari to Sinhala.
+fn is_indic(c: char) -> bool {
+    matches!(c as u32, 0x0900..=0x0DFF)
+}
+
+fn is_virama(c: char) -> bool {
+    matches!(c as u32, 0x094D | 0x09CD | 0x0A4D | 0x0ACD | 0x0B4D | 0x0BCD | 0x0C4D | 0x0CCD | 0x0D4D | 0x0DCA)
 }
 
 /// Whether `c` is in the general category `Cf` (UCD 14.0.0). This is the narrow set: the callers
@@ -139,7 +154,7 @@ fn in_table(c: char, table: &[(u32, u32)]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{hides_in_text, is_combining_mark, is_format_char, is_hidden, is_invisible, shown_text};
+    use super::{hides_in_text, is_combining_mark, is_format_char, is_hidden, is_invisible, shown_text, unseen};
 
     #[test]
     fn the_invisible_set_is_hidden_and_text_is_not() {
@@ -239,5 +254,30 @@ mod tests {
         assert!(!hides_in_text("a b\tc\nd\u{a0}e"));
         assert_eq!(shown_text("a b\tc\nd"), "a b\tc\nd");
         assert!(!hides_in_text("Hello! 5! = 120 \u{e9} \u{4e2d}\u{6587} \u{1f600}"));
+    }
+
+    /// The review hid a made-up key in an ordinary English question: one of three, or none, after each letter.
+    #[test]
+    fn between_ordinary_letters_none_of_them_is_kept() {
+        for bad in ["b\u{200c}ird", "b\u{200d}ird", "b\u{fe0f}ird", "1\u{fe0f}2", "\u{e9}\u{200d}a", "\u{4e2d}\u{200d}\u{6587}", "\u{645}\u{200d}\u{6cc}", "\u{1f469}\u{200c}\u{1f467}", "a\u{200d}\u{1f467}", "\u{915}\u{200d}\u{937}"] {
+            assert!(hides_in_text(bad), "{bad:?}");
+        }
+        let key: String = "which birds sleep on the water".chars().flat_map(|c| [Some(c), (c != ' ').then_some('\u{200c}')]).flatten().collect();
+        assert_eq!(shown_text(&key), "which birds sleep on the water");
+    }
+
+    #[test]
+    fn what_writing_needs_stays_and_is_counted() {
+        for (ok, count) in [
+            ("1\u{fe0f}\u{20e3}", 1),                                     // a keycap
+            ("\u{915}\u{94d}\u{200d}\u{937}", 1),                         // a half form
+            ("\u{915}\u{94d}\u{200c}\u{937}", 1),                         // a visible virama
+            ("\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}", 1),                  // "Sri" in Sinhala
+            ("\u{1f469}\u{200d}\u{2764}\u{fe0f}\u{200d}\u{1f469}", 3),
+            ("birds on the water", 0),
+        ] {
+            assert_eq!(shown_text(ok), ok);
+            assert_eq!(unseen(ok), count, "{ok:?}");
+        }
     }
 }
