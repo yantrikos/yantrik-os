@@ -70,11 +70,13 @@ impl Gateway {
 
 impl Gateway {
     /// Sit out `d`, a minute's allowance filling ([`crate::fit`]), by the same budget and pad as a
-    /// named wait. `false` when it would pass the budget: nothing is waited.
-    pub(crate) fn sit_out_minute(&self, d: Duration, call: &mut Call) -> bool {
-        if d > BUDGET {
+    /// named wait, `waited` being what this call sat out before. `false` when all of it would pass the
+    /// budget, and nothing is waited; or when the call was stopped.
+    pub(crate) fn sit_out_minute(&self, d: Duration, waited: &mut Duration, call: &mut Call) -> bool {
+        if waited.saturating_add(d) > BUDGET {
             return false;
         }
+        *waited += d + PAD;
         call.waited_ms += (d + PAD).as_millis() as u64;
         tracing::info!(seconds = d.as_secs(), "the call would pass this minute's token allowance; waiting for the window");
         self.upstream.wait(d + PAD);
