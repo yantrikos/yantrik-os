@@ -53,7 +53,8 @@ static SAW_SESSION_PASSWORD: AtomicBool = AtomicBool::new(false);
 
 /// Whether this session started signed in because the person typed their password at the
 /// pre-boot screen (boot_unlock.rs). The password itself never reached this process, so there is
-/// nothing to open or protect the vault with until the screen is next unlocked; but the session
+/// nothing to protect the vault with until the screen is next unlocked, and nothing to open it with
+/// unless the root helper handed over the key the initramfs made from it (`boot_key`); but the session
 /// did not sign in "without a password", and the vault must not say it did.
 static SIGNED_IN_AT_BOOT: AtomicBool = AtomicBool::new(false);
 
@@ -87,7 +88,6 @@ pub use yantrik_companion::tools::vault::LOCKED_ANSWER;
 /// enum that nothing serialises, constructed in exactly two places — the login wiring and the
 /// callback behind the shell's own prompt. `no_published_action_can_carry_a_passphrase` is the
 /// test that keeps it that way.
-#[derive(Debug, Clone)]
 pub enum Op {
     /// Protect the vault with this passphrase, or open it with it.
     Adopt(String),
@@ -97,8 +97,28 @@ pub enum Op {
     Open(String),
     /// Re-wrap: the old passphrase has to open it before the new one replaces the wrapping.
     Rewrap { old: String, new: String },
+    /// Open a protected vault with the key the disk's password made (`boot_key`): what the start does when the root helper handed
+    /// one over. Nothing else; a vault it does not open stays shut.
+    OpenWith(yantrik_boot_key::Key),
+    /// What the screen's unlock and the sign-in do with the account's verified password: `Adopt`, and the second wrapping for the
+    /// key made from it, when there is one and the vault has none that opens (`boot_key::wrap_after`, in a write of its own). Never the card's.
+    AdoptAndWrap(String, Option<yantrik_boot_key::Key>),
     /// Read the state and refresh the cache. Carries no secret.
     Read,
+}
+
+// By hand: the names of the arms and nothing they carry, which is a password or a key.
+impl std::fmt::Debug for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Op::Adopt(_) => "Adopt",
+            Op::Open(_) => "Open",
+            Op::Rewrap { .. } => "Rewrap",
+            Op::OpenWith(_) => "OpenWith",
+            Op::AdoptAndWrap(..) => "AdoptAndWrap",
+            Op::Read => "Read",
+        })
+    }
 }
 
 /// What came back from the worker.
@@ -112,10 +132,17 @@ pub struct Reply {
 
 /// Run one operation against an open connection. Called on the thread that owns it.
 pub fn run(conn: &Connection, op: Op) -> Reply {
+    run_while(conn, op, &screen_locked)
+}
+
+/// [`run`], with the look at the screen's lock given: an operation that does more than one thing looks at it between them.
+pub fn run_while(conn: &Connection, op: Op, locked: &dyn Fn() -> bool) -> Reply {
     let outcome = match op {
         Op::Adopt(passphrase) => Some(adopt(conn, &passphrase)),
         Op::Open(passphrase) => Some(open_only(conn, &passphrase)),
         Op::Rewrap { old, new } => Some(rewrap(conn, &old, &new)),
+        Op::OpenWith(key) => Some(crate::boot_key::open_with(conn, &key)),
+        Op::AdoptAndWrap(password, key) => Some(crate::boot_key::adopt_and_wrap(conn, &password, key.as_ref(), locked)),
         Op::Read => None,
     };
     Reply {
@@ -228,9 +255,9 @@ impl Outcome {
     }
 }
 
-/// Whether the vault is protected, or why that cannot be said. The engine reads "could not look" as "no", and
-/// `set_passphrase` would then wrap a new key in the place of the one everything is sealed with.
-fn protected_for_sure(conn: &Connection) -> Result<bool, Outcome> {
+/// Whether the vault is protected, or why that cannot be said. The engine's `is_protected` reads "could not look" as "yes",
+/// which is a refusal here too but says nothing of why; this says it, in the person's words, before anything is written.
+pub(crate) fn protected_for_sure(conn: &Connection) -> Result<bool, Outcome> {
     use yantrik_companion::tools::vault_key::{kept, Kept};
     match kept(conn) {
         Ok(has) => Ok(matches!(has, Kept::Wrapped)),
