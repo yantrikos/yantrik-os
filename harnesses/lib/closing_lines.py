@@ -11,6 +11,8 @@ import unicodedata
 from datetime import datetime
 from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Tuple
 
+import closing_asked as asked
+
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 MOST_TITLE = 80
@@ -61,11 +63,6 @@ def _saved(body: Mapping[str, Any]) -> bool:
 
 def _new_note(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     return "The note%s is saved." % _quoted(_title(body, args, "title")) if _saved(body) else ""
-
-
-def _append(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
-    title = _title(body, args, "title")
-    return "The text is added to %s." % ("“%s”" % title if title else "the note") if _saved(body) else ""
 
 
 def _event(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
@@ -142,21 +139,20 @@ def _opens(args: Mapping[str, Any], now: datetime) -> bool:
 
 
 class Act(NamedTuple):
+    kind: str       # what a person asks for when they ask for this act and nothing else (`closing_asked`)
     allowed: Callable[[Mapping[str, Any], datetime], bool]
     line: Line
-    sets: str = ""      # what it sets: a later act that sets the same makes the earlier line untrue
 
 
 # Named is what may: by the names the apps publish. Not `files_go` (what is in the folder is often the point).
 ACTS: Dict[Tuple[str, str], Act] = {
-    ("notes", "new_note"): Act(_named, _new_note),
-    ("notes", "append"): Act(_named, _append),
-    ("calendar", "add_event"): Act(_event_ok, _event),
-    ("shell", "open_app"): Act(_opens, _opened),
-    ("shell", "show_to_person"): Act(_opens, _opened),
-    ("shell", "set_volume"): Act(_anyway, _volume, "sound"),
-    ("shell", "set_mute"): Act(_anyway, _mute, "sound"),
-    ("shell", "set_brightness"): Act(_anyway, _brightness, "brightness"),
-    ("shell", "set_dark_style"): Act(_anyway, _flag("dark", "The dark style is on.", "The light style is on."), "style"),
-    ("shell", "set_do_not_disturb"): Act(_anyway, _flag("do_not_disturb", "Do not disturb is on.", "Do not disturb is off."), "do_not_disturb"),
+    ("notes", "new_note"): Act(asked.NOTE, _named, _new_note),
+    ("calendar", "add_event"): Act(asked.EVENT, _event_ok, _event),
+    ("shell", "open_app"): Act(asked.OPEN, _opens, _opened),
+    ("shell", "show_to_person"): Act(asked.OPEN, _opens, _opened),
+    ("shell", "set_volume"): Act(asked.SOUND, _anyway, _volume),
+    ("shell", "set_mute"): Act(asked.SOUND, _anyway, _mute),
+    ("shell", "set_brightness"): Act(asked.BRIGHTNESS, _anyway, _brightness),
+    ("shell", "set_dark_style"): Act(asked.STYLE, _anyway, _flag("dark", "The dark style is on.", "The light style is on.")),
+    ("shell", "set_do_not_disturb"): Act(asked.QUIET, _anyway, _flag("do_not_disturb", "Do not disturb is on.", "Do not disturb is off.")),
 }

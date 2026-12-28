@@ -71,7 +71,7 @@ class Rig(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.mind = yantrik_mind.MindFront(self.config, self.tools, log=self.log.append)
 
-    def ask(self, text="note it", script=(), mind=None):
+    def ask(self, text="make a note called Clouds", script=(), mind=None):
         self.upstream.script = list(script)
         turn, recorder = recording_turn(text)
         (mind or self.mind).answer(turn)
@@ -156,7 +156,7 @@ class TheTurnEndsWithTheAct(Rig):
             self.assertEqual(self.closings()[-1], "closing: goes on (still_to_do)", repr(value))
 
     def test_the_conversation_holds_an_ordinary_finished_turn(self):
-        self.ask(script=[note()], text="note it")
+        self.ask(script=[note()], text="make a note called Clouds")
         self.ask(text="and again", script=["ok"])
         sent = self.upstream.bodies[-1]["messages"]
         self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "tool", "assistant", "user"])
@@ -173,11 +173,11 @@ class TheTurnEndsWithTheAct(Rig):
         self.assertIn("<redacted>", words(rec))
 
     def test_the_event_is_said_from_the_answer(self):
-        _, rec = self.ask(script=[act("calendar", "add_event", {"title": "Dentist", "date": TOMORROW, "time": "15:00"}, "nothing")])
+        _, rec = self.ask("book the dentist for tomorrow at 15:00", [act("calendar", "add_event", {"title": "Dentist", "date": TOMORROW, "time": "15:00"}, "nothing")])
         self.assertEqual(words(rec), "The event “Dentist” is on your calendar for %s at 15:00." % WEEKDAY)
 
     def test_a_listing_and_a_look_at_the_apps_before_it_do_not_stop_it(self):
-        self.ask(script=[("os_apps", {}), ("os_describe", {"app": "calendar"}), act("shell", "set_volume", {"level": 80}, "nothing")])
+        self.ask("set the volume to 80", [("os_apps", {}), ("os_describe", {"app": "calendar"}), act("shell", "set_volume", {"level": 80}, "nothing")])
         self.assertEqual(len(self.upstream.bodies), 3)
         self.assertEqual(self.closings()[-1], "closing: ended (shell.set_volume)")
 
@@ -185,7 +185,7 @@ class TheTurnEndsWithTheAct(Rig):
         """The review's examples: nothing the model writes beside the act reaches the person as the closing."""
         for said_by_the_model in ("Volume is at eighty percent.", "Done, every Tuesday, and I also told Anna.", "I'll add the haircut now.",
                                   "It is in your Work folder and you are free that day."):
-            _, rec = self.ask(script=[act("shell", "set_volume", {"level": 80}, "nothing", then_say=said_by_the_model,
+            _, rec = self.ask("set the volume to 80", [act("shell", "set_volume", {"level": 80}, "nothing", then_say=said_by_the_model,
                                           say=said_by_the_model)])
             self.assertEqual(words(rec), "Volume is at 65 percent.", said_by_the_model)
             self.assertEqual(self.mind.messages[-1], {"role": "assistant", "content": "Volume is at 65 percent."})
@@ -199,7 +199,7 @@ class TheTurnEndsWithTheAct(Rig):
 
 
 class TheTurnGoesOn(Rig):
-    def goes_on(self, script, text="note it", why=None):
+    def goes_on(self, script, text="make a note called Clouds", why=None):
         self.ask(text=text, script=script + ["Last word."])
         if why:
             self.assertEqual(self.closings()[-1], "closing: goes on (%s)" % why)
@@ -248,8 +248,8 @@ class TheTurnGoesOn(Rig):
         self.assertEqual(self.goes_on([note()], text="please write a file called plan.txt with my day in it", why="not_clear"), 2)
 
     def test_the_person_wrote_in_another_language(self):
-        self.assertEqual(self.goes_on([note()], text="Notiz für morgen: Wolken", why="not_english"), 2)
-        self.assertEqual(self.goes_on([note()], text="Add a note: Clouds"), 1 + 2)
+        self.assertEqual(self.goes_on([note()], text="Notiz für morgen: Wolken", why="not_plain"), 2)
+        self.assertEqual(self.goes_on([note()], text="Add a note called Clouds"), 1 + 2)
 
     def test_an_act_whose_line_cannot_be_made(self):
         with open(os.path.join(self.dir, "answers.json"), "w") as f:

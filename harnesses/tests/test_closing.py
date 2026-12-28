@@ -9,7 +9,7 @@ import support  # noqa: F401  (the paths)
 from bridge_answers import told as bridge
 
 import closing
-import closing_wishes
+import closing_asked
 
 NOW = datetime(2026, 12, 28, 10, 0)           # a Monday
 ASKED = ("The person at the machine was asked and allowed this once, just now, for exactly these arguments. The grant is "
@@ -27,7 +27,13 @@ def call(app, action, args, cid="c1", name="os_act"):
     return {"id": cid, "name": name, "arguments": json.dumps({"app": app, "action": action, "args": args})}
 
 
-def run(app, action, args, told, finishes=True, ledger=None, words="note it", **kw):
+PLAIN = {"new_note": "make a note called Clouds", "add_event": "book the dentist for tomorrow at 15:00", "open_app": "open my notes",
+         "show_to_person": "show me my notes", "set_volume": "set the volume to 65", "set_mute": "mute the sound",
+         "set_brightness": "set the brightness to 40", "set_dark_style": "turn on the dark style", "set_do_not_disturb": "turn on do not disturb"}
+
+
+def run(app, action, args, told, finishes=True, ledger=None, words=None, **kw):
+    words = PLAIN.get(action, "make a note called Clouds") if words is None else words
     return closing.close([call(app, action, args)], {"c1": told}, {"c1"} if finishes else set(), ledger or closing.Ledger(),
                          words=words, now=NOW, **kw)
 
@@ -41,8 +47,6 @@ class TheDesktopsLines(unittest.TestCase):
     def test_one_line_for_each_act_from_the_answer(self):
         cases = [
             (("notes", "new_note", {"title": "Clouds"}, NOTE), "The note “Clouds” is saved."),
-            (("notes", "append", {"title": "Clouds", "text": "x"}, bridge("notes", "append", {"filename": "n.md", "title": "Clouds", "saved": True})),
-             "The text is added to “Clouds”."),
             (("calendar", "add_event", CAL_ARGS, CAL), "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00."),
             (("shell", "open_app", {"name": "notes"}, OPENED), "Notes is open."),
             (("shell", "show_to_person", {"name": "notes"}, SHOWN), "Notes is coming up."),
@@ -158,35 +162,21 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE).log(), "closing: ended (notes.new_note)")
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False).log(), "closing: goes on (still_to_do)")
 
-    def test_as_much_is_done_as_the_words_can_hold(self):
-        """The model said "nothing" each time (gpt-oss-20b, 28 December), and a wish was lost."""
-        for words in ("make two notes, one called Rome with three sights and one called Oslo with three sights",
-                      "put yoga on wednesday at 7, dinner on saturday at 19 and a run on sunday at 8",
-                      "make a note called Ideas with five birthday gift ideas and tell me which one you like best",
-                      "book the gym every friday at 7", "make three notes for the trip", "book lunch with Sam for friday, is he free then?",
-                      "write the note then open my calendar"):
-            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
-            self.assertEqual((out.text, out.why), ("", "wishes"), words)
+    def test_the_act_is_the_one_thing_that_was_asked_for(self):
+        for words in ("open my notes", "book the dentist for tomorrow at 15:00", "make the screen dark"):
+            self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words).why, "not_plain", words)
 
-    def test_two_wishes_end_with_the_second_act_and_not_with_the_first(self):
-        words = "put yoga on wednesday at 7 and make the note"
+    def test_an_act_before_it_and_the_model_has_the_last_word(self):
         ledger = closing.Ledger()
-        first = run("calendar", "add_event", CAL_ARGS, CAL, words=words, ledger=ledger)
-        self.assertEqual(first.why, "wishes")
-        second = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words, ledger=ledger)
-        self.assertEqual(second.text, "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00. The note “Clouds” is saved.")
+        ledger.record([call("shell", "set_volume", {"level": 65})])
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "earlier_step")
 
-    def test_a_look_is_not_an_act(self):
+    def test_a_look_before_it_does_not_stop_it(self):
         ledger = closing.Ledger()
-        ledger.record([{"id": "c1", "name": "os_apps", "arguments": "{}"}], {"c1": "notes"}, now=NOW)
-        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, words="make the note and open it", ledger=ledger).why, "wishes")
-
-    def test_what_the_words_can_hold(self):
-        for words, most in (("make a note called Tides", 1), ("book lunch for friday at noon", 1), ("Set the volume to 40.", 1),
-                            ("remind me tomorrow at 8 to water the plants", 1), ("open my calendar!", 1), ("a note, a call and a run", 3),
-                            ("make a note called Tides with three facts about tides", 1), ("Add a note: Clouds", 1), ("a note with milk and bread", 2), ("open notes; then the calendar", 3),
-                            ("book two meetings", None), ("what is on tomorrow", None), ("remind me daily to drink", None), ("", None)):
-            self.assertEqual(closing_wishes.most(words), most, words)
+        ledger.record([{"id": "c1", "name": "os_list", "arguments": "{}"}])
+        for app in ("shell", "notes", "calendar"):
+            ledger.record([{"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": app})}])
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "")
 
     def test_two_calls_in_one_answer(self):
         calls = [call("notes", "new_note", {"title": "Clouds"}, "c1"), call("calendar", "add_event", CAL_ARGS, "c2")]
@@ -200,46 +190,10 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
                               (call("shell", "set_volume", {"level": 5}), bridge("shell", "set_volume", {"volume": 5}, settled=False)),
                               ({"id": "c1", "name": "web_read", "arguments": "{}"}, "A page that says: hello.")):
             ledger = closing.Ledger()
-            ledger.record([earlier], {"c1": told}, refused=earlier["name"] == "os_act" and earlier["arguments"].count("send_mail") > 0)
+            ledger.record([earlier], refused=earlier["name"] == "os_act" and earlier["arguments"].count("send_mail") > 0)
             out = run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger)
             self.assertEqual(out.text, "", earlier)
             self.assertEqual(out.why, "earlier_step")
-
-    def test_what_the_step_before_may_have_been(self):
-        ledger = closing.Ledger()
-        ledger.record([{"id": "c1", "name": "os_list", "arguments": "{}"}], {"c1": "notes\ncalendar"})
-        for app in ("shell", "notes", "calendar"):
-            ledger.record([{"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": app})}], {"c1": "state"})
-        ledger.record([call("calendar", "add_event", CAL_ARGS)], {"c1": CAL}, now=NOW)
-        ledger.record([call("shell", "set_volume", {"level": 65})], {"c1": VOL})
-        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger)
-        self.assertEqual((out.why, out.text), ("", "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00. "
-                                               "Volume is at 65 percent. The note “Clouds” is saved."), "every act is said, not only the last")
-
-    def test_only_the_last_word_is_said_of_a_thing_that_was_set_twice(self):
-        def volume(level, muted=False):
-            return bridge("shell", "set_volume", {"volume": level, "muted": muted})
-        ledger = closing.Ledger()
-        ledger.record([call("shell", "set_volume", {"level": 30})], {"c1": volume(30)}, now=NOW)
-        ledger.record([call("notes", "new_note", {"title": "Clouds"})], {"c1": NOTE}, now=NOW)
-        ledger.record([call("shell", "set_volume", {"level": 40})], {"c1": volume(40)}, now=NOW)
-        self.assertEqual(run("shell", "set_mute", {"muted": True}, bridge("shell", "set_mute", {"volume": 40, "muted": True}), ledger=ledger).text,
-                         "The note “Clouds” is saved. Volume is at 40 percent, and muted.")
-        ledger = closing.Ledger()
-        ledger.record([call("shell", "set_dark_style", {"dark": True})], {"c1": bridge("shell", "set_dark_style", {"dark": True})}, now=NOW)
-        self.assertEqual(run("shell", "set_dark_style", {"dark": False}, bridge("shell", "set_dark_style", {"dark": False}), ledger=ledger).text,
-                         "The light style is on.")
-
-    def test_an_earlier_act_has_to_meet_its_own_condition(self):
-        ledger = closing.Ledger()
-        ledger.record([call("calendar", "add_event", dict(CAL_ARGS, attendees=["a@b.c"]))], {"c1": CAL}, now=NOW)
-        self.assertEqual(run("shell", "set_volume", {"level": 65}, VOL, ledger=ledger).why, "earlier_step")
-
-    def test_after_many_acts_the_model_sums_up(self):
-        ledger = closing.Ledger()
-        for _ in range(closing.MOST_LINES):
-            ledger.record([call("calendar", "add_event", CAL_ARGS)], {"c1": CAL}, now=NOW)
-        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "many_acts")
 
     def test_a_look_at_another_app_or_a_page_is_something_else(self):
         for earlier in ({"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": "email"})},
@@ -247,7 +201,7 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
                         {"id": "c1", "name": "os_screen", "arguments": "{}"},
                         call("shell", "files_go", {"path": "~"}), call("email", "send_mail", {"to": "a"})):
             ledger = closing.Ledger()
-            ledger.record([earlier], {"c1": NOTE})
+            ledger.record([earlier])
             self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "earlier_step", earlier)
 
     def test_the_loop_has_nothing_pending(self):
@@ -256,7 +210,7 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
 
     def test_the_act_is_on_the_list(self):
         for app, action, args in (("shell", "files_go", {"path": "~"}), ("email", "send_mail", {"to": "a"}), ("notes", "read_notes", {}),
-                                  ("notes", "append", {"text": "no title"}), ("calendar", "add_event", dict(CAL_ARGS, attendees=["a@b.c"])),
+                                  ("notes", "append", {"title": "Clouds", "text": "x"}), ("calendar", "add_event", dict(CAL_ARGS, attendees=["a@b.c"])),
                                   ("calendar", "add_event", dict(CAL_ARGS, date="2026-12-01"))):
             out = run(app, action, args, NOTE)
             self.assertEqual((out.text, out.why), ("", "not_listed"), (app, action))
@@ -269,15 +223,53 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
     def test_the_person_was_not_asked(self):
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, ASKED + NOTE).why, "asked")
 
-    def test_their_words_are_english(self):
-        for words, ends in (("Add a note: Clouds", True), ("it’s “Clouds” — please 👍 note it", True), ("note “Café” please", False),
-                            ("Notiz für mich", False), ("Заметка", False), ("नोट", False), ("Straße", False),
-                            ("mach das licht aus", False), ("open de agenda", False), ("apri il calendario", False), ("note it", True),
-                            ("ajoute une note sur les nuages avec trois faits", False), ("Meeting morgen um zehn", False),
-                            ("Lunch mit Tom morgen", False), ("open my calendar", True),
-                            ("book the dentist for friday at 3pm", True), ("reserva una mesa para dos el viernes", False)):
+
+
+class WhatWasAskedFor(unittest.TestCase):
+    """`closing_asked`: what is plain is named; everything else goes the way it always went."""
+
+    def test_one_plain_thing(self):
+        for kind, asked in {
+            "note": ("make a note called Tides with three facts about tides", "write a note about the lakes of Finland", "Add a quick note to buy milk",
+                     "please make a note called Clouds", "Can you write a note about lakes?", "take a note"),
+            "event": ("book lunch with Sam for friday at noon", "book the dentist for friday at 3pm", "schedule a call with Omar tomorrow at 9",
+                      "put yoga on wednesday at 7:30", "add an event dentist on 4 January at 15:00", "add the party to my calendar for saturday"),
+            "open": ("open my calendar", "Show me the notes.", "launch the browser", "open system monitor"),
+            "sound": ("set the volume to 40", "turn the volume down", "mute the sound", "mute", "turn the sound off please"),
+            "brightness": ("set the brightness to 60%", "make the screen brighter"),
+            "style": ("turn on dark mode", "make the screen dark", "switch to the light theme"),
+            "quiet": ("turn on do not disturb",),
+        }.items():
+            for words in asked:
+                self.assertEqual(closing_asked.one_plain_thing(words), kind, words)
+
+    def test_more_than_one_thing_or_not_plain_enough(self):
+        for words in (
+            # lost on a test desktop (gpt-oss-20b, 28 December)
+            "make two notes, one called Rome with three sights and one called Oslo with three sights",
+            "put yoga on wednesday at 7, dinner on saturday at 19 and a run on sunday at 8",
+            "make a note called Ideas with five birthday gift ideas and tell me which one you like best",
+            # found by the review
+            "write a note called Milk and put lunch on the calendar", "dentist on Monday at 9 lunch with Tom on Tuesday at 12",
+            "book the dentist on Monday at 9 lunch with Tom on Tuesday at 12", "book gym on Mondays", "book gym Monday Wednesday Friday",
+            "book a run everyday at 7", "book a call twice tomorrow", "make a note called A with the dark style on", "make a note called A along with the note B",
+            "book lunch friday in addition to the call", "make a note A a reminder on Friday to buy one", "open my notes to add milk",
+            "book the room friday at 9 until noon", "book a call friday at 9 for an hour", "make a note called A \u2013 open my calendar",
+            "make a note called A (open my calendar)", "make a note called A - book lunch friday",
+            # others
+            "open notes calendar", "open my mail then the calendar", "set the volume to 40 the brightness to 20", "make the screen dark turn the volume down",
+            "make three notes", "book lunch", "book lunch with Sam", "put milk on the list", "add milk to the shopping note", "write a letter to Sam",
+            "book lunch friday, is he free then?", "what is on tomorrow", "remind me daily to drink", "make a note. Open it.", "make a note called A\nbook lunch friday",
+            "book lunch friday at noon dinner at 7pm", "make a note " + "x" * 200, "", " ", "?",
+            # other languages
+            "Notiz f\u00fcr morgen", "mach das licht aus", "ajoute une note sur les lacs", "abre el calendario", "\u0417\u0430\u043c\u0435\u0442\u043a\u0430", "Lunch mit Tom morgen",
+        ):
+            self.assertEqual(closing_asked.one_plain_thing(words), "", words)
+
+    def test_the_turn_goes_on_for_all_of_that(self):
+        for words in ("make two notes", "write a note then open my calendar", "Notiz \u00fcber Wolken", ""):
             out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
-            self.assertEqual(out.why, "" if ends else "not_english", words)
+            self.assertEqual((out.text, out.why), ("", "not_plain"), words)
 
 
 if __name__ == "__main__":

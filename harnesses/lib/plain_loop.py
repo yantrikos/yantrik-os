@@ -884,7 +884,8 @@ class PlainLoop(Handler):
                 try:
                     return self._stream_until_it_fits(turn, schemas, tool_choice)
                 except Unreadable as bad:
-                    self.log("the provider would not take the model's call: %s" % bad)
+                    self.log("the provider would not take the model's call; asked again" if again else
+                             "the provider would not take the model's call")        # never its words: they can hold the call
                     if turn.cancelled.is_set():
                         return "", []
                     if not again or bad.said.strip():       # words that were shown are not shown twice
