@@ -25,6 +25,15 @@ export global PickerState {
     in-out property <bool> drop-hover;
 
     callback choose-mind(string);
+    in-out property <string> pick-notice;
+    in-out property <bool> legacy;
+    in-out property <int> show-question-id;
+    in-out property <int> focus-after-pick;
+    in-out property <string> pick-title;
+    in-out property <string> pick-words;
+    in-out property <string> pick-ticket;
+    in-out property <string> now-playing;
+    callback answer-pick(string, bool) -> bool;
     callback choose-model(string);
     callback choose-effort(string);
     callback search(string);
@@ -44,6 +53,11 @@ export component BoundPicker inherits ModelPicker {
     mind-id: PickerState.mind-id;
     model-brand: PickerState.model-brand;
     models: PickerState.models;
+    pick-title: PickerState.pick-title;
+    pick-words: PickerState.pick-words;
+    pick-ticket: PickerState.pick-ticket;
+    now-playing: PickerState.now-playing;
+    answer-pick(ticket, yes) => { return PickerState.answer-pick(ticket, yes); }
     model-label: PickerState.model-label;
     model-enabled: PickerState.model-enabled;
     efforts: PickerState.efforts;

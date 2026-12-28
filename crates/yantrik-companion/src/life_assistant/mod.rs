@@ -443,7 +443,7 @@ impl Tool for RecallPreferencesTool {
 // ── Registration ────────────────────────────────────────────────────────────
 
 /// Register all life assistant tools with the tool registry.
-pub fn register(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
+pub fn register(reg: &mut ToolRegistry, ollama_base: &yantrik_companion_core::tools::ToolServer, model: &str) {
     reg.register(Box::new(LifeSearchTool));
     reg.register(Box::new(RecallPreferencesTool));
     orchestrator::register(reg, ollama_base, model);

@@ -157,6 +157,7 @@ pub(crate) fn model_line(mind: &str, name: &str, announced: Option<&str>) -> Opt
     if !crate::provider_handoff::uses_gateway(&home, mind) {
         return None;
     }
+    if crate::forward_question::pending(mind) { return Some(format!("{name} \u{b7} Yantrik asks you first")); }
     Some(match answering(mind) {
         Ok(answer) => detail_with_model(announced, name, Some(&answer.model)),
         Err(_) => format!("{} \u{b7} {REFUSED}", detail_with_model(announced, name, None)),

@@ -21,6 +21,7 @@ use crate::wire::settings::ProviderStore;
 
 /// After anything that changes what is shared. One function, called from every place.
 pub fn sharing_changed(bridge: Arc<CompanionBridge>) {
+    crate::wire::harness_provider::protect_assignments();
     prune_to_shared();
     crate::picker::keep_probes_of(&super::accounts().into_iter().map(|a| a.id).collect::<Vec<_>>());
     companion_off_a_removed_provider(&bridge, &home());

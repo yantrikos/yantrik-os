@@ -27,6 +27,10 @@ pub(crate) struct ListedModel {
     pub name: String,
     /// Size on disk, from Ollama's native list. 0 when unknown.
     pub size_bytes: u64,
+    /// Ollama aliases can hide the cloud suffix. Keep only the fact, never the remote URL.
+    pub remote: bool,
+    /// Only the native listing can establish that an alias is local.
+    pub native: bool,
 }
 
 /// Why no list came back, in words a person can act on.
@@ -73,6 +77,15 @@ pub(crate) fn list_models(
     api_key: Option<&str>,
     auth_type: &str,
 ) -> Result<Vec<ListedModel>, ListError> {
+    list_for("", base_url, api_key, auth_type)
+}
+
+pub(crate) fn list_for(kind: &str, base_url: &str, api_key: Option<&str>, auth_type: &str) -> Result<Vec<ListedModel>, ListError> {
+    list_with_source(kind, base_url, api_key, auth_type).map(|(models, _)| models)
+}
+
+/// Even an empty native catalogue identifies the server.
+pub(crate) fn list_with_source(kind: &str, base_url: &str, api_key: Option<&str>, auth_type: &str) -> Result<(Vec<ListedModel>, bool), ListError> {
     let base = listing_base(base_url);
     let host = host_of(&base);
     if host.is_empty() && !crate::runs_on::identity::host(&base).is_empty() {
@@ -86,7 +99,12 @@ pub(crate) fn list_models(
         .timeout(TOTAL_TIMEOUT)
         .build();
 
-    let paths = candidate_paths(&base);
+    let mut paths = candidate_paths(&base);
+    if kind.eq_ignore_ascii_case("ollama") {
+        let tags = format!("{}/api/tags", base.strip_suffix("/v1").unwrap_or(&base));
+        paths.retain(|p| p != &tags);
+        paths.insert(0, tags);
+    }
     let mut last = ListError::NoModelList;
     for url in &paths {
         let mut request = agent.get(url);
@@ -101,9 +119,13 @@ pub(crate) fn list_models(
         match request.call() {
             Ok(response) => {
                 let body = response.into_string().map_err(|_| ListError::NotAList)?;
-                let models = parse_models(&body)?;
+                let (mut models, shape) = parse_with_source(&body)?;
+                // An OpenAI-compatible path cannot certify a local alias, even
+                // when the body happens to look like the native response.
+                let native = shape && url.ends_with("/api/tags");
+                for model in &mut models { model.native = native; }
                 tracing::info!(host = %host, count = models.len(), "Provider listed its models");
-                return Ok(models);
+                return Ok((models, native));
             }
             // Only a missing path is worth another try; everything else is the answer.
             Err(ureq::Error::Status(404, _)) => last = ListError::NoModelList,
@@ -138,7 +160,12 @@ pub(crate) fn pick_model<'a>(models: &'a [ListedModel], preferred: &[&str]) -> O
 /// OpenAI `{"data":[{"id"}]}`, Anthropic `{"data":[{"id","display_name"}]}`,
 /// Ollama `{"models":[{"name","size"}]}`, and the bare array some
 /// OpenAI-compatible servers return.
+#[cfg(test)]
 pub(crate) fn parse_models(body: &str) -> Result<Vec<ListedModel>, ListError> {
+    parse_with_source(body).map(|(models, _)| models)
+}
+
+fn parse_with_source(body: &str) -> Result<(Vec<ListedModel>, bool), ListError> {
     let json: serde_json::Value = serde_json::from_str(body).map_err(|_| ListError::NotAList)?;
     let (items, ollama) = if let Some(a) = json.get("models").and_then(|v| v.as_array()) {
         (a, true)
@@ -171,9 +198,11 @@ pub(crate) fn parse_models(body: &str) -> Result<Vec<ListedModel>, ListError> {
             .map(str::to_string)
             .unwrap_or_else(|| id.clone());
         let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-        models.push(ListedModel { id, name, size_bytes });
+        let remote = ["remote_host", "remote_model"].iter()
+            .any(|key| item[*key].as_str().is_some_and(|s| !s.trim().is_empty()));
+        models.push(ListedModel { id, name, size_bytes, remote, native: ollama });
     }
-    Ok(models)
+    Ok((models, ollama))
 }
 
 /// What a test request with the key found.
@@ -309,6 +338,10 @@ fn listing_base(base_url: &str) -> String {
 /// Where to look. An OpenAI-compatible base lists at `/models`. A bare local
 /// address (`http://host:11434`) is Ollama-style first, then OpenAI-style.
 fn candidate_paths(base: &str) -> Vec<String> {
+    // Ollama's OpenAI-compatible list omits the origin of copied models.
+    if let Some(native) = base.strip_suffix(":11434/v1") {
+        return vec![format!("{native}:11434/api/tags"), format!("{base}/models")];
+    }
     let after_scheme = base.split_once("://").map_or(base, |(_, rest)| rest);
     let has_path = after_scheme.contains('/');
     if !has_path && base.starts_with("http://") {
@@ -657,6 +690,23 @@ mod tests {
     fn a_missing_list_says_check_the_url() {
         let (base, _sent) = serve(vec![(404, "{}")]);
         assert_eq!(list_models(&format!("{base}/v1"), None, "none"), Err(ListError::NoModelList));
+    }
+
+    #[test]
+    fn ask_once_ollama_compatibility_urls_keep_the_origin() {
+        assert_eq!(candidate_paths("http://localhost:11434/v1"), ["http://localhost:11434/api/tags", "http://localhost:11434/v1/models"]);
+    }
+
+    #[test]
+    fn origin_review_only_the_native_path_can_confirm_a_local_alias() {
+        let (base, sent) = serve(vec![(404, "{}"), (200, r#"{"models":[{"name":"alias"}]}"#)]);
+        let (models, native) = list_with_source("ollama", &format!("{base}/v1"), None, "none").unwrap();
+        assert!(sent.recv().unwrap().starts_with("GET /api/tags "));
+        assert!(sent.recv().unwrap().starts_with("GET /v1/models "));
+        assert!(!native && !models[0].native);
+        let (base, _sent) = serve(vec![(200, r#"{"models":[]}"#)]);
+        let (models, native) = list_with_source("custom", &base, None, "none").unwrap();
+        assert!(native && models.is_empty());
     }
 
     #[test]

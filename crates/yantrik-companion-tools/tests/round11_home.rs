@@ -266,7 +266,7 @@ fn the_picture_a_screenshot_saves_is_read_by_no_tool() {
     put(&shot, FAKE);
     let mut reg = yantrik_companion_core::tools::ToolRegistry::new();
     yantrik_companion_tools::register_all(&mut reg);
-    yantrik_companion_tools::vision::register(&mut reg, "http://127.0.0.1:1", "none");
+    yantrik_companion_tools::vision::register(&mut reg, &Default::default(), "none");
     let db = yantrikdb_core::YantrikDB::new(":memory:", 384).expect("an in-memory database");
     let ctx = ToolContext { db: &db, max_permission: PermissionLevel::Dangerous, registry_metadata: None, task_manager: None, incognito: true, agent_spawner: None };
     for (tool, args) in [("describe_image", serde_json::json!({"path": shot.to_string_lossy()})), ("read_file", serde_json::json!({"path": shot.to_string_lossy()})), ("read_file", serde_json::json!({"path": "~/Pictures/Screenshots/shot-1.png"}))] {

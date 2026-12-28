@@ -201,6 +201,7 @@ fn dispatch(
     typed: bool,
 ) {
     let words = (!shown).then_some(text);
+    if typed { supersede(ui_weak); }
     // A person just said something — to whichever mind. The Synthesis Gate, which decides
     // whether the built-in companion may speak unprompted, used to read a timestamp bumped only
     // inside the companion's own message arm, so a conversation with a harness mind looked like
@@ -263,17 +264,19 @@ fn hand_over(
     shown: bool,
     typed: bool,
 ) {
-    let words = (!shown).then_some(text);
-    let Some(host) = super::harness::host() else {
-        // No host yet (very early boot). The builtin is the only thing that could answer.
-        builtin_turn(ui_weak, bridge, text, None, streams, shown, typed);
+    // Words that were on their way when the change of a model began (the direct lane's, a card's yes) wait for its end too.
+    if crate::picker::choose::changing() && !text.trim_start().starts_with('/') {
+        let (weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        crate::picker::choose::wait_out(ui_weak, text, shown, typed, move || hand_over(&weak, &bridge, &words, &streams, shown, typed));
         return;
-    };
+    }
+    let words = (!shown).then_some(text);
+    let host = super::harness::host();
+    let active = host.map(|h| h.active_id()).unwrap_or_else(|| super::harness::BUILTIN_ID.to_string());
 
     // The conversation, handed over when the answering mind has changed since the last word
     // (#245): the new mind is told what was said and what the last one is still doing, in front
     // of the person's words, so the switch is seamless. The person's bubble shows what they typed.
-    let active = host.active_id();
     let handover = (!text.trim_start().starts_with('/'))
         .then(|| crate::agents::store().read(|s| crate::agents::handover::for_turn(s, &active, crate::agents::model::now())))
         .flatten();
@@ -282,33 +285,43 @@ fn hand_over(
     // one; the desktop says so under the person's own words, with the way out as the reply's
     // link (`private_mode::LEAVE_LINK`).
     if crate::private_mode::is_on() {
-        let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
+        let mind = host.and_then(|h| h.list().into_iter().find(|e| e.id == active)).map(|e| e.name).unwrap_or_else(|| active.clone());
         streaming::offer(ui_weak, words, &crate::private_mode::lens_offer(&mind), crate::private_mode::LEAVE_LINK);
         return;
     }
 
     // The keys are locked (every start of an encrypted machine, until the first unlock): nothing is sent yet. The person's words
     // stand, the vault's card is up, and they go out by themselves once it is open (`held_question`).
-    if crate::held_question::must_wait(&active) {
-        // Words a program sent through the shell's `send_message`: no program brings up a password card, or has words held for it.
-        if !typed {
-            streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_FOR_A_PROGRAM);
+    if !text.trim_start().starts_with('/') {
+        if crate::held_question::must_wait(&active) {
+            // Words a program sent through the shell's `send_message`: no program brings up a password card, or has words held for it.
+            if !typed {
+                streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_FOR_A_PROGRAM);
+                return;
+            }
+            if crate::held_question::let_go() {
+                streaming::say(ui_weak, None, "desktop", crate::held_question::EARLIER_NOT_SENT);
+            }
+            streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_LINE);
+            if let Some(ui) = ui_weak.upgrade() {
+                super::vault::ask_the_person(&ui);
+            }
+            let (ui_weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+            crate::held_question::hold(text, &super::settings::chosen_mind(), move |instead| match instead {
+                None => hand_over(&ui_weak, &bridge, &words, &streams, true, typed),
+                Some(line) => streaming::say(&ui_weak, None, "desktop", line),
+            });
             return;
         }
-        if crate::held_question::let_go() {
-            streaming::say(ui_weak, None, "desktop", crate::held_question::EARLIER_NOT_SENT);
-        }
-        streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_LINE);
-        if let Some(ui) = ui_weak.upgrade() {
-            super::vault::ask_the_person(&ui);
-        }
-        let (ui_weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
-        crate::held_question::hold(text, &super::settings::chosen_mind(), move |instead| match instead {
-            None => hand_over(&ui_weak, &bridge, &words, &streams, true, typed),
-            Some(line) => streaming::say(&ui_weak, None, "desktop", line),
-        });
-        return;
+        if crate::forward_question::before_send(&active, ui_weak, bridge, text, shown, typed, {
+            let (weak, bridge, streams, text) = (ui_weak.clone(), bridge.clone(), streams.clone(), text.to_string());
+            move || hand_over(&weak, &bridge, &text, &streams, true, typed)
+        }) { return; }
     }
+    let Some(host) = host else {
+        builtin_turn(ui_weak, bridge, text, None, streams, shown, typed);
+        return;
+    };
 
     // The builtin keeps its own path: it carries tool calls, the __REPLACE__ convention and the
     // job board, none of which the harness protocol has or needs.
@@ -472,8 +485,16 @@ fn hand_over(
 /// A command is always sent at once; one that ends the run closes its waiting question with the
 /// person's reason, before the run's end would close it as merely "stopped asking".
 fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str, streams: &streaming::Streams) {
+    // A queued turn and a reply to an agent question also supersede a held message.
+    if crate::turn_source::typed() { supersede(ui_weak); }
     let composer = super::lens_queue::Composer::active();
-    match composer.enter(text) {
+    let entered = composer.enter(text);
+    // While the mind's model changes a message waits. A typed stop and an answer to an open question are no messages and go at once.
+    if crate::picker::choose::changing() && super::lens_queue::waits_for_the_change(&entered, composer.agent.is_some(), text) {
+        if let Some(ui) = ui_weak.upgrade() { super::lens_queue::hold(&ui, text, &composer); }
+        return;
+    }
+    match entered {
         super::lens_queue::Enter::Send => {
             if let (Some(why), Some(agent)) = (super::lens_queue::closes_questions(text), composer.agent.as_ref()) {
                 super::lens_queue::close_questions(agent, why);
@@ -560,10 +581,18 @@ pub fn resume_in_lens(
     streaming::stream_answer(ui_weak.clone(), rx, streams);
 }
 
+fn supersede(ui_weak: &slint::Weak<App>) {
+    if crate::held_question::let_go() {
+        if let Some(ui) = ui_weak.upgrade() { crate::forward_question::clear(&ui); }
+        streaming::say(ui_weak, None, "desktop", crate::held_question::EARLIER_NOT_SENT);
+    }
+}
+
 /// Wire on_send_message and on_lens_submit callbacks.
 pub fn wire(ui: &App, ctx: &AppContext) {
     // The "Undo" under a plain command's line (#1931).
     crate::say_lane::wire(ui);
+    crate::forward_question::wire(ui, &ctx.bridge);
     wire_send_message(ui, ctx);
     wire_lens_submit(ui, ctx);
     wire_new_chat(ui, ctx);
@@ -658,7 +687,9 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         }
         // A message queued for the old conversation goes with it, unsent, and so does one that waits for the vault.
         super::lens_queue::cancel(&ui);
-        if crate::held_question::let_go() {
+        crate::forward_question::clear(&ui);
+        let unsent = crate::held_question::let_go();
+        if unsent {
             crate::vault_unlock::dismiss();
             super::vault::render(&ui);
         }
@@ -668,6 +699,7 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
             // away from cannot write into the bubbles that take its row next.
             streaming::clear(model);
         }
+        if unsent { streaming::say(&ui.as_weak(), None, "desktop", "Your previous message was not sent."); }
         // Stay in the conversation: an empty one says what a desk is and offers three ways to
         // begin, which the search row it used to fall back to did not.
         ui.set_lens_chat_mode(true);
@@ -1002,7 +1034,7 @@ mod tests {
             .map(|f| f.strip_prefix(&src).unwrap().to_string_lossy().into_owned())
             .collect();
         users.sort();
-        assert_eq!(users, ["control.rs", "streaming.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
+        assert_eq!(users, ["control.rs", "forward_question.rs", "streaming.rs", "wire/for_you.rs", "wire/minds_panel.rs"], "a new road that fills the Lens is a road for this test too");
         // `streaming.rs` only ever empties it, once the words stand in the chat.
         let streaming = production(&src.join("streaming.rs"));
         assert_eq!(streaming.matches("set_lens_input_text(").count(), 1);

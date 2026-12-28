@@ -83,7 +83,7 @@ pub fn note(base_url: &str) -> String {
 }
 
 /// The account made from saved entry `entry_id`, as the list will name it.
-fn account_of(saved: &[ProviderStoreEntry], entry_id: &str) -> Option<Account> {
+pub(crate) fn account_of(saved: &[ProviderStoreEntry], entry_id: &str) -> Option<Account> {
     accounts(saved, &[], &BTreeSet::new(), &BTreeSet::new()).into_iter().find(|a| a.entry.as_deref() == Some(entry_id))
 }
 

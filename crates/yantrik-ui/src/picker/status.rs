@@ -213,6 +213,7 @@ fn failed_with(c: &Call, words: &str) -> Option<Status> {
         "tier_off" => Some(Status::new("not-allowed", SWITCHED_OFF, Fix::TurnOn)),
         "key_missing" | "vault_locked" | "upstream_401" | "upstream_403" => Some(Status::new("key-missing", "key missing", Fix::AddKey)),
         "private_context_not_shared" | "private_context_not_allowed" => Some(not_shared()),
+        "not_asked_yet" => Some(asks_first()),
         "account_not_found" | "model_not_found" => Some(Status::new("not-set-up", "not set up · that account is gone", Fix::AddKey)),
         "private_mode" => Some(private_mode()),
         _ if c.status >= 500 || c.outcome == "unreachable" => Some(Status::new("unreachable", "unreachable", Fix::Retry)),
@@ -224,6 +225,7 @@ fn failed_with(c: &Call, words: &str) -> Option<Status> {
 fn refused(refusal: Option<&Refusal>) -> Status {
     match refusal.map(|r| (r.code, r.message.as_str())) {
         Some(("private_context_not_shared" | "private_context_not_allowed", _)) => not_shared(),
+        Some(("not_asked_yet", _)) => asks_first(),
         Some(("private_mode", _)) => private_mode(),
         Some(("account_not_found", _)) => Status::new("not-set-up", "not set up · that account is gone", Fix::AddKey),
         Some(("pick_gone", sentence)) => Status::new("pick-gone", sentence, Fix::PickAgain),
@@ -238,6 +240,10 @@ fn refused(refusal: Option<&Refusal>) -> Status {
 
 fn not_shared() -> Status {
     Status::new("not-allowed", "not shared · set up a private lane or allow sharing", Fix::Allow)
+}
+
+pub(super) fn asks_first() -> Status {
+    Status::new("asks-first", "asks you first · this model runs elsewhere", Fix::None)
 }
 
 fn private_mode() -> Status {

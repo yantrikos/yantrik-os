@@ -37,6 +37,12 @@ impl Default for PersonalityConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LLMConfig {
+    /// Runtime fact from the desktop catalogue, never a setting in config.yaml.
+    #[serde(skip)]
+    pub forwards: bool,
+    /// Installed by the desktop, never accepted from a model or a settings file.
+    #[serde(skip)]
+    pub tool_model_check: Option<crate::tools::ModelCheck>,
     /// LLM backend / provider name.
     ///
     /// In-process backends:
@@ -246,6 +252,8 @@ fn default_max_context_tokens() -> usize {
 impl Default for LLMConfig {
     fn default() -> Self {
         Self {
+            forwards: false,
+            tool_model_check: None,
             backend: default_backend(),
             api_base_url: None,
             api_model: None,

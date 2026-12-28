@@ -346,6 +346,7 @@ impl CheckState {
             CheckState::NotChecked => "Not checked yet".into(),
             CheckState::Checking(at) => format!("Checking (started {at})"),
             CheckState::Done(Proof::Passed { .. }) => "Passed".into(),
+            CheckState::Done(Proof::Attention { reason, .. }) if reason == crate::forward_question::FIRST => reason.clone(),
             CheckState::Done(Proof::Attention { reason, .. }) => format!("Needs attention: {reason}"),
         }
     }
@@ -388,6 +389,7 @@ impl MindRows {
             CheckState::Done(Proof::Attention { reason, .. }) => Some(reason.clone()),
             _ => None,
         }) {
+            if r == crate::forward_question::FIRST { return r; }
             return format!("Needs attention: {r}");
         }
         if self.checks.iter().any(|(_, s)| matches!(s, CheckState::Checking(_))) {
@@ -653,6 +655,8 @@ static BRIDGE: std::sync::OnceLock<Arc<crate::bridge::CompanionBridge>> = std::s
 /// The account being connected, key and all, between "Connect account" and the person choosing
 /// its model. In memory only: nothing is saved until the chosen model has answered.
 static PENDING: Mutex<Option<ProviderStoreEntry>> = Mutex::new(None);
+mod sharing;
+
 static ATTEMPTS: Attempts = Attempts(std::sync::atomic::AtomicU64::new(0));
 // Keep slow catalogue rebuilds off the UI thread, and serialize the writes of successive picks.
 static SAVING: Mutex<Option<String>> = Mutex::new(None);
@@ -677,7 +681,18 @@ impl Saving {
         }
         if !ATTEMPTS.current(attempt) { return None; }
         *saving = Some(name.into());
-        say("Saving your choice…".into());
+        // The chosen model has answered. Sharing can be read and edited while
+        // the catalogue is rebuilt. The bundled model goes straight to checks
+        // (or installer handover), which really do need the result.
+        let _ = crate::timer_census::upgrade(weak, concat!(file!(), ":", line!()), move |ui| {
+            if !ATTEMPTS.current(attempt) { return; }
+            ui.set_fr_connect_words("Saving your choice…".into());
+            if ui.get_fr_step() == 2 && !ui.get_fr_connect_mode().is_empty()
+                && ui.get_fr_connect_mode() != "this-computer"
+            {
+                ui.set_fr_step(3);
+            }
+        });
         Some(Self)
     }
 }
@@ -705,6 +720,7 @@ impl Attempts {
 fn reset_connection(ui: &App) -> u64 {
     let attempt = ATTEMPTS.next();
     *lock(&PENDING) = None;
+    sharing::reset(ui);
     ui.set_fr_connect_status("".into());
     ui.set_fr_connect_words("".into());
     ui.set_fr_room_note("".into());
@@ -752,7 +768,7 @@ fn list_choices(entry: &ProviderStoreEntry, attempt: u64) -> Result<Vec<ModelCho
         None
     } else {
         let key = entry.resolve_key().map_err(|why| why.to_use(&entry.name))?;
-        Some(crate::wire::provider_models::list_models(&entry.base_url, key.as_deref(), &entry.auth_type))
+        Some(crate::wire::provider_models::list_for(&entry.provider_type, &entry.base_url, key.as_deref(), &entry.auth_type))
     };
     let mut choices = model_choices(&account, listed)?;
     // A newly typed key has no known plan. Check just the recommendation using
@@ -776,7 +792,9 @@ fn adopt(entry: &ProviderStoreEntry) -> Result<(), String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/root"));
     if !crate::provider_handoff::companion::companion_on_gateway(&home) {
         if let Some(bridge) = BRIDGE.get() {
-            crate::wire::provider_panel::reload_primary(bridge, entry);
+            // A renamed model may only be recognisable after the catalogue refresh.
+            // The proof was a one-token check without anyone's private context.
+            bridge.stop_llm();
         }
     }
     Ok(())
@@ -805,6 +823,10 @@ fn saved_account(accounts: &[crate::ai_accounts::account::Account], entry_id: &s
 fn make_the_pick(entry: &ProviderStoreEntry, minute: Option<u64>) -> Result<&'static str, String> {
     if let Some(bridge) = BRIDGE.get() {
         crate::ai_accounts::refresh_now(bridge);
+        if !crate::provider_handoff::companion::companion_on_gateway(&crate::wire::harness_provider::home_dir())
+            && crate::direct::destination().is_none() {
+            crate::wire::provider_panel::reload_primary(bridge, entry);
+        }
     }
     let account = saved_account(&crate::ai_accounts::accounts(), &entry.id).ok_or("the account is not listed yet")?;
     if let Some(limit) = minute {
@@ -1200,7 +1222,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 update_saved(&saved, |s| s.sharing = mode.to_string());
                 return;
             };
-            match apply_sharing(sharing) {
+            match sharing::save(sharing) {
                 Ok(()) => {
                     update_saved(&saved, |s| s.sharing = mode.to_string());
                     // The Mind's setup began at the model step, before this was asked: until now
@@ -1209,13 +1231,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "first run: the sharing choice was not saved");
-                    let words = if sharing == Sharing::PrivateLane {
-                        // apply_sharing turned sharing off before the lane refused: record what is true.
-                        update_saved(&saved, |s| s.sharing = "off".into());
-                        format!("Needs attention: personal things are not shared, and not kept on this computer either: {e}. You can choose again in Settings → AI accounts.")
-                    } else {
-                        format!("Needs attention: the sharing choice was not saved ({e})")
-                    };
+                    let words = format!("Your choice could not be saved ({e}). Please try again.");
                     if let Some(ui) = weak.upgrade() {
                         ui.set_fr_sharing_words(words.into());
                     }
@@ -1262,8 +1278,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             ui.set_fr_chat(1);
             ui.set_fr_chat_outcome("".into());
             ui.set_fr_chat_failure("".into());
-            lock(&OFFERS_SAID).clear();
-            show_offers_left(&ui);
             hand_over_to_chat(&ui);
             tracing::info!("first run: done, chat opened for the first success");
         }
@@ -1322,6 +1336,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn show_choices(ui: &App, models: Vec<ModelChoice>) {
+    sharing::listed(&models);
     let (known, more): (Vec<_>, Vec<_>) = models.into_iter().partition(|m| m.known);
     let to_rows = |rows: Vec<ModelChoice>| model_of(rows.into_iter().map(|m| FirstRunModel {
         id: m.id.into(), name: m.name.into()
@@ -1385,6 +1400,7 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
 /// a pick that did not take is said, with Try again.
 fn prove_and_pick(ui: &App) {
     let Some(entry) = lock(&PENDING).clone() else { return };
+    sharing::prepare(ui, &entry);
     let attempt = ATTEMPTS.next();
     let model = display_model(ui, &entry.model);
     let name = ui.get_fr_chosen_name().to_string();
@@ -1547,19 +1563,6 @@ pub fn first_chat_asked(weak: &slint::Weak<App>, text: &str) {
     *lock(&FIRST_QUESTION) = text.to_string();
     ui.set_fr_chat_outcome("".into());
     ui.set_fr_chat_failure("".into());
-    // One of the first tasks said: the others stay there to press (#1989).
-    lock(&OFFERS_SAID).push(text.to_string());
-    show_offers_left(&ui);
-}
-
-/// What the person has said since the first run's chat opened, for which first tasks are left to offer.
-static OFFERS_SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// The first tasks not yet done, on the chat (`yantrik_say::offers::left`, tested in the crate).
-fn show_offers_left(ui: &App) {
-    let said = lock(&OFFERS_SAID).clone();
-    let left: Vec<SharedString> = yantrik_say::offers::left(&crate::lens::FIRST_TASKS, &said).into_iter().map(SharedString::from).collect();
-    ui.set_fr_offers_left(ModelRc::new(VecModel::from(left)));
 }
 
 /// A chat turn ended: `Ok` only for a model's words. While the first run's chat is open, this
@@ -2007,7 +2010,7 @@ mod tests {
     }
 
     fn listed(ids: &[&str]) -> Vec<crate::wire::provider_models::ListedModel> {
-        ids.iter().map(|id| crate::wire::provider_models::ListedModel { id: id.to_string(), name: id.to_string(), size_bytes: 0 }).collect()
+        ids.iter().map(|id| crate::wire::provider_models::ListedModel { id: id.to_string(), name: id.to_string(), size_bytes: 0, remote: false, native: false }).collect()
     }
 
     #[test]

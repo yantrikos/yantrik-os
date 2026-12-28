@@ -25,6 +25,7 @@
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { ChatPill } from "chat_parts.slint";
+import { YButton } from "y_button.slint";
 import { BoundPicker, PickerState } from "picker_state.slint";
 import { AttachmentChips } from "model_picker.slint";
 import { ComposerField } from "composer_field.slint";
@@ -52,7 +53,15 @@ export component ChatComposer inherits Rectangle {
     out property <bool> focused: input.has-focus;
     // The destination row's own room, inside the box above the row Send is on. Always there: a
     // row that comes and goes is one a person cannot learn to look for (review by GPT-6 Astra, A).
+    property <length> notice-h: PickerState.pick-notice != "" || PickerState.legacy ? 36px : 0px;
     property <length> destination-h: 20px;
+    property <length> info-h: root.destination-h + root.notice-h;
+    property <int> show-question-id: PickerState.show-question-id;
+    changed show-question-id => {
+        if (!root.closed && PickerState.pick-ticket != "") { picker.show-question(); }
+    }
+    property <int> after-pick: PickerState.focus-after-pick;
+    changed after-pick => { if (!root.closed) { input.focus-input(); } }
     // The files handed over, as chips above the words; no room when there are none.
     property <length> files-h: PickerState.files.length > 0 ? 32px : 0px;
     // While deciding, the field scrolls at its usual minimum. Neither the destination
@@ -60,12 +69,12 @@ export component ChatComposer inherits Rectangle {
     in property <bool> compact: false;
     property <length> compact-body: 112px;
     out property <length> bar-height: (root.compact ? root.compact-body
-        : max(root.compact-body, min(200px, input.content-height + 14px) + 72px)) + root.destination-h + root.files-h;
+        : max(root.compact-body, min(200px, input.content-height + 14px) + 72px)) + root.info-h + root.files-h;
     // The tallest `bar-height` gets: the field's 200px cap plus the 72px around it, and the
     // destination line. The approval card's height limit reads this and not `bar-height`, so
     // typing cannot resize the card.
-    out property <length> bar-height-max: 272px + root.destination-h + 32px;
-    out property <length> compact-height-max: root.compact-body + root.destination-h + 32px;
+    out property <length> bar-height-max: 272px + root.info-h + 32px;
+    out property <length> compact-height-max: root.compact-body + root.info-h + 32px;
 
     // The row under the words (#1902). The room the pickers get is the row's less the buttons at
     // its end (Stop while a turn runs, and Send, Queue, Answer or the mic) and the two gaps round
@@ -141,7 +150,7 @@ export component ChatComposer inherits Rectangle {
             x: Theme.sp-3;
             y: Theme.sp-3 + root.files-h;
             width: parent.width - 2 * Theme.sp-3;
-            height: parent.height - 56px - root.destination-h - root.files-h;
+            height: parent.height - 56px - root.info-h - root.files-h;
             label: root.placeholder != "" ? root.placeholder
                 : root.run-active ? "Send a follow-up to " + root.mind-name : "Message " + root.mind-name;
             placeholder: root.placeholder != "" ? root.placeholder
@@ -167,6 +176,27 @@ export component ChatComposer inherits Rectangle {
         // Where the message text goes, immediately above Send and ending where Send ends: an
         // observed fact from the configured backend, never a guess, so a backend the shell does
         // not know is said to be not known rather than named.
+        if root.notice-h > 0px : HorizontalLayout {
+            x: Theme.sp-2;
+            y: parent.height - 44px - root.info-h;
+            width: parent.width - 2 * Theme.sp-2;
+            height: root.notice-h;
+            spacing: Theme.sp-1;
+            Text {
+                horizontal-stretch: 1;
+                text: PickerState.pick-notice != "" ? PickerState.pick-notice : "Yantrik Mind still uses its own old connection.";
+                font-size: Theme.fs-caption;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            if PickerState.legacy && PickerState.pick-notice == "" : YButton {
+                label: "Choose a model";
+                size: 0;
+                clicked => { picker.open-models(); }
+            }
+        }
         destination-row := Text {
             x: Theme.sp-2;
             y: parent.height - 44px - root.destination-h;

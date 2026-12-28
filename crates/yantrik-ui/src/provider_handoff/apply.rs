@@ -18,6 +18,17 @@ static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// marker, restart the harness if it is running.
 pub(crate) fn apply(home: &Path, plan: &Plan) -> Result<Marker, String> {
     let _one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    apply_locked(home, plan)
+}
+
+/// An automatic move must not overwrite an assignment changed while we were planning it.
+pub(crate) fn move_if_current(home: &Path, old: &Marker, plan: &Plan) -> Result<bool, String> {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if marker(home, &plan.harness).as_ref() != Some(old) { return Ok(false); }
+    apply_locked(home, plan).map(|_| true)
+}
+
+fn apply_locked(home: &Path, plan: &Plan) -> Result<Marker, String> {
     let earlier = marker(home, &plan.harness);
     let (mut known, earlier_attempts) = record_intent(home, plan)?;
     let mut files = Vec::new();

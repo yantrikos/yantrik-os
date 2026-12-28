@@ -26,7 +26,7 @@ fn path(name: &str) -> PathBuf {
 }
 
 fn target(base: &str, key: &str) -> Target {
-    Target { account: "cloud".into(), model: "m".into(), base_url: base.into(), key: Some(key.into()), reasoning: yantrik_ml::model_caps::Reasoning::None, efforts: Vec::new(), local: false, sharing: Sharing::Share, provider: "Groq".into(), tight: false }
+    Target { account: "cloud".into(), model: "m".into(), base_url: base.into(), key: Some(key.into()), reasoning: yantrik_ml::model_caps::Reasoning::None, efforts: Vec::new(), local: false, forwards: false, unasked: false, sharing: Sharing::Share, provider: "Groq".into(), tight: false }
 }
 
 // ---- the store ----

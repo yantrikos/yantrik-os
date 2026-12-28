@@ -69,7 +69,7 @@ pub fn mind_rows(minds: &[MindSeen], locked: impl Fn(&str) -> bool) -> Vec<MindR
                 (true, _) | (_, true) if locked(&m.id) => super::status::KEYS_LOCKED.to_string(),
                 (true, _) => format!("answering · {}", m.runs_on_words()),
                 (false, true) => format!("ready · {}", m.runs_on_words()),
-                (false, false) if starts_when_chosen(&m.id, &m.state) => "starts when you choose it".to_string(),
+                (false, false) if starts_when_chosen(&m.id, &m.state) => "Off. Starts when you choose it".to_string(),
                 (false, false) => format!("{} · set it up in Settings", m.state.replace('_', " ")),
             },
             selectable: m.attached || starts_when_chosen(&m.id, &m.state),
@@ -144,6 +144,7 @@ pub enum Why {
     PrivateMode,
     /// The mind sends private context and the person has not allowed this account to get it.
     SharingOff,
+    MissingPrivateModel,
 }
 
 /// The ids of the screens a press of a held-back row can open.
@@ -156,7 +157,7 @@ impl Why {
         match self {
             Why::OwnModels => FIX_MINDS,
             Why::PrivateMode => "",
-            Why::SharingOff => FIX_AI_ACCOUNTS,
+            Why::SharingOff | Why::MissingPrivateModel => FIX_AI_ACCOUNTS,
         }
     }
 
@@ -168,6 +169,7 @@ impl Why {
                 None => format!("{} uses its own models. Use Yantrik models (Settings → Minds) to pick here.", mind.name),
             },
             Why::PrivateMode => "Private mode: only models on this machine or network.".into(),
+            Why::MissingPrivateModel => "This account needs a private model. Choose one in AI accounts first.".into(),
             Why::SharingOff if lane_set => format!("Allow sharing with {} in AI accounts, or choose your private lane for it there.", account.name),
             Why::SharingOff => format!("Set up a private lane, or allow sharing with {} in AI accounts.", account.name),
         }
@@ -175,14 +177,40 @@ impl Why {
 }
 
 /// Why `mind` cannot use a model of `account`, or `None` when it can.
-pub fn why(mind: &MindSeen, account: &Account, consent: &Consent, private_mode: bool) -> Option<Why> {
+pub fn why(mind: &MindSeen, account: &Account, consent: &Consent, private_mode: bool, j: &crate::gateway::forwards::Judged) -> Option<Why> {
     if !mind.on_gateway {
         return Some(Why::OwnModels);
     }
-    if private_mode && !account.local {
+    if private_mode && (!account.local || j.forwards) {
         return Some(Why::PrivateMode);
     }
-    if mind.private_context && crate::gateway::sharing(account, consent) == crate::ai_accounts::consent::Sharing::Off {
+    if mind.private_context && !j.unasked && j.sharing.unwrap_or_else(|| crate::gateway::sharing(account, consent)) == crate::ai_accounts::consent::Sharing::Off {
+        return Some(Why::SharingOff);
+    }
+    None
+}
+
+/// Speech, safety and embedding endpoints do not take chat turns.
+pub(crate) fn chat_model(id: &str) -> bool {
+    let name = id.to_ascii_lowercase().replace('_', "-");
+    !["whisper", "orpheus", "embed", "prompt-guard", "llama-guard", "safeguard",
+      "moderation", "text-to-speech", "transcribe", "rerank"].iter().any(|s| name.contains(s))
+        && !name.split(['-', '/', ':']).any(|part| matches!(part, "tts" | "asr" | "guard"))
+}
+
+pub(super) fn uses_lane(mind: &MindSeen, a: &Account, consent: &Consent, j: &crate::gateway::forwards::Judged) -> bool {
+    mind.private_context && (!a.local || j.forwards) && !j.unasked
+        && j.sharing.unwrap_or_else(|| consent.sharing_for(a)) == crate::ai_accounts::consent::Sharing::Lane
+}
+
+/// The menu can offer a local confirmation for switching and sharing.
+/// Agent actions continue to use the stricter rule without that exception.
+pub(crate) fn held_for_press(mind: &MindSeen, a: &Account, consent: &Consent, private: bool,
+    j: &crate::gateway::forwards::Judged, lane_set: bool) -> Option<Why> {
+    if private && (!a.local || j.forwards) { return Some(Why::PrivateMode); }
+    if !mind.on_gateway && crate::provider_handoff::adapter_for(&mind.id).is_none() { return Some(Why::OwnModels); }
+    if !lane_set && uses_lane(mind, a, consent, j) { return Some(Why::MissingPrivateModel); }
+    if a.trains_on_prompts && mind.private_context && consent.sharing_for(a) == crate::ai_accounts::consent::Sharing::Off {
         return Some(Why::SharingOff);
     }
     None
@@ -208,26 +236,24 @@ pub fn model_rows(
     query: &str,
 ) -> Vec<ModelRow> {
     let mut out = Vec::new();
+    let add = || ModelRow::action("add-account", "Add an account\u{2026}".into(), "add-account");
     if catalogue.models().next().is_none() {
-        out.push(ModelRow::note("No models yet. Add an account under Settings → AI & Intelligence, or switch on a free one.".into()));
-        return out;
+        return vec![add()];
     }
-    if !mind.on_gateway {
-        out.push(ModelRow::note(match &mind.builtin_runs_on {
-            Some(_) => format!("{} runs on {}. Use Yantrik models on its row in Settings → Minds to pick from these.", mind.name, mind.runs_on_words()),
-            None => format!("{} uses its own models. Use Yantrik models on its row in Settings → Minds to pick from these.", mind.name),
-        }));
-    }
-    // Every model held back for one reason: said once, at the top, with its press; the rows then
-    // do not repeat it.
-    let blocker = super::blocked::blocker(mind, catalogue, accounts, consent, private_mode);
-    if let Some(b) = &blocker {
-        out.extend(b.rows());
+    let blocker = super::blocked::private_only(catalogue, accounts, private_mode);
+    if blocker {
+        out.push(ModelRow::banner("Private mode is on. Choose a model on this computer or your network.".into()));
     }
     let lane_set = crate::ai_accounts::consent::lane(consent, accounts).is_some();
+    let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
     let row = |m: &crate::ai_accounts::models::CatalogueModel, a: &Account| {
-        let held = why(mind, a, consent, private_mode);
-        let said = held.map(|w| if blocker.is_some() { String::new() } else { w.words(mind, a, lane_set) });
+        let j = crate::gateway::forwards::listed(a, m, &answers);
+        let held = held_for_press(mind, a, consent, private_mode, &j, lane_set);
+        let said = held.map(|w| match w {
+            _ if blocker => String::new(),
+            Why::SharingOff if a.trains_on_prompts => "This service may train on messages. Set up a private model in AI accounts.".into(),
+            _ => w.words(mind, a, lane_set),
+        });
         let room = crate::gateway::accounts::room_for(a, &m.model);
         let small = held.is_none() && crate::harness_request::too_small(mind.request_need, &room);
         let said = if small { Some(crate::harness_request::too_small_words(&mind.name, mind.request_need, &room)) } else { said };
@@ -235,7 +261,7 @@ pub fn model_rows(
             kind: "model",
             id: m.id.clone(),
             name: m.name.clone(),
-            detail: [a.name.clone(), caps_words(&m.caps)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+            detail: [a.name.clone(), caps_words(&m.caps), if j.unasked { "asks you first".into() } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
             disabled: held.is_some() || (small && !crate::harness_request::keeps_the_pick(&mind.id)),
             reason: said.unwrap_or_default(),
             fix: held.map(Why::fix).unwrap_or(""),
@@ -243,7 +269,7 @@ pub fn model_rows(
         }
     };
     let find = |id: &str| {
-        let m = catalogue.find(id)?;
+        let m = catalogue.find(id).filter(|m| chat_model(&m.model))?;
         let a = accounts.iter().find(|a| a.id == m.account)?;
         Some((m, a))
     };
@@ -260,6 +286,7 @@ pub fn model_rows(
         let models: Vec<_> = group
             .models
             .iter()
+            .filter(|m| chat_model(&m.model))
             .filter(|m| !searching || matches(query, &format!("{} {} {}", m.name, m.id, a.name)))
             .collect();
         if models.is_empty() {
@@ -271,5 +298,6 @@ pub fn model_rows(
     if searching && !out.iter().any(|r| r.kind == "model") {
         out.push(ModelRow::note(format!("No model matches \u{201c}{}\u{201d}.", query.trim())));
     }
+    out.push(add());
     out
 }

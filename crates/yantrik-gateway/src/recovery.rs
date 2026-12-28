@@ -179,6 +179,8 @@ impl Gateway {
         let fresh = self.resolve_again(grant, named, target).map_err(|_| closed())?;
         if fresh.base_url != target.base_url
             || fresh.local != target.local
+            || fresh.forwards != target.forwards
+            || fresh.unasked != target.unasked
             || fresh.key != target.key
             || self.share_refusal(grant, call.asked.as_deref(), &fresh).is_some()
         {

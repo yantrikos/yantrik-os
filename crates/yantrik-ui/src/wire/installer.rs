@@ -889,7 +889,7 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
 /// The first run's choices, carried from the live session to the new home: the sharing choice
 /// (ai-accounts.json), the text size (first-run.json) and the one model pick for every mind
 /// (picker.json). Choices only: no key in any of them.
-pub(crate) const CARRIED_CHOICES: [&str; 3] = ["ai-accounts.json", "first-run.json", "picker.json"];
+pub(crate) const CARRIED_CHOICES: [&str; 4] = ["ai-accounts.json", "ai-forwarded.json", "first-run.json", "picker.json"];
 
 /// Whether a choices file is free of anything key-like: a field named like a secret with a value,
 /// or a value shaped like a provider key. A file that is not JSON is not carried either.
@@ -1643,6 +1643,7 @@ mod tests {
     fn the_install_carries_the_pick_with_the_other_choices_and_no_key() {
         assert!(CARRIED_CHOICES.contains(&"picker.json"), "the person's model pick reaches the new home");
         assert!(CARRIED_CHOICES.contains(&"ai-accounts.json") && CARRIED_CHOICES.contains(&"first-run.json"));
+        assert!(CARRIED_CHOICES.contains(&"ai-forwarded.json"), "the answer of the first run is not lost (#1938)");
         // Each file as its own module writes it, with a choice in it: no key.
         let mut picks = crate::picker::choices::Choices::default();
         picks.pick_model("", "anthropic/claude-sonnet-4-5");

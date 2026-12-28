@@ -1122,6 +1122,38 @@ export component SettingsScreen inherits Rectangle {
                                 font-size: Theme.fs-body;
                             }
 
+                            // ── AI ACCOUNTS ──
+                            // Every account and its models: what the picker and the gateway use.
+                            VerticalLayout {
+                                spacing: Theme.sp-2;
+                                HorizontalLayout {
+                                    spacing: Theme.sp-2;
+                                    Rectangle { width: 3px; height: 14px; border-radius: 1.5px; background: Theme.accent; }
+                                    Text {
+                                        text: "AI ACCOUNTS";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-caption;
+                                        font-weight: 600;
+                                        letter-spacing: 3px;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    YButton {
+                                        label: "Add an account";
+                                        size: 0;
+                                        clicked => {
+                                            root.provider-panel-open = true;
+                                            root.editing-provider-id = "";
+                                            root.selected-preset = "";
+                                            root.provider-form-name = "";
+                                            root.provider-form-url = "";
+                                            root.add-provider();
+                                        }
+                                    }
+                                }
+                                AiAccountsCard { }
+                            }
+
                             // ── WHAT RUNS ON WHAT ──
                             // Every mind, what it runs on, and where that is set: the first thing
                             // on this page, so nothing below can be read as the whole story.
@@ -1212,25 +1244,6 @@ export component SettingsScreen inherits Rectangle {
                                         }
                                     }
                                 }
-                            }
-
-                            // ── AI ACCOUNTS ──
-                            // Every account and its models: what the picker and the gateway use.
-                            VerticalLayout {
-                                spacing: Theme.sp-2;
-                                HorizontalLayout {
-                                    spacing: Theme.sp-2;
-                                    Rectangle { width: 3px; height: 14px; border-radius: 1.5px; background: Theme.accent; }
-                                    Text {
-                                        text: "AI ACCOUNTS";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.fs-caption;
-                                        font-weight: 600;
-                                        letter-spacing: 3px;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                AiAccountsCard { }
                             }
 
                             // ── FREE AI ACCOUNTS ──
@@ -1775,7 +1788,7 @@ export component SettingsScreen inherits Rectangle {
                                                 border-width: 1px;
                                                 border-color: Theme.border-subtle;
                                                 models-btn-txt := Text {
-                                                    text: "Models";
+                                                    text: "Show all models";
                                                     color: Theme.accent;
                                                     font-size: Theme.fs-caption;
                                                     horizontal-alignment: center;
@@ -2902,7 +2915,7 @@ about-row := SettingRow{label:"About this device";description:"Detailed informat
                                     // Every mind is wired to the person's model when it is
                                     // installed; this is the way out, per harness.
                                     if h.can-revert-provider : YButton {
-                                        label: "Use its own models";
+                                        label: "Back to its own settings";
                                         size: 0;
                                         variant: 1;
                                         clicked => { root.use-own-models(h.id); }

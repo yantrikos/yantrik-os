@@ -88,7 +88,7 @@ pub(crate) fn probe_outcome(bridge: &Arc<CompanionBridge>, account: &str, model:
             crate::wire::provider_models::KeyCheck::Unconfirmed(why) => Outcome::Unreachable(why),
         });
     }
-    Some(match crate::wire::provider_models::list_models(&r.base_url, r.key.as_deref(), ai_accounts::keys::auth_for(a, r.key.as_deref())) {
+    Some(match crate::wire::provider_models::list_for(&a.provider_type, &r.base_url, r.key.as_deref(), ai_accounts::keys::auth_for(a, r.key.as_deref())) {
         Ok(_) => Outcome::Ok,
         Err(crate::wire::provider_models::ListError::KeyRefused) => Outcome::KeyRefused,
         Err(e) => Outcome::Unreachable(e.to_string()),
