@@ -346,6 +346,15 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             }
         });
     }
+    // Follow the actual inset, including opening, dragging and leaving chat mode.
+    ui.on_chat_inset_changed(|width| {
+        if width > 0. {
+            crate::voice::shortcut::chat_inset(width.ceil() as i32);
+        } else {
+            crate::window_stack_live::beside_chat(false);
+            crate::voice::shortcut::beside_chat("", 0);
+        }
+    });
     let clip = ctx.clip_history.clone();
     // The Lens, a bar panel, the launcher, the switcher or the palette closed (#1653), however it
     // was closed: the shell stops covering the apps on purpose, so the apps that were visible are
@@ -363,9 +372,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
             });
         };
-        let again = ended.clone();
-        ui.on_shell_overlay_closed(move || ended());
-        ui.on_lens_closed(move || again());
+        ui.on_shell_overlay_closed(ended.clone());
+        ui.on_lens_closed(ended);
     }
     let weak = ui.as_weak();
     ui.on_shell_overlay_opened(move |kind| {

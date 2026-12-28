@@ -9,6 +9,8 @@ use crate::app_context::AppContext;
 use crate::apps::DesktopEntry;
 use crate::App;
 
+pub(crate) mod chat;
+
 /// What opening one of the shell's own things does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
@@ -808,6 +810,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             tracing::warn!(app = %app, "{why}");
             return;
         }
+        let offer = |id: &str, program: &str| {
+            if let Some(ui) = ui_weak.upgrade() {
+                chat::offer(&ui, id, program, !by_person);
+            }
+        };
         let launch = match resolve(&app, &installed) {
             Resolved::Shelved(shelf) => {
                 tracing::warn!(
@@ -821,6 +828,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // is on the desktop is brought forward, whoever started it (see that module for the
             // Blenders that taught us).
             Resolved::Catalogue { id, bin, args, surface, adapter, .. } => {
+                offer(&id, &bin);
                 let (window_id, program) = (id.clone(), bin.clone());
                 super::already_open::focus_or_start(&window_id, Some(&program), move || {
                     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -851,9 +859,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
                 show(7);
             }
-            Launch::Editor => super::already_open::focus_or_start("editor", Some("yantrik-text-editor"), move || {
-                spawn_app_in_as(by_person, "editor", "yantrik-text-editor", &[], None)
-            }),
+            Launch::Editor => {
+                offer("editor", "yantrik-text-editor");
+                super::already_open::focus_or_start("editor", Some("yantrik-text-editor"), move || {
+                    spawn_app_in_as(by_person, "editor", "yantrik-text-editor", &[], None)
+                })
+            }
             // This does open the launcher: the grid's `changed` handler fires and the
             // catalogue is rescanned, which is the "Scanned .desktop files count=31" line that
             // followed every `open_app name=launchpad` in the log. What it does not do is put
@@ -880,16 +891,22 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // A browser is a window like any other, so it goes through the one launcher: the
             // registry, the reaper and the session's display environment are all its.
             Launch::Browser => match find_browser() {
-                Some((bin, args)) => super::already_open::focus_or_start("browser", Some(bin), move || {
-                    let _ = super::browser_launch::preflight(yantrik_browser_ports::Side::Person);
-                    let args = super::browser_launch::person_args(bin, args);
-                    spawn_persons_browser(by_person, bin, &args.iter().map(String::as_str).collect::<Vec<_>>())
-                }),
+                Some((bin, args)) => {
+                    offer("browser", bin);
+                    super::already_open::focus_or_start("browser", Some(bin), move || {
+                        let _ = super::browser_launch::preflight(yantrik_browser_ports::Side::Person);
+                        let args = super::browser_launch::person_args(bin, args);
+                        spawn_persons_browser(by_person, bin, &args.iter().map(String::as_str).collect::<Vec<_>>())
+                    })
+                }
                 None => tracing::error!("Cannot open the browser: none is installed (looked for {})", super::browser_launch::browser_names()),
             },
             // Blender, above all: it has no single-instance guard of its own, so this check is
             // the only thing between a second launch and a second Blender.
-            Launch::Blender => super::already_open::focus_or_start("blender", Some("blender"), move || open_blender(by_person)),
+            Launch::Blender => {
+                offer("blender", "blender");
+                super::already_open::focus_or_start("blender", Some("blender"), move || open_blender(by_person))
+            }
         }
     });
 }
