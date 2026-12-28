@@ -9,6 +9,7 @@ import support  # noqa: F401  (the paths)
 from bridge_answers import told as bridge
 
 import closing
+import closing_wishes
 
 NOW = datetime(2026, 12, 28, 10, 0)           # a Monday
 ASKED = ("The person at the machine was asked and allowed this once, just now, for exactly these arguments. The grant is "
@@ -156,6 +157,36 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
     def test_the_log_line(self):
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE).log(), "closing: ended (notes.new_note)")
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False).log(), "closing: goes on (still_to_do)")
+
+    def test_as_much_is_done_as_the_words_can_hold(self):
+        """The model said "nothing" each time (gpt-oss-20b, 28 December), and a wish was lost."""
+        for words in ("make two notes, one called Rome with three sights and one called Oslo with three sights",
+                      "put yoga on wednesday at 7, dinner on saturday at 19 and a run on sunday at 8",
+                      "make a note called Ideas with five birthday gift ideas and tell me which one you like best",
+                      "book the gym every friday at 7", "make three notes for the trip", "book lunch with Sam for friday, is he free then?",
+                      "write the note then open my calendar"):
+            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
+            self.assertEqual((out.text, out.why), ("", "wishes"), words)
+
+    def test_two_wishes_end_with_the_second_act_and_not_with_the_first(self):
+        words = "put yoga on wednesday at 7 and make the note"
+        ledger = closing.Ledger()
+        first = run("calendar", "add_event", CAL_ARGS, CAL, words=words, ledger=ledger)
+        self.assertEqual(first.why, "wishes")
+        second = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words, ledger=ledger)
+        self.assertEqual(second.text, "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00. The note “Clouds” is saved.")
+
+    def test_a_look_is_not_an_act(self):
+        ledger = closing.Ledger()
+        ledger.record([{"id": "c1", "name": "os_apps", "arguments": "{}"}], {"c1": "notes"}, now=NOW)
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, words="make the note and open it", ledger=ledger).why, "wishes")
+
+    def test_what_the_words_can_hold(self):
+        for words, most in (("make a note called Tides", 1), ("book lunch for friday at noon", 1), ("Set the volume to 40.", 1),
+                            ("remind me tomorrow at 8 to water the plants", 1), ("open my calendar!", 1), ("a note, a call and a run", 3),
+                            ("make a note called Tides with three facts about tides", 1), ("Add a note: Clouds", 1), ("a note with milk and bread", 2), ("open notes; then the calendar", 3),
+                            ("book two meetings", None), ("what is on tomorrow", None), ("remind me daily to drink", None), ("", None)):
+            self.assertEqual(closing_wishes.most(words), most, words)
 
     def test_two_calls_in_one_answer(self):
         calls = [call("notes", "new_note", {"title": "Clouds"}, "c1"), call("calendar", "add_event", CAL_ARGS, "c2")]

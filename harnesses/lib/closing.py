@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 import closing_lines
+import closing_wishes
 
 FIELD = "still_to_do"
 SWITCH = "YANTRIK_MIND_CLOSING"
@@ -48,7 +49,7 @@ def in_english(words: str) -> bool:
     if any(letter.isalpha() and not letter.isascii() for letter in words):
         return False
     said = re.findall(r"[a-z]+", words.lower())
-    return not said or len(_ENGLISH.intersection(said)) >= (1 if len(said) <= 4 else 2)
+    return bool(said) and len(_ENGLISH.intersection(said)) >= (1 if len(said) <= 4 else 2)
 
 
 class Outcome(NamedTuple):
@@ -166,6 +167,7 @@ class Ledger:
 
     def __init__(self) -> None:
         self.clean = True
+        self.acts = 0           # how many acts of the list are done
         self._did: List[Tuple[str, str]] = []       # what the acts before this step did: (what it set or "", the desktop's line)
 
     def lines(self, sets: str = "") -> List[str]:
@@ -187,6 +189,7 @@ class Ledger:
         good = listed and listed.allowed(act[2], now) and _done(told) and _ASKED not in told
         line = listed.line(act[2], closing_lines.body_of(told), now) if good else ""
         if line:
+            self.acts += 1
             self._did = [(what, said) for what, said in self._did if not (what and what == listed.sets)] + [(listed.sets, line)]
         return bool(line)
 
@@ -223,6 +226,10 @@ def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outco
     # A person who wrote in another language is answered in it, by the model.
     if not in_english(words):
         return goes_on("not_english")
+    # The model said that nothing is left; the person's own words decide whether that can be.
+    wishes = closing_wishes.most(words)
+    if wishes is None or ledger.acts + 1 < wishes:
+        return goes_on("wishes")
     before = ledger.lines(listed.sets)
     if len(before) >= MOST_LINES:
         return goes_on("many_acts")
