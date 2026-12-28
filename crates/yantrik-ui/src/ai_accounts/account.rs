@@ -103,6 +103,12 @@ pub fn free_name(t: &FreeTier) -> String {
     format!("{} (free)", t.name)
 }
 
+/// The tier's own name ("Groq") when `shown` is the name of one of our free tiers' accounts
+/// ("Groq (free)"); `None` for any other name, whatever it looks like.
+pub fn free_tier_name(shown: &str) -> Option<&'static str> {
+    yantrik_ml::provider::pool::tiers::FREE_TIERS.iter().find(|t| free_name(t) == shown).map(|t| t.name)
+}
+
 /// The vault ids a free tier's sign-up asks for, the provider's own key last.
 fn value_ids(t: &FreeTier) -> Vec<&'static str> {
     yantrik_ml::provider::pool::signup::signup(t.id).map(|s| s.values.iter().map(|v| v.id).collect()).unwrap_or_default()

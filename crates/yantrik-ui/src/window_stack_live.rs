@@ -39,12 +39,43 @@ struct Live {
     putting_away: Vec<(u64, u64)>,
     /// An app window has been seen: until then the stack knows nothing of the compositor.
     seen: bool,
+    /// The front app may be beside the Lens while the keyboard stays with the shell.
+    beside_chat: bool,
+    /// At chat close keyboard focus does not tell us what is on top. Reconcile once.
+    restack_chat: bool,
 }
 
 impl Live {
     fn new() -> Self {
-        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false }
+        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false, beside_chat: false, restack_chat: false }
     }
+
+    fn set_chat(&mut self, open: bool) {
+        if open {
+            self.restack_chat = false;
+        } else if self.beside_chat {
+            self.restack_chat = true;
+        }
+        self.beside_chat = open;
+    }
+
+    fn needs_restack(&self) -> bool {
+        self.restack_chat || (self.front != Compositor::Unknown && !self.stack.matches(self.front))
+    }
+
+    fn chat_holds_keys(&self) -> bool {
+        self.beside_chat && !matches!(self.front, Compositor::App(_))
+    }
+}
+
+/// Independent of deliberate covers. Clicking an app ends a cover, but a click
+/// back into the composer must still be allowed to keep the keyboard there.
+pub(crate) fn beside_chat(open: bool) {
+    with(|l| l.set_chat(open));
+}
+
+pub(crate) fn chat_beside_app() -> bool {
+    with(|l| l.beside_chat)
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -78,17 +109,26 @@ fn blocked() -> bool {
 /// stack says. A plan taken is not asked for again however the compositor answers it: a refused
 /// activation does not fire for ever.
 fn due(l: &mut Live, blocked: bool) -> Vec<Request> {
+    if l.chat_holds_keys() {
+        l.dirty = false;
+        return Vec::new();
+    }
     if blocked {
+        l.restack_chat = false;
         // One owner of the hand-back: while a card waits `card_watch` has the front, and when it
         // is answered `card_front` hands the screen back. What the stack owed meanwhile is not
         // asked for afterwards; it learns the result from the focus events.
         l.dirty = false;
         return Vec::new();
     }
-    if !l.dirty || !l.applies || l.front == Compositor::Unknown {
+    if !l.dirty || !l.applies || (l.front == Compositor::Unknown && !l.restack_chat) {
         return Vec::new();
     }
-    if l.stack.matches(l.front) {
+    if l.restack_chat && l.stack.covers() {
+        // cover_ended runs after the new screen has joined the stack.
+        return Vec::new();
+    }
+    if !l.needs_restack() {
         l.dirty = false;
         return Vec::new();
     }
@@ -127,7 +167,7 @@ fn settle(l: &mut Live) -> Vec<Request> {
 /// back (so a look should be booked for when the hold ends).
 fn settle_with(l: &mut Live, blocked: bool) -> (Vec<Request>, bool) {
     let plan = due(l, blocked);
-    let look = plan.is_empty() && l.dirty && l.applies && !blocked && l.front != Compositor::Unknown && !l.stack.matches(l.front);
+    let look = plan.is_empty() && l.dirty && l.applies && !blocked && l.needs_restack() && !(l.restack_chat && l.stack.covers());
     (plan, look)
 }
 
@@ -144,10 +184,13 @@ enum Turn {
 }
 
 fn on_turn(l: &mut Live, plan: &[Request], blocked: bool) -> Turn {
-    if blocked {
+    if blocked || l.chat_holds_keys() {
         return Turn::Skip;
     }
     if l.applies && l.stack.plan() == plan {
+        // The plan can be superseded while queued. Only the one that
+        // actually runs settles the front after the chat has closed.
+        l.restack_chat = false;
         return Turn::Run;
     }
     let (again, look) = replan_with(l, blocked);
@@ -186,6 +229,9 @@ fn carry_out(plan: Vec<Request>) {
                     }
                 }
                 Request::Activate(id) => {
+                    if with(|l| l.chat_holds_keys()) || blocked() {
+                        return;
+                    }
                     if !crate::toplevel_watch::activate(id) {
                         tracing::debug!(id, "could not activate a window for the stack");
                     }
@@ -464,6 +510,73 @@ mod tests {
 
     const NOTES: u64 = 1;
     const TERM: u64 = 2;
+
+    #[test]
+    fn a_second_chat_launch_does_not_take_the_keys_even_after_clicking_back() {
+        for first_open in [false, true] {
+            for click_back in [false, true] {
+                let mut l = Live::new();
+                if first_open {
+                    take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+                }
+                l.stack.cover();
+                l.beside_chat = true;
+                take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+                l.stack.bring_to_top(Key::App(NOTES));
+                if click_back {
+                    take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+                    take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+                }
+                take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::Shell, false);
+                assert_eq!(settle_with(&mut l, false), (vec![], false));
+                assert_eq!(on_turn(&mut l, &[Request::Activate(TERM)], false), Turn::Skip);
+                l.set_chat(false);
+                end_cover(&mut l);
+                assert!(due(&mut l, false).iter().any(|r| matches!(r, Request::Activate(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_screen_opening_as_chat_closes_is_raised_once_even_with_the_keyboard() {
+        for close_first in [true, false] {
+            let mut l = Live::new();
+            l.stack.cover();
+            l.set_chat(true);
+            take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+            if close_first { l.set_chat(false); }
+            note_screen(&mut l, Some(7), true);
+            let mut requests = due(&mut l, false);
+            if !close_first { l.set_chat(false); }
+            end_cover(&mut l);
+            requests.extend(due(&mut l, false));
+            assert_eq!(requests.iter().filter(|r| **r == Request::RaiseShell).count(), 1);
+            assert!(l.restack_chat);
+            assert_eq!(on_turn(&mut l, &requests, false), Turn::Run);
+            assert!(!l.restack_chat);
+            assert_eq!(settle_with(&mut l, false), (vec![], false));
+        }
+    }
+
+    #[test]
+    fn the_latest_screen_keeps_the_raise_if_the_first_was_superseded() {
+        let mut l = Live::new();
+        l.set_chat(true);
+        take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+        l.set_chat(false);
+        note_screen(&mut l, Some(7), true);
+        end_cover(&mut l);
+        let first = due(&mut l, false);
+        assert!(first.contains(&Request::RaiseShell));
+        note_screen(&mut l, Some(8), true);
+        assert_eq!(on_turn(&mut l, &first, false), Turn::Replan(Vec::new(), true));
+        assert!(l.restack_chat);
+        l.gate = Gate::default(); // let the hold expire
+        let next = due(&mut l, false);
+        assert!(next.contains(&Request::ShowScreen(8)) && next.contains(&Request::RaiseShell));
+        assert_eq!(on_turn(&mut l, &next, false), Turn::Run);
+        assert!(!l.restack_chat);
+    }
 
     /// The compositor's batch after Settings (screen 7) was put away with Notes open: Notes is
     /// minimised-not, the shell is in front, and the stack has just lost its front screen.

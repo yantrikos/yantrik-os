@@ -844,7 +844,7 @@ impl ShellDoer {
         crate::running::clear_launch_failure(&id);
         let launch = name.clone();
         on_ui(&self.ui, move |ui| {
-            ui.invoke_launch_app(launch.into());
+            dock::chat::opening(|| ui.invoke_launch_app(launch.into()));
             Ok(())
         })?;
         // The shell's own screens switch at once and have no window to wait for.

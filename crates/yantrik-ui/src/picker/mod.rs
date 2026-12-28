@@ -696,7 +696,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             Fix::Retry => probe::forget(),
             // Back to asking each time, for the mind on screen.
             Fix::AskNextTime => crate::gateway::auto::set(&crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default(), false),
-            Fix::Unlock => crate::vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON),
+            Fix::Unlock => crate::wire::vault::ask_the_person(&ui),
             // The chip opens the model menu itself.
             Fix::PickAgain | Fix::None => {}
         }

@@ -63,11 +63,23 @@ impl Gateway {
             call.waited_ms = (named + PAD * times).as_millis() as u64;
             call.refused();
             tracing::info!(account = %target.account, seconds = d.as_secs(), wait = times, "the provider named a wait on a 429; waiting it out");
+            // Shown to the person while it lasts; gone when this turn of the loop ends, however.
+            let _shown = self.holds.show_wait(call, &target.provider, d + PAD, crate::waiting::Why::Named);
             self.upstream.wait(d + PAD);
             if crate::interrupt::cancelled() { return Err(stopped()); }
             let fresh = self.resolve_again(grant, asked, target)?;
             let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
+            // It is counted again, as sent now: a refusal for the requests took it out, and an answer that is stopped never says
+            // its tokens.
+            let key = format!("{}/{}", target.account, target.model);
+            self.holds.resent(&key, call.rid, crate::fit::estimate(body));
             reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
+            if reply.status == 429 && !self.had_the_tokens(&key, call, &reply.observed) {
+                // It waited as long as it was told to and was refused again: what it says is not to be reckoned with.
+                self.holds.doubt(&key);
+            } else {
+                self.hear_account(target, &reply, call);
+            }
         }
         if asked_call && reply.status == 429 {
             self.holds.hold(&target.account, reply.retry_after);
@@ -86,13 +98,14 @@ impl Gateway {
     /// Sit out `d`, a minute's allowance filling ([`crate::fit`]), by the same budget and pad as a
     /// named wait, `waited` being what this call sat out before. When all of it would pass the budget,
     /// nothing is waited.
-    pub(crate) fn sit_out_minute(&self, d: Duration, waited: &mut Duration, call: &mut Call) -> Sat {
+    pub(crate) fn sit_out_minute(&self, d: Duration, waited: &mut Duration, per_minute: u64, provider: &str, call: &mut Call) -> Sat {
         if waited.saturating_add(d) > BUDGET {
             return Sat::NoTime;
         }
         *waited += d + PAD;
         call.waited_ms += (d + PAD).as_millis() as u64;
         tracing::info!(seconds = d.as_secs(), "the call would pass this minute's token allowance; waiting for the window");
+        let _shown = self.holds.show_wait(call, provider, d + PAD, crate::waiting::Why::Minute(per_minute));
         self.upstream.wait(d + PAD);
         if crate::interrupt::cancelled() { Sat::Stopped } else { Sat::Out }
     }

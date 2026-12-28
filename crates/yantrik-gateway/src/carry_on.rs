@@ -104,7 +104,7 @@ fn pump_events(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &mut 
         tail.extend_from_slice(&pending);
     }
     if let Some((p, c)) = crate::usage::usage(&tail) {
-        (call.prompt_tokens, call.completion_tokens) = (p, c);
+        (call.prompt_tokens, call.completion_tokens, call.cached_tokens) = (p, c, crate::usage::cached(&tail));
     }
     seen
 }
