@@ -241,8 +241,6 @@ impl OverlayCoordinator {
     /// ordinary opener is put straight back (the card owns the front), and nothing else changes.
     pub(crate) fn opened(ui: &App, kind: &str) {
         let Some(opened) = Overlay::from_name(kind) else { return };
-        // Every panel's own handler raises the shell after this one; the page it opens on is known to the stack by then.
-        super::open_screens::note_before_a_raise(ui.get_current_screen());
         if Self::blocked_by_card(ui, opened) {
             opened.put_away(ui);
             Self::tell_review_first(ui);
@@ -418,13 +416,6 @@ mod tests {
     fn opening_a_panel_brings_the_shell_forward_and_refreshes_the_clipboard() {
         let source = include_str!("shell_overlays.rs");
         // Split, so this test's own text is not what the search finds.
-        let first = source.find(concat!("fn ", "opened(ui: &App")).expect("the coordinator");
-        assert!(source[first..first + 500].contains("note_before_a_raise(ui.get_current_screen())"), "the page is noted before any raise");
-        let app = include_str!("../../../yantrik-ui-slint/ui/app.slint");
-        for (note, raise) in [("(\"launcher\")", "self.app-grid-opened()"), ("(\"lens\")", "root.lens-opened()")] {
-            let line = app.lines().find(|l| l.contains(raise)).expect(raise);
-            assert!(line.find(note).unwrap() < line.find(raise).unwrap(), "{line}");
-        }
         let start = source.find(concat!("ui.on_shell_overlay_", "opened(")).expect("the opened handler");
         let end = start + source[start..].find("\n    });").expect("its end");
         let handler = &source[start..end];

@@ -144,10 +144,22 @@ pub fn feed_stack(screen: i32) {
     crate::window_stack_live::screen_shown(shown, applies);
 }
 
-/// The same just before a panel raises the shell over the apps, when the page change may not have been heard yet.
-pub fn note_before_a_raise(screen: i32) {
-    let (shown, applies) = for_the_stack(screen);
-    crate::window_stack_live::screen_noted(shown, applies);
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<Box<dyn Fn() -> Option<i32>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How the UI thread reads the page the shell is on (set once by `at_rest::install`).
+pub fn set_current(read: impl Fn() -> Option<i32> + 'static) {
+    CURRENT.with(|c| *c.borrow_mut() = Some(Box::new(read)));
+}
+
+/// The page the shell is on, told to the stack just before the shell is raised over the apps: a button that leaves a page and opens a
+/// panel does both in one turn, and the page change is heard last. On another thread there is no page to read, and nothing is told.
+pub fn note_current() {
+    if let Some(screen) = CURRENT.with(|c| c.borrow().as_ref().and_then(|read| read())) {
+        let (shown, applies) = for_the_stack(screen);
+        crate::window_stack_live::screen_noted(shown, applies);
+    }
 }
 
 fn for_the_stack(screen: i32) -> (Option<i32>, bool) {
@@ -175,7 +187,8 @@ pub fn show(screen: i32) -> bool {
     // under an app window (#1653).
     crate::window_stack_live::screen_brought_forward(screen);
     hook(screen);
-    crate::windows::raise_shell().is_ok()
+    // The switch is queued, so the page read now would be the one before.
+    crate::windows::raise_shell_for_a_queued_screen().is_ok()
 }
 
 /// A screen's × was pressed (or the dock closed it).
@@ -217,6 +230,35 @@ pub fn rows() -> Vec<(String, bool, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dock's Apps and chat buttons, the bar's panels, a mind's `open_launcher`: each raises the shell through `raise_shell`, and
+    /// some of them before Slint has said that the page changed.
+    #[test]
+    fn every_raise_tells_the_page_first_but_the_one_for_a_queued_page() {
+        let windows = include_str!("../windows.rs");
+        let body = |from: &str| windows.split_once(from).expect(from).1.split_once("
+}").unwrap().0;
+        let raise = body("pub fn raise_shell() ");
+        assert!(raise.find("note_current()").unwrap() < raise.find("raise_shell_for_a_queued_screen()").unwrap());
+        assert!(!body("pub fn raise_shell_for_a_queued_screen() ").contains("note_current"));
+        let show = include_str!("open_screens.rs").split_once("pub fn show(").unwrap().1.split_once("
+}").unwrap().0;
+        assert!(show.contains("raise_shell_for_a_queued_screen()"), "the page read there would be the one before");
+    }
+
+    #[test]
+    fn a_thread_without_a_page_tells_nothing_and_a_page_is_read_anew_each_time() {
+        note_current();
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = reads.clone();
+        set_current(move || {
+            seen.set(seen.get() + 1);
+            None
+        });
+        note_current();
+        note_current();
+        assert_eq!(reads.get(), 2);
+    }
 
     const DESKTOP: i32 = 1;
     const SETTINGS: i32 = 7;

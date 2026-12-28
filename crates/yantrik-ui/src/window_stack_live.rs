@@ -533,7 +533,7 @@ mod tests {
         let mut live = Live::new();
         note_screen(&mut live, Some(7), true);
         take_stream(&mut live, &[(TERM, false)], Compositor::App(TERM), false);
-        note_screen(&mut live, None, true); // `screen_noted`, from the panel's opening
+        note_screen(&mut live, None, true); // `screen_noted`, from `raise_shell`
         live.stack.cover();
         live.front = Compositor::Shell;
         note_screen(&mut live, None, true); // the page change, heard after the raise

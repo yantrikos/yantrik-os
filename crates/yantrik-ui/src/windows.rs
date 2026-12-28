@@ -556,6 +556,12 @@ pub fn present_app(app_id: &str) -> bool {
 /// minimised by anything would otherwise stay down with every card in it (second review of the
 /// card fix). Not finding a minimised shell is the usual case and not an error.
 pub fn raise_shell() -> Result<(), String> {
+    crate::wire::open_screens::note_current();
+    raise_shell_for_a_queued_screen()
+}
+
+/// [`raise_shell`] when the screen asked for is only shown a moment later: what the stack was told of it stands.
+pub fn raise_shell_for_a_queued_screen() -> Result<(), String> {
     // On purpose: a card or the Lens or a screen is meant to be over the apps, so the stack does
     // not put them back over it (#1653). Anything that changes the stack lifts this.
     crate::window_stack_live::shell_raised_on_purpose();
