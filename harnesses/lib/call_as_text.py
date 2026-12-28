@@ -7,18 +7,20 @@ again (`Written`). Rules over words, no model in them. Nothing that stands in a 
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from datetime import datetime
-from typing import Any, Callable, Iterable, List, Optional, Set
+from typing import Callable, Iterable, List, Optional
 
+import call_quoted
+import call_shapes
 import closing
 import closing_lines
 
 ASK = "[from the desktop, not the person] You wrote the call as text. Nothing was run. Make it as a tool call."
 NOTHING_DONE = ("The model wrote down what it meant to do instead of doing it. Nothing was done. Ask again, or pick another model.")
 SOME_DONE = "The model wrote down what it meant to do instead of doing it. %s The rest was not done. Ask again for the rest, or pick another model."
+CHECK = "The model wrote down what it meant to do instead of doing it. Check what was done before you ask again."
 OTHERS = "Other steps before it are listed above."
 LOG = "call as text"
 
@@ -34,54 +36,35 @@ _KEYS = re.compile(r"\"(?:action|app|arguments)\"\s*:")
 _FENCE = re.compile(r"```[a-z]*", re.I)
 
 
-def _compact(text: str) -> str:
-    return re.sub(r"\s+", "", text)
+def asked_for(request: str) -> bool:
+    """Whether the person asked for JSON, an example or how a call is made: they are to be given it."""
+    return bool(_ASKED_FOR_IT.search(request))
 
 
-def _blocks(content: str) -> List[Any]:
-    """Each JSON object in the text, as (start, end, value), left to right, none inside another."""
-    found, at, decoder = [], 0, json.JSONDecoder()
-    while True:
-        at = content.find("{", at)
-        if at < 0:
-            return found
-        try:
-            value, end = decoder.raw_decode(content, at)
-        except (ValueError, RecursionError):
-            at += 1
-            continue
-        found.append((at, end, value))
-        at = end
-
-
-def _shaped(value: Any, names: Set[str]) -> bool:
-    """The shape of a call of this turn's own tools: `app` and `action` as `os_act` takes them, or `name` and `arguments` of a tool of the list."""
-    if not isinstance(value, dict):
-        return False
-    if "os_act" in names and isinstance(value.get("app"), str) and isinstance(value.get("action"), str):
-        return True
-    return isinstance(value.get("name"), str) and value["name"] in names and "arguments" in value
-
-
-def find(content: str, names: Iterable[str], request: str = "", seen: Callable[[], str] = lambda: "") -> bool:
-    """Whether this reply, which has no tool call, is a call written as text. Not when the person asked for JSON or for how to call
-    something; not a block that a page, a mail or a result of this turn holds, which is theirs and not the model's; not an answer of some
-    length that holds a block among its words (a note, an explanation)."""
-    if "{" not in content or _ASKED_FOR_IT.search(request):
+def find(content: str, names: Iterable[str], request: str = "", seen: Callable[[], call_quoted.Seen] = lambda: call_quoted.Seen([], [], [])) -> bool:
+    """Whether this reply, which has no tool call, is a call written as text, whole or cut off halfway. Not when the person asked for JSON or
+    for how to call something; not a block that the chat holds (a page, a mail, a note, the person's own words), which is a quotation and
+    not the model's; not an answer of some length that holds a block among its words (a note, an explanation)."""
+    if "{" not in content or asked_for(request):
         return False
     names = set(names)
-    calls = [b for b in _blocks(content) if _shaped(b[2], names)]
+    found, broken = call_shapes.blocks(content)
+    calls = [(start, end, call_shapes.meaning(value)) for start, end, value in found if call_shapes.shaped(value, names)]
+    if broken is not None and not any(start <= broken < end for start, end, _ in found):
+        half = call_shapes.cut_off(content[broken:])
+        if half:
+            calls.append((broken, len(content), half))
     if not calls:
         return False
     around, last = [], 0
-    for start, end, _ in calls:
+    for start, end, _ in sorted(calls):
         around.append(content[last:start])
-        last = end
+        last = max(last, end)
     around.append(content[last:])
     if len(_FENCE.sub("", "".join(around)).strip()) > MOST_AROUND:
         return False
-    there = _compact(seen()) if seen else ""
-    return any(_compact(content[start:end]) not in there for start, end, _ in calls)
+    here = seen()
+    return any(not call_quoted.quoted(meant, here, names) for _, _, meant in calls)
 
 
 class Hold:
@@ -89,10 +72,10 @@ class Hold:
     what it is: when its first block is whole and no call, or at 200 characters or half a second. A call, and a reply that has already
     shown the keys of one by then, is held to its end; anything else is shown at once, with what was held."""
 
-    def __init__(self, looks: Callable[[str], bool], clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, looks: Callable[[str], bool], clock: Callable[[], float] = time.monotonic, asked: bool = False) -> None:
         self._looks, self._clock = looks, clock
         self._held, self._began = "", None
-        self._state = "new"     # new, holding, to_end, open
+        self._state = "open" if asked else "new"     # new, holding, to_end, open; a person who asked for JSON is given it as it comes
 
     def feed(self, piece: str) -> str:
         """The piece, with what was held before it, when they may be shown now; "" when they are held."""
@@ -119,7 +102,7 @@ class Hold:
         """The first block is complete, and it is no call."""
         if start.startswith("```"):
             return "```" in start[3:]
-        found = _blocks(start)
+        found = call_shapes.blocks(start)[0]
         return bool(found) and found[0][0] == 0
 
     def _open(self) -> str:
@@ -137,12 +120,15 @@ class Written:
 
     def __init__(self) -> None:
         self.asked = False
+        self.mine: List[dict] = []          # the messages of the chat that hold the code, and the desktop's word about it
         self._lines: List[str] = []
         self._others = False
+        self._made = 0
 
     def note(self, calls: List[dict], told: dict, now: Optional[datetime] = None) -> None:
         """The acts of this step that were done, in the words of `closing_lines`."""
         now = now or datetime.now()
+        self._made += len(calls)
         for call in calls:
             act = closing._act_of(call)
             answer = told.get(call["id"], "")
@@ -155,7 +141,11 @@ class Written:
             elif line not in self._lines:
                 self._lines.append(line)
 
+    def forget(self, messages: List[dict]) -> None:
+        """The chat without the code that the model wrote and without the desktop's word about it: the next turn must not repeat it."""
+        messages[:] = [m for m in messages if not any(m is mine for mine in self.mine)]
+
     def sentence(self) -> str:
         if not self._lines and not self._others:
-            return NOTHING_DONE
+            return CHECK if self._made else NOTHING_DONE
         return SOME_DONE % " ".join(self._lines + ([OTHERS] if self._others else []))

@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import call_as_text
+import call_quoted
 import circles
 import closing
 import diligence
@@ -557,15 +558,21 @@ class PlainLoop(Handler):
             if self._thought:
                 message["reasoning_content"] = self._thought
             messages.append(message)
-            if not calls and call_as_text.find(content, self._names, turn.text, self._told_this_turn):
+            if not calls and call_as_text.find(content, self._names, turn.text, self._seen):
                 # The model wrote its call as text: nothing of it is run or shown. Asked once more; then the person is told (#2097).
                 self.log(call_as_text.LOG)
+                self._written.mine.append(message)
                 if self._written.asked or self._refused or turn.cancelled.is_set():
-                    turn.emit(("\n\n" if turn.said_anything else "") + redact(self._written.sentence(), self.config.secrets))
+                    self._written.forget(messages)
+                    said = "(stopped.)" if turn.cancelled.is_set() else redact(self._written.sentence(), self.config.secrets)
+                    turn.emit(("\n\n" if turn.said_anything else "") + said)
+                    if not turn.cancelled.is_set():
+                        messages.append({"role": "assistant", "content": said})
                     self._trim(messages)
                     return
                 self._written.asked = True
-                messages.append({"role": "user", "content": call_as_text.ASK})
+                self._written.mine.append({"role": "user", "content": call_as_text.ASK})
+                messages.append(self._written.mine[-1])
                 continue
             if not calls:
                 push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
@@ -638,9 +645,13 @@ class PlainLoop(Handler):
         ids = {c["id"] for c in calls}
         return {m["tool_call_id"]: str(m.get("content")) for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids}
 
-    def _told_this_turn(self) -> str:
-        """Every result of the chat: a block that one of them holds is a page's or a mail's, not the model's."""
-        return "\n".join(str(m.get("content")) for m in self.history if m.get("role") == "tool")
+    def _seen(self) -> call_quoted.Seen:
+        """What the chat holds that a block may be quoted from: a page's or a mail's, a note's or the person's, and not the model's."""
+        chat = self.history
+        at = self._request_at(chat)
+        tools = [(i, str(m.get("content"))) for i, m in enumerate(chat) if m.get("role") == "tool"]
+        said = [str(m.get("content")) for m in chat if m.get("role") == "user" and not self._is_ours(m.get("content"))]
+        return call_quoted.Seen([t for i, t in tools if i >= at], [t for i, t in tools if i < at], said)
 
     def _push(self, content: str, step: int, pushes: int) -> str:
         """What to say to a model that ended its reply without a call, when it is not done; "" when it is."""
@@ -1008,7 +1019,7 @@ class PlainLoop(Handler):
 
         self._on_trial = False          # it was taken: if going without was tried, that was it
         content = ""
-        hold = call_as_text.Hold(lambda text: call_as_text.find(text, self._names, turn.text, self._told_this_turn))
+        hold = call_as_text.Hold(lambda text: call_as_text.find(text, self._names, turn.text, self._seen), asked=call_as_text.asked_for(turn.text))
         thoughts: List[str] = []
         self._thought, self._act_now, enough = "", False, False
         pending: Dict[Any, Dict[str, str]] = {}
