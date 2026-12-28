@@ -178,7 +178,9 @@ pub(crate) fn forwards_elsewhere(provider: &ProviderRef, kind: &str, model: Opti
         let m = m.trim().to_ascii_lowercase();
         m.ends_with("-cloud") || m.ends_with(":cloud")
     });
-    if cloud_model && (id == Some("ollama") || kind == "ollama" || matches!(provider, ProviderRef::Local(_))) {
+    let local = matches!(provider, ProviderRef::Local(_))
+        || matches!(provider, ProviderRef::Known(p) if p.kind == yantrik_ml::ProviderKind::Local);
+    if cloud_model && (local || id == Some("ollama") || kind == "ollama") {
         return Some("Ollama Cloud".to_string());
     }
     None

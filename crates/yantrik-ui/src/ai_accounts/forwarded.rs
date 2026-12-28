@@ -32,6 +32,10 @@ pub struct Forwarded {
     /// Accounts at home whose server the person marked "passes requests on to other services"
     /// (Settings → AI accounts), for a LiteLLM on another machine saved as custom.
     pub passes_on: Vec<String>,
+    /// An unreadable file may have identified a proxy. Ask until reviewed,
+    /// without treating that precaution as proof to move an assignment.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review: Vec<String>,
 }
 
 impl Forwarded {
@@ -60,7 +64,7 @@ pub fn load(path: &Path) -> Forwarded {
     }
 }
 
-pub const UNREADABLE: &str = "Yantrik cannot read ai-forwarded.json. Sharing through home servers is paused. Restore the file before changing these choices.";
+pub const UNREADABLE: &str = "Yantrik cannot read ai-forwarded.json. Sharing through home servers is paused.";
 
 static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -68,6 +72,27 @@ fn save(path: &Path, f: &Forwarded) -> Result<(), String> {
     if f.unreadable { return Err(UNREADABLE.into()); }
     let text = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
     crate::private_file::write(path, format!("{text}\n").as_bytes(), crate::private_file::Publish::Replace, || Ok(()))
+}
+
+/// Called only after the second press in Settings. Publish the backup first,
+/// then replace the damaged file atomically, with no "file missing" interval.
+pub fn start_again(path: &Path, review: Vec<String>) -> Result<String, String> {
+    use crate::private_file::{check_target, write, Publish};
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    check_target(path)?;
+    let changed = "The answers changed. Check them again.";
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if serde_json::from_slice::<Forwarded>(&bytes).is_ok() { return Err(changed.into()); }
+    let name = format!("ai-forwarded.{}.bak", chrono::Utc::now().timestamp_micros());
+    let backup = path.with_file_name(&name);
+    write(&backup, &bytes, Publish::CreateOnly, || Ok(()))?;
+    let fresh = Forwarded { review, ..Forwarded::default() };
+    let text = serde_json::to_vec_pretty(&fresh).map_err(|e| e.to_string())?;
+    write(path, &text, Publish::Replace, || {
+        if std::fs::read(path).as_deref().ok() != Some(bytes.as_slice()) { return Err(changed.into()); }
+        Ok(())
+    })?;
+    Ok(name)
 }
 
 /// Write the answer for `account` at `address`, replacing an earlier one for the account.
@@ -87,6 +112,7 @@ pub fn set_passes_on(path: &Path, account: &str, on: bool) -> Result<(), String>
         // The answer for individual cloud models did not cover the entire server.
         f.answers.retain(|a| a.account != account || a.sharing != Sharing::Share);
     }
+    f.review.retain(|a| a != account);
     f.passes_on.retain(|a| a != account);
     if on {
         f.passes_on.push(account.into());

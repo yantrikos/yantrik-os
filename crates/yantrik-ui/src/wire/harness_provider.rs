@@ -346,6 +346,18 @@ pub(crate) fn undo_wired(harness: &str) {
     }
 }
 
+fn assigned_account(old: &provider_handoff::Marker) -> Option<crate::ai_accounts::account::Account> {
+    let store = ProviderStore::load();
+    let p = store.entries.iter().find(|p| p.id == old.provider_id)?;
+    crate::gateway::forwards::saved(p, &store.entries)
+}
+
+pub(crate) fn assigned_destination(mind: &str) -> Option<crate::gateway::forwards::Destination> {
+    if mind != "deepseek" { return None; }
+    let old = provider_handoff::marker(&home(), mind).filter(|m| m.provider_id != provider_handoff::GATEWAY_ID)?;
+    crate::gateway::forwards::Destination::new(&assigned_account(&old)?, &old.model)
+}
+
 /// DeepSeek is the only adapter taking a saved provider. Use the model actually
 /// written to its file, which may predate a change of model in Settings.
 pub(crate) fn protect_assignments() {
@@ -353,11 +365,10 @@ pub(crate) fn protect_assignments() {
     let home = home();
     let id = "deepseek";
     let Some(old) = hand::marker(&home, id).filter(|m| m.provider_id != hand::GATEWAY_ID) else { return };
-    let store = ProviderStore::load();
-    if let Some(p) = store.entries.iter().find(|p| p.id == old.provider_id) {
-        let mut assigned = p.clone();
-        assigned.model = old.model.clone();
-        if !crate::gateway::forwards::entry_forwards(&assigned, &store.entries) { return; }
+    if let Some(account) = assigned_account(&old) {
+        use crate::ai_accounts::forwarded;
+        let verdict = crate::gateway::forwards::judge(&account, &old.model, &forwarded::load(&forwarded::path()));
+        if !verdict.forwards || verdict.unknown { return; }
     }
     // No active pick is needed to remove a direct address. The gateway will
     // refuse a missing pick or ask for consent when a person sends a message.

@@ -699,7 +699,7 @@ fn ask_once_a_withdrawn_fallback_does_not_stop_the_primary() {
     let attach = || crate::direct::backup("ollama", &fallback.base_url, &fallback.model, &child);
     assert!(!attach());
     let entry = crate::gateway::forwards::saved(&fallback, &[primary, fallback.clone()]).unwrap();
-    let to = crate::gateway::forwards::Destination::new(&entry, &fallback.model, false).unwrap();
+    let to = crate::gateway::forwards::Destination::new(&entry, &fallback.model).unwrap();
     to.remember(Sharing::Share).unwrap();
     assert!(attach());
     to.remember(Sharing::Off).unwrap();

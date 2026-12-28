@@ -1246,7 +1246,7 @@ impl Tool for ExtractResultsTool {
         // Try LLM extraction first, falls back to heuristic internally
         let base = match self.ollama_base.checked(&self.model) {
             Ok(base) => base,
-            Err(why) => return why,
+            Err(_) => return extract_from_text(page_text, fields, source, max),
         };
         llm_extract(base, &self.model, page_text, fields, source, max)
     }

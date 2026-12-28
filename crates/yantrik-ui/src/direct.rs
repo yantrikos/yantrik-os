@@ -66,11 +66,14 @@ fn account(kind: &str, url: &str, model: &str) -> Account {
     {
         a.provider_type = "litellm".into();
     }
+    if kind.eq_ignore_ascii_case("ollama") && !a.provider_type.eq_ignore_ascii_case("litellm") {
+        a.provider_type = "ollama".into();
+    }
     a
 }
 
 fn binding(a: &Account, model: &str) -> Binding {
-    let destination = Destination::new(a, model, false);
+    let destination = Destination::new(a, model);
     let answer = destination.as_ref().and_then(Destination::answer);
     let lane = if answer == Some(Sharing::Lane) { lane() } else { None };
     Binding { address: a.base_url.clone(), entry: a.entry.clone(), model: model.into(), destination, answer, lane }

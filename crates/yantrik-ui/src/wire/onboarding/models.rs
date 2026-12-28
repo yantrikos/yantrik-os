@@ -10,7 +10,7 @@ use yantrik_ml::provider::pool::tiers::tier;
 pub(crate) struct ModelChoice {
     pub id: String,
     pub name: String,
-    pub remote: bool,
+    pub remote: Option<bool>,
     pub known: bool,
     pub small: bool,
 }
@@ -128,7 +128,7 @@ fn rank(
         ranked.push((
             score,
             ModelChoice {
-                remote: m.remote == Some(true),
+                remote: m.remote,
                 id: m.model,
                 name,
                 known,

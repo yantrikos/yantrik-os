@@ -12,6 +12,7 @@ use crate::wire::{harness, harness_provider, settings};
 use crate::{direct, held_question, provider_handoff, streaming, App};
 
 pub const FIRST: &str = "Yantrik asks you first. Send a message from this desktop or choose in Settings under AI accounts.";
+const ASSIGNED: &str = "Your message was not sent. Switch DeepSeek to Yantrik models to use your private model.";
 const BACK: &str = "Your message was not sent.";
 const ADD: &str = "Your message was not sent. Add a local model in Settings under AI accounts and choose it as your private model.";
 const FAILED: &str = "Your choice could not be saved. Your message was not sent.";
@@ -43,10 +44,10 @@ fn requested(mind: &str) -> Option<(Destination, bool)> {
             return direct::destination().map(|d| (d, true));
         }
     } else if !provider_handoff::uses_gateway(&home, mind) {
-        return None;
+        return harness_provider::assigned_destination(mind).map(|d| (d, true));
     }
     let (account, model) = crate::gateway::requested(mind)?;
-    Destination::new(&account, &model, false).map(|d| (d, false))
+    Destination::new(&account, &model).map(|d| (d, false))
 }
 
 pub(crate) fn pending(mind: &str) -> bool {
@@ -60,7 +61,7 @@ pub(crate) fn destination_line(mind: &str) -> Option<String> {
     match to.answer() {
         None => Some("Yantrik asks you first.".into()),
         Some(Sharing::Share) => Some(to.line),
-        Some(Sharing::Lane) if direct && direct::lane().is_some() => {
+        Some(Sharing::Lane) if direct && mind == harness::BUILTIN_ID && direct::lane().is_some() => {
             Some("Your private model answers on this computer or your network.".into())
         }
         Some(_) if direct => Some("Nothing is sent. Choose a private model or allow sharing in Settings.".into()),
@@ -99,10 +100,11 @@ pub(crate) fn before_send(
         if !direct || answer == Sharing::Share {
             return false;
         }
-        if answer == Sharing::Lane && direct::lane().is_some() && direct::connect(bridge).is_ok() {
+        if mind == harness::BUILTIN_ID && answer == Sharing::Lane && direct::lane().is_some() && direct::connect(bridge).is_ok() {
             return false;
         }
-        streaming::say(weak, words, "desktop", ADD);
+        let why = if mind == harness::BUILTIN_ID { ADD } else { ASSIGNED };
+        streaming::say(weak, words, "desktop", why);
         if typed && !locked() {
             if let Some(ui) = weak.upgrade() {
                 ui.set_lens_input_text(text.into());
@@ -176,7 +178,8 @@ pub(crate) fn wire(ui: &App, bridge: &Arc<CompanionBridge>) {
             if locked() || card.mind != active() || crate::private_mode::is_on() {
                 return Some(BACK);
             }
-            let (choice, stop) = decision(&press, direct::lane().is_some());
+            let assigned = card.direct && card.mind != harness::BUILTIN_ID;
+            let (choice, stop) = decision(&press, !assigned && direct::lane().is_some());
             let Some(choice) = choice else { return stop };
             if card.to.remember(choice).is_err() {
                 return Some(FAILED);
@@ -185,6 +188,9 @@ pub(crate) fn wire(ui: &App, bridge: &Arc<CompanionBridge>) {
             crate::wire::runs_on_card::publish(&ui);
             crate::default_mind::settle_soon();
             // For Lane, re-enter hand_over first. It checks for a different pick and connects once.
+            if assigned {
+                return if choice == Sharing::Off { Some(ASSIGNED) } else { stop };
+            }
             if card.direct && choice == Sharing::Lane {
                 return stop;
             }

@@ -14,6 +14,7 @@ struct Pick {
     address: String,
     model: String,
     destination: Option<Destination>,
+    remote: Option<bool>,
 }
 
 impl Pick {
@@ -23,7 +24,7 @@ impl Pick {
 }
 
 thread_local! {
-    static REMOTE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static REMOTE: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
     static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
 }
 
@@ -35,7 +36,7 @@ pub(super) fn reset(ui: &App) {
 }
 
 pub(super) fn listed(models: &[ModelChoice]) {
-    REMOTE.with(|r| r.replace(models.iter().filter(|m| m.remote).map(|m| m.id.clone()).collect()));
+    REMOTE.with(|r| r.replace(models.iter().filter_map(|m| Some((m.id.clone(), m.remote?))).collect()));
 }
 
 pub(super) fn prepare(ui: &App, entry: &ProviderStoreEntry) {
@@ -44,9 +45,9 @@ pub(super) fn prepare(ui: &App, entry: &ProviderStoreEntry) {
     store.entries.retain(|e| e.id != entry.id);
     store.entries.push(entry.clone());
     let pick = forwards::saved(entry, &store.entries).map(|a| {
-        let remote = REMOTE.with(|r| r.borrow().contains(&entry.model));
-        let destination = Destination::new(&a, &entry.model, remote);
-        Pick { entry: entry.id.clone(), account: a.id, address: a.base_url, model: entry.model.clone(), destination }
+        let remote = REMOTE.with(|r| r.borrow().iter().find(|(id, _)| id == &entry.model).map(|(_, remote)| *remote));
+        let destination = Destination::with_origin(&a, &entry.model, remote);
+        Pick { entry: entry.id.clone(), account: a.id, address: a.base_url, model: entry.model.clone(), destination, remote }
     });
     let line = pick.as_ref().and_then(|p| p.destination.as_ref()).map(|d| d.line.clone()).unwrap_or_default();
     PICK.with(|p| p.replace(pick));
@@ -65,7 +66,7 @@ pub(super) fn save(choice: Sharing) -> Result<(), String> {
         let pick = pick.borrow();
         let p = pick.as_ref().filter(|p| p.matches(&a, saved)).ok_or(changed)?;
         if p.destination.is_none() {
-            if Destination::new(&a, &p.model, false).is_some() {
+            if Destination::with_origin(&a, &p.model, p.remote).is_some() {
                 return Err(changed.into());
             }
             return super::apply_sharing(choice);
@@ -115,7 +116,7 @@ fn ask_once_continue_is_bound_to_the_pick_and_leaves_the_default_alone() {
     let mut store = ProviderStore { entries: vec![entry.clone()] };
     store.save().unwrap();
     let a = forwards::saved(&entry, &store.entries).unwrap();
-    let to = Destination::new(&a, &entry.model, false).unwrap();
+    let to = Destination::new(&a, &entry.model).unwrap();
     PICK.with(|p| {
         p.replace(Some(Pick {
             entry: entry.id.clone(),
@@ -123,6 +124,7 @@ fn ask_once_continue_is_bound_to_the_pick_and_leaves_the_default_alone() {
             address: a.base_url,
             model: entry.model.clone(),
             destination: Some(to.clone()),
+            remote: None,
         }))
     });
     *lock(&PENDING) = Some(entry.clone());

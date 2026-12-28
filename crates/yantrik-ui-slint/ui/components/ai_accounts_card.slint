@@ -74,6 +74,10 @@ export global AiAccountsState {
     // Switch past a spent free day by itself for this mind, or ask each time.
     callback set-auto-switch(string, bool);
     callback refresh();
+    in-out property <bool> unreadable;
+    in-out property <bool> confirming-reset;
+    in-out property <string> reset-note;
+    callback start-again();
     // The person's choice for an account: "share", "lane" or "off".
     callback passes-on(string, bool);
     callback set-sharing(string, string);
@@ -187,6 +191,7 @@ export component AiAccountsCard inherits Rectangle {
             spacing: Theme.sp-2;
             Text {
                 text: AiAccountsState.summary;
+                wrap: word-wrap;
                 color: Theme.text-primary;
                 font-size: Theme.fs-body;
                 font-weight: 700;
@@ -199,6 +204,43 @@ export component AiAccountsCard inherits Rectangle {
                 size: 0;
                 clicked => { AiAccountsState.refresh(); }
             }
+        }
+        if AiAccountsState.unreadable : HorizontalLayout {
+            spacing: Theme.sp-2;
+            Text {
+                text: AiAccountsState.confirming-reset
+                    ? "Start again? Yantrik keeps the old file and clears the answers. Check which servers pass requests on before sharing."
+                    : "Keep the old file and choose again.";
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            if AiAccountsState.confirming-reset : YButton {
+                label: "Cancel";
+                variant: 1;
+                size: 0;
+                clicked => { AiAccountsState.confirming-reset = false; }
+            }
+            YButton {
+                label: AiAccountsState.confirming-reset ? "Keep file and start again" : "Start again";
+                variant: 1;
+                size: 0;
+                clicked => {
+                    if AiAccountsState.confirming-reset {
+                        AiAccountsState.start-again();
+                    } else {
+                        AiAccountsState.confirming-reset = true;
+                    }
+                }
+            }
+        }
+        if AiAccountsState.reset-note != "" : Text {
+            text: AiAccountsState.reset-note;
+            color: Theme.text-primary;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
         }
         Text {
             // How a mind reaches these accounts without a key (a token for the desktop's gateway on

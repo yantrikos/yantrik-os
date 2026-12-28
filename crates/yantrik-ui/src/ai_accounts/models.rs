@@ -20,7 +20,7 @@ pub struct CatalogueModel {
     pub model: String,
     pub name: String,
     pub caps: ModelCaps,
-    // Older catalogues have no proof of origin. Require permission until a native list settles it.
+    // Only a native list can attest to an Ollama alias. Compatible lists leave this unset.
     #[serde(default)]
     pub remote: Option<bool>,
 }
@@ -41,6 +41,11 @@ pub enum Listing {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountModels {
+    // Bind native answers to their server without saving an address or credentials.
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub ollama: bool,
     /// Known aliases temporarily absent from the current offering. Do not advertise them.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub remembered: std::collections::BTreeMap<String, Option<bool>>,
@@ -57,7 +62,7 @@ pub fn gateway_id(account: &str, model: &str) -> String {
 
 fn model(account: &Account, id: &str, name: &str, context: Option<u32>, tools: Option<bool>) -> CatalogueModel {
     CatalogueModel {
-        remote: Some(false),
+        remote: None,
         id: gateway_id(&account.id, id),
         account: account.id.clone(),
         model: id.to_string(),
@@ -75,7 +80,7 @@ pub fn needs_no_listing(account: &Account, free: &[FreeTier]) -> bool {
 /// The account's models from what was found: `listed` is the provider's answer, `None` when it
 /// was not asked (a free tier, or a provider with no list).
 pub fn build(account: &Account, free: &[FreeTier], listed: Option<Result<Vec<ListedModel>, ListError>>) -> AccountModels {
-    let mut out = AccountModels { remembered: Default::default(), account: account.id.clone(), name: account.name.clone(), listing: Listing::Pending, models: Vec::new() };
+    let mut out = AccountModels { endpoint: endpoint(account), ollama: false, remembered: Default::default(), account: account.id.clone(), name: account.name.clone(), listing: Listing::Pending, models: Vec::new() };
     if account.source == Source::Free {
         if let Some(t) = free.iter().find(|t| t.id == account.provider_type) {
             out.listing = Listing::Curated;
@@ -91,8 +96,9 @@ pub fn build(account: &Account, free: &[FreeTier], listed: Option<Result<Vec<Lis
     match listed {
         Some(Ok(list)) => {
             out.listing = Listing::Provider;
+            out.ollama = list.iter().any(|m| m.native);
             out.models = list.iter().map(|m| CatalogueModel {
-                remote: Some(m.remote), ..model(account, &m.id, &m.name, None, None)
+                remote: (m.native || m.remote).then_some(m.remote), ..model(account, &m.id, &m.name, None, None)
             }).collect();
         }
         Some(Err(e)) => out.listing = Listing::Failed(e.to_string()),
@@ -106,17 +112,21 @@ pub fn build(account: &Account, free: &[FreeTier], listed: Option<Result<Vec<Lis
     out
 }
 
+pub fn endpoint(account: &Account) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(account.base_url.trim_end_matches('/').as_bytes()))
+}
+
 impl AccountModels {
-    /// Only a fresh Ollama origin for this name can clear a previous remote result.
-    pub fn carry_origins(&mut self, previous: &Self, native: &[String]) {
+    /// Only a fresh native answer for the same name supersedes earlier evidence.
+    pub fn carry_origins(&mut self, previous: &Self) {
+        if self.endpoint != previous.endpoint { return; }
+        self.ollama |= previous.ollama;
         self.remembered.clone_from(&previous.remembered);
-        self.remembered.extend(previous.models.iter().filter(|m| m.remote != Some(false)).map(|m| (m.model.clone(), m.remote)));
+        self.remembered.extend(previous.models.iter().filter(|m| m.remote.is_some()).map(|m| (m.model.clone(), m.remote)));
         for model in &mut self.models {
-            if let Some(origin) = self.remembered.remove(&model.model) {
-                if !native.contains(&model.model) {
-                    model.remote = origin;
-                }
-            }
+            let earlier = self.remembered.remove(&model.model).flatten();
+            model.remote = model.remote.or(earlier);
         }
     }
 }

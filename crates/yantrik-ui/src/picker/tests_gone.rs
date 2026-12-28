@@ -66,7 +66,7 @@ impl World {
             trains_on_prompts: false,
             saved_model: String::new(),
         };
-        let built = |id: &str, models: &[&str]| AccountModels {
+        let built = |id: &str, models: &[&str]| AccountModels { endpoint: String::new(), ollama: false,
             remembered: Default::default(),
             account: id.into(),
             name: format!("Box {id}"),

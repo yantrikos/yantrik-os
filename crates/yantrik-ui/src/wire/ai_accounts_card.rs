@@ -121,8 +121,8 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
             None => detail,
         };
         let sharing = crate::gateway::sharing(a, consent);
-        let known_proxy = forwards::classify(a, "", &Default::default(), false).forwards;
-        let passes_on = known_proxy || answers.marked_passing_on(&a.id);
+        let known_proxy = forwards::judge(a, "", &Default::default()).forwards;
+        let passes_on = known_proxy || answers.marked_passing_on(&a.id) || answers.review.contains(&a.id);
         let elsewhere = a.local && (passes_on || forwards::judge(a, &a.saved_model, &answers).forwards
             || models.iter().any(|m| forwards::listed(a, m, &answers).forwards));
         let answer = answers.answer(&a.id, &a.base_url);
@@ -214,6 +214,9 @@ pub(crate) fn render(ui: &App) {
     let direct = companion_direct_account(&accounts);
     let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     let g = ui.global::<AiAccountsState>();
+    let unreadable = forwarded::load(&forwarded::path()).unreadable;
+    g.set_unreadable(unreadable);
+    if !unreadable { g.set_confirming_reset(false); }
     SHOWN.with(|s| s.replace(accounts));
     let items: Vec<AiAccountRow> = rows
         .into_iter()
@@ -272,10 +275,33 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     });
     let weak = ui.as_weak();
     let b = bridge.clone();
+    g.on_start_again(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let g = ui.global::<AiAccountsState>();
+        if !g.get_confirming_reset() { return; }
+        g.set_confirming_reset(false);
+        if crate::session_lock::lock_asked_or_up() || crate::vault_unlock::screen_locked() { return; }
+        let review = settings_accounts().into_iter().filter(|a| a.local).map(|a| a.id).collect();
+        let note = match forwarded::start_again(&forwarded::path(), review) {
+            Ok(name) => format!("Old answers kept as {name}. Home servers are marked for review. Turn off forwarding for servers you trust to keep requests here."),
+            Err(e) => {
+                tracing::warn!(error = %e, "could not reset sharing");
+                "Could not start again. Check the file and its permissions.".into()
+            }
+        };
+        g.set_reset_note(note.into());
+        crate::direct::refresh(&b);
+        super::ai_status::refresh(&ui, &super::settings::ProviderStore::load());
+        crate::default_mind::settle_soon();
+        crate::wire::runs_on_card::publish(&ui);
+        render(&ui);
+    });
+    let weak = ui.as_weak();
+    let b = bridge.clone();
     g.on_passes_on(move |id, on| {
         let Some(ui) = weak.upgrade() else { return };
         let Some(a) = shown(&id) else { return };
-        if !a.local || forwards::classify(&a, "", &Default::default(), false).forwards { return; }
+        if !a.local || forwards::judge(&a, "", &Default::default()).forwards { return; }
         if let Err(e) = forwarded::set_passes_on(&forwarded::path(), &a.id, on) {
             tracing::warn!(error = %e, "the server choice was not saved");
         }
@@ -413,7 +439,7 @@ mod tests {
         let catalogue = Catalogue {
             accounts: vec![
                 build(&a, &[], Some(Ok(listed))),
-                AccountModels { remembered: Default::default(), account: "broken".into(), name: "broken".into(), listing: Listing::Failed("The key was refused.".into()), models: vec![] },
+                AccountModels { endpoint: String::new(), ollama: false, remembered: Default::default(), account: "broken".into(), name: "broken".into(), listing: Listing::Failed("The key was refused.".into()), models: vec![] },
             ],
             at: 0,
         };
@@ -441,6 +467,7 @@ mod tests {
 
     #[test]
     fn ask_once_renamed_ollama_models_are_never_lane_choices() {
+        let _home = crate::test_home::Home::new("lane_listing");
         let mut a = account("desk", true, false);
         a.base_url = "http://127.0.0.1:11434/v1".into();
         a.provider_type = "ollama".into();
@@ -450,19 +477,23 @@ mod tests {
                 r#"{{"models":[{{"name":"renamed","{field}":"upstream"}},{{"name":"here","{field}":""}}]}}"#
             )).unwrap();
             let catalogue = Catalogue { accounts: vec![build(&a, &[], Some(Ok(list)))], at: 0 };
+            ai_accounts::set_listing_for_test(vec![a.clone()], catalogue.clone());
             let (_, drawn) = rows(&catalogue, std::slice::from_ref(&a), &Consent::default(), None);
             assert_eq!(drawn[0].lane_model, "desk/here");
             assert!(drawn[0].switchable && drawn[0].private_words.contains("elsewhere"));
         }
+        ai_accounts::set_listing_for_test(vec![], Default::default());
     }
 
     #[test]
     fn a_local_account_can_be_made_the_private_lane_and_the_card_says_so() {
+        let _home = crate::test_home::Home::new("lane_listing");
         let mut home = account("ollama", true, false);
         home.base_url = "http://127.0.0.1:11434/v1".into();
         home.saved_model = "qwen3:8b".into();
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false, native: false }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false, native: true }];
         let catalogue = Catalogue { accounts: vec![build(&home, &[], Some(Ok(listed)))], at: 0 };
+        ai_accounts::set_listing_for_test(vec![home.clone()], catalogue.clone());
         let none = Consent::default();
         let (_, drawn) = rows(&catalogue, std::slice::from_ref(&home), &none, None);
         assert_eq!(drawn[0].lane_model, "ollama/qwen3:8b");
@@ -472,6 +503,7 @@ mod tests {
         let (_, drawn) = rows(&catalogue, std::slice::from_ref(&home), &lane, None);
         assert!(drawn[0].is_lane);
         assert_eq!(lane_words(&catalogue, std::slice::from_ref(&home), &lane), "Your private model: ollama · qwen3:8b, on this computer.");
+        ai_accounts::set_listing_for_test(vec![], Default::default());
     }
 
     #[test]
@@ -493,7 +525,7 @@ mod tests {
         let mut home = account("ollama", true, false);
         home.base_url = base_url.into();
         home.saved_model = "qwen3:8b".into();
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false, native: false }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false, native: true }];
         let catalogue = Catalogue { accounts: vec![build(&home, &[], Some(Ok(listed)))], at: 0 };
         (catalogue, vec![home, account("openai", false, false)])
     }
@@ -508,6 +540,7 @@ mod tests {
 
     #[test]
     fn the_lane_is_on_this_computer_only_when_its_address_is_this_machine() {
+        let _home = crate::test_home::Home::new("lane_listing");
         // Loopback is this computer; a private-network address is "your network", not "this computer".
         for (url, place) in [
             ("http://127.0.0.1:11434/v1", "on this computer"),
@@ -517,6 +550,7 @@ mod tests {
             ("http://gpu-box.local:11434/v1", "on your network"),
         ] {
             let (catalogue, accounts) = lane_fixture(url);
+            ai_accounts::set_listing_for_test(accounts.clone(), catalogue.clone());
             let words = lane_words(&catalogue, &accounts, &lane_consent());
             assert_eq!(words, format!("Your private model: ollama · qwen3:8b, {place}."), "{url}");
             let (_, drawn) = rows(&catalogue, &accounts, &lane_consent(), None);
@@ -527,6 +561,7 @@ mod tests {
             );
             assert!(!drawn[1].private_words.contains("Personal things stay"), "{url}");
         }
+        ai_accounts::set_listing_for_test(vec![], Default::default());
     }
 
     #[test]
@@ -545,7 +580,9 @@ mod tests {
 
     #[test]
     fn an_account_the_companion_talks_to_directly_says_so_plainly() {
+        let _home = crate::test_home::Home::new("lane_listing");
         let (catalogue, accounts) = lane_fixture("http://127.0.0.1:11434/v1");
+        ai_accounts::set_listing_for_test(accounts.clone(), catalogue.clone());
         for consent in [Consent::default(), lane_consent()] {
             let (_, other) = rows(&catalogue, &accounts, &consent, None);
             assert!(!other[1].private_words.contains("talks to"), "no direct primary: {}", other[1].private_words);
@@ -557,6 +594,7 @@ mod tests {
             );
             assert!(direct[0].private_words == other[0].private_words, "only the companion's own account says it");
         }
+        ai_accounts::set_listing_for_test(vec![], Default::default());
     }
 
     #[test]

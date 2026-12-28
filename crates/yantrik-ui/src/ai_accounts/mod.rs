@@ -256,15 +256,14 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
     if models::needs_no_listing(a, FREE_TIERS) {
         return (models::build(a, FREE_TIERS, None), false);
     }
-    let mut native = Vec::new();
     let (mut out, waits) = match keys::resolve(a, saved, vault) {
         Ok(r) => {
             let auth = keys::auth_for(a, r.key.as_deref());
-            let listed = crate::wire::provider_models::list_for(&a.provider_type, &r.base_url, r.key.as_deref(), auth);
-            if let Ok(list) = &listed {
-                native.extend(list.iter().filter(|m| m.native).map(|m| m.id.clone()));
-            }
-            (models::build(a, FREE_TIERS, Some(listed)), false)
+            let listed = crate::wire::provider_models::list_with_source(&a.provider_type, &r.base_url, r.key.as_deref(), auth);
+            let native = matches!(listed, Ok((_, true)));
+            let mut out = models::build(a, FREE_TIERS, Some(listed.map(|(models, _)| models)));
+            out.ollama |= native;
+            (out, false)
         }
         Err(why) => {
             let mut out = models::build(a, FREE_TIERS, None);
@@ -274,20 +273,20 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
     };
     if a.local {
         if let Some(old) = catalogue().accounts.iter().find(|old| old.account == a.id) {
-            out.carry_origins(old, &native);
+            out.carry_origins(old);
         }
     }
     (out, waits)
 }
 
-/// Read one fact without cloning the entire catalogue for each picker row.
-/// None is a pre-origin cache entry. A model never listed still follows its name.
-pub(crate) fn origin(account: &str, model: &str) -> Option<bool> {
-    let id = models::gateway_id(account, model);
+/// Native evidence only. Neither a missing cache nor a saved pick is a listing.
+pub(crate) fn origin(account: &Account, model: &str) -> (bool, Option<bool>) {
     let known = |c: &Catalogue| {
-        if let Some(m) = c.find(&id) { return m.remote; }
-        c.accounts.iter().find(|a| a.account == account)
-            .and_then(|a| a.remembered.get(model)).copied().unwrap_or(Some(false))
+        let Some(group) = c.accounts.iter().find(|a| a.account == account.id) else { return (false, None) };
+        if group.endpoint != models::endpoint(account) { return (false, None); }
+        let remote = group.models.iter().find(|m| m.model == model).and_then(|m| m.remote)
+            .or_else(|| group.remembered.get(model).copied().flatten());
+        (group.ollama, remote)
     };
     if let Some(c) = CATALOGUE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return known(c);

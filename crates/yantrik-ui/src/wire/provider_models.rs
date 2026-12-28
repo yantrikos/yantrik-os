@@ -81,6 +81,11 @@ pub(crate) fn list_models(
 }
 
 pub(crate) fn list_for(kind: &str, base_url: &str, api_key: Option<&str>, auth_type: &str) -> Result<Vec<ListedModel>, ListError> {
+    list_with_source(kind, base_url, api_key, auth_type).map(|(models, _)| models)
+}
+
+/// Even an empty native catalogue identifies the server.
+pub(crate) fn list_with_source(kind: &str, base_url: &str, api_key: Option<&str>, auth_type: &str) -> Result<(Vec<ListedModel>, bool), ListError> {
     let base = listing_base(base_url);
     let host = host_of(&base);
     if host.is_empty() && !crate::runs_on::identity::host(&base).is_empty() {
@@ -114,9 +119,13 @@ pub(crate) fn list_for(kind: &str, base_url: &str, api_key: Option<&str>, auth_t
         match request.call() {
             Ok(response) => {
                 let body = response.into_string().map_err(|_| ListError::NotAList)?;
-                let models = parse_models(&body)?;
+                let (mut models, shape) = parse_with_source(&body)?;
+                // An OpenAI-compatible path cannot certify a local alias, even
+                // when the body happens to look like the native response.
+                let native = shape && url.ends_with("/api/tags");
+                for model in &mut models { model.native = native; }
                 tracing::info!(host = %host, count = models.len(), "Provider listed its models");
-                return Ok(models);
+                return Ok((models, native));
             }
             // Only a missing path is worth another try; everything else is the answer.
             Err(ureq::Error::Status(404, _)) => last = ListError::NoModelList,
@@ -151,7 +160,12 @@ pub(crate) fn pick_model<'a>(models: &'a [ListedModel], preferred: &[&str]) -> O
 /// OpenAI `{"data":[{"id"}]}`, Anthropic `{"data":[{"id","display_name"}]}`,
 /// Ollama `{"models":[{"name","size"}]}`, and the bare array some
 /// OpenAI-compatible servers return.
+#[cfg(test)]
 pub(crate) fn parse_models(body: &str) -> Result<Vec<ListedModel>, ListError> {
+    parse_with_source(body).map(|(models, _)| models)
+}
+
+fn parse_with_source(body: &str) -> Result<(Vec<ListedModel>, bool), ListError> {
     let json: serde_json::Value = serde_json::from_str(body).map_err(|_| ListError::NotAList)?;
     let (items, ollama) = if let Some(a) = json.get("models").and_then(|v| v.as_array()) {
         (a, true)
@@ -184,11 +198,11 @@ pub(crate) fn parse_models(body: &str) -> Result<Vec<ListedModel>, ListError> {
             .map(str::to_string)
             .unwrap_or_else(|| id.clone());
         let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-        let remote = ollama && ["remote_host", "remote_model"].iter()
+        let remote = ["remote_host", "remote_model"].iter()
             .any(|key| item[*key].as_str().is_some_and(|s| !s.trim().is_empty()));
         models.push(ListedModel { id, name, size_bytes, remote, native: ollama });
     }
-    Ok(models)
+    Ok((models, ollama))
 }
 
 /// What a test request with the key found.
@@ -681,6 +695,18 @@ mod tests {
     #[test]
     fn ask_once_ollama_compatibility_urls_keep_the_origin() {
         assert_eq!(candidate_paths("http://localhost:11434/v1"), ["http://localhost:11434/api/tags", "http://localhost:11434/v1/models"]);
+    }
+
+    #[test]
+    fn origin_review_only_the_native_path_can_confirm_a_local_alias() {
+        let (base, sent) = serve(vec![(404, "{}"), (200, r#"{"models":[{"name":"alias"}]}"#)]);
+        let (models, native) = list_with_source("ollama", &format!("{base}/v1"), None, "none").unwrap();
+        assert!(sent.recv().unwrap().starts_with("GET /api/tags "));
+        assert!(sent.recv().unwrap().starts_with("GET /v1/models "));
+        assert!(!native && !models[0].native);
+        let (base, _sent) = serve(vec![(200, r#"{"models":[]}"#)]);
+        let (models, native) = list_with_source("custom", &base, None, "none").unwrap();
+        assert!(native && models.is_empty());
     }
 
     #[test]
