@@ -39,8 +39,8 @@ global(void *data, struct wl_registry *registry, uint32_t id, const char *type, 
 		w->wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
 	} else if (!strcmp(type, "zwlr_virtual_pointer_manager_v1")) {
 		w->pointer = wl_registry_bind(registry, id, &zwlr_virtual_pointer_manager_v1_interface, 1);
-	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 6) {
-		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 6);
+	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 7) {
+		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 7);
 	}
 }
 
@@ -292,6 +292,26 @@ int main(void)
 	settle(&shell, &dock);
 	printf("dock launch active %d, width %d\n", dock.active, dock.width);
 	assert(!dock.origin && !shell.active && dock.active && dock.width > note.width);
+	/* Super+K gives the chat the keyboard, but the app that was in
+	 * front stays reachable in the space beside it. */
+	zyantrik_launch_origin_v1_open_chat(shell.origin, 464);
+	settle(&shell, &dock);
+	printf("shortcut active %d, app active %d, width %d\n", shell.active, dock.active, dock.width);
+	assert(shell.active && !dock.active && dock.width == 816);
+	click(pointer, &shell, &dock, 300);
+	assert(dock.active && !shell.active);
+	/* The next open sees a clear strip. Leave a manually moved window
+	 * exactly where it is, with its right edge now left of x=780. */
+	press(pointer, &shell, &dock, 300, BTN_MIDDLE);
+	zyantrik_launch_origin_v1_open_chat(shell.origin, 464);
+	settle(&shell, &dock);
+	assert(shell.active && !dock.active);
+	click(pointer, &shell, &dock, 780);
+	assert(shell.active && !dock.active);
+	click(pointer, &shell, &dock, 300);
+	assert(dock.active && !shell.active);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
+	settle(&shell, &dock);
 	puts("chat placement passed");
 	return 0;
 }

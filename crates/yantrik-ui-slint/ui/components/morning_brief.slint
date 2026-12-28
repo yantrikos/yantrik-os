@@ -26,7 +26,9 @@ component BriefSectionRow inherits Rectangle {
     callback section-clicked(string);
     in property <string> action-id: "";
 
-    height: expanded ? header.preferred-height + body.preferred-height + 8px : header.preferred-height;
+    // Layout preferred sizes omit the fixed header and the body rectangle's
+    // child. Count the actual header, gap and wrapped text before clipping.
+    height: expanded ? 28px + 4px + content-text.preferred-height + 8px : 28px;
     animate height { duration: 200ms; easing: ease-out; }
     clip: true;
 
@@ -105,99 +107,73 @@ export component MorningBriefCard inherits Rectangle {
 
     width: 380px;
     min-height: 0px;
-    preferred-height: show-card ? card-layout.preferred-height + 24px : 0px;
-    border-radius: 16px;
-    background: Theme.bg-deep.transparentize(12%);
+    visible: root.show-card && root.sections.length > 0;
+    preferred-height: root.visible ? 72px + min(320px, rows.preferred-height) : 0px;
+    border-radius: Theme.radius-card;
+    background: Theme.bg-card;
     border-width: 1px;
-    border-color: Theme.cyan-glow;
-    opacity: show-card ? 1.0 : 0.0;
-    animate opacity { duration: 400ms; easing: ease-out; }
+    border-color: Theme.border-floating;
     clip: true;
 
-    // Subtle glow border
-    Rectangle {
-        width: parent.width + 2px;
-        height: parent.height + 2px;
-        x: -1px;
-        y: -1px;
-        border-radius: 17px;
-        background: @radial-gradient(circle,
-            Theme.cyan-glow 0%, transparent 70%);
-        opacity: 0.3;
+    HorizontalLayout {
+        x: 16px;
+        y: 12px;
+        height: 32px;
+        width: parent.width - 28px;
+        spacing: 8px;
+        Text {
+            text: root.greeting;
+            color: Theme.text-primary;
+            font-size: Theme.fs-title-2;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        close := TouchArea {
+            width: 32px;
+            height: 32px;
+            accessible-role: button;
+            accessible-label: "Dismiss brief";
+            clicked => { root.dismissed(); }
+            Rectangle {
+                border-radius: Theme.r-md;
+                background: close.has-hover ? Theme.hover-fill-strong : transparent;
+                Icon {
+                    commands: Icons.close;
+                    tint: Theme.text-secondary;
+                    size: 12px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+        }
     }
-
-    card-layout := VerticalLayout {
-        spacing: 4px;
-        padding: 16px;
-
-        // Header row: greeting + dismiss button
-        HorizontalLayout {
-            spacing: 8px;
-            height: 36px;
-
-            VerticalLayout {
-                alignment: center;
-                Text {
-                    text: greeting;
-                    color: Theme.cyan;
-                    font-size: Theme.fs-title-2;
-                    font-weight: 500;
-                    letter-spacing: 1px;
-                }
-            }
-
-            // Spacer
-            Rectangle { horizontal-stretch: 1; }
-
-            // Dismiss X
-            TouchArea {
-                width: 28px;
-                height: 28px;
-                clicked => { root.dismissed(); }
-
-                Rectangle {
-                    width: 100%; height: 100%;
-                    border-radius: 14px;
-                    background: Theme.separator;
-
-                    Icon {
-                        commands: Icons.close;
-                        tint: Theme.text-dim;
-                        size: 12px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                }
-            }
-        }
-
-        // Divider
-        Rectangle {
-            height: 1px;
-            background: Theme.hover-fill-strong;
-        }
-
-        // Sections
-        for section[idx] in sections: BriefSectionRow {
-            icon: section.icon;
-            label: section.label;
-            content: section.content;
-            expanded: section.expanded;
-            action-id: section.action-id;
-            section-clicked(id) => { root.section-action(id); }
-        }
-
-        // Footer
-        HorizontalLayout {
-            height: 24px;
-            padding-left: 12px;
-
-            Text {
-                text: "Have a great day.";
-                color: Theme.text-dim;
-                font-size: Theme.fs-micro;
-                vertical-alignment: center;
-                letter-spacing: 0.5px;
+    Rectangle {
+        x: 16px;
+        y: 50px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: Theme.separator;
+    }
+    Flickable {
+        x: 4px;
+        y: 58px;
+        width: parent.width - 8px;
+        height: max(0px, parent.height - 72px);
+        viewport-width: self.width;
+        viewport-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            spacing: 4px;
+            for section in root.sections: BriefSectionRow {
+                icon: section.icon;
+                label: section.label;
+                content: section.content;
+                expanded: section.expanded;
+                action-id: section.action-id;
+                section-clicked(id) => { root.section-action(id); }
             }
         }
     }

@@ -10,10 +10,10 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 -      offer is answered by exactly one accepted or refused event carrying the
 +  </description>
 +
-+  <interface name="zyantrik_launch_origin_v1" version="6">
++  <interface name="zyantrik_launch_origin_v1" version="7">
 +    <description summary="offers launch origins to the compositor">
 +      offer is answered by exactly one accepted or refused event carrying the
-@@ -157,4 +157,25 @@
+@@ -157,4 +157,32 @@
        <arg name="monotonic_ms" type="uint" summary="low 32 bits of CLOCK_MONOTONIC in milliseconds"/>
      </event>
 +    <request name="beside_chat" since="4">
@@ -34,6 +34,13 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +      <description summary="update the space reserved for an open chat">
 +        Update active placements and pending offers in logical pixels without
 +        moving any window or changing focus. Closing uses beside_chat("", 0).
++      </description>
++      <arg name="right" type="int"/>
++    </request>
++    <request name="open_chat" since="7">
++      <description summary="open chat beside the focused app">
++        Give the startup shell the keyboard. Keep windows clear of the
++        right inset visible and offer the focused normal app the space left.
 +      </description>
 +      <arg name="right" type="int"/>
 +    </request>
@@ -75,7 +82,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 -	struct wl_global *global;
 +#include "yantrik-launch-origin-unstable-v1-protocol.h"
 +
-+#define LAUNCH_ORIGIN_VERSION 6
++#define LAUNCH_ORIGIN_VERSION 7
 +/* offers a client may make in a second */
 +#define OFFERS_PER_SECOND 20
 +
@@ -89,7 +96,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	struct chat_offer chat[8];
 +	struct server *server;
 +	struct wl_global *global;
-@@ -166,7 +175,249 @@
+@@ -166,7 +175,295 @@
 -}
 -
 -static const struct zyantrik_launch_origin_v1_interface impl = {
@@ -152,17 +159,17 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +
 +/* The private startup connection alone can request the keyboard for
 + * its own surface. A normal voice press still raises an obscured Lens. */
-+static void
-+handle_focus_chat(struct wl_client *client, struct wl_resource *resource)
++static struct view *
++chat_shell(struct wl_client *client, struct wl_resource *resource)
 +{
 +	struct origin_client *oc = wl_resource_get_user_data(resource);
 +	if (!oc || !client_trusted(oc->lo, client)) {
-+		return;
++		return NULL;
 +	}
 +	struct server *server = oc->lo->server;
 +	if (!server->session_lock_manager || server->session_lock_manager->locked
 +			|| (server->session && !server->session->active)) {
-+		return;
++		return NULL;
 +	}
 +	struct view *view;
 +	for_each_view(view, &server->views,
@@ -171,9 +178,18 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +				&& view->surface->resource
 +				&& wl_resource_get_client(view->surface->resource) == client
 +				&& view_get_root(view) == view) {
-+			desktop_focus_view(view, !launch_origin_chat_click(view));
-+			return;
++			return view;
 +		}
++	}
++	return NULL;
++}
++
++static void
++handle_focus_chat(struct wl_client *client, struct wl_resource *resource)
++{
++	struct view *shell = chat_shell(client, resource);
++	if (shell) {
++		desktop_focus_view(shell, !launch_origin_chat_click(shell));
 +	}
 +}
 +
@@ -270,6 +286,74 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	slot->until = now_ms() + 5000;
 +}
 +
++static bool
++place_beside_chat(struct view *view, struct view *shell, int right)
++{
++	struct wlr_box area = output_usable_area_in_layout_coords(view->output);
++	if (area.width <= right || area.height <= 0) {
++		return false;
++	}
++	area.width -= right;
++	struct wlr_box box = view->pending;
++	if (box.width <= 0 || box.width > area.width) {
++		box.width = area.width;
++	}
++	if (box.height <= 0 || box.height > area.height) {
++		box.height = area.height;
++	}
++	view_adjust_size(view, &box.width, &box.height);
++	/* Keep even a wide minimum-size window out of the approval card. */
++	box.x = area.x + (area.width - box.width) / 2;
++	if (box.width > area.width) {
++		box.x = area.x + area.width - box.width;
++	}
++	box.y = area.y + (area.height - box.height) / 2;
++	if (!view->beside_chat || view->fullscreen || view->maximized != VIEW_AXIS_NONE
++			|| !wlr_box_equal(&view->pending, &view->chat_box)) {
++		view->chat_fullscreen = view->fullscreen;
++		view->chat_maximized = view->maximized;
++	}
++	shell->chat_right = right;
++	view->beside_chat = true;
++	view->chat_settling = true;
++	view->chat_box = box;
++	view_set_fullscreen(view, false);
++	view_set_untiled(view);
++	view_restore_to(view, box);
++	view_move_to_front(view);
++	return true;
++}
++
++/* Super+K starts from the other side. Never pick a window by title or
++ * move a child, a different output's view, or a privileged shell surface. */
++static void
++handle_open_chat(struct wl_client *client, struct wl_resource *resource, int32_t right)
++{
++	struct view *shell = chat_shell(client, resource);
++	if (!shell || !shell->output || right <= 0) {
++		return;
++	}
++	shell->chat_right = right < 420 ? 420 : right;
++	if (launch_origin_chat_click(shell)) {
++		desktop_focus_view(shell, false);
++		return;
++	}
++	struct wlr_surface *focused = shell->server->seat.seat->keyboard_state.focused_surface;
++	struct view *app = focused ? view_from_wlr_surface(focused) : NULL;
++	bool offer = app && app != shell && app->mapped && !app->minimized
++		&& app->surface && app->surface->resource
++		&& wl_resource_get_client(app->surface->resource) != client
++		&& app->output == shell->output && app->workspace == shell->workspace
++		&& view_get_root(app) == app && !view_is_always_on_top(app)
++		&& !view_is_always_on_bottom(app)
++		&& view_contains_window_type(app, NET_WM_WINDOW_TYPE_NORMAL);
++	/* Hide any other window reaching into chat before arranging this one. */
++	desktop_focus_view(shell, true);
++	if (offer) {
++		place_beside_chat(app, shell, shell->chat_right);
++	}
++}
++
 +/* Only the focused startup client can keep its keys. A normal click cancels
 + * outstanding offers before focus is resolved. Never move a dialog. */
 +bool
@@ -301,39 +385,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		if (!shell || shell->output != view->output) {
 +			return false;
 +		}
-+		struct wlr_box area = output_usable_area_in_layout_coords(view->output);
-+		if (area.width <= right || area.height <= 0) {
-+			return false;
-+		}
-+		area.width -= right;
-+		struct wlr_box box = view->pending;
-+		if (box.width <= 0 || box.width > area.width) {
-+			box.width = area.width;
-+		}
-+		if (box.height <= 0 || box.height > area.height) {
-+			box.height = area.height;
-+		}
-+		view_adjust_size(view, &box.width, &box.height);
-+		/* Keep even a wide minimum-size window out of the approval card. */
-+		box.x = area.x + (area.width - box.width) / 2;
-+		if (box.width > area.width) {
-+			box.x = area.x + area.width - box.width;
-+		}
-+		box.y = area.y + (area.height - box.height) / 2;
-+		if (!view->beside_chat || view->fullscreen || view->maximized != VIEW_AXIS_NONE
-+				|| !wlr_box_equal(&view->pending, &view->chat_box)) {
-+			view->chat_fullscreen = view->fullscreen;
-+			view->chat_maximized = view->maximized;
-+		}
-+		shell->chat_right = right;
-+		view->beside_chat = true;
-+		view->chat_settling = true;
-+		view->chat_box = box;
-+		view_set_fullscreen(view, false);
-+		view_set_untiled(view);
-+		view_restore_to(view, box);
-+		view_move_to_front(view);
-+		return true;
++		return place_beside_chat(view, shell, right);
 +	}
 +	return false;
 +}
@@ -344,9 +396,10 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	.beside_chat = handle_beside_chat,
 +	.focus_chat = handle_focus_chat,
 +	.chat_inset = handle_chat_inset,
++	.open_chat = handle_open_chat,
 +};
 +
-@@ -314,4 +565,5 @@
+@@ -314,4 +611,5 @@
 -	struct launch_origin *lo = server->launch_origin;
 -	if (lo) {
 -		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
@@ -356,7 +409,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(server);
 +		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
 +	}
-@@ -324,4 +576,5 @@
+@@ -324,4 +622,5 @@
 -	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
 -	if (lo->server->session && !lo->server->session->active) {
 -		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
@@ -366,7 +419,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(lo->server);
 +		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
 +	}
-@@ -400,4 +653,5 @@
+@@ -400,4 +699,5 @@
 -	wl_list_init(&lo->trusted_destroy.link);
 -	lo->trusted = NULL;
 -	/* Nobody is left to be told of an up */

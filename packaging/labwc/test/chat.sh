@@ -32,7 +32,8 @@ done
 cc -I. -o chat-probe "$here/chat-probe.c" xdg-shell.c launch-origin.c pointer.c $(pkg-config --cflags --libs wayland-client)
 labwc -d -C "$XDG_CONFIG_HOME" -s "$work/chat-probe" >log 2>&1 &
 pid=$!
-for _ in {1..240}; do
+for _ in {1..900}; do
+    if grep -q 'Assertion .* failed' log; then break; fi
     if grep -q 'chat placement passed' log; then
         grep -E 'active [01],|chat placement passed' log
         exit 0

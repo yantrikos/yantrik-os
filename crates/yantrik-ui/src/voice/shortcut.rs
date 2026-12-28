@@ -43,6 +43,18 @@ pub(crate) fn focus_chat() -> bool {
     false
 }
 
+/// Older compositors use the ordinary raise, without moving the front window.
+pub(crate) fn open_chat(right: i32) -> bool {
+    use wayland_client::Proxy;
+    if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if shell.version() >= 7 {
+            shell.open_chat(right);
+            return conn.flush().is_ok();
+        }
+    }
+    false
+}
+
 /// Version 5 keeps the original placement until close. Never send a newer opcode to it.
 pub(crate) fn chat_inset(right: i32) {
     use wayland_client::Proxy;
@@ -228,7 +240,7 @@ pub fn listen(ui: &App) {
             let conn = Connection::from_backend(backend);
             let Ok((globals, mut queue)) = registry_queue_init::<Shortcut>(&conn) else { return };
             use wayland_client::Proxy;
-            let Ok(binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=6, ()) else {
+            let Ok(binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=7, ()) else {
                 tracing::info!("No trusted voice shortcut on this compositor");
                 return;
             };
@@ -277,16 +289,17 @@ mod tests {
         }
     }
 
-    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 6 so a
+    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 7 so a
     /// compositor of version 2 still gives it the one event.
     #[test]
     fn version_three_carries_the_key_going_down_and_up() {
         let xml = include_str!("../../../../packaging/labwc/yantrik-launch-origin-unstable-v1.xml");
-        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"6\">"));
+        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"7\">"));
         assert!(xml.contains("<request name=\"beside_chat\" since=\"4\">"));
         assert!(xml.contains("<request name=\"focus_chat\" since=\"5\">"));
         assert!(include_str!("shortcut.rs").split("mod tests {").next().unwrap().contains("binding.version() >= 5"));
         assert!(xml.contains("<request name=\"chat_inset\" since=\"6\">"));
+        assert!(xml.contains("<request name=\"open_chat\" since=\"7\">"));
         for event in ["voice_down", "voice_up"] {
             let body = xml.split_once(&format!("<event name=\"{event}\" since=\"3\">")).unwrap().1
                 .split_once("</event>").unwrap().0;
@@ -295,7 +308,7 @@ mod tests {
         assert!(xml.contains("<event name=\"voice\" since=\"2\">"));
         let src = include_str!("shortcut.rs").split("
 mod tests {").next().unwrap();
-        assert!(src.contains("2..=6, ()"));
+        assert!(src.contains("2..=7, ()"));
     }
 
     /// The up always reaches `hold::step`, which ends a hold with it. Its age and the lock only decide whether it

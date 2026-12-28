@@ -512,6 +512,20 @@ mod tests {
     const TERM: u64 = 2;
 
     #[test]
+    fn toggling_chat_lends_the_keyboard_then_returns_it_to_the_same_app() {
+        let mut live = Live::new();
+        let apps = [(NOTES, false), (TERM, false)];
+        take_stream(&mut live, &apps, Compositor::App(NOTES), false);
+        live.stack.cover();
+        live.set_chat(true);
+        take_stream(&mut live, &apps, Compositor::Shell, false);
+        assert_eq!(settle_with(&mut live, false), (vec![], false));
+        live.set_chat(false);
+        end_cover(&mut live);
+        assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(NOTES)));
+    }
+
+    #[test]
     fn a_second_chat_launch_does_not_take_the_keys_even_after_clicking_back() {
         for first_open in [false, true] {
             for click_back in [false, true] {
