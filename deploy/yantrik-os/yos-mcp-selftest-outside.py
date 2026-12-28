@@ -194,7 +194,7 @@ DESK.broken = True
 act("notes", "read_notes")
 del RAN[:]
 text = act("shell", "new_agent", {"mind": "pi", "task": "t"})
-check("the desktop cannot be told: nothing is handed over", handed_over() == [] and "REFUSED" in text, (RAN, text))
+check("a desktop that cannot be told yet: the hand-over goes as it always did, not held up", len(handed_over()) == 1 and "REFUSED" not in text, (RAN, text))
 forget()
 DESK.broken = True
 act("notes", "read_notes")

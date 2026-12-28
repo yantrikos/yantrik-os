@@ -260,8 +260,9 @@ What a hand-over carries, path by path, and what it does not (#2049, web 3a, rou
   **all** of that harness's helpers with a turn open are told to it together, and what it marks goes back to all of them. A helper
   that is not at work is told nothing. The limit: with two helpers at work at once, each is told what the other read.
 - *A mark that could not be written* is known to the bridge alone. The call that hands over (`new_agent`, `send_to_agent`, `hand_off`,
-  `send_message`) writes it again first, so the copy carries `outside` all the same; when the desktop cannot be told, nothing is
-  handed over and the answer says so.
+  `send_message`) writes it again first, so the copy carries `outside` all the same. The limit: if the desktop still cannot be told
+  (its mark call keeps failing), the hand-over goes as it always did and carries only what the desktop holds; the bridge's own
+  count of a lost mark still makes its own corrections ask.
 
 What is **not** carried, by name:
 
