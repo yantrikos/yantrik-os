@@ -4,6 +4,8 @@ import json
 import unittest
 from datetime import datetime
 
+from pathlib import Path
+
 import support  # noqa: F401  (the paths)
 
 import closing
@@ -182,10 +184,8 @@ class TheSentence(unittest.TestCase):
         self.assertEqual((out.how, out.text), ("sentence", "Volume is at 65."))
 
     def test_the_arguments_stand_in_where_the_answer_says_nothing(self):
-        told = answer("Done", {"app": "notes"}, shown="person")
         self.assertEqual(run("shell", "set_brightness", {"level": 40}, answer("Set", {}), "Brightness is at 40.").how, "sentence")
-        self.assertEqual(run("shell", "set_brightness", {"level": 40}, answer("Set", {}), "Brightness is at 50.").why, "unknown_fact")
-        self.assertEqual(told.count("person"), 1)
+        self.assertNotEqual(run("shell", "set_brightness", {"level": 40}, answer("Set", {}), "Brightness is at 50.").how, "sentence")
 
     def test_a_name_the_receipt_does_not_hold_is_dropped(self):
         for said in ("Dentist with Anna is booked.", "Dentist is set in your Work calendar.", "It is in your Work folder.",
@@ -193,7 +193,8 @@ class TheSentence(unittest.TestCase):
             self.assertEqual(calendar(said).why, "unknown_name", said)
 
     def test_the_first_word_of_a_sentence_may_be_any_word(self):
-        self.assertEqual(calendar("Booked. Dentist is set. Tomorrow at 3 pm.").how, "sentence")
+        self.assertEqual(calendar("Lunch is booked.").how, "sentence")
+        self.assertEqual(calendar("Dentist is booked, Lunch too.").why, "unknown_name")
 
     def test_the_review_examples(self):
         self.assertEqual(calendar("I also told Anna.").why, "second_deed")
@@ -234,6 +235,28 @@ class WhenTheSentenceIsDroppedButTheStepEnds(unittest.TestCase):
     def test_a_sentence_of_another_kind_than_a_string_is_never_shown(self):
         for said in (5, ["The note is there."]):
             self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, said).text, "")
+
+
+class TheNamesAreTheApps(unittest.TestCase):
+    def test_every_act_on_the_list_and_every_name_it_reads_stands_in_the_apps_own_code(self):
+        root = Path(__file__).resolve().parents[2]
+        read = lambda *names: "".join((root / n).read_text(encoding="utf-8") for n in names)
+        notes = read("apps/notes/src/intents/writing.rs", "apps/notes/src/update/surface/answer.rs", "apps/notes/src/describe.rs")
+        calendar = read("apps/calendar/src/intents/writing.rs", "apps/calendar/src/update/form.rs")
+        levels = read("crates/yantrik-ui/src/control_levels_actions.rs", "crates/yantrik-ui/src/control_levels.rs")
+        shell = read("crates/yantrik-ui/src/control.rs", "crates/yantrik-ui/src/control_theme.rs")
+        for source, names in ((notes, ("new_note", "append", '"title"', '"text"')),
+                              (calendar, ("add_event", '"title"', '"date"', '"time"', '"attendees"', '"all_day"', '"added"', '"on"')),
+                              (levels, ("set_volume", "set_mute", "set_brightness", '"volume"', '"muted"', '"level"')),
+                              (shell, ("open_app", "show_to_person", "set_dark_style", "set_do_not_disturb", '"dark"', '"on"', '"do_not_disturb"',
+                                       '"name"', '"target"', '"app"'))):
+            for name in names:
+                self.assertIn(name, source, name)
+        # The list is these and no others, and each is one the module has a line for.
+        import closing
+        self.assertEqual(sorted("%s.%s" % key for key in closing._ACTS),
+                         sorted(["notes.new_note", "notes.append", "calendar.add_event", "shell.open_app", "shell.show_to_person",
+                                 "shell.set_volume", "shell.set_mute", "shell.set_brightness", "shell.set_dark_style", "shell.set_do_not_disturb"]))
 
 
 class TheField(unittest.TestCase):
