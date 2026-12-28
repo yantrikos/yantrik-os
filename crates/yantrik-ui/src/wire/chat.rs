@@ -298,9 +298,8 @@ fn hand_over(
             streaming::say(ui_weak, None, "desktop", crate::held_question::EARLIER_NOT_SENT);
         }
         streaming::say(ui_weak, words, "desktop", crate::held_question::LOCKED_LINE);
-        crate::vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
         if let Some(ui) = ui_weak.upgrade() {
-            super::vault::render(&ui);
+            super::vault::ask_the_person(&ui);
         }
         let (ui_weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
         crate::held_question::hold(text, &super::settings::chosen_mind(), move |instead| match instead {

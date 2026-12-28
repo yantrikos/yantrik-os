@@ -9,6 +9,9 @@ pub struct Observed {
     pub remaining_tokens: Option<u64>,
     /// What the account takes in the window (`x-ratelimit-limit-tokens`).
     pub limit_tokens: Option<u64>,
+    /// What the account takes in its request window (`x-ratelimit-limit-requests`). Which window
+    /// that is differs by provider: a tier's row says ([`super::tiers::FreeTier::requests_header`]).
+    pub limit_requests: Option<u64>,
     /// Seconds until the request window is full again.
     pub reset_requests: Option<f64>,
     pub reset_tokens: Option<f64>,
@@ -29,6 +32,7 @@ pub fn observe(get: impl Fn(&str) -> Option<String>) -> Observed {
         ]),
         remaining_tokens: num(&["x-ratelimit-remaining-tokens"]),
         limit_tokens: num(&["x-ratelimit-limit-tokens"]),
+        limit_requests: num(&["x-ratelimit-limit-requests"]),
         reset_requests: dur(&["x-ratelimit-reset-requests", "ratelimit-reset"]),
         reset_tokens: dur(&["x-ratelimit-reset-tokens"]),
         retry_after: get("retry-after").and_then(|v| duration(&v)),

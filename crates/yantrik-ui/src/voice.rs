@@ -73,6 +73,9 @@ fn hide(ui: &App) {
 /// The key works from inside any app, and the sign that the microphone is on is in the Lens: behind that app nobody
 /// saw it (541, 25 December). As Super+K comes forward. Off the UI thread: it starts a process.
 fn come_forward() {
+    if shortcut::focus_chat() {
+        return;
+    }
     std::thread::spawn(|| {
         if let Err(why) = crate::windows::raise_shell() {
             tracing::warn!(reason = %why, "the voice key was pressed, but the Lens could not come in front");

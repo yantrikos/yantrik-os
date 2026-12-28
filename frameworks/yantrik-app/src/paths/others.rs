@@ -129,6 +129,7 @@ pub const ENTRIES: &[Entry] = &[
     other(State, "gateway-calls.jsonl", "shell gateway"),
     other(State, "gateway-day.json", "shell gateway (the day's ledger, counts only, #1400)"),
     other(State, "gateway-refused.json", "shell gateway (parameters a provider refused, names only, #1566)"),
+    other(State, "gateway-learned.json", "shell gateway (what an account's own answers said of its day, numbers and a short fingerprint, #2066)"),
     other(State, "harnesses", "harness installers, shell"),
     other(State, "doors", "yantrik-door (a door's copies, manifest and run folder, #1444)"),
     other(State, "default-mind.json", "shell"),
