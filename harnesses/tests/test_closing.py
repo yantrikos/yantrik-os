@@ -185,6 +185,25 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
         self.assertEqual((out.why, out.text), ("", "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00. "
                                                "Volume is at 65 percent. The note “Clouds” is saved."), "every act is said, not only the last")
 
+    def test_only_the_last_word_is_said_of_a_thing_that_was_set_twice(self):
+        def volume(level, muted=False):
+            return bridge("shell", "set_volume", {"volume": level, "muted": muted})
+        ledger = closing.Ledger()
+        ledger.record([call("shell", "set_volume", {"level": 30})], {"c1": volume(30)}, now=NOW)
+        ledger.record([call("notes", "new_note", {"title": "Clouds"})], {"c1": NOTE}, now=NOW)
+        ledger.record([call("shell", "set_volume", {"level": 40})], {"c1": volume(40)}, now=NOW)
+        self.assertEqual(run("shell", "set_mute", {"muted": True}, bridge("shell", "set_mute", {"volume": 40, "muted": True}), ledger=ledger).text,
+                         "The note “Clouds” is saved. Volume is at 40 percent, and muted.")
+        ledger = closing.Ledger()
+        ledger.record([call("shell", "set_dark_style", {"dark": True})], {"c1": bridge("shell", "set_dark_style", {"dark": True})}, now=NOW)
+        self.assertEqual(run("shell", "set_dark_style", {"dark": False}, bridge("shell", "set_dark_style", {"dark": False}), ledger=ledger).text,
+                         "The light style is on.")
+
+    def test_an_earlier_act_has_to_meet_its_own_condition(self):
+        ledger = closing.Ledger()
+        ledger.record([call("calendar", "add_event", dict(CAL_ARGS, attendees=["a@b.c"]))], {"c1": CAL}, now=NOW)
+        self.assertEqual(run("shell", "set_volume", {"level": 65}, VOL, ledger=ledger).why, "earlier_step")
+
     def test_after_many_acts_the_model_sums_up(self):
         ledger = closing.Ledger()
         for _ in range(closing.MOST_LINES):
@@ -223,7 +242,8 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
         for words, ends in (("Add a note: Clouds", True), ("it’s “Clouds” — please 👍 note it", True), ("note “Café” please", False),
                             ("Notiz für mich", False), ("Заметка", False), ("नोट", False), ("Straße", False),
                             ("mach das licht aus", False), ("open de agenda", False), ("apri il calendario", False), ("note it", True),
-                            ("ajoute une note sur les nuages avec trois faits", False), ("open my calendar", True),
+                            ("ajoute une note sur les nuages avec trois faits", False), ("Meeting morgen um zehn", False),
+                            ("Lunch mit Tom morgen", False), ("open my calendar", True),
                             ("book the dentist for friday at 3pm", True), ("reserva una mesa para dos el viernes", False)):
             out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
             self.assertEqual(out.why, "" if ends else "not_english", words)

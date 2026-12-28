@@ -144,6 +144,7 @@ def _opens(args: Mapping[str, Any], now: datetime) -> bool:
 class Act(NamedTuple):
     allowed: Callable[[Mapping[str, Any], datetime], bool]
     line: Line
+    sets: str = ""      # what it sets: a later act that sets the same makes the earlier line untrue
 
 
 # Named is what may: by the names the apps publish. Not `files_go` (what is in the folder is often the point).
@@ -153,9 +154,9 @@ ACTS: Dict[Tuple[str, str], Act] = {
     ("calendar", "add_event"): Act(_event_ok, _event),
     ("shell", "open_app"): Act(_opens, _opened),
     ("shell", "show_to_person"): Act(_opens, _opened),
-    ("shell", "set_volume"): Act(_anyway, _volume),
-    ("shell", "set_mute"): Act(_anyway, _mute),
-    ("shell", "set_brightness"): Act(_anyway, _brightness),
-    ("shell", "set_dark_style"): Act(_anyway, _flag("dark", "The dark style is on.", "The light style is on.")),
-    ("shell", "set_do_not_disturb"): Act(_anyway, _flag("do_not_disturb", "Do not disturb is on.", "Do not disturb is off.")),
+    ("shell", "set_volume"): Act(_anyway, _volume, "sound"),
+    ("shell", "set_mute"): Act(_anyway, _mute, "sound"),
+    ("shell", "set_brightness"): Act(_anyway, _brightness, "brightness"),
+    ("shell", "set_dark_style"): Act(_anyway, _flag("dark", "The dark style is on.", "The light style is on."), "style"),
+    ("shell", "set_do_not_disturb"): Act(_anyway, _flag("do_not_disturb", "Do not disturb is on.", "Do not disturb is off."), "do_not_disturb"),
 }

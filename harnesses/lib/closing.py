@@ -39,8 +39,7 @@ _OWN_APPS = ("shell", "notes", "calendar")
 # whatever language it was. Words that a neighbour writes the same ("on", "for", "open", "book", "note", "volume") are not here.
 _ENGLISH = frozenset(
     "the my to with and please make turn add remind show create write put called this is it from today tomorrow tonight "
-    "monday tuesday wednesday thursday friday saturday sunday percent mute sound dark light calendar notes meeting lunch dinner "
-    "dentist noon".split())
+    "monday tuesday wednesday thursday friday saturday sunday noon".split())
 # The most acts whose lines are said together; more, and the model sums up.
 MOST_LINES = 4
 
@@ -167,7 +166,11 @@ class Ledger:
 
     def __init__(self) -> None:
         self.clean = True
-        self.lines: List[str] = []      # what the acts before this step did, in the desktop's words: said with the last one
+        self._did: List[Tuple[str, str]] = []       # what the acts before this step did: (what it set or "", the desktop's line)
+
+    def lines(self, sets: str = "") -> List[str]:
+        """What is said with the last act: all of it, but for what a later act (`sets`: the last one's) has set anew."""
+        return [line for what, line in self._did if not (what and what == sets)]
 
     def record(self, calls: List[Dict[str, str]], told: Mapping[str, str], refused: bool = False, now: Optional[datetime] = None) -> None:
         now = now or datetime.now()
@@ -180,8 +183,11 @@ class Ledger:
             return _json(call["arguments"]).get("app") in _OWN_APPS
         act = _act_of(call)
         listed = closing_lines.ACTS.get(act[:2]) if act else None
-        line = listed.line(act[2], closing_lines.body_of(told), now) if listed and _done(told) and _ASKED not in told else ""
-        self.lines += [line] if line else []
+        # By the same rules as the act that ends the turn: an event with people to invite is for the model to speak of.
+        good = listed and listed.allowed(act[2], now) and _done(told) and _ASKED not in told
+        line = listed.line(act[2], closing_lines.body_of(told), now) if good else ""
+        if line:
+            self._did = [(what, said) for what, said in self._did if not (what and what == listed.sets)] + [(listed.sets, line)]
         return bool(line)
 
 
@@ -217,7 +223,8 @@ def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outco
     # A person who wrote in another language is answered in it, by the model.
     if not in_english(words):
         return goes_on("not_english")
-    if len(ledger.lines) >= MOST_LINES:
+    before = ledger.lines(listed.sets)
+    if len(before) >= MOST_LINES:
         return goes_on("many_acts")
     answer = told.get(call["id"], "")
     if not _done(answer):
@@ -225,4 +232,4 @@ def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outco
     if _ASKED in answer:
         return goes_on("asked")
     line = listed.line(act[2], closing_lines.body_of(answer), now)
-    return Outcome(" ".join(ledger.lines + [line]), "", "%s.%s" % act[:2]) if line else goes_on("no_line")
+    return Outcome(" ".join(before + [line]), "", "%s.%s" % act[:2]) if line else goes_on("no_line")
