@@ -234,6 +234,13 @@ fn every_word_for_a_mind_is_one_sentence_that_says_what_to_do_next() {
         assert!(!said.contains('\n'));
     }
     assert!(NO.contains("do not ask again") && SETTING_CHANGED.contains("Ask again"));
+    // Web 3b: what the others are told, in the words the spec gives, and after a no no other way is offered.
+    assert!(PHONE.ends_with("You can ask for this at the computer."), "{PHONE}");
+    assert!(NO_TURN.contains("Nothing was sent") || NO_TURN.contains("nothing was sent"));
+    assert!(NO_TURN.ends_with("Ask the agent that gave you this work to search."), "{NO_TURN}");
+    for no in [NO.to_string(), outcome(Some(Status::Denied), "search").unwrap(), outcome(Some(Status::Denied), "page").unwrap()] {
+        assert!(no.contains("not web_go, not a command"), "after a no, no other way is offered: {no}");
+    }
     assert!(outcome(Some(Status::Denied), "page").unwrap().contains("said no to this page"));
     assert!(outcome(Some(Status::Granted), "page").is_none());
     for status in [Some(Status::Pending), Some(Status::Expired), None] {
@@ -346,4 +353,19 @@ fn a_card_is_the_card_of_the_agent_whose_turn_it_answers() {
 #[test]
 fn a_kept_text_is_looked_at_before_the_mode() {
     assert!(body("fetch_asked").contains("Plan::Kept = before"), "the plan is asked first, and a kept text answers without a card");
+}
+
+/// Web 3b: the bridge says how much it can carry (`carry`, bytes); a part fits it, counted in bytes, and the shell never gives more.
+#[test]
+fn the_bridge_says_how_much_it_can_carry_and_a_part_fits_it() {
+    let said = slice_of(&serde_json::json!({ "from": 40, "carry": 6000 }));
+    assert_eq!((said.from, said.most), (40, 6000));
+    assert_eq!(slice_of(&serde_json::json!({ "from": "40", "carry": "6000" })).most, 6000, "a text of digits is a number");
+    for none in [serde_json::json!({}), serde_json::json!({ "carry": "lots" }), serde_json::json!({ "carry": -5 })] {
+        assert_eq!(slice_of(&none).most, usize::MAX, "{none}: no limit said, a part is what it always was");
+    }
+    let kept = Kept { address: "https://example.com/a".to_string(), text: "नमस्ते दुनिया ".repeat(5_000), cut: false };
+    let part = part_of(&kept, Slice { from: 0, most: 6_000 });
+    assert!(part.len() <= 6_000, "{} bytes", part.len());
+    assert!(part.lines().next().unwrap().contains("continue with from="), "it goes on, from where this one ended");
 }

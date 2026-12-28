@@ -100,7 +100,7 @@ pub fn forget_all() {
 
 // ── Words for a mind ─────────────────────────────────────────────────────────────────
 
-const NO: &str = "the person said no. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up.";
+const NO: &str = "the person said no. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up, and do not try another way to search or read the web (not web_go, not a command): say what you could not find.";
 const NOBODY: &str = "nobody answered the card in time, so nothing was sent.";
 const SPENT: &str = "the Allow for this had already been spent, so nothing was sent.";
 const SETTING_CHANGED: &str = "the web search setting changed while the card was up, so nothing was sent. Ask again.";
@@ -108,15 +108,15 @@ const STOPPED: &str = "the turn was stopped, or the person's turn is not open an
 const PRIVATE: &str = "Private mode is on, so nothing goes to the web. Nothing was sent.";
 const PLAN: &str = "this desktop is in plan mode: nothing is sent to the web. Nothing was sent.";
 const LOCKED: &str = "the screen is locked, so nothing was sent.";
-const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent.";
-const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. Say so, and offer to do it when the person is at the desktop.";
+const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent. Ask the agent that gave you this work to search.";
+const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. You can ask for this at the computer.";
 const NOT_AN_AGENT: &str = "this action is for a Mind or another agent. The companion searches with its own tools. Nothing was asked and nothing was sent.";
 
 /// The sentence for the card's own outcome, or `None` for an Allow.
 fn outcome(status: Option<Status>, what: &str) -> Option<String> {
     match status {
         Some(Status::Granted) => None,
-        Some(Status::Denied) => Some(format!("the person said no to this {what}. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up.")),
+        Some(Status::Denied) => Some(format!("the person said no to this {what}. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up, and do not try another way to search or read the web (not web_go, not a command): say what you could not find.")),
         Some(Status::Consumed) => Some(SPENT.to_string()),
         Some(Status::Pending) | Some(Status::Expired) | None => Some(NOBODY.to_string()),
     }
@@ -346,7 +346,7 @@ fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request:
         mark_outside: &|| c.outside.mark(SEARCH),
         wanted: still_wanted(c),
     };
-    let found = web_send::send(&gates, REQUEST_MOST, request)?;
+    let found = web_send::send(&gates, REQUEST_MOST, request).inspect_err(|_| crate::search_pages::note_failed(&c.agent, c.turn))?;
     let (text, shown) = found.for_a_mind(words);
     let addresses = found.hits.iter().take(shown).map(|h| normal(h.address.as_str())).collect();
     turns().searched(&c.whose, addresses, Instant::now());
@@ -376,11 +376,28 @@ fn number_of(args: &serde_json::Value) -> Option<usize> {
 }
 
 fn from_of(args: &serde_json::Value) -> usize {
-    match &args["from"] {
-        serde_json::Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
-        serde_json::Value::String(s) => s.trim().parse().unwrap_or(0),
-        _ => 0,
+    whole(&args["from"]).unwrap_or(0)
+}
+
+fn whole(value: &serde_json::Value) -> Option<usize> {
+    match value {
+        serde_json::Value::Number(n) => n.as_u64().map(|n| n as usize),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
     }
+}
+
+/// Which part of a page is wanted, and how much the way to the mind can carry (web 3b): the bridge says `carry`, in bytes, and the
+/// part fits it; the shell never gives more than it was told, and never more than 20,000 characters. Without `carry`, a part is
+/// what it always was.
+#[derive(Clone, Copy)]
+struct Slice {
+    from: usize,
+    most: usize,
+}
+
+fn slice_of(args: &serde_json::Value) -> Slice {
+    Slice { from: from_of(args), most: whole(&args["carry"]).unwrap_or(usize::MAX) }
 }
 
 /// Whether every page asks because of the proxy's mode. The proxy holds the `yantrik-mind` account only and the shell reads a page as
@@ -392,7 +409,7 @@ fn only_approved_places() -> bool {
 
 fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
     let c = caller()?;
-    let from = from_of(args);
+    let slice = slice_of(args);
     let (number, said) = (number_of(args), args["address"].as_str().map(str::trim).filter(|a| !a.is_empty()));
     let address = match (number, said) {
         (Some(_), Some(_)) => return Err("give either `number` or `address`, not both. Nothing was asked and nothing was sent.".to_string()),
@@ -410,7 +427,7 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
     let always = only_approved_places().then_some(Why::OnlyApproved);
     let before = turns().plan(Some(&c.whose), &address, always);
     if let Plan::Kept = before {
-        return kept_answer(&c, &address, from);
+        return kept_answer(&c, &address, slice);
     }
     let asking = Asking::<WebAsk>::enter(&c.agent)?;
     // The place a free page uses is taken here, before anything is sent, and is never given back, whatever comes of the request.
@@ -425,7 +442,7 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
         }
     }
     if let Plan::Kept = plan {
-        return kept_answer(&c, &address, from);
+        return kept_answer(&c, &address, slice);
     }
     let card = fetch_card(&address, why.unwrap_or(Why::NoSearch));
     let id = match why {
@@ -438,38 +455,38 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
             answered(&c, id, FETCH_QUESTION, &card, "page").map_err(|said| if said.contains("said no") { format!("{said} (It asked because {}.)", why_it_asks(why)) } else { said })?;
         }
         let at = address.clone();
-        read_page(&c, &address, from, why.is_some() && id.is_some(), move |wanted| PageText::fetch_while(&at, wanted))
+        read_page(&c, &address, slice, why.is_some() && id.is_some(), move |wanted| PageText::fetch_while(&at, wanted))
     };
     agent_asks::off_the_ui_thread(work)
 }
 
 /// A page already read, read on from the kept text: no card and no request, but the lock, Private mode, Plan mode and a Stop are
 /// looked at first, as for any answer.
-fn kept_answer(c: &Caller, address: &str, from: usize) -> Result<serde_json::Value, String> {
+fn kept_answer(c: &Caller, address: &str, slice: Slice) -> Result<serde_json::Value, String> {
     if let Some(why) = may_go_now(&c.agent, c.turn) {
         return Err(why.to_string());
     }
     let page = turns().kept(&c.whose, address).cloned();
     match page {
-        Some(kept) => Ok(serde_json::json!(part_of(&kept, from))),
+        Some(kept) => Ok(serde_json::json!(part_of(&kept, slice))),
         None => Err("the page is not kept any more (the turn changed). Ask for it again. Nothing was sent.".to_string()),
     }
 }
 
-fn part_of(kept: &Kept, from: usize) -> String {
-    PageText { address: kept.address.clone(), text: kept.text.clone(), cut: kept.cut }.part(from)
+fn part_of(kept: &Kept, slice: Slice) -> String {
+    PageText { address: kept.address.clone(), text: kept.text.clone(), cut: kept.cut }.part_within(slice.from, slice.most)
 }
 
 /// The page is allowed (a card's Allow, or a free result): `web_send::send` (the checks, the receipt, the outside text marked, the
 /// request with its own time, the checks again), the text kept for `from`, and then the answer. `request` is the real
 /// `PageText::fetch` (a test hands its own).
-fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<PageText, String> + Send + 'static) -> Result<serde_json::Value, String> {
+fn read_page(c: &Caller, address: &str, slice: Slice, carded: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<PageText, String> + Send + 'static) -> Result<serde_json::Value, String> {
     if let Some(why) = may_go_now(&c.agent, c.turn) {
         return Err(why.to_string());
     }
     // Asked of the site once: a page already read (a card for a page that was free before) is read on from the kept text.
     if turns().kept(&c.whose, address).is_some() {
-        return kept_answer(c, address, from);
+        return kept_answer(c, address, slice);
     }
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
@@ -486,7 +503,7 @@ fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl
     };
     let page = web_send::send(&gates, REQUEST_MOST, request)?;
     let kept = Kept { address: page.address.clone(), text: page.text.clone(), cut: page.cut };
-    let said = part_of(&kept, from);
+    let said = part_of(&kept, slice);
     turns().remember(&c.whose, address, kept, Instant::now());
     Ok(serde_json::json!(said))
 }
@@ -512,7 +529,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 .risk(ASKED_GRADE)
                 .arg(Param::text("number").describe("The number of a result of your last search").optional())
                 .arg(Param::text("address").describe("Or an address, https, as the person is to be asked about it").optional())
-                .arg(Param::text("from").describe("The character to go on from, as the last part said").optional()),
+                .arg(Param::text("from").describe("The character to go on from, as the last part said").optional())
+                .arg(Param::text("carry").describe("How many bytes of text the way to the mind can carry, which the bridge says: the part fits it").optional()),
             move |args| fetch_asked(args, &for_fetch),
         )
         .action(

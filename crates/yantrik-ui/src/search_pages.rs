@@ -1,0 +1,180 @@
+//! `web_go` to a search engine's results page is refused before any card, and names `web_search` (#2049, web 3b).
+//!
+//! A mind that opens a search engine's page reads the results piece by piece (351 s for a recipe on 27 December). It goes through,
+//! with its usual card, when `web_search` has failed in this turn, or when the person's own words name that site. Pure but for the
+//! short memory of which turns a search failed in; the check in `control_approvals::request_approval` hands it the address and the
+//! person's words.
+
+use std::sync::Mutex;
+
+/// A known search engine's results page: what to call it, and the words in a person's request that name it.
+struct Engine {
+    names: &'static [&'static str],
+    /// Hosts, each matched whole or as the end of a longer host (`www.`, `de.`).
+    hosts: &'static [&'static str],
+    /// A path that is the results page (with a query in it, as every results page has); `""` stands for any path.
+    paths: &'static [&'static str],
+}
+
+/// The one short list.
+const ENGINES: &[Engine] = &[
+    Engine { names: &["google"], hosts: &["google.com", "google.co.in", "google.co.uk", "google.de", "google.fr", "google.es", "google.it", "google.ca", "google.com.au", "google.co.jp", "google.com.br"], paths: &["/search"] },
+    Engine { names: &["bing"], hosts: &["bing.com"], paths: &["/search"] },
+    Engine { names: &["duckduckgo", "duck duck go", "ddg"], hosts: &["duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"], paths: &["", "/html", "/lite"] },
+    Engine { names: &["yahoo"], hosts: &["search.yahoo.com"], paths: &["/search"] },
+    Engine { names: &["brave"], hosts: &["search.brave.com"], paths: &["/search"] },
+    Engine { names: &["startpage"], hosts: &["startpage.com"], paths: &["/do/search", "/sp/search"] },
+    Engine { names: &["ecosia"], hosts: &["ecosia.org"], paths: &["/search"] },
+    Engine { names: &["yandex"], hosts: &["yandex.com", "yandex.ru"], paths: &["/search", "/search/"] },
+    Engine { names: &["baidu"], hosts: &["baidu.com"], paths: &["/s"] },
+    Engine { names: &["kagi"], hosts: &["kagi.com"], paths: &["/search"] },
+];
+
+fn is_host(host: &str, known: &str) -> bool {
+    host == known || host.strip_suffix(known).is_some_and(|front| front.ends_with('.'))
+}
+
+/// The engine whose results page `address` is, if any.
+fn engine_of(address: &str) -> Option<&'static Engine> {
+    let url = url::Url::parse(address.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let path = url.path().trim_end_matches('/');
+    let asks = url.query_pairs().any(|(k, v)| matches!(&*k, "q" | "p" | "query" | "text" | "wd") && !v.trim().is_empty());
+    ENGINES.iter().find(|e| {
+        e.hosts.iter().any(|h| is_host(&host, h))
+            && asks
+            && e.paths.iter().any(|p| p.is_empty() || path == p.trim_end_matches('/'))
+    })
+}
+
+/// The sentence a mind is refused with, or `None`: `address` is not a search engine's results page, or a search failed in this turn,
+/// or the person's own words name that site.
+pub fn refusal(address: &str, search_failed_this_turn: bool, persons_words: &str) -> Option<String> {
+    let engine = engine_of(address)?;
+    if search_failed_this_turn {
+        return None;
+    }
+    let said = persons_words.to_lowercase();
+    if engine.names.iter().any(|n| said.contains(n)) {
+        return None;
+    }
+    Some(format!(
+        "web_go to a search engine's results page is not how to search here. Search with web_search, and read a result with web_fetch: it is one card for the \
+         person and the results come back at once. web_go is for a page that needs scripts, signing in or a click. Nothing was asked and nothing was sent.",
+    ))
+}
+
+/// The turns a `web_search` failed in, by the agent as the shell verified it and the turn's number. A short list: a turn that is gone
+/// asks nothing of this.
+static FAILED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+const KEPT: usize = 64;
+
+/// `web_search` did not give results in this turn (nobody answered, the engines failed, the words were refused): `web_go` is then
+/// allowed to try. A no from the person is not a failure: it is an answer.
+pub fn note_failed(agent: &str, turn: u64) {
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    if !failed.iter().any(|(a, t)| a == agent && *t == turn) {
+        failed.push((agent.to_string(), turn));
+        if failed.len() > KEPT {
+            failed.remove(0);
+        }
+    }
+}
+
+pub fn failed(agent: &str, turn: u64) -> bool {
+    FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(a, t)| a == agent && *t == turn)
+}
+
+/// For `request_approval`: the refusal of a `browser.go` to a search engine's results page, from a mind answering the person's turn. A
+/// call that is not a mind in the person's turn is nobody's to steer here, and goes to its card as before.
+pub fn refuse_go(app: &str, action: &str, args: &serde_json::Value) -> Option<String> {
+    if !matches!(app, "browser" | "app-browser" | "chromium") || action != "go" {
+        return None;
+    }
+    let address = args.get("url").and_then(|u| u.as_str())?;
+    let agent = crate::turn_source::calling_attached_mind_in_persons_turn()?;
+    let failed = crate::turn_now::persons_turn_number_for(&agent.0).is_some_and(|turn| failed(&agent.0, turn));
+    refusal(address, failed, &persons_words(&agent))
+}
+
+/// What the person said in the turn now open in their chat with this mind: the one place "the person's own words name that site" is read.
+fn persons_words(agent: &crate::agents::AgentId) -> String {
+    let main = crate::agents::AgentId::new(agent.harness(), crate::agents::AgentId::MAIN);
+    crate::agents::store().read(|s| s.agent(&main).and_then(|a| a.open_turn().map(|t| t.prompt.clone())).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECIPE: &str = "https://www.google.com/search?q=dal+with+spinach";
+
+    #[test]
+    fn a_results_page_of_a_known_engine_is_refused_and_names_web_search() {
+        for address in [
+            RECIPE,
+            "https://google.com/search?q=x",
+            "https://www.google.co.in/search?q=x&hl=en",
+            "https://www.bing.com/search?q=x",
+            "https://duckduckgo.com/?q=x",
+            "https://html.duckduckgo.com/html/?q=x",
+            "https://search.yahoo.com/search?p=x",
+            "https://search.brave.com/search?q=x",
+            "https://www.startpage.com/do/search?q=x",
+            "https://www.ecosia.org/search?q=x",
+            "https://yandex.com/search/?text=x",
+            "https://www.baidu.com/s?wd=x",
+            "https://kagi.com/search?q=x",
+            "HTTPS://WWW.GOOGLE.COM/search?q=x",
+        ] {
+            let said = refusal(address, false, "find a recipe for dal").unwrap_or_else(|| panic!("{address} was not refused"));
+            assert!(said.contains("web_search") && said.contains("web_fetch") && said.contains("Nothing was asked"), "{said}");
+        }
+    }
+
+    #[test]
+    fn anything_else_goes_to_its_card_as_before() {
+        for address in [
+            "https://www.google.com/",
+            "https://www.google.com/maps/place/x",
+            "https://www.google.com/search",
+            "https://duckduckgo.com/",
+            "https://example.com/search?q=x",
+            "https://evil-google.com/search?q=x",
+            "https://google.com.evil.example/search?q=x",
+            "https://mail.google.com/mail/u/0/#search/x",
+            "https://www.bing.com/",
+            "https://en.wikipedia.org/w/index.php?search=dal",
+            "ftp://www.google.com/search?q=x",
+            "not an address",
+        ] {
+            assert_eq!(refusal(address, false, ""), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn it_goes_through_when_a_search_failed_in_this_turn_or_the_person_named_the_site() {
+        assert_eq!(refusal(RECIPE, true, ""), None, "web_search failed in this turn");
+        assert_eq!(refusal(RECIPE, false, "Open Google and look for dal"), None, "the person's own words name that site");
+        assert_eq!(refusal(RECIPE, false, "search with GOOGLE please"), None);
+        assert!(refusal(RECIPE, false, "look it up on bing").is_some(), "another site's name is not this one's");
+        assert!(refusal(RECIPE, false, "").is_some());
+        assert_eq!(refusal("https://duckduckgo.com/?q=x", false, "use duck duck go"), None);
+    }
+
+    #[test]
+    fn a_failed_search_is_that_agents_and_that_turns() {
+        note_failed("pi:main", 7);
+        note_failed("pi:main", 7);
+        assert!(failed("pi:main", 7));
+        assert!(!failed("pi:main", 8), "the next turn starts again");
+        assert!(!failed("hermes:main", 7), "another agent's failure is not this one's");
+        for t in 100..400 {
+            note_failed("flood", t);
+        }
+        assert!(FAILED.lock().unwrap().len() <= KEPT);
+    }
+}

@@ -198,3 +198,66 @@ fn a_page_is_not_followed_to_its_redirect_once_it_is_not_wanted() {
     assert_eq!(server.requests().len(), 1, "the redirect was not followed after the Stop");
     assert!(PageText::fetch_with_while(&server.url("/a"), &local(5), &|| true).unwrap().text.contains("The end of the redirects"));
 }
+
+// ── What fits on the way (web 3b): the part is cut to what the bridge says it can carry ────────
+
+fn page_of(text: String) -> PageText {
+    PageText { address: "https://example.com/a".to_string(), text, cut: false }
+}
+
+/// The `from` a part names to go on, if it names one.
+fn goes_on_from(part: &str) -> Option<usize> {
+    part.lines().next()?.split("continue with from=").nth(1)?.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+}
+
+#[test]
+fn a_part_fits_the_bytes_the_bridge_can_carry_for_ascii() {
+    let page = page_of("word ".repeat(10_000));
+    let part = page.part_within(0, 6_000);
+    assert!(part.len() <= 6_000, "{} bytes", part.len());
+    assert!(goes_on_from(&part).is_some_and(|from| from > 4_000 && from < 6_000), "{}", part.lines().next().unwrap());
+}
+
+#[test]
+fn a_part_fits_in_bytes_for_text_outside_ascii_too() {
+    // Three bytes a character: 6,000 bytes are about 1,900 characters, not 6,000.
+    let page = page_of("नमस्ते दुनिया ".repeat(3_000));
+    let part = page.part_within(0, 6_000);
+    assert!(part.len() <= 6_000, "{} bytes", part.len());
+    let from = goes_on_from(&part).expect("it goes on");
+    assert!(from > 1_500 && from < 2_300, "{from}");
+}
+
+#[test]
+fn the_from_it_names_is_where_the_text_the_mind_got_ended_and_nothing_is_lost_or_read_twice() {
+    let page = page_of((0..4_000).map(|i| char::from_u32(0x0905 + (i % 40) as u32).unwrap()).collect());
+    let mut got = String::new();
+    let mut from = 0;
+    for _ in 0..200 {
+        let part = page.part_within(from, 6_000);
+        assert!(part.len() <= 6_000, "{} bytes", part.len());
+        got.push_str(part.split_once("\n\n").map(|(_, body)| body).unwrap_or_default());
+        match goes_on_from(&part) {
+            Some(next) => {
+                assert!(next > from, "every part moves on");
+                from = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(got, page.text, "the parts together are the page, with nothing missing and nothing twice");
+}
+
+#[test]
+fn without_a_limit_a_part_is_what_it_always_was() {
+    let page = page_of("word ".repeat(10_000));
+    assert_eq!(page.part(0), page.part_within(0, usize::MAX));
+    assert!(page.part(0).contains("from=20000"));
+}
+
+#[test]
+fn a_limit_too_small_to_carry_anything_still_moves_on() {
+    let page = page_of("word ".repeat(10_000));
+    let part = page.part_within(0, 10);
+    assert!(goes_on_from(&part).is_some_and(|from| from > 0), "{}", part.lines().next().unwrap());
+}

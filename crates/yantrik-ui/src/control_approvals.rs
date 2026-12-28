@@ -144,6 +144,10 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         if let Some(Ok(agent)) = caller {
             crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
         }
+        // `web_go` to a search engine's results page is refused before any card, and names `web_search` (#2049, web 3b).
+        if let Some(why) = crate::search_pages::refuse_go(&app, &action, &parsed) {
+            return Err(why);
+        }
 
         // Whether the app's own sentence says this cannot be taken back. `auto` asks
         // about those exactly as it asks about a `dangerous` action — the defect of

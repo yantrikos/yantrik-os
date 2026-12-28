@@ -39,7 +39,7 @@ if str(_HERE) not in sys.path:
 from yantrik_harness import (  # noqa: E402
     AGENT_TOKEN_ENV, EVERYDAY_LINE, FILES_LINE, Harness, McpTools, PerConversation, Turn,
 )
-from plain_loop import GATEWAY_HOSTS, HiddenTool, PlainLoop, ProviderError, redact  # noqa: E402
+from plain_loop import GATEWAY_HOSTS, TOOL_RESULT_CAP, HiddenTool, PlainLoop, ProviderError, redact  # noqa: E402
 import lean  # noqa: E402
 import mind_memory  # noqa: E402
 
@@ -366,6 +366,15 @@ class MindFront(PlainLoop):
                 end()
 
 
+def bridge_env(token: str) -> Dict[str, str]:
+    """What the Mind starts the desktop's bridge with: its tools in few words (#2058), and how much of a result it keeps, so that the
+    bridge gives a part of a page that fits (`web_fetch`, #2049): a character is at least a byte, so its bytes are within its characters."""
+    env = {"YOS_MCP_BRIEF": "1", "YOS_MCP_CARRY_BYTES": str(TOOL_RESULT_CAP)}
+    if token:
+        env[AGENT_TOKEN_ENV] = token
+    return env
+
+
 def handler(config: FrontConfig, make_tools: Optional[Any] = None, log: Optional[Any] = None,
             limit: int = MAX_CONVERSATIONS, door: Optional[Any] = None) -> PerConversation:
     """The Mind as the desktop runs it: a history and a bridge per conversation.
@@ -380,10 +389,7 @@ def handler(config: FrontConfig, make_tools: Optional[Any] = None, log: Optional
     def tools_for(token: str) -> Any:
         if make_tools is not None:
             return make_tools(token)
-        env = {"YOS_MCP_BRIEF": "1"}        # the desktop's tools in few words, as Pi has them (#2058)
-        if token:
-            env[AGENT_TOKEN_ENV] = token
-        desktop = McpTools("Yantrik Mind", VERSION, env=env)
+        desktop = McpTools("Yantrik Mind", VERSION, env=bridge_env(token))
         return mind_memory.MindTools(desktop, door or make_door)
 
     def make(conversation: str, token: str) -> MindFront:

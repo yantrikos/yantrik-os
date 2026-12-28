@@ -251,6 +251,7 @@ mod app_glance;
 /// The agent terminal's visible half: a terminal in Mind View showing a mind's commands.
 mod mind_agent_terminal;
 mod open_url;
+mod search_pages;
 mod seat;
 mod session_lock;
 mod session_notice;
