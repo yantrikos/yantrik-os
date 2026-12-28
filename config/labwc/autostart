@@ -5,6 +5,11 @@
 # notification was talking to nobody, and an action needing authorisation failed with no
 # prompt and no explanation.
 #
+# Nothing of the person's may start here, or anywhere before the shell: no file from their home, no program they chose.
+# The first program of the session that asks `boot-unlock/consume` gets the key the disk's password makes for the vault,
+# and the check of who asks can be fooled by one that is there before the shell (#2065). Two programs of the system start
+# here; boot-unlock/selftest holds this file to them.
+#
 # Each line is guarded by `command -v` so a machine missing one of these still gets the rest,
 # rather than the file dying at the first absence and silently skipping what follows.
 

@@ -1,0 +1,99 @@
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# selftest-key — the key the disk's password makes (#2065), sourced by selftest (T, SH, HERE, check,
+# seed, consume and the stubs are its own). One purpose: boot-key and what askpass, local-bottom and
+# consume do with it. The disk always opens and there is always a prompt, whatever boot-key does.
+# ═══════════════════════════════════════════════════════════════════════════════════════
+BK_UUID=0f0e1d2c-3b4a-4958-8776-655443322110
+# A fixed answer of the crate's (checked there against libargon2): this password on this disk's uuid.
+PW='correct horse battery staple'
+PW_KEY=d4d1d11075513f94a5291326731d75f05d62e351c2a5d33f0f546aaa47c6d30f
+NOW_MS() { date +%s%N | cut -c1-13; }
+BK="${YANTRIK_BOOT_KEY_BIN:-}"
+if [ -z "$BK" ]; then
+    # The test build: the one with the faults the tests inject, which the shipped program lacks.
+    if (cd "$HERE/../../.." && cargo build -q -p yantrik-boot-key --features fault-injection) 2>/dev/null; then
+        BK="$HERE/../../../target/debug/boot-key"
+    fi
+fi
+check "boot-key is here to be tested (cargo build -p yantrik-boot-key --features fault-injection, or YANTRIK_BOOT_KEY_BIN)" '[ -x "$BK" ]'
+
+BKRUN="$T/run/yantrik-unlock"
+bkscene() { # [uuid]: the main selftest's initramfs scene, with a crypttab that names this disk's uuid
+    bkend
+    initrd "yantrik-root UUID=${1-$BK_UUID} none luks,initramfs,keyscript=/usr/lib/yantrik/boot-unlock/askpass"
+    rm -rf "${T:?}/log"; mkdir -p "$T/log"
+}
+bkend() { # whatever child is left
+    p="$(cat "$BKRUN/child.pid" 2>/dev/null)"
+    case "$p" in ''|*[!0-9]*) ;; *) kill -9 "$p" 2>/dev/null ;; esac
+    return 0
+}
+trap 'bkend; rm -rf "${T:?}"' EXIT
+try() { # plymouth-state tried typed [NAME=value...]: what askpass prints
+    st="$1"; tried="$2"; sec="$3"; shift 3
+    env PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_SECRET="$sec" STUB_PLYMOUTH="$st" CRYPTTAB_TRIED="$tried" \
+        YANTRIK_UNLOCK_RUN="$BKRUN" YANTRIK_UNLOCK_INITRD="$T/initrd" YANTRIK_CONSOLE_ASKPASS="$T/bin/console-askpass" \
+        YANTRIK_BOOT_KEY="$BK" YANTRIK_BOOT_KEY_BUDGET_MS=400 "$@" $SH "$HERE/askpass" none
+}
+wait_key() { n=0; while [ "$(wc -c 2>/dev/null < "$BKRUN/key.new" || echo 0)" -ne 65 ]; do n=$((n + 1)); [ "$n" -gt 150 ] && return 1; sleep 0.1; done; return 0; }
+alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null && ! grep -q '^State:.Z' "/proc/$1/status" 2>/dev/null; }
+
+# ── askpass with boot-key ──
+bkscene; out="$(try up 0 "$PW")"
+check "with boot-key the typed bytes still go to cryptsetup, exactly" '[ "$out" = "$PW" ]'
+check "boot-key took the mark away, and the child made the key of the typed bytes and this disk" 'wait_key && [ ! -e "$BKRUN/boot-key.try" ] && [ "$(cat "$BKRUN/key.new")" = "$PW_KEY" ] && [ "$(stat -c %a "$BKRUN/key.new")" = 600 ]'
+check "the key is in no file but key.new, and the password is written nowhere" '! grep -rqF "$PW_KEY" "$T/log" && ! grep -rqF "horse" "$BKRUN" "$T/log"'
+
+for secret in "$PW
+" "" "$(head -c 4000 /dev/zero | tr '\0' 'x')" "pässwörd ✓"; do
+    bkscene; try down 0 "$secret" > "$T/out.bin"
+    check "the bytes are passed on unchanged ($(printf '%s' "$secret" | wc -c) bytes, the text prompt)" 'printf "%s" "$secret" | cmp -s - "$T/out.bin"'
+done
+bkscene; out="$(try down 0 "")"
+check "an empty Enter: nothing is passed, no child is left, the mark is taken away" '[ -z "$out" ] && [ ! -e "$BKRUN/boot-key.try" ] && [ ! -e "$BKRUN/child.pid" ] && [ ! -e "$BKRUN/key.new" ]'
+bkscene; out="$(try broken 1 "$PW")"
+check "plymouth fails, then the text prompt asks, with boot-key either time, and the disk gets the bytes" '[ -e "$T/log/plymouth-quit" ] && [ "$out" = "$PW" ] && wait_key && [ "$(cat "$BKRUN/key.new")" = "$PW_KEY" ] && [ ! -e "$BKRUN/boot-key.try" ]'
+
+# It cannot be loaded at all (an interpreter that is not there), or fails every time.
+printf '#!/nonexistent/interpreter\n' > "$T/bin/bk-unloadable"; chmod +x "$T/bin/bk-unloadable"
+bkscene; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY="$T/bin/bk-unloadable")"
+check "a boot-key that cannot be loaded: the prompt asks in this try, without it, and the disk gets the bytes" '[ "$out" = "$PW" ] && [ -e "$BKRUN/boot-key.try" ]'
+printf '#!/bin/sh\necho x >> "$STUB_LOG/bk-calls"\nexit 127\n' > "$T/bin/bk-fails"; chmod +x "$T/bin/bk-fails"
+bkscene; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY="$T/bin/bk-fails")"; out2="$(try up 1 "$PW" YANTRIK_BOOT_KEY="$T/bin/bk-fails")"
+check "and the second try does not call it again: the mark says it failed in this boot" '[ "$out" = "$PW" ] && [ "$out2" = "$PW" ] && [ "$(wc -l < "$T/log/bk-calls")" -eq 1 ]'
+bkscene; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY="$T/no/such/boot-key")"
+check "no boot-key in the initramfs: as today, and no mark is left behind" '[ "$out" = "$PW" ] && [ ! -e "$BKRUN/boot-key.try" ]'
+bkscene; : > "$BKRUN/boot-key.try"; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY="$T/bin/bk-fails")"
+check "a mark still there at the start of a try: boot-key is not used" '[ "$out" = "$PW" ] && [ ! -e "$T/log/bk-calls" ]'
+bkscene; : > "$T/afile"; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY="$T/bin/bk-fails" YANTRIK_UNLOCK_RUN="$T/afile/run")"
+check "a mark that cannot be written: boot-key is not used" '[ "$out" = "$PW" ] && [ ! -e "$T/log/bk-calls" ]'
+
+# It hangs or dies: the disk still gets the bytes, once.
+bkscene; start="$(NOW_MS)"; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY_FAULT=after-read:hang)"; took=$(( $(NOW_MS) - start ))
+check "it hangs before passing the bytes on: bounded, the prompt asks again without it, the disk gets them once" '[ "$out" = "$PW" ] && [ -e "$BKRUN/boot-key.try" ] && [ "$took" -lt 6000 ]'
+bkscene; start="$(NOW_MS)"; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY_FAULT=after-pass:hang)"; took=$(( $(NOW_MS) - start ))
+check "it hangs after passing them on: bounded, the bytes once, no second prompt, no key" '[ "$out" = "$PW" ] && [ ! -e "$BKRUN/boot-key.try" ] && [ ! -e "$BKRUN/key.new" ] && [ "$took" -lt 6000 ]'
+bkscene; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY_FAULT=after-read:die)"
+check "it dies before passing them on: the prompt asks again without it, the disk gets them once" '[ "$out" = "$PW" ] && [ -e "$BKRUN/boot-key.try" ]'
+bkscene; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY_FAULT=after-pass:die)"; out2="$(try up 1 "$PW" YANTRIK_BOOT_KEY_FAULT=after-pass:die)"
+check "it dies after passing them on: the mark stays, and the next try does not use it" '[ -e "$BKRUN/boot-key.try" ] && [ "$out2" = "$PW" ]'
+for point in child-start child-derive child-write; do
+    bkscene; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY_FAULT="$point:die")"; sleep 0.5
+    check "the child dies at $point: the disk got the bytes, the mark is gone, no key.new that is a key" '[ "$out" = "$PW" ] && [ ! -e "$BKRUN/boot-key.try" ] && ! [ "$(wc -c 2>/dev/null < "$BKRUN/key.new" || echo 0)" -eq 65 ]'
+done
+
+# The pipe is free while the child derives: this reader (a command substitution, which waits for every
+# holder of the pipe) sees the end while the child still runs.
+for point in child-derive child-write; do
+    bkscene; start="$(NOW_MS)"; out="$(try up 0 "$PW" YANTRIK_BOOT_KEY_FAULT="$point:hang")"; took=$(( $(NOW_MS) - start )); sleep 0.3
+    pid="$(cat "$BKRUN/child.pid" 2>/dev/null)"
+    check "the reader sees the end of the pipe in $took ms while the child still runs ($point)" '[ "$out" = "$PW" ] && alive "$pid" && [ "$took" -lt 3000 ]'
+done
+
+# Three tries, the third right: only the last one's key is there, and the earlier child is ended.
+bkscene; try up 0 "wrong one" YANTRIK_BOOT_KEY_FAULT=child-derive:hang >/dev/null; sleep 0.3; first="$(cat "$BKRUN/child.pid")"
+try up 1 "pässwörd ✓" YANTRIK_BOOT_KEY_FAULT=child-write:hang >/dev/null; sleep 0.3
+check "the next try ends the earlier child" '! alive "$first" && [ "$(cat "$BKRUN/child.pid")" != "$first" ]'
+second="$(cat "$BKRUN/child.pid")"
+out="$(try up 2 "$PW")"
+check "the third try ends the second child, deletes what it made, and the last one's key is the one there" '! alive "$second" && [ "$out" = "$PW" ] && wait_key && [ "$(cat "$BKRUN/key.new")" = "$PW_KEY" ]'

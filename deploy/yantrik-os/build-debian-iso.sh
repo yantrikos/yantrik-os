@@ -732,6 +732,17 @@ sudo chmod +x "$ROOTFS/opt/yantrik/bin/"*
 sudo mkdir -p "$ROOTFS/opt/yantrik/share"
 sudo cp -a "$UNPACK/share/." "$ROOTFS/opt/yantrik/share/"
 sudo chown -R root:root "$ROOTFS/opt/yantrik/share"
+# boot-key (#2065), the initramfs's program that derives the vault's key from the disk's password:
+# where askpass, the initramfs hook and consume look for it, root's 0755, like askpass. A bundle without
+# it leaves the image with today's start, which the hook, askpass and consume all handle.
+if [ -f "$UNPACK/share/boot-unlock/boot-key" ]; then
+    # (its folder is there: stage-boot-unlock.sh made it for askpass)
+    sudo install -m 0755 -o root -g root "$UNPACK/share/boot-unlock/boot-key" "$ROOTFS/usr/lib/yantrik/boot-unlock/boot-key" \
+        || fail "boot-key could not be installed — the one-password start would not open the vault"
+    ok "boot-key is in the image beside askpass"
+else
+    warn "the release carries no boot-key: an encrypted install opens the vault at the lock screen, as before"
+fi
 # The root helpers (#397), root-owned outside /opt/yantrik: the Package Manager's yantrik-pkg is
 # the only way the desktop's account runs apt without a password.
 if [ -d "$UNPACK/share/root-helpers" ]; then
