@@ -164,14 +164,19 @@ launch cancels the app's slot. Closing chat, clicking, locking or leaving the
 session clears the offers. Older compositors keep their normal placement.
 
 Run `bash packaging/labwc/test/chat.sh` with the patched labwc on PATH, a C
-compiler, Wayland development files, wayland-protocols and wlr-protocols.
-Set `WLR_POINTER_XML` to the path of `wlr-virtual-pointer-unstable-v1.xml`
-if it is outside the system or Cargo registry paths. The private headless
-compositor checks two launches, clicks between the windows, maximization
+compiler, Wayland development files and wayland-protocols.
+The test includes the MIT-licensed virtual pointer XML from wlr-protocols
+(as shipped with wayland-protocols-wlr 0.3.10). Set `WLR_POINTER_XML` to
+try another copy. The private headless compositor checks two launches,
+clicks between the windows, maximization
 after chat closes, and an ordinary launch of the same app taking focus.
 The voice key returns the keyboard without raising the shell only when all windows above it on that output leave chat visible. The volume indicator never takes the keyboard.
 An untouched fullscreen or maximized app returns to its previous state at chat close.
 Revision 26 also restores the position and size of an ordinary window moved by Super+K.
+Revision 27 remembers an edge or region snap and preserves the floating size
+for a later unsnap. If the app takes longer than 100 ms to answer, closing
+chat still supersedes the requested resize. A second Super+K after a manual
+move uses the new position when it needs to move the window again.
 The initial reply may round a terminal to whole cells. A later move, resize, snap,
 minimize, maximize or display change cancels restoration. A window first launched
 beside chat keeps its placement. The private protocol stays at version 7.

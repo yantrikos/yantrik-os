@@ -23,7 +23,7 @@ struct window {
 	struct zyantrik_launch_origin_v1 *origin;
 	struct zwlr_virtual_pointer_manager_v1 *pointer;
 	int width, height, color;
-	bool active, maximized, fullscreen, terminal;
+	bool active, maximized, fullscreen, terminal, saw_narrow;
 	struct xdg_toplevel *top, *parent;
 };
 
@@ -62,6 +62,7 @@ configure(void *data, struct xdg_toplevel *top, int width, int height, struct wl
 		w->maximized |= *state == XDG_TOPLEVEL_STATE_MAXIMIZED;
 	}
 	if (width > 0 && height > 0) {
+		w->saw_narrow |= width == 816;
 		w->width = width;
 		w->height = height;
 		if (w->terminal && !w->maximized) {
@@ -388,6 +389,67 @@ int main(void)
 	settle(&shell, &minimized);
 	shortcut(&shell, &minimized, false);
 	assert(minimized.width == 816 && !minimized.active);
+	/* Leave the app's connection unread past the configure timeout. Close
+	 * chat before it has a chance to answer even the first resize. */
+	struct window slow = {.width = 950, .height = 540};
+	open_window(&slow, "slow");
+	settle(&shell, &slow);
+	shortcut(&shell, NULL, true);
+	assert(shell.active && !slow.saw_narrow);
+	shortcut(&shell, &slow, false);
+	assert(slow.saw_narrow && slow.width == 950 && slow.height == 540);
+
+	/* A terminal can also answer late but before close. */
+	struct window late = {.width = 988, .height = 546, .terminal = true};
+	open_window(&late, "late");
+	settle(&shell, &late);
+	shortcut(&shell, NULL, true);
+	settle(&shell, &late);
+	assert(late.width == 806);
+	shortcut(&shell, &late, false);
+	assert(late.width == 988 && late.height == 546);
+
+	/* Toggling the same snap again must recover the natural geometry.
+	 * Checking just the visible box would miss a lost tile. */
+	for (int i = 0; i < 2; ++i) {
+		uint32_t button = i ? BTN_TASK : BTN_RIGHT;
+		struct window tiled = {.width = 930, .height = 540};
+		open_window(&tiled, i ? "region" : "edge");
+		settle(&shell, &tiled);
+		press(pointer, &shell, &tiled, 600, button);
+		int width = tiled.width;
+		assert(width == (i ? 960 : 640));
+		shortcut(&shell, &tiled, true);
+		assert(shell.active && tiled.width <= 816);
+		click(pointer, &shell, &tiled, 320);
+		assert(tiled.active);
+		shortcut(&shell, &tiled, false);
+		assert(tiled.width == width);
+		click(pointer, &shell, &tiled, 1100);
+		assert(tiled.active);
+		press(pointer, &shell, &tiled, 1100, button);
+		assert(tiled.width == 930 && tiled.height == 540);
+	}
+
+	/* Move into the strip while chat is up. The next shortcut borrows
+	 * that position, not the original one or the temporary one. */
+	struct window again = {.width = 940, .height = 540};
+	open_window(&again, "again");
+	settle(&shell, &again);
+	shortcut(&shell, &again, true);
+	click(pointer, &shell, &again, 300);
+	press(pointer, &shell, &again, 300, BTN_BACK);
+	assert(again.active && again.width == 816);
+	shortcut(&shell, &again, true);
+	assert(shell.active);
+	click(pointer, &shell, &again, 300);
+	assert(again.active);
+	shortcut(&shell, &again, false);
+	assert(again.width == 816);
+	click(pointer, &shell, &again, 1150);
+	assert(again.active);
+	click(pointer, &shell, &again, 390);
+	assert(shell.active && !again.active);
 	puts("chat placement passed");
 	return 0;
 }

@@ -2,12 +2,7 @@
 # As an ordinary user with patched labwc and the Wayland development tools.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-pointer=${WLR_POINTER_XML:-/usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml}
-if [[ ! -f "$pointer" ]]; then
-    for xml in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/wayland-protocols-wlr-*/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml; do
-        if [[ -f "$xml" ]]; then pointer=$xml; break; fi
-    done
-fi
+pointer=${WLR_POINTER_XML:-"$here/wlr-virtual-pointer-unstable-v1.xml"}
 [[ -f "$pointer" ]] || { echo "Set WLR_POINTER_XML to wlr-virtual-pointer-unstable-v1.xml" >&2; exit 1; }
 pointer=$(realpath "$pointer")
 work=$(mktemp -d)
@@ -21,7 +16,10 @@ cd "$work"
 cat > conf/rc.xml <<'XML'
 <labwc_config>
   <core><decoration>client</decoration></core>
+  <regions><region name="east" x="25%" y="0%" width="75%" height="100%"/></regions>
   <mouse><default/><context name="Client">
+    <mousebind button="Right" action="Press"><action name="ToggleSnapToEdge" direction="right"/></mousebind>
+    <mousebind button="Task" action="Press"><action name="ToggleSnapToRegion" region="east"/></mousebind>
     <mousebind button="Middle" action="Press"><action name="MoveRelative" x="-100" y="0"/></mousebind>
     <mousebind button="Side" action="Press"><action name="ResizeRelative" right="-104"/></mousebind>
     <mousebind button="Extra" action="Press"><action name="SnapToEdge" direction="left"/></mousebind>
