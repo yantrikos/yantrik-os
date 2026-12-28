@@ -108,7 +108,7 @@ const STOPPED: &str = "the turn was stopped, or the person's turn is not open an
 const PRIVATE: &str = "Private mode is on, so nothing goes to the web. Nothing was sent.";
 const PLAN: &str = "this desktop is in plan mode: nothing is sent to the web. Nothing was sent.";
 const LOCKED: &str = "the screen is locked, so nothing was sent.";
-const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent. This recipe cannot search the web by itself; the person can ask for it in the chat.";
+const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent. You cannot search the web from here; the person can ask for it in the chat.";
 const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. You can ask for this at the computer.";
 const NOT_AN_AGENT: &str = "this action is for a Mind or another agent. The companion searches with its own tools. Nothing was asked and nothing was sent.";
 

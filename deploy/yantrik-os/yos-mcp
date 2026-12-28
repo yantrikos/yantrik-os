@@ -1438,6 +1438,15 @@ def carry_bytes():
     return max(CARRY_LEAST, min(said, RESULT_CAP_BYTES) - FENCE_ROOM)
 
 
+def with_carry(args):
+    """An `os_act` on `shell.web_fetch` with this bridge's own `carry`, whatever the mind put there: without it the shell gives more than
+    can be passed on, the rest is cut away, and `from` moves past it. Arguments that cannot be read are left for `yos` to refuse."""
+    try:
+        return dict(args, args=dict(parsed_args(args), carry=carry_bytes()))
+    except ValueError:
+        return args
+
+
 def string_result(out):
     """The text a shell action answered as a JSON string (`yos act` prints it on a line of its own, after the lines for a person)."""
     for line in reversed(str(out or "").splitlines()):
@@ -4343,6 +4352,8 @@ def run_tool_once(tool, args, present=None):
         web_asked = args["app"] in ("shell", "yantrik") and args["action"] in WEB_NAMES
         if web_asked and present is None:
             present = web_present(args["action"])   # the same presentation by every way to the page
+        if web_asked and args["action"] == "web_fetch":
+            args = with_carry(args)
         args, refusal = address_for_card(args)
         if refusal is not None:
             return policy_answer(refusal), False
