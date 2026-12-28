@@ -40,6 +40,9 @@ fn lock_holds(since: Instant, now: Instant) -> bool {
 /// An open turn of an agent: the gateway's handle (none while the turn is quiet), when the person sent,
 /// the last time something came from it, and the harness that owes the answer.
 struct Open {
+    /// Which turn of the shell this is: a number that is new for every [`begin`], so that what is kept for one turn is not
+    /// read in the next (`web_turn`).
+    number: u64,
     turn: Option<Turn>,
     since: Instant,
     last_event: Instant,
@@ -48,7 +51,7 @@ struct Open {
 
 impl Open {
     fn new(harness: &str, at: Instant) -> Open {
-        Open { turn: Some(shared().open_turn(harness)), since: at, last_event: at, harness: harness.to_string() }
+        Open { number: NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst), turn: Some(shared().open_turn(harness)), since: at, last_event: at, harness: harness.to_string() }
     }
 
     /// When the turn stops counting as working if nothing more comes from it.
@@ -83,6 +86,7 @@ impl Open {
 }
 
 static OPEN: Mutex<Option<HashMap<String, Open>>> = Mutex::new(None);
+static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The agents whose open turn (in [`OPEN`]) is one the person typed: the Lens's own words, not a program
 /// on the control socket driving the same callback (#1774). Read only together with [`OPEN`].
@@ -145,12 +149,23 @@ fn persons_turn_open_for_at(agent: &str, now: Instant, heard: Option<Instant>) -
     open && PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(agent))
 }
 
+/// The number of the turn [`persons_turn_open_for`] says is open, or `None` when none is: what the shell keeps of a turn's web
+/// searches is kept under it, and a later turn has another number.
+pub fn persons_turn_number_for(agent: &str) -> Option<u64> {
+    if !persons_turn_open_for(agent) {
+        return None;
+    }
+    OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).map(|o| o.number)
+}
+
 /// The turn of `agent` ended (answered, stopped, or the agent was removed).
 pub fn end(agent: &str) {
     end_at(agent, Instant::now());
 }
 
 fn end_at(agent: &str, now: Instant) {
+    // What the shell kept of this turn's web searches goes with it.
+    crate::control_web::forget(agent);
     if let Some(set) = PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         set.remove(agent);
     }

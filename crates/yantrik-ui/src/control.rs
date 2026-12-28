@@ -2489,6 +2489,8 @@ pub fn publish(
     let surface = crate::control_receipts::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface, ui)))), ui)));
     // The mail sense's switch: allow_mail_sense (a card, never in full bypass) and stop_mail_sense.
     let surface = crate::control_mail_sense::actions(surface);
+    // The web, for a mind: web_search and web_fetch raise their own cards, as mail does (#2049).
+    let surface = crate::control_web::actions(surface, ui);
     // The window overview (Super+Tab): open_switcher, switcher_move, switcher_commit, switcher_cancel.
     let surface = crate::control_switcher::actions(surface, ui);
     // An agent's commands, each in a terminal of its own in its pane — agent_run, agent_job,

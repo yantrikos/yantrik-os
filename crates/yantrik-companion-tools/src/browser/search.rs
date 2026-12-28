@@ -43,7 +43,7 @@ pub(super) fn web_search(query: &str) -> String {
         Ok(words) => words,
         Err(why) => return format!("Error: {why}"),
     };
-    answer(&words, search(&words, &Place::now()))
+    answer(&words, search(&words, &Place::now(), &|| true))
 }
 
 /// What the tool says of a search's outcome.
@@ -54,12 +54,16 @@ fn answer(words: &Words, outcome: Result<Found, String>) -> String {
     }
 }
 
-/// Search for `words` in `place`. When the setting is not what `place` says any more, nothing is sent.
-pub fn search(words: &Words, place: &Place) -> Result<Found, String> {
+/// Search for `words` in `place`. When the setting is not what `place` says any more, nothing is sent. `wanted` is read before each
+/// engine is asked (SearXNG; DuckDuckGo, Google, the plain page): when it says no, nothing more is sent and the answer is an error.
+/// The companion's own search passes one that always says yes; the shell's `web_search` one that says no after a Stop, Private mode,
+/// Plan mode, a lock, the end of the turn, and once the request's thread was let go.
+pub fn search(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result<Found, String> {
     run(
         words,
         place,
         &Place::now(),
+        wanted,
         yantrik_web_search::client::search,
         |engine, query| headless::read_page(&engine.url(query), engine.script()),
         duckduckgo_html_search,
@@ -71,6 +75,7 @@ fn run(
     words: &Words,
     place: &Place,
     now: &Place,
+    wanted: &dyn Fn() -> bool,
     searxng: impl Fn(&SearxUrl, &str) -> Result<Vec<Raw>, String>,
     browser: impl Fn(Engine, &str) -> Result<String, String>,
     plain: impl Fn(&str) -> Result<Vec<Raw>, String>,
@@ -80,24 +85,32 @@ fn run(
     }
     let query = words.as_str();
     match place {
+        Place::Searxng(_) if !wanted() => Err(STOPPED.to_string()),
         Place::Searxng(url) => searxng(url, query)
             .map(|hits| Found::new("SearXNG", hits, Some(&url.host)))
             .map_err(|why| format!("your SearXNG did not answer ({why}). The search was not sent anywhere else.")),
         Place::Unusable(why) => Err(format!(
             "the saved SearXNG address cannot be used ({why}). The search was not sent anywhere else; the person can fix it in Settings."
         )),
-        Place::Browser => through_the_browser(query, browser, plain),
+        Place::Browser => through_the_browser(query, wanted, browser, plain),
     }
 }
 
+/// What a search says when it is no longer wanted: nothing more was sent.
+const STOPPED: &str = "the search was stopped (a Stop, Private mode, Plan mode, a lock, or the end of the turn), so nothing more was sent.";
+
 fn through_the_browser(
     query: &str,
+    wanted: &dyn Fn() -> bool,
     browser: impl Fn(Engine, &str) -> Result<String, String>,
     plain: impl Fn(&str) -> Result<Vec<Raw>, String>,
 ) -> Result<Found, String> {
     let mut challenged: Vec<&str> = Vec::new();
     let mut empty = None;
     for engine in [Engine::DuckDuckGo, Engine::Google] {
+        if !wanted() {
+            return Err(STOPPED.to_string());
+        }
         let verdict = browser(engine, query).and_then(|json| engines::parse(&json)).map(|page| engines::judge(engine, &page));
         match verdict {
             Ok(Verdict::Hits(hits)) => {
@@ -121,6 +134,9 @@ fn through_the_browser(
                 }
             }
         }
+    }
+    if !wanted() {
+        return Err(STOPPED.to_string());
     }
     match plain(query) {
         Ok(hits) => Ok(Found::new("DuckDuckGo's plain page", hits, None)),
@@ -174,11 +190,17 @@ mod tests {
 
     /// `place` is what the card said; `now` is the setting when the search runs.
     fn go_when(place: Place, now: Place, pages: [Result<&str, &str>; 2], plain_says: Result<Vec<Raw>, &str>) -> (Result<Found, String>, Reached) {
+        go_wanted(place, now, &|| true, pages, plain_says)
+    }
+
+    /// The same, with the "still wanted?" check handed in.
+    fn go_wanted(place: Place, now: Place, wanted: &dyn Fn() -> bool, pages: [Result<&str, &str>; 2], plain_says: Result<Vec<Raw>, &str>) -> (Result<Found, String>, Reached) {
         let reached = Reached::default();
         let out = run(
             &words(),
             &place,
             &now,
+            wanted,
             |_, _| {
                 reached.searxng.set(true);
                 Ok(vec![raw("From the SearXNG", "https://found.example/")])
@@ -261,6 +283,7 @@ mod tests {
             &words(),
             &Place::Searxng(url.clone()),
             &Place::Searxng(url),
+            &|| true,
             yantrik_web_search::client::search,
             |_, _| {
                 reached_browser.set(true);
@@ -371,6 +394,55 @@ mod tests {
         assert_eq!(the_tool_says(out), "No web results found for: rust news");
         let (out, _) = go(Place::Browser, [Err("x"), Err("x")], Ok(vec![raw("a", "http://a.example/"), raw("b", "https://10.0.0.1/"), raw("c", "https://c.example/")]));
         assert_eq!(out.unwrap().hits.len(), 1);
+    }
+
+    /// A "still wanted?" that says yes `n` times and then no, and how often it was read.
+    fn yes_then_no(n: usize) -> (impl Fn() -> bool, std::rc::Rc<Cell<usize>>) {
+        let reads = std::rc::Rc::new(Cell::new(0usize));
+        let seen = reads.clone();
+        (move || {
+            seen.set(seen.get() + 1);
+            seen.get() <= n
+        }, reads)
+    }
+
+    #[test]
+    fn a_stop_during_the_first_engine_asks_no_other_engine() {
+        let (wanted, reads) = yes_then_no(1);
+        let (out, hit) = go_wanted(Place::Browser, Place::Browser, &wanted, [Ok(BOT_CHECK), Ok(DDG_PAGE)], Ok(vec![raw("A", "https://a.example/")]));
+        let said = out.unwrap_err();
+        assert!(said.contains("stopped") && said.contains("nothing more was sent"), "{said}");
+        assert_eq!(*hit.browser.borrow(), ["DuckDuckGo"], "Google was not asked after the Stop");
+        assert!(!hit.plain.get(), "nor the plain page");
+        assert_eq!(reads.get(), 2, "read before each engine, and the no ended it");
+    }
+
+    #[test]
+    fn a_stop_before_the_plain_page_sends_nothing_to_it_and_is_not_called_a_bot_check() {
+        let (wanted, _) = yes_then_no(2);
+        let (out, hit) = go_wanted(Place::Browser, Place::Browser, &wanted, [Ok(BOT_CHECK), Ok(SORRY)], Ok(vec![raw("A", "https://a.example/")]));
+        let said = out.unwrap_err();
+        assert!(said.contains("stopped") && !said.contains("bot check"), "{said}");
+        assert_eq!(*hit.browser.borrow(), ["DuckDuckGo", "Google"]);
+        assert!(!hit.plain.get());
+    }
+
+    #[test]
+    fn not_wanted_from_the_start_sends_nothing_anywhere() {
+        for place in [Place::Browser, searxng()] {
+            let (out, hit) = go_wanted(place.clone(), place, &|| false, [Ok(DDG_PAGE), Ok(DDG_PAGE)], Ok(vec![raw("A", "https://a.example/")]));
+            assert!(out.unwrap_err().contains("stopped"));
+            assert!(!hit.searxng.get() && hit.browser.borrow().is_empty() && !hit.plain.get());
+        }
+    }
+
+    #[test]
+    fn a_search_that_is_wanted_all_the_way_is_as_before() {
+        let (wanted, reads) = yes_then_no(99);
+        let (out, hit) = go_wanted(Place::Browser, Place::Browser, &wanted, [Ok(BOT_CHECK), Ok(DDG_PAGE)], Ok(vec![]));
+        assert_eq!(out.unwrap().by, "Google");
+        assert_eq!(*hit.browser.borrow(), ["DuckDuckGo", "Google"]);
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]

@@ -18,9 +18,9 @@ use crate::windows::{APP_NAMES, SHELL_WINDOW_TITLE};
 const STAND_INS: &[(&str, &str)] = &[("foot", "terminal"), ("footclient", "terminal")];
 
 /// The id whose tile, colour and name a window of the app `app_id` wears: the icon set's key for
-/// one of ours (`yantrik-notes` is `notes`), a stand-in's app, or the id itself.
+/// one of ours (`yantrik-notes` is `notes`), a stand-in's app, or the id itself. A mind's own `terminal.i2` is the Terminal.
 pub fn tile_id(app_id: &str) -> String {
-    let id = crate::wire::dock::window_id(app_id);
+    let id = crate::wire::dock::window_id(yantrik_ipc_contracts::framework_apps::without_instance(app_id));
     STAND_INS.iter().find(|(program, _)| *program == id).map_or(id, |(_, app)| (*app).to_string())
 }
 
@@ -78,6 +78,8 @@ mod tests {
     fn the_shells_name_wins_over_the_binarys() {
         assert_eq!(display_name("foot", "~/src", &installed()), "Terminal");
         assert_eq!(tile_id("foot"), "terminal");
+        assert_eq!(tile_id("terminal.i2"), "terminal", "a mind's own");
+        assert_eq!(display_name("terminal.i2", "Terminal", &installed()), "Terminal");
         assert_eq!(display_name("terminal", "Terminal", &installed()), "Terminal");
     }
 

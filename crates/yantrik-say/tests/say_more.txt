@@ -697,3 +697,32 @@ whole: yes
 pulled: 30..30
 = what's on wednesday => tell Wednesday 30 December:¶All day: Market day¶From your calendar
 reset:
+
+# ---- #2083: open the {app} for the apps whose name is no word for what is in them; every other app, and every longer sentence, stays with the mind
+reset:
+= open the terminal => open terminal Terminal
+= open the browser => open browser Browser
+= open the calculator => open calculator Calculator
+= open the editor => open editor Editor
+= open the settings => open settings Settings
+= Open The Terminal => open terminal Terminal
+= can you open the terminal => open terminal Terminal
+- open the terminal as root
+- open the terminal and run ls
+- open the browser and go to bbc.com
+- open the browser tab
+- open the calculator app please now
+- open the notes
+- open the calendar
+- open the files
+- open the music
+- open the weather
+- open the music player
+- open the terminal note
+reset:
+notes: open the terminal
+- open the terminal
+reset:
+extra_event: Open the browser
+- open the browser
+reset:

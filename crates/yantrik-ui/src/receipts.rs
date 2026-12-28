@@ -55,6 +55,8 @@ static INDEX: Mutex<Option<(Seen, Vec<Receipt>)>> = Mutex::new(None);
 
 /// What a receipt is for.
 mod made;
+mod web;
+pub use web::{turn_key, web_since, web_written, Search, Web};
 pub use made::{app_of, left, made, made_own, program_of, Said, MADE_BY, UNIDENTIFIED};
 #[cfg(test)]
 use made::{left_at, made_at, made_own_at};

@@ -147,11 +147,12 @@ class WhoseNo(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parents[2]
         flat = lambda p: re.sub(r'"\s*\n\s*"', "", (root / p).read_text(encoding="utf-8"))
         bridge, mail = flat("deploy/yantrik-os/yos-mcp"), flat("crates/yantrik-ui/src/control_mail.rs")
+        asks = flat("crates/yantrik-ui/src/agent_asks.rs")
         memory, gate = flat("harnesses/mind/mind_memory.py"), flat("crates/yantrik-ipc-transport/src/gate.rs") + flat("crates/yantrik-ipc-transport/src/reach.rs")
         for where, words in ((bridge, "REFUSED — nothing was run. refused: "), (bridge, "the person at the machine was asked to allow %s.%s and said no. "),
                              (bridge, "this conversation has already read private state ("), (bridge, "the desktop is in plan mode"),
                              (bridge, "%s.%s is graded %s, and this machine does not allow "), (mail, "the person said no to this mail."),
-                             (mail, "the person said no to a mail from you"), (memory, "REFUSED: "), (gate, '"GRANT: '), (gate, '"REACH: ')):
+                             (asks, "the person said no to a {thing} from you"), (mail, 'const THING: &\'static str = "mail"'), (memory, "REFUSED: "), (gate, '"GRANT: '), (gate, '"REACH: ')):
             self.assertIn(words, where)
 
     def test_whose_it_is(self):
@@ -159,6 +160,9 @@ class WhoseNo(unittest.TestCase):
         for text, whose in ((PERSONS_NO, plain_loop.PERSON_NO), ("failed: " + PERSONS_NO, plain_loop.PERSON_NO),
                             ("the person said no to this mail. Nothing was sent.", plain_loop.PERSON_NO),
                             ("shell.app.act refused: the person said no to a mail from you a moment ago", plain_loop.PERSON_NO),
+                            ("the person said no to this search. Nothing was sent.", plain_loop.PERSON_NO),
+                            ("the person said no to this page. Nothing was sent.", plain_loop.PERSON_NO),
+                            ("shell.app.act refused: the person said no to a web request from you a moment ago", plain_loop.PERSON_NO),
                             (lead + "calendar.app.act refused: REACH: x is outside", plain_loop.RULE_NO),
                             (lead + "calendar.x is graded dangerous, and this machine does not allow callers", plain_loop.RULE_NO),
                             (lead + "the desktop is in plan mode, so", plain_loop.RULE_NO), ("REFUSED: nothing was forgotten", plain_loop.RULE_NO),

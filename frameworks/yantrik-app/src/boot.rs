@@ -252,7 +252,13 @@ pub fn window_app_id(id: &str) -> String {
         .unwrap_or_else(|| format!("yantrik-{id}"))
 }
 
-/// Give every window this process shows from here on its app id ([`window_app_id`]).
+/// [`window_app_id`] for the instance this process is: a Mind's numbered one carries its number.
+fn instance_window_id(id: &str, profile: &str) -> String {
+    yantrik_ipc_contracts::framework_apps::by_id(id)
+        .map_or_else(|| window_app_id(id), |app| yantrik_ipc_contracts::framework_apps::window_id(app, profile))
+}
+
+/// Give every window this process shows from here on its app id ([`instance_window_id`]).
 ///
 /// Called after a window is made and before it is shown, and that order matters both ways. Slint
 /// keeps the id on its platform, and `set_xdg_app_id` refuses when there is none yet: it does not
@@ -263,7 +269,8 @@ pub fn window_app_id(id: &str) -> String {
 /// A refusal is worth a warning: with no app id the compositor's rule for our windows does not
 /// reach this one.
 pub fn name_windows(id: &str) {
-    if let Err(e) = slint::set_xdg_app_id(window_app_id(id)) {
+    let window_id = instance_window_id(id, crate::paths::Paths::for_app(id).profile());
+    if let Err(e) = slint::set_xdg_app_id(window_id) {
         tracing::warn!(app = id, error = %e, "This app's windows have no app id");
     }
 }
@@ -346,6 +353,13 @@ mod app_id_tests {
             let file = root().join("apps/desktop-files").join(format!("{app_id}.desktop"));
             assert!(file.exists(), "`{id}` declares `{app_id}`, which has no {}", file.display());
         }
+    }
+
+    #[test]
+    fn a_minds_own_instance_declares_its_number_and_the_persons_does_not() {
+        assert_eq!(super::instance_window_id("terminal", "i2"), "yantrik-terminal.i2");
+        assert_eq!(super::instance_window_id("terminal", crate::paths::DEFAULT_PROFILE), "yantrik-terminal");
+        assert_eq!(super::instance_window_id("under-test", "i2"), "yantrik-under-test");
     }
 
     /// The one labwc rule that leaves our windows their own frame, and that it reaches the

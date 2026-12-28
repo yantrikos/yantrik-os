@@ -30,7 +30,7 @@
 
 /// `(app, action)`: the shell's own actions that ask in every mode. A shell test keeps the four
 /// questions here equal to `control_questions::QUESTIONS`.
-pub const ALWAYS_ASKED: [(&str, &str); 12] = [
+pub const ALWAYS_ASKED: [(&str, &str); 14] = [
     ("shell", "allow_location_lookup"),
     ("shell", "allow_background_research"),
     ("shell", "report_problem"),
@@ -54,6 +54,10 @@ pub const ALWAYS_ASKED: [(&str, &str); 12] = [
     // turning it on is the person's call, on a card, in Settings. Full bypass cannot ask, so there
     // the action is refused (`control_mail_sense`).
     ("shell", "allow_mail_sense"),
+    // A web search sends the person's words to a search engine, and a page read tells a site what is wanted: neither is
+    // taken back (#2049). The card shows the words, and where they go, or the address, whole; the actions a mind calls raise it.
+    ("shell", "web_search_question"),
+    ("shell", "web_fetch_question"),
 ];
 
 /// `(app, action)`: the actions whose grant an agent asked for is spent only by a call that names
