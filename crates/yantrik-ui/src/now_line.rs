@@ -97,7 +97,8 @@ mod tests {
         assert_eq!(
             line(&now, at()),
             "Now, read as this message was sent (anything earlier in the chat may have changed): \
-             Wed 23 Dec 2026, 00:28; the days ahead: Thu 24 Dec, Fri 25 Dec, Sat 26 Dec, Sun 27 Dec, Mon 28 Dec, Tue 29 Dec,              Wed 30 Dec; volume 55%, not muted; brightness 80%; open: calendar, notes."
+             Wed 23 Dec 2026, 00:28; the days ahead: Thu 24 Dec, Fri 25 Dec, Sat 26 Dec, Sun 27 Dec, Mon 28 Dec, Tue 29 Dec, \
+             Wed 30 Dec; volume 55%, not muted; brightness 80%; open: calendar, notes."
         );
     }
 
