@@ -2388,7 +2388,11 @@ def window_name(app):
 
     What is sent keeps its number (#1742): `notes#2` is never the person's `notes`."""
     name = re.sub(r"[\s_]+", "-", str(app or "").strip().lower())
-    return name[len("app-"):] if name.startswith("app-") else name
+    # Every `app-` in front, not one: with one off, `app-app-shell` was `app-shell` here, which no rule knows, and `yos` took that to the
+    # shell: a screen read left no mark.
+    while name.startswith("app-"):
+        name = name[len("app-"):]
+    return name
 
 
 def surface_name(app):
