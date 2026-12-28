@@ -38,7 +38,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, String> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let asked = asked.to_owned();
     // Resolve the caller before leaving the dispatch thread.
-    crate::control_taint_scope::mark_read(Some("shell.files_look"))?;
+    crate::control_taint_scope::mark_read(Some("shell.files_look"), Some("shell.files_look"))?;
     crate::control_files_cursor::deferred(move || bounded(&asked, home))
 }
 

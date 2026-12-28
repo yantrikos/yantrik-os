@@ -1905,6 +1905,14 @@ def without_state(out):
 
 
 _SAW_PRIVATE = []          # what tainted this conversation, in order, for the refusal message
+# What this conversation took in from outside (#2049, web 3a): every read that is in `_SAW_PRIVATE` but the thing's own app's
+# (`OWN_APP`), by the same name, as the desktop keeps it beside `read` (`outside`). A mirror of the desktop's list, as
+# `_SAW_PRIVATE` is of its `read`: it only adds, and only the person's + starts it again. It decides nothing about a command or a
+# hand-off (`read_something` is about `_SAW_PRIVATE`): only a correction asks for it (`correction_tainted`).
+_OUTSIDE = []
+# A mark the desktop did not answer (`saw_private`): it is not known whether it holds it, and the conversation counts as
+# having read outside text, the thing's own app's marks included, until the person's + begins another.
+_OUTSIDE_LOST = []
 _CALL = threading.local()  # per decision: `allowed`, the shell's word that the conversation was answered
 # `YOS_MCP_NO_TAINT=1` turns the taint off only on a machine that declares it holds no person's data: a
 # root-owned marker file. The variable alone is not enough, since anything that starts this bridge can
@@ -1999,11 +2007,34 @@ def _scope_answer(result):
     return scope, ("person" if result.get("begun") == "person" else "start"), read
 
 
+def _names(value):
+    """The names in a list the desktop sent, for a list of marks: strings only, short, at most 64. Anything else is nothing."""
+    if not isinstance(value, list):
+        return []
+    return [v[:80] for v in dict.fromkeys(value) if isinstance(v, str) and v.strip()][:64]
+
+
+def take_inherited(result):
+    """What a hand-over carried to this conversation (#2049): the marks the sender held, copied by the desktop before this
+    conversation's first word and said in `inherited`. They only add, to both lists. Whatever the answer's `follows` says."""
+    held = result.get("inherited") if isinstance(result, dict) else None
+    if not isinstance(held, dict):
+        return
+    with _SCOPE_LOCK:
+        for name in _names(held.get("read")):
+            if name not in _SAW_PRIVATE:
+                _SAW_PRIVATE.append(name)
+        for name in _names(held.get("outside")):
+            if name not in _OUTSIDE:
+                _OUTSIDE.append(name)
+
+
 def adopt_scope(result, marked=None):
     """Bring this bridge's taint to what the desktop said. Only the person's + ever clears it.
 
     `marked` is the read this answer is the desktop's reply to marking, if it is one: once the
     desktop's answer holds it, the desktop keeps it and it is no longer this bridge's alone."""
+    take_inherited(result)
     if isinstance(result, dict) and result.get("follows") is False:
         with _SCOPE_LOCK:
             _LENS["follows"] = False    # a caller of its own, for this bridge's whole life
@@ -2027,6 +2058,7 @@ def adopt_scope(result, marked=None):
         if marked is not None and marked in read and marked in _UNMARKED:
             _UNMARKED.remove(marked)
         kind = result.get("kind") if result.get("kind") in ("lens", "turn") else None
+        outside = _names(result.get("outside"))    # what the desktop holds of outside text (#2049)
         if (_SCOPE["id"] is not None and scope != _SCOPE["id"] and kind is not None
                 and _SCOPE["kind"] is not None and kind != _SCOPE["kind"]):
             # Inside one chat, the desktop moved this bridge between the Lens conversation and a
@@ -2038,6 +2070,7 @@ def adopt_scope(result, marked=None):
                 _LEFT.add(_SCOPE["id"])
             mine = [r for r in dict.fromkeys(_SAW_PRIVATE) if r not in read] if (kind == "lens" and _SCOPE["kind"] == "turn") else []  # #1522 E
             _SAW_PRIVATE[:] = list(read) + mine + [r for r in dict.fromkeys(_UNMARKED) if r not in read and r not in mine]
+            _OUTSIDE.extend(n for n in outside if n not in _OUTSIDE)
             _VISITED.clear()
             _SCOPE["id"], _SCOPE["kind"] = scope, kind
         elif _SCOPE["id"] is not None and scope != _SCOPE["id"] and begun == "person":
@@ -2049,6 +2082,10 @@ def adopt_scope(result, marked=None):
             _LEFT.add(_SCOPE["id"])
             mine = [r for r in dict.fromkeys(_UNMARKED) if r not in read]
             _SAW_PRIVATE[:] = list(read) + mine
+            # Outside text is begun again the same way: what the desktop holds for the new chat, and what this bridge could not
+            # place before the press (a read still unmarked), which stays.
+            _OUTSIDE[:] = outside + [r for r in mine if outside_mark(r) and r not in outside]
+            del _OUTSIDE_LOST[:]
             _VISITED.clear()
             _SCOPE["id"], _SCOPE["kind"] = scope, kind
         else:
@@ -2059,9 +2096,10 @@ def adopt_scope(result, marked=None):
                 _LEFT.add(_SCOPE["id"])
             mine = [r for r in dict.fromkeys(_SAW_PRIVATE) if r not in read]
             _SAW_PRIVATE.extend([r for r in dict.fromkeys(read) if r not in _SAW_PRIVATE])
+            _OUTSIDE.extend(n for n in outside if n not in _OUTSIDE)
             _SCOPE["id"], _SCOPE["kind"] = scope, kind
     for r in mine:
-        again, _ = shell_call("taint_mark", {"read": r}, timeout=SCOPE_CALL_TIMEOUT)
+        again, _ = shell_call("taint_mark", mark_payload(r), timeout=SCOPE_CALL_TIMEOUT)
         confirmed = _scope_answer(again)
         if confirmed is not None and r in confirmed[2]:
             with _SCOPE_LOCK:
@@ -2135,12 +2173,29 @@ def saw_private(what):
     """This conversation has read something private: held here first, then kept by the desktop."""
     with _SCOPE_LOCK:
         _SAW_PRIVATE.append(what)
+        if outside_mark(what) and what not in _OUTSIDE:
+            _OUTSIDE.append(what)
         if not TAINT_OFF:
             _UNMARKED.append(what)
     if TAINT_OFF:
         return
-    result, _ = shell_call("taint_mark", {"read": what}, timeout=SCOPE_CALL_TIMEOUT)
+    result, err = shell_call("taint_mark", mark_payload(what), timeout=SCOPE_CALL_TIMEOUT)
+    if result is None or (err is not None and not NO_SCOPE_FOR_CALLER.search(err)):
+        # Not written, as far as can be told: it may or may not be held. The conversation counts as having read outside text.
+        with _SCOPE_LOCK:
+            _OUTSIDE_LOST.append(what)
     adopt_scope(result, marked=what)
+
+
+def outside_mark(what):
+    """Does this mark add to `outside`? Every read does, but the thing's own app's marks, which an own correction forgives
+    (`OWN_APP`, as `correction_tainted` has always counted them): a make of its own is not text from outside."""
+    return not re.fullmatch(re.escape(OWN_APP) + "[a-z_]+", what)
+
+
+def mark_payload(what):
+    """What `taint_mark` is told for a read: `read` as always, and `outside`, the same name, for what is text from outside."""
+    return {"read": what, "outside": what} if outside_mark(what) else {"read": what}
 
 
 def payload_in_url(url):
@@ -2808,7 +2863,11 @@ def correction_tainted(app, action):
     if TAINT_OFF or (surface_name(app), action) not in CORRECTIONS:
         return False
     sync_scope()
-    return bool(getattr(_CALL, "unread", False)) or any(not re.fullmatch(re.escape(OWN_APP) + "[a-z_]+", mark) for mark in _SAW_PRIVATE)
+    # The desktop's word of outside text (`_OUTSIDE`, its `outside`) first, and a mark that was not written. The old rule stays
+    # beside it, because a bridge the desktop does not follow (no token) and a desktop that keeps no `outside` yet have only
+    # `_SAW_PRIVATE`: it asks for exactly what it asked for, so nothing is asked less than before.
+    return (bool(getattr(_CALL, "unread", False)) or bool(_OUTSIDE) or bool(_OUTSIDE_LOST)
+            or any(outside_mark(mark) for mark in _SAW_PRIVATE))
 
 
 def unbacked_make(state, app, action, published):

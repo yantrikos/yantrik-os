@@ -421,7 +421,7 @@ pub fn followed(harness: &str, key: &str, mark: Option<&str>, allowed: bool) -> 
     };
     serde_json::json!({
         "follows": true, "harness": harness, "scope": scope.id, "begun": scope.begun.as_str(),
-        "read": scope.read, "conversation_allowed": allowed, "kind": kind,
+        "read": scope.read, "outside": scope.outside, "conversation_allowed": allowed, "kind": kind,
     })
 }
 

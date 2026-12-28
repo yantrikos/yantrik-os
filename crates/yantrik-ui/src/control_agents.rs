@@ -71,6 +71,7 @@ use yantrik_companion::recipe_executor::{AgentCall, AgentHook, AgentPoll, AgentR
 use crate::agents::catalog::{self, Catalog};
 use crate::agents::model::{Agent, Item, Turn};
 use crate::agents::{self, launch, reaches, AgentId, RecipeOrigin, Store};
+use crate::seat::{self, Seat};
 use crate::App;
 
 /// How many live agents one agent may have started (design decision 1).
@@ -129,6 +130,14 @@ pub(crate) fn refuse_from_phone(caller: &Caller) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Where the caller's conversation keeps its marks, found on the dispatch's thread (#2049).
+fn seat_of(caller: &Caller) -> Seat {
+    match caller {
+        Caller::NoAgent => Seat::Nowhere,
+        Caller::Agent(me) => Seat::of_agent(me),
+    }
 }
 
 fn host() -> Result<&'static Host, String> {
@@ -294,9 +303,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
         })
         .action(hand, |args| {
             let wait = wait_arg(args)?;
+            let caller = delegating_caller()?;
+            let back_to = seat_of(&caller);
             let handed = hand_off(
                 host()?,
-                &delegating_caller()?,
+                &caller,
                 &Catalog::load(),
                 &text(args, "role"),
                 &text(args, "task"),
@@ -304,7 +315,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             )?;
             let Some(wait) = wait else { return Ok(handed.answer(None)) };
             // The wait is for the role's answer, which may be minutes away: off the UI thread.
-            let work = move || Ok(handed.answer(Some((wait, wait_for_answer(&handed.agent, wait)))));
+            let work = move || {
+                let answered = wait_for_answer(&handed.agent, wait);
+                seat::carry(&Seat::receiver(&handed.agent), &back_to);
+                Ok(handed.answer(Some((wait, answered))))
+            };
             control::answer_later(work).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
         })
 }
@@ -425,7 +440,14 @@ pub fn new_agent(host: &Host, caller: &Caller, mind: &str, task: &str) -> Result
         agents::store().read(|s| may_start_child(parent, s, &live))?;
     }
     let mind = mind_id(host, mind.trim())?;
-    let agent = launch::start_on(host, &mind, task, parent)?;
+    // The sender's marks, `read` and `outside`, are the receiver's before its first word (#2049).
+    let from = seat_of(caller);
+    let carry = |agent: &AgentId| {
+        seat::carry(&from, &Seat::receiver(agent));
+        Ok::<(), String>(())
+    };
+    let how = launch::Start { before_first_turn: Some(&carry), ..Default::default() };
+    let agent = launch::start_with(host, &mind, task, parent, how)?;
     tracing::info!(agent = %agent, parent = ?parent.map(|p| p.to_string()), "an agent was started from the socket");
     let said = format!(
         "Started `{agent}` on {mind}{}. It is working on it now, in its own pane. `read_agent` with \
@@ -441,6 +463,7 @@ pub fn send_to_agent(host: &Host, caller: &Caller, target: &AgentId, text: &str)
         return Err("`text` is empty: what to say to it.".into());
     }
     agents::store().read(|s| may_direct(caller, target, s, "send to"))?;
+    seat::carry(&seat_of(caller), &Seat::receiver(target));
     launch::send_on(host, target, text)?;
     Ok(json!({
         "agent": target,
@@ -491,8 +514,11 @@ pub fn read_agent(caller: &Caller, target: &AgentId, last: Option<&Value>) -> Re
             n as usize
         }
     };
+    let back_to = seat_of(caller);
     agents::store().read(|s| {
         may_read(caller, target, s)?;
+        // What it read and took in comes back with what it said (#2049).
+        seat::carry(&Seat::receiver(target), &back_to);
         let agent = s
             .agent(target)
             .ok_or_else(|| format!("there is no agent `{target}` on this desktop; `describe shell` lists them under `agents`."))?;
@@ -612,7 +638,11 @@ pub fn hand_off_as(
         }
     }
     let mind = role.pick_mind(&catalog::minds_now(host))?;
-    let hold = |agent: &AgentId| reaches::hold(host, agent, role);
+    let from = parent.map(Seat::of_agent).unwrap_or(Seat::Nowhere);
+    let hold = |agent: &AgentId| {
+        seat::carry(&from, &Seat::receiver(agent));
+        reaches::hold(host, agent, role)
+    };
     let how = launch::Start {
         title: Some(task.trim()),
         role: Some(role.meta()),

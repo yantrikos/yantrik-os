@@ -236,6 +236,18 @@ for the bridge's taint rule: after it, the bridge will not type into a page, and
 not been to is the person's to allow (a card showing the exact address). What counts as a private
 read, for `os_describe` and `os_apps`, is in `docs/app-control.md` ("What reading an app taints").
 
+**Two marks (#2049).** A conversation holds `read` (private state: it makes commands, hand-offs and
+addresses ask) and `outside` (text taken in from outside: it makes an own correction ask, and nothing
+else). Every read the bridge marks keeps its `read` and adds the same name to `outside` (`taint_mark`'s
+second argument), but for the calendar's own marks, which an own correction forgives; a page in the
+browser may be the person's webmail, so it never moves from `read` to `outside` alone. A mark that
+cannot be written counts as outside text. A hand-over (`new_agent`, `send_to_agent`, `hand_off`, and
+another mind chosen in the same chat) copies both marks from the sender to the receiver before its
+first word, and `read_agent` or a `hand_off` that waited brings the receiver's back with the answer.
+What a search numbered, the pages kept, the free pages and an Allow never travel. A bridge that the
+desktop does not follow (no token) keeps its own list as before: `correction_tainted` asks for the
+desktop's `outside` and, beside it, for what the bridge has marked, so nothing asks less than it did.
+
 The taint lasts for the person's conversation, as the desktop counts it, not for the bridge
 process. The bridge reads which conversation it is in from the shell (`taint_scope`) and marks
 each private read to it (`taint_mark`); neither takes anything from the mind. Only a bridge the

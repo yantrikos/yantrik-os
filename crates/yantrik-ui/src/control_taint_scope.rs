@@ -45,7 +45,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             move |_args| {
                 Ok(match callers_conversation()? {
                     Caller::Lens(harness) => answer(&harness, &taint_scope::current(&harness)),
-                    Caller::Own(why) => crate::conversation_allow::own_answer(why, None),
+                    Caller::Own(why) => own(why, None, None),
                 })
             },
         )
@@ -55,8 +55,9 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                 "Record that the caller's conversation has read private state. It only ever adds; nothing here clears a conversation's reads",
             )
             .risk("safe")
-            .arg(Param::text("read").describe("What was read, by the tool's name: os_describe, shell.read_screen")),
-            move |args| mark_read(args["read"].as_str()),
+            .arg(Param::text("read").describe("What was read, by the tool's name: os_describe, shell.read_screen"))
+            .arg(Param::text("outside").optional().describe("The same name, when what was read is also text from outside (a page, a mail, a screen, a command's output): a list of its own, beside `read`, that only adds")),
+            move |args| mark_read(args["read"].as_str(), args.get("outside").and_then(|o| o.as_str())),
         )
 }
 
@@ -67,16 +68,44 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
         "scope": scope.id,
         "begun": scope.begun.as_str(),
         "read": scope.read,
+        "outside": scope.outside,
         "conversation_allowed": crate::conversation_allow::caller_allowed(),
     })
 }
 
 /// Also called directly by actions which return private contents, while the caller is in scope.
-pub(crate) fn mark_read(read: Option<&str>) -> Result<serde_json::Value, String> {
+/// `outside` is the same name when what was read is also text from outside (#2049): it is added beside `read`, never instead of it.
+pub(crate) fn mark_read(read: Option<&str>, outside: Option<&str>) -> Result<serde_json::Value, String> {
     Ok(match callers_conversation()? {
-        Caller::Lens(harness) => answer(&harness, &taint_scope::mark(&harness, read.unwrap_or_default())),
-        Caller::Own(why) => crate::conversation_allow::own_answer(why, read),
+        Caller::Lens(harness) => {
+            if let Some(what) = outside {
+                crate::conversation_allow::fold_turns(&harness);
+                taint_scope::mark_outside(&harness, what);
+            }
+            answer(&harness, &taint_scope::mark(&harness, read.unwrap_or_default()))
+        }
+        Caller::Own(why) => own(why, read, outside),
     })
+}
+
+/// The answer for a caller the Lens's + does not start again. An agent of its own (a sub-agent, a role) also hears the marks a
+/// hand-over gave it (`inherited`) and the shell keeps its own marks, to hand back with its answer (`seat`, #2049). A gateway's
+/// turn keeps `outside` with its reads, so its answer says it as the Lens's does.
+fn own(why: &'static str, read: Option<&str>, outside: Option<&str>) -> serde_json::Value {
+    let calling = crate::control_agent_terminal::calling_agent().and_then(Result::ok);
+    let gateway = calling.as_ref().is_some_and(|a| a.conversation() == AgentId::GATEWAY);
+    let agent = calling.filter(|a| a.conversation() != AgentId::MAIN && a.conversation() != AgentId::GATEWAY);
+    if let Some(agent) = &agent {
+        crate::seat::note_own(agent, read, outside);
+    }
+    if let Some(what) = outside.filter(|_| gateway) {
+        crate::conversation_allow::outside_of_caller().mark(what);
+    }
+    let mut answer = crate::conversation_allow::own_answer(why, read);
+    if let (Some(agent), Some(object)) = (&agent, answer.as_object_mut()) {
+        object.insert("inherited".into(), crate::seat::inherited(agent));
+    }
+    answer
 }
 
 /// Which conversation a caller's private reads count against.
@@ -222,7 +251,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control_taint_scope.rs");
         let whole = std::fs::read_to_string(path).unwrap();
         let code = whole.split("#[cfg(test)]").next().unwrap();
-        assert_eq!(code.matches("Param::").count(), 1, "taint_mark's `read` is the only argument");
+        assert_eq!(code.matches("Param::").count(), 2, "taint_mark's `read` and `outside` are its only arguments");
         for name in ["\"harness\")", "\"scope\")", "\"agent\")", "\"conversation\")"] {
             assert!(!code.contains(&format!("Param::text({name}")), "no action takes {name}");
         }

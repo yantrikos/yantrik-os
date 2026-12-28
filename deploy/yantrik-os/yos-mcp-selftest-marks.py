@@ -50,6 +50,8 @@ def forget():
     """A conversation that has read nothing."""
     del mcp._SAW_PRIVATE[:]
     del mcp._UNMARKED[:]
+    del mcp._OUTSIDE[:]
+    del mcp._OUTSIDE_LOST[:]
     DESK["fails"] = False
     DESK["calls"] = []
     DESK["answer"] = ANSWER
