@@ -93,6 +93,17 @@ pub enum Headers {
     RetryAfterOnly,
 }
 
+/// What a provider's `x-ratelimit-limit-requests` counts. Providers disagree on its window, so it
+/// is used only where a row says what it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RequestsHeader {
+    /// Not known, or not the same from model to model: not used. Every row nobody has checked.
+    #[default]
+    Unused,
+    /// The requests of the day, per model (Groq's limits page).
+    Day,
+}
+
 /// One free model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreeModel {
@@ -121,6 +132,8 @@ pub struct FreeTier {
     pub models: &'static [FreeModel],
     pub limits: &'static [Limit],
     pub headers: Headers,
+    /// What `x-ratelimit-limit-requests` counts for this tier.
+    pub requests_header: RequestsHeader,
     pub trains_on_prompts: bool,
     pub may_serve_public: bool,
     /// One line on what to know before switching it on.
@@ -144,6 +157,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         // Its limits page and a free account's own headers, 27 December 2026; it was 30 a minute and 1,000 a day before.
         limits: &[rpm(10, PerModel), rpd(100, PerModel), tpm_steady(8_000, PerModel), tpd(200_000, PerModel)],
         headers: Headers::OpenAiStyle,
+        requests_header: RequestsHeader::Day,
         trains_on_prompts: false,
         may_serve_public: true,
         note: "100 requests and 200K tokens a day per model. One account per person (its terms).",
@@ -163,6 +177,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         // 50 a day, or 1,000 once the account has bought $10 of credit (`with_paid_credit`).
         limits: &[rpm(20, PerAccount), rpd(50, PerAccount)],
         headers: Headers::RetryAfterOnly,
+        requests_header: RequestsHeader::Unused,
         trains_on_prompts: true,
         may_serve_public: false,
         note: "50 free requests a day, 1,000 after a one-time $10 of credit. Some free models' hosts may train on prompts.",
@@ -176,6 +191,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         // Per-project limits are shown only in AI Studio: learned from refusals.
         limits: &[],
         headers: Headers::RetryAfterOnly,
+        requests_header: RequestsHeader::Unused,
         trains_on_prompts: true,
         may_serve_public: false,
         note: "Strong at code, 1M context. Its free tier trains on prompts and people may read them.",
@@ -192,6 +208,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         // 10,000 "neurons" a day, about 150K output tokens of gpt-oss-120b.
         limits: &[rpm(300, PerAccount), tpd(150_000, PerAccount)],
         headers: Headers::RetryAfterOnly,
+        requests_header: RequestsHeader::Unused,
         trains_on_prompts: false,
         may_serve_public: false,
         note: "About 150K output tokens a day. Needs the account id as well as a token.",
@@ -205,6 +222,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         // Limited by concurrency, per user tier; no published numbers.
         limits: &[],
         headers: Headers::RetryAfterOnly,
+        requests_header: RequestsHeader::Unused,
         // Its terms of use let it use what individuals send "for the purpose of developing and
         // improving" its models; only the Team Plan is excluded (docs.z.ai, checked 2026-09-30).
         trains_on_prompts: true,
@@ -220,6 +238,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         // Free mode's numbers are only on the console's Limits page: learned from refusals.
         limits: &[],
         headers: Headers::OpenAiStyle,
+        requests_header: RequestsHeader::Unused,
         trains_on_prompts: true,
         may_serve_public: false,
         note: "Free mode may train on prompts unless you opt out in the console.",
@@ -236,6 +255,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         ],
         limits: &[rph(200, PerAccount)],
         headers: Headers::RetryAfterOnly,
+        requests_header: RequestsHeader::Unused,
         trains_on_prompts: true,
         may_serve_public: false,
         note: "No key: 200 requests an hour from this address. Its free models may train on prompts.",
@@ -248,6 +268,7 @@ pub const FREE_TIERS: &[FreeTier] = &[
         models: &[model("gpt-oss-120b", 131_072, true, true, 2)],
         limits: &[rpy(1, PerAccount)],
         headers: Headers::IetfDraft,
+        requests_header: RequestsHeader::Unused,
         trains_on_prompts: false,
         may_serve_public: false,
         note: "No key: 1 request a year from this address (checked 9 Dec 2026; its docs still say 2 a minute), so it is not offered. Never stores or reuses prompts.",
@@ -391,6 +412,9 @@ pub fn allows_words(limit: &Limit) -> Option<String> {
     (limit.counts == Counts::Requests).then(|| format!("{} {} {per}", limit.amount, if limit.amount == 1 { "request" } else { "requests" }))
 }
 
+mod address;
+pub use address::{tier_at, tight_day};
+
 mod usable;
 pub use usable::{start_free_tier, usable_tiers, MIN_REQUESTS_PER_HOUR};
 
@@ -399,6 +423,9 @@ mod usable_tests;
 
 #[cfg(test)]
 mod tight_tests;
+
+#[cfg(test)]
+mod address_tests;
 
 #[cfg(test)]
 mod room_tests;

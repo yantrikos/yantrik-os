@@ -13,6 +13,7 @@ tracing = { workspace = true }
 ureq = "3"
 # The models' capabilities and each provider's thinking knob (yantrik_ml::model_caps); none of
 # its local inference backends. The HTTP connector owns a shutdown handle for each socket.
+yantrik-invisible = { workspace = true }
 yantrik-ml = { path = "../yantrik-ml", default-features = false, features = ["api-llm"] }
 # "Could not reach …" names the account's host only as it may be drawn.
 yantrik-shown-address = { workspace = true }
