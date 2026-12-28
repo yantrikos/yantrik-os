@@ -92,9 +92,14 @@ struct Typed {
     inner: Switch,
     key: Arc<Mutex<String>>,
     twin: bool,
+    /// The run of the person's message the shell would say a call belongs to; none for a call it knows no turn of.
+    turn: Arc<Mutex<Option<u64>>>,
 }
 
 impl Accounts for Typed {
+    fn turn_of(&self, _cancel: Option<&Arc<dyn Fn() + Send + Sync>>) -> Option<(u64, u32)> {
+        self.turn.lock().unwrap().map(|run| (run, 1))
+    }
     fn models(&self) -> Vec<ModelInfo> {
         let mut all = self.inner.models();
         let mut kilo = all[0].clone();
@@ -141,6 +146,12 @@ impl Accounts for Typed {
 struct Typing {
     r: Rig,
     key: Arc<Mutex<String>>,
+    turn: Arc<Mutex<Option<u64>>>,
+}
+
+/// The shell's number of the person's message the next calls belong to.
+fn in_turn(t: &Typing, run: Option<u64>) {
+    *t.turn.lock().unwrap() = run;
 }
 
 fn typing(twin: bool) -> Typing {
@@ -152,6 +163,7 @@ fn typing(twin: bool) -> Typing {
     let up = Arc::new(Hosts::default());
     let clock = Arc::new(Manual::default());
     let key = Arc::new(Mutex::new("sk-typed-by-the-person".to_string()));
+    let turn = Arc::new(Mutex::new(None));
     let switch = Switch {
         inner: Fake { private_mode: false, cloud: Sharing::Share, lane: None },
         fall: Arc::new(AtomicBool::new(false)),
@@ -162,7 +174,7 @@ fn typing(twin: bool) -> Typing {
     };
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Typed { inner: switch, key: key.clone(), twin }),
+        accounts: Arc::new(Typed { inner: switch, key: key.clone(), twin, turn: turn.clone() }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -171,7 +183,7 @@ fn typing(twin: bool) -> Typing {
         holds: Arc::new(Holds::with_budget(clock.clone(), Budget::in_memory()).with_cards(crate::cards::Cards::holding(Duration::from_millis(300)))),
         ahead: Default::default(),
     };
-    Typing { r: Rig { g, up, fall: Arc::new(AtomicBool::new(false)), clock, pi, mind, companion }, key }
+    Typing { r: Rig { g, up, fall: Arc::new(AtomicBool::new(false)), clock, pi, mind, companion }, key, turn }
 }
 
 const GROQ: &str = "cloud/gpt-oss-120b";
@@ -492,10 +504,10 @@ fn the_same_words_with_no_wait_but_a_free_tier_metric_are_a_busy_account_not_an_
     assert!(message(&a).starts_with("Groq takes no more requests right now"), "{}", a.body);
 }
 
-// ── credit just added (#2095, day 3) ─────────────────────────────────────────────────────────
+// ── credit just added: a new try belongs to a new turn of the person (#2095, day 4) ──────────
 
-/// A call whose last message of the person is `said`, after `before` messages of the same answer.
-fn turn(r: &Rig, said: &str, before: usize) -> Raw {
+/// A call whose last message is `said`, after `before` steps of the same answer.
+fn call(r: &Rig, said: &str, before: usize) -> Raw {
     let mut messages = vec![json!({"role": "user", "content": said})];
     for i in 0..before {
         messages.push(json!({"role": "assistant", "content": format!("step {i}")}));
@@ -506,24 +518,58 @@ fn turn(r: &Rig, said: &str, before: usize) -> Raw {
 }
 
 #[test]
-fn a_new_message_after_no_credit_tries_once_and_the_same_answers_retries_are_held() {
+fn a_new_turn_after_no_credit_tries_once_even_with_the_same_words_and_its_own_retries_are_held() {
     let t = typing(false);
     t.r.up.set("cloud", &[Out::Said(429, NO_CREDIT), Out::Said(429, NO_CREDIT), Out::Ok]);
-    assert_eq!(turn(&t.r, "write a poem", 0).status, 429);
-    assert_eq!(t.r.up.count("cloud"), 1);
-    // The same answer's own retries (its tool steps) are not sent.
-    assert_eq!(turn(&t.r, "write a poem", 1).status, 429);
-    assert_eq!(turn(&t.r, "write a poem", 0).status, 429);
-    assert_eq!(t.r.up.count("cloud"), 1, "held");
-    // The person adds credit and writes again: one try, which is refused again here.
-    let a = turn(&t.r, "I added credit, try again", 0);
+    in_turn(&t, Some(1));
+    assert_eq!(call(&t.r, "write a poem", 0).status, 429);
+    assert_eq!(call(&t.r, "write a poem", 1).status, 429);
+    assert_eq!(call(&t.r, "something else entirely", 0).status, 429);
+    assert_eq!(t.r.up.count("cloud"), 1, "held for the turn it was said to");
+    // Credit is added and the person asks the same question again: a new turn, one try.
+    in_turn(&t, Some(2));
+    let a = call(&t.r, "write a poem", 0);
     assert_eq!(a.status, 429);
     assert!(message(&a).contains("no credit left"), "{}", a.body);
-    assert_eq!(t.r.up.count("cloud"), 2, "tried once");
-    assert_eq!(turn(&t.r, "I added credit, try again", 1).status, 429);
+    assert_eq!(t.r.up.count("cloud"), 2, "tried once for the new turn");
+    assert_eq!(call(&t.r, "write a poem", 1).status, 429);
     assert_eq!(t.r.up.count("cloud"), 2, "and held again");
-    // A third message goes through once the credit is there.
-    let a = turn(&t.r, "now it should work", 0);
-    assert_eq!(a.status, 200, "{}", a.body);
-    assert_eq!(turn(&t.r, "now it should work", 1).status, 200);
+    in_turn(&t, Some(3));
+    assert_eq!(call(&t.r, "write a poem", 0).status, 200);
+}
+
+#[test]
+fn a_helpers_call_with_other_words_in_the_same_turn_is_not_a_new_try_and_opens_no_card() {
+    let t = Arc::new(typing(true));
+    t.r.up.set("cloud", &[Out::Said(429, NO_CREDIT), Out::Said(429, NO_CREDIT)]);
+    in_turn(&t, Some(1));
+    let first = answer(&t, |_| Choice::Wait);
+    assert_eq!(call(&t.r, "write a poem", 0).status, 429);
+    assert!(first.join().unwrap().is_some(), "the main call's card");
+    // The mind's title call: other words, same turn. Not sent, no card.
+    let second = answer(&t, |_| Choice::Wait);
+    assert_eq!(call(&t.r, "Give this chat a short title", 0).status, 429);
+    assert!(second.join().unwrap().is_none(), "one card for a turn");
+    assert_eq!(t.r.up.count("cloud"), 1, "sent once");
+    // The next turn: its first call knocks once, with a card; its helper does not.
+    in_turn(&t, Some(2));
+    let third = answer(&t, |_| Choice::Wait);
+    assert_eq!(call(&t.r, "Give this chat a short title", 0).status, 429);
+    assert!(third.join().unwrap().is_some());
+    assert_eq!(t.r.up.count("cloud"), 2);
+    let fourth = answer(&t, |_| Choice::Wait);
+    assert_eq!(call(&t.r, "write a poem", 0).status, 429);
+    assert!(fourth.join().unwrap().is_none());
+    assert_eq!(t.r.up.count("cloud"), 2, "the turn's first call was its try");
+}
+
+#[test]
+fn a_call_with_no_turn_never_opens_the_way_whatever_its_words() {
+    let t = typing(false);
+    t.r.up.set("cloud", &[Out::Said(429, NO_CREDIT), Out::Ok]);
+    in_turn(&t, Some(1));
+    assert_eq!(call(&t.r, "write a poem", 0).status, 429);
+    in_turn(&t, None);
+    assert_eq!(call(&t.r, "words nobody has said before", 0).status, 429);
+    assert_eq!(t.r.up.count("cloud"), 1, "not sent");
 }

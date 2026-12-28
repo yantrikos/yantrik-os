@@ -191,17 +191,18 @@ struct Entry {
     counted: Counted,
     limit: Option<u64>,
     left: u64,
-    /// The person's message the answer was for when it was said: an account with no credit is
-    /// tried once for each new one.
-    turn: u64,
+    /// The shell's number of the person's turn the answer was for when it was said: an account
+    /// with no credit is tried once for each new turn.
+    turn: Option<u64>,
 }
 
 /// The spent days refusals have said, by `<account>/<model>`: in memory, bounded, numbers only.
 pub struct SaidDays {
     clock: Arc<dyn Clock>,
     days: Mutex<HashMap<String, Entry>>,
-    /// The message of the person each model's latest call answers, as a number.
-    turns: Mutex<HashMap<String, u64>>,
+    /// The turn of the person each model's latest call belongs to, as the shell numbers it; none
+    /// for a call the shell knows no turn of.
+    turns: Mutex<HashMap<String, Option<u64>>>,
 }
 
 impl SaidDays {
@@ -209,8 +210,8 @@ impl SaidDays {
         SaidDays { clock, days: Mutex::new(HashMap::new()), turns: Mutex::new(HashMap::new()) }
     }
 
-    /// The call now being made on `key` answers the person's message numbered `turn`.
-    fn begin(&self, key: &str, turn: u64) {
+    /// The call now being made on `key` belongs to the person's turn `turn`, when it has one.
+    fn begin(&self, key: &str, turn: Option<u64>) {
         if let Ok(mut turns) = self.turns.lock() {
             if turns.len() >= MAX_KEPT && !turns.contains_key(key) {
                 turns.clear();
@@ -219,8 +220,8 @@ impl SaidDays {
         }
     }
 
-    fn turn_of(&self, key: &str) -> u64 {
-        self.turns.lock().ok().and_then(|t| t.get(key).copied()).unwrap_or(0)
+    fn turn_of(&self, key: &str) -> Option<u64> {
+        self.turns.lock().ok().and_then(|t| t.get(key).copied()).flatten()
     }
 
     fn remember(&self, key: &str, mark: u64, said: &Said) {
@@ -245,9 +246,10 @@ impl SaidDays {
         let now = self.clock.now();
         let mut days = self.days.lock().ok()?;
         let e = days.get(key)?;
-        // No credit is held for the answer it was said to, not for the person's next message.
-        let new_message = e.counted == Counted::Credit && e.turn != self.turn_of(key);
-        if e.until <= now || e.mark != mark || new_message {
+        // No credit is held for the turn it was said to; the first call of a new turn of the person
+        // is the one try. A call with no turn opens nothing.
+        let new_turn = e.counted == Counted::Credit && self.turn_of(key).is_some_and(|t| Some(t) != e.turn);
+        if e.until <= now || e.mark != mark || new_turn {
             days.remove(key);
             return None;
         }
@@ -268,14 +270,6 @@ impl SaidDays {
 /// provider counts both), the least of which is not forced as it is for a known day.
 fn need_of(body: &Value) -> u64 {
     estimate(body).saturating_add(answer_asked(body).min(crate::day::MIN_ANSWER))
-}
-
-/// The person's latest message as a number, to tell one answer's calls from the next message's.
-fn turn_of(body: &Value) -> u64 {
-    let last = body["messages"].as_array().and_then(|m| m.iter().rev().find(|m| m["role"] == "user"));
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    last.map(|m| m["content"].to_string()).hash(&mut h);
-    h.finish()
 }
 
 /// A stand-in for the key, to tell one key from another: never kept beyond this process.
@@ -333,14 +327,19 @@ impl Gateway {
     /// other models on the card, else the refusal, before a byte is sent on. A call that
     /// needs no more than is left goes where it was going.
     pub(crate) fn said_gate(&self, grant: &Grant, target: &Target, body: &Value, call: &mut Call) -> Result<Option<(String, Target)>, Refusal> {
-        // Only the person's own messages are new turns, never the companion's calls by itself.
-        if call.asked.is_none() {
-            self.holds.said.begin(&Self::said_key(target), turn_of(body));
-        }
+        // Only the person's own turns are new ones, never the companion's calls by itself, and
+        // never a call the shell knows no turn of.
+        let turn = if call.asked.is_none() { self.accounts.turn_of(crate::interrupt::cancel_handle().as_ref()).map(|(run, _)| run) } else { None };
+        self.holds.said.begin(&Self::said_key(target), turn);
         let Some(st) = self.said_standing(target) else { return Ok(None) };
         let need = need_of(body);
         if st.takes(need) {
             return Ok(None);
+        }
+        // No credit is held for the turn it was said to, and that turn's card was shown when the
+        // refusal came: a call held after it is refused plainly, never with a card of its own.
+        if st.counted == Counted::Credit {
+            return Err(self.said_refusal(target, &st));
         }
         // Never by itself to another model of a key the person typed in: it may cost more. Those
         // go on the card with the others, and are taken at the press ([`Gateway::spent_options`]).

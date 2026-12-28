@@ -15,6 +15,9 @@ pub(crate) const PREFIX: &str = "quota-";
 const LABEL_CHARS: usize = 64;
 /// The most models offered as buttons, beside the two buttons that are not models.
 const MOST_MODELS: usize = 3;
+/// The most of an account's name a model's button shows, and the least of the model's own name.
+const PROVIDER_CHARS: usize = 20;
+const MIN_NAME_CHARS: usize = 8;
 
 /// What a button does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,38 +61,51 @@ fn wait_label(card: &Card, resets_at: &str) -> String {
     if card.named { clip(&format!("Wait until {resets_at}")) } else { "Not now".to_string() }
 }
 
+/// `text` made to fit `most` characters by leaving out its middle (`openai/gpt…-120b`), so that its
+/// start and its size stay readable.
+fn shorten_middle(text: &str, most: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= most {
+        return text.to_string();
+    }
+    let room = most.saturating_sub(1);
+    let tail = room / 2;
+    let head = room - tail;
+    chars[..head].iter().chain(std::iter::once(&'…')).chain(chars[chars.len() - tail..].iter()).collect()
+}
+
 /// A model's button: its account, its name, where it runs, and when it may cost the person more
-/// (a key they typed in, not one of our free rows nor a model on their own computer).
-fn model_label(o: &SpentOption) -> String {
+/// (a key they typed in, not one of our free rows nor a model on their own computer). When it is
+/// too long the model's name is shortened in its middle, never the warnings after it; `mark` ends
+/// the label (to tell two buttons apart) and is counted in its length.
+fn model_label(o: &SpentOption, mark: &str) -> String {
     let name = o.id.split_once('/').map_or(o.id.as_str(), |(_, m)| m);
     let place = if o.local { "stays here" } else { "leaves this computer" };
     let cost = if o.kind == Kind::Paid && !o.local { " · may cost more" } else { "" };
-    clip(&format!("{} · {name} · {place}{cost}", o.provider))
+    let provider = shorten_middle(&o.provider, PROVIDER_CHARS);
+    let tail = format!(" · {place}{cost}{mark}");
+    let room = LABEL_CHARS.saturating_sub(provider.chars().count() + 3 + tail.chars().count()).max(MIN_NAME_CHARS);
+    format!("{provider} · {}{tail}", shorten_middle(name, room))
 }
 
 /// The buttons, in the order they are drawn, each with its label and what it does: the ranked
 /// models, then the wait, then (when the first switch that may be automatic exists) the automatic one.
 pub(crate) fn buttons(card: &Card, resets_at: &str) -> Vec<(String, Press)> {
-    let mut out: Vec<(String, Press)> = card
-        .options
-        .iter()
-        .take(MOST_MODELS)
-        .map(|o| (model_label(o), Press::Switch { model: o.id.clone(), auto: false }))
-        .collect();
+    let mut out: Vec<(String, Press)> = Vec::new();
+    // No two buttons read the same, so a label alone names one press. A model's name that is
+    // shortened into another's gets a number at the end, which the label has room for.
+    for o in card.options.iter().take(MOST_MODELS) {
+        let mut n = 1;
+        let mut label = model_label(o, "");
+        while out.iter().any(|(l, _)| *l == label) {
+            n += 1;
+            label = model_label(o, &format!(" ({n})"));
+        }
+        out.push((label, Press::Switch { model: o.id.clone(), auto: false }));
+    }
     out.push((wait_label(card, resets_at), Press::Wait));
     if let Some(o) = first_auto(card.from_local, &card.options) {
         out.push((clip("Switch automatically from now on"), Press::Switch { model: o.id.clone(), auto: true }));
-    }
-    // No two buttons read the same, so a label alone names one press.
-    let mut seen: Vec<String> = Vec::new();
-    for (label, _) in out.iter_mut() {
-        let mut n = 1;
-        let base = label.clone();
-        while seen.contains(label) {
-            n += 1;
-            *label = format!("{base} ({n})");
-        }
-        seen.push(label.clone());
     }
     out
 }
@@ -338,6 +354,57 @@ mod tests {
         assert!(buttons(&c, "7:00 pm").iter().all(|(l, _)| !l.contains("may cost more")));
         let paid = two_models_of_one_account();
         assert!(buttons(&paid, "7:00 pm").iter().take(2).all(|(l, _)| l.contains("may cost more")));
+    }
+
+    /// A button's label is never cut where the warnings are: they stay whole after a shortened name.
+    fn warnings_whole(label: &str, may_cost: bool) {
+        assert!(label.chars().count() <= LABEL_CHARS, "{label} is {}", label.chars().count());
+        assert!(label.contains("leaves this computer"), "{label}");
+        assert_eq!(label.contains("may cost more"), may_cost, "{label}");
+    }
+
+    #[test]
+    fn a_name_that_is_a_character_too_long_is_shortened_in_the_middle_and_the_warnings_stay() {
+        let mut c = two_models_of_one_account();
+        c.options = vec![option("groq/openai/gpt-oss-120b", "Groq", Kind::Paid, false)];
+        let name = "openai/gpt-oss-120b";
+        assert_eq!(format!("Groq · {name} · leaves this computer · may cost more").chars().count(), 65, "the case that was cut");
+        let label = buttons(&c, "7:00 pm")[0].0.clone();
+        warnings_whole(&label, true);
+        assert!(label.starts_with("Groq · openai/") && label.contains('…') && label.contains("-120b · leaves"), "{label}");
+    }
+
+    #[test]
+    fn a_much_longer_name_keeps_its_start_its_size_and_the_warnings() {
+        let mut c = two_models_of_one_account();
+        c.options = vec![option("groq/meta-llama/llama-4-scout-17b-16e-instruct-with-a-very-long-suffix-70b", "Groq", Kind::Paid, false)];
+        let label = buttons(&c, "7:00 pm")[0].0.clone();
+        warnings_whole(&label, true);
+        assert!(label.starts_with("Groq · meta-"), "{label}");
+        assert!(label.contains("-70b · leaves this computer"), "{label}");
+        c.options[0].local = true;
+        c.options[0].kind = Kind::Own;
+        let own = buttons(&c, "7:00 pm")[0].0.clone();
+        assert!(own.chars().count() <= LABEL_CHARS && own.ends_with("stays here"), "{own}");
+    }
+
+    #[test]
+    fn two_long_names_that_differ_only_in_the_part_that_is_cut_stay_apart_with_the_warnings_whole() {
+        let mut c = two_models_of_one_account();
+        c.options = vec![
+            option("groq/openai/gpt-oss-120b-instruct-fast-AAAA-preview-2025-08-05-turbo-70b", "Groq", Kind::Paid, false),
+            option("groq/openai/gpt-oss-120b-instruct-fast-BBBB-preview-2025-08-05-turbo-70b", "Groq", Kind::Paid, false),
+            option("groq/openai/gpt-oss-120b-instruct-fast-CCCC-preview-2025-08-05-turbo-70b", "Groq", Kind::Paid, false),
+        ];
+        let b = buttons(&c, "7:00 pm");
+        for (i, (l, _)) in b.iter().enumerate().take(3) {
+            warnings_whole(l, true);
+            assert!(!b[..i].iter().any(|(o, _)| o == l), "{l} is there twice");
+        }
+        for (i, id) in ["AAAA", "BBBB", "CCCC"].iter().enumerate() {
+            assert_eq!(press_of(&c, "7:00 pm", &b[i].0), Some(Press::Switch { model: c.options[i].id.clone(), auto: false }), "{id}");
+            assert_eq!(press_at(&c, "7:00 pm", i), Some(Press::Switch { model: c.options[i].id.clone(), auto: false }));
+        }
     }
 
     #[test]
