@@ -403,7 +403,7 @@
     <!-- @help group="Minds" text="Ask your minds anything" -->
     <keybind key="W-k">
       <action name="Execute">
-        <command>/opt/yantrik/bin/yos act shell open_lens toggle=true</command>
+        <command>sh -c '/opt/yantrik/bin/yos act shell open_lens toggle=true || /opt/yantrik/bin/yos act shell open_lens'</command>
       </action>
     </keybind>
 

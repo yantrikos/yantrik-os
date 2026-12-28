@@ -1689,7 +1689,10 @@ pub fn publish(
                 let toggle = text.is_empty() && args["toggle"].as_bool() == Some(true)
                     && !crate::card_watch::waiting() && crate::vault_unlock::pending().is_none()
                     && slint::Model::row_count(&ui.get_pending_approvals()) == 0;
-                if toggle && ui.get_current_screen() == 1 && ui.get_lens_open() && ui.get_lens_chat_mode() {
+                // The chat can still be open behind an app after Alt+Tab.
+                if toggle && ui.get_current_screen() == 1 && ui.get_lens_open() && ui.get_lens_chat_mode()
+                    && crate::toplevel_watch::front_title().as_deref() == Some(crate::windows::SHELL_WINDOW_TITLE)
+                {
                     ui.set_lens_open(false);
                     ui.invoke_close_lens();
                     return Ok(serde_json::json!({
@@ -4085,11 +4088,12 @@ mod open_lens_tests {
     fn super_k_toggles_but_a_prefill_or_card_cannot_dismiss_the_chat() {
         let rc = include_str!("../../../config/labwc/rc.xml");
         let key = rc.split_once("<keybind key=\"W-k\">").unwrap().1.split_once("</keybind>").unwrap().0;
-        assert!(key.contains("open_lens toggle=true"));
+        assert!(key.contains("open_lens toggle=true || /opt/yantrik/bin/yos act shell open_lens"));
         let src = include_str!("control.rs");
         let open = src.split_once("Action::new(\"open_lens\"").unwrap().1.split_once("Action::new(").unwrap().0;
         assert!(open.contains("text.is_empty() && args[\"toggle\"]"));
         assert!(open.contains("!crate::card_watch::waiting()") && open.contains("vault_unlock::pending().is_none()"));
+        assert!(open.contains("front_title().as_deref() == Some(crate::windows::SHELL_WINDOW_TITLE)"));
         assert!(open.contains("ui.invoke_close_lens()") && !open.contains("Command::new(\"wlrctl\")"));
     }
 

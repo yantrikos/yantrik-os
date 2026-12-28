@@ -36,13 +36,19 @@ pub(crate) fn focus_beside(ui: &crate::App) -> bool {
         return false;
     }
     let right = inset(ui.get_chat_inset(), true);
-    if right <= 0 || !crate::voice::shortcut::open_chat(right) {
+    if right <= 0 {
+        return false;
+    }
+    let lender = crate::toplevel_watch::front()
+        .filter(|(_, title)| !crate::windows::is_shell_surface(title))
+        .map(|(id, _)| id);
+    crate::windows::restore_shell();
+    if !crate::voice::shortcut::open_chat(right) {
         return false;
     }
     // Keep the front app in the stack while the keyboard is in the
     // shell. The regular close path hands it back after the cover ends.
-    crate::window_stack_live::shell_raised_on_purpose();
-    crate::window_stack_live::beside_chat(true);
+    crate::window_stack_live::chat_took_keys(lender);
     true
 }
 
