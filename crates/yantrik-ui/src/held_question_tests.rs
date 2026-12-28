@@ -121,7 +121,7 @@ fn the_cursor_is_in_the_card_while_it_asks_and_in_the_chat_once_the_person_put_i
     for wired in [
         "password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;",
         "password-typing: root.vault-card-up && root.vault-cursor-here;",
-        "password-wanted => { root.vault-cursor-wanted += 1; }",
+        "password-wanted => { root.vault-cursor-wanted += 1; root.vault-card-wanted(); }",
         "chat-cursor-asked: root.chat-cursor-asked;",
         "wanted-back: root.vault-cursor-wanted;",
         "cursor-moved(here) => { root.vault-cursor-here = here; }",
