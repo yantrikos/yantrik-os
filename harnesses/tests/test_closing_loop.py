@@ -167,7 +167,7 @@ class TheTurnEndsWithTheAct(Rig):
         keyed = bridge("notes", "new_note", {"filename": "n.md", "title": KEY, "saved": True})
         with open(os.path.join(self.dir, "answers.json"), "w") as f:
             json.dump(dict(ANSWERS, **{"notes.new_note": keyed}), f)
-        _, rec = self.ask(script=[act("notes", "new_note", {"title": KEY}, "nothing")])
+        _, rec = self.ask("write a note to me", [act("notes", "new_note", {"title": KEY}, "nothing")])
         self.assertNotIn(KEY, words(rec))
         self.assertNotIn(KEY, json.dumps(self.mind.messages))
         self.assertIn("<redacted>", words(rec))

@@ -10,6 +10,7 @@ from bridge_answers import told as bridge
 
 import closing
 import closing_asked
+import closing_lines
 
 NOW = datetime(2026, 12, 28, 10, 0)           # a Monday
 ASKED = ("The person at the machine was asked and allowed this once, just now, for exactly these arguments. The grant is "
@@ -38,9 +39,8 @@ def run(app, action, args, told, finishes=True, ledger=None, words=None, **kw):
                          words=words, now=NOW, **kw)
 
 
-def line(app, action, args, told, **kw):
-    out = run(app, action, args, told, **kw)
-    return out.text
+def line(app, action, args, told):
+    return closing_lines.ACTS[app, action].line(args, closing_lines.body_of(told), NOW)
 
 
 class TheDesktopsLines(unittest.TestCase):
@@ -231,9 +231,10 @@ class WhatWasAskedFor(unittest.TestCase):
     def test_one_plain_thing(self):
         for kind, asked in {
             "note": ("make a note called Tides with three facts about tides", "write a note about the lakes of Finland", "Add a quick note to buy milk",
-                     "please make a note called Clouds", "Can you write a note about lakes?", "take a note"),
+                     "please make a note called Clouds", "Can you write a note about lakes please", "Take a note saying buy milk."),
             "event": ("book lunch with Sam for friday at noon", "book the dentist for friday at 3pm", "schedule a call with Omar tomorrow at 9",
-                      "put yoga on wednesday at 7:30", "add an event dentist on 4 January at 15:00", "add the party to my calendar for saturday"),
+                      "put yoga on wednesday at 7:30", "add dinner with Anna Lee on 4 January at 19:00", "add the party to my calendar for saturday",
+                      "book a haircut at 10 tomorrow", "Book my checkup for monday."),
             "open": ("open my calendar", "Show me the notes.", "launch the browser", "open system monitor"),
             "sound": ("set the volume to 40", "turn the volume down", "mute the sound", "mute", "turn the sound off please"),
             "brightness": ("set the brightness to 60%", "make the screen brighter"),
@@ -241,7 +242,7 @@ class WhatWasAskedFor(unittest.TestCase):
             "quiet": ("turn on do not disturb",),
         }.items():
             for words in asked:
-                self.assertEqual(closing_asked.one_plain_thing(words), kind, words)
+                self.assertEqual(closing_asked.one_plain_thing(words)[0], kind, words)
 
     def test_more_than_one_thing_or_not_plain_enough(self):
         for words in (
@@ -249,27 +250,60 @@ class WhatWasAskedFor(unittest.TestCase):
             "make two notes, one called Rome with three sights and one called Oslo with three sights",
             "put yoga on wednesday at 7, dinner on saturday at 19 and a run on sunday at 8",
             "make a note called Ideas with five birthday gift ideas and tell me which one you like best",
-            # found by the review
+            # found by the reviews
             "write a note called Milk and put lunch on the calendar", "dentist on Monday at 9 lunch with Tom on Tuesday at 12",
             "book the dentist on Monday at 9 lunch with Tom on Tuesday at 12", "book gym on Mondays", "book gym Monday Wednesday Friday",
-            "book a run everyday at 7", "book a call twice tomorrow", "make a note called A with the dark style on", "make a note called A along with the note B",
-            "book lunch friday in addition to the call", "make a note A a reminder on Friday to buy one", "open my notes to add milk",
-            "book the room friday at 9 until noon", "book a call friday at 9 for an hour", "make a note called A \u2013 open my calendar",
-            "make a note called A (open my calendar)", "make a note called A - book lunch friday",
+            "book a run everyday at 7", "book a call twice tomorrow", "book lunch friday in addition to the call", "book dentist tomorrow 9 lunch 12",
+            "open my notes to add milk", "book the room friday at 9 until noon", "book a call friday at 9 for an hour",
+            "make a note called A \u2013 open my calendar", "make a note called A (open my calendar)", "make a note called A - book lunch friday",
+            "turn on do not disturb at 10pm", "mute the sound for an hour", "turn on dark mode in 10 minutes", "turn the volume to 30 open files",
+            "mute the sound lock the screen", "book a flight to Rome on Friday", "book a table for friday at 19", "book a taxi tomorrow at 9",
+            "book gym starting tomorrow", "book gym tomorrow onwards", "book lunch friday at noon with an alert", "schedule yoga annually on 4 may",
             # others
-            "open notes calendar", "open my mail then the calendar", "set the volume to 40 the brightness to 20", "make the screen dark turn the volume down",
+            "open my mail then the calendar", "set the volume to 40 the brightness to 20", "make the screen dark turn the volume down",
             "make three notes", "book lunch", "book lunch with Sam", "put milk on the list", "add milk to the shopping note", "write a letter to Sam",
             "book lunch friday, is he free then?", "what is on tomorrow", "remind me daily to drink", "make a note. Open it.", "make a note called A\nbook lunch friday",
-            "book lunch friday at noon dinner at 7pm", "make a note " + "x" * 200, "", " ", "?",
+            "book lunch friday at noon dinner at 7pm", "make a note about " + "x" * 200, "", " ", "?", "make a note",
             # other languages
             "Notiz f\u00fcr morgen", "mach das licht aus", "ajoute une note sur les lacs", "abre el calendario", "\u0417\u0430\u043c\u0435\u0442\u043a\u0430", "Lunch mit Tom morgen",
         ):
-            self.assertEqual(closing_asked.one_plain_thing(words), "", words)
+            self.assertEqual(closing_asked.one_plain_thing(words), ("", ""), words)
+
+    def test_every_word_that_means_something_comes_back_in_the_act(self):
+        note = {"title": "Ideas", "text": "a kite, a book"}
+        for words, args, whole in (
+            ("make a note called Ideas with five gift ideas", {"title": "Ideas", "text": "gift: a kite"}, True),
+            ("make a note called Ideas dim the screen", note, False), ("make a note called Ideas in the Travel notebook", note, False),
+            ("make a note called Ideas tagged work", note, False), ("make a note called Ideas along with the note B2", note, False),
+            ("make a note called Ideas pin it", note, False),
+            ("write a note about the lakes of Finland", {"title": "Finland", "text": "Saimaa is the largest lake."}, True),
+            ("book lunch with Sam for friday at noon", {"title": "Lunch with Sam"}, True),
+            ("book lunch with Sam for friday at noon", {"title": "Lunch"}, False),
+            ("book lunch with Sam in Rome friday at noon", {"title": "Lunch with Sam"}, False),
+        ):
+            kind, rest = closing_asked.one_plain_thing(words)
+            self.assertEqual(bool(kind) and closing_asked.is_all_of_it(kind, rest, args), whole, words)
+
+    def test_an_app_is_the_one_that_was_named(self):
+        for words, opened, whole in (("open my calendar", "calendar", True), ("open system monitor", "sysmonitor", False), ("open system monitor", "system-monitor", True),
+                                     ("open my budget", "documents", False), ("open my shopping list", "notes", False), ("open wifi settings", "settings", False),
+                                     ("open notes calendar", "notes", False)):
+            kind, rest = closing_asked.one_plain_thing(words)
+            self.assertEqual(closing_asked.is_all_of_it(kind, rest, {}, opened), whole, words)
 
     def test_the_turn_goes_on_for_all_of_that(self):
         for words in ("make two notes", "write a note then open my calendar", "Notiz \u00fcber Wolken", ""):
             out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
             self.assertEqual((out.text, out.why), ("", "not_plain"), words)
+        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words="make a note called Clouds in the Travel notebook")
+        self.assertEqual((out.text, out.why), ("", "not_all_of_it"))
+
+    def test_a_long_message_is_let_go_at_once(self):
+        import time
+        for words in (" " * 200_000, "make a note called " + "a " * 100_000, "book lunch with " + "a " * 60 + "friday", "please " * 20):
+            began = time.perf_counter()
+            closing_asked.one_plain_thing(words)
+            self.assertLess(time.perf_counter() - began, 0.05, len(words))
 
 
 if __name__ == "__main__":

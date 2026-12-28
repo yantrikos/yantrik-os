@@ -188,12 +188,16 @@ def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outco
     if not clear:
         return goes_on("not_clear")
     # The model said that nothing is left; the person's own words decide whether that can be.
-    if closing_asked.one_plain_thing(words) != listed.kind:
+    kind, rest = closing_asked.one_plain_thing(words)
+    if kind != listed.kind:
         return goes_on("not_plain")
     answer = told.get(call["id"], "")
     if not _done(answer):
         return goes_on("not_done")
     if _ASKED in answer:
         return goes_on("asked")
-    line = listed.line(act[2], closing_lines.body_of(answer), now)
+    body = closing_lines.body_of(answer)
+    if not closing_asked.is_all_of_it(kind, rest, act[2], str(body.get("launching") or body.get("describe_as") or "")):
+        return goes_on("not_all_of_it")
+    line = listed.line(act[2], body, now)
     return Outcome(line, "", "%s.%s" % act[:2]) if line else goes_on("no_line")
