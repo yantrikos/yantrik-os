@@ -17,7 +17,7 @@ use yantrik_ml::ProviderDescriptor;
 use crate::app_context::AppContext;
 use crate::bridge::CompanionBridge;
 use crate::wire::provider_catalogue::{self, auth_type_for, default_model_for, provider_preset};
-use crate::wire::provider_models::{check_key, list_is_public, list_models, pick_model, KeyCheck, ListedModel};
+use crate::wire::provider_models::{check_key, list_is_public, list_for, pick_model, KeyCheck, ListedModel};
 use crate::wire::settings::{
     ProviderStore, ProviderStoreEntry,
 };
@@ -385,6 +385,7 @@ fn start_connect(
     // Keep the model already chosen when the provider still serves it,
     // otherwise the catalogue's default, otherwise the list's first.
     let chosen = ui.get_settings_provider_form_model().to_string();
+    let kind = saved.as_ref().map(|e| e.provider_type.as_str()).unwrap_or(preset).to_owned();
     let catalogue_default = ProviderDescriptor::by_id(preset).map_or("", |p| p.default_model);
     ui.set_settings_provider_test_result("testing".into());
 
@@ -412,7 +413,7 @@ fn start_connect(
             },
             (None, None) => None,
         };
-        let result = list_models(&url, key.as_deref(), &auth);
+        let result = list_for(&kind, &url, key.as_deref(), &auth);
         let pick = result
             .as_ref()
             .ok()
@@ -481,7 +482,7 @@ mod tests {
     use super::*;
 
     fn model(id: &str, name: &str) -> ListedModel {
-        ListedModel { id: id.into(), name: name.into(), size_bytes: 0, remote: false }
+        ListedModel { id: id.into(), name: name.into(), size_bytes: 0, remote: false, native: false }
     }
 
     fn form(model: &str, key: Option<&str>) -> Form {

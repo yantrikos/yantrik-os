@@ -18,6 +18,7 @@ const FAILED: &str = "Your choice could not be saved. Your message was not sent.
 
 struct Card {
     number: u64,
+    appeared: std::time::Instant,
     mind: String,
     direct: bool,
     to: Destination,
@@ -124,7 +125,7 @@ pub(crate) fn before_send(
             streaming::say(&weak, None, "desktop", line);
             if !locked() && line != held_question::OTHER_MIND && line != BACK {
                 if let Some(ui) = weak.upgrade() {
-                    ui.set_lens_input_text(original.into());
+                    ui.set_lens_input_text(returned(&original, &ui.get_lens_input_text()).into());
                 }
             }
         } else {
@@ -133,7 +134,7 @@ pub(crate) fn before_send(
     });
     ui.set_forward_ticket(number.to_string().into());
     ui.set_forward_line(to.line.clone().into());
-    CARD.with(|c| c.replace(Some(Card { number, mind: mind.into(), direct, to })));
+    CARD.with(|c| c.replace(Some(Card { number, appeared: std::time::Instant::now(), mind: mind.into(), direct, to })));
     true
 }
 
@@ -146,6 +147,17 @@ fn decision(press: &str, lane: bool) -> (Option<Sharing>, Option<&'static str>) 
     }
 }
 
+fn returned(original: &str, draft: &str) -> String {
+    if draft.is_empty() {
+        original.into()
+    } else {
+        format!("{original}\n{draft}")
+    }
+}
+fn accept_after(n: u64, ticket: &str, blocked: bool, press: &str, ms: u128) -> bool {
+    ms >= 300 && accept(n, ticket, blocked, press)
+}
+
 fn accept(number: u64, ticket: &str, blocked: bool, press: &str) -> bool {
     !blocked && ticket == number.to_string() && matches!(press, "Share" | "Keep it here" | "Not now")
 }
@@ -154,7 +166,11 @@ pub(crate) fn wire(ui: &App, bridge: &Arc<CompanionBridge>) {
     let (weak, bridge) = (ui.as_weak(), bridge.clone());
     ui.on_forward_press(move |ticket, press| {
         let Some(ui) = weak.upgrade() else { return };
-        let Some(card) = CARD.with(|c| c.borrow_mut().take_if(|card| accept(card.number, &ticket, locked(), &press))) else { return };
+        let Some(card) = CARD.with(|c| {
+            c.borrow_mut().take_if(|card| accept_after(card.number, &ticket, locked(), &press, card.appeared.elapsed().as_millis()))
+        }) else {
+            return;
+        };
         clear(&ui);
         held_question::finish(card.number, &settings::chosen_mind(), || {
             if locked() || card.mind != active() || crate::private_mode::is_on() {
@@ -196,4 +212,18 @@ fn ask_once_only_the_live_local_press_can_send_or_save() {
     assert_eq!(decision("Keep it here", false), (Some(Sharing::Off), Some(ADD)));
     let (write, back) = decision("Not now", true);
     assert!(write.is_none() && back.is_some());
+}
+
+#[cfg(test)]
+mod ask_again {
+    use super::*;
+    #[test]
+    fn a_fresh_card_does_not_take_the_previous_click() {
+        assert!(!accept_after(1, "1", false, "Share", 299));
+        assert!(accept_after(1, "1", false, "Share", 300));
+    }
+    #[test]
+    fn a_draft_survives_not_now() {
+        assert_eq!(returned("original", "new words"), "original\nnew words");
+    }
 }

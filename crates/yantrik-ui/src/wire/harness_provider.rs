@@ -200,6 +200,7 @@ fn install_offer(harness: &str) -> Result<provider_handoff::Offer, String> {
 /// then would know no room: it is skipped and says so, and runs again when the accounts are read
 /// (`ai_accounts::on_change`). One `info` line says what was decided each time.
 pub(crate) fn pick_changed() {
+    protect_assignments();
     let rooms = catalogue_rooms();
     let no_room = rooms.values().filter(|r| r.per_request().is_none()).count();
     let readable = !crate::ai_accounts::accounts().is_empty() && !rooms.is_empty();
@@ -343,6 +344,50 @@ pub(crate) fn undo_wired(harness: &str) {
     if let Err(e) = use_own_models(harness) {
         tracing::warn!(harness, error = %e, "undoing the model step did not work");
     }
+}
+
+/// DeepSeek is the only adapter taking a saved provider. Use the model actually
+/// written to its file, which may predate a change of model in Settings.
+pub(crate) fn protect_assignments() {
+    use crate::provider_handoff as hand;
+    let home = home();
+    let id = "deepseek";
+    let Some(old) = hand::marker(&home, id).filter(|m| m.provider_id != hand::GATEWAY_ID) else { return };
+    let store = ProviderStore::load();
+    if let Some(p) = store.entries.iter().find(|p| p.id == old.provider_id) {
+        let mut assigned = p.clone();
+        assigned.model = old.model.clone();
+        if !crate::gateway::forwards::entry_forwards(&assigned, &store.entries) { return; }
+    }
+    // No active pick is needed to remove a direct address. The gateway will
+    // refuse a missing pick or ask for consent when a person sends a message.
+    let move_now = || -> Result<bool, String> {
+        let offer = hand::Offer {
+            token: hand::Token(yantrik_gateway::tokens::mint()?),
+            model: yantrik_gateway::PICKED.into(),
+            models: Vec::new(),
+            rooms: Default::default(),
+        };
+        let adapter = hand::adapter_for(id).ok_or("Missing DeepSeek adapter")?;
+        hand::move_if_current(&home, &old, &adapter.plan_gateway(&home, &offer)?)
+    };
+    let summary = match move_now() {
+        Ok(false) => return,
+        Ok(true) => "DeepSeek now uses Yantrik models to protect your private information.",
+        Err(e) => {
+            tracing::warn!(error = %e, "could not move the earlier DeepSeek assignment");
+            "DeepSeek could not switch to Yantrik models. Check its provider before using it."
+        }
+    };
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+        if let Some(ui) = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade())) {
+            let mut toast = not_wired_toast("DeepSeek", "");
+            toast.id = "local:forwarded:deepseek".into();
+            toast.summary = summary.into();
+            toast.body = "Review sharing in Settings under AI accounts.".into();
+            crate::wire::toast::push(&ui, toast, 1);
+        }
+    });
 }
 
 /// The plan for pointing `harness` at the local model gateway, with a token minted for it now.

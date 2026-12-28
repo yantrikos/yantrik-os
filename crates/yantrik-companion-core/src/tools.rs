@@ -6,6 +6,36 @@
 use crate::permission::PermissionLevel;
 use yantrikdb_core::YantrikDB;
 
+pub type ModelCheck = fn(&str, &str, &str) -> Result<(), String>;
+
+/// Keep the original address for consent. Expose a native endpoint only at the
+/// point of a tool request, after consulting the live desktop policy.
+#[derive(Clone, Default)]
+pub struct ToolServer {
+    kind: String,
+    address: String,
+    check: Option<ModelCheck>,
+}
+
+impl ToolServer {
+    pub fn configured(config: &crate::config::LLMConfig) -> Self {
+        Self {
+            kind: config.backend.clone(),
+            address: config.resolve_api_base_url().unwrap_or_default(),
+            check: config.tool_model_check,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool { self.address.is_empty() }
+
+    pub fn checked(&self, model: &str) -> Result<&str, String> {
+        let check = self.check.ok_or("Yantrik asks you first. Choose in Settings under AI accounts.")?;
+        if self.is_empty() { return Err("Choose a model in Settings under AI accounts.".into()); }
+        check(&self.kind, &self.address, model)?;
+        Ok(self.address.trim_end_matches('/').trim_end_matches("/v1").trim_end_matches('/'))
+    }
+}
+
 // ── Tool trait ──
 
 /// A tool the companion LLM can invoke during conversation.

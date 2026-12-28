@@ -453,7 +453,7 @@ mod tests {
     }
 
     fn listed(ids: &[&str]) -> Vec<ListedModel> {
-        ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false }).collect()
+        ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false, native: false }).collect()
     }
 
     /// What the destination line rests on: a saved primary is an API backend whatever config.yaml

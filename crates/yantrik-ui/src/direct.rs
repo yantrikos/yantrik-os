@@ -76,6 +76,17 @@ fn binding(a: &Account, model: &str) -> Binding {
     Binding { address: a.base_url.clone(), entry: a.entry.clone(), model: model.into(), destination, answer, lane }
 }
 
+/// Give config.yaml a Settings row without adding a synthetic provider to the gateway.
+pub(crate) fn configured() -> Option<Account> {
+    let (url, model) = crate::wire::ai_status::config_target();
+    if url.trim().is_empty() || model.trim().is_empty() {
+        return None;
+    }
+    let mut a = account(&crate::wire::ai_status::config_kind(), &url, &model);
+    a.name = "Companion server (config.yaml)".into();
+    (a.entry.is_none() && a.local).then_some(a)
+}
+
 fn selected() -> Binding {
     let store = ProviderStore::load();
     if let Some(p) = store.primary() {
@@ -102,6 +113,20 @@ pub(crate) fn destination() -> Option<Destination> {
 
 pub(crate) fn allowed(kind: &str, url: &str, model: &str) -> bool {
     kind == crate::provider_handoff::GATEWAY_ID || binding(&account(kind, url, model), model).allowed()
+}
+
+pub(crate) fn check_tool(kind: &str, url: &str, model: &str) -> Result<(), String> {
+    // These tools use the native API, never the gateway transport.
+    let route = binding(&account(kind, url, model), model);
+    if route.allowed() {
+        return Ok(());
+    }
+    let line = route.destination.map(|d| d.line).unwrap_or_default();
+    let why = match route.answer {
+        None => crate::forward_question::FIRST,
+        Some(_) => "Nothing was sent. Sharing with this model is off in Settings under AI accounts.",
+    };
+    Err(format!("{line} {why}"))
 }
 
 pub(crate) fn observe(kind: &str, url: &str, model: &str) -> bool {

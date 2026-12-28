@@ -20,11 +20,11 @@ pub(crate) struct Judged {
 /// names), from the switch "This server passes requests on to other services", and from the answer
 /// file. A model of an account that is not at home is never judged here: it is a cloud account.
 pub(crate) fn judge(account: &Account, model: &str, answers: &Forwarded) -> Judged {
-    classify(account, model, answers, crate::ai_accounts::remote(&account.id, model))
+    classify(account, model, answers, crate::ai_accounts::origin(&account.id, model) != Some(false))
 }
 
 pub(crate) fn listed(account: &Account, model: &crate::ai_accounts::models::CatalogueModel, answers: &Forwarded) -> Judged {
-    classify(account, &model.model, answers, model.remote)
+    classify(account, &model.model, answers, model.remote != Some(false))
 }
 
 pub(crate) fn classify(account: &Account, model: &str, answers: &Forwarded, remote: bool) -> Judged {
@@ -32,7 +32,7 @@ pub(crate) fn classify(account: &Account, model: &str, answers: &Forwarded, remo
         return Judged { forwards: false, unasked: false, sharing: None };
     }
     let provider = crate::runs_on::identity::from_url(&account.base_url);
-    let forwards = answers.marked_passing_on(&account.id)
+    let forwards = answers.unreadable || answers.marked_passing_on(&account.id)
         || remote
         || crate::runs_on::forwards_elsewhere(&provider, &account.provider_type, Some(model)).is_some();
     if !forwards {
@@ -70,19 +70,26 @@ pub(crate) struct Destination {
 }
 
 fn label(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(56).collect()
+    yantrik_invisible::shown_text(s).chars().filter(|c| !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(56).collect()
 }
 
 impl Destination {
     pub fn new(a: &Account, model: &str, remote: bool) -> Option<Self> {
         let answers = forwarded::load(&forwarded::path());
-        if !classify(a, model, &answers, remote || crate::ai_accounts::remote(&a.id, model)).forwards {
+        let origin = crate::ai_accounts::origin(&a.id, model);
+        if !classify(a, model, &answers, remote || origin != Some(false)).forwards {
             return None;
         }
-        let line = if classify(a, "", &answers, false).forwards {
+        let line = if answers.unreadable {
+            forwarded::UNREADABLE.to_owned()
+        } else if classify(a, "", &answers, false).forwards {
             format!("Requests to {} are passed on and may leave your home.", label(&a.name))
         } else {
-            format!("{} runs on Ollama's computers, not on yours.", label(model))
+            if origin.is_none() && !remote {
+                format!("Yantrik cannot verify where {} runs. It may be outside your home.", label(model))
+            } else {
+                format!("{} runs on Ollama's computers, not on yours.", label(model))
+            }
         };
         Some(Self { id: a.id.clone(), address: a.base_url.clone(), model: model.to_owned(), line })
     }
@@ -159,4 +166,9 @@ fn ask_once_even_a_named_cloud_model_cannot_be_a_lane() {
     };
     let c = Consent { lane: Some("desk/test-cloud".into()), ..Default::default() };
     assert_eq!(lane(&c, &[a]), None);
+}
+
+#[test]
+fn ask_again_shown_name_drops_invisible_letters() {
+    assert_eq!(label("a\u{200b}b"),"ab");
 }

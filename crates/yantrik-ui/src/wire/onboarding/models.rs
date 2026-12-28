@@ -128,7 +128,7 @@ fn rank(
         ranked.push((
             score,
             ModelChoice {
-                remote: m.remote,
+                remote: m.remote == Some(true),
                 id: m.model,
                 name,
                 known,
@@ -164,7 +164,7 @@ mod tests {
 
     fn model(id: &str) -> CatalogueModel {
         CatalogueModel {
-            remote: false,
+            remote: Some(false),
             id: format!("account/{id}"),
             model: id.into(),
             name: id.into(),

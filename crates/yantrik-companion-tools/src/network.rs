@@ -10,11 +10,11 @@ use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_write_pat
 /// Register network tools. `ollama_base` and `model` are optional —
 /// when provided, `web_fetch` uses LLM extraction for smart content processing.
 /// When both are empty, web_fetch falls back to claude-cli extraction if available.
-pub fn register(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
+pub fn register(reg: &mut ToolRegistry, ollama_base: &crate::ToolServer, model: &str) {
     reg.register(Box::new(DownloadFileTool));
     reg.register(Box::new(HttpFetchTool));
     reg.register(Box::new(WebFetchTool {
-        ollama_base: ollama_base.to_string(),
+        ollama_base: ollama_base.clone(),
         model: model.to_string(),
     }));
 }
@@ -174,7 +174,7 @@ fn http_fetch(url: &str, extract: &str, options: &Options) -> String {
 // ── Web Fetch (AI-powered, like Claude Code's WebFetch) ──
 
 pub struct WebFetchTool {
-    ollama_base: String,
+    ollama_base: crate::ToolServer,
     model: String,
 }
 
@@ -258,7 +258,11 @@ impl Tool for WebFetchTool {
 
         // Step 3: If LLM is available, extract with AI
         if !self.ollama_base.is_empty() {
-            match llm_extract(&self.ollama_base, &self.model, &content, prompt, url) {
+            let base = match self.ollama_base.checked(&self.model) {
+                Ok(base) => base,
+                Err(why) => return why,
+            };
+            match llm_extract(base, &self.model, &content, prompt, url) {
                 Ok(result) => return result,
                 Err(e) => {
                     tracing::warn!("web_fetch LLM extraction failed: {e}, trying claude-cli");

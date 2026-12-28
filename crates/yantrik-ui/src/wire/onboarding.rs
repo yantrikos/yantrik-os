@@ -768,7 +768,7 @@ fn list_choices(entry: &ProviderStoreEntry, attempt: u64) -> Result<Vec<ModelCho
         None
     } else {
         let key = entry.resolve_key().map_err(|why| why.to_use(&entry.name))?;
-        Some(crate::wire::provider_models::list_models(&entry.base_url, key.as_deref(), &entry.auth_type))
+        Some(crate::wire::provider_models::list_for(&entry.provider_type, &entry.base_url, key.as_deref(), &entry.auth_type))
     };
     let mut choices = model_choices(&account, listed)?;
     // A newly typed key has no known plan. Check just the recommendation using
@@ -2010,7 +2010,7 @@ mod tests {
     }
 
     fn listed(ids: &[&str]) -> Vec<crate::wire::provider_models::ListedModel> {
-        ids.iter().map(|id| crate::wire::provider_models::ListedModel { id: id.to_string(), name: id.to_string(), size_bytes: 0, remote: false }).collect()
+        ids.iter().map(|id| crate::wire::provider_models::ListedModel { id: id.to_string(), name: id.to_string(), size_bytes: 0, remote: false, native: false }).collect()
     }
 
     #[test]

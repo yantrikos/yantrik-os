@@ -29,6 +29,8 @@ pub(crate) struct ListedModel {
     pub size_bytes: u64,
     /// Ollama aliases can hide the cloud suffix. Keep only the fact, never the remote URL.
     pub remote: bool,
+    /// Only the native listing can establish that an alias is local.
+    pub native: bool,
 }
 
 /// Why no list came back, in words a person can act on.
@@ -75,6 +77,10 @@ pub(crate) fn list_models(
     api_key: Option<&str>,
     auth_type: &str,
 ) -> Result<Vec<ListedModel>, ListError> {
+    list_for("", base_url, api_key, auth_type)
+}
+
+pub(crate) fn list_for(kind: &str, base_url: &str, api_key: Option<&str>, auth_type: &str) -> Result<Vec<ListedModel>, ListError> {
     let base = listing_base(base_url);
     let host = host_of(&base);
     if host.is_empty() && !crate::runs_on::identity::host(&base).is_empty() {
@@ -88,7 +94,12 @@ pub(crate) fn list_models(
         .timeout(TOTAL_TIMEOUT)
         .build();
 
-    let paths = candidate_paths(&base);
+    let mut paths = candidate_paths(&base);
+    if kind.eq_ignore_ascii_case("ollama") {
+        let tags = format!("{}/api/tags", base.strip_suffix("/v1").unwrap_or(&base));
+        paths.retain(|p| p != &tags);
+        paths.insert(0, tags);
+    }
     let mut last = ListError::NoModelList;
     for url in &paths {
         let mut request = agent.get(url);
@@ -175,7 +186,7 @@ pub(crate) fn parse_models(body: &str) -> Result<Vec<ListedModel>, ListError> {
         let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
         let remote = ollama && ["remote_host", "remote_model"].iter()
             .any(|key| item[*key].as_str().is_some_and(|s| !s.trim().is_empty()));
-        models.push(ListedModel { id, name, size_bytes, remote });
+        models.push(ListedModel { id, name, size_bytes, remote, native: ollama });
     }
     Ok(models)
 }

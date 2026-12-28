@@ -105,6 +105,11 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
             summary.push_str(&format!(" · {}", plural(sees, "sees images", "see images")));
         }
         let (state, detail) = match listed.map(|m| &m.listing) {
+            _ if a.local && answers.unreadable => ("failed", forwarded::UNREADABLE.into()),
+            None if a.id == "@companion-config" => {
+                summary = "1 model".into();
+                ("ready", yantrik_invisible::shown_text(&a.saved_model).chars().take(56).collect())
+            }
             Some(Listing::Provider) => ("ready", format!("Listed by {} itself.", a.name)),
             Some(Listing::Curated) => ("ready", "It has no model list of its own; these are the ones its documentation names.".to_string()),
             Some(Listing::Failed(why)) => ("failed", format!("Its models could not be listed: {why}")),
@@ -173,14 +178,18 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
             sharing: if elsewhere { answer.map_or("unasked", |s| s.as_str()) } else { sharing.as_str() },
             share_words: if elsewhere { "Share with models that run elsewhere".into() } else { format!("Let your Minds that use Yantrik models share what they know about you with {}", a.name) },
             private_words,
-            switchable: elsewhere || !a.local,
+            switchable: (elsewhere && !answers.unreadable) || !a.local,
             offers_share: (elsewhere || !a.local) && !a.trains_on_prompts,
             is_lane: a.local && lane.as_deref().is_some_and(|l| l.starts_with(&format!("{}/", a.id))),
             lane_model,
         });
     }
-    let total: usize = catalogue.models().count();
-    let summary = format!("{} · {}", plural(accounts.len(), "account", "accounts"), plural(total, "model", "models"));
+    let total = catalogue.models().count() + accounts.iter().filter(|a| a.id == "@companion-config").count();
+    let summary = if answers.unreadable {
+        forwarded::UNREADABLE.to_string()
+    } else {
+        format!("{} \u{00b7} {}", plural(accounts.len(), "account", "accounts"), plural(total, "model", "models"))
+    };
     (summary, out)
 }
 
@@ -189,13 +198,19 @@ thread_local! {
     static SHOWN: std::cell::RefCell<Vec<Account>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn settings_accounts() -> Vec<Account> {
+    let mut accounts = ai_accounts::accounts();
+    accounts.extend(crate::direct::configured());
+    accounts
+}
+
 fn shown(id: &str) -> Option<Account> {
     let a = SHOWN.with(|s| s.borrow().iter().find(|a| a.id == id).cloned())?;
-    ai_accounts::accounts().into_iter().find(|b| b.id == id && b.base_url == a.base_url && b.entry == a.entry)
+    settings_accounts().into_iter().find(|b| b.id == id && b.base_url == a.base_url && b.entry == a.entry)
 }
 
 pub(crate) fn render(ui: &App) {
-    let accounts = ai_accounts::accounts();
+    let accounts = settings_accounts();
     let direct = companion_direct_account(&accounts);
     let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     let g = ui.global::<AiAccountsState>();
@@ -265,6 +280,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             tracing::warn!(error = %e, "the server choice was not saved");
         }
         crate::direct::refresh(&b);
+        super::harness_provider::protect_assignments();
         super::ai_status::refresh(&ui, &super::settings::ProviderStore::load());
         crate::default_mind::settle_soon();
         crate::wire::runs_on_card::publish(&ui);
@@ -347,7 +363,7 @@ pub fn describe(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, 
 
 /// [`describe`] from what is known now.
 pub fn for_describe() -> serde_json::Value {
-    let accounts = ai_accounts::accounts();
+    let accounts = settings_accounts();
     let direct = companion_direct_account(&accounts);
     let mut out = describe(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     // What each account has been sent today against its daily limits, so Settings and a mind can
@@ -390,14 +406,14 @@ mod tests {
     fn each_account_says_its_models_what_they_can_do_and_whether_private_context_may_go() {
         let a = account("openai", false, false);
         let listed = vec![
-            crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0, remote: false },
-            crate::wire::provider_models::ListedModel { id: "gpt-4o".into(), name: "gpt-4o".into(), size_bytes: 0, remote: false },
+            crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0, remote: false, native: false },
+            crate::wire::provider_models::ListedModel { id: "gpt-4o".into(), name: "gpt-4o".into(), size_bytes: 0, remote: false, native: false },
         ];
         let failed = account("broken", false, true);
         let catalogue = Catalogue {
             accounts: vec![
                 build(&a, &[], Some(Ok(listed))),
-                AccountModels { account: "broken".into(), name: "broken".into(), listing: Listing::Failed("The key was refused.".into()), models: vec![] },
+                AccountModels { remembered: Default::default(), account: "broken".into(), name: "broken".into(), listing: Listing::Failed("The key was refused.".into()), models: vec![] },
             ],
             at: 0,
         };
@@ -445,7 +461,7 @@ mod tests {
         let mut home = account("ollama", true, false);
         home.base_url = "http://127.0.0.1:11434/v1".into();
         home.saved_model = "qwen3:8b".into();
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false, native: false }];
         let catalogue = Catalogue { accounts: vec![build(&home, &[], Some(Ok(listed)))], at: 0 };
         let none = Consent::default();
         let (_, drawn) = rows(&catalogue, std::slice::from_ref(&home), &none, None);
@@ -462,7 +478,7 @@ mod tests {
     fn describe_shell_reads_the_card_and_never_a_key_or_an_address() {
         let mut a = account("openai", false, false);
         a.key = crate::ai_accounts::account::KeyRef::Saved { entry: "p1".into() };
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0, remote: false }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0, remote: false, native: false }];
         let catalogue = Catalogue { accounts: vec![build(&a, &[], Some(Ok(listed)))], at: 0 };
         let v = describe(&catalogue, std::slice::from_ref(&a), &Consent::default(), None);
         assert_eq!(v["summary"], "1 account · 1 model");
@@ -477,7 +493,7 @@ mod tests {
         let mut home = account("ollama", true, false);
         home.base_url = base_url.into();
         home.saved_model = "qwen3:8b".into();
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false, native: false }];
         let catalogue = Catalogue { accounts: vec![build(&home, &[], Some(Ok(listed)))], at: 0 };
         (catalogue, vec![home, account("openai", false, false)])
     }

@@ -238,6 +238,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
         let _ = std::thread::Builder::new().name("resume-paused".into()).spawn(yantrik_ml::asked::turn_closed);
     });
     // The companion given Yantrik models goes back onto them at every start.
+    crate::wire::harness_provider::protect_assignments();
     crate::provider_handoff::start_companion(&home(), bridge.clone());
     // Pi's model and compaction files follow this build's numbers (an update does not rewrite them): at
     // a start with the accounts readable, and again whenever they are read (the shell starts locked,

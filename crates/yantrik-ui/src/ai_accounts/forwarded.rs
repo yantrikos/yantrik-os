@@ -25,6 +25,9 @@ pub struct Answer {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Forwarded {
+    /// A damaged file may hold the only indication that a custom server forwards.
+    #[serde(skip)]
+    pub unreadable: bool,
     pub answers: Vec<Answer>,
     /// Accounts at home whose server the person marked "passes requests on to other services"
     /// (Settings → AI accounts), for a LiteLLM on another machine saved as custom.
@@ -49,12 +52,20 @@ pub fn path() -> PathBuf {
 
 /// The file; unreadable is nothing answered.
 pub fn load(path: &Path) -> Forwarded {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let failed = || Forwarded { unreadable: true, ..Forwarded::default() };
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| failed()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => Forwarded::default(),
+        Err(_) => failed(),
+    }
 }
+
+pub const UNREADABLE: &str = "Yantrik cannot read ai-forwarded.json. Sharing through home servers is paused. Restore the file before changing these choices.";
 
 static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn save(path: &Path, f: &Forwarded) -> Result<(), String> {
+    if f.unreadable { return Err(UNREADABLE.into()); }
     let text = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
     crate::private_file::write(path, format!("{text}\n").as_bytes(), crate::private_file::Publish::Replace, || Ok(()))
 }
@@ -72,6 +83,10 @@ pub fn set_answer(path: &Path, account: &str, address: &str, sharing: Sharing) -
 pub fn set_passes_on(path: &Path, account: &str, on: bool) -> Result<(), String> {
     let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load(path);
+    if on && !f.marked_passing_on(account) {
+        // The answer for individual cloud models did not cover the entire server.
+        f.answers.retain(|a| a.account != account || a.sharing != Sharing::Share);
+    }
     f.passes_on.retain(|a| a != account);
     if on {
         f.passes_on.push(account.into());

@@ -3315,6 +3315,7 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
     // Load LLM — select backend based on config
     let cut = yantrik_ml::new_cut_flag();
     let mut blocked = false;
+    config.llm.tool_model_check = Some(crate::direct::check_tool);
     if config.llm.is_api_backend() {
         if let (Some(url), Some(model)) = (config.llm.resolve_api_base_url(), config.llm.api_model.as_deref()) {
             config.llm.forwards = crate::direct::observe(&config.llm.backend, &url, model);

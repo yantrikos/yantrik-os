@@ -1182,7 +1182,7 @@ Page text:
 // ── Tool: extract_search_results ──
 
 pub struct ExtractResultsTool {
-    pub ollama_base: String,
+    pub ollama_base: yantrik_companion_core::tools::ToolServer,
     pub model: String,
 }
 
@@ -1242,8 +1242,13 @@ impl Tool for ExtractResultsTool {
             .and_then(|v| v.as_u64())
             .unwrap_or(5) as usize;
 
+        if self.ollama_base.is_empty() { return extract_from_text(page_text, fields, source, max); }
         // Try LLM extraction first, falls back to heuristic internally
-        llm_extract(&self.ollama_base, &self.model, page_text, fields, source, max)
+        let base = match self.ollama_base.checked(&self.model) {
+            Ok(base) => base,
+            Err(why) => return why,
+        };
+        llm_extract(base, &self.model, page_text, fields, source, max)
     }
 }
 
@@ -1539,10 +1544,10 @@ fn score_field(item: &Value, field: &str, inverted: bool) -> Option<f64> {
 
 // ── Registration ──
 
-pub fn register(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
+pub fn register(reg: &mut ToolRegistry, ollama_base: &yantrik_companion_core::tools::ToolServer, model: &str) {
     reg.register(Box::new(SearchSourcesTool));
     reg.register(Box::new(ExtractResultsTool {
-        ollama_base: ollama_base.to_string(),
+        ollama_base: ollama_base.clone(),
         model: model.to_string(),
     }));
     reg.register(Box::new(DeduplicateResultsTool));

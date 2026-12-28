@@ -6,8 +6,8 @@
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_path, validate_write_path};
 
 /// Register vision tools with the Ollama base URL (e.g. "http://192.168.4.35:11434").
-pub fn register(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
-    let base = ollama_base.trim_end_matches('/').to_string();
+pub fn register(reg: &mut ToolRegistry, ollama_base: &crate::ToolServer, model: &str) {
+    let base = ollama_base.clone();
     let mdl = model.to_string();
     reg.register(Box::new(AnalyzeScreenTool));
     reg.register(Box::new(DescribeImageTool { ollama_base: base.clone(), model: mdl.clone() }));
@@ -110,7 +110,7 @@ impl Tool for AnalyzeScreenTool {
 // ── describe_image ──
 
 pub struct DescribeImageTool {
-    ollama_base: String,
+    ollama_base: crate::ToolServer,
     model: String,
 }
 
@@ -165,7 +165,11 @@ impl Tool for DescribeImageTool {
 
         let prompt = "Describe this image in detail. Include: main subject, colors, composition, text visible, and overall mood or context.";
 
-        match vision_request(&self.ollama_base, &self.model, prompt, &path) {
+        let base = match self.ollama_base.checked(&self.model) {
+            Ok(base) => base,
+            Err(why) => return why,
+        };
+        match vision_request(base, &self.model, prompt, &path) {
             Ok(description) => description,
             Err(e) => format!("Vision analysis failed: {e}"),
         }
@@ -175,7 +179,7 @@ impl Tool for DescribeImageTool {
 // ── smart_rename ──
 
 pub struct SmartRenameTool {
-    ollama_base: String,
+    ollama_base: crate::ToolServer,
     model: String,
 }
 
@@ -233,7 +237,11 @@ impl Tool for SmartRenameTool {
 
         let prompt = "Generate a short, descriptive filename for this image. Rules: use kebab-case (hyphens), max 5 words, no file extension, be specific about content. Reply with ONLY the filename, nothing else.";
 
-        let new_name = match vision_request(&self.ollama_base, &self.model, prompt, &path) {
+        let base = match self.ollama_base.checked(&self.model) {
+            Ok(base) => base,
+            Err(why) => return why,
+        };
+        let new_name = match vision_request(base, &self.model, prompt, &path) {
             Ok(name) => name.trim().to_lowercase()
                 .replace(' ', "-")
                 .replace('_', "-")
@@ -294,8 +302,8 @@ mod tests {
     /// differently.
     #[test]
     fn a_picture_a_tool_may_not_read_is_never_sent_to_the_model() {
-        let describe = DescribeImageTool { ollama_base: "http://127.0.0.1:9".into(), model: "none".into() };
-        let rename = SmartRenameTool { ollama_base: "http://127.0.0.1:9".into(), model: "none".into() };
+        let describe = DescribeImageTool { ollama_base: Default::default(), model: "none".into() };
+        let rename = SmartRenameTool { ollama_base: Default::default(), model: "none".into() };
         for path in [
             "~/Pictures/Screenshots/Screenshot 2026-10-15 at 14.32.07.png",
             "~/Videos/Recordings/Recording 2026-10-15 at 14.32.07.mp4",

@@ -256,10 +256,14 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
     if models::needs_no_listing(a, FREE_TIERS) {
         return (models::build(a, FREE_TIERS, None), false);
     }
-    match keys::resolve(a, saved, vault) {
+    let mut native = Vec::new();
+    let (mut out, waits) = match keys::resolve(a, saved, vault) {
         Ok(r) => {
             let auth = keys::auth_for(a, r.key.as_deref());
-            let listed = crate::wire::provider_models::list_models(&r.base_url, r.key.as_deref(), auth);
+            let listed = crate::wire::provider_models::list_for(&a.provider_type, &r.base_url, r.key.as_deref(), auth);
+            if let Ok(list) = &listed {
+                native.extend(list.iter().filter(|m| m.native).map(|m| m.id.clone()));
+            }
             (models::build(a, FREE_TIERS, Some(listed)), false)
         }
         Err(why) => {
@@ -267,14 +271,29 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
             out.listing = models::Listing::Failed(why.to_string());
             (out, why == keys::Missing::Vault)
         }
+    };
+    if a.local {
+        if let Some(old) = catalogue().accounts.iter().find(|old| old.account == a.id) {
+            out.carry_origins(old, &native);
+        }
     }
+    (out, waits)
 }
 
 /// Read one fact without cloning the entire catalogue for each picker row.
-pub(crate) fn remote(account: &str, model: &str) -> bool {
+/// None is a pre-origin cache entry. A model never listed still follows its name.
+pub(crate) fn origin(account: &str, model: &str) -> Option<bool> {
     let id = models::gateway_id(account, model);
+    let known = |c: &Catalogue| {
+        if let Some(m) = c.find(&id) { return m.remote; }
+        c.accounts.iter().find(|a| a.account == account)
+            .and_then(|a| a.remembered.get(model)).copied().unwrap_or(Some(false))
+    };
     if let Some(c) = CATALOGUE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        return c.find(&id).is_some_and(|m| m.remote);
+        return known(c);
     }
-    catalogue().find(&id).is_some_and(|m| m.remote)
+    known(&catalogue())
 }
+
+#[cfg(test)]
+mod ask_again;

@@ -50,7 +50,7 @@ pub(super) fn fixture() -> (Catalogue, Vec<crate::ai_accounts::account::Account>
     ];
     let kept: BTreeSet<String> = ["groq".to_string()].into_iter().collect();
     let list = accounts(&saved, FREE_TIERS, &kept, &BTreeSet::new());
-    let listed = |ids: &[&str]| ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false }).collect::<Vec<_>>();
+    let listed = |ids: &[&str]| ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false, native: false }).collect::<Vec<_>>();
     let catalogue = Catalogue {
         accounts: vec![
             build(&list[0], FREE_TIERS, Some(Ok(listed(&["o4-mini", "gpt-4o"])))),

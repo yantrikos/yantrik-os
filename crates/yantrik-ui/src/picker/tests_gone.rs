@@ -67,13 +67,14 @@ impl World {
             saved_model: String::new(),
         };
         let built = |id: &str, models: &[&str]| AccountModels {
+            remembered: Default::default(),
             account: id.into(),
             name: format!("Box {id}"),
             listing: Listing::Curated,
             models: models
                 .iter()
                 .map(|m| CatalogueModel {
-                    remote: false,
+                    remote: Some(false),
                     id: format!("{id}/{m}"),
                     account: id.into(),
                     model: m.to_string(),
