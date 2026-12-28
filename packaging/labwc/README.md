@@ -22,7 +22,7 @@ Debian's labwc 0.8.3-1 carries eight patches.
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik25_amd64.deb` (`REVISION` in the script, now 25; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik26_amd64.deb` (`REVISION` in the script, now 26, raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/voice-probe.c`, `test/voice-keys.c`, `test/voice-key.sh` | A startup client that logs the voice events, and a script that drives a nested labwc with a physical-looking keyboard and checks them (#1952). |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
@@ -171,6 +171,10 @@ compositor checks two launches, clicks between the windows, maximization
 after chat closes, and an ordinary launch of the same app taking focus.
 The voice key returns the keyboard without raising the shell only when all windows above it on that output leave chat visible. The volume indicator never takes the keyboard.
 An untouched fullscreen or maximized app returns to its previous state at chat close.
+Revision 26 also restores the position and size of an ordinary window moved by Super+K.
+The initial reply may round a terminal to whole cells. A later move, resize, snap,
+minimize, maximize or display change cancels restoration. A window first launched
+beside chat keeps its placement. The private protocol stays at version 7.
 The probe also checks a moved window, a dialog and a terminal that rounds its dimensions to whole cells. A click keeps them visible if they leave the chat area clear.
 An explicit move or resize keeps the new geometry. An offer only applies on
 the focused shell’s output and reserves at least 420 logical pixels.

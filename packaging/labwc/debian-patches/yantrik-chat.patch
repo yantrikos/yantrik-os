@@ -96,7 +96,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	struct chat_offer chat[8];
 +	struct server *server;
 +	struct wl_global *global;
-@@ -166,7 +175,295 @@
+@@ -166,7 +175,313 @@
 -}
 -
 -static const struct zyantrik_launch_origin_v1_interface impl = {
@@ -204,11 +204,20 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			continue;
 +		}
 +		view->beside_chat = false;
-+		/* A manual move, resize or snap wins over the previous geometry. */
-+		if ((view->chat_maximized != VIEW_AXIS_NONE || view->chat_fullscreen)
-+				&& view->mapped
-+				&& view->output && view_is_floating(view)
-+				&& wlr_box_equal(&view->pending, &view->chat_box)) {
++		bool restore = view->chat_restore;
++		view->chat_restore = false;
++		view->chat_settling = false;
++		if (!view->mapped || view->minimized || !output_is_usable(view->output)
++				|| !view_is_floating(view)
++				|| !wlr_box_equal(&view->pending, &view->chat_box)) {
++			continue;
++		}
++		if (restore) {
++			struct wlr_box area = output_usable_area_in_layout_coords(view->output);
++			if (wlr_box_equal(&area, &view->chat_area)) {
++				view_restore_to(view, view->chat_before);
++			}
++		} else {
 +			if (view->chat_maximized != VIEW_AXIS_NONE) {
 +				view_maximize(view, view->chat_maximized, false);
 +			}
@@ -287,11 +296,18 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +}
 +
 +static bool
-+place_beside_chat(struct view *view, struct view *shell, int right)
++place_beside_chat(struct view *view, struct view *shell, int right, bool shortcut)
 +{
 +	struct wlr_box area = output_usable_area_in_layout_coords(view->output);
 +	if (area.width <= right || area.height <= 0) {
 +		return false;
++	}
++	/* Save the original only once. A first map beside chat has no earlier box. */
++	if (!view->beside_chat) {
++		view->chat_restore = shortcut && view_is_floating(view)
++			&& !wlr_box_empty(&view->pending);
++		view->chat_before = view->pending;
++		view->chat_area = area;
 +	}
 +	area.width -= right;
 +	struct wlr_box box = view->pending;
@@ -320,6 +336,8 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	view_set_fullscreen(view, false);
 +	view_set_untiled(view);
 +	view_restore_to(view, box);
++	/* A move without an XDG size request has no rounding reply to wait for. */
++	view->chat_settling = view->pending_configure_serial != 0;
 +	view_move_to_front(view);
 +	return true;
 +}
@@ -350,7 +368,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	/* Hide any other window reaching into chat before arranging this one. */
 +	desktop_focus_view(shell, true);
 +	if (offer) {
-+		place_beside_chat(app, shell, shell->chat_right);
++		place_beside_chat(app, shell, shell->chat_right, true);
 +	}
 +}
 +
@@ -385,7 +403,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		if (!shell || shell->output != view->output) {
 +			return false;
 +		}
-+		return place_beside_chat(view, shell, right);
++		return place_beside_chat(view, shell, right, false);
 +	}
 +	return false;
 +}
@@ -399,7 +417,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	.open_chat = handle_open_chat,
 +};
 +
-@@ -314,4 +611,5 @@
+@@ -314,4 +629,5 @@
 -	struct launch_origin *lo = server->launch_origin;
 -	if (lo) {
 -		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
@@ -409,7 +427,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(server);
 +		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
 +	}
-@@ -324,4 +622,5 @@
+@@ -324,4 +640,5 @@
 -	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
 -	if (lo->server->session && !lo->server->session->active) {
 -		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
@@ -419,7 +437,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(lo->server);
 +		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
 +	}
-@@ -400,4 +699,5 @@
+@@ -400,4 +717,5 @@
 -	wl_list_init(&lo->trusted_destroy.link);
 -	lo->trusted = NULL;
 -	/* Nobody is left to be told of an up */
@@ -504,7 +522,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			/* Adopt only the geometry that acknowledges our placement.
 +			 * A later move or resize belongs to the person. */
 +			if (view->beside_chat && view->chat_settling) {
-+				if (wlr_box_equal(&view->pending, &view->chat_box)) {
++				if (serial && wlr_box_equal(&view->pending, &view->chat_box)) {
 +					view->chat_box = view->current;
 +				}
 +				view->chat_settling = false;
@@ -513,7 +531,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +
 --- a/include/view.h
 +++ b/include/view.h
-@@ -209,4 +209,11 @@
+@@ -209,4 +209,13 @@
 -	/* window-locator.c: id for the locator, 0 until an answer names it */
 -	uint32_t locator_id;
 -	enum view_axis maximized;
@@ -527,5 +545,134 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	int chat_right; /* on the trusted shell only */
 +	enum view_axis chat_maximized;
 +	struct wlr_box chat_box;
++	bool chat_restore;
++	struct wlr_box chat_before, chat_area;
 +	enum view_axis maximized;
 +	bool fullscreen;
+--- a/src/view.c
++++ b/src/view.c
+@@ -493,4 +493,5 @@
+-
+-	if (output && output != view->output) {
+-		view->output = output;
+-		/* Show fullscreen views above top-layer */
++
++	if (output && output != view->output) {
++		view->chat_restore = false;
++		view->output = output;
++		/* Show fullscreen views above top-layer */
+@@ -552,4 +553,7 @@
+-		wlr_log(WLR_ERROR, "invalid output set for view");
+-		return;
+-	}
+-	view->output = output;
++		wlr_log(WLR_ERROR, "invalid output set for view");
++		return;
++	}
++	if (view->output != output) {
++		view->chat_restore = false;
++	}
++	view->output = output;
+@@ -617,4 +621,8 @@
+-		view->current.x, view->current.y);
+-	motion_view_moved(view);
+-	/*
+-	 * Only floating views change output when moved. Non-floating
++		view->current.x, view->current.y);
++	motion_view_moved(view);
++	if (view->chat_restore && !view->chat_settling
++			&& !wlr_box_equal(&view->current, &view->chat_box)) {
++		view->chat_restore = false;
++	}
++	/*
++	 * Only floating views change output when moved. Non-floating
+@@ -637,4 +645,8 @@
+-{
+-	assert(view);
+-	if (view->impl->configure) {
+-		view->impl->configure(view, geo);
++{
++	assert(view);
++	/* Even moving away and back counts as a new choice. */
++	if (view->chat_restore && !wlr_box_equal(&geo, &view->chat_box)) {
++		view->chat_restore = false;
++	}
++	if (view->impl->configure) {
++		view->impl->configure(view, geo);
+@@ -797,4 +809,5 @@
+-	}
+-
+-	view->minimized = minimized;
+-	wl_signal_emit_mutable(&view->events.minimized, NULL);
++	}
++
++	view->chat_restore = false;
++	view->minimized = minimized;
++	wl_signal_emit_mutable(&view->events.minimized, NULL);
+@@ -1372,4 +1385,5 @@
+-	}
+-
+-	view->maximized = maximized;
+-	wl_signal_emit_mutable(&view->events.maximized, NULL);
++	}
++
++	view->chat_restore = false;
++	view->maximized = maximized;
++	wl_signal_emit_mutable(&view->events.maximized, NULL);
+@@ -1764,4 +1778,5 @@
+-		 * a fullscreen view.
+-		 */
+-		interactive_cancel(view);
+-		view_store_natural_geometry(view);
++		 * a fullscreen view.
++		 */
++		view->chat_restore = false;
++		interactive_cancel(view);
++		view_store_natural_geometry(view);
+@@ -1847,4 +1862,12 @@
+-	assert(view);
+-
+-	bool is_floating = view_is_floating(view);
+-	bool use_natural = false;
++	assert(view);
++
++	if (view->chat_restore) {
++		if (!output_is_usable(view->output)) {
++			view->chat_restore = false;
++		} else {
++			struct wlr_box area = output_usable_area_in_layout_coords(view->output);
++			view->chat_restore = wlr_box_equal(&area, &view->chat_area);
++		}
++	}
++	bool is_floating = view_is_floating(view);
++	bool use_natural = false;
+@@ -1925,4 +1948,5 @@
+-{
+-	assert(view);
+-	view->output = NULL;
+-}
++{
++	assert(view);
++	view->chat_restore = false;
++	view->output = NULL;
++}
+@@ -2201,4 +2225,5 @@
+-	view_set_untiled(view);
+-	view_set_output(view, output);
+-	view->tiled = edge;
+-	view_notify_tiled(view);
++	view_set_untiled(view);
++	view_set_output(view, output);
++	view->chat_restore = false;
++	view->tiled = edge;
++	view_notify_tiled(view);
+@@ -2236,4 +2261,5 @@
+-	motion_view_box_begin(view);
+-	view_set_untiled(view);
+-	view->tiled_region = region;
+-	view_notify_tiled(view);
++	motion_view_box_begin(view);
++	view_set_untiled(view);
++	view->chat_restore = false;
++	view->tiled_region = region;
++	view_notify_tiled(view);

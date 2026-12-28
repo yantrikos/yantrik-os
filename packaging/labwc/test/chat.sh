@@ -18,7 +18,19 @@ mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi; rm -rf -- "$work"' EXIT
 pid=""
 cd "$work"
-printf '<labwc_config><core><decoration>client</decoration></core><mouse><default/><context name="Client"><mousebind button="Middle" action="Press"><action name="MoveRelative" x="-100" y="0"/></mousebind></context></mouse><windowRules><windowRule title="Yantrik OSD"><action name="ToggleAlwaysOnTop"/></windowRule></windowRules></labwc_config>\n' > conf/rc.xml
+cat > conf/rc.xml <<'XML'
+<labwc_config>
+  <core><decoration>client</decoration></core>
+  <mouse><default/><context name="Client">
+    <mousebind button="Middle" action="Press"><action name="MoveRelative" x="-100" y="0"/></mousebind>
+    <mousebind button="Side" action="Press"><action name="ResizeRelative" right="-104"/></mousebind>
+    <mousebind button="Extra" action="Press"><action name="SnapToEdge" direction="left"/></mousebind>
+    <mousebind button="Forward" action="Press"><action name="MoveTo" x="64" y="24"/></mousebind>
+    <mousebind button="Back" action="Press"><action name="MoveTo" x="400" y="24"/></mousebind>
+  </context></mouse>
+  <windowRules><windowRule title="Yantrik OSD"><action name="ToggleAlwaysOnTop"/></windowRule></windowRules>
+</labwc_config>
+XML
 for name in xdg-shell launch-origin pointer; do
     xml="$here/../yantrik-launch-origin-unstable-v1.xml"
     if [[ $name == xdg-shell ]]; then

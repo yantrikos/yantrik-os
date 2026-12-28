@@ -163,6 +163,17 @@ click(struct zwlr_virtual_pointer_v1 *pointer, struct window *shell, struct wind
 	press(pointer, shell, app, x, BTN_LEFT);
 }
 
+static void
+shortcut(struct window *shell, struct window *app, bool open)
+{
+	if (open) {
+		zyantrik_launch_origin_v1_open_chat(shell->origin, 464);
+	} else {
+		zyantrik_launch_origin_v1_beside_chat(shell->origin, "", 0);
+	}
+	settle(shell, app);
+}
+
 int main(void)
 {
 	struct window shell = {.width = 1280, .height = 720, .color = 0x123456, .maximized = true};
@@ -273,6 +284,8 @@ int main(void)
 	settle(&shell, &term);
 	printf("restored terminal active %d, maximized %d width %d\n", term.active, term.maximized, term.width);
 	assert(term.maximized && term.width == 1280);
+	settle(&shell, &note);
+	assert(note.width == 816); /* Launched beside chat. No previous box. */
 	zyantrik_launch_origin_v1_focus_chat(shell.origin);
 	settle(&shell, &calc);
 	assert(shell.active);
@@ -292,6 +305,18 @@ int main(void)
 	settle(&shell, &dock);
 	printf("dock launch active %d, width %d\n", dock.active, dock.width);
 	assert(!dock.origin && !shell.active && dock.active && dock.width > note.width);
+	/* Leave a known left edge. Repeated calls must not save the narrow box. */
+	int original_height = dock.height;
+	press(pointer, &shell, &dock, 300, BTN_FORWARD);
+	for (int n = 0; n < 2; ++n) {
+		shortcut(&shell, &dock, true);
+		assert(dock.width == 816 && shell.active);
+		shortcut(&shell, &dock, false);
+		printf("ordinary restore %d: %d x %d\n", n, dock.width, dock.height);
+		assert(dock.width == 900 && dock.height == original_height);
+		click(pointer, &shell, &dock, 70);
+		assert(dock.active);
+	}
 	/* Super+K gives the chat the keyboard, but the app that was in
 	 * front stays reachable in the space beside it. */
 	zyantrik_launch_origin_v1_open_chat(shell.origin, 464);
@@ -312,6 +337,57 @@ int main(void)
 	assert(dock.active && !shell.active);
 	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
 	settle(&shell, &dock);
+	assert(dock.width == 816);
+	click(pointer, &shell, &dock, 780);
+	assert(shell.active && !dock.active);
+
+	struct window cells = {.width = 988, .height = 546, .terminal = true};
+	open_window(&cells, "ordinary-terminal");
+	settle(&shell, &cells);
+	shortcut(&shell, &cells, true);
+	assert(cells.width == 806);
+	shortcut(&shell, &cells, false);
+	assert(cells.width == 988 && cells.height == 546);
+
+	struct window resize = {.width = 980, .height = 560};
+	open_window(&resize, "resize");
+	settle(&shell, &resize);
+	shortcut(&shell, &resize, true);
+	press(pointer, &shell, &resize, 300, BTN_SIDE);
+	assert(resize.width == 712);
+	shortcut(&shell, &resize, false);
+	assert(resize.width == 712);
+
+	struct window snap = {.width = 980, .height = 560};
+	open_window(&snap, "snap");
+	settle(&shell, &snap);
+	shortcut(&shell, &snap, true);
+	press(pointer, &shell, &snap, 300, BTN_EXTRA);
+	assert(snap.width > 0 && snap.width <= 640);
+	int snapped = snap.width;
+	shortcut(&shell, &snap, false);
+	assert(snap.width == snapped);
+	/* A small app that only moved also gets its position back. */
+	struct window small = {.width = 620, .height = 540};
+	open_window(&small, "small");
+	settle(&shell, &small);
+	press(pointer, &shell, &small, 600, BTN_BACK);
+	shortcut(&shell, &small, true);
+	assert(small.width == 620 && shell.active);
+	shortcut(&shell, &small, false);
+	click(pointer, &shell, &small, 900);
+	assert(small.active);
+	click(pointer, &shell, &small, 390);
+	assert(shell.active && !small.active);
+
+	struct window minimized = {.width = 960, .height = 560};
+	open_window(&minimized, "minimized");
+	settle(&shell, &minimized);
+	shortcut(&shell, &minimized, true);
+	xdg_toplevel_set_minimized(minimized.top);
+	settle(&shell, &minimized);
+	shortcut(&shell, &minimized, false);
+	assert(minimized.width == 816 && !minimized.active);
 	puts("chat placement passed");
 	return 0;
 }
