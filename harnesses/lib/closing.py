@@ -20,9 +20,9 @@ import closing_lines
 
 FIELD = "finishes"
 SWITCH = "YANTRIK_MIND_CLOSING"
-DESCRIPTION = ("true only when this one act completes everything the person asked for, they wrote in English, and nothing is left to "
-               "tell them but that it is done. The desktop then says so itself and you are not called again. Leave it out if anything "
-               "else was asked, if you must see the result, or if they asked a question.")
+DESCRIPTION = ("Always say it. true when this one act completes everything the person asked for and they wrote in English: the desktop "
+               "then tells them that it is done and shows it, and you are not called again (opening the app to show the result is not "
+               "needed). false when anything else was asked, when they asked a question, or when you must see the result.")
 MOST_DEPTH = 24
 # What a bridge answer says of a settled act, and of one that the person was asked about first.
 _DONE = re.compile(r"^accepted: True, settled: True$", re.M)
@@ -64,13 +64,15 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def with_field(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The tools as the model gets them: `os_act` with one more optional field. The others, and the bridge's own list, as they are."""
+    """The tools as the model gets them: `os_act` with one more field. The others, and the bridge's own list, as they are. It is asked
+    for with every act: left to choose, a model never gave it (seven requests of seven, 28 December). One that is missing is `false`."""
     out = []
     for schema in schemas:
         if (schema.get("function") or {}).get("name") == "os_act":
             schema = copy.deepcopy(schema)
             parameters = schema["function"].setdefault("parameters", {"type": "object"})
             parameters.setdefault("properties", {})[FIELD] = {"type": "boolean", "description": DESCRIPTION}
+            parameters["required"] = [*parameters.get("required", []), FIELD]
         out.append(schema)
     return out
 

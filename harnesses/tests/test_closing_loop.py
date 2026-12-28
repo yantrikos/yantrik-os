@@ -102,6 +102,7 @@ class TheTurnEndsWithTheAct(Rig):
         self.assertEqual(field["type"], "boolean")
         self.assertIn("completes everything the person asked for", field["description"])
         self.assertIn("they wrote in English", field["description"])
+        self.assertIn("finishes", tools["os_act"]["parameters"]["required"], "a model that may leave it out always does")
         for name, tool in tools.items():
             self.assertNotIn("then_say", json.dumps(tool), name)
             if name != "os_act":
