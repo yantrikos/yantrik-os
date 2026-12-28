@@ -51,7 +51,8 @@ impl Accounts for Fake {
             efforts: reasoning.efforts(),
             reasoning,
             local,
-            forwards: false,
+            // What the shell tells the gateway: Ollama's cloud models run elsewhere.
+            forwards: local && crate::asked::forwards_by_name(model),
             unasked: false,
             sharing: if local { Sharing::Share } else { self.cloud },
             provider: format!("{account} provider"), tight: false,

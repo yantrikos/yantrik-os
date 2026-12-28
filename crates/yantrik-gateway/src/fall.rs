@@ -111,7 +111,7 @@ impl Gateway {
             return Ok(None);
         }
         let Ok(lane) = self.accounts.target(&lane.account, &lane.model) else { return Ok(None) };
-        if !lane.local || policy::decide(grant, &lane, self.accounts.private_mode()) != Ok(Decision::Send) {
+        if !lane.at_home() || policy::decide(grant, &lane, self.accounts.private_mode()) != Ok(Decision::Send) {
             return Ok(None);
         }
         // The rule that keeps a tight account for what is asked holds for the lane too.

@@ -154,6 +154,20 @@ pub fn not_shared(provider: &str) -> Refusal {
     )
 }
 
+/// The refusal for a call with private context to a model that passes requests on, when the person has not been
+/// asked yet and there is no private model at home. The composer asks before a message is sent; this is what
+/// everything else (a program, a phone, a helper) is told.
+pub fn not_asked_yet(provider: &str, model: &str) -> Refusal {
+    Refusal::new(
+        403,
+        NOT_ASKED_YET,
+        format!("{model} runs somewhere other than at home ({provider}). Send your mind a message here and Yantrik asks you once whether it may, or choose in Settings → AI accounts."),
+    )
+}
+
+/// The code of [`not_asked_yet`].
+pub const NOT_ASKED_YET: &str = "not_asked_yet";
+
 pub(crate) fn paused() -> Refusal {
     Refusal::new(403, "private_mode", "Private mode is on. Model calls are paused, including local models.")
 }
@@ -164,8 +178,13 @@ pub fn decide(grant: &Grant, target: &Target, private_mode: bool) -> Result<Deci
     if private_mode {
         return Err(paused());
     }
-    if !grant.private_context || target.local {
+    if !grant.private_context || target.at_home() {
         return Ok(Decision::Send);
+    }
+    // A model that passes requests on, and the person was not asked about: answered as for Lane, to the
+    // private model at home if there is one, else refused with its own words. Nothing is held here.
+    if target.unasked {
+        return Ok(Decision::Lane);
     }
     match target.sharing {
         Sharing::Share => Ok(Decision::Send),

@@ -364,7 +364,7 @@ fn a_home_only_call_is_not_sent_to_a_model_that_forwards_even_when_it_was_shared
     state.lock().unwrap().unasked = false;
     let r = rig_with(state, vec![fine()], false);
     let target = r.gateway.accounts.target("ollama", "gpt-oss:120b").unwrap();
-    assert_eq!(crate::asked::at_home(r.gateway.accounts.as_ref(), &target, false).unwrap_err().code, yantrik_ml::asked::HOME_ONLY_CODE);
+    assert_eq!(crate::asked::at_home(&target, false).unwrap_err().code, yantrik_ml::asked::HOME_ONLY_CODE);
 }
 
 #[test]
