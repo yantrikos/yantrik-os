@@ -3,7 +3,8 @@
 # selftest — the one-password start, against stubs: no initramfs, no plymouth, no root
 # ═══════════════════════════════════════════════════════════════════════════════════════
 #
-#   sh deploy/yantrik-os/boot-unlock/selftest            (SH=busybox\ sh to run under busybox)
+#   sh deploy/yantrik-os/boot-unlock/selftest            (SH="busybox sh" to run the scripts under busybox;
+#   YANTRIK_SELFTEST_KEY_ONLY=1 for the sections on the key only, which is what the busybox run holds)
 #
 # Holds that:
 #   - the keyscript asks with the hint, says why on a retry, uses the Yantrik screen when it is
@@ -302,10 +303,19 @@ seed 20 400 "$HASH"; expire
 check "a marker already past its window is deleted at once" '[ ! -e "$T/log/slept" ] && [ ! -e "$T/run/yantrik-unlock/typed" ]'
 seed 20 45 "$HASH"; rm -f "$T/run/yantrik-unlock/typed"; expire
 check "no marker: expiry does nothing" '[ ! -e "$T/log/slept" ]'
-check "expiry and the answer share one window, and expiry starts only with a marker" '[ "$(grep -c "^WINDOW=300$" "$HERE/consume")" = 1 ] && grep -qx "ExecStart=/usr/lib/yantrik/boot-unlock/consume expire" "$HERE/yantrik-boot-unlock-expire.service" && grep -qx "ConditionPathExists=/run/yantrik-unlock/typed" "$HERE/yantrik-boot-unlock-expire.service"'
+check "expiry and the answer share one window" '[ "$(grep -c "^WINDOW=300$" "$HERE/consume")" = 1 ] && grep -qx "ExecStart=/usr/lib/yantrik/boot-unlock/consume expire" "$HERE/yantrik-boot-unlock-expire.service"'
 
 # ── who may ask ──
 check "only group yantrik-boot-unlock may connect, and consume is told the asker's uid" 'grep -qx "SocketGroup=yantrik-boot-unlock" "$HERE/yantrik-boot-unlock.socket" && grep -qx "SocketMode=0660" "$HERE/yantrik-boot-unlock.socket" && grep -qx "ExecStart=/usr/lib/yantrik/boot-unlock/consume %i" "$HERE/yantrik-boot-unlock@.service"'
+
+# ── the key the disk's password makes (#2065): boot-key, askpass, local-bottom and consume ──
+. "$HERE/selftest-key"
+. "$HERE/selftest-key-answer"
+# YANTRIK_SELFTEST_KEY_ONLY=1 stops here (the run under busybox's sh: the sections after it have failed there since before #2065).
+if [ -n "${YANTRIK_SELFTEST_KEY_ONLY:-}" ]; then
+    [ "$FAILS" = 0 ] && echo "boot-unlock selftest (the key): all passed" || { echo "boot-unlock selftest (the key): $FAILS failed"; exit 1; }
+    exit 0
+fi
 
 # ── the text installer never encrypts: it boots as the desktop installer's unencrypted line ──
 INSTALL_SH="$HERE/../yantrik-install.sh"

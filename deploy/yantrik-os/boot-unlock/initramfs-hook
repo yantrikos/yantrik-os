@@ -26,6 +26,7 @@ case "${1:-}" in prereqs) prereqs; exit 0 ;; esac
 . /usr/share/initramfs-tools/hook-functions
 
 KEYSCRIPT=/usr/lib/yantrik/boot-unlock/askpass
+BOOT_KEY=/usr/lib/yantrik/boot-unlock/boot-key
 CONF=/etc/yantrik/boot-unlock.conf
 THEMES=/usr/share/plymouth/themes
 THEME=yantrik
@@ -85,6 +86,9 @@ splash_only() {
 grep -qsE "^[^#]*keyscript=$KEYSCRIPT(,|[[:space:]]|\$)" /etc/crypttab || { splash_only; exit 0; }
 
 copy_exec "$KEYSCRIPT"
+# The program that derives the vault's key from what was typed (#2065). The keyscript asks without it
+# when it is not there, and the disk opens either way.
+[ -x "$BOOT_KEY" ] && copy_exec "$BOOT_KEY"
 [ -x /lib/cryptsetup/askpass ] && copy_exec /lib/cryptsetup/askpass
 
 # Text: what plymouth falls back to by itself, and what this hook chooses when the graphical

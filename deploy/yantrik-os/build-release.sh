@@ -139,6 +139,7 @@ echo "   from $TARGET_DIR"
 mapfile -t BINS < <(
   find "$TARGET_DIR" -maxdepth 1 -type f -executable \
     ! -name ".*" ! -name "*.so" ! -name "*.d" ! -name "*.rlib" ! -name "build-script*" ! -name "test-*" ! -name "*-test" ! -name "bench-*" \
+    ! -name boot-key \
     -printf '%f\n' | sort | grep -vxF "$(printf '%s\n' $SHELVED_BINS)"
 )
 [ "${#BINS[@]}" -gt 0 ] || fail "no binaries found in $TARGET_DIR"
@@ -413,6 +414,23 @@ echo "   + share/grub-theme (the boot menu's theme and fonts)"
 # The existing encrypted install gets this one script from boot-unlock.
 install -m 0644 "$SCRIPT_DIR/boot-unlock/quiet-keys" "$SCRIPT_DIR/quiet_keys_update.py" "$ROOT/share/" \
   || fail "the disk password update could not be staged"
+# The one-password start's key (#2065). boot-key is the initramfs's program, not the desktop's: it is
+# kept out of bin/ and carried in share/boot-unlock/, where the image build (build-debian-iso.sh) takes
+# it from into /usr/lib/yantrik/boot-unlock. Nothing on an installed machine puts it anywhere: the
+# updater never creates a file there, so an updated machine keeps its initramfs as it is.
+if [ -x "$TARGET_DIR/boot-key" ]; then
+  install -d -m 0755 "$ROOT/share/boot-unlock" && install -m 0755 "$TARGET_DIR/boot-key" "$ROOT/share/boot-unlock/boot-key" \
+    || fail "boot-key could not be staged"
+else
+  fail "no boot-key in $TARGET_DIR (cargo build --release -p yantrik-boot-key) — an image made from this bundle would ask for the password twice"
+fi
+# The file that says this desktop reads `typed <user> <key>` (consume gives the key only when it is in
+# /opt/yantrik/share, root-owned): never in a bundle whose shell does not parse that line (#2077), and
+# gone after a rollback to a desktop without it. It is read as a marker; its text is for people.
+grep -q 'typed <account> <64 digits of the key>' "$PROJECT_ROOT/crates/yantrik-ui/src/boot_unlock.rs" \
+  || fail "this tree's shell does not read the longer line from boot-unlock/consume — the bundle must not say that it does"
+printf 'This desktop reads the answer "typed <user> <64 hex digits>" of boot-unlock/consume (#2065).\n' > "$ROOT/share/reads-boot-key"
+chmod 0644 "$ROOT/share/reads-boot-key"
 # The Debian packages every Yantrik machine has (#854): the list the image installs, which
 # `yantrik-update` reads after an apply to install whatever an older machine lacks. Root acts on
 # it (apt), so it is hash-listed below like everything else root installs from share/.
@@ -443,7 +461,7 @@ fi
 # An empty directory among these leaves its glob as it is, and sha256sum fails the build; only
 # debs/ may be empty (a build without the patched labwc), so it is listed on its own, and so is
 # what root-helpers.list carries `within` a directory (hidden, so no helper glob takes it, #2071).
-(cd "$ROOT/share" && sha256sum packages.list quiet-keys quiet_keys_update.py root-helpers.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* session/* labwc/rc.xml labwc/menu.xml labwc/autostart \
+(cd "$ROOT/share" && sha256sum packages.list quiet-keys quiet_keys_update.py reads-boot-key root-helpers.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* session/* labwc/rc.xml labwc/menu.xml labwc/autostart \
    && { ! compgen -G 'debs/*.deb' >/dev/null || sha256sum debs/*.deb; } \
    && { ! compgen -G 'root-helpers/.within/*/*' >/dev/null || sha256sum root-helpers/.within/*/*; }) > "$ROOT/bin/yantrik-root-files.sha256"
 [ "$(wc -l < "$ROOT/bin/yantrik-root-files.sha256")" -ge 4 ] || fail "the root-files list is short: $(cat "$ROOT/bin/yantrik-root-files.sha256")"

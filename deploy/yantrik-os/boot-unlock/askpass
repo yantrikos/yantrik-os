@@ -15,12 +15,23 @@
 # this boot. The local-bottom script turns that into the one-shot `typed` marker only once the
 # root is open, and only when nothing but this keyscript could have opened it (local-bottom).
 #
+# The prompt runs through boot-key (#2065) when the initramfs has it: boot-key starts the prompt,
+# passes what it printed on unchanged and exits with the prompt's own code; a child it leaves
+# derives the vault's key from those bytes (a key.new that local-bottom collects). It is a help and
+# never a need: the mark `boot-key.try` is put down before it is called and taken away by it once
+# its part is done. A mark still there afterwards means it did not get that far (it could not be
+# loaded, it died, it hung): the prompt asks again in the same try, without it, and a mark at the
+# start of a try means it failed earlier in this boot, so it is not used again. Not used either when
+# it is missing or the mark cannot be written. The disk opens without it, always.
+#
 # The person's account name and the keyboard layout are drawn by the theme (initramfs-hook).
 
 HINT="Type your password to start Yantrik OS"
 AGAIN="That password did not open the disk. $HINT"
 RUN_DIR="${YANTRIK_UNLOCK_RUN:-/run/yantrik-unlock}"
 CONSOLE_ASKPASS="${YANTRIK_CONSOLE_ASKPASS:-/lib/cryptsetup/askpass}"
+BOOT_KEY="${YANTRIK_BOOT_KEY:-/usr/lib/yantrik/boot-unlock/boot-key}"
+MARK="$RUN_DIR/boot-key.try"
 
 prompt="$HINT"
 case "${CRYPTTAB_TRIED:-0}" in
@@ -34,12 +45,38 @@ esac
     mkdir -p "$RUN_DIR" && chmod 0700 "$RUN_DIR" && : > "$RUN_DIR/asked"
 ) 2>/dev/null
 
+# An earlier try's child is ended and what it made is deleted: a mistyped password's key never stays.
+# The pid file is believed only when that process is boot-key.
+pid="$(cat "$RUN_DIR/child.pid" 2>/dev/null)"
+case "$pid" in
+    ''|*[!0-9]*) ;;
+    *) [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = boot-key ] && kill -9 "$pid" 2>/dev/null ;;
+esac
+rm -f "$RUN_DIR/child.pid" "$RUN_DIR/key.new" 2>/dev/null
+
+use_key=no
+[ -x "$BOOT_KEY" ] && [ ! -e "$MARK" ] && use_key=yes
+
+# Ask with `$@`, through boot-key when it may be used. A mark left behind afterwards: asked again, without it.
+ask() {
+    if [ "$use_key" = yes ]; then
+        if ( : > "$MARK" ) 2>/dev/null; then
+            "$BOOT_KEY" -- "$@"
+            rc=$?
+            [ -e "$MARK" ] || return "$rc"
+        fi
+        use_key=no
+    fi
+    "$@"
+}
+
 if command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null; then
-    if plymouth ask-for-password --prompt="$prompt"; then
+    if ask plymouth ask-for-password --prompt="$prompt"; then
         exit 0
     fi
     # The graphical screen failed. Out of the way, so the text prompt below is seen.
     plymouth quit 2>/dev/null
 fi
 
-exec "$CONSOLE_ASKPASS" "$prompt: "
+ask "$CONSOLE_ASKPASS" "$prompt: "
+exit $?
