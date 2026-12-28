@@ -19,15 +19,17 @@ import tempfile
 import uuid
 
 SCRIPTS = ("scripts/init-top/00-yantrik-quiet-keys", "scripts/panic/yantrik-quiet-keys")
-# The only non-package scripts on nightly 4761, installed by stage-boot-unlock.sh.
-STOCK = {"hooks/yantrik-unlock": "e68b0f3e7410926ddaa2abccbca0eacea98a79039616182a5d09ce7eabba4cac",
-         "scripts/local-bottom/yantrik-unlock": "e2ad0208d39db72e9980dc6e9fe4c828ad274ddf79ce8ca9edf811940c1c2704"}
+# The non-package scripts the tree stages (stage-boot-unlock.sh); the revisions before it are in the sets below.
+STOCK = {"hooks/yantrik-unlock": "048c8a821d65a08ba171bc03dcb9f2f3732bec54db7913d0679061bbf7d1f7dc",
+         "scripts/local-bottom/yantrik-unlock": "d4c203f7015614e21cd28ffd7a1c0eaac1b3cba887787e1b9c0e038fceb56483"}
 # Earlier stock revisions from 5–16 October. Never accept arbitrary files.
 HOOKS = {STOCK["hooks/yantrik-unlock"],
+         "e68b0f3e7410926ddaa2abccbca0eacea98a79039616182a5d09ce7eabba4cac",
          "34cb5ef624204a82dfa40b98d85508874ec258e106c0f62bdc9189ec5bd1b554",
          "f8c1b1377e13dd17ba7372a52305f2879dd2a81392e79ee740420e5fdbc6d41b",
          "7c058072f6f822136a4ab8c1c59fafeb8ff918a35108ead8ac261ddc6fb501f7"}
 BOTTOMS = {STOCK["scripts/local-bottom/yantrik-unlock"],
+           "e2ad0208d39db72e9980dc6e9fe4c828ad274ddf79ce8ca9edf811940c1c2704",
            "3de89aac81941bcbae6f0b056d8c16d9f80933e0374cb2a06d4cd9a0159a3d65",
            "adb7ceeb276082098ceafa1ad6c15fbfd895038532cc369934b8a8e37084b28d"}
 ASK = "usr/lib/yantrik/boot-unlock/askpass"
