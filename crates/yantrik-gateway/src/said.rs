@@ -27,12 +27,16 @@ const MOST_KEPT: Duration = Duration::from_secs(3600);
 /// How long it is remembered when the refusal named no wait.
 const KEPT_UNNAMED: Duration = Duration::from_secs(300);
 const MAX_KEPT: usize = 64;
+/// The code of the refusal for an account with no credit.
+pub const NO_CREDIT: &str = "no_credit";
 
 /// What the day counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Counted {
     Tokens,
     Requests,
+    /// No day at all: the account has no credit left.
+    Credit,
 }
 
 /// What a refusal says of the day, as numbers.
@@ -85,6 +89,20 @@ pub fn read(body: &str, retry_after: Option<Duration>) -> Option<Said> {
     let sentence = body[at..].split(". ").next().unwrap_or("");
     let wait = retry_after.filter(|d| !d.is_zero()).or_else(|| wait_in(body)).filter(|d| *d <= MOST_BELIEVED);
     Some(Said { counted, limit: number_after(sentence, "Limit "), used: number_after(sentence, "Used "), wait })
+}
+
+/// Whether a refusal says the account has no credit (not a busy minute, not a day).
+pub fn no_credit(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    // The code first; where a provider gives none, its words ("You exceeded your current quota,
+    // please check your plan and billing details"). A day or a minute named is not this.
+    ["insufficient_quota", "exceeded your current quota", "insufficient credit", "insufficient balance", "out of credit", "credit balance is too low"].iter().any(|k| lower.contains(k))
+        && read(body, None).is_none()
+}
+
+/// The words for an account that has no credit.
+pub fn no_credit_words(provider: &str) -> String {
+    format!("{} says this account has no credit left. Add credit there, or pick another model.", plain_name(provider))
 }
 
 /// A count as the person reads it, whole: 200,000.
@@ -163,6 +181,8 @@ struct Entry {
     /// When the refusal said the day frees up (`until`, but for a wait above an hour); none if it did not.
     frees: Option<Duration>,
     mark: u64,
+    /// When it was said: what was left grows from then.
+    at: Duration,
     counted: Counted,
     limit: Option<u64>,
     left: u64,
@@ -192,7 +212,7 @@ impl SaidDays {
         if days.len() >= MAX_KEPT && !days.contains_key(key) {
             return;
         }
-        days.insert(key.to_string(), Entry { until, frees, mark, counted: said.counted, limit: said.limit, left });
+        days.insert(key.to_string(), Entry { until, frees, mark, at: now, counted: said.counted, limit: said.limit, left });
     }
 
     /// The day remembered for `key` and this key's `mark`; a different key's is forgotten.
@@ -204,7 +224,10 @@ impl SaidDays {
             days.remove(key);
             return None;
         }
-        Some(Standing { counted: e.counted, limit: e.limit, left: e.left, resets_in: e.frees.map(|f| f.saturating_sub(now)), kept_for: e.until - now })
+        // What is left grows again as the allowance comes back (the limit over 24 hours), never past the limit.
+        let back = e.limit.filter(|_| e.counted == Counted::Tokens).map_or(0, |l| (u128::from(l) * now.saturating_sub(e.at).as_secs() as u128 / 86_400) as u64);
+        let left = e.limit.map_or(e.left, |l| e.left.saturating_add(back).min(l));
+        Some(Standing { counted: e.counted, limit: e.limit, left, resets_in: e.frees.map(|f| f.saturating_sub(now)), kept_for: e.until - now })
     }
 
     fn forget(&self, key: &str) {
@@ -235,10 +258,9 @@ impl Gateway {
     /// The spent day a refusal said for this account's model and key, for an account whose day is
     /// not published (one with a published day is known to the ledger).
     pub(crate) fn said_standing(&self, target: &Target) -> Option<Standing> {
-        if !self.accounts.daily(&target.account, &target.model).is_none() {
-            return None;
-        }
-        self.holds.said.standing(&Self::said_key(target), mark_of(target))
+        let st = self.holds.said.standing(&Self::said_key(target), mark_of(target))?;
+        // An account whose day is published is known to the ledger; only no credit is said of it.
+        (self.accounts.daily(&target.account, &target.model).is_none() || st.counted == Counted::Credit).then_some(st)
     }
 
     /// Whether the day said for `target` cannot take a call of `need` tokens.
@@ -248,7 +270,11 @@ impl Gateway {
 
     /// A refusal's words about the day, remembered when they name one. Numbers and times only.
     pub(crate) fn learn_said(&self, target: &Target, retry_after: Option<Duration>, text: &str) {
-        let Some(said) = read(text, retry_after) else { return };
+        let said = match read(text, retry_after) {
+            Some(said) => said,
+            None if no_credit(text) => Said { counted: Counted::Credit, limit: None, used: None, wait: None },
+            None => return,
+        };
         tracing::info!(account = %target.account, limit = ?said.limit, used = ?said.used, wait = ?said.wait, "the account said its day is spent");
         self.holds.said.remember(&Self::said_key(target), mark_of(target), &said);
     }
@@ -262,11 +288,14 @@ impl Gateway {
 
     /// The refusal for a call the said day cannot take.
     pub(crate) fn said_refusal(&self, target: &Target, st: &Standing) -> Refusal {
+        if st.counted == Counted::Credit {
+            return Refusal::new(429, NO_CREDIT, no_credit_words(&target.provider));
+        }
         Refusal::new(429, crate::day::DAY_SPENT, used_up(&target.provider, st.counted, st.limit, st.resets_in))
     }
 
-    /// The call is to a day said to be spent: another model of the account with room, else the
-    /// person's other models on the card, else the refusal, before a byte is sent on. A call that
+    /// The call is to a day said to be spent (or an account said to have no credit): the person's
+    /// other models on the card, else the refusal, before a byte is sent on. A call that
     /// needs no more than is left goes where it was going.
     pub(crate) fn said_gate(&self, grant: &Grant, target: &Target, body: &Value, call: &mut Call) -> Result<Option<(String, Target)>, Refusal> {
         let Some(st) = self.said_standing(target) else { return Ok(None) };
@@ -274,10 +303,8 @@ impl Gateway {
         if st.takes(need) {
             return Ok(None);
         }
-        let mark = call.asked.clone();
-        if let Some(moved) = self.model_with_room(grant, target, need, body, mark.as_deref(), true) {
-            return Ok(Some(moved));
-        }
+        // Never by itself to another model of a key the person typed in: it may cost more. Those
+        // go on the card with the others, and are taken at the press ([`Gateway::spent_options`]).
         let today = Today { resets_in: st.resets_in.unwrap_or(st.kept_for), ..Today::default() };
         self.move_on(grant, target, need, body, call, &Daily::default(), &today)
             .map(Some)

@@ -160,7 +160,7 @@ fn private_also_releases_a_pending_quota_card() {
         let _scope = gw.register_call(&server).unwrap();
         gw.holds.cards.ask(crate::cards::Card {
             id: 0, harness: "pi".into(), provider: "local".into(), from_local: true,
-            resets_in: Duration::from_secs(60), options: Vec::new(), need: 1,
+            resets_in: Duration::from_secs(60), why: Default::default(), named: true, options: Vec::new(), need: 1,
         })
     });
     let start = std::time::Instant::now();

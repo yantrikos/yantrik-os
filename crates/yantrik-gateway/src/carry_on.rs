@@ -205,19 +205,13 @@ impl Gateway {
         self.holds.day.settle(rid, Some(tokens));
     }
 
-    /// A 429 after the send, before any byte. When the day is spent: the options held for the
+    /// A 429 after the send, before any byte. When the day is spent (or a typed-in key's account has said so, or has no credit): the options held for the
     /// person's choice, or the automatic switch they asked for. Any other 429 (a minute's limit)
     /// is not "spent": a gateway with nobody to ask moves it as it always did, the desktop leaves
     /// it with the account, and the caller is told how long to wait.
     pub(crate) fn after_429(&self, grant: &Grant, target: &Target, pristine: &Value, call: &mut Call, cause: &Cause) -> Option<(String, Target, bool)> {
         let need = cause.need.unwrap_or_else(|| crate::day::needed(pristine));
         let mark = call.asked.clone();
-        if self.said_standing(target).is_some() {
-            // The account said its day is spent: another model of it with room, else the person's others.
-            if let Some((id, to)) = self.model_with_room(grant, target, need, pristine, mark.as_deref(), true) {
-                return Some((id, to, true));
-            }
-        }
         if !self.day_is_spent(target, cause.retry_after, "") {
             if self.accounts.asks_the_person() {
                 return None;

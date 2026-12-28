@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use yantrik_gateway::cards::{Card, Choice};
+use yantrik_gateway::cards::{Card, Choice, Why};
 use yantrik_gateway::spent::first_auto;
 
 /// The card's request id in the Lens, `quota-<card id>`: how an answer is told from a mind's.
@@ -34,9 +34,28 @@ fn clip(text: &str) -> String {
     text.chars().take(LABEL_CHARS).collect()
 }
 
-/// The sentence the card opens with.
+/// The sentence the card opens with: what happened to the account, as it happened.
 pub(crate) fn prompt(card: &Card) -> String {
-    format!("{}'s free use for today is spent. Continue this answer on:", card.provider.trim_end_matches(" (free)"))
+    let name = card.provider.split(" (").next().unwrap_or(&card.provider).trim();
+    match card.why {
+        Why::FreeDay => format!("{name}'s free use for today is spent. Continue this answer on:"),
+        Why::Day => format!("{name}'s allowance for today is used up. Continue this answer on:"),
+        Why::NoCredit => format!("{name} has no credit left. Continue this answer on:"),
+    }
+}
+
+/// What the card says of why the call is held, for the For you card.
+fn reason(card: &Card) -> &'static str {
+    match card.why {
+        Why::FreeDay => "Its free use for today ran out while it was answering. The answer is held for about two minutes and carries on where you choose.",
+        Why::Day => "Its allowance for today ran out while it was answering. The answer is held for about two minutes and carries on where you choose.",
+        Why::NoCredit => "Its account has no credit left. The answer is held for about two minutes and carries on where you choose.",
+    }
+}
+
+/// The wait button: with a clock time only when the account named a time, else "Not now".
+fn wait_label(card: &Card, resets_at: &str) -> String {
+    if card.named { clip(&format!("Wait until {resets_at}")) } else { "Not now".to_string() }
 }
 
 /// The buttons, in the order they are drawn, each with its label and what it does: the ranked
@@ -51,7 +70,7 @@ pub(crate) fn buttons(card: &Card, resets_at: &str) -> Vec<(String, Press)> {
             (clip(&format!("{} · {place}", o.provider)), Press::Switch { model: o.id.clone(), auto: false })
         })
         .collect();
-    out.push((clip(&format!("Wait until {resets_at}")), Press::Wait));
+    out.push((wait_label(card, resets_at), Press::Wait));
     if let Some(o) = first_auto(card.from_local, &card.options) {
         out.push((clip("Switch automatically from now on"), Press::Switch { model: o.id.clone(), auto: true }));
     }
@@ -104,7 +123,7 @@ pub(crate) fn for_you_cards(active: &str, lens_open: bool) -> Vec<crate::NoticeC
             id: format!("{PREFIX}{}", card.id).into(),
             title: format!("{name}'s answer is waiting on you").into(),
             body: prompt(&card).into(),
-            why: "Its free use for today ran out while it was answering. The answer is held for about two minutes and carries on where you choose.".into(),
+            why: reason(&card).into(),
             sender: name.into(),
             family: "Models".into(),
             action_label: model(0).into(),
@@ -182,6 +201,8 @@ mod tests {
             provider: "Groq (free)".into(),
             from_local,
             resets_in: Duration::from_secs(3_600),
+            why: Default::default(),
+            named: true,
             need: 1,
             options: vec![option("aig/m", "AIG", Kind::Own, true), option("ovh/m", "OVHcloud (free)", Kind::Free, false)],
         }
@@ -199,6 +220,34 @@ mod tests {
         for l in &labels {
             assert!(l.chars().count() <= LABEL_CHARS && !l.contains("http") && !l.contains("sk-") && !l.contains("429"), "{l}");
         }
+    }
+
+    #[test]
+    fn the_card_fits_what_happened_to_the_account() {
+        let mut c = card(false);
+        c.provider = "Groq".into();
+        c.why = Why::Day;
+        assert_eq!(prompt(&c), "Groq's allowance for today is used up. Continue this answer on:");
+        assert!(!prompt(&c).contains("free use"));
+        c.provider = "OpenAI".into();
+        c.why = Why::NoCredit;
+        assert_eq!(prompt(&c), "OpenAI has no credit left. Continue this answer on:");
+        assert!(reason(&c).contains("no credit left") && !reason(&c).contains("free use"));
+        c.why = Why::Day;
+        assert!(reason(&c).contains("allowance for today") && !reason(&c).contains("free use"));
+        c.why = Why::FreeDay;
+        assert!(reason(&c).contains("free use"));
+    }
+
+    #[test]
+    fn wait_until_is_offered_only_when_the_account_named_a_time() {
+        let mut c = card(false);
+        assert_eq!(buttons(&c, "7:00 pm").iter().find(|(_, p)| *p == Press::Wait).map(|(l, _)| l.as_str()), Some("Wait until 7:00 pm"));
+        c.named = false;
+        let b = buttons(&c, "7:00 pm");
+        assert_eq!(b.iter().find(|(_, p)| *p == Press::Wait).map(|(l, _)| l.as_str()), Some("Not now"));
+        assert_eq!(press_of(&c, "7:00 pm", "Not now"), Some(Press::Wait));
+        assert!(b.iter().all(|(l, _)| !l.contains("7:00")));
     }
 
     #[test]

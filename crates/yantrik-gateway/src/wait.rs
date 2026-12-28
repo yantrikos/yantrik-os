@@ -51,7 +51,9 @@ impl Gateway {
         let mut times = 0;
         // A call somebody asked that meets a 429 holds the account for the companion's own calls.
         let asked_call = call.asked.is_none();
-        while reply.status == 429 && times < MAX_WAITS {
+        // An account that has no credit is not a busy minute: nothing is waited for, held or sent again.
+        let credit = reply.status == 429 && self.said_standing(target).is_some_and(|s| s.counted == crate::said::Counted::Credit);
+        while reply.status == 429 && !credit && times < MAX_WAITS {
             if asked_call {
                 self.holds.hold(&target.account, reply.retry_after);
             }
@@ -81,10 +83,10 @@ impl Gateway {
                 self.hear_account(target, &reply, call);
             }
         }
-        if asked_call && reply.status == 429 {
+        if asked_call && reply.status == 429 && !credit {
             self.holds.hold(&target.account, reply.retry_after);
         }
-        if reply.status == 429 {
+        if reply.status == 429 && !credit {
             self.holds.refuse(&target.account, reply.retry_after);
         }
         if reply.status == 429 {

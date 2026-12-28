@@ -263,7 +263,7 @@ impl Gateway {
     /// the gateway, a day that does not end at our midnight). Numbers only are read from `text`.
     pub(crate) fn learn_from_refusal(&self, target: &Target, rid: u64, retry_after: Option<std::time::Duration>, text: &str) {
         let daily = self.accounts.daily(&target.account, &target.model);
-        if daily.is_none() {
+        if daily.is_none() || crate::said::no_credit(text) {
             return self.learn_said(target, retry_after, text);
         }
         let used = crate::budget::day_used(text);

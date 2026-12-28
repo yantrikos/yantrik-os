@@ -123,7 +123,7 @@ GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 # The two about size count only on a 413, the status the gateway gives them.
 FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
 # A spent day (#2095) and a busy minute: the gateway's own sentence too, on a 429.
-FOR_A_PERSON_ON_429 = ("day_spent", "upstream_429")
+FOR_A_PERSON_ON_429 = ("day_spent", "upstream_429", "no_credit")
 
 
 def _gateway_sentence(body: str, status: int) -> Optional[str]:

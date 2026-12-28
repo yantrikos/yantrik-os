@@ -144,7 +144,7 @@ fn only_a_model_the_card_offered_can_be_chosen_and_never_an_automatic_cross_priv
     assert_eq!(a.status, 200, "{}", a.body);
     // The card refuses what it did not offer, and an automatic switch onto or off this computer.
     let cards = crate::cards::Cards::holding(Duration::from_millis(300));
-    let card = crate::cards::Card { id: 0, harness: "pi".into(), provider: "Groq".into(), from_local: false, resets_in: Duration::ZERO, need: 1, options: vec![option("home/m", Kind::Own, true, None, 0), option("c/m", Kind::Free, false, Some(9), 1)] };
+    let card = crate::cards::Card { id: 0, harness: "pi".into(), provider: "Groq".into(), from_local: false, resets_in: Duration::ZERO, why: Default::default(), named: true, need: 1, options: vec![option("home/m", Kind::Own, true, None, 0), option("c/m", Kind::Free, false, Some(9), 1)] };
     std::thread::scope(|s| {
         s.spawn(|| assert_eq!(cards.ask(card.clone()), Some(Choice::Switch { model: "c/m".into(), auto: false })));
         let id = loop {
