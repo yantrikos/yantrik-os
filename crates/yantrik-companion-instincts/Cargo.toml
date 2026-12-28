@@ -10,3 +10,9 @@ yantrik-ipc-contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+# The weather reading goes through the one checked fetch (#2049).
+yantrik-public-fetch = { workspace = true }
+
+[dev-dependencies]
+# A test server on the loopback for the redirect test.
+yantrik-public-fetch = { workspace = true, features = ["test-support"] }

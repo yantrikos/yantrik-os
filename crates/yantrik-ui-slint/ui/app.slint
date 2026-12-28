@@ -27,6 +27,8 @@ export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale
 import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement, InstallClock, InstallReturn, InstallReturnRule } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
+import { SettingGuide, PlaceLayout, PlaceBox } from "components/setting_guide.slint";
+export { SettingGuide, PlaceLayout, PlaceBox }
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
 import { ProviderPresetData, ProviderPresetGroup } from "provider_presets.slint";
 import { DesktopScreen } from "desktop.slint";
@@ -237,10 +239,18 @@ export component App inherits Window {
     // card on screen. There is no control-surface action, tool argument or RPC method that can
     // set `vault-unlock-submit` going — it is a keystroke in the card below and nothing else,
     // which is the whole claim the feature makes. See design/vault-unlock-2026-09-21.md.
-    in property <VaultUnlockRequest> vault-unlock: { reason: "", error: "", first-time: false };
+    in property <VaultUnlockRequest> vault-unlock: { reason: "", error: "", first-time: false, person-asked: false, raise: 0, busy: false };
     /// The typed passphrase. Goes to `vault_unlock::adopt` and is not kept by anything on the way.
     callback vault-unlock-submit(string);
     callback vault-unlock-dismiss();
+    /// Counts up when the chat hands the cursor to the card.
+    property <int> vault-cursor-wanted: 0;
+    /// The cursor is in the card's field. The card cannot say so any more once it is gone.
+    property <bool> vault-cursor-here: false;
+    property <bool> vault-card-up: root.vault-unlock.reason != "";
+    changed vault-card-up => { if (!root.vault-card-up) { root.vault-cursor-here = false; } }
+    /// Counts up when the person put the card away and the chat may have the cursor again (wire/vault.rs).
+    in-out property <int> chat-cursor-asked: 0;
     /// The same three facts `describe shell` publishes under `vault`, for Settings > Privacy.
     in property <bool> vault-protected: false;
     in property <bool> vault-unlocked: false;
@@ -470,7 +480,7 @@ export component App inherits Window {
     /// DesktopScreen to here so `describe` can read the field and an agent can prefill it.
     in-out property <string> lens-input-text: "";
     in property <[LensResult]> lens-results: [];
-    in property <bool> lens-chat-mode: false;
+    in property <bool> lens-chat-mode: true;
     // Where words typed in the chat go, under the composer: "Yantrik Mind · deepseek-v4.1-flash ·
     // online, via Ollama Cloud". From runs_on (wire/runs_on_card.rs); "" when it is not known.
     in property <string> lens-destination: "";
@@ -854,6 +864,21 @@ export component App inherits Window {
     in property <[SettingsCategoryItem]> settings-categories;
     // Which Settings section is open, so anything can deep-link to one.
     in-out property <int> settings-category: 0;
+    out property <bool> guide-blocked: root.private-mode || root.approvals-waiting > 0
+        || root.pending-approvals.length > 0 || root.vault-unlock.reason != "" || root.toast-queue.length > 0
+        || root.settings-save-error || root.settings-provider-panel-open || root.settings-handoff-card-open
+        || root.mind-menu-open || root.minds-panel-open || root.taskbar-menu-open
+        || root.changes-open || root.today-open || root.quick-settings-open || root.power-menu-open
+        || root.clip-panel-open || root.cheat-sheet-open || root.battery-popover-open || root.network-open
+        || root.alt-tab-open || root.ai-quick-switcher-open || root.app-window-in-front
+        || root.mind-panel-peeking || (root.mind-panel-open && !root.mind-panel-docks)
+        || root.minimized || !SettingGuide.focused || SettingGuide.occluded;
+    property <bool> guide-page: root.current-screen == 7 && root.settings-category == 0;
+    changed guide-page => { if (!root.guide-page) { SettingGuide.measured-on-page = false; } }
+    out property <bool> guide-clear: root.guide-page && !root.guide-blocked;
+    changed guide-clear => { if (!root.guide-clear) { SettingGuide.invalidate(); } }
+    property <string> guide-revision: root.wallpaper-path + (root.settings-dark-mode ? "/dark/" : "/light/") + root.settings-accent-color;
+    changed guide-revision => { SettingGuide.invalidate(); }
     // The AI page's scroll geometry in logical px, written by the page and read by describe shell.
     in-out property <length> settings-ai-visible-height;
     in-out property <length> settings-ai-viewport-height;
@@ -1479,7 +1504,9 @@ export component App inherits Window {
     callback fr-look-nearby();
     in property <string> fr-connect-status: "";
     in property <string> fr-connect-words: "";
+    in property <string> fr-room-note: "";
     in property <[FirstRunModel]> fr-models: [];
+    in property <[FirstRunModel]> fr-more-models: [];
     in-out property <string> fr-chosen-model: "";
     in property <string> fr-chosen-key-placeholder: "";
     in property <bool> fr-chosen-browser-sign-in: false;
@@ -1512,6 +1539,7 @@ export component App inherits Window {
     callback fr-text-scale-changed(float);
     callback fr-read-aloud(string);
     callback fr-choose-provider(string);
+    callback fr-cancel-connect();
     callback fr-sign-in-browser(string);
     callback fr-show-key-help(string);
     callback fr-submit-key(string, string);
@@ -1715,7 +1743,9 @@ export component App inherits Window {
             look-nearby => { root.fr-look-nearby(); }
             connect-status: root.fr-connect-status;
             connect-words: root.fr-connect-words;
+            room-note: root.fr-room-note;
             models: root.fr-models;
+            more-models: root.fr-more-models;
             chosen-model <=> root.fr-chosen-model;
             chosen-key-placeholder: root.fr-chosen-key-placeholder;
             chosen-browser-sign-in: root.fr-chosen-browser-sign-in;
@@ -1733,6 +1763,7 @@ export component App inherits Window {
             text-scale-changed(f) => { root.fr-text-scale-changed(f); }
             read-aloud(t) => { root.fr-read-aloud(t); }
             choose-provider(id) => { root.fr-choose-provider(id); }
+            cancel-connect => { root.fr-cancel-connect(); }
             sign-in-browser(id) => { root.fr-sign-in-browser(id); }
             show-key-help(id) => { root.fr-show-key-help(id); }
             submit-key(id, key) => { root.fr-submit-key(id, key); }
@@ -1933,6 +1964,10 @@ export component App inherits Window {
             lens-input-text <=> root.lens-input-text;
             lens-results: root.lens-results;
             lens-chat-mode: root.lens-chat-mode;
+            password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
+            password-typing: root.vault-card-up && root.vault-cursor-here;
+            password-wanted => { root.vault-cursor-wanted += 1; }
+            chat-cursor-asked: root.chat-cursor-asked;
             lens-destination: root.lens-destination;
             lens-suggestions: root.lens-suggestions;
             lens-recents: root.lens-recents;
@@ -2054,7 +2089,6 @@ export component App inherits Window {
                 root.navigate(screen);
             }
             lens-query(text) => { root.lens-query(text); }
-            lens-submit(text) => { root.lens-submit(text); }
             lens-result-selected(id) => { root.lens-result-selected(id); }
             open-lens => { root.open-lens(); }
             minds-peek-opened => { root.ordinary-overlay-opened("minds-peek"); }
@@ -3766,6 +3800,8 @@ export component App inherits Window {
 
                     VaultUnlockCard {
                         data: root.vault-unlock;
+                        wanted-back: root.vault-cursor-wanted;
+                        cursor-moved(here) => { root.vault-cursor-here = here; }
                         submit(pass) => { root.vault-unlock-submit(pass); }
                         dismiss => { root.vault-unlock-dismiss(); }
                     }

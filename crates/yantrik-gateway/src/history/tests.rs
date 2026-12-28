@@ -272,7 +272,7 @@ fn an_oversize_answer_passes_through_but_grants_no_ownership() {
     let mut reply = writer().observe(Reply {
         status: 200,
         content_type: "application/json".into(),
-        retry_after: None,
+        retry_after: None, observed: Default::default(),
         body: Box::new(Cursor::new(input.clone())),
     });
     let mut output = String::new();
@@ -308,7 +308,7 @@ fn byte_splits_choices_errors_and_unfinished_streams() {
         let mut reply = writer().observe(Reply {
             status,
             content_type: "text/event-stream".into(),
-            retry_after: None,
+            retry_after: None, observed: Default::default(),
             body: Box::new(Cursor::new(input.clone())),
         });
         let mut byte = [0];

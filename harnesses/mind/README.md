@@ -63,6 +63,8 @@ still owes (it alone can deliver those; the choice is made again at each start).
   engine takes (`POST /provider`, which writes `YM_GATEWAY_URL`, `YM_GATEWAY_KEY` and
   `YM_PRIMARY_BRAIN=yantrik-gateway:picked` in the Mind's settings). The front reads those lines
   each turn and nothing else, and only from a loopback gateway.
+- **Tools**: the bridge in few words (`YOS_MCP_BRIEF`), and of those only the everyday ones at first. The browser's, other minds',
+  the workshop's and three rare ones join the list when a chat needs them (`lean.py`, #2058); `test_mind_lean.py` holds the size.
 - **Memory**: the engine's, at `127.0.0.1:7440/mcp`, as `memory_remember`, `memory_recall`,
   `memory_beliefs`, `memory_explain`, `memory_forget`, with the per-turn `mem-` credential the
   desktop issues with the turn. Never the machine token. With no credential, or no answer in 2 s,

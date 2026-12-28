@@ -10,6 +10,7 @@
 
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
 use yantrik_companion_core::background_research;
+use yantrik_public_fetch::Options;
 use yantrik_ipc_contracts::location_consent;
 use yantrik_companion_core::weather_places;
 
@@ -148,32 +149,39 @@ impl Tool for GetWeatherTool {
             }
         };
 
-        match std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", "10", &url])
-            .env("LANG", "en_US.UTF-8")
-            .output()
-        {
-            Ok(o) if o.status.success() => {
-                let text = String::from_utf8_lossy(&o.stdout);
-                if text.trim().is_empty() {
-                    "Could not fetch weather data.".to_string()
-                } else if text.len() > 3000 {
-                    format!("{}", &text[..text.floor_char_boundary(3000)])
-                } else {
-                    text.to_string()
-                }
-            }
-            Ok(o) => {
-                let err = String::from_utf8_lossy(&o.stderr);
-                format!("Weather fetch failed: {}", err.trim())
-            }
-            Err(e) => format!("Error (curl not available?): {e}"),
+        match fetch_wttr(&url, &Options::new(std::time::Duration::from_secs(10), yantrik_public_fetch::PAGE_REDIRECTS)) {
+            Ok(text) if text.trim().is_empty() => "Could not fetch weather data.".to_string(),
+            Ok(text) if text.len() > 3000 => text[..text.floor_char_boundary(3000)].to_string(),
+            Ok(text) => text,
+            Err(e) => format!("Weather fetch failed: {e}"),
         }
+    }
+}
+
+/// What wttr.in says at `url`. It answers plain text to a client that says it is curl; the host is
+/// fixed but its redirects are not, so they go through the checked fetch.
+fn fetch_wttr(url: &str, options: &Options) -> Result<String, String> {
+    match yantrik_public_fetch::text_with_status(url, options, &[("User-Agent", "curl/8.5.0")], 64 * 1024)? {
+        (status, text) if (200..300).contains(&status) => Ok(text),
+        (status, _) => Err(format!("HTTP {status}")),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use yantrik_public_fetch::testing::{html, local, Reply, Server};
+
+    #[test]
+    fn a_redirect_from_wttr_to_this_machine_is_refused_and_not_followed() {
+        let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+        let front = Server::listed(vec![("/away", Reply::Redirect(secret.url("/history"))), ("/ok", html("Oslo: clear"))]);
+        assert_eq!(super::fetch_wttr(&front.url("/ok"), &local(5)).unwrap(), "Oslo: clear");
+        let refused = super::fetch_wttr(&front.url("/away"), &local(5)).unwrap_err();
+        assert!(refused.contains("on this machine or a private network"), "{refused}");
+        assert!(secret.requests().is_empty());
+        assert_eq!(super::fetch_wttr(&front.url("/nowhere"), &local(0)).unwrap_err(), "HTTP 404");
+    }
+
     /// The tool asks the switch through the noting door, so the first yes in a run is logged
     /// whoever wrote the file; no other `allowed()` call is left in the tool's own path.
     #[test]

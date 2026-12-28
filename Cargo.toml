@@ -62,6 +62,10 @@ members = [
     "crates/yantrik-address-place",
     "crates/yantrik-egress",
     "crates/yantrik-web-search",
+    # The one checked way to fetch an address for somebody else: companion, Studio, Downloads (#2049).
+    "crates/yantrik-public-fetch",
+    # The one list of invisible characters, for the shell, the companion's tools and the page reader (#2049).
+    "crates/yantrik-invisible",
     # The local model gateway: every mind's models through one loopback endpoint, keys kept by the OS (#673).
     "crates/yantrik-gateway",
     # The folder watch and the move decisions shared by yDoc and the Text Editor, so a file
@@ -182,6 +186,8 @@ regex = "1"
 # NFKD and combining marks, for telling a lookalike of the desktop's name from a name of its own
 # (notifications-service, #614).
 unicode-normalization = "0.1"
+# Which alphabet a letter is of, for the words of a web search (#2049).
+unicode-script = "0.5"
 html2text = "0.12"
 mailparse = "0.15"
 base64 = "0.22"
@@ -232,6 +238,8 @@ yantrik-image-core = { path = "crates/yantrik-image-core" }
 yantrik-photos = { path = "crates/yantrik-photos" }
 yantrik-ocr-client = { path = "crates/yantrik-ocr-client" }
 yantrik-email-text = { path = "crates/yantrik-email-text" }
+yantrik-public-fetch = { path = "crates/yantrik-public-fetch" }
+yantrik-invisible = { path = "crates/yantrik-invisible" }
 yantrik-shell-core = { path = "crates/yantrik-shell-core" }
 yantrik-ui-kit = { path = "crates/yantrik-ui-kit" }
 yantrik-ipc-transport = { path = "crates/yantrik-ipc-transport" }

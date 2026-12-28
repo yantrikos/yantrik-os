@@ -8,12 +8,20 @@
 # instance name (systemd's `N-PID-UID`, the asker's SO_PEERCRED) as its argument. The shell
 # asks when it starts; the answer is one line:
 #
-#   typed <user>   the asker is <user>; the root was opened in this boot (same boot_id) by its
+#   typed <user>   the asker is <user> and is the desktop's own shell (see below); the root was opened in this boot (same boot_id) by its
 #                  keyscript, asking a person (local-bottom's marker), less than WINDOW seconds
 #                  ago; <user>'s password is still the one enrolled at install; and the disk's
 #                  LUKS header still has exactly the one keyslot enrolled with it and no token,
 #                  so the only secret that opens the disk is still that password
 #   no             anything else: the shell starts locked, as it always has
+#
+# The desktop's own shell: the asker's process (the PID in the instance name) is in the cgroup
+# `yantrik-session.service`'s main process (yantrik-session) is in, and its executable is
+# SHELL_EXE. The unit's own cgroup is not assumed: with PAMName= logind may put the session in a
+# scope, so the cgroup is read from the main process as /proc shows it, wherever systemd put it.
+# Any other program of the account, in the session or outside it, is answered `no` and leaves the
+# marker alone, as another account does: it could ask before the shell and use the answer up.
+# When the main process, either cgroup or the executable cannot be read, the answer is `no`.
 #
 # The marker is taken by a rename, which only one asker can win, and deleted before the answer:
 # whoever asks first gets it, and every later question in this boot is `no`. An asker that is
@@ -32,6 +40,10 @@ PASSWD="${YANTRIK_UNLOCK_PASSWD:-/etc/passwd}"
 UPTIME="${YANTRIK_UNLOCK_UPTIME:-/proc/uptime}"
 BOOT_ID="${YANTRIK_UNLOCK_BOOT_ID:-/proc/sys/kernel/random/boot_id}"
 ROOT_UID="${YANTRIK_UNLOCK_ROOT_UID:-0}"
+PROC="${YANTRIK_UNLOCK_PROC:-/proc}"
+SYSTEMCTL="${YANTRIK_UNLOCK_SYSTEMCTL:-systemctl}"
+SESSION_UNIT=yantrik-session.service
+SHELL_EXE=/opt/yantrik/bin/yantrik-ui
 NAME=yantrik-root
 WINDOW=300
 
@@ -39,6 +51,21 @@ no() { echo no; exit 0; }
 
 owned_private() { # path mode
     [ ! -L "$1" ] && [ "$(stat -c '%u %a' "$1" 2>/dev/null)" = "$ROOT_UID $2" ]
+}
+
+# The cgroup a process is in (cgroup v2: the one `0::` line), or nothing.
+cgroup_of() { # pid
+    sed -n 's/^0:://p' "$PROC/$1/cgroup" 2>/dev/null | head -n1
+}
+
+# Whether the process is the desktop's shell: in the session unit's main process's cgroup, which
+# is not the root's, and running SHELL_EXE.
+is_session_shell() { # pid
+    main="$("$SYSTEMCTL" show -p MainPID --value "$SESSION_UNIT" 2>/dev/null)"
+    case "$main" in ''|0|*[!0-9]*) return 1 ;; esac
+    want_cg="$(cgroup_of "$main")"
+    case "$want_cg" in ''|/) return 1 ;; esac
+    [ "$(cgroup_of "$1")" = "$want_cg" ] && [ "$(readlink "$PROC/$1/exe" 2>/dev/null)" = "$SHELL_EXE" ]
 }
 
 uptime_now() {
@@ -81,6 +108,10 @@ case "$peer" in *-*-*) peer="${peer##*-}" ;; *) peer="" ;; esac
 case "$uid" in ''|*[!0-9]*) no ;; esac
 case "$peer" in ''|*[!0-9]*) no ;; esac
 [ "$peer" = "$uid" ] || no
+# The process, after it a `_` and its pidfd's number from systemd 258 on (`N-COOKIE-PID_PIDFDID-UID`).
+pid="${1:-}"; pid="${pid%-*}"; pid="${pid##*-}"; pid="${pid%%_*}"
+case "$pid" in ''|*[!0-9]*) no ;; esac
+is_session_shell "$pid" || no
 
 [ -d "$RUN_DIR" ] && owned_private "$RUN_DIR" 700 || no
 taken="$RUN_DIR/typed.taken.$$"

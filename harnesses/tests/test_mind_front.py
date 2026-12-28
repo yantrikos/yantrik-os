@@ -213,10 +213,14 @@ class DesktopTools:
 
     def as_openai_tools(self):
         return [{"type": "function", "function": {"name": "os_apps", "description": "what is open",
+                                                  "parameters": {"type": "object", "properties": {}}}},
+                {"type": "function", "function": {"name": "os_describe", "description": "actions",
                                                   "parameters": {"type": "object", "properties": {}}}}]
 
     def call(self, name, arguments, timeout=None):
         self.calls.append((name, arguments))
+        if name == "os_describe":
+            return ("  act: open_app(name)  [standard, settles later]", False)
         return ("open: notes, calendar", False)
 
     def close(self):
@@ -394,6 +398,44 @@ class Model(Rig):
 
 
 class Memory_(Rig):
+    def test_first_run_checks_the_connections_of_this_turn_only(self):
+        for context, credential, expected in [
+            ("first-run-check", CREDENTIAL, ["Memory offered to save a note", "Desktop described open_app"]),
+            ("first-run-check", "", ["Desktop described open_app"]),
+            (None, CREDENTIAL, []),
+        ]:
+            with self.subTest(context=context, granted=bool(credential)):
+                turn, recorder = self.turn(context=context, credential=credential, conversation="c-probe")
+                self.front().answer(turn)
+                self.assertEqual([e["text"] for e in recorder.events if e["kind"] == "status"], expected)
+                self.assertEqual(self.desktop.calls, [("os_describe", {"app": "shell", "actions": "open_app"})] if context else [])
+                if context:
+                    self.assertFalse(self.provider.requests[-1].get("tools"))
+                    self.assertNotIn("act: open_app(", str(self.provider.requests[-1]))
+                self.assertEqual(said(recorder), "ok")
+
+    def test_a_listed_desktop_tool_is_not_a_live_desktop(self):
+        from unittest.mock import Mock
+        for result in [("  act: open_app(name)", True), ("Open now: (nothing)", False),
+                       ("REFUSED — not done. Open it first with os_act, action open_app", False),
+                       ("REFUSED\n  act: open_app(name)", False), ("", False)]:
+            desktop = DesktopTools()
+            desktop.call = Mock(side_effect=[result])
+            turn, recorder = self.turn(context="first-run-check", credential="", conversation="c-offline")
+            self.front(tools=desktop).answer(turn)
+            desktop.call.assert_called_once_with("os_describe", {"app": "shell", "actions": "open_app"}, 5.0)
+            self.assertFalse([e for e in recorder.events if e["kind"] == "status"])
+            self.assertEqual(said(recorder), "ok")
+
+    def test_a_busy_desktop_is_not_a_disconnected_mind(self):
+        from unittest.mock import Mock
+        for result in [TimeoutError(), RuntimeError("tools/call did not answer within 5s"), ("timed out", True)]:
+            desktop = DesktopTools()
+            desktop.call = Mock(side_effect=[result])
+            turn, recorder = self.turn(context="first-run-check", credential="", conversation="c-busy")
+            self.front(tools=desktop).answer(turn)
+            self.assertEqual([e["text"] for e in recorder.events if e["kind"] == "status"], ["Desktop timed out"])
+
     def memory_turn(self, mind, script):
         self.provider.script = script
         turn, recorder = self.turn("what is my locker code?")
@@ -402,8 +444,11 @@ class Memory_(Rig):
 
     def test_memory_is_offered_as_memory_tools_and_only_the_five(self):
         mind = self.front()
-        mind.answer(self.turn()[0])
-        names = self.tool_names(self.provider.requests[0])
+        mind.answer(self.turn("hi")[0])
+        self.assertEqual(sorted(n for n in self.tool_names(self.provider.requests[0]) if n.startswith("memory_")),
+                         ["memory_forget", "memory_recall", "memory_remember"], "the two about where it came from wait (lean.py)")
+        mind.answer(self.turn("how do you know that?")[0])
+        names = self.tool_names(self.provider.requests[1])
         self.assertEqual(sorted(n for n in names if n.startswith("memory_")),
                          ["memory_beliefs", "memory_explain", "memory_forget", "memory_recall", "memory_remember"])
         self.assertIn("os_apps", names)

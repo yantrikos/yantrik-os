@@ -1,0 +1,18 @@
+[package]
+name = "yantrik-public-fetch"
+version = "0.1.0"
+edition = "2021"
+description = "The one checked way to get something from an address on the internet for somebody else"
+
+[dependencies]
+encoding_rs = "0.8"
+ureq = { workspace = true }
+url = { workspace = true }
+# Where an IP leads: the same answer the egress proxy gives.
+yantrik-address-place = { path = "../yantrik-address-place" }
+# What cannot be seen in an address.
+yantrik-invisible = { workspace = true }
+
+[features]
+# A test server on the loopback (`testing`), for the tests of those who fetch through this crate.
+test-support = []

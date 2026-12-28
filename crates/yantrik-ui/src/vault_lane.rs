@@ -162,11 +162,39 @@ fn serve(path: &str, rx: &Receiver<Request>) {
     }
 }
 
+/// A vault operation, never behind a locked screen: the lock shuts the vault and sets its flag, and
+/// an opening that was already on its way (an Argon2id derivation takes a second) must not undo
+/// that. The flag is looked at when the opening begins and again when it is done: a screen that is
+/// locked then has the vault shut again at once. The flag is set before the lock shuts the key, so a
+/// lock that this misses on the second look is still to shut it. A lock that an unlock has undone
+/// meanwhile is not seen here, and need not be: the person has just typed their password.
+fn run_vault(conn: &Connection, op: vault_unlock::Op) -> vault_unlock::Reply {
+    run_vault_while(conn, op, &vault_unlock::screen_locked)
+}
+
+/// What a caller is told when the screen is, or was meanwhile, locked.
+const LOCKED_SCREEN: &str = "the screen is locked; the vault opens when it is unlocked";
+
+fn run_vault_while(conn: &Connection, op: vault_unlock::Op, locked: &dyn Fn() -> bool) -> vault_unlock::Reply {
+    let opens = !matches!(op, vault_unlock::Op::Read);
+    if opens && locked() {
+        return failed(conn, LOCKED_SCREEN);
+    }
+    let reply = run_vault_unlocked(conn, op);
+    if opens && locked() {
+        yantrikdb_core::vault::lock();
+        if reply.outcome.as_ref().is_some_and(Outcome::opened) {
+            return failed(conn, LOCKED_SCREEN);
+        }
+    }
+    reply
+}
+
 /// A vault operation. Those that write (protecting, re-wrapping) run in one `BEGIN IMMEDIATE`
 /// transaction: the engine makes five separate writes, and a busy time-out between them left a
 /// clear key beside a vault that said it was protected. All of them land, or none do and the vault
 /// is shut again. Opening an already protected vault writes nothing and needs no transaction.
-fn run_vault(conn: &Connection, op: vault_unlock::Op) -> vault_unlock::Reply {
+fn run_vault_unlocked(conn: &Connection, op: vault_unlock::Op) -> vault_unlock::Reply {
     let writes = match &op {
         vault_unlock::Op::Adopt(_) => !yantrikdb_core::vault::is_protected(conn),
         vault_unlock::Op::Rewrap { .. } => true,

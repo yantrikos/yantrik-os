@@ -97,6 +97,30 @@ actions, so what counts as a private read is as narrow as the data and no narrow
   the browser (its describe holds the page's title, host and tabs).
 - **Reading back an app a mind just changed is a read of its real state**, so it is private if the
   app is.
+- **An act that went through marks the conversation, unless its action is on the bridge's `LEAVES_NO_MARK` (#2056).** The mark is
+  `<app>.<action>`, set after a call that answered (one that failed saw nothing), for every action of every app and for every
+  browser tool, `web_read` and `web_text` among them: an app answers with its own text, and a read that left nothing let the next
+  command, hand-off or address go by a session's Allow. The rule names what is safe and never what is private, so an action
+  added later, or one nobody has read the answer of, marks. The list holds the few that do not, each with its reason in the
+  source: what the mind itself gave or set (`notes.new_note`, the volume and the other settings, opening or moving a window,
+  making or renaming a file or folder it named), the approval machinery's own answers, and `shell.files_list` and
+  `shell.files_find` (names only; `files_look` marks). Their answers say that the act was done and nothing else the app says:
+  the `state:` and `(more state: ...)` lines and the summary line are dropped (`answer_of`), because an app's state and its
+  summary can hold the titles and words of other things (a song, a folder, a running command). A field of the result that holds
+  such words goes too (`ANSWER_LEAVES_OUT`: `app.state` of `open_app`, the file of `music.pause`, a notice). The acts that name
+  a window (`close_window`, `focus_window`, `minimise_window`, `maximise_window`, `show_desktop`) are not on the list: their
+  answers hold window titles.
+- **A refusal that comes from an app marks as an act that went through does**, since the app's own no can carry its words (the
+  calendar's "nothing called X on that day; the day holds: ..."). A refusal of the desktop (a card said no, a mode, a grade, a
+  grant) or of the bridge, and the surface's check before any handler, marks nothing. `GRANT:` and `REACH:` count only at the
+  start of the refusal, after `yos: ` and `<app>.app.act refused: `, and `no socket for` only in an error that is not an app's
+  refusal: an event titled "REACH: 5k run" is still the calendar's.
+- **A page read marks (`browser.*`), and does not refuse typing and clicking in a page.** The mark counts for commands,
+  hand-offs, addresses, sends and a calendar correction; the card for typing or clicking in a page stays, with one more line,
+  "A page was read in this conversation." Any other private mark still refuses them. `yos-mcp-selftest-marks.py` holds every entry to an action some app's source declares, and every other
+  action of those tables to the mark. Which mark follows what is unchanged: the screen reads, `files_look`, a command's output,
+  another agent's session and a hand-off that waited keep the marks they had. Hermes, Pi, DeepSeek, OpenClaw and Mind reach the
+  desktop only through this bridge; `yos` run in a mind's own terminal is a command, whose output marks.
 - **A tainted `web_go` is an access decision, not a dead end.** It raises the person's card, showing
   the exact, whole address (the shell draws it whole or does not ask), asked whatever the mode, with
   no "allow for this session". The address on the card is the form the browser will send, made by
@@ -463,6 +487,7 @@ content, and a content action a paired action takes back stays `standard` (`add_
 | --- | --- | --- | --- |
 | shell | `read_message`, `open_lens`, `close_lens`, `show_desktop` | safe | reads and showings; nothing written. `close_lens` puts the Lens and its chat panel away as Escape does, keeping the conversation and any draft; `describe shell` › `lens.close_with` names it while the Lens is open |
 | shell | `open_app`, `start_service`, `refresh_apps`, `send_message` | standard | launch, start, rescan, say a line to the desktop — undone by closing or stopping, nothing stored |
+| shell | `show_where` | safe | With no arguments, list known Settings places. With `words`, return `matched`, `ambiguous`, `no_place_yet` or `no_match`. A missing match does not establish that a setting is absent. With a published `id`, ring only a visible control in the active window for up to eight seconds. No clicks, scrolling or navigation. Only the person’s own question can lead them to the page. While Settings is open, `settings.guide` lists the places and their visibility. Coordinates stay in Settings. After one successful pointer request, another needs fresh input from the person. |
 | shell | `show_screen`, `show_app`, `focus_window`, `close_window`, `minimise_window`, `maximise_window` | standard | moving and placing windows; the state they change dies with the session |
 | shell | `pin_app` | sensitive | **regraded (#48)**: writes the START pin list into the shell's settings, and it is still pinned after a restart |
 | shell | `use_harness` | sensitive | **regraded (#48)**: writes the preferred mind into the shell's settings — a choice about who answers from now on, across restarts |

@@ -195,13 +195,21 @@ pub fn take(
         picked_window: false,
         mind_asked: mind_is_asking(ui_weak, question_open, text),
     };
-    if !lane::may_ask(&source, text) {
+    // A local "where" question is not a reply to the Mind's last sentence.
+    // Keep every other gate, including the waiting run (Enter::Answer)
+    // and an open question card. Never relax them for an ordinary command.
+    let ordinary = lane::may_ask(&source, text);
+    if !ordinary && !can_ask_where(source, text, question_open, crate::wire::lens_queue::Composer::active().asking.is_some()) {
         return false;
     }
     // What the lane reads: the typed words as they are, or a sure press-to-talk transcript in the typed shape.
     // The person's own words stay as they were said, for the conversation.
     let Some(read_as) = lane::reads(origin, text) else { return false };
-    if !lane::could_be(&read_as, Local::now().naive_local()) {
+    if let Some(line) = crate::setting_places::take(ui_weak, &read_as) {
+        show_setting(ui_weak, text, line, origin);
+        return true;
+    }
+    if !ordinary || !lane::could_be(&read_as, Local::now().naive_local()) {
         return false;
     }
     // The same words while they are being done: done once. Nothing else is started for them.
@@ -353,6 +361,21 @@ fn aloud(said: &heard::Said<'_>) {
     }
     if let Some(words) = heard::aloud(said, screen) {
         crate::wire::onboarding::speak(words);
+    }
+}
+
+fn can_ask_where(source: Source, text: &str, card: bool, waiting: bool) -> bool {
+    source.mind_asked && !card && !waiting && lane::may_ask(&Source { mind_asked: false, ..source }, text)
+}
+
+/// A local answer has no worker to append the question. Keep its original
+/// words for "Ask the Mind instead" and speak only the fixed instruction.
+fn show_setting(ui_weak: &slint::Weak<App>, text: &str, line: &'static str, origin: Origin) {
+    let _ = streaming::person_said(ui_weak, text);
+    let asked = a_mind_can_think().then(|| text.to_string());
+    show_line(ui_weak, line, Vec::new(), false, asked, None);
+    if matches!(origin, Origin::Pressed(_)) {
+        aloud(&heard::Said::Setting(line));
     }
 }
 
@@ -515,6 +538,7 @@ fn ask_the_mind(ui_weak: &slint::Weak<App>) {
 
 /// The "Undo" press on a line, and the presses on a line shown first.
 pub fn wire(ui: &App) {
+    crate::setting_places::wire(ui);
     let weak = ui.as_weak();
     ui.on_say_add(move || add(&weak, Press::Button));
     let weak = ui.as_weak();

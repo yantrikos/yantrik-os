@@ -204,6 +204,13 @@ fn close_vault_and_readers() {
     crate::capture::recorder::stop_soon(crate::capture::recorder::Why::Locked);
 }
 
+/// The same for a lock the sleep guard made; `held`: its client still holds the screen.
+fn close_for_the_guard(held: bool) {
+    crate::vault_unlock::on_guards_lock(held);
+    crate::capture::recorder::stop_soon(crate::capture::recorder::Why::Locked);
+    crate::capture::reader::forget();
+}
+
 fn guard_marker_path() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join(yantrik_ui_kit::lock_shared::GUARD_MARKER))
 }
@@ -255,8 +262,7 @@ fn guard_catch_up(stale: bool) -> bool {
     }
     let _ = std::fs::remove_file(&path);
     tracing::warn!(?step, stale, "The sleep guard locked this session while the shell could not run");
-    close_vault_and_readers();
-    crate::capture::reader::forget();
+    close_for_the_guard(step != CatchUp::VaultOnly);
     if step == CatchUp::VaultOnly {
         return true;
     }
@@ -323,8 +329,9 @@ pub fn start_sleep_watch(ui: &App) {
                     .map(|d| d.as_nanos())
             }),
             close_for_note: Box::new(|| {
-                close_vault_and_readers();
-                crate::capture::reader::forget();
+                use yantrik_ui_kit::lock_shared::GuardMark;
+                let mark = guard_marker_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| GuardMark::parse(&t));
+                close_for_the_guard(mark != Some(GuardMark::Unlocked));
             }),
             is_locked: Box::new(lock_confirmed),
         });

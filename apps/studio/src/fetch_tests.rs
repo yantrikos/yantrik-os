@@ -67,6 +67,6 @@ fn an_offered_url_is_fetched_only_over_https_from_the_internet() {
         assert!(!refused.is_empty(), "{offered}");
     }
     assert_eq!(watch.connections(), 0, "an address that is not the internet was connected to");
-    assert!(url_allowed("http://example.com/x.png").unwrap_err().contains("only https"));
-    assert!(url_allowed("https://example.com/x.png").is_ok());
+    let refused = fetch_offered("http://example.com/x.png").unwrap_err();
+    assert!(refused.contains("only https"), "{refused}");
 }

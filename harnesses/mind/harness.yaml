@@ -13,12 +13,10 @@ docs: README.md
 unit: yantrik-mind.service
 system: true
 
-# The first request the Mind sends: its rules plus its tool list (two thirds of it). Measured on a fresh install on
-# 27 December 2026: the gateway counted 8,909 for "add Dentist tomorrow at 15:00", and Groq's free tier, which takes 8,000 a
-# minute, answered 413 to the first thing a new person asked. So the default Mind does not take over on such an account, and
-# its row says why. Somebody's own pick is never moved or refused by this number (`harness_request::held_need`). A leaner
-# request is #2058.
-request_tokens: 9000
+# The first request the Mind sends: its rules and its everyday tools (lean.py), 3,000 to 3,700 tokens as Groq and a model at home counted it on
+# 27 December 2026, and some room for a longer question. The default Mind does not take over on an account that takes less, and its
+# row says why. Somebody's own pick is never moved or refused by this number (`harness_request::held_need`).
+request_tokens: 4000
 
 requires:
   - file: /opt/yantrik-mind/bin/yantrik-mind

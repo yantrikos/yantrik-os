@@ -1956,7 +1956,7 @@ with tempfile.TemporaryDirectory() as d:
     check("it is in neither the private reads nor the screen reads",
           "approvals_test_state" not in module.PRIVATE_READS
           and ("shell", "approvals_test_state") not in module.SCREEN_READS
-          and "shell" not in module.PRIVATE_ACT_SURFACES,
+          and ("shell", "approvals_test_state") in module.LEAVES_NO_MARK,
           (module.PRIVATE_READS, module.SCREEN_READS))
     # Any spelling yos reaches the shell by is the shell to the taint (security review, #257).
     for spelling in ("App Shell", " app_shell", "SHELL", "app-shell"):
@@ -2107,7 +2107,8 @@ with tempfile.TemporaryDirectory() as d:
     desktop_says(state, scope=third, begun="start", read=[])
     check("a new scope the person did not begin (a record lost to a restart) does not clear it",
           typed(module).startswith("REFUSED") and "os_describe" in typed(module))
-    check("and what this bridge read is carried into it", read(state)["lens"]["read"] == ["os_describe"],
+    # `send_message` asks the desktop something and answers with what it says: a read, so it marks (#2056).
+    check("and what this bridge read is carried into it", read(state)["lens"]["read"] == ["os_describe", "shell.send_message"],
           read(state)["lens"])
     for spelled in ("/new", "/reset", "new conversation"):
         handshake(module, "Hermes Agent", spelled)
@@ -2228,8 +2229,11 @@ with tempfile.TemporaryDirectory() as d:
           and "start a new conversation with + in the Lens" in text, text)
     desktop_says(state, scope=second, begun="person", read=[])
     check("and the person's + still clears it",
-          "already read private state" not in typed(module)
-          and "already read private state" not in went(module, "https://weather.example/"), module._SAW_PRIVATE)
+          "already read private state" not in typed(module), module._SAW_PRIVATE)
+    # What was typed into a page answers with the page's words, so it marks (#2056): another +, and the address.
+    desktop_says(state, scope=third, begun="person", read=[])
+    check("and again for an address", "already read private state" not in went(module, "https://weather.example/"),
+          module._SAW_PRIVATE)
     check("the bridge knows it is the Lens's, so its refusals point to +", follows_lens(module) is True)
 
     # A scope read from disk when the desktop starts is `begun: start` (security review of #817,
@@ -2961,9 +2965,12 @@ with tempfile.TemporaryDirectory() as d:
           and s["rules"][0]["app"] == "terminal#2", (text, s.get("requests"), s.get("rules")))
     text, is_error = act(module, "terminal#2", "run", {"command": "pwd"})
     s = read(state)
-    check("the second terminal#2 run runs with no new card",
-          not is_error and len(s.get("requests", [])) == 1 and s["acted"][-1]["args"].get("command") == "pwd"
-          and s["acted"][-1]["grant"] is None, (text, s.get("requests"), s.get("acted")))
+    # The first run marked the conversation (`terminal.run`, #2056), as a command's output does for a mind's own: a command
+    # from a conversation that has marks asks every time, a session rule or none.
+    check("the second terminal#2 run asks again, for the first one marked the conversation",
+          not is_error and len(s.get("requests", [])) == 2 and s["requests"][1].get("tainted") is True
+          and s["acted"][-1]["args"].get("command") == "pwd" and s["acted"][-1]["grant"] is not None,
+          (text, s.get("requests"), s.get("acted")))
     module, state = case(tmp, "token-window-gate", mode="ask", answer="granted", ceiling=None, token=TOKEN,
                          terminal_open=True, window_n=2, rules=[{"app": "terminal", "action": "run"}])
     text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
@@ -3497,10 +3504,15 @@ with tempfile.TemporaryDirectory() as d:
         module, state = case(tmp, "declared-clean-%s" % mode, mode=mode, machine_ceiling="dangerous",
                              ceiling=None, apps_text=apps, rules=[{"app": "downloads", "action": "add"},
                                                                   {"app": "reporter", "action": "report"}])
-        act(module, "downloads", "add", {"url": NEW})
         act(module, "reporter", "report", {"note": "x"})
+        asked = read(state).get("requests", [])
+        # An act that went through marks (#2056), so the second sink is asked of a conversation of its own.
+        module, state = case(tmp, "declared-clean-fetch-%s" % mode, mode=mode, machine_ceiling="dangerous",
+                             ceiling=None, apps_text=apps, rules=[{"app": "downloads", "action": "add"}])
+        act(module, "downloads", "add", {"url": NEW})
+        asked += read(state).get("requests", [])
         check("untainted, a declared sink is the mode's own answer, with no taint on the request (%s)" % mode,
-              not any("tainted" in r for r in read(state).get("requests", [])), read(state).get("requests"))
+              not any("tainted" in r for r in asked), asked)
     module, state = case(tmp, "declared-fetch-bypass_all-clean", mode="bypass_all", machine_ceiling="dangerous",
                          ceiling=None, apps_text=apps)
     act(module, "downloads", "add", {"url": NEW})
@@ -3957,8 +3969,8 @@ with tempfile.TemporaryDirectory() as d:
 
     # A Mind re-reading an app it just changed reads real state: private if the app is.
     module, state = case(tmp, "describe-readback", mode="auto", machine_ceiling="dangerous", ceiling=None)
-    act(module, "browser", "go", {"url": "https://news.example/today"})
-    check("changing the browser taints nothing by itself", not tainted(module))
+    act(module, "shell", "set_volume", {"level": 25})
+    check("setting the volume taints nothing by itself", not tainted(module))
     module.run_tool(module.BY_NAME["os_describe"], {"app": "browser"})
     check("reading it back is a private read: its describe holds the page, its title and its tabs",
           tainted(module) and refused_to_type(module))

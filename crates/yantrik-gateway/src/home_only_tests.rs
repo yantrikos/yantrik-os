@@ -75,7 +75,7 @@ impl Upstream for Upstairs {
         self.sent.lock().unwrap().push(base_url.to_string());
         let status = *self.status.lock().unwrap();
         let body = json!({"choices": [{"message": {"content": "hello"}}]}).to_string();
-        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, body: Box::new(Cursor::new(body.into_bytes())) })
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(body.into_bytes())) })
     }
 }
 
@@ -208,7 +208,7 @@ impl Upstream for Scripted {
         let mut steps = self.steps.lock().unwrap();
         let (status, text, wait) = if steps.len() > 1 { steps.remove(0) } else { steps[0].clone() };
         self.moved.store(true, Ordering::SeqCst);
-        Ok(Reply { status, content_type: "application/json".into(), retry_after: wait.map(Duration::from_secs), body: Box::new(Cursor::new(text.into_bytes())) })
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: wait.map(Duration::from_secs), observed: Default::default(), body: Box::new(Cursor::new(text.into_bytes())) })
     }
     fn wait(&self, _d: Duration) {}
 }

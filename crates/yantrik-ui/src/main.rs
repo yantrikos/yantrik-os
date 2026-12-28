@@ -48,8 +48,8 @@ mod agents;
 mod ambient;
 mod app_context;
 mod approvals;
-mod invisible;
-mod invisible_tables;
+// The one list of invisible characters lives in its own crate; the shell reads it as `crate::invisible`.
+use yantrik_invisible as invisible;
 mod approval_wording;
 mod approval_answer;
 mod audit_store;
@@ -182,6 +182,7 @@ mod fileops;
 // What minds this machine could have, before any of them is running.
 mod harness_catalogue;
 mod harness_request;
+mod held_question;
 mod harness_install;
 // Which mind answers for a person who has not chosen one: Yantrik Mind on a new machine, and what they have for everyone else.
 mod default_mind;
@@ -282,6 +283,7 @@ mod notice_desk;
 mod now_line;
 mod say_folders;
 mod say_lane;
+mod setting_places;
 mod question_desk;
 // The short "Sent by … · verified" line on a notification card.
 mod notification_sender;

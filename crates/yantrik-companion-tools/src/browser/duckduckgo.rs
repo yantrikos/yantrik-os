@@ -1,20 +1,19 @@
 //! DuckDuckGo as a keyless search backend: the `/html/` page, then Lite when that is challenged.
 //!
 //! DuckDuckGo answers a client it distrusts with HTTP 202 and a bot-check page. That is a failed
-//! search, not an empty one, and it is reported as an `Error:` so no caller reads it as "the web
-//! had nothing" (#1437).
+//! search, not an empty one, and it is an error so no caller reads it as "the web had nothing"
+//! (#1437). A search gives its results, not text (#2049).
 
 use std::time::Duration;
 
-const USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+use yantrik_public_fetch::{Options, USER_AGENT};
+use yantrik_web_search::client::Hit as Raw;
 
 const HTML_URL: &str = "https://html.duckduckgo.com/html/?q=";
 const LITE_URL: &str = "https://lite.duckduckgo.com/lite/?q=";
 
 /// What a search ends with when DuckDuckGo asks for a bot check on both pages.
-pub(super) const CHALLENGE_ERROR: &str =
-    "Error: DuckDuckGo asked for a bot check, so this search could not run.";
+pub(super) const CHALLENGE_ERROR: &str = "DuckDuckGo asked for a bot check, so this search could not run.";
 
 /// Percent-encode a query for a URL: spaces as `+`, every other byte outside the unreserved set as
 /// `%XX` of its UTF-8 encoding.
@@ -95,23 +94,16 @@ struct Page {
 }
 
 fn fetch(url: &str) -> Result<Page, String> {
-    let resp = match ureq::get(url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "text/html")
-        .set("Accept-Language", "en-US,en;q=0.5")
-        .timeout(Duration::from_secs(15))
-        .call()
-    {
-        Ok(r) => r,
-        // A 4xx/5xx still has a status and a body worth reading.
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(format!("Error: DuckDuckGo search failed: {e}")),
-    };
-    let status = resp.status();
-    let body = resp
-        .into_string()
-        .map_err(|e| format!("Error: Failed to read DuckDuckGo response: {e}"))?;
-    Ok(Page { status, body })
+    fetch_with(url, &Options::new(Duration::from_secs(15), yantrik_public_fetch::PAGE_REDIRECTS))
+}
+
+/// [`fetch`] through the checked fetch: DuckDuckGo's redirects are followed, each to a public address.
+fn fetch_with(url: &str, options: &Options) -> Result<Page, String> {
+    let headers = [("User-Agent", USER_AGENT), ("Accept", "text/html"), ("Accept-Language", "en-US,en;q=0.5")];
+    // A 4xx/5xx still has a status and a body worth reading.
+    yantrik_public_fetch::text_with_status(url, options, &headers, yantrik_public_fetch::PAGE_MOST_BYTES)
+        .map(|(status, body)| Page { status, body })
+        .map_err(|e| format!("DuckDuckGo search failed: {e}"))
 }
 
 /// Whether DuckDuckGo answered with its bot check instead of results.
@@ -222,17 +214,6 @@ pub(super) fn parse_lite_results(body: &str) -> Vec<Hit> {
     results
 }
 
-fn format_results(query: &str, results: &[Hit]) -> String {
-    if results.is_empty() {
-        return format!("No results found for: {query}");
-    }
-    let mut output = format!("Search results for: {query}\n\n");
-    for (i, (title, url, snippet)) in results.iter().enumerate() {
-        output.push_str(&format!("{}. {}\n   {}\n   {}\n\n", i + 1, title, url, snippet));
-    }
-    output
-}
-
 /// Whether a page is DuckDuckGo's answer at all: a 2xx that is not the bot check. A 403 or 429
 /// with no challenge text is a refusal too, never "no results".
 fn answered(status: u16, body: &str) -> bool {
@@ -244,28 +225,33 @@ fn refused(status: u16, body: &str) -> String {
     if is_challenge(status, body) {
         CHALLENGE_ERROR.to_string()
     } else {
-        format!("Error: DuckDuckGo answered HTTP {status}, so this search could not run.")
+        format!("DuckDuckGo answered HTTP {status}, so this search could not run.")
     }
 }
 
-/// The search with the two pages handed in, so a test can run it without the network.
-fn search_with(query: &str, get: impl Fn(&str) -> Result<(u16, String), String>) -> String {
+/// The search with the two pages handed in, so a test can run it without the network. No result is
+/// an empty list; a bot check or a refusal is an error.
+fn search_with(query: &str, get: impl Fn(&str) -> Result<(u16, String), String>) -> Result<Vec<Raw>, String> {
     let encoded = encode_query(query);
     match get(&format!("{HTML_URL}{encoded}")) {
-        Ok((status, body)) if answered(status, &body) => return format_results(query, &parse_html_results(&body)),
+        Ok((status, body)) if answered(status, &body) => return Ok(raw(parse_html_results(&body))),
         Ok(_) => {}
-        Err(e) => return e,
+        Err(e) => return Err(e),
     }
     tracing::info!("DuckDuckGo /html/ was challenged or refused, trying Lite");
     match get(&format!("{LITE_URL}{encoded}")) {
-        Ok((status, body)) if answered(status, &body) => format_results(query, &parse_lite_results(&body)),
-        Ok((status, body)) => refused(status, &body),
-        Err(e) => e,
+        Ok((status, body)) if answered(status, &body) => Ok(raw(parse_lite_results(&body))),
+        Ok((status, body)) => Err(refused(status, &body)),
+        Err(e) => Err(e),
     }
 }
 
+fn raw(hits: Vec<Hit>) -> Vec<Raw> {
+    hits.into_iter().map(|(title, url, snippet)| Raw { title, url, snippet }).collect()
+}
+
 /// Search DuckDuckGo over plain HTTP: no browser, no JS.
-pub(super) fn duckduckgo_html_search(query: &str) -> String {
+pub(super) fn duckduckgo_html_search(query: &str) -> Result<Vec<Raw>, String> {
     search_with(query, |url| fetch(url).map(|p| (p.status, p.body)))
 }
 

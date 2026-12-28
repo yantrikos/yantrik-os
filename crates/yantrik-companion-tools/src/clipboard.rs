@@ -4,7 +4,20 @@
 //! Tools: clipboard_history, clipboard_analyze, clipboard_fetch_url,
 //!        clipboard_transform, text_action
 
+use std::time::Duration;
+
+use yantrik_public_fetch::{Options, Page};
+
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
+
+/// How long the page behind a clipboard link may take, and the most of it that is read.
+const CLIPBOARD_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const CLIPBOARD_MOST_BYTES: u64 = 500_000;
+
+/// The page at `url`: `https` only, redirects checked, nothing on this machine or the home network.
+fn fetch_clipboard_page(url: &str, options: &Options) -> Result<Page, String> {
+    yantrik_public_fetch::page_with(url, options, CLIPBOARD_MOST_BYTES)
+}
 
 pub fn register(reg: &mut ToolRegistry) {
     reg.register(Box::new(ClipboardHistoryTool));
@@ -219,26 +232,12 @@ impl Tool for ClipboardFetchUrlTool {
         // Extract just the URL (first line, no trailing whitespace)
         let url = trimmed.lines().next().unwrap_or(trimmed).trim();
 
-        // Fetch with curl, timeout 10s, follow redirects, user-agent
-        let output = match std::process::Command::new("curl")
-            .args([
-                "-sL",
-                "--max-time", "10",
-                "--max-filesize", "500000",
-                "-A", "Mozilla/5.0 (compatible; YantrikOS/1.0)",
-                url,
-            ])
-            .output()
-        {
-            Ok(o) => o,
-            Err(e) => return format!("Failed to fetch URL: {}", e),
+        // A model can put the address on the clipboard first (`write_clipboard`), so it is fetched
+        // as any address a model names is: through the checked fetch.
+        let body = match fetch_clipboard_page(url, &Options::new(CLIPBOARD_FETCH_TIMEOUT, yantrik_public_fetch::PAGE_REDIRECTS)) {
+            Ok(page) => page.text,
+            Err(e) => return format!("Failed to fetch URL: {e}"),
         };
-
-        if !output.status.success() {
-            return format!("Failed to fetch URL (HTTP error or timeout)");
-        }
-
-        let body = String::from_utf8_lossy(&output.stdout);
         if body.is_empty() {
             return "Fetched empty response.".to_string();
         }
@@ -667,5 +666,26 @@ fn truncate(text: &str, max: usize) -> String {
             boundary -= 1;
         }
         format!("{}...", &text[..boundary])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yantrik_public_fetch::testing::{html, local, Reply, Server};
+
+    #[test]
+    fn a_link_on_the_clipboard_is_fetched_as_any_address_a_model_names() {
+        let secret = Server::unlisted(vec![("/history", html("SECRET"))]);
+        let front = Server::listed(vec![("/page", html("<title>T</title>hello")), ("/away", Reply::Redirect(secret.url("/history")))]);
+        assert_eq!(fetch_clipboard_page(&front.url("/page"), &local(5)).unwrap().text, "<title>T</title>hello");
+        let refused = fetch_clipboard_page(&front.url("/away"), &local(5)).unwrap_err();
+        assert!(refused.contains("on this machine or a private network"), "{refused}");
+        assert!(secret.requests().is_empty(), "the redirect was followed to the machine's own server");
+        // The two the old `curl -sL` took: `http`, and the machine itself.
+        let https_only = Options::new(Duration::from_secs(5), 5);
+        for url in ["http://example.com/", "https://localhost/", "https://192.168.1.1/", "https://[::1]/"] {
+            assert!(fetch_clipboard_page(url, &https_only).is_err(), "{url}");
+        }
     }
 }

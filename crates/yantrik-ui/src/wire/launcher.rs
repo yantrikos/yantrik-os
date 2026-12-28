@@ -27,8 +27,7 @@ thread_local! {
 }
 
 /// Send what was typed to the assistant: open the chat and send the words as a message, the
-/// composer's own path. Not `lens-submit`, which would launch an app whose name is in the words
-/// ("is chromium slow" must ask, not open Chromium).
+/// composer's own path: "is chromium slow" must ask, not open Chromium.
 pub fn wire_ask(ui: &App) {
     let weak = ui.as_weak();
     ui.global::<LauncherAsk>().on_ask(move |words| {
@@ -176,8 +175,7 @@ mod tests {
         assert!(!enter_goes_to_apps(None, None));
     }
 
-    /// Asking sends the words as a message and never as a launch: `lens-submit` tries
-    /// `apps::search` first, so "is chromium slow" would open Chromium.
+    /// Asking sends the words as a message and never as a launch.
     #[test]
     fn asking_sends_the_words_and_launches_nothing() {
         let src = include_str!("launcher.rs");

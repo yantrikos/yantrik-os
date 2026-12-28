@@ -36,7 +36,7 @@ impl Upstream for RefusesOneAtATime {
             (200, json!({"choices": [{"message": {"content": "391"}}], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}).to_string())
         };
         self.sent.lock().unwrap().push(v);
-        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, body: Box::new(Cursor::new(text.into_bytes())) })
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(text.into_bytes())) })
     }
 }
 
@@ -56,7 +56,7 @@ impl Upstream for RefusesTopP {
         } else {
             (200, json!({"choices": [{"message": {"content": "391"}}], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}).to_string())
         };
-        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, body: Box::new(Cursor::new(text.into_bytes())) })
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(text.into_bytes())) })
     }
 }
 

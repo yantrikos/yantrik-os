@@ -924,6 +924,12 @@ export struct VaultUnlockRequest {
     error: string,
     /// True when answering this will protect the vault for the first time rather than open it.
     first-time: bool,
+    /// The person's own question waits for it: the field has the keyboard at once. Never for a mind's wish.
+    person-asked: bool,
+    /// Another count: another card, or the person asked again while it is up.
+    raise: int,
+    /// A password is being tried.
+    busy: bool,
 }
 
 /// The only way a vault passphrase gets into this machine.
@@ -940,12 +946,34 @@ export component VaultUnlockCard inherits Rectangle {
     /// The typed passphrase, on its way to `vault_unlock::adopt` and nowhere else.
     callback submit(string);
     callback dismiss();
+    /// Whether the cursor is in the field, for whoever would take it (`IntentLens.password-typing`).
+    callback cursor-moved(bool);
+    property <bool> has-cursor: pass-input.has-focus;
+    changed has-cursor => { root.cursor-moved(self.has-cursor); }
 
     // Same reason as ApprovalCard: a plain Rectangle whose children are all behind `if` reports a
     // preferred height of zero, and the card then draws outside whatever box was sized from it.
     // One unconditional layout owns the height; everything conditional lives inside it.
     height: body.preferred-height;
     background: transparent;
+
+    // The person's question waits for this: the cursor is in the field, a tick after the card is made, because a field cannot take
+    // it before it has been laid out. The chat's box makes the same claim at the same moment and yields (`password-asked`): a
+    // password typed there would stand on the screen.
+    property <bool> focus-owed: root.data.person-asked;
+    Timer {
+        interval: 40ms;
+        running: root.focus-owed;
+        triggered => {
+            root.focus-owed = false;
+            pass-input.focus();
+        }
+    }
+    changed raise => { root.focus-owed = root.data.person-asked; }
+    property <int> raise: root.data.raise;
+    /// Counts up when the person opens the chat or presses its closed box: the cursor belongs here, not nowhere.
+    in property <int> wanted-back: 0;
+    changed wanted-back => { root.focus-owed = root.data.person-asked; }
 
     body := VerticalLayout {
 
@@ -978,7 +1006,7 @@ export component VaultUnlockCard inherits Rectangle {
                 }
                 Text {
                     text: root.data.first-time ? "Choose a passphrase for your vault"
-                        : "Your vault passphrase";
+                        : root.data.person-asked ? "Your keys are locked" : "Your vault passphrase";
                     color: Theme.text-primary;
                     font-size: Theme.fs-body-strong;
                     horizontal-stretch: 1;
@@ -1089,7 +1117,7 @@ export component VaultUnlockCard inherits Rectangle {
                         }
                     }
                     Text {
-                        text: root.data.first-time ? "Lock the vault" : "Unlock";
+                        text: root.data.busy ? "Opening\u{2026}" : root.data.first-time ? "Lock the vault" : "Unlock";
                         color: Theme.amber-light;
                         font-size: Theme.fs-body-strong;
                         horizontal-alignment: center;
@@ -1105,6 +1133,16 @@ export component VaultUnlockCard inherits Rectangle {
 
 export component IntentLens inherits Rectangle {
     in property <bool> is-open: false;
+    /// A card that asks for the person's password has the keyboard: nothing here takes it back.
+    in property <bool> password-asked: false;
+    /// Somebody is typing into such a card, whoever raised it. Nothing here takes the cursor by itself then, or the rest of the
+    /// password would stand in a field that shows it; a person's own press still does.
+    in property <bool> password-typing: false;
+    property <bool> yields: root.password-asked || root.password-typing;
+    /// The cursor would go to the reply box now, but the card with the password has it.
+    callback password-wanted();
+    /// Counts up when the person put that card away ("Not now"): the reply box takes the cursor.
+    in property <int> cursor-asked: 0;
     in property <bool> is-thinking: false;
     in property <[LensResult]> results: [];
     in property <string> companion-status: "idle";
@@ -1203,7 +1241,6 @@ export component IntentLens inherits Rectangle {
     callback approval-allow-session(string);
     callback approval-deny(string);    // request id
     callback query-changed(string);
-    callback submit-query(string);
     callback result-selected(string);    // action-id
     callback close-lens();
     callback send-message(string);
@@ -1239,6 +1276,10 @@ export component IntentLens inherits Rectangle {
 
     // Internal state
     in-out property <string> input-text: "";
+    /// The words of the field as the person typed them. Words that code put there (`open_lens`, a card's Ask) are not
+    /// theirs until they change them, as in the chat's own box (`ComposerField.filled`).
+    property <string> by-hand: "";
+    changed input-text => { if (root.input-text != root.by-hand) { root.by-hand = ""; } }
     in-out property <int> selected-index: 0;   // keyboard-navigable cursor
 
     // cards_for_screen puts records first and at most one pending request last.
@@ -1247,6 +1288,13 @@ export component IntentLens inherits Rectangle {
     property <bool> deciding: root.approvals.length > 0 && root.approvals[root.approvals.length - 1].decision == "";
     property <length> transcript-min: root.deciding ? 0px : root.approvals.length > 0
         || (InboxState.expanded && InboxState.cards.length > 0) ? 96px : 200px;
+
+    /// The first question, before there is a chat: sent as the chat's own box sends it.
+    function ask(words: string, typed: bool) {
+        root.by-hand = "";
+        root.input-text = "";
+        if (typed) { root.typed-message(words); } else { root.send-message(words); }
+    }
 
     /// Move the highlight through the result feed, stepping over divider rows.
     ///
@@ -1281,7 +1329,7 @@ export component IntentLens inherits Rectangle {
     // panel focuses its own (it is inside an `if`, and an id in a conditional cannot be named
     // from out here — see the `changed lens-open` beside `chat-input`).
     changed is-open => {
-        if (root.is-open && !root.chat-mode) {
+        if (root.is-open && !root.chat-mode && !root.yields) {
             lens-input.focus();
             // Whatever the field already holds — the last ask, or text `open_lens` prefilled —
             // comes up selected. The cursor otherwise sits at position 0, so the first thing
@@ -1521,6 +1569,7 @@ export component IntentLens inherits Rectangle {
                             // to submit with Enter.
                             single-line: true;
                             text <=> root.input-text;
+                            edited => { root.by-hand = self.text; }
 
                             // Escape and the arrows, handled where the focus actually is.
                             //
@@ -1549,13 +1598,14 @@ export component IntentLens inherits Rectangle {
 
                             accepted => {
                                 if root.input-text != "" {
-                                    // Active search: Enter selects the highlighted result.
-                                    if root.results.length > 0 {
+                                    // Active search: Enter selects the highlighted result; on "Ask: …", or with none, it asks.
+                                    if root.results.length > 0
+                                        && root.results[clamp(root.selected-index, 0, root.results.length - 1)].action-id != "ask:" + root.input-text {
                                         root.result-selected(
                                             root.results[clamp(root.selected-index, 0, root.results.length - 1)].action-id
                                         );
                                     } else {
-                                        root.submit-query(root.input-text);
+                                        root.ask(root.input-text, root.by-hand == root.input-text);
                                     }
                                 } else {
                                     // Idle state: Enter executes first suggestion
@@ -2180,7 +2230,14 @@ export component IntentLens inherits Rectangle {
                 // handler in the only scope that can write it.
                 property <bool> lens-open: root.is-open;
                 changed lens-open => {
-                    if (self.lens-open) { composer.focus-input(); }
+                    if (self.lens-open) { self.take-cursor(); }
+                }
+                property <int> cursor-asked: root.cursor-asked;
+                changed cursor-asked => {
+                    if (self.lens-open && !root.yields) { composer.focus-input(); }
+                }
+                function take-cursor() {
+                    if (root.password-asked) { root.password-wanted(); } else if (!root.yields) { composer.focus-input(); }
                 }
                 // ...and when this block is CREATED already open, which is the usual way in: the
                 // ask bar sets `is-open`, and only then does `open_lens` notice the conversation
@@ -2212,7 +2269,7 @@ export component IntentLens inherits Rectangle {
                     running: parent.focus-owed;
                     triggered => {
                         parent.focus-owed = false;
-                        if (parent.lens-open) { composer.focus-input(); }
+                        if (parent.lens-open) { parent.take-cursor(); }
                     }
                 }
 
@@ -2297,7 +2354,10 @@ export component IntentLens inherits Rectangle {
                     if root.messages.length == 0 && !root.deciding : ChatEmpty {
                         mind-name: root.mind-name;
                         first-run: root.first-run;
-                        starter(words) => { composer.fill(words); }
+                        starter(words) => {
+                            composer.fill(words);
+                            if (root.password-asked) { root.password-wanted(); } else { composer.focus-input(); }
+                        }
                         task(words) => {
                             transcript.jump();
                             root.first-task(words);
@@ -2449,7 +2509,7 @@ export component IntentLens inherits Rectangle {
                             accessible-label: "Try again";
                             accessible-action-default => { root.first-run-retry(); }
                             retry-fs := FocusScope {
-                                init => { self.focus(); }
+                                init => { if (!root.yields) { self.focus(); } }
                                 key-pressed(event) => {
                                     if (event.text == "\n" || event.text == " ") { root.first-run-retry(); return accept; }
                                     reject
@@ -2556,13 +2616,17 @@ export component IntentLens inherits Rectangle {
                 }
 
                 composer := ChatComposer {
+                    // A password meant for the card never becomes words here.
+                    closed: root.password-asked;
+                    yields: root.yields;
+                    closed-pressed => { root.password-wanted(); }
                     compact: root.deciding;
                     mind-name: root.mind-name;
                     mode-label: root.mode-label;
                     destination: root.destination;
                     run-active: root.is-generating || root.live-runs > 0;
                     mode: root.personal-retry-key != "" ? "retry" : root.composer-mode;
-                    placeholder: root.personal-retry-key != "" ? "Try again or stop to continue" : root.composer-placeholder;
+                    placeholder: root.password-asked ? "Type your password in the card above" : root.personal-retry-key != "" ? "Try again or stop to continue" : root.composer-placeholder;
                     mic => { root.mic-pressed(); }
                     mode-clicked => { root.mode-clicked(); }
                     escape => { root.close-lens(); }
@@ -2572,12 +2636,18 @@ export component IntentLens inherits Rectangle {
                         transcript.jump();
                         // Words that code put in the box (a card's "Ask", a starter, `open_lens`'s text) and the
                         // person did not change by typing are sent as any tapped words are: never a plain command.
+                        // Keep the origin and the callback argument. Dispatch may
+                        // immediately close the Lens and destroy this composer,
+                        // before changed typed can clear the shared draft.
                         if (composer.filled) {
+                            composer.clear();
+                            root.input-text = "";
                             root.send-message(text);
                         } else {
+                            composer.clear();
+                            root.input-text = "";
                             root.typed-message(text);
                         }
-                        composer.clear();
                     }
                 }
             }

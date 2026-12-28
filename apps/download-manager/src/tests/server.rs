@@ -17,19 +17,26 @@ pub struct File {
     pub hold_at: Option<usize>,
     /// Answer `302` to this `Location` instead of serving a body.
     pub redirect: Option<String>,
+    /// Say no length: the body ends when the connection closes.
+    pub unsized_body: bool,
 }
 
 impl File {
     pub fn plain(body: Vec<u8>) -> File {
-        File { body, hold_at: None, redirect: None }
+        File { body, hold_at: None, redirect: None, unsized_body: false }
     }
 
     pub fn redirect(to: &str) -> File {
-        File { body: Vec::new(), hold_at: None, redirect: Some(to.to_string()) }
+        File { body: Vec::new(), hold_at: None, redirect: Some(to.to_string()), unsized_body: false }
+    }
+
+    /// A body whose length the server does not state.
+    pub fn without_length(body: Vec<u8>) -> File {
+        File { unsized_body: true, ..File::plain(body) }
     }
 
     pub fn held_at(body: Vec<u8>, at: usize) -> File {
-        File { body, hold_at: Some(at), redirect: None }
+        File { body, hold_at: Some(at), redirect: None, unsized_body: false }
     }
 }
 
@@ -160,9 +167,9 @@ fn serve(mut stream: TcpStream, files: &HashMap<String, File>, gate: &Gate, rang
     } else {
         ("200 OK", String::new())
     };
+    let length = if file.unsized_body { String::new() } else { format!("Content-Length: {}\r\n", file.body.len() - start) };
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        file.body.len() - start
+        "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n{extra}{length}Connection: close\r\n\r\n"
     );
     if stream.write_all(header.as_bytes()).is_err() {
         return;
