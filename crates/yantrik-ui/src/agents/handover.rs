@@ -30,6 +30,8 @@ pub const STALE_SECS: u64 = 6 * 3600;
 pub struct Handover {
     /// The mind the conversation comes from, as a person reads its name.
     pub from: String,
+    /// The harness it comes from (`hermes`, `pi`): where the shell keeps what that conversation has read (#2049).
+    pub from_harness: String,
     /// The bracketed paragraph put in front of the person's words for the new mind.
     pub told: String,
 }
@@ -51,7 +53,7 @@ pub fn for_turn(store: &Store, active: &str, now: u64) -> Option<Handover> {
     if when <= my_last || now.saturating_sub(when) > STALE_SECS {
         return None;
     }
-    Some(Handover { from: previous.meta.mind.clone(), told: told(previous, since, now) })
+    Some(Handover { from: previous.meta.mind.clone(), from_harness: previous.meta.id.harness().to_string(), told: told(previous, since, now) })
 }
 
 /// The turns of `agent` since the person last started a new conversation.
@@ -161,6 +163,7 @@ mod tests {
 
         let handed = for_turn(&store, "mind", 2_100).expect("Hermes spoke after Mind did");
         assert_eq!(handed.from, "hermes");
+        assert_eq!(handed.from_harness, "hermes", "the harness, for the marks that travel with the conversation");
         assert!(handed.told.starts_with("[From the desktop: you are taking this conversation over from hermes."), "{}", handed.told);
         assert!(handed.told.contains("- The person: build a small town model: homes, roads, cars"), "{}", handed.told);
         assert!(handed.told.contains("  hermes: Starting with the roads."), "{}", handed.told);

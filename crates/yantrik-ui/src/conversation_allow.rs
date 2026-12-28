@@ -95,39 +95,14 @@ fn active_turn(harness: &str) -> Option<String> {
     active_turn_in(harness, &rows, || taint_scope::current(harness).id)
 }
 
-/// [`active_turn`] from the host's rows. A turn is the Lens chat's when the HOST says it came from
-/// the Lens: the in-flight assignment's origin, known the moment the harness takes the turn. Never
-/// the agents store's open turn, which a queued follow-up gets only with its first chunk (#1522, A).
+/// [`active_turn`] from the host's rows (`gateway_turn`): the row of `main` when a turn of it is open, and when none is, the rows
+/// of the helpers at work (#2049).
 pub fn active_turn_in(harness: &str, rows: &[yantrik_harness::AgentEntry], lens_scope: impl FnOnce() -> String) -> Option<String> {
-    let main = format!("{harness}:main");
-    let a = rows.iter().find(|a| a.id.0 == main)?;
-    let lens = a.origin.as_ref().is_some_and(|o| o.channel == "lens").then(lens_scope);
-    turn_key(harness, &a.state, a.started, a.turns, a.queued, lens)
+    crate::gateway_turn::key_in(harness, rows, lens_scope)
 }
 
-/// The turn's key, from the host's row. Only a turn that is open counts: one still waiting for its
-/// harness's next poll is not yet being answered. A turn from the Lens chat (`lens_scope`, the
-/// chat's taint scope id) is the chat's conversation, the key of `main`. Any other turn is its own,
-/// numbered by turns STARTED: those sent less those still waiting behind it (`queued`), so a
-/// message queued during a turn does not change that turn's key.
-pub fn turn_key(
-    harness: &str,
-    state: &yantrik_harness::AgentState,
-    started: std::time::SystemTime,
-    turns: u32,
-    queued: usize,
-    lens_scope: Option<String>,
-) -> Option<String> {
-    use yantrik_harness::AgentState::{RunningTool, Thinking};
-    matches!(state, Thinking | RunningTool { .. }).then(|| {
-        if let Some(scope) = lens_scope {
-            return format!("{harness}:main@{scope}");
-        }
-        let at = started.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let begun = turns.saturating_sub(u32::try_from(queued).unwrap_or(u32::MAX));
-        format!("{harness}:gateway@turn-{at}-{begun}")
-    })
-}
+#[cfg(test)]
+use crate::gateway_turn::turn_key;
 
 /// The harness of a key that names the Lens conversation (`<harness>:main@<scope>`).
 fn lens_harness(key: &str) -> Option<&str> {
@@ -333,12 +308,14 @@ pub enum Outside {
 }
 
 pub fn outside_of_caller() -> Outside {
-    match caller_key() {
-        None => Outside::Nowhere,
-        Some(key) => match lens_harness(&key) {
-            Some(harness) => Outside::Lens(harness.to_string()),
-            None => Outside::Turn(key),
-        },
+    caller_key().map_or(Outside::Nowhere, |key| outside_of(&key))
+}
+
+/// Where the conversation named by `key` keeps what it took in from outside: the Lens scope for the chat's key, its own for a turn's.
+pub fn outside_of(key: &str) -> Outside {
+    match lens_harness(key) {
+        Some(harness) => Outside::Lens(harness.to_string()),
+        None => Outside::Turn(key.to_string()),
     }
 }
 

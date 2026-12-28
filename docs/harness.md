@@ -248,6 +248,40 @@ What a search numbered, the pages kept, the free pages and an Allow never travel
 desktop does not follow (no token) keeps its own list as before: `correction_tainted` asks for the
 desktop's `outside` and, beside it, for what the bridge has marked, so nothing asks less than it did.
 
+What a hand-over carries, path by path, and what it does not (#2049, web 3a, round 2):
+
+- *Another mind in the same chat.* The marks are copied where the hand-over's text is built (`wire/chat.rs`), at that moment, and not
+  where the mind is chosen: a mind that was still at work reads on in between, and its marks are in the copy.
+- *A recipe the person started.* It has no sender, so the run has a record of its own: every agent of the run takes the run's marks
+  before its first word and gives its own back, so the next step has what the first read; an agent that **fails** gives its marks
+  back with its reason, as one that answers does. A run that an agent asked for starts from that agent's marks. Another run never hears
+  them. The shell keeps that record in memory, and a run goes on after the shell restarts, so the run keeps the marks too, in its own
+  saved variables (`_marks`: names of the marks only, no text), one record for each run (a recipe run again is a run of its own, so the
+  marks of old runs do not pile up in the next one). The shell puts them back before the next agent's first word. A saved run that has
+  agents in it and no such field was saved before the field was kept: it is read as marked (the name `an earlier run`). The limit: what
+  an agent read between the clock's last look at it and a restart is not in the saved run.
+- *Hermes as a helper.* Its one bridge calls as `hermes:gateway` for every turn, so a call cannot be matched to a helper by its token.
+  The shell places the call by the host's rows: a turn of `hermes:main` that is open (in the person's chat the call is the chat's), and
+  when none is, the helpers' own rows (main idle, a helper at work: the call has a turn of its own, named by the helpers at work). In
+  either case the marks of **all** of that harness's helpers with a turn open are told to it together (in the person's chat too), and
+  what it marks goes back to all of them. A helper that is not at work is told nothing. The limit: with two helpers at work at once, each
+  is told what the other read, and a chat with a helper at work beside it shares its marks with the helper.
+- *A mark that could not be written* is known to the bridge alone. The call that hands over (`new_agent`, `send_to_agent`, `hand_off`)
+  carries the names of those marks in its own arguments (`marks_lost`, set by the bridge and never by a mind), and the shell takes them
+  before the receiver's first word. Nothing is asked of the shell first and nothing waits, so a shell that answers the mark too late holds
+  the hand-over up not at all. The limit: `send_message` (the Lens, as if typed) and another mind chosen in the same chat do not carry
+  `marks_lost`: they copy what the shell holds; the bridge's own count of a lost mark still makes its own corrections ask.
+
+What is **not** carried, by name:
+
+- *A tokenless bridge* (Hermes's and OpenClaw's own, as a sender): the shell keeps no record for it and copies nothing from it. Its own
+  flag is all there is, as before. What it is *given* reaches it only through the turn it answers (above).
+- *The built-in companion* has no believed token, so nothing is copied from it, and nothing reads what is copied to it. Its rules
+  (`taint.rs`) hold what its turn read on the thread of that turn, and a hand-over reaches the shell on another thread through the
+  control surface, where that record cannot be read. Plumbing it across is more than a few lines, so it is a limit, not a half-measure.
+  The companion's own recipe steps (its own tools and its own turns, not an Agent step, which goes through `hand_off`) belong to this
+  limit: what such a step read is not a run's mark.
+
 The taint lasts for the person's conversation, as the desktop counts it, not for the bridge
 process. The bridge reads which conversation it is in from the shell (`taint_scope`) and marks
 each private read to it (`taint_mark`); neither takes anything from the mind. Only a bridge the

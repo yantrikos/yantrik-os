@@ -66,7 +66,13 @@ class Desk:
 DESK = Desk()
 
 
+RAN = []
+INPUTS = []    # what each call put on the child's stdin: the arguments of an act, as `yos act --args-stdin` reads them
+
+
 def run_yos(argv, timeout, **kw):
+    RAN.append(list(argv))
+    INPUTS.append(kw.get("input"))
     answer = ANSWER
     return mcp._Ran(0, answer % (argv[2] if len(argv) > 2 else "app") if "%s" in answer else answer, "")
 
@@ -170,6 +176,55 @@ mcp.sync_scope()
 check("the receiver holds what the sender read", "os_describe" in mcp._SAW_PRIVATE and mcp.read_something(), mcp._SAW_PRIVATE)
 check("and what the sender took in from outside", correction_asks())
 mcp.shell_call = DESK.call
+
+# 8. A mark that could not be written is known to the bridge alone. The call that hands over says it, in the call itself: the
+# names go in the hand-over's own arguments (`marks_lost`), and the desktop takes them before the receiver's first word. Nothing is
+# asked of the desktop first, and nothing waits: a desktop that answers the mark too late (here, not at all) holds nothing up.
+import json
+
+
+def handed_over():
+    return [a for a in RAN if "new_agent" in a]
+
+
+def lost_in(i):
+    """The `marks_lost` the hand-over carried, as the desktop reads it: None when it carried none."""
+    given = json.loads(INPUTS[i] or "{}")
+    return json.loads(given["marks_lost"]) if "marks_lost" in given else None
+
+
+forget()
+DESK.broken = True
+act("notes", "read_notes")          # the desktop did not answer in time: the bridge alone knows
+DESK.broken = False
+del RAN[:], INPUTS[:], DESK.marks[:]
+act("shell", "new_agent", {"mind": "pi", "task": "t"})
+check("a hand-over after a lost mark: it went", len(handed_over()) == 1, RAN)
+check("and it says what the desktop was too late to hear, both lists", lost_in(0) == {"read": ["notes.read_notes"], "outside": ["notes.read_notes"]}, INPUTS)
+check("the desktop was not asked first: nothing waited", DESK.marks == [], DESK.marks)
+forget()
+DESK.broken = True
+act("calendar", "add_event", {"title": "x"})
+del RAN[:], INPUTS[:]
+act("shell", "new_agent", {"mind": "pi", "task": "t"})
+told = lost_in(0)
+check("a calendar's own mark lost: `read` names it, `outside` does not (as `mark_payload` does)",
+      told is not None and told["read"] == ["calendar.add_event"] and told["outside"] == [], told)
+forget()
+DESK.broken = True
+act("notes", "read_notes")
+del RAN[:], INPUTS[:]
+for action, extra in (("send_to_agent", {"agent": "pi:c-1", "text": "t"}), ("hand_off", {"role": "reviewer", "task": "t"})):
+    act("shell", action, extra)
+    check("%s says it too" % action, lost_in(len(INPUTS) - 1) == {"read": ["notes.read_notes"], "outside": ["notes.read_notes"]}, INPUTS)
+del RAN[:], INPUTS[:]
+act("shell", "stop_agent", {"agent": "pi:c-1"})
+check("a call that hands nothing over carries nothing and is not held up", any("stop_agent" in a for a in RAN) and "marks_lost" not in (INPUTS[0] or ""), (RAN, INPUTS))
+forget()
+del RAN[:], INPUTS[:]
+act("shell", "new_agent", {"mind": "pi", "task": "t", "marks_lost": json.dumps({"read": ["made-up"], "outside": []})})
+check("nothing lost: nothing is said, and a mind's own `marks_lost` is never sent as if it were the bridge's",
+      len(handed_over()) == 1 and lost_in(0) is None, INPUTS)
 
 if FAILED:
     print("\n%d failed" % len(FAILED))

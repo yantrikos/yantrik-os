@@ -276,6 +276,11 @@ fn hand_over(
     let handover = (!text.trim_start().starts_with('/'))
         .then(|| crate::agents::store().read(|s| crate::agents::handover::for_turn(s, &active, crate::agents::model::now())))
         .flatten();
+    // The hand-over's text is built now, from what the one before it said and still does: its marks are copied now too, so a mind
+    // that was still at work and read on in between is in them (#2049). Nothing is copied when the person chose the mind.
+    if let Some(handover) = &handover {
+        crate::seat::between_minds(&handover.from_harness, &active);
+    }
 
     // Private mode: no mind is talked to, the built-in companion included. Not a word goes to
     // one; the desktop says so under the person's own words, with the way out as the reply's
@@ -759,6 +764,7 @@ mod handover_context_tests {
     fn the_handover_rides_in_the_context_beside_the_machine() {
         let handover = crate::agents::handover::Handover {
             from: "Hermes Agent".into(),
+            from_harness: "hermes".into(),
             told: "[From the desktop: you are taking this conversation over from Hermes Agent. The person \
                    expects you to know what was said; it was:\n- The person: build the town model\nCarry on from here.]"
                 .into(),

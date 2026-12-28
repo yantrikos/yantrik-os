@@ -422,9 +422,7 @@ pub fn choose(host: &Host, id: &str) -> Result<(), String> {
     if let Some(refusal) = row_refusal(&machine, &entries, id) {
         return Err(refusal);
     }
-    let before = host.active_id();
-    let chosen = host.set_active(id).map(|()| drop(crate::capture::reader_minds::noted(host.list())));
-    chosen.inspect(|()| crate::seat::between_minds(&before, id)) // the next mind takes over what this one had read (#2049)
+    host.set_active(id).map(|()| drop(crate::capture::reader_minds::noted(host.list())))
 }
 
 /// What a catalogue row says against choosing a mind the registry still lists, if anything.
@@ -508,10 +506,8 @@ fn hand_over(host: &Host, chosen: &str, default: &str, default_proven: bool) -> 
     if !host.list().iter().any(|e| e.id == want) {
         return None;
     }
-    let before = host.active_id();
     match host.set_active(want) {
         Ok(()) => {
-            crate::seat::between_minds(&before, want);
             tracing::info!(harness = %want, by_default, "Answering again with the preferred mind");
             Some(if by_default { Handover::ByDefault } else { Handover::Chosen })
         }

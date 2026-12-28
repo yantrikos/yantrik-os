@@ -51,12 +51,13 @@ use serde_json::json;
 use yantrik_ml::{ChatMessage, GenerationConfig};
 
 use crate::companion::CompanionService;
+use crate::recipe_marks::{self, RunMarks, MARKS_VAR};
 use crate::recipe::{
     agent_key, agent_key_step, agent_key_sub, agent_runs, arm_list, blocked_on_agents, blocks_on_agents, branch_agents_working,
     branch_done, branch_frames, choose, clock_text, resolve_vars, resolve_vars_in_json, role_display, save_agent_runs, waited_on,
     wakes_at, AggregateOp, AgentRun, ErrorAction, FilterOp, Frame, Recipe, RecipeStatus, RecipeStep, RecipeStore,
     StoredStep, Trail, WaitRecord, Waited, BRANCH_VAR, CANCELLED, SINCE_WAIT_VAR, STEP_BUDGET_VAR, UNREADABLE,
-    WAIT_VAR,
+    AGENTS_VAR, WAIT_VAR,
 };
 
 type Vars = HashMap<String, serde_json::Value>;
@@ -212,6 +213,15 @@ pub trait AgentHook: Send {
     /// Let `agent` go — its answer is taken, or the recipe no longer wants it — saying why in its
     /// pane. Only an agent `recipe_id` started; anything else is left alone.
     fn release(&mut self, recipe_id: &str, agent: &str, why: &str);
+    /// The marks this run saved (names only, [`RunMarks`]), put back into the shell's own record of the run before the next agent's
+    /// first word: the shell keeps them in memory, and a run goes on after it restarts (#2049). Only adds. A hook that keeps none
+    /// leaves this as it is.
+    fn restore_marks(&mut self, _run: &str, _saved: &RunMarks) {}
+    /// What the shell holds for the run now: what the agents that answered, or failed, read and took in, and what the one that asked
+    /// for the run had. Saved with the run after every poll.
+    fn run_marks(&mut self, _run: &str) -> RunMarks {
+        RunMarks::default()
+    }
 }
 
 /// What came of one call to [`step`].
@@ -581,6 +591,7 @@ fn agent_step<H: RecipeHost>(
         context: &context,
         put_off: put_off_why,
     };
+    marks_restore(host, id);
     let started = match host.agent_hook() {
         Some(hook) => hook.start(&call),
         None => return fail(host, recipe, cur, NO_HOOK, NO_HOOK),
@@ -632,6 +643,44 @@ fn agent_step<H: RecipeHost>(
     }
 }
 
+/// The marks the run has saved, read from its own variables: what its agents read and took in, by name. A run saved without the
+/// field, after agents ran in it, is read as marked (`recipe_marks::read_saved`).
+fn marks_saved<H: RecipeHost>(host: &mut H, id: &str) -> RunMarks {
+    host.with_conn(|c| {
+        let vars = RecipeStore::get_vars(c, id);
+        recipe_marks::read_saved(vars.get(MARKS_VAR), vars.contains_key(AGENTS_VAR))
+    })
+}
+
+/// What the run saved is the shell's before the next agent's first word: the hook is told it, and it is kept (written, were there
+/// nothing yet, so that a run read as marked is marked on disk).
+fn marks_restore<H: RecipeHost>(host: &mut H, id: &str) {
+    let saved = marks_saved(host, id);
+    if let Some(hook) = host.agent_hook() {
+        hook.restore_marks(id, &saved);
+    }
+    marks_keep(host, id, &saved);
+}
+
+/// Add `more` to what the run saved. Only adds; a run's own record, never another run's.
+fn marks_keep<H: RecipeHost>(host: &mut H, id: &str, more: &RunMarks) {
+    let mut marks = marks_saved(host, id);
+    marks.add_all(more);
+    host.with_conn(|c| {
+        if RecipeStore::get_vars(c, id).get(MARKS_VAR) != Some(&marks.to_value()) {
+            RecipeStore::set_var(c, id, MARKS_VAR, &marks.to_value());
+        }
+    });
+}
+
+/// What the shell holds for the run, saved with it after a poll (an answer, a failure or work still going on).
+fn marks_take_back<H: RecipeHost>(host: &mut H, id: &str) {
+    let held = host.agent_hook().map(|hook| hook.run_marks(id)).unwrap_or_default();
+    if !held.is_empty() {
+        marks_keep(host, id, &held);
+    }
+}
+
 /// Ask the hook about every agent the recipe has working: keep each answer that has come (in its
 /// step's `store_as`, the step ticked with its head) and let its agent go. An agent that failed,
 /// is gone, or has run past its role's minutes fails the recipe: returned as `Some(Stopped)`.
@@ -645,6 +694,8 @@ fn settle_agents<H: RecipeHost>(host: &mut H, recipe: &Recipe, now: f64) -> Opti
             Some(hook) => hook.poll(id, &run.agent),
             None => AgentPoll::Failed("nothing here can hear its answer: only the desktop shell runs Agent steps".into()),
         };
+        // What it read and took in is the run's now (the shell carried it in its poll): saved with the run, answered or not.
+        marks_take_back(host, id);
         // Waiting on the person in its own pane: still working, and the recipe says so.
         let needs_you = match &heard {
             AgentPoll::NeedsYou(why) => Some(why.clone()),
@@ -935,6 +986,7 @@ fn agent_in_arm<H: RecipeHost>(
         context: &context,
         put_off: put_off.map(|(_, why)| why),
     };
+    marks_restore(host, id);
     let started = match host.agent_hook() {
         Some(hook) => hook.start(&call),
         None => return failed_start_in_arm(host, recipe, cur, frames, trail, NO_HOOK),
@@ -1812,6 +1864,7 @@ mod tests {
     use std::collections::VecDeque;
 
     mod branch_tests;
+    mod marks_tests;
     mod own_turn_tests;
 
     /// 2026-09-23 08:00:00 UTC.
@@ -1944,6 +1997,12 @@ mod tests {
         /// Refuse every start with this.
         refuse: Option<AgentRefusal>,
         polls: usize,
+        /// What the shell holds for each agent (its own record, in memory), by agent.
+        agent_marks: HashMap<String, RunMarks>,
+        /// What the shell holds for each run, by the run's id: what the polls carried and what a start restored.
+        run_held: HashMap<String, RunMarks>,
+        /// What the run held at each start, in order: what the agent's first word is told.
+        held_at_start: Vec<RunMarks>,
     }
 
     impl Hands {
@@ -1975,6 +2034,7 @@ mod tests {
             if let Some(refusal) = self.refuse.clone() {
                 return Err(refusal);
             }
+            self.held_at_start.push(self.run_held.get(call.recipe_id).cloned().unwrap_or_default());
             let heard = match self.script.get_mut(call.role) {
                 Some(q) if q.len() > 1 => q.pop_front(),
                 Some(q) => q.front().cloned(),
@@ -1994,6 +2054,12 @@ mod tests {
         }
         fn poll(&mut self, recipe_id: &str, agent: &str) -> AgentPoll {
             self.polls += 1;
+            // As the shell does: what the agent holds goes to its run, whatever the poll says.
+            if self.agents.get(agent).is_some_and(|(by, _)| by == recipe_id) {
+                if let Some(held) = self.agent_marks.get(agent).cloned() {
+                    self.run_held.entry(recipe_id.into()).or_default().add_all(&held);
+                }
+            }
             match self.agents.get(agent) {
                 Some((by, heard)) if by == recipe_id => heard.clone(),
                 Some(_) => AgentPoll::Failed(format!("`{agent}` was not started by this recipe")),
@@ -2004,6 +2070,12 @@ mod tests {
             if self.agents.get(agent).is_some_and(|(by, _)| by == recipe_id) {
                 self.released.push((agent.into(), why.into()));
             }
+        }
+        fn restore_marks(&mut self, run: &str, saved: &RunMarks) {
+            self.run_held.entry(run.into()).or_default().add_all(saved);
+        }
+        fn run_marks(&mut self, run: &str) -> RunMarks {
+            self.run_held.get(run).cloned().unwrap_or_default()
         }
     }
 
