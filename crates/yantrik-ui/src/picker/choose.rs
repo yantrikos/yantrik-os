@@ -1,0 +1,291 @@
+//! Only local picker presses can take a model and change sharing together.
+use super::{
+    decision::{Pick, CHANGED},
+    *,
+};
+use crate::wire::{harness, settings::ProviderStoreEntry};
+use std::cell::{Cell, RefCell};
+
+thread_local! {
+    static TICKET: Cell<u64> = const { Cell::new(0) };
+    static QUESTION: RefCell<Option<(u64, Instant, Pick)>> = const { RefCell::new(None) };
+    static STARTING: Cell<Option<Instant>> = const { Cell::new(None) };
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    static RETURN: RefCell<Option<Added>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn locked() -> bool {
+    crate::session_lock::lock_asked_or_up() || crate::vault_unlock::screen_locked()
+}
+
+fn active_id() -> Option<String> {
+    harness::host().map(|host| host.active_id())
+}
+
+pub(super) fn on_gateway(home: &std::path::Path, id: &str) -> bool {
+    crate::provider_handoff::uses_gateway(home, id)
+        && (id != "mind" || crate::provider_handoff::still_on_gateway(id, harness::host().and_then(|h| h.announced_detail(id)).as_deref()))
+}
+
+pub(super) fn live(id: &str) -> Result<Pick, String> {
+    let active = active_id().ok_or(CHANGED)?;
+    let mut mind = minds_for_render().into_iter().find(|m| m.id == active && m.attached).ok_or(CHANGED)?;
+    mind.on_gateway = if active == harness::BUILTIN_ID { crate::direct::uses_gateway(&home()) } else { on_gateway(&home(), &active) };
+    Pick::read(&mind, id)
+}
+
+fn clear(ui: &App) {
+    QUESTION.with(|q| q.take());
+    let g = ui.global::<PickerState>();
+    g.set_pick_ticket("".into());
+    g.set_pick_title("".into());
+    g.set_pick_words("".into());
+}
+
+fn begin(ui: &App, bridge: &Arc<CompanionBridge>, id: &str, from_save: bool) {
+    if locked() || BUSY.get() {
+        return;
+    }
+    clear(ui);
+    let g = ui.global::<PickerState>();
+    g.set_legacy(false);
+    g.set_pick_notice("".into());
+    let pick = match live(id) {
+        Ok(p) => p,
+        Err(e) => {
+            if from_save {
+                g.set_pick_notice(e.into());
+            } else {
+                g.set_pick_title("Choose another model".into());
+                g.set_pick_words(e.into());
+            }
+            return;
+        }
+    };
+    if !pick.switch && !pick.share {
+        run(ui, bridge, pick);
+        return;
+    }
+    let n = TICKET.get().wrapping_add(1);
+    TICKET.set(n);
+    g.set_pick_title(pick.title.clone().into());
+    g.set_pick_words(pick.words.clone().into());
+    g.set_pick_ticket(n.to_string().into());
+    QUESTION.with(|q| q.replace(Some((n, Instant::now(), pick))));
+    if from_save {
+        g.set_show_question_id(g.get_show_question_id().wrapping_add(1));
+    }
+}
+
+fn accept(n: u64, ticket: &str, elapsed: Duration, locked: bool, active: Option<&str>, mind: &str) -> bool {
+    !locked && active == Some(mind) && elapsed >= Duration::from_millis(300) && ticket == n.to_string()
+}
+
+fn run(ui: &App, bridge: &Arc<CompanionBridge>, pick: Pick) {
+    if BUSY.replace(true) {
+        return;
+    }
+    let g = ui.global::<PickerState>();
+    g.set_pick_notice(format!("{} is changing to {}…", pick.name, yantrik_invisible::shown_text(&pick.model.name)).into());
+    let (weak, bridge) = (ui.as_weak(), bridge.clone());
+    std::thread::spawn(move || {
+        let result = pick.execute();
+        if result.is_ok() {
+            *lock(&SEEN) = Some((Instant::now(), minds_seen_fresh()));
+            crate::wire::harness_provider::pick_changed();
+        }
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+            BUSY.set(false);
+            let Some(ui) = weak.upgrade() else { return };
+            let g = ui.global::<PickerState>();
+            match result {
+                Ok(()) => {
+                    g.set_pick_notice("".into());
+                    if !locked() && active_id().as_deref() == Some(&pick.mind) {
+                        g.set_focus_after_pick(g.get_focus_after_pick().wrapping_add(1));
+                    }
+                }
+                Err(reason) => g.set_pick_notice(reason.into()),
+            }
+            crate::wire::runs_on_card::publish(&ui);
+            crate::wire::ai_accounts_card::render(&ui);
+            render(&ui, &bridge);
+        });
+    });
+}
+
+pub(super) fn opened(ui: &App) {
+    RETURN.with(|r| r.take());
+    clear(ui);
+    ui.global::<PickerState>().set_legacy(false);
+    if !BUSY.get() {
+        ui.global::<PickerState>().set_pick_notice("".into());
+    }
+}
+
+pub(super) fn wire(ui: &App, bridge: &Arc<CompanionBridge>) {
+    let g = ui.global::<PickerState>();
+    let (weak, b) = (ui.as_weak(), bridge.clone());
+    g.on_choose_model(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            begin(&ui, &b, &id, false);
+        }
+    });
+    let (weak, b) = (ui.as_weak(), bridge.clone());
+    g.on_answer_pick(move |ticket, yes| {
+        let Some(ui) = weak.upgrade() else { return true };
+        if !yes || locked() {
+            clear(&ui);
+            return true;
+        }
+        let chosen =
+            QUESTION.with(|q| q.borrow_mut().take_if(|(n, at, p)| accept(*n, &ticket, at.elapsed(), locked(), active_id().as_deref(), &p.mind)));
+        let Some((_, _, pick)) = chosen else { return false };
+        clear(&ui);
+        run(&ui, &b, pick);
+        true
+    });
+}
+
+pub(super) fn add(ui: &App) {
+    if locked() || BUSY.get() {
+        return;
+    }
+    RETURN.with(|r| r.take());
+    ui.invoke_add_provider();
+    ui.global::<crate::ProviderForm>().set_from_chat(true);
+    ui.set_settings_provider_panel_open(true);
+}
+
+struct Added {
+    mind: String,
+    entry: String,
+    address: String,
+    model: String,
+    at: Instant,
+}
+
+impl Added {
+    fn saved(entry: &ProviderStoreEntry, mind: &str) -> Self {
+        Self {
+            mind: mind.into(),
+            entry: entry.id.clone(),
+            address: crate::wire::provider_models::openai_base(&entry.base_url),
+            model: entry.model.clone(),
+            at: Instant::now(),
+        }
+    }
+
+    fn expired(&self) -> bool {
+        locked() || active_id().as_deref() != Some(self.mind.as_str()) || self.at.elapsed() > Duration::from_secs(90)
+    }
+
+    fn listed(&self) -> Option<String> {
+        let a = ai_accounts::accounts().into_iter().find(|a| a.entry.as_deref() == Some(self.entry.as_str()) && a.base_url == self.address)?;
+        let id = ai_accounts::models::gateway_id(&a.id, &self.model);
+        ai_accounts::catalogue().find(&id).map(|_| id)
+    }
+}
+
+pub(crate) fn saved(ui: &App, entry: &ProviderStoreEntry, mind: &str, share: bool) {
+    if locked() || active_id().as_deref() != Some(mind) {
+        return;
+    }
+    let g = ui.global::<PickerState>();
+    if !share {
+        g.set_pick_notice("Account saved for the built-in companion only.".into());
+        return;
+    }
+    g.set_pick_notice("Account saved. Checking the model…".into());
+    if !menu::chat_model(&entry.model) || entry.model.is_empty() {
+        g.set_pick_notice("Account saved. Choose a chat model from the model menu.".into());
+        return;
+    }
+    RETURN.with(|r| r.replace(Some(Added::saved(entry, mind))));
+}
+
+pub(super) fn after_listing(ui: &App, bridge: &Arc<CompanionBridge>) {
+    let Some(added) = RETURN.with(|r| r.take()) else { return };
+    // Saving first prunes the previous list, which also notifies listeners.
+    // Wait for the actual listing containing this entry, endpoint and model.
+    if added.expired() {
+        ui.global::<PickerState>().set_pick_notice(CHANGED.into());
+    } else if let Some(id) = added.listed() {
+        begin(ui, bridge, &id, true);
+    } else {
+        RETURN.with(|r| r.replace(Some(added)));
+    }
+}
+
+pub(crate) fn chat_opened(ui: &App) {
+    let g = ui.global::<PickerState>();
+    g.set_legacy(false);
+    if locked()
+        || active_id().as_deref() != Some("mind")
+        || on_gateway(&home(), "mind")
+        || crate::provider_handoff::uses_own_models(&home(), "mind")
+    {
+        return;
+    }
+    let shown = choices::path().with_file_name("mind-connection-shown");
+    if crate::private_file::write(&shown, b"1\n", crate::private_file::Publish::CreateOnly, || Ok(())).is_ok() {
+        g.set_legacy(true);
+    }
+}
+
+pub(crate) fn starting(ui: &App) {
+    STARTING.set(Some(Instant::now()));
+    ui.global::<PickerState>().set_pick_notice("Starting Yantrik Mind\u{2026}".into());
+}
+
+pub(crate) fn poll(ui: &App) {
+    if RETURN.with(|r| r.borrow_mut().take_if(|added| added.expired())).is_some() {
+        ui.global::<PickerState>().set_pick_notice("Account saved. Choose a model when it is available.".into());
+    }
+    if let Some(at) = STARTING.get() {
+        let g = ui.global::<PickerState>();
+        if g.get_pick_notice() != "Starting Yantrik Mind\u{2026}" {
+            STARTING.set(None);
+        } else if active_id().as_deref() == Some("mind") || at.elapsed() > Duration::from_secs(45) {
+            STARTING.set(None);
+            g.set_pick_notice(if active_id().as_deref() == Some("mind") {
+                "".into()
+            } else {
+                "Yantrik Mind has not started yet. Check Minds in Settings.".into()
+            });
+        }
+    }
+    if locked() || QUESTION.with(|q| q.borrow().as_ref().is_some_and(|(_, _, p)| active_id().as_deref() != Some(&p.mind))) {
+        clear(ui);
+    }
+    let g = ui.global::<PickerState>();
+    if g.get_legacy() && active_id().as_deref() != Some("mind") {
+        g.set_legacy(false);
+    }
+}
+
+#[test]
+fn choose_here_only_a_live_local_confirmation_counts() {
+    let press = |ticket, ms, locked, mind| accept(7, ticket, Duration::from_millis(ms), locked, Some(mind), "mind");
+    assert!(press("7", 300, false, "mind"));
+    assert!(!press("7", 299, false, "mind"));
+    assert!(!press("7", 301, true, "mind"));
+    assert!(!press("7", 301, false, "mind2"));
+    assert!(!press("6", 301, false, "mind"));
+    assert!(!press("Use it", 301, false, "mind"));
+}
+
+#[test]
+fn choose_here_ignore_old_listing_and_other_endpoints_after_save() {
+    let _home = crate::test_home::Home::new("picker_add_wait");
+    let (catalogue, accounts) = super::tests::fixture();
+    let mut added =
+        Added { mind: "mind".into(), entry: "a1".into(), address: accounts[0].base_url.clone(), model: "o4-mini".into(), at: Instant::now() };
+    ai_accounts::set_listing_for_test(vec![], Default::default());
+    assert!(added.listed().is_none());
+    ai_accounts::set_listing_for_test(accounts, catalogue);
+    assert_eq!(added.listed().as_deref(), Some("openai/o4-mini"));
+    added.address.push_str("/other");
+    assert!(added.listed().is_none());
+    ai_accounts::set_listing_for_test(vec![], Default::default());
+}

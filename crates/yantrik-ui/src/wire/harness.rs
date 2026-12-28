@@ -238,6 +238,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     ui.set_harness_error("".into());
                 }
                 Ok(Chosen::Starting) => {
+                    if id == "mind" { crate::picker::choose::starting(&ui); }
                     tracing::info!(harness = %id, "Chosen; starting it");
                     ui.set_harness_error("".into());
                 }

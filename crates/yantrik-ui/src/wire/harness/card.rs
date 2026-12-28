@@ -62,6 +62,7 @@ pub(super) fn summary(row: &Row) -> &'static str {
         State::NotInstalled => "Install to use this mind.",
         State::Installing => "You can keep working while this installs.",
         State::NeedsSetup => "Finish setup to use this mind. See Details.",
+        State::Ready if row.id == "mind" => "Off. Starts when you choose it",
         State::Ready if row.can_start => "Start this mind to use it.",
         State::Ready => "Waiting for this mind to connect.",
         State::Starting => "Connecting to your desktop.",

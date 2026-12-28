@@ -1,8 +1,5 @@
 //! The Model menu's header when every model is held back for one reason (#1042).
 
-use super::blocked::{blocker, Blocker, ALLOW_SHARING, PRIVATE_LANE};
-use super::menu::FIX_AI_ACCOUNTS;
-use super::{section_for_fix, AI_SECTION};
 use super::menu::{model_rows, ModelRow};
 use super::tests::{fixture, mind};
 use crate::ai_accounts::account::Account;
@@ -20,73 +17,17 @@ fn rows_for(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, priv
     model_rows(&mind("mind", true, true), catalogue, accounts, consent, private_mode, "", &[], "")
 }
 
-fn kinds(rows: &[ModelRow]) -> Vec<&str> {
-    rows.iter().map(|r| r.kind).collect()
-}
-
 #[test]
-fn every_model_held_back_for_sharing_gives_one_header_and_its_actions() {
-    let (catalogue, accounts) = cloud_only(&[]);
-    let rows = rows_for(&catalogue, &accounts, &Consent::default(), false);
-    assert_eq!(&kinds(&rows)[..3], ["banner", "action", "action"]);
-    assert!(rows[0].name.starts_with("Sharing is off for every account, so no model can be used yet."), "{}", rows[0].name);
-    assert_eq!((rows[1].id.as_str(), rows[1].name.as_str()), (ALLOW_SHARING, "Allow sharing\u{2026}"));
-    assert_eq!((rows[2].id.as_str(), rows[2].name.as_str()), (PRIVATE_LANE, "Set up a private lane"));
-    let models: Vec<_> = rows.iter().filter(|r| r.kind == "model").collect();
-    assert!(!models.is_empty() && models.iter().all(|r| r.disabled), "still not pickable");
-    assert!(models.iter().all(|r| r.reason.is_empty()), "the reason is said once, not on every row");
-}
-
-#[test]
-fn one_account_is_named_and_a_private_lane_already_set_is_not_offered_again() {
+fn only_private_mode_keeps_a_banner_and_sharing_never_sends_people_to_settings() {
     let (catalogue, accounts) = cloud_only(&["openai"]);
-    let consent = Consent { lane: Some("home/qwen3:8b".into()), ..Consent::default() };
-    let rows = rows_for(&catalogue, &accounts, &consent, false);
-    assert!(rows[0].name.starts_with("Sharing is off for OpenAI,"), "{}", rows[0].name);
-    assert_eq!(rows[1].name, "Allow sharing with OpenAI\u{2026}");
-    assert!(rows.iter().all(|r| r.id != PRIVATE_LANE));
-}
-
-#[test]
-fn private_mode_for_every_model_is_said_once_with_no_press() {
-    let (catalogue, accounts) = cloud_only(&[]);
-    let allowed = Consent { default: Some(Sharing::Share), ..Consent::default() };
-    let rows = rows_for(&catalogue, &accounts, &allowed, true);
-    assert_eq!(rows[0].kind, "banner");
-    assert!(rows[0].name.starts_with("Private mode is on"));
-    assert!(rows.iter().all(|r| r.kind != "action"));
-}
-
-#[test]
-fn mixed_reasons_or_a_usable_model_give_no_header_and_each_row_keeps_its_reason() {
-    // A model on the local network is usable: some held back, some not.
-    let (catalogue, accounts) = fixture();
-    let rows = rows_for(&catalogue, &accounts, &Consent::default(), false);
-    assert!(rows.iter().all(|r| r.kind != "banner" && r.kind != "action"));
-    let held: Vec<_> = rows.iter().filter(|r| r.kind == "model" && r.disabled).collect();
-    assert!(!held.is_empty() && held.iter().all(|r| r.reason.contains("allow sharing with")));
-    // Different reasons for different rows.
-    let (catalogue, accounts) = cloud_only(&[]);
-    let (mind, _) = (mind("mind", true, true), ());
-    let mixed = Consent { sharing: [("openai".to_string(), Sharing::Share)].into_iter().collect(), ..Consent::default() };
-    let rows = model_rows(&mind, &catalogue, &accounts, &mixed, false, "", &[], "");
-    assert!(rows.iter().all(|r| r.kind != "banner"), "OpenAI is usable, the others are not");
-    assert_eq!(blocker(&mind, &catalogue, &accounts, &Consent::default(), false).map(|b| matches!(b, Blocker::SharingOff { .. })), Some(true));
-    assert_eq!(blocker(&mind, &catalogue, &accounts, &mixed, false), None);
-    // A mind with its own models has its own note, not this header.
-    let own = model_rows(&super::tests::mind("hermes", false, true), &catalogue, &accounts, &Consent::default(), false, "", &[], "");
-    assert!(own.iter().all(|r| r.kind != "banner"));
-}
-
-#[test]
-fn the_actions_take_the_path_of_a_disabled_rows_press_to_ai_accounts() {
-    // `fix-model(fix)` -> `section_for_fix`: the same door as a greyed row, so the consent
-    // choice is made where AI accounts holds it and nowhere else.
-    let (catalogue, accounts) = cloud_only(&[]);
-    let rows = rows_for(&catalogue, &accounts, &Consent::default(), false);
-    let actions: Vec<_> = rows.iter().filter(|r| r.kind == "action").collect();
-    assert_eq!(actions.len(), 2);
-    assert!(actions.iter().all(|r| r.fix == FIX_AI_ACCOUNTS && section_for_fix(r.fix) == Some(AI_SECTION)));
+    for consent in [Consent::default(), Consent { lane: Some("home/qwen3:8b".into()), ..Consent::default() }] {
+        let rows = rows_for(&catalogue, &accounts, &consent, false);
+        assert!(rows.iter().all(|r| !r.disabled && r.kind != "banner"));
+        assert_eq!(rows.iter().filter(|r| r.kind == "action").map(|r| r.fix).collect::<Vec<_>>(), ["add-account"]);
+        let private = rows_for(&catalogue, &accounts, &consent, true);
+        assert!(private[0].name.starts_with("Private mode is on"));
+        assert!(private.iter().filter(|r| r.kind == "model").all(|r| r.disabled && r.fix.is_empty()));
+    }
 }
 
 #[test]

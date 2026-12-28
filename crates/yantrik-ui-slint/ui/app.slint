@@ -29,7 +29,7 @@ export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, C
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
 import { SettingGuide, PlaceLayout, PlaceBox } from "components/setting_guide.slint";
 export { SettingGuide, PlaceLayout, PlaceBox }
-export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
+export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm }
 import { ProviderPresetData, ProviderPresetGroup } from "provider_presets.slint";
 import { DesktopScreen } from "desktop.slint";
 import { BondScreen, BondData } from "bond.slint";
@@ -95,6 +95,8 @@ export { AiAccountsState, AiAccountRow }
 import { WebSearchState } from "components/web_search_card.slint";
 export { WebSearchState }
 // The one picker for every mind (#673), shared by the Lens composer and the mind panel.
+import { AddProviderPanel } from "add_provider_panel.slint";
+import { ProviderForm } from "provider_form.slint";
 import { PickerState } from "components/picker_state.slint";
 export { PickerState }
 export { LensStop, LensRecovery } from "components/lens_composer.slint";
@@ -3548,6 +3550,28 @@ export component App inherits Window {
         // boolean and the desktop did not move. This is the panel that toggle was always meant to
         // open, and switching minds is the thing it should have been switching.
         //
+        if root.settings-provider-panel-open && ProviderForm.from-chat && root.mind-panel-here : AddProviderPanel {
+            width: 100%;
+            height: 100%;
+            provider-panel-open <=> root.settings-provider-panel-open;
+            editing-provider-id <=> root.settings-editing-provider-id;
+            selected-preset <=> root.settings-selected-preset;
+            provider-form-name <=> root.settings-provider-form-name;
+            provider-form-url <=> root.settings-provider-form-url;
+            provider-form-model <=> root.settings-provider-form-model;
+            provider-form-connected <=> root.settings-provider-form-connected;
+            provider-test-result <=> root.settings-provider-test-result;
+            provider-form-host-changed: root.settings-provider-form-host-changed;
+            provider-form-models: root.settings-provider-form-models;
+            provider-form-model-total: root.settings-provider-form-model-total;
+            provider-presets: root.settings-provider-presets;
+            connect-provider(p, u, k) => { root.connect-provider(p, u, k); }
+            save-provider(a, b, c, d, e, f) => { root.save-provider(a, b, c, d, e, f); }
+            provider-preset-selected(p) => { root.provider-preset-selected(p); }
+            provider-url-changed(u) => { root.provider-url-changed(u); }
+            provider-model-search(q) => { root.provider-model-search(q); }
+        }
+
         // The fast path, deliberately: Settings > Minds is where you read about a mind, and
         // this is where you change to one without leaving what you were doing.
         if root.ai-quick-switcher-open && root.current-screen != 3 && root.current-screen != 32 : Rectangle {
@@ -4023,6 +4047,9 @@ export component App inherits Window {
     /// the window with no focus at all, and the next Ctrl+K had no chain to be delivered along.
     /// A `changed` handler rather than a line in each close path, because the Lens is closed from
     /// five places, one of which is Rust setting the property directly.
+    changed settings-provider-panel-open => {
+        if (!root.settings-provider-panel-open) { ProviderForm.from-chat = false; }
+    }
     changed lens-open => {
         if (!root.lens-open && root.voice-active) { root.cancel-voice(); }
         if (root.lens-open) { root.ordinary-overlay-opened("lens"); root.lens-opened(); } else { global-keys.focus(); root.lens-closed(); }

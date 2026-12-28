@@ -87,6 +87,7 @@ export global AiAccountsState {
 
 component Row inherits Rectangle {
     in property <AiAccountRow> item;
+    private property <bool> expanded: false;
     height: col.preferred-height;
     col := VerticalLayout {
         spacing: 2px;
@@ -106,6 +107,7 @@ component Row inherits Rectangle {
             VerticalLayout { alignment: center; YBrandMark { kind: "provider"; id: root.item.provider; size: 16px; } }
             Text {
                 text: root.item.name;
+                vertical-alignment: center;
                 color: Theme.text-primary;
                 font-size: Theme.fs-body;
                 font-weight: 600;
@@ -113,19 +115,34 @@ component Row inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: root.item.summary;
+                text: root.item.sharing == "unasked" ? "Your minds ask first"
+                    : root.item.sharing == "lane" ? "Uses your private model"
+                    : root.item.sharing == "share" ? "Your minds may use it" : "Only the built-in companion";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 vertical-alignment: center;
+                overflow: elide;
+            }
+            YButton {
+                label: root.expanded ? "Hide" : "Details";
+                variant: 1;
+                size: 0;
+                clicked => { root.expanded = !root.expanded; }
             }
         }
-        Text {
-            text: root.item.detail;
+        if root.expanded : Text {
+            text: root.item.summary + "  " + root.item.detail;
             color: root.item.state == "failed" ? Theme.amber : Theme.text-dim;
             font-size: Theme.fs-caption;
             wrap: word-wrap;
         }
-        if root.item.local : HorizontalLayout {
+        if root.expanded : Text {
+            text: "When you share this account, every helper that uses Yantrik models can use its models. Free-tier keys are kept in the vault.";
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
+        }
+        if root.expanded && root.item.local : HorizontalLayout {
             alignment: start;
             YSwitch {
                 label: "This server passes requests on to other services";
@@ -135,13 +152,13 @@ component Row inherits Rectangle {
                 toggled => { AiAccountsState.passes-on(root.item.id, !root.item.passes-on); }
             }
         }
-        Text {
+        if root.expanded : Text {
             text: root.item.private-words;
             color: Theme.text-secondary;
             font-size: Theme.fs-caption;
             wrap: word-wrap;
         }
-        if root.item.switchable : VerticalLayout {
+        if root.expanded && root.item.switchable : VerticalLayout {
             spacing: 0px;
             if root.item.offers-share : Choice {
                 text: root.item.share-words;
@@ -159,7 +176,7 @@ component Row inherits Rectangle {
                 pressed => { AiAccountsState.set-sharing(root.item.id, "off"); }
             }
         }
-        if root.item.local && root.item.lane-model != "" : HorizontalLayout {
+        if root.expanded && root.item.local && root.item.lane-model != "" : HorizontalLayout {
             alignment: start;
             if root.item.is-lane : Text {
                 text: "Your private model";
@@ -242,22 +259,13 @@ export component AiAccountsCard inherits Rectangle {
             font-size: Theme.fs-caption;
             wrap: word-wrap;
         }
-        Text {
-            // How a mind reaches these accounts without a key (a token for the desktop's gateway on
-            // 127.0.0.1:7460) was this sentence, and read as jargon in the sweep of 17 October; the
-            // address is in each mind's Details under What runs on what.
-            text: "Add an account once and every helper that uses Yantrik models can use its models, through the picker in the ask bar. Free-tier keys are kept in the vault.";
+        for r in AiAccountsState.rows : Row { item: r; }
+        if AiAccountsState.lane != "" && AiAccountsState.rows.length > 0 : Text {
+            text: AiAccountsState.lane;
             color: Theme.text-dim;
             font-size: Theme.fs-caption;
             wrap: word-wrap;
         }
-        if AiAccountsState.lane != "" : Text {
-            text: AiAccountsState.lane;
-            color: Theme.text-secondary;
-            font-size: Theme.fs-caption;
-            wrap: word-wrap;
-        }
-        for r in AiAccountsState.rows : Row { item: r; }
         if AiAccountsState.auto-switch.length > 0 : VerticalLayout {
             spacing: 0px;
             Text {

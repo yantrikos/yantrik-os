@@ -50,6 +50,22 @@ fn requested(mind: &str) -> Option<(Destination, bool)> {
     Destination::new(&account, &model).map(|d| (d, false))
 }
 
+/// An Ollama server may have come up since login. Retry a failed listing
+/// once on opening chat. Until it answers the normal send guard still applies.
+pub(crate) fn recheck(bridge: &Arc<CompanionBridge>) {
+    use crate::ai_accounts::{self, models::Listing};
+    thread_local! {
+        static TRIED: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default());
+    }
+    if locked() || !ai_accounts::read() { return; }
+    let Some((to, _)) = requested(&active()) else { return };
+    if to.answer().is_some() || !ai_accounts::catalogue().accounts.iter()
+        .any(|a| a.account == to.id && matches!(a.listing, Listing::Failed(_))) { return; }
+    if TRIED.with(|s| s.borrow_mut().insert(to.address)) {
+        ai_accounts::refresh(bridge.clone());
+    }
+}
+
 pub(crate) fn pending(mind: &str) -> bool {
     requested(mind).is_some_and(|(d, _)| d.answer().is_none())
 }
@@ -179,7 +195,7 @@ pub(crate) fn wire(ui: &App, bridge: &Arc<CompanionBridge>) {
                 return Some(BACK);
             }
             let assigned = card.direct && card.mind != harness::BUILTIN_ID;
-            let (choice, stop) = decision(&press, !assigned && direct::lane().is_some());
+            let (choice, stop) = decision(&press, direct::lane().is_some());
             let Some(choice) = choice else { return stop };
             if card.to.remember(choice).is_err() {
                 return Some(FAILED);
@@ -189,7 +205,10 @@ pub(crate) fn wire(ui: &App, bridge: &Arc<CompanionBridge>) {
             crate::default_mind::settle_soon();
             // For Lane, re-enter hand_over first. It checks for a different pick and connects once.
             if assigned {
-                return if choice == Sharing::Off { Some(ASSIGNED) } else { stop };
+                if choice == Sharing::Lane && !provider_handoff::uses_gateway(&harness_provider::home_dir(), &card.mind) {
+                    return Some(ASSIGNED);
+                }
+                return stop;
             }
             if card.direct && choice == Sharing::Lane {
                 return stop;

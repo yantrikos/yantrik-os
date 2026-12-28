@@ -212,15 +212,21 @@ fn shown(id: &str) -> Option<Account> {
 pub(crate) fn render(ui: &App) {
     let accounts = settings_accounts();
     let direct = companion_direct_account(&accounts);
-    let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
+    let consent = ai_accounts::consent::load_shown(&ai_accounts::consent::path());
+    let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &consent, direct.as_deref());
     let g = ui.global::<AiAccountsState>();
     let unreadable = forwarded::load(&forwarded::path()).unreadable;
-    g.set_unreadable(unreadable);
+    g.set_unreadable(unreadable && ai_accounts::read());
     if !unreadable { g.set_confirming_reset(false); }
     SHOWN.with(|s| s.replace(accounts));
     let items: Vec<AiAccountRow> = rows
         .into_iter()
         .map(|r| AiAccountRow {
+            sharing: if !r.local && r.sharing == "off" && consent.default.is_none() && !consent.sharing.contains_key(&r.id) {
+                "unasked".into()
+            } else {
+                r.sharing.into()
+            },
             id: r.id.into(),
             provider: r.provider.into(),
             name: r.name.into(),
@@ -230,7 +236,6 @@ pub(crate) fn render(ui: &App) {
             local: r.local,
             passes_on: r.passes_on,
             known_proxy: r.known_proxy,
-            sharing: r.sharing.into(),
             share_words: r.share_words.into(),
             private_words: r.private_words.into(),
             switchable: r.switchable,
@@ -278,7 +283,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     g.on_start_again(move || {
         let Some(ui) = weak.upgrade() else { return };
         let g = ui.global::<AiAccountsState>();
-        if !g.get_confirming_reset() { return; }
+        if !g.get_confirming_reset() || !ai_accounts::read() { return; }
         g.set_confirming_reset(false);
         if crate::session_lock::lock_asked_or_up() || crate::vault_unlock::screen_locked() { return; }
         let review = settings_accounts().into_iter().filter(|a| a.local).map(|a| a.id).collect();

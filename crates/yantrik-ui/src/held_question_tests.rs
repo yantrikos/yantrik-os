@@ -130,7 +130,9 @@ fn while_the_card_asks_for_a_password_no_box_takes_keys() {
     let field = include_str!("../../yantrik-ui-kit/slint/composer_field.slint");
     assert!(field.contains("enabled: !root.closed;"));
     let composer = include_str!("../../yantrik-ui-slint/ui/components/chat_composer.slint");
-    assert_eq!(composer.matches("!root.closed").count(), 4, "a click, Enter, an empty Enter and the button do nothing");
+    assert_eq!(composer.matches("!root.closed").count(), 6, "a click, Enter, empty Enter, Send, a new picker question and focus after a pick all wait");
+    assert!(composer.contains("if (!root.closed && PickerState.pick-ticket"));
+    assert!(composer.contains("if (!root.closed) { input.focus-input(); }"));
     assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;"));
     assert!(include_str!("../../yantrik-ui-slint/ui/desktop.slint").contains("password-asked: root.password-asked;"));
 }

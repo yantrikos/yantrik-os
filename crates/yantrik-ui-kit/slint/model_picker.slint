@@ -242,6 +242,11 @@ export component ModelPicker inherits Rectangle {
     in property <length> menu-width: 320px;
 
     callback choose-mind(string);
+    in property <string> pick-title;
+    in property <string> pick-words;
+    in property <string> pick-ticket;
+    in property <string> now-playing;
+    callback answer-pick(string, bool) -> bool;
     callback choose-model(string);
     callback choose-effort(string);
     callback search(string);
@@ -258,8 +263,15 @@ export component ModelPicker inherits Rectangle {
     width: row.preferred-width;
 
     // A pick that has gone is mended in the model menu, which opens here; every other fix is Rust's.
+    public function open-models() {
+        root.opened("model");
+        model-menu.show();
+    }
+    public function show-question() {
+        model-menu.show();
+    }
     function press-fix() {
-        if (root.status-state == "pick-gone") {
+        if (root.status-state == "pick-gone" || root.status-state == "legacy") {
             root.opened("model");
             model-menu.show();
         } else {
@@ -403,12 +415,60 @@ export component ModelPicker inherits Rectangle {
         x: 0;
         y: root.upward ? -self.height - 6px : root.height + 6px;
         width: root.menu-width;
-        height: 420px;
+        height: 320px;
         close-policy: close-on-click-outside;
         Menu {
-            VerticalLayout {
+            if root.pick-title != "" : VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: root.pick-title;
+                    font-size: Theme.fs-headline;
+                    color: Theme.text-primary;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: words.preferred-height;
+                    words := Text {
+                        width: parent.width;
+                        text: root.pick-words;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-body;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Chip {
+                        label: root.pick-ticket == "" ? "Close" : "Not now";
+                        chevron: false;
+                        a11y: self.label;
+                        clicked => { if (root.answer-pick(root.pick-ticket, false)) { model-menu.close(); } }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.pick-ticket != "" : Chip {
+                        label: "Use it";
+                        background: Theme.accent-dim;
+                        border-color: Theme.accent;
+                        chevron: false;
+                        a11y: "Use it";
+                        clicked => { if (root.answer-pick(root.pick-ticket, true)) { model-menu.close(); } }
+                    }
+                }
+            }
+            if root.pick-title == "" : VerticalLayout {
                 padding: 6px;
                 spacing: 4px;
+                if root.now-playing != "" : Text {
+                    text: root.now-playing;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    overflow: elide;
+                    height: 24px;
+                    vertical-alignment: center;
+                }
                 Rectangle {
                     height: 30px;
                     border-radius: Theme.r-sm;
@@ -472,7 +532,7 @@ export component ModelPicker inherits Rectangle {
                                 reason: root.header-shown ? "" : m.reason;
                                 disabled: m.disabled;
                                 current: m.current;
-                                clicked => { root.choose-model(m.id); model-menu.close(); }
+                                clicked => { root.choose-model(m.id); if (root.pick-title == "") { model-menu.close(); } }
                                 disabled-pressed => { root.fix-model(m.fix); model-menu.close(); }
                             }
                         }

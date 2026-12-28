@@ -176,6 +176,7 @@ pub(crate) fn forwards_elsewhere(provider: &ProviderRef, kind: &str, model: Opti
     }
     let cloud_model = model.is_some_and(|m| {
         let m = m.trim().to_ascii_lowercase();
+        let m = crate::ai_accounts::models::ollama_name(&m);
         m.ends_with("-cloud") || m.ends_with(":cloud")
     });
     let local = matches!(provider, ProviderRef::Local(_))

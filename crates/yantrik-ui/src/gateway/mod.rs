@@ -161,6 +161,11 @@ pub(crate) fn route_for(harness: &str, asked: &str) -> Result<yantrik_gateway::s
     yantrik_gateway::server::route_call(&accounts, &grant, asked, |_| {})
 }
 
+#[cfg(test)]
+pub(crate) fn accounts_without_keys() -> Arc<dyn yantrik_gateway::Accounts> {
+    Arc::new(accounts::ShellAccounts { keys: accounts::Keys::NotRead })
+}
+
 /// Read the intended account *before* private routing substitutes the lane or refuses.
 pub(crate) fn requested(harness: &str) -> Option<(crate::ai_accounts::account::Account, String)> {
     let asked = crate::answering::asked_for_fresh(&crate::wire::harness_provider::home_dir(), harness);

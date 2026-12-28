@@ -151,7 +151,9 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
             auth.to_string()
         };
         let g = ui.global::<crate::ProviderForm>();
-        let share = (editing_is_new(&ui) && !g.get_share_note().is_empty()).then(|| g.get_share());
+        if crate::picker::choose::locked() { return; }
+        let from_chat = g.get_from_chat().then(|| super::harness::host().map(|h| h.active_id())).flatten();
+        let share = editing_is_new(&ui).then(|| g.get_share());
         let editing = ui.get_settings_editing_provider_id().to_string();
         let form = Form {
             name: name.to_string(),
@@ -182,6 +184,9 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                         return;
                     }
                 };
+                if let Some(mind) = from_chat.filter(|_| ui.global::<crate::ProviderForm>().get_from_chat()) {
+                    crate::picker::choose::saved(&ui, &saved, &mind, share == Some(true));
+                }
                 ui.set_settings_provider_panel_open(false);
                 ui.set_settings_provider_test_result(SharedString::default());
                 tracing::info!(
@@ -417,9 +422,11 @@ fn start_connect(
         let pick = result
             .as_ref()
             .ok()
-            .and_then(|models| pick_model(models, &[&chosen, catalogue_default]))
-            .unwrap_or("")
-            .to_string();
+            .and_then(|models| {
+                let chat: Vec<_> = models.iter().filter(|m| crate::picker::menu::chat_model(&m.id)).cloned().collect();
+                pick_model(&chat, &[&chosen, catalogue_default]).map(str::to_owned)
+            })
+            .unwrap_or_default();
         // A key typed in, and a list that came back: did the list need it? If anyone may read
         // it, ask once with the key before saying the key works.
         let key_check = match (&result, key.as_deref().filter(|k| !k.is_empty())) {
@@ -433,6 +440,7 @@ fn start_connect(
                 return;
             }
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_settings_provider_form_url() != url.as_str() { return; }
             match result {
                 Ok(models) => {
                     ui.set_settings_provider_form_model_total(models.len() as i32);

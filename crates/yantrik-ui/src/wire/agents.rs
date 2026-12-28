@@ -124,7 +124,7 @@ struct Screen {
 
 type Shared = Rc<RefCell<Screen>>;
 
-pub fn wire(ui: &App, _ctx: &AppContext) {
+pub fn wire(ui: &App, ctx: &AppContext) {
     let state: Shared = Rc::new(RefCell::new(Screen {
         selected: None,
         run: None,
@@ -292,7 +292,11 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // The tick runs at a second at rest; what it draws appearing puts it back to a quarter-second
     // (#1615): the workroom opening, the Lens opening, an answer starting (`streaming`).
     crate::at_rest::on_screen(ui, SCREEN, speed_up);
-    ui.on_lens_opened(|| {
+    let chat = ui.as_weak();
+    let listing = ctx.bridge.clone();
+    ui.on_lens_opened(move || {
+        crate::forward_question::recheck(&listing);
+        if let Some(ui) = chat.upgrade() { crate::picker::choose::chat_opened(&ui); }
         speed_up();
         if let Some(host) = crate::wire::harness::host() {
             crate::gateway::read_ahead(host.active_id());

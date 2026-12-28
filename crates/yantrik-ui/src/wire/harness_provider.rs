@@ -368,7 +368,8 @@ pub(crate) fn protect_assignments() {
     if let Some(account) = assigned_account(&old) {
         use crate::ai_accounts::forwarded;
         let verdict = crate::gateway::forwards::judge(&account, &old.model, &forwarded::load(&forwarded::path()));
-        if !verdict.forwards || verdict.unknown { return; }
+        let declined = !verdict.unasked && matches!(verdict.sharing, Some(yantrik_gateway::Sharing::Off | yantrik_gateway::Sharing::Lane));
+        if !verdict.forwards || (verdict.unknown && !declined) { return; }
     }
     // No active pick is needed to remove a direct address. The gateway will
     // refuse a missing pick or ask for consent when a person sends a message.
@@ -403,9 +404,19 @@ pub(crate) fn protect_assignments() {
 
 /// The plan for pointing `harness` at the local model gateway, with a token minted for it now.
 fn plan_gateway(harness: &str) -> Result<Plan, String> {
+    let model = starting_model_chosen(harness).map_err(|u| u.words(harness))?.model().to_string();
+    gateway_with(harness, model)
+}
+
+/// Plan against the model on the card, before either sharing or the pick changes.
+pub(crate) fn plan_pick(harness: &str, model: &str) -> Result<Plan, String> {
+    if !offered(harness) { return Err("This mind is unavailable or busy.".into()); }
+    gateway_with(harness, model.to_owned())
+}
+
+fn gateway_with(harness: &str, model: String) -> Result<Plan, String> {
     let adapter = provider_handoff::adapter_for(harness)
         .ok_or_else(|| format!("{harness} cannot be pointed at Yantrik models from here yet — it keeps its own settings"))?;
-    let model = starting_model_chosen(harness).map_err(|u| u.words(harness))?.model().to_string();
     let offer = provider_handoff::Offer {
         token: provider_handoff::Token(yantrik_gateway::tokens::mint()?),
         model,

@@ -101,7 +101,28 @@ pub fn set_answer(path: &Path, account: &str, address: &str, sharing: Sharing) -
     let mut f = load(path);
     f.answers.retain(|a| a.account != account);
     f.answers.push(Answer { account: account.into(), address: address.into(), sharing });
-    save(path, &f)
+    save(path, &f)?;
+    drop(_writer);
+    // Also protect calls that do not pass through the desktop composer.
+    if sharing != Sharing::Share && path == self::path() {
+        crate::wire::harness_provider::protect_assignments();
+    }
+    Ok(())
+}
+
+/// Roll back a failed picker handoff only if this is still the same grant.
+pub(crate) fn undo_share(id: &str, address: &str, old: Option<Sharing>) -> Result<(), String> {
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let path = path();
+    let mut f = load(&path);
+    if f.answer(id, address) == Some(Sharing::Share) {
+        f.answers.retain(|a| a.account != id);
+        if let Some(sharing) = old {
+            f.answers.push(Answer { account: id.into(), address: address.into(), sharing });
+        }
+        save(&path, &f)?;
+    }
+    Ok(())
 }
 
 /// Settings: "This server passes requests on to other services".
