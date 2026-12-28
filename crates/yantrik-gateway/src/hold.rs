@@ -15,7 +15,7 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
 pub const MAX_WINDOW: Duration = Duration::from_secs(300);
 const MAX_ACCOUNTS: usize = 64;
 /// The window a per-minute allowance is counted in.
-const MINUTE: Duration = Duration::from_secs(60);
+pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
 pub struct Holds {
     pub(crate) active: crate::interrupt::Active,

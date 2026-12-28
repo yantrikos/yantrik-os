@@ -171,7 +171,7 @@ fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() 
             assert_eq!((pace.wait, pace.decided, pace.left), (h.until_room(KEY, 3_000, LIMIT), Decided::Ledger, None), "{theirs:?} after {sent}");
         }
     }
-    // One that fills steadily may wait less than the ledger, never longer.
+    // The count of one that fills steadily decides, less than the ledger's or more: it knows what another machine sent.
     let (h, clock) = holds();
     call(&h, 1, 7_000, &said(7_000, LIMIT, 30.0));
     clock.advance(s(1));
@@ -182,7 +182,12 @@ fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() 
     call(&h, 1, 1_000, &said(500, LIMIT, 45.0));
     clock.advance(s(5));
     let pace = h.pace(KEY, 3_000, LIMIT, true);
-    assert_eq!((pace.wait, pace.decided), (Duration::ZERO, Decided::Ledger));
+    assert_eq!((pace.wait, pace.decided), (s(10), Decided::Account), "500 of 8,000 and 45 s to a full one: 3,000 after 15 s, five of them gone");
+    // Never longer than a minute, whatever it says.
+    let (h, clock) = holds();
+    call(&h, 1, 1_000, &said(0, LIMIT, 599.0));
+    clock.advance(s(1));
+    assert_eq!(h.pace(KEY, 7_900, LIMIT, true).wait, s(60));
 }
 
 #[test]
@@ -301,6 +306,8 @@ struct Metered {
     inner: Fake,
     refill: Refill,
     paused: Arc<AtomicBool>,
+    /// The minute as it is known: ours, or what the account said.
+    minute: Mutex<Option<u64>>,
 }
 
 impl Accounts for Metered {
@@ -314,7 +321,10 @@ impl Accounts for Metered {
         self.paused.load(Ordering::SeqCst)
     }
     fn room(&self, _account: &str, _model: &str) -> Room {
-        Room { per_minute: Some(LIMIT), refill: self.refill, ..Room::default() }
+        Room { per_minute: *self.minute.lock().unwrap(), refill: self.refill, ..Room::default() }
+    }
+    fn learn_minute(&self, _account: &str, _model: &str, limit: u64) {
+        *self.minute.lock().unwrap() = Some(limit);
     }
 }
 
@@ -370,7 +380,7 @@ pub(crate) fn rig(headers: bool, refill: Refill) -> Rig {
     let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), refuse_once: Mutex::default(), waits: Mutex::default(), sent: Mutex::default(), watch: Mutex::default() });
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default() }),
+        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default(), minute: Mutex::new(Some(LIMIT)) }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -426,7 +436,7 @@ fn the_log_row_says_what_the_account_said_was_left_and_which_reckoning_decided()
     assert_eq!(first.paced.as_ref().map(|p| (p.decided.as_str(), p.left)), Some(("ledger", None)), "nothing said yet");
     r.clock.advance(ms(500));
     let (_, second) = ask(&r, 3_063);
-    assert_eq!(second.paced.as_ref().map(|p| (p.decided.as_str(), p.left.is_some())), Some(("ledger", true)), "room for it by both counts: the ledger's word");
+    assert_eq!(second.paced.as_ref().map(|p| (p.decided.as_str(), p.left.is_some())), Some(("account", true)), "its own count, once it has said one");
     r.clock.advance(ms(500));
     let (_, second) = ask(&r, 3_749);
     let paced = second.paced.clone().unwrap();
@@ -581,7 +591,7 @@ fn a_call_that_ends_in_its_wait_is_not_counted() {
         let r = rig(true, Refill::Steady);
         ask(&r, 2_953);
         ask(&r, 3_063);
-        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: paused.clone() });
+        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: paused.clone(), minute: Mutex::new(Some(LIMIT)) });
         let r = Rig { g: Gateway { accounts, upstream: Arc::new(Ends { account: r.up.clone(), by }), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
         let (_client, server) = crate::interrupt_tests::pair();
         let _scope = r.g.register_call(&server).unwrap();
@@ -589,5 +599,26 @@ fn a_call_that_ends_in_its_wait_is_not_counted() {
         assert!(status >= 400 && expected.is_none_or(|e| e == status), "{what}: {status} {row:?}");
         assert_eq!(r.up.sent.lock().unwrap().len(), 2, "{what}: nothing was sent");
         assert_eq!((r.g.holds.sent(KEY, row.rid), r.g.holds.requests_last_minute(KEY)), (None, 2), "{what}: nor counted");
+    }
+}
+
+/// A key somebody typed in, on the first run or after a restart: nothing is known of its minute. Its first answer says it,
+/// and the third request waits by the account's count, not until the account refuses it.
+#[test]
+fn an_account_whose_minute_is_not_known_says_it_with_its_first_answer() {
+    for (refill, learned) in [(Refill::Steady, Some(LIMIT)), (Refill::Fixed, None)] {
+        let r = rig(true, refill);
+        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default(), minute: Mutex::default() });
+        let r = Rig { g: Gateway { accounts: accounts.clone(), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+        let (_, first) = ask(&r, 2_953);
+        assert_eq!(first.paced, None, "nothing to reckon with yet");
+        assert_eq!(*accounts.minute.lock().unwrap(), learned, "{refill:?}: only a server whose headers were measured is believed");
+        r.clock.advance(ms(500));
+        ask(&r, 3_063);
+        r.clock.advance(ms(500));
+        let (status, third) = ask(&r, 3_749);
+        assert_eq!(status, if learned.is_some() { 200 } else { 429 }, "{refill:?}");
+        let decided = third.paced.map(|p| p.decided);
+        assert_eq!(decided.as_deref(), Some(if learned.is_some() { "account" } else { "refusal" }), "{refill:?}");
     }
 }

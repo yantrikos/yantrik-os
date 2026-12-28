@@ -8,7 +8,9 @@
 //!
 //! What the account said is believed only as far as it can be checked: not past its own reset, not
 //! when its numbers make no sense, never against a refusal, which keeps the last word, and only of a
-//! tier that fills steadily: it waits the shorter of the two reckonings. Any other waits by the ledger.
+//! tier that fills steadily. Its own count then decides, whether it is less than the ledger's or more: the ledger knows
+//! nothing of a request sent before its minute was known, or from another machine with the same key. It never waits longer
+//! than a minute. Any other tier waits by the ledger.
 //!
 //! A call is counted in the same step in which it is found to have room ([`Holds::take`]), so two that
 //! waited together do not both go for the room of one.
@@ -20,8 +22,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use yantrik_ml::provider::pool::headers::Observed;
+use yantrik_ml::provider::pool::tiers::Refill;
 
-use crate::hold::Holds;
+use crate::hold::{Holds, MINUTE};
 use crate::log::{Call, Paced};
 use crate::policy::{Refusal, Target};
 use crate::server::Gateway;
@@ -170,15 +173,14 @@ impl Holds {
     }
 
     /// How long a call of `need` tokens waits for room in the minute of `key` (`per_minute`): the
-    /// ledger's reckoning, or the account's own when its tier fills `steady`ly and that is shorter.
+    /// ledger's reckoning, or the account's own when its tier fills `steady`ly and it said one that is believed.
     pub fn pace(&self, key: &str, need: u64, per_minute: u64, steady: bool) -> Pace {
-        let ledger = self.until_room(key, need, per_minute);
-        let by_ledger = Pace { wait: ledger, left: None, decided: Decided::Ledger };
+        let by_ledger = Pace { wait: self.until_room(key, need, per_minute), left: None, decided: Decided::Ledger };
         if !steady {
             return by_ledger;
         }
         let Some((account, left)) = self.heard.wait(key, self.now(), need, |began| self.sent_after(key, began)) else { return by_ledger };
-        if account < ledger { Pace { wait: account, left: Some(left), decided: Decided::Account } } else { Pace { left: Some(left), ..by_ledger } }
+        Pace { wait: account.min(MINUTE), left: Some(left), decided: Decided::Account }
     }
 }
 
@@ -229,6 +231,16 @@ impl Gateway {
         }
     }
 
+    /// The minute an account says it has, with every good answer, is its minute from then on: a key somebody typed in has
+    /// no row of ours, and without a limit nothing is reckoned at all. Only of a server whose headers were measured
+    /// ([`Refill::Steady`]), and told only when it is another number.
+    fn learn_minute(&self, target: &Target, said: &Observed) {
+        let room = self.accounts.room(&target.account, &target.model);
+        if let Some(limit) = said.limit_tokens.filter(|n| *n > 0 && room.refill == Refill::Steady && room.per_minute != Some(*n)) {
+            self.accounts.learn_minute(&target.account, &target.model, limit);
+        }
+    }
+
     /// What the account's first answer says of its tokens is kept for the next call's wait; a 429
     /// drops it, and doubts the account when its own count had let the call go.
     pub(crate) fn hear_account(&self, target: &Target, reply: &Reply, call: &Call) {
@@ -240,7 +252,10 @@ impl Gateway {
                 self.holds.doubt(&key);
             }
             429 => self.holds.unsay(&key),
-            200..=299 => self.holds.hear(&key, call.rid, &reply.observed),
+            200..=299 => {
+                self.learn_minute(target, &reply.observed);
+                self.holds.hear(&key, call.rid, &reply.observed);
+            }
             _ => {}
         }
     }

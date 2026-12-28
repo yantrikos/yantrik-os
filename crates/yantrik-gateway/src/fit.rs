@@ -255,13 +255,11 @@ impl Gateway {
                 return Err(refusal);
             }
         }
-        if let Some(per_minute) = room.per_minute {
-            if tokens > per_minute {
-                // A call larger than a whole minute never fits one: it is sent, not waited for.
-                self.holds.spend(&key, call.rid, tokens);
-            } else {
-                self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?;
-            }
+        match room.per_minute.filter(|most| tokens <= *most) {
+            Some(per_minute) => self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?,
+            // A call larger than a whole minute never fits one: it is sent, not waited for. So is one to an account whose
+            // minute is not known yet; it is counted all the same, for the answer may say it.
+            None => self.holds.spend(&key, call.rid, tokens),
         }
         self.holds.note_request(&key);
         // The answer length fitted to the day and the context, and the call counted against the day.

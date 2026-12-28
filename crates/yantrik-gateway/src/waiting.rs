@@ -96,12 +96,6 @@ impl Holds {
 
 /// A name as every shown name is: one line, nothing invisible, [`NAME_LONGEST`] characters at most.
 fn shown_name(name: &str) -> String {
-    let visible: String = name.chars().filter(|c| !c.is_control() || c.is_whitespace()).filter(|c| !invisible(*c)).collect();
-    let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = yantrik_invisible::shown_text(name).split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(NAME_LONGEST).collect::<String>().trim_end().to_string()
-}
-
-/// Format and joining characters that draw nothing, and the ones that reorder what is drawn.
-fn invisible(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}')
 }

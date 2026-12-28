@@ -21,7 +21,7 @@ Re-check before trusting any number. Free tiers change often: in 2026 alone GitH
 
 ## How a minute's tokens come back
 
-A tier's tokens-a-minute row says how they come back (`Refill` in `tiers.rs`). The gateway counts what it sent in the last minute; where the account says what is left in every answer (`x-ratelimit-limit-tokens`, `-remaining-tokens`, `-reset-tokens`), a tier marked `Steady` is waited for by the shorter of that count and the gateway's own, and any other tier by the longer (`crates/yantrik-gateway/src/pace.rs`).
+A tier's tokens-a-minute row says how they come back (`Refill` in `tiers.rs`). The gateway counts what it sent in the last minute; where the account says what is left in every answer (`x-ratelimit-limit-tokens`, `-remaining-tokens`, `-reset-tokens`), a tier marked `Steady` is waited for by that count, a minute at most, and any other tier by the gateway's own. The same holds for a key somebody typed in, by its address, and its minute is learned from the first answer (`crates/yantrik-gateway/src/pace.rs`).
 
 - **Groq: `Steady`.** Measured on 27 December 2026 with a free key, seven calls in 14 s: with 6,381 of 8,000 left the reset was 12.142 s, with 6,343 left 12.427 s, with 7,848 left 1.14 s. That is the time until the minute is full again, filling at 8,000 / 60 a second. Its limits page says that cached tokens do not count, and the headers agree: 1,611 tokens of which 1,536 came from its cache were taken off and given back by the next answer. So the account's own count is right where a ledger of prompt tokens counts too much (#2066).
 - **Every other tier, and an account of the person's own: `Fixed`** (nothing comes back before the window ends) until somebody has measured it.
