@@ -8,6 +8,7 @@ import { Theme } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
 import { YInput } from "components/y_input.slint";
 import { ProviderPresetGroup } from "provider_presets.slint";
+import { YButton } from "components/y_button.slint";
 import { ProviderForm } from "provider_form.slint";
 
 export component AddProviderPanel inherits Rectangle {
@@ -32,6 +33,9 @@ export component AddProviderPanel inherits Rectangle {
     width: 100%;
     height: 100%;
     background: Theme.overlay-backdrop;
+    changed selected-preset => { form-scroll.viewport-y = 0px; }
+    property <bool> choosing: root.provider-form-connected && root.editing-provider-id == "";
+    changed choosing => { form-scroll.viewport-y = 0px; }
 
     TouchArea {
         clicked => { root.provider-panel-open = false; root.editing-provider-id = ""; }
@@ -56,7 +60,7 @@ export component AddProviderPanel inherits Rectangle {
         // Scrolls when the panel is taller than the window. It had no viewport
         // height, so it never did — and with the catalogue's 39 presets the
         // form under the grid was off the bottom with no way to reach it.
-        Flickable {
+        form-scroll := Flickable {
             width: 100%;
             height: 100%;
             viewport-height: provider-panel-layout.preferred-height;
@@ -67,7 +71,7 @@ export component AddProviderPanel inherits Rectangle {
 
             // Title
             Text {
-                text: root.editing-provider-id == "" ? "Add Provider" : "Edit Provider";
+                text: root.editing-provider-id == "" ? "Add an account" : "Edit Provider";
                 color: Theme.text-primary;
                 font-size: Theme.fs-headline;
                 font-weight: 700;
@@ -111,7 +115,7 @@ export component AddProviderPanel inherits Rectangle {
                     height: 32px;
                     mouse-cursor: pointer;
                     clicked => {
-                        root.selected-preset = "";
+                        if (!root.choosing) { root.selected-preset = ""; }
                         root.provider-form-connected = false;
                         root.provider-test-result = "";
                     }
@@ -194,8 +198,13 @@ export component AddProviderPanel inherits Rectangle {
 
             Rectangle { height: 1px; background: Theme.border-subtle; }
 
-            // Form fields
-            VerticalLayout {
+            // Keep the entered key in its field, outside the layout of
+            // the connected step. Change brings the fields back.
+            Rectangle {
+                height: root.choosing ? 0px : fields.preferred-height;
+                visible: !root.choosing;
+                clip: true;
+            fields := VerticalLayout {
                 spacing: Theme.sp-3;
 
                 // Name
@@ -284,8 +293,10 @@ export component AddProviderPanel inherits Rectangle {
                 }
             }
 
+            }
+
             // No key needed: a local or LAN address that takes none. Nothing is sent as a key.
-            if ProviderForm.key-optional : TouchArea {
+            if ProviderForm.key-optional && !root.choosing : TouchArea {
                 height: 24px;
                 mouse-cursor: pointer;
                 clicked => {
@@ -304,29 +315,6 @@ export component AddProviderPanel inherits Rectangle {
                     }
                     Text { text: "No key needed"; color: Theme.text-primary; font-size: Theme.fs-caption; vertical-alignment: center; }
                 }
-            }
-
-            // Who may use it, shown before Save. A private address starts on: it is the person's
-            // own machine, and adding it is the consent. A cloud provider keeps the default.
-            if ProviderForm.share-note != "" : VerticalLayout {
-                spacing: Theme.sp-1;
-                TouchArea {
-                    height: 24px;
-                    mouse-cursor: pointer;
-                    clicked => { ProviderForm.share = !ProviderForm.share; }
-                    HorizontalLayout {
-                        spacing: Theme.sp-2;
-                        Rectangle {
-                            width: 16px; height: 16px; y: 4px;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: ProviderForm.share ? AppIdentity.accent : Theme.border-subtle;
-                            background: ProviderForm.share ? AppIdentity.accent : transparent;
-                        }
-                        Text { text: "Let my helpers use it"; color: Theme.text-primary; font-size: Theme.fs-caption; vertical-alignment: center; }
-                    }
-                }
-                Text { text: ProviderForm.share-note; color: Theme.text-dim; font-size: Theme.fs-caption; wrap: word-wrap; }
             }
 
             // Connect's answer: how many models, or what went wrong
@@ -380,7 +368,7 @@ export component AddProviderPanel inherits Rectangle {
                     edited(text) => { root.provider-model-search(text); }
                 }
                 if root.provider-form-models.length > 0 : Rectangle {
-                    height: min(root.provider-form-models.length * 30px, 180px);
+                    height: min(root.provider-form-models.length * 30px, root.choosing ? 120px : 180px);
                     border-radius: Theme.r-md;
                     background: Theme.bg-input;
                     border-width: 1px;
@@ -400,7 +388,7 @@ export component AddProviderPanel inherits Rectangle {
                                     x: Theme.sp-3;
                                     width: parent.width - Theme.sp-6;
                                     text: m;
-                                    color: root.provider-form-model == m ? AppIdentity.accent : Theme.text-primary;
+                                    color: Theme.text-primary;
                                     font-size: Theme.fs-caption;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -444,7 +432,7 @@ export component AddProviderPanel inherits Rectangle {
                 }
             }
 
-            // Save works without Connect, but says what that means.
+            // Connect verifies a new provider before offering the two choices.
             if !root.provider-form-connected && root.provider-test-result == ""
                 && (prov-key-input.text != "" || root.provider-form-url != "") : Text {
                 text: prov-key-input.text != ""
@@ -455,13 +443,43 @@ export component AddProviderPanel inherits Rectangle {
                 wrap: word-wrap;
             }
 
+            if root.choosing : VerticalLayout {
+                padding-bottom: Theme.sp-2;
+                spacing: Theme.sp-2;
+                Text {
+                    text: "Your minds can send what you ask and what they know about you to " + prov-name-input.text + " (" + prov-url-input.text + ").";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                }
+                YButton {
+                    label: "Save and let my minds use it";
+                    pointer-only: true;
+                    clicked => {
+                        ProviderForm.share = true;
+                        root.save-provider(prov-name-input.text, root.selected-preset == "" ? "custom" : root.selected-preset,
+                            prov-url-input.text, ProviderForm.no-key ? "" : prov-key-input.text, ProviderForm.no-key ? "none" : "bearer", root.provider-form-model);
+                    }
+                }
+                YButton {
+                    label: ProviderForm.companion-on-gateway ? "Save without sharing" : "Save for the built-in companion only";
+                    variant: 1;
+                    clicked => {
+                        ProviderForm.share = false;
+                        root.save-provider(prov-name-input.text, root.selected-preset == "" ? "custom" : root.selected-preset,
+                            prov-url-input.text, ProviderForm.no-key ? "" : prov-key-input.text, ProviderForm.no-key ? "none" : "bearer", root.provider-form-model);
+                    }
+                }
+            }
+
             // Action buttons
             HorizontalLayout {
+                height: 36px;
                 spacing: Theme.sp-3;
                 alignment: end;
 
                 // Connect: check the key and list the models
-                TouchArea {
+                if !root.choosing : TouchArea {
                     width: test-new-txt.preferred-width + 24px;
                     height: 36px;
                     clicked => {
@@ -483,6 +501,16 @@ export component AddProviderPanel inherits Rectangle {
                     }
                 }
 
+                if root.editing-provider-id == "" && !root.provider-form-connected && root.provider-form-url != "" : YButton {
+                    label: ProviderForm.companion-on-gateway ? "Save without sharing" : "Save for companion only";
+                    variant: 1;
+                    size: 0;
+                    clicked => {
+                        ProviderForm.share = false;
+                        root.save-provider(prov-name-input.text, root.selected-preset == "" ? "custom" : root.selected-preset,
+                            prov-url-input.text, ProviderForm.no-key ? "" : prov-key-input.text, ProviderForm.no-key ? "none" : "bearer", root.provider-form-model);
+                    }
+                }
                 // Cancel
                 TouchArea {
                     width: cancel-txt.preferred-width + 24px;
@@ -503,8 +531,8 @@ export component AddProviderPanel inherits Rectangle {
                     }
                 }
 
-                // Save
-                TouchArea {
+                // Editing preserves the existing choice. A new account always has an explicit audience.
+                if root.editing-provider-id != "" : TouchArea {
                     width: save-txt.preferred-width + 24px;
                     height: 36px;
                     clicked => {

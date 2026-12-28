@@ -17,7 +17,7 @@ use yantrik_ml::ProviderDescriptor;
 use crate::app_context::AppContext;
 use crate::bridge::CompanionBridge;
 use crate::wire::provider_catalogue::{self, auth_type_for, default_model_for, provider_preset};
-use crate::wire::provider_models::{check_key, list_is_public, list_models, pick_model, KeyCheck, ListedModel};
+use crate::wire::provider_models::{check_key, list_is_public, list_for, pick_model, KeyCheck, ListedModel};
 use crate::wire::settings::{
     ProviderStore, ProviderStoreEntry,
 };
@@ -151,7 +151,9 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
             auth.to_string()
         };
         let g = ui.global::<crate::ProviderForm>();
-        let share = (editing_is_new(&ui) && !g.get_share_note().is_empty()).then(|| g.get_share());
+        if crate::picker::choose::locked() { return; }
+        let from_chat = g.get_from_chat().then(|| super::harness::host().map(|h| h.active_id())).flatten();
+        let share = editing_is_new(&ui).then(|| g.get_share());
         let editing = ui.get_settings_editing_provider_id().to_string();
         let form = Form {
             name: name.to_string(),
@@ -182,6 +184,9 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                         return;
                     }
                 };
+                if let Some(mind) = from_chat.filter(|_| ui.global::<crate::ProviderForm>().get_from_chat()) {
+                    crate::picker::choose::saved(&ui, &saved, &mind, share == Some(true));
+                }
                 ui.set_settings_provider_panel_open(false);
                 ui.set_settings_provider_test_result(SharedString::default());
                 tracing::info!(
@@ -225,7 +230,10 @@ pub(crate) type Sender = Arc<dyn Fn(Reload) + Send + Sync>;
 pub(crate) fn bridge_sender(bridge: &Arc<CompanionBridge>) -> Sender {
     let bridge = bridge.clone();
     Arc::new(move |r: Reload| {
-        if !ProviderStore::load().entries.iter().any(|e| e.id == r.entry_id) {
+        if !ProviderStore::load().entries.iter().any(|e| e.id == r.entry_id
+            && e.provider_type == r.provider_type
+            && reload_address(e) == r.base_url
+            && (e.model.is_empty() || e.model == r.model)) {
             tracing::info!("the companion was not moved: the saved provider was removed while its key was read");
             return;
         }
@@ -234,17 +242,21 @@ pub(crate) fn bridge_sender(bridge: &Arc<CompanionBridge>) -> Sender {
     })
 }
 
+pub(crate) fn reload_address(entry: &ProviderStoreEntry) -> String {
+    if entry.provider_type == "ollama" && !entry.base_url.contains("/v1") {
+        format!("{}/v1", entry.base_url.trim_end_matches('/'))
+    } else {
+        entry.base_url.clone()
+    }
+}
+
 /// Reload the companion onto `entry`: its saved model, or the catalogue's guess when none was
 /// chosen. The key is read from the vault; a shut vault sends nothing and says why.
 pub(crate) fn reload_now(entry: &ProviderStoreEntry, send: &dyn Fn(Reload)) -> Result<(), crate::provider_vault::KeyError> {
     let key = entry.resolve_key()?;
     let model = if entry.model.is_empty() { default_model_for(&entry.provider_type).to_string() } else { entry.model.clone() };
     // Ollama's native address needs /v1 for the OpenAI-compatible client.
-    let base_url = if entry.provider_type == "ollama" && !entry.base_url.contains("/v1") {
-        format!("{}/v1", entry.base_url.trim_end_matches('/'))
-    } else {
-        entry.base_url.clone()
-    };
+    let base_url = reload_address(entry);
     tracing::info!(provider = %entry.provider_type, model = %model, "Hot-reloading LLM with the primary provider");
     send(Reload { entry_id: entry.id.clone(), provider_type: entry.provider_type.clone(), base_url, key, model });
     Ok(())
@@ -378,6 +390,7 @@ fn start_connect(
     // Keep the model already chosen when the provider still serves it,
     // otherwise the catalogue's default, otherwise the list's first.
     let chosen = ui.get_settings_provider_form_model().to_string();
+    let kind = saved.as_ref().map(|e| e.provider_type.as_str()).unwrap_or(preset).to_owned();
     let catalogue_default = ProviderDescriptor::by_id(preset).map_or("", |p| p.default_model);
     ui.set_settings_provider_test_result("testing".into());
 
@@ -405,13 +418,15 @@ fn start_connect(
             },
             (None, None) => None,
         };
-        let result = list_models(&url, key.as_deref(), &auth);
+        let result = list_for(&kind, &url, key.as_deref(), &auth);
         let pick = result
             .as_ref()
             .ok()
-            .and_then(|models| pick_model(models, &[&chosen, catalogue_default]))
-            .unwrap_or("")
-            .to_string();
+            .and_then(|models| {
+                let chat: Vec<_> = models.iter().filter(|m| crate::picker::menu::chat_model(&m.id)).cloned().collect();
+                pick_model(&chat, &[&chosen, catalogue_default]).map(str::to_owned)
+            })
+            .unwrap_or_default();
         // A key typed in, and a list that came back: did the list need it? If anyone may read
         // it, ask once with the key before saying the key works.
         let key_check = match (&result, key.as_deref().filter(|k| !k.is_empty())) {
@@ -425,6 +440,7 @@ fn start_connect(
                 return;
             }
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_settings_provider_form_url() != url.as_str() { return; }
             match result {
                 Ok(models) => {
                     ui.set_settings_provider_form_model_total(models.len() as i32);
@@ -474,7 +490,7 @@ mod tests {
     use super::*;
 
     fn model(id: &str, name: &str) -> ListedModel {
-        ListedModel { id: id.into(), name: name.into(), size_bytes: 0 }
+        ListedModel { id: id.into(), name: name.into(), size_bytes: 0, remote: false, native: false }
     }
 
     fn form(model: &str, key: Option<&str>) -> Form {

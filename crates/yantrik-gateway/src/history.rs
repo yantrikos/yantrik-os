@@ -108,7 +108,7 @@ impl Gateway {
     /// Even on a second fallback, only return known thinking to its writer. Unknown
     /// history stays only on a direct request to an unforwarded home model.
     pub(crate) fn account_history(&self, body: &mut Value, from: &str, to: &Target) -> Writer {
-        let home = to.local && !self.accounts.forwards_elsewhere(to);
+        let home = to.at_home();
         let origin = Origin { account: to.account.as_str().into(), home };
         let mut writer = Writer { history: self.holds.history.clone(), question: None, origin };
         let needs_slot = needs_slot(to);

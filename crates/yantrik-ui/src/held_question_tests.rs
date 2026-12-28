@@ -80,6 +80,32 @@ fn a_question_goes_out_once_to_the_mind_it_was_asked_of_and_never_after_it_was_l
     release(eight, "");
     said(&["one", "four", OTHER_MIND, "six"], "a password typed in the wrong place is no question");
     assert_eq!(take_unsaid(), None);
+
+    // Opening the vault first creates a new ticket for the press. A duplicate
+    // vault callback, an old press and a second press cannot consume it.
+    let after = Rc::new(std::cell::Cell::new(0));
+    let resumed = after.clone();
+    let messages = log.clone();
+    let vault = put("first", "pi", move |reason| {
+        assert!(reason.is_none());
+        resumed.set(ask(&messages, "first", "pi"));
+    });
+    release(vault, "pi");
+    release(vault, "pi");
+    let press = after.get();
+    assert!(waiting(press));
+    finish(vault, "pi", || panic!("a stale ticket wrote an answer"));
+    finish(press, "pi", || None);
+    finish(press, "pi", || panic!("the press was replayed"));
+    assert_eq!(log.borrow().iter().filter(|m| **m == "first").count(), 1);
+    let changed = ask(&log, "again", "pi");
+    finish(changed, "another", || panic!("a different mind wrote an answer"));
+    assert_eq!(log.borrow().last().map(String::as_str), Some(OTHER_MIND));
+    let locked = put_for("private", "", true, |_| panic!("sent after a lock"));
+    let_go_unsaid();
+    finish(locked, "", || panic!("wrote after a lock"));
+    assert!(take_unsaid().unwrap().contains("screen locked"));
+    assert!(take_unsaid().is_none());
 }
 
 /// The first question of an empty chat makes the reply box, which took the cursor a tick after the card; at a second question the
@@ -104,7 +130,9 @@ fn while_the_card_asks_for_a_password_no_box_takes_keys() {
     let field = include_str!("../../yantrik-ui-kit/slint/composer_field.slint");
     assert!(field.contains("enabled: !root.closed;"));
     let composer = include_str!("../../yantrik-ui-slint/ui/components/chat_composer.slint");
-    assert_eq!(composer.matches("!root.closed").count(), 4, "a click, Enter, an empty Enter and the button do nothing");
+    assert_eq!(composer.matches("!root.closed").count(), 6, "a click, Enter, empty Enter, Send, a new picker question and focus after a pick all wait");
+    assert!(composer.contains("if (!root.closed && PickerState.pick-ticket"));
+    assert!(composer.contains("if (!root.closed) { input.focus-input(); }"));
     assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("password-asked: root.vault-unlock.reason != \"\" && root.vault-unlock.person-asked;"));
     assert!(include_str!("../../yantrik-ui-slint/ui/desktop.slint").contains("password-asked: root.password-asked;"));
 }
@@ -141,7 +169,7 @@ fn the_cursor_is_in_the_card_while_it_asks_and_in_the_chat_once_the_person_put_i
 #[test]
 fn a_program_never_raises_the_card_and_every_end_of_a_hold_is_wired() {
     let chat = include_str!("wire/chat.rs");
-    let gate = chat.split_once("if crate::held_question::must_wait(&active) {").unwrap().1.split_once("\n    }\n\n    // The builtin keeps its own path").unwrap().0;
+    let gate = chat.split_once("if crate::held_question::must_wait(&active) {").unwrap().1.split_once("forward_question::before_send").unwrap().0;
     let program = gate.find("if !typed {").expect("words the shell's send_message brought");
     assert!(program < gate.find("ask_the_person(").unwrap() && program < gate.find("held_question::hold(").unwrap());
     let ask = include_str!("wire/vault.rs").split_once("fn ask_the_person(").unwrap().1.split_once("\n}").unwrap().0;
@@ -225,4 +253,26 @@ fn an_answer_is_only_for_the_card_it_was_typed_into() {
     set_prompt_error(pending().map(|p| p.raise), "That did not open it.");
     assert!(pending().is_some_and(|p| !p.error.is_empty()));
     dismiss();
+}
+
+#[test]
+fn ask_once_the_vault_then_consent_before_a_persons_turn() {
+    let chat = include_str!("wire/chat.rs");
+    let send = chat.split_once("fn hand_over(").unwrap().1;
+    assert!(send.contains("forward_question::before_send"));
+    assert!(send.find("held_question::must_wait").unwrap() < send.find("forward_question::before_send").unwrap());
+    assert!(send.find("forward_question::before_send").unwrap() < send.find("builtin_turn(").unwrap());
+}
+
+#[test]
+fn ask_once_an_assignment_cannot_write_a_forwarding_address_to_a_mind() {
+    let plan = include_str!("wire/harness_provider.rs").split_once("pub(crate) fn plan(").unwrap().1;
+    assert!(plan.split_once("adapter.plan(").unwrap().0.contains("forwards::"));
+}
+
+#[test]
+fn ask_once_onboarding_cannot_advance_after_a_failed_write() {
+    let page = include_str!("../../yantrik-ui-slint/ui/onboarding_first_run.slint");
+    let after = page.split_once("root.sharing-chosen(root.sharing-mode());").unwrap().1;
+    assert!(after.split_once("root.finished()").unwrap().0.contains("sharing-words"));
 }

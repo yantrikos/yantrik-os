@@ -121,10 +121,12 @@ impl yantrik_gateway::Accounts for ShellAccounts {
     fn models(&self) -> Vec<ModelInfo> {
         let accounts = ai_accounts::accounts();
         let allowed = consent::load(&consent::path());
+        let answers = ai_accounts::forwarded::load(&ai_accounts::forwarded::path());
         ai_accounts::catalogue()
             .models()
             .filter_map(|m| {
                 let a = accounts.iter().find(|a| a.id == m.account)?;
+                let judged = super::forwards::listed(a, m, &answers);
                 Some(ModelInfo {
                     id: m.id.clone(),
                     account: m.account.clone(),
@@ -137,7 +139,9 @@ impl yantrik_gateway::Accounts for ShellAccounts {
                         caps
                     },
                     local: a.local,
-                    sharing: sharing(a, &allowed),
+                    forwards: judged.forwards,
+                    sharing: judged.sharing.unwrap_or_else(|| sharing(a, &allowed)),
+                    unasked: judged.unasked,
                 })
             })
             .collect()
@@ -172,6 +176,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             Keys::NotRead => keys::Resolved { base_url: a.base_url.clone(), key: None },
         };
         let allowed = consent::load(&consent::path());
+        let judged = super::forwards::judge(a, model, &ai_accounts::forwarded::load(&ai_accounts::forwarded::path()));
         Ok(Target {
             account: a.id.clone(),
             model: model.to_string(),
@@ -180,7 +185,9 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             reasoning: caps.reasoning,
             efforts: caps.efforts,
             local: a.local,
-            sharing: sharing(a, &allowed),
+            forwards: judged.forwards,
+            sharing: judged.sharing.unwrap_or_else(|| sharing(a, &allowed)),
+            unasked: judged.unasked,
             provider: a.name.clone(),
             tight: a.tight(model),
         })
@@ -188,16 +195,6 @@ impl yantrik_gateway::Accounts for ShellAccounts {
 
     fn private_mode(&self) -> bool {
         crate::private_mode::is_on()
-    }
-
-    /// For a call that may be sent only to a model at home (`yantrik_gateway::asked::at_home`): the one rule
-    /// the shell already has for a provider that sends what it is given somewhere else (a LiteLLM proxy, a
-    /// model on Ollama's cloud). An account that is not found is not at home.
-    fn forwards_elsewhere(&self, target: &Target) -> bool {
-        let accounts = ai_accounts::accounts();
-        let Some(a) = accounts.iter().find(|a| a.id == target.account) else { return true };
-        let provider = crate::runs_on::identity::from_url(&a.base_url);
-        crate::runs_on::forwards_elsewhere(&provider, &a.provider_type, Some(&target.model)).is_some()
     }
 
     fn room(&self, account: &str, model: &str) -> yantrik_gateway::Room {
@@ -251,7 +248,8 @@ impl yantrik_gateway::Accounts for ShellAccounts {
     }
 
     fn private_lane(&self) -> Option<String> {
-        consent::lane(&consent::load(&consent::path()), &ai_accounts::accounts())
+        let accounts = ai_accounts::accounts();
+        consent::lane(&consent::load(&consent::path()), &accounts)
     }
 
     fn fall_to_lane(&self) -> bool {

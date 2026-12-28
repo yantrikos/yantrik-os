@@ -1631,14 +1631,14 @@ impl Tool for BrowserScrollTool {
 /// Takes a screenshot via CDP and sends it to the vision model for analysis.
 /// Optionally includes DOM element scan for actionable targets.
 pub struct BrowserSeeTool {
-    pub ollama_base: String,
+    pub ollama_base: crate::ToolServer,
     pub model: String,
 }
 
 /// Registration for vision-enabled browser tool (called from mod.rs).
-pub fn register_vision(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
+pub fn register_vision(reg: &mut ToolRegistry, ollama_base: &crate::ToolServer, model: &str) {
     reg.register(Box::new(BrowserSeeTool {
-        ollama_base: ollama_base.to_string(),
+        ollama_base: ollama_base.clone(),
         model: model.to_string(),
     }));
 }
@@ -1730,7 +1730,11 @@ impl Tool for BrowserSeeTool {
         });
 
         // The body goes to curl on its stdin: no file for anyone to swap or read.
-        let url = format!("{}/api/chat", self.ollama_base);
+        let base = match self.ollama_base.checked(&self.model) {
+            Ok(base) => base,
+            Err(why) => return why,
+        };
+        let url = format!("{base}/api/chat");
         let output = match crate::pipe::post_json(&url, 120, payload.to_string().into_bytes()) {
             Ok(o) => o,
             Err(e) => return format!("Vision request failed: {e}"),

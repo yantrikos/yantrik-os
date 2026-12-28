@@ -159,6 +159,9 @@ pub fn settle() {
         // says nothing of the model. Private mode pauses every call, whichever model it is.
         _ if !crate::ai_accounts::read() => Route::NotKnown,
         Err(r) if r.code == "private_mode" => Route::NotKnown,
+        // The model asks first (#1938): the person's next message raises the question. Not a refusal.
+        Err(r) if r.code == yantrik_gateway::policy::NOT_ASKED_YET => Route::NotKnown,
+        Ok(r) if r.unasked => Route::NotKnown,
         // The first run asks about sharing after the Mind's setup began: until then nobody turned it off.
         Err(r) if r.code == "private_context_not_shared" && !sharing_was_asked() => Route::NotKnown,
         Err(r) => Route::Refused { code: r.code.to_string(), message: r.message.clone() },

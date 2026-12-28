@@ -76,7 +76,7 @@ pub fn decide(r: &Routing, route_at: f64) -> Decision {
 /// may change at any time. That counts as the cloud.
 pub fn chat_locality(llm: &yantrik_companion_core::config::LLMConfig, through_gateway: bool) -> yantrik_ml::judge::Locality {
     use yantrik_ml::judge::Locality;
-    if through_gateway {
+    if through_gateway || llm.forwards {
         return Locality::Cloud;
     }
     let of = |url: Option<String>, backend: &str| match url {

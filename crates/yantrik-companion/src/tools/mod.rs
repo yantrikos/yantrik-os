@@ -78,28 +78,13 @@ pub fn build_registry(config: &CompanionConfig) -> ToolRegistry {
     spawn_agents::register(&mut reg);
     open_loops::register(&mut reg);
 
-    // Network tools — web_fetch gets LLM for AI extraction
-    {
-        let (ollama_base, model) = if config.llm.is_api_backend() {
-            let url = config.llm.resolve_api_base_url().unwrap_or_default();
-            let base = url.trim_end_matches("/v1").trim_end_matches('/').to_string();
-            let mdl = config.llm.api_model.as_deref().unwrap_or("qwen3.5:35b").to_string();
-            (base, mdl)
-        } else {
-            (String::new(), String::new())
-        };
-        yantrik_companion_tools::network::register(&mut reg, &ollama_base, &model);
-    }
-
-    // Life assistant tools — need Ollama for LLM extraction
-    if config.llm.is_api_backend() {
-        let api_url = config.llm.resolve_api_base_url().unwrap_or_default();
-        let la_ollama = api_url.trim_end_matches("/v1").trim_end_matches('/').to_string();
-        let la_model = config.llm.api_model.as_deref().unwrap_or("qwen3.5:9b");
-        crate::life_assistant::register(&mut reg, &la_ollama, la_model);
-    } else {
-        crate::life_assistant::register(&mut reg, "", "");
-    }
+    // All native model requests, including those made long after construction,
+    // check the original endpoint and model again before accessing the URL.
+    let server = if config.llm.is_api_backend() { ToolServer::configured(&config.llm) } else { ToolServer::default() };
+    let model = config.llm.api_model.as_deref().unwrap_or("qwen3.5:9b");
+    let web_model = config.llm.api_model.as_deref().unwrap_or("qwen3.5:35b");
+    yantrik_companion_tools::network::register(&mut reg, &server, web_model);
+    crate::life_assistant::register(&mut reg, &server, model);
 
     // Conditionally register Home Assistant tools
     let ha = &config.home_assistant;
@@ -168,13 +153,9 @@ pub fn build_registry(config: &CompanionConfig) -> ToolRegistry {
 
     // Register vision tools (if using API backend like Ollama with vision support)
     if config.llm.is_api_backend() {
-        let api_url = config.llm.resolve_api_base_url().unwrap_or_default();
-        let ollama_base = api_url.trim_end_matches("/v1").trim_end_matches('/').to_string();
-        let model = config.llm.api_model.as_deref().unwrap_or("qwen3.5:9b");
-        yantrik_companion_tools::vision::register(&mut reg, &ollama_base, model);
-        yantrik_companion_tools::canvas::register(&mut reg, &ollama_base, model);
-        yantrik_companion_tools::browser::register_vision(&mut reg, &ollama_base, model);
-        tracing::info!(base = %yantrik_shown_address::address_of(&ollama_base), model, "Vision & Canvas tools registered");
+        yantrik_companion_tools::vision::register(&mut reg, &server, model);
+        yantrik_companion_tools::canvas::register(&mut reg, &server, model);
+        yantrik_companion_tools::browser::register_vision(&mut reg, &server, model);
     }
 
     // GitHub API tools (works without auth for public repos)

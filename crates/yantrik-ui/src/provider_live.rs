@@ -108,6 +108,7 @@ pub(crate) fn sync(live: &Mutex<ProviderStore>) -> bool {
 /// The list changed (a save here, an agent, the file): draw it, and refresh the accounts, the
 /// catalogue and the picker, so a provider added any way is usable at once.
 pub(crate) fn applied(ui: &App, store: &Mutex<ProviderStore>, bridge: &Arc<CompanionBridge>) {
+    crate::direct::refresh(bridge);
     if let Ok(store) = store.lock() {
         push_providers_to_ui(ui, &store);
         crate::wire::ai_status::refresh(ui, &store);

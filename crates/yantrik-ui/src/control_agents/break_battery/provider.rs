@@ -145,8 +145,10 @@ impl Accounts for Provider {
                     account: account.into(),
                     name: name.into(),
                     local: id == NEXT,
+                    forwards: false,
                     caps: caps_for("ollama", name, None, None),
                     sharing: Sharing::Share,
+                    unasked: false,
                 }
             })
             .collect()
@@ -162,6 +164,8 @@ impl Accounts for Provider {
             account: entry.account,
             model: entry.name,
             local: entry.local,
+            forwards: entry.forwards,
+            unasked: entry.unasked,
             sharing: if self.held.as_ref().is_some_and(|h| h.blocked()) { Sharing::Off } else { entry.sharing },
             base_url: "https://fixture.invalid/v1".into(),
             key: None,

@@ -66,13 +66,16 @@ impl World {
             trains_on_prompts: false,
             saved_model: String::new(),
         };
-        let built = |id: &str, models: &[&str]| AccountModels {
+        let built = |id: &str, models: &[&str]| AccountModels { endpoint: String::new(), ollama: false,
+            remembered: Default::default(),
             account: id.into(),
             name: format!("Box {id}"),
             listing: Listing::Curated,
+            away: false,
             models: models
                 .iter()
                 .map(|m| CatalogueModel {
+                    remote: Some(false),
                     id: format!("{id}/{m}"),
                     account: id.into(),
                     model: m.to_string(),

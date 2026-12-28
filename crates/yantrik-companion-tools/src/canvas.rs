@@ -5,8 +5,8 @@
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, write_scratch};
 
 /// Register canvas tools.
-pub fn register(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
-    let base = ollama_base.trim_end_matches('/').to_string();
+pub fn register(reg: &mut ToolRegistry, ollama_base: &crate::ToolServer, model: &str) {
+    let base = ollama_base.clone();
     let mdl = model.to_string();
     reg.register(Box::new(GenerateDiagramTool { ollama_base: base.clone(), model: mdl.clone() }));
     reg.register(Box::new(EditDiagramTool { ollama_base: base, model: mdl }));
@@ -92,7 +92,7 @@ fn render_dot(dot_source: &str) -> Result<String, String> {
 // ── generate_diagram ──
 
 pub struct GenerateDiagramTool {
-    ollama_base: String,
+    ollama_base: crate::ToolServer,
     model: String,
 }
 
@@ -133,7 +133,11 @@ impl Tool for GenerateDiagramTool {
         };
         let style = args.get("style").and_then(|v| v.as_str()).unwrap_or("flowchart");
 
-        let dot_source = match llm_generate_dot(&self.ollama_base, &self.model, description, style) {
+        let base = match self.ollama_base.checked(&self.model) {
+            Ok(base) => base,
+            Err(why) => return why,
+        };
+        let dot_source = match llm_generate_dot(base, &self.model, description, style) {
             Ok(dot) => dot,
             Err(e) => return format!("Failed to generate diagram: {e}"),
         };
@@ -156,7 +160,7 @@ impl Tool for GenerateDiagramTool {
 // ── edit_diagram ──
 
 pub struct EditDiagramTool {
-    ollama_base: String,
+    ollama_base: crate::ToolServer,
     model: String,
 }
 
@@ -209,7 +213,11 @@ impl Tool for EditDiagramTool {
             "stream": false
         });
 
-        let url = format!("{}/api/chat", self.ollama_base);
+        let base = match self.ollama_base.checked(&self.model) {
+            Ok(base) => base,
+            Err(why) => return why,
+        };
+        let url = format!("{base}/api/chat");
 
         let output = match crate::pipe::post_json(&url, 60, payload.to_string().into_bytes()) {
             Ok(o) => o,

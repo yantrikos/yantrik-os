@@ -24,6 +24,7 @@ pub(crate) fn armed_reload(switch: &LlmSwitch, reload: &Reload) -> Option<Arc<dy
         tracing::info!("a reload asked for before a stop is dropped");
         return None;
     }
+    if !crate::direct::allowed(reload.provider_type, reload.base_url, reload.model) { return None; }
     let cut = yantrik_ml::new_cut_flag();
     let api = yantrik_ml::ApiLLM::new(reload.base_url, reload.key.map(str::to_string), reload.model);
     // Yantrik models is told it is the gateway (its model's name is the placeholder `picked`, and

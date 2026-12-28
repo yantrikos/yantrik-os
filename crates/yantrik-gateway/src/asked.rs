@@ -175,8 +175,8 @@ pub fn forwards_by_name(model: &str) -> bool {
 
 /// The refusal for a home-only call whose target is not at home, else `Ok`. `moved` is that the routing would
 /// send it elsewhere than the account it named (the private lane): a home-only call has no lane.
-pub fn at_home(accounts: &dyn crate::server::Accounts, target: &Target, moved: bool) -> Result<(), Refusal> {
-    if !moved && target.local && !accounts.forwards_elsewhere(target) {
+pub fn at_home(target: &Target, moved: bool) -> Result<(), Refusal> {
+    if !moved && target.at_home() {
         return Ok(());
     }
     Err(Refusal::new(

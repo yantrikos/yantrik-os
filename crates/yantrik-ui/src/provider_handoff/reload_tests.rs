@@ -153,3 +153,12 @@ fn only_the_reload_made_from_its_file_puts_the_companion_behind_the_gateway() {
         "every reload notes the kind it was made with"
     );
 }
+
+#[test]
+fn ask_once_unapproved_direct_api_never_arms_or_contacts_the_server() {
+    let (url, count) = silent_server();
+    let switch = LlmSwitch::new();
+    let request = Reload { provider_type: "ollama", model: "other:cloud", ..reload(&url, switch.epoch()) };
+    assert!(armed_reload(&switch, &request).is_none());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}

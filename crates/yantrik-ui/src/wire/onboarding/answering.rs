@@ -117,6 +117,9 @@ fn ask(host: &Host, id: &str) -> Result<[Proof; 3], String> {
 }
 
 pub(super) fn check(id: &str) -> [Proof; 3] {
+    if crate::forward_question::pending(id) {
+        return std::array::from_fn(|_| attention(crate::forward_question::FIRST));
+    }
     let Some(host) = harness::host() else {
         return std::array::from_fn(|_| attention("The desktop is still starting. Try again."));
     };
@@ -140,6 +143,7 @@ fn installed(result: Option<&serde_json::Value>, id: &str, kind: CheckKind) -> P
         .and_then(|v| v["proofs"].as_array())
         .and_then(|rows| rows.iter().find(|row| row["id"] == kind.id()));
     match row {
+        Some(r) if r["status"] == "not_asked_yet" => attention(crate::forward_question::FIRST),
         Some(r) if r["ok"] == true && r["status"].as_str().is_some_and(|s| s != "own") => Proof::Passed {
             details: r["says"].as_str().unwrap_or(kind.label()).into(),
         },
@@ -216,4 +220,11 @@ mod tests {
         assert!(!passed(&installed(Some(&value), "hermes", CheckKind::Remember)));
         assert!(passed(&installed(Some(&value), "hermes", CheckKind::Desktop)));
     }
+}
+
+#[test]
+fn ask_once_a_wait_for_permission_is_not_a_failed_probe() {
+    let page = serde_json::json!({"harness":"pi","proofs":[{"id":"answer","ok":false,"status":"not_asked_yet"}]});
+    let Proof::Attention { reason, .. } = installed(Some(&page), "pi", CheckKind::ALL[0]) else { panic!("no proof yet") };
+    assert!(reason.contains("asks you first"), "{reason}");
 }
