@@ -33,7 +33,7 @@ use yantrik_companion::tools::browser::{search, warm_browser, Found, PageText, P
 use crate::agent_asks::{self, Kind, Quiet, State, Waiting as Asking};
 use crate::approvals::{self, Status};
 use crate::receipts::{self, Web};
-use crate::web_send::{self, Gates, NotAsked, Waited, REQUEST_MOST, START_MOST};
+use crate::web_send::{self, Gates, NotAsked, Waited, Warm, REQUEST_MOST, START_MOST};
 use crate::web_turn::{Desk, Kept, Plan, Turns, Whose, Why};
 use crate::App;
 
@@ -339,7 +339,14 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
             answered(&c, id, SEARCH_QUESTION, &card, "search")?;
         }
         let allowed = id.is_some();
-        warm_first(&c, &place);
+        match warm_first(&c, &place) {
+            Warm::Up => {}
+            Warm::Gone => return Err(STOPPED.to_string()),
+            Warm::Failed(why) => {
+                crate::search_pages::note_failed(&c.agent, c.turn);
+                return Err(format!("{why}. Nothing was sent."));
+            }
+        }
         let (asked, at) = (words.clone(), place.clone());
         send_search(&c, &words, &place, allowed, move |wanted| search(&asked, &at, wanted))
     };
@@ -347,12 +354,14 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
 }
 
 /// The browser is up before the request's clock starts, with a time of its own (`START_MOST`): its start is no part of the request's
-/// time. Nothing is sent to the web by it, and it is not done when the turn is no more open. A start that fails is the search's to say:
-/// it asks again, and says so.
-fn warm_first(c: &Caller, place: &Place) {
-    if matches!(place, Place::Browser) && may_go_now(&c.agent, c.turn).is_none() {
-        let _ = web_send::within(START_MOST, warm_browser);
+/// time. Nothing is sent to the web by it. A start that fails is passed on, so the request does not start it again and the person
+/// hears why; when the turn ends during it (a Stop), the search's place is let go at once, and the start may go on for the next search.
+fn warm_first(c: &Caller, place: &Place) -> Warm {
+    if !matches!(place, Place::Browser) || may_go_now(&c.agent, c.turn).is_some() {
+        return Warm::Up;
     }
+    let (agent, turn) = (c.agent.clone(), c.turn);
+    web_send::warmed(START_MOST, &|| crate::turn_now::persons_turn_number_for(&agent) == Some(turn), Duration::from_millis(250), warm_browser)
 }
 
 /// The Allow is given (or nothing needed one): `web_send::send` (the checks, the setting, the receipt, the outside text marked, the

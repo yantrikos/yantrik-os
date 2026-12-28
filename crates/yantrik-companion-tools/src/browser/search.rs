@@ -73,6 +73,11 @@ pub fn search(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result
     )
 }
 
+/// The one sentence for a browser that did not start, whoever says it (the request, or the shell that warmed it first).
+pub fn not_started(why: &str) -> String {
+    format!("the search browser could not be started ({})", why.trim_start_matches("Error: ").trim_end_matches('.'))
+}
+
 /// Have the browser up before a request's clock starts, within [`START_MOST`]. It sends nothing to the web.
 pub fn warm_browser() -> Result<(), String> {
     headless::warm()
@@ -153,7 +158,7 @@ fn through_the_browser(
             Ok(()) => true,
             Err(why) => {
                 tracing::info!(%why, "the search browser did not start");
-                trouble.push(format!("the search browser could not be started ({})", why.trim_start_matches("Error: ").trim_end_matches('.')));
+                trouble.push(not_started(&why));
                 false
             }
         });

@@ -1980,6 +1980,35 @@ mod approvals_tests {
         assert!(same_turn(Some(1), Some(1)) && same_turn(None, Some(1)) && same_turn(Some(1), None) && !same_turn(Some(1), Some(2)));
     }
 
+    /// Round 7: the mail an agent asks for (`send_mail_asked`, raised for the chat's agent) keeps a no into its turn and no further, through
+    /// the real store; a turn the person did not type (no number) frees nothing.
+    #[test]
+    fn approvals_mail_asked_in_the_chat_keeps_a_no_for_its_turn_and_a_later_typed_turn_gets_a_card() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let ask_in = |store: &mut Store, turn: Option<u64>, at: Instant| {
+            store.request(
+                "hermes",
+                Verified { agent: "hermes:main".into(), turn, ..verified() },
+                "shell",
+                "send_mail_asked",
+                serde_json::json!({"to": "a@example.org", "subject": "hi", "body": "same words"}),
+                "safe",
+                "Send mail.",
+                "",
+                "",
+                at,
+                "12:03",
+            )
+        };
+        let first = ask_in(&mut store, Some(4), now).unwrap();
+        store.deny(&first.id, now, "12:03").unwrap();
+        let soon = now + Duration::from_secs(10);
+        assert!(ask_in(&mut store, Some(4), soon).is_err(), "the same turn: refused");
+        assert!(ask_in(&mut store, None, soon).is_err(), "a message of another program has no typed turn and frees nothing");
+        assert!(ask_in(&mut store, Some(5), soon).expect("a new turn typed by the person").fresh);
+    }
+
     #[test]
     fn approvals_an_unknown_id_is_not_an_expiry() {
         let store = Store::new();

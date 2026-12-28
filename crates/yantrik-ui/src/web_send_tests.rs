@@ -147,6 +147,34 @@ fn the_wait_ends_when_the_card_is_answered_when_it_is_used_up_and_when_the_agent
     assert_eq!(wait_for(&yes, &goes, Duration::from_secs(5), step), Waited::Gone);
 }
 
+/// A Stop during the browser's start lets the search's place go at once, and a failed start is passed on (round 7).
+#[test]
+fn the_browsers_start_ends_with_the_turn_and_a_failed_start_is_passed_on() {
+    let step = Duration::from_millis(2);
+    let open = || true;
+    assert_eq!(warmed(Duration::from_secs(5), &open, step, || Ok(())), Warm::Up);
+    match warmed(Duration::from_secs(5), &open, step, || Err("Error: no chrome.".to_string())) {
+        Warm::Failed(said) => assert!(said.starts_with("the search browser could not be started (") && said.contains("no chrome") && !said.contains("Error:"), "{said}"),
+        other => panic!("{other:?}"),
+    }
+    match warmed(Duration::from_millis(30), &open, step, || Ok(std::thread::sleep(Duration::from_millis(400)))) {
+        Warm::Failed(said) => assert!(said.contains("could not be started") && said.contains("did not start within"), "{said}"),
+        other => panic!("{other:?}"),
+    }
+    // The turn ends during a start that would take minutes: the place is let go at once, not after the start's time.
+    let looks = std::cell::Cell::new(0);
+    let ends = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 4
+    };
+    let began = Instant::now();
+    assert_eq!(warmed(Duration::from_secs(75), &ends, step, || {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(())
+    }), Warm::Gone);
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+}
+
 /// Hermes' bridge calls as `hermes:gateway` while the person's turn is open for `hermes:main`: its calls were refused every time.
 #[test]
 fn a_call_is_answered_as_the_mind_whose_open_turn_it_is() {

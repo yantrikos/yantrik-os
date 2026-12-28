@@ -92,6 +92,51 @@ pub fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Sen
     }
 }
 
+/// `work` with at most `limit`, looking every `step` whether the turn is still `open`. `None`: the turn ended first, and the work is let go
+/// (it may go on by itself; what it brings is dropped), so whatever the caller holds for it is free at once.
+pub fn within_while_open<T: Send + 'static>(limit: Duration, open: &dyn Fn() -> bool, step: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<Within<T>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    let until = Instant::now() + limit;
+    loop {
+        match rx.recv_timeout(step) {
+            Ok(done) => return Some(Within::Done(done)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Some(Within::Crashed),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if !open() {
+            return None;
+        }
+        if Instant::now() >= until {
+            return Some(Within::TooSlow);
+        }
+    }
+}
+
+/// How the browser's start before a request ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Warm {
+    Up,
+    /// It did not start, in the one sentence the request would have said ([`yantrik_companion::tools::browser::not_started`]).
+    Failed(String),
+    /// The turn ended during the start: nothing is sent, and the place is let go.
+    Gone,
+}
+
+/// The browser's start, with a time of its own, ended with the turn. A failed start is passed on, so the request does not start it again.
+pub fn warmed(limit: Duration, open: &dyn Fn() -> bool, step: Duration, warm: impl FnOnce() -> Result<(), String> + Send + 'static) -> Warm {
+    let not = yantrik_companion::tools::browser::not_started;
+    match within_while_open(limit, open, step, warm) {
+        Some(Within::Done(Ok(()))) => Warm::Up,
+        Some(Within::Done(Err(why))) => Warm::Failed(not(&why)),
+        Some(Within::TooSlow) => Warm::Failed(not(&format!("it did not start within {} seconds", limit.as_secs()))),
+        Some(Within::Crashed) => Warm::Failed(not("its start stopped without an answer")),
+        None => Warm::Gone,
+    }
+}
+
 /// How a wait for the person's answer ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waited {

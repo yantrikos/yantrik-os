@@ -287,7 +287,7 @@ fn the_browsers_start_is_warmed_before_the_requests_clock_and_the_times_add_up()
     let asked = body("search_asked");
     let (warm, answered_at, send_at) = (asked.find("warm_first(").expect("warmed"), asked.find("answered(&c, id").unwrap(), asked.find("send_search(").unwrap());
     assert!(answered_at < warm && warm < send_at, "warmed after the Allow and before the request leaves, so its clock does not hold the start");
-    assert!(body("warm_first").contains("web_send::within(START_MOST"), "with the start's own time");
+    assert!(body("warm_first").contains("web_send::warmed(START_MOST"), "with the start's own time");
     assert!(!body("send_search").contains("warm"), "the request's own clock never holds the start");
     let yos = include_str!("../../../deploy/yantrik-os/yos");
     let bridge: u64 = yos.split("\"web_search\": ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("web_search's wait in yos");
@@ -335,6 +335,19 @@ fn the_wait_for_a_card_ends_with_the_agents_turn() {
     let wait = body("answered");
     assert!(wait.contains("web_send::wait_for(") && wait.contains("persons_turn_number_for(&agent) == Some(turn)"));
     assert!(wait.contains("Waited::Gone") && wait.contains("STOPPED"), "gone is not a no, and the agent is not left alone for it");
+}
+
+/// Round 7: a failed start is passed on (the request does not start the browser again), and a Stop in the start lets the place go.
+#[test]
+fn a_failed_start_is_said_once_and_a_stop_during_it_lets_the_place_go() {
+    let asked = body("search_asked");
+    let (warm, send_at) = (asked.find("warm_first(").expect("warmed"), asked.find("send_search(").unwrap());
+    assert!(warm < send_at);
+    assert!(asked.contains("Warm::Failed(why) =>") && asked.contains("Warm::Gone => return Err(STOPPED"), "both ends are answered, not dropped");
+    assert!(asked.contains("{why}. Nothing was sent."), "the person hears why the browser did not start");
+    let warm = body("warm_first");
+    assert!(warm.contains("web_send::warmed(START_MOST") && warm.contains("persons_turn_number_for(&agent) == Some(turn)"), "the wait ends with the turn");
+    assert!(!warm.contains("let _ ="), "the result of the start is not thrown away");
 }
 
 /// The receipt's key holds the run, and what a search leaves is its own answer.

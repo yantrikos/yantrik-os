@@ -1104,7 +1104,7 @@ Web 3b: the two tools for every mind (`yos-mcp`, `web_search` and `web_fetch`).
 - **Nothing is lost on the way.** A part is cut in bytes (`page_part.rs`), so text outside ASCII fits too, and the `from` it names is where
   the text the mind got ended. The part is in the fence outside content has (`--- page begins ... ---`, `--- page ends ---`), with a page's
   own line that looks like a fence prefixed.
-- **Time.** The shell holds both for 175 s (card 125 s, request 50 s). Every harness's call limit is 300 s (the Mind and DeepSeek 300 s,
+- **Time.** The shell holds both for as long as a card, the browser's start and the request take, each named once in `web_send.rs`. Every harness's call limit is 300 s (the Mind and DeepSeek 300 s,
   Pi `CALL_TIMEOUT_MS`, Hermes `timeout: 300`), so none gives up first; a test holds each to it. OpenClaw's own tool limit is its
   own setting and was not found here.
 - **Steering.** `web_go` to the results page of a known search engine (`search_pages.rs`: one short list) is refused before any card and

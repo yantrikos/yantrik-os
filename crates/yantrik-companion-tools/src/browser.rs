@@ -28,7 +28,7 @@ mod search;
 mod words;
 pub use hits::{Found, Hit};
 pub use page_text::PageText;
-pub use search::{search, warm_browser, REQUEST_MOST, START_MOST};
+pub use search::{not_started, search, warm_browser, REQUEST_MOST, START_MOST};
 pub use words::{Place, Words};
 use duckduckgo::{duckduckgo_html_search, encode_query};
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};

@@ -204,8 +204,9 @@ fn refusal_after_allow(code: i32, said: &str, allowed: bool) -> String {
 /// grant unspent: the service spends it, bound to these bytes and to this agent. The caller never
 /// holds an approval id, and learns `sent` or one sentence.
 fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
-    let agent = match crate::control_agent_terminal::calling_agent() {
-        Some(Ok(agent)) => agent.to_string(),
+    // The agent whose turn this answers, found as the web finds it: Hermes calls as `hermes:gateway`, which has no turn number.
+    let agent = match crate::asked_as::who_is_asking() {
+        Some(Ok(agent)) => agent,
         Some(Err(why)) => return Err(format!("{why} Nothing was sent.")),
         None => {
             return Err("this action is for a Mind or another agent. The person's own mail goes with `yos send-mail < mail.json`. \
@@ -224,6 +225,8 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
     }
     let waiting = Waiting::enter(&agent)?;
     let card = mail.card_args();
+    // The card is the agent's whose turn it answers, so a Stop of that agent takes it back (as the web's is).
+    let _answering = crate::asked_as::answering(&agent);
     let reply = crate::control_approvals::request_approval(
         &serde_json::json!({
             "app": "shell", "action": ACTION, "grade": GRADE, "args_json": card,
@@ -542,6 +545,22 @@ mod tests {
         let body = production.split("fn send_asked(").nth(1).unwrap();
         assert!(body.find("quiet_left(").unwrap() < body.find("request_approval(").unwrap());
         assert!(body.contains("Quiet::Declined"), "a Denied outcome is remembered");
+    }
+
+    /// Round 7: mail asked by Hermes (`hermes:gateway`, no turn of its own) is the chat's agent's, found as the web finds it, so a no is
+    /// kept for the person's turn and a later turn typed by the person asks afresh; a call with no open turn is the caller's, as before.
+    #[test]
+    fn mail_asked_by_hermes_keeps_a_no_into_its_turn_and_not_into_the_next() {
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        let body = production.split("fn send_asked(").nth(1).unwrap();
+        assert!(body.contains("crate::asked_as::who_is_asking()") && !body.contains("calling_agent()"), "one way to find the agent, the web's");
+        assert!(body.contains("crate::asked_as::answering(&agent)"), "the card is the chat's, so its Stop takes it back");
+        let agent = "hermes:main@test-2049-mail";
+        let now = Instant::now();
+        left_alone(agent, now, Quiet::Declined, Some(7));
+        assert!(quiet_left(agent, now, Some(7)).is_some(), "the same turn: quiet");
+        assert!(quiet_left(agent, now, None).is_some(), "a call with no turn: quiet");
+        assert!(quiet_left(agent, now, Some(8)).is_none(), "a new turn typed by the person: a card");
     }
 
     /// Round 3: a card that expired unanswered quiets the agent for five minutes, with a sentence that says so.
