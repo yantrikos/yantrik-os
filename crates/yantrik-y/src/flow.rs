@@ -272,7 +272,7 @@ pub fn window_name(w: &Located) -> String {
 /// empty id is "this window".
 pub fn app_name(app: &str) -> String {
     // A mind's own instance of one of ours (`yantrik-terminal.i2`) is called what the app is.
-    let app = if app.starts_with("yantrik-") { yantrik_ui_kit::app_names::without_number(app) } else { app };
+    let app = yantrik_ipc_contracts::framework_apps::without_instance(app);
     let last = app.rsplit(['.', '/']).find(|s| !s.is_empty()).unwrap_or("");
     let last = last.strip_prefix("yantrik-").unwrap_or(last);
     let mut chars = last.chars();

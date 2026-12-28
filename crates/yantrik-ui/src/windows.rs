@@ -300,6 +300,7 @@ pub fn app_display_name(app_id: &str) -> String {
 }
 
 fn display_name(app_id: &str) -> String {
+    let app_id = yantrik_ipc_contracts::framework_apps::without_instance(app_id);
     APP_NAMES
         .iter()
         .find(|(id, _)| *id == app_id)
@@ -980,7 +981,7 @@ pub(crate) fn derive_app_id(title: &str) -> String {
 
 /// Map app_id to a single-char icon.
 pub fn icon_for_app(app_id: &str) -> &'static str {
-    match app_id {
+    match yantrik_ipc_contracts::framework_apps::without_instance(app_id) {
         "terminal" => ">_",
         "browser" => "W",
         "files" => "F",
@@ -1126,6 +1127,7 @@ mod tests {
         let merged = merge_windows(&records, seen(&["yantrik-terminal: Terminal"]), None);
         assert_eq!(ids(&merged), [mine.clone()], "no tile that stands for nothing");
         assert_eq!(specs_of(&merged[0], &merged), ["title:Terminal", "app_id:yantrik-terminal"], "alone: as ever");
+        assert_eq!((app_display_name("terminal.i2").as_str(), icon_for_app("terminal.i2")), ("Terminal", icon_for_app("terminal")));
         // The shell started again: no record, and still each by its own name.
         let merged = merge_windows(&[], seen(&["yantrik-terminal.i2: Terminal", "yantrik-terminal: Terminal"]), None);
         assert_eq!(ids(&merged), [minds, mine]);
