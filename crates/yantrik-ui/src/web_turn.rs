@@ -13,6 +13,11 @@
 //! The rule it holds is the issue's: no second card for at most [`FREE_PAGES`] different results of the
 //! last search, each asked of the site once, while the person's turn is open. Anything else is a card
 //! ([`Plan::Card`]), and a page already read is read on from the kept text ([`Plan::Kept`]).
+//!
+//! **Every request counts, whatever comes back.** [`Turns::claim`] takes the place a free page uses under the
+//! caller's lock, before the request leaves, and the place is never given back: a page that failed (a 404, a
+//! timeout, "needs a browser") is not asked again without a card, and a fourth is a card whichever of the
+//! three failed, so the order of failures carries nothing out.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -23,6 +28,8 @@ pub const FREE_PAGES: usize = 3;
 pub const MOST_AGENTS: usize = 8;
 /// At most this many bytes of page text in all; when over, the oldest agents go.
 pub const MOST_BYTES: usize = 2_000_000;
+/// At most this many pages are kept for one agent's turn (the free ones and those read after a card).
+pub const MOST_KEPT: usize = 8;
 
 /// Whose turn: the agent as the shell verified it, the taint scope it is in, and the number of the
 /// person's turn that is open for it.
@@ -72,22 +79,26 @@ pub enum Why {
     NotShown,
     /// The fourth different page of one search.
     FourthPage,
-    /// "Only places I approve": every page asks.
+    /// "Only places I approve", or the proxy's mode could not be read: every page asks.
     OnlyApproved,
-    /// A turn asked from a phone: every page asks.
-    FromPhone,
+    /// This address was already asked of its site in this search, and nothing was kept (it failed, timed out, or needed a
+    /// browser): the place it took is not given back, and asking again is a card.
+    AskedBefore,
 }
 
 struct Held {
     whose: Whose,
     used: Instant,
     shown: Vec<String>,
-    fetched: Vec<(String, Kept)>,
+    /// The results whose free place was taken, read or not. Never given back.
+    asked: Vec<String>,
+    /// The pages read, by any address, so that `from` reads on with no card and no request.
+    kept: Vec<(String, Kept)>,
 }
 
 impl Held {
     fn bytes(&self) -> usize {
-        self.fetched.iter().map(|(_, k)| k.text.len()).sum()
+        self.kept.iter().map(|(_, k)| k.text.len()).sum()
     }
 }
 
@@ -109,7 +120,7 @@ impl Turns {
     /// whatever scope or turn it was for.
     pub fn searched(&mut self, whose: &Whose, shown: Vec<String>, now: Instant) {
         self.held.retain(|h| h.whose.agent != whose.agent);
-        self.held.push(Held { whose: whose.clone(), used: now, shown, fetched: Vec::new() });
+        self.held.push(Held { whose: whose.clone(), used: now, shown, asked: Vec::new(), kept: Vec::new() });
         while self.held.len() > MOST_AGENTS {
             self.drop_oldest();
         }
@@ -126,41 +137,63 @@ impl Turns {
         number.checked_sub(1).and_then(|at| self.of(whose)?.shown.get(at)).map(String::as_str)
     }
 
-    /// How a request for `address` goes. `ask_always` is the reason every page asks regardless (a phone's
-    /// turn, "Only places I approve"); it is read first, so nothing is free then.
+    /// How a request for `address` goes. `ask_always` is the reason every page asks regardless
+    /// ("Only places I approve"); it is read first, so nothing is free then.
     pub fn plan(&self, whose: Option<&Whose>, address: &str, ask_always: Option<Why>) -> Plan {
         if let Some(why) = ask_always {
             return Plan::Card(why);
         }
         let Some(whose) = whose else { return Plan::Card(Why::NoTurn) };
         let Some(held) = self.of(whose) else { return Plan::Card(Why::NoSearch) };
-        if held.fetched.iter().any(|(a, _)| a == address) {
+        if held.kept.iter().any(|(a, _)| a == address) {
             return Plan::Kept;
         }
         if !held.shown.iter().any(|a| a == address) {
             return Plan::Card(Why::NotShown);
         }
-        if held.fetched.len() >= FREE_PAGES {
+        if held.asked.iter().any(|a| a == address) {
+            return Plan::Card(Why::AskedBefore);
+        }
+        if held.asked.len() >= FREE_PAGES {
             return Plan::Card(Why::FourthPage);
         }
         Plan::Free
     }
 
-    /// The page read for result `address`, if it was.
-    pub fn kept(&self, whose: &Whose, address: &str) -> Option<&Kept> {
-        self.of(whose)?.fetched.iter().find(|(a, _)| a == address).map(|(_, k)| k)
+    /// [`Turns::plan`], and for a [`Plan::Free`] the place it uses is taken, in one step: the caller holds its lock across the call,
+    /// and does it before the request leaves. A card takes no place.
+    pub fn claim(&mut self, whose: Option<&Whose>, address: &str, ask_always: Option<Why>) -> Plan {
+        let plan = self.plan(whose, address, ask_always);
+        if let (Plan::Free, Some(whose)) = (&plan, whose) {
+            if let Some(held) = self.held.iter_mut().find(|h| &h.whose == whose) {
+                held.asked.push(address.to_string());
+            }
+        }
+        plan
     }
 
-    /// `address` (a result) was read: keep it. A result is kept once, only while it is one of the shown, and
-    /// at most [`FREE_PAGES`] of them. When the text of all agents is over [`MOST_BYTES`] the oldest go
-    /// (this agent's own entry last), and the next fetch simply asks.
+    /// The page read at `address`, if it was.
+    pub fn kept(&self, whose: &Whose, address: &str) -> Option<&Kept> {
+        self.of(whose)?.kept.iter().find(|(a, _)| a == address).map(|(_, k)| k)
+    }
+
+    /// `address` was read, free or after a card, by a result's number or by its address: keep the text, once, so that the next
+    /// part of it asks nothing. When the agent has nothing yet (a page read by its address with no search) it gets an entry with no
+    /// results. When the text of all agents is over [`MOST_BYTES`] the oldest go (this agent's own entry last), and the next fetch asks.
     pub fn remember(&mut self, whose: &Whose, address: &str, page: Kept, now: Instant) {
+        if !self.held.iter().any(|h| &h.whose == whose) {
+            self.held.retain(|h| h.whose.agent != whose.agent);
+            self.held.push(Held { whose: whose.clone(), used: now, shown: Vec::new(), asked: Vec::new(), kept: Vec::new() });
+            while self.held.len() > MOST_AGENTS {
+                self.drop_oldest();
+            }
+        }
         let Some(held) = self.held.iter_mut().find(|h| &h.whose == whose) else { return };
         held.used = now;
-        if !held.shown.iter().any(|a| a == address) || held.fetched.iter().any(|(a, _)| a == address) || held.fetched.len() >= FREE_PAGES {
+        if held.kept.iter().any(|(a, _)| a == address) || held.kept.len() >= MOST_KEPT {
             return;
         }
-        held.fetched.push((address.to_string(), page));
+        held.kept.push((address.to_string(), page));
         while self.held.iter().map(Held::bytes).sum::<usize>() > MOST_BYTES {
             let mine = self.held.iter().position(|h| &h.whose == whose);
             // The oldest of the others first; only when nothing else is left, this one.
@@ -188,6 +221,14 @@ impl Turns {
     pub fn agents(&self) -> usize {
         self.held.len()
     }
+}
+
+/// Whether every page asks because of what the egress proxy answered to `status`: under "Only places I approve" (`enforce`), and
+/// whenever there is no answer (not read, not ok, no mode, a mode this program does not know). Only `audit` and `guarded` let the
+/// free pages go: the proxy holds the `yantrik-mind` account only, and the shell reads pages as the person.
+pub fn egress_asks(answer: Option<&serde_json::Value>) -> bool {
+    let known_open = answer.filter(|a| a["ok"] == true).and_then(|a| a["mode"].as_str()).is_some_and(|m| m == "audit" || m == "guarded");
+    !known_open
 }
 
 /// One search at a time for the whole desktop, the person's own first. A mind's search is refused while any

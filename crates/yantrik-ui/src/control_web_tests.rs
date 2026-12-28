@@ -122,39 +122,27 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
     }
 }
 
-/// An Allow, and then a Stop at once: both the send and the answer look again, so nothing is sent after a Stop and nothing is shown.
+/// An Allow, and then a Stop at once: both the send and the answer look again, in `web_send::send` (its order is tested there with
+/// stand-ins: the checks, the setting, the receipt, the outside text, the request with its own time, the checks again). Here: that
+/// both actions go through it, with the real checks, and remember only what came back out of it.
 #[test]
 fn an_allow_and_then_a_stop_sends_nothing() {
-    let send = body("send_search");
-    let (first, setting, receipt, request, second, kept, outside) = (
-        send.find("may_go_now(").unwrap(),
-        send.find("Place::now()").unwrap(),
-        send.find("leaving(").unwrap(),
-        send.find("searching(words, place)").unwrap(),
-        send.rfind("may_go_now(").unwrap(),
-        send.find(".searched(").unwrap(),
-        send.find("c.outside.mark(").unwrap(),
-    );
-    assert!(first < setting && setting < receipt && receipt < request && request < second && second < kept && kept < outside, "the order of the send");
-    assert!(send.contains("Nothing is shown"), "a Stop after the request answers nothing of it");
-    let read = body("read_page");
-    let (first, kept_text, receipt, request, second, remembered, outside) = (
-        read.find("may_go_now(").unwrap(),
-        read.find(".kept(").unwrap(),
-        read.find("leaving(").unwrap(),
-        read.find("fetching(address)").unwrap(),
-        read.rfind("may_go_now(").unwrap(),
-        read.find(".remember(").unwrap(),
-        read.find("c.outside.mark(").unwrap(),
-    );
-    assert!(first < kept_text && kept_text < receipt && receipt < request && request < second && second < remembered && remembered < outside, "the order of a read");
+    let (send, read) = (body("send_search"), body("read_page"));
+    for (what, code) in [("send_search", send), ("read_page", read)] {
+        assert!(code.contains("web_send::send(&gates, REQUEST_MOST, request)?"), "{what}: the one way a request leaves");
+        assert!(code.contains("may_go: &|| may_go_now(&c.agent, c.turn)"), "{what}: Private, Plan, a lock and a Stop are read as the gate's");
+        assert!(code.contains("receipt: &||") && code.contains("mark_outside: &||"), "{what}");
+    }
+    assert!(send.find("web_send::send(").unwrap() < send.find(".searched(").unwrap(), "what is remembered comes out of the send");
+    assert!(read.find("web_send::send(").unwrap() < read.find(".remember(").unwrap());
+    assert!(production().contains("Nothing is shown") || include_str!("web_send.rs").contains("Nothing is shown"));
 }
 
 /// The setting changed while the card was up: the place the card showed is not the place now, so nothing is sent.
 #[test]
 fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
     let send = body("send_search");
-    assert!(send.contains("if &Place::now() != place") && send.contains("SETTING_CHANGED"));
+    assert!(send.contains("&Place::now() != place") && send.contains("SETTING_CHANGED"));
     assert_ne!(Place::Browser, Place::Unusable("x".into()));
     assert!(SETTING_CHANGED.contains("nothing was sent"));
     let asked = body("search_asked");
@@ -164,11 +152,11 @@ fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
 #[test]
 fn the_words_are_judged_before_any_card_and_the_card_before_anything_is_sent() {
     let asked = body("search_asked");
-    let order = ["Words::new(", "Place::now()", "quiet_left::<WebAsk>(", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(id", "send_search("];
+    let order = ["Words::new(", "Place::now()", "quiet_left::<WebAsk>(", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
     let at: Vec<usize> = order.iter().map(|n| asked.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
     let fetch = body("fetch_asked");
-    let order = ["caller()", "address_of(", ".plan(", "quiet_left::<WebAsk>(", "Asking::<WebAsk>::enter(", "raise(&c, FETCH_QUESTION", "answered(id", "read_page("];
+    let order = ["caller()", "address_of(", "PageText::unreadable(", ".plan(", "Asking::<WebAsk>::enter(", ".claim(", "quiet_left::<WebAsk>(", "raise(&c, FETCH_QUESTION", "answered(&c, id", "read_page("];
     let at: Vec<usize> = order.iter().map(|n| fetch.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
 }
@@ -192,7 +180,7 @@ fn the_turn_is_asked_with_what_the_shell_verified_and_never_with_a_name_from_the
     assert!(who.contains("calling_agent()") && who.contains("persons_turn_number_for(&name)") && who.contains("callers_scope_id()"));
     assert!(!who.contains("args["), "nothing the caller says names the agent");
     let fetch = body("fetch_asked");
-    assert!(fetch.contains("held.plan(Some(&c.whose), &address, always)"));
+    assert!(fetch.contains(".claim(Some(&c.whose), &address, always)"), "the place is taken by the shell's own claim, under the lock, before the request");
     assert!(fetch.contains("(None, Some(address)) => normal(address)"), "an address is compared in its parsed form");
 }
 
@@ -216,11 +204,13 @@ fn a_number_and_a_from_are_read_as_whole_numbers_and_nothing_else() {
     assert_eq!(from_of(&serde_json::json!({})), 0);
 }
 
-/// A phone's turn gets a card for every page, and a role without the browser does not get the web through `shell`.
+/// A phone's turn is refused outright, and a role without the browser does not get the web through `shell`.
 #[test]
-fn a_phone_asks_for_every_page_and_a_role_without_the_browser_is_refused() {
-    assert!(body("fetch_asked").contains("if c.phone { Some(Why::FromPhone) }"));
-    assert!(body("caller").contains("is_held_remote(&agent)"));
+fn a_phone_is_refused_and_a_role_without_the_browser_is_refused() {
+    assert!(body("caller").contains("phone_refusal(crate::agents::reaches::is_held_remote(&agent))"));
+    assert_eq!(phone_refusal(false), None);
+    let said = phone_refusal(true).expect("a phone's turn is refused");
+    assert!(said.contains("phone") && said.contains("nothing was sent"), "{said}");
     let surfaces = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     assert!(reach_refusal(&surfaces(&["notes", "editor"])).is_some(), "no browser");
     assert!(reach_refusal(&surfaces(&["shell.agent_*"])).is_some(), "the shell alone is not the browser");
@@ -233,13 +223,13 @@ fn a_phone_asks_for_every_page_and_a_role_without_the_browser_is_refused() {
 /// The companion, and a command run from a mind's terminal that carries no token, are not agents here: refused before any card.
 #[test]
 fn the_companion_and_a_terminal_with_no_token_are_refused_before_any_card() {
-    assert!(body("caller").contains("None => return Err(NOT_AN_AGENT.to_string())"));
+    assert!(body("caller").contains("NotAsked::NotAnAgent => NOT_AN_AGENT.to_string()"));
     assert!(NOT_AN_AGENT.contains("Nothing was asked and nothing was sent"));
 }
 
 #[test]
 fn every_word_for_a_mind_is_one_sentence_that_says_what_to_do_next() {
-    for said in [NO, NOBODY, SPENT, SETTING_CHANGED, STOPPED, PRIVATE, PLAN, LOCKED, NO_TURN, NOT_AN_AGENT] {
+    for said in [NO, NOBODY, SPENT, SETTING_CHANGED, STOPPED, PRIVATE, PLAN, LOCKED, NO_TURN, NOT_AN_AGENT, PHONE] {
         assert!(said.ends_with('.') && said.to_lowercase().contains("nothing was"), "{said}");
         assert!(!said.contains('\n'));
     }
@@ -250,7 +240,7 @@ fn every_word_for_a_mind_is_one_sentence_that_says_what_to_do_next() {
         assert_eq!(outcome(status, "search").as_deref(), Some(NOBODY));
     }
     assert_eq!(outcome(Some(Status::Consumed), "search").as_deref(), Some(SPENT));
-    for why in [Why::NoTurn, Why::NoSearch, Why::NotShown, Why::FourthPage, Why::OnlyApproved, Why::FromPhone] {
+    for why in [Why::NoTurn, Why::NoSearch, Why::NotShown, Why::FourthPage, Why::OnlyApproved, Why::AskedBefore] {
         assert!(!why_it_asks(why).is_empty());
     }
     assert!(why_it_asks(Why::FourthPage).contains("fourth page"));
@@ -275,6 +265,8 @@ fn the_longest_wait_is_pinned_as_mails_is() {
     assert!(yos.contains("\"web_search\": 175") && yos.contains("\"web_fetch\": 175"), "yos waits at least as long as the whole of one");
     assert!(yos.contains("WEB_ASKED = (\"web_search\", \"web_fetch\")"));
     assert!(LONGEST > WAIT, "the request has time after the card");
+    assert!(WAIT + REQUEST_MOST <= LONGEST, "a card's wait and the request's own time fit in what `yos` waits, so the mind hears the true end");
+    assert_eq!(REQUEST_MOST, Duration::from_secs(45));
 }
 
 /// The one desktop-wide gate is the one in `web_turn`, and every search takes it.
@@ -295,10 +287,38 @@ fn each_action_is_registered_once_and_from_the_one_place() {
     }
 }
 
-/// A turn's end, and a lock, forget what was kept: the hooks are where the turn and the lock are.
+/// A turn's end, and every lock, forget what was kept: `screen_up` is where Super+L, the menu, the idle lock, sleep and logind all end
+/// up. And what is kept is not read out through a lock either.
 #[test]
-fn a_turns_end_and_a_lock_forget_what_was_kept() {
+fn a_turns_end_and_every_lock_forget_what_was_kept_and_a_kept_text_is_not_read_through_a_lock() {
     assert!(include_str!("turn_now.rs").contains("crate::control_web::forget(agent)"));
-    assert!(include_str!("session_lock.rs").contains("crate::control_web::forget_all()"));
-    assert!(body("may_go_now").contains("forget_all()"), "a lock in the middle");
+    let lock = include_str!("session_lock.rs");
+    let up = lock.split_once("pub fn screen_up()").unwrap().1.split_once("pub fn screen_down()").unwrap().0;
+    assert!(up.contains("crate::control_web::forget_all()"), "where every lock passes");
+    assert!(body("kept_answer").contains("may_go_now(&c.agent, c.turn)"), "the lock is looked at before an answer from a kept text");
+    assert!(body("kept_answer").find("may_go_now(").unwrap() < body("kept_answer").find(".kept(").unwrap());
+}
+
+/// A card is waited for only while the agent's turn is there: a harness that is gone lets go of the desktop's one place and of
+/// the agent's one card (the wait itself is tested in `web_send`, with stand-ins).
+#[test]
+fn the_wait_for_a_card_ends_with_the_agents_turn() {
+    let wait = body("answered");
+    assert!(wait.contains("web_send::wait_for(") && wait.contains("persons_turn_number_for(&agent) == Some(turn)"));
+    assert!(wait.contains("Waited::Gone") && wait.contains("STOPPED"), "gone is not a no, and the agent is not left alone for it");
+}
+
+/// The receipt's key holds the run, and what a search leaves is its own answer.
+#[test]
+fn the_receipt_is_keyed_by_the_run_and_each_search_keeps_its_own_answer() {
+    assert!(body("turn_id").contains("receipts::turn_key(&c.agent, run(), c.turn)"));
+    assert!(body("send_search").contains("receipts::Search { words: words.as_str().to_string(), place: place.shown(), allowed }"));
+}
+
+/// A page read after a card (by its address, or a fourth) is kept like the others; every request took its place before it left.
+#[test]
+fn a_page_that_was_free_took_its_place_before_the_request_and_the_proxys_mode_is_read() {
+    assert!(body("only_approved_places").contains("egress_asks(crate::left_today::egress_status().as_ref())"));
+    let fetch = body("fetch_asked");
+    assert!(fetch.find(".claim(").unwrap() < fetch.find("read_page(").unwrap());
 }

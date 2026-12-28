@@ -162,6 +162,13 @@ pub fn ambiguity(location: &str) -> Option<String> {
         .then(|| "the address has a backslash, white space or a hidden character in it; write it percent-encoded".to_string())
 }
 
+/// Why `location` can never be read as a page, before anything is asked of anyone (a person's card included): not an address,
+/// not `https`, no host, a user name or password in it, a hidden character, or a place that is not the internet outright. `None`
+/// does not mean it will be read: a name that merely resolves to a private address is refused when a fetch connects.
+pub fn unreadable(location: &str, options: &Options) -> Option<String> {
+    parse(location, options).err().or_else(|| ambiguity(location)).or_else(|| literal_refusal(location, options))
+}
+
 /// What a redirect from `base` to `location` leads to, or why not.
 fn next_hop(base: &url::Url, location: &str, options: &Options) -> Result<url::Url, String> {
     let next = base

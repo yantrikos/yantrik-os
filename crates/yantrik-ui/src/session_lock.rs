@@ -108,6 +108,9 @@ pub fn is_locked() -> bool {
 /// The person locked the screen: the shell's lock screen is up.
 pub fn screen_up() {
     SCREEN_UP.store(true, Ordering::SeqCst);
+    // Every lock passes here (Super+L, the menu, the idle lock, sleep and logind): what the shell kept of any turn's web searches and
+    // pages goes with it.
+    crate::control_web::forget_all();
     crate::resident_host::guard_changed();
     crate::voice::disarm();
     // The attention snapshot is gated at once, so nothing a mind reads says what waits behind the lock.
@@ -163,7 +166,7 @@ pub fn install_lock_hook(ui: &App) {
 
 /// Ask for the lock through the UI thread, from any thread. False when no hook is installed.
 pub fn request_lock() -> bool {
-    // A lock ends what the shell kept of every turn's web searches.
+    // Also here, ahead of the UI thread's `screen_up`, which is where every lock ends up and where the rest is forgotten.
     crate::control_web::forget_all();
     match LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(hook) => {

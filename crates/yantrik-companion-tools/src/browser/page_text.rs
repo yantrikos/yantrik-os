@@ -33,6 +33,12 @@ impl PageText {
         PageText::fetch_with(address, &Options::page(yantrik_public_fetch::PAGE_REDIRECTS))
     }
 
+    /// Why `address` can never be read as a page (not https, a private place, sign-in details in it, a hidden character), or `None`.
+    /// Asked before a person is: a card is never put up for an address that no card could make readable.
+    pub fn unreadable(address: &str) -> Option<String> {
+        yantrik_public_fetch::unreadable(address, &Options::page(yantrik_public_fetch::PAGE_REDIRECTS))
+    }
+
     fn fetch_with(address: &str, options: &Options) -> Result<PageText, String> {
         let page = yantrik_public_fetch::page_with(address, options, yantrik_public_fetch::PAGE_MOST_BYTES)?;
         let (laid_out, cut) = read_page(&page.text, page.cut);

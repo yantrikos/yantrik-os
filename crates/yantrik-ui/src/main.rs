@@ -91,6 +91,7 @@ mod control_web_search;
 mod control_add_provider;
 mod agent_asks;
 mod web_turn;
+mod web_send;
 mod control_mail;
 mod control_questions;
 mod control_power;

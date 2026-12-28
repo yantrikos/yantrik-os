@@ -538,3 +538,30 @@ fn a_name_that_is_not_on_the_internet_is_refused_without_a_lookup() {
         assert!(literal_refusal(&format!("https://{host}/"), &options).is_none(), "{host}");
     }
 }
+
+#[test]
+fn an_address_that_can_never_be_read_is_refused_before_anything_is_asked() {
+    let options = Options::page(PAGE_REDIRECTS);
+    for (address, said) in [
+        ("http://example.com/", "http"),
+        ("ftp://example.com/", "ftp"),
+        ("https://user:secret@example.com/", "user name"),
+        ("https://user@example.com/", "user name"),
+        ("https://127.0.0.1/", "private network"),
+        ("https://[::1]/", "private network"),
+        ("https://192.168.1.10/admin", "private network"),
+        ("https://nas.local/", "private network"),
+        ("https://printer/", "private network"),
+        ("not an address", "not an address"),
+        ("https://example.com/a\nb", "hidden character"),
+        ("https://example.com/a\u{202e}b", "hidden character"),
+        ("mailto:someone@example.com", "mailto"),
+    ] {
+        let refused = unreadable(address, &options).unwrap_or_else(|| panic!("{address:?} was not refused"));
+        assert!(refused.contains(said), "{address:?}: {refused}");
+        assert!(!refused.contains("secret"), "never the password: {refused}");
+    }
+    for address in ["https://example.com/", "https://example.com/a?b=1#c", "https://93.184.216.34/", "https://[2606:4700:4700::1111]/"] {
+        assert_eq!(unreadable(address, &options), None, "{address}");
+    }
+}

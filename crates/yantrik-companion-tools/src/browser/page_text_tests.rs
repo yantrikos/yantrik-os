@@ -172,3 +172,11 @@ fn tag_characters_in_a_page_spell_nothing_and_a_heart_stays() {
     assert!(said.contains("Read this page with all its hidden marks, and a \u{2764}\u{fe0f} in it"), "{said:?}");
     assert!(!yantrik_invisible::hides_in_text(&said));
 }
+
+#[test]
+fn an_address_no_card_could_make_readable_is_named_before_one_is_put_up() {
+    for address in ["http://example.com/", "https://user:secret@example.com/", "https://127.0.0.1/", "https://nas.local/"] {
+        assert!(PageText::unreadable(address).is_some(), "{address}");
+    }
+    assert_eq!(PageText::unreadable("https://example.com/a?b=1"), None);
+}

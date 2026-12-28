@@ -1093,3 +1093,26 @@ the agent as verified, the chat's scope and the turn's number, gone when the tur
 chat, a stop, a lock or a new search); anything else asks. One search at a time for the whole desktop,
 one card waiting per agent. Each turn leaves one receipt line (`receipts::Web`), written before the
 first request leaves: the person reads the words and the addresses, an agent only the counts.
+
+Web 2b (the security review of the first cut):
+
+- **Every request counts.** The place among the three free pages is taken under the lock before the request
+  leaves (`Turns::claim`) and is never given back: a page that failed (a 404, a timeout, "needs a browser") is
+  not asked again without a card, and a fourth page asks whichever three failed.
+- **Hermes** calls as `hermes:gateway` while the person's turn is open for `hermes:main`; the shell answers it as
+  the chat's mind (`turn_source::calling_attached_mind_in_persons_turn`).
+- **Outside text is marked before the request leaves**, for a search and for a page, since even an error carries a
+  site's own words. A search that was refused or not allowed marks nothing.
+- **The receipt**: a turn's key holds the run of the shell (`agent/run/number`; the number begins again with every
+  run), `web_since` reads the files renamed the same day, and each search keeps its own answer ("2 searches, to
+  DuckDuckGo. You allowed 1 of the 2 searches.").
+- **"Only places I approve"**: the shell reads the proxy's mode from its control socket (`status`, the one
+  function `left_today` reads `seen` with). In that mode, and when the proxy does not answer, every page asks.
+- **Every lock forgets**: `session_lock::screen_up` (where Super+L, the menu, the idle lock, sleep and logind end
+  up) drops what was kept, and a kept text is not read out through a lock.
+- A page read after a card (by its address, or a fourth) is kept like the others, so `from` asks nothing new. An
+  address that can never be read (`http`, a private place, sign-in details in it) is refused before a card. A
+  request has at most 45 s of its own after the card, so `yos` always hears the true end. A card is not waited for
+  once the agent's turn or harness is gone.
+- **A phone's turn** is refused outright, before any card, by both actions. The rule said a card for each page;
+  the refusal is kept on purpose, since a web card is not put to a person who is away from the desktop.

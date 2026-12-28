@@ -99,14 +99,30 @@ const SOCKET: &str = "/run/yantrik-egress/control";
 /// Connections let through today, per host, from the egress ledger. `None` when the socket cannot be
 /// read: not answered is not the same as nothing.
 pub fn connections_today(today: &str) -> Option<Vec<(String, u64)>> {
-    let mut stream = std::os::unix::net::UnixStream::connect(SOCKET).ok()?;
+    connections_at(std::path::Path::new(SOCKET), today)
+}
+
+fn connections_at(socket: &std::path::Path, today: &str) -> Option<Vec<(String, u64)>> {
+    counts(&egress_at(socket, "seen")?, today)
+}
+
+/// What the egress proxy says of itself (`status`: the mode, Private mode, the rules), as it answered. `None` when the socket cannot
+/// be read: the proxy is not there, or does not answer in time.
+pub fn egress_status() -> Option<serde_json::Value> {
+    egress_at(std::path::Path::new(SOCKET), "status")
+}
+
+/// One request (`op`) to the proxy's control socket at `socket`, and its one line of answer. The one place the socket is read: the
+/// ledger (`seen`) and the mode (`status`) go through it.
+fn egress_at(socket: &std::path::Path, op: &str) -> Option<serde_json::Value> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
     let limit = Some(std::time::Duration::from_millis(500));
     stream.set_read_timeout(limit).ok()?;
     stream.set_write_timeout(limit).ok()?;
-    writeln!(stream, "{}", serde_json::json!({ "op": "seen" })).ok()?;
+    writeln!(stream, "{}", serde_json::json!({ "op": op })).ok()?;
     let mut line = String::new();
     std::io::BufReader::new(stream).read_line(&mut line).ok()?;
-    counts(&serde_json::from_str(&line).ok()?, today)
+    serde_json::from_str(&line).ok()
 }
 
 /// The per-host counts for `today` in a `seen` answer.
@@ -180,5 +196,41 @@ mod tests {
         assert_eq!(counts(&answer, "2026-12-06"), Some(vec![("ollama.com".to_string(), 9)]));
         assert_eq!(counts(&json!({ "ok": false }), "2026-12-06"), None);
         assert_eq!(counts(&json!("nope"), "2026-12-06"), None);
+    }
+
+    /// A stand-in for the proxy's control socket: answers each line it is asked with the line for its op.
+    fn proxy(name: &str, answers: &'static [(&'static str, &'static str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yantrik-left-today-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("control");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let op = asked["op"].as_str().unwrap_or_default().to_string();
+                let answer = answers.iter().find(|(o, _)| *o == op).map_or(r#"{"ok":false}"#, |(_, a)| *a);
+                (&stream).write_all(format!("{answer}\n").as_bytes()).unwrap();
+            }
+        });
+        path
+    }
+
+    /// The ledger and the mode are asked the one way: the same function reads the socket for `seen` and for `status`.
+    #[test]
+    fn the_proxys_status_and_its_ledger_are_read_by_the_one_function() {
+        let socket = proxy("one", &[("status", r#"{"ok":true,"mode":"enforce"}"#), ("seen", r#"{"ok":true,"seen":[{"host":"ollama.com","days":{"2026-12-06":3}}]}"#)]);
+        assert_eq!(egress_at(&socket, "status"), Some(json!({ "ok": true, "mode": "enforce" })));
+        assert_eq!(connections_at(&socket, "2026-12-06"), Some(vec![("ollama.com".to_string(), 3)]));
+        let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    }
+
+    #[test]
+    fn a_proxy_that_is_not_there_gives_no_answer_not_an_empty_one() {
+        let nowhere = std::env::temp_dir().join(format!("yantrik-left-today-nowhere-{}/control", std::process::id()));
+        assert_eq!(egress_at(&nowhere, "status"), None);
+        assert_eq!(connections_at(&nowhere, "2026-12-06"), None);
     }
 }
