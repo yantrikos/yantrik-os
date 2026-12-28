@@ -34,6 +34,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     wire_submit(ui, ctx);
     wire_dismiss(ui);
     wire_settings_button(ui);
+    ui.on_vault_card_wanted(card_in_front);
     crate::ask_window_always_ui::wire(ui);
     poll_for_requests(ui, ctx);
 }
@@ -149,6 +150,23 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
             });
         });
     });
+}
+
+/// The card for the person's own question, and the keyboard with it: an app beside the chat may have it, and a password typed
+/// there would stand on the screen. The shell comes in front, as for an approval card: whatever stands over the chat, the card
+/// must be seen.
+pub(crate) fn ask_the_person(ui: &App) {
+    vault_unlock::raise_for_the_person(crate::held_question::CARD_REASON);
+    render(ui);
+    card_in_front();
+}
+
+/// Beside a tall approval card the password card stands further left than the room an app leaves free, so a press on the closed
+/// reply box brings the shell in front too.
+fn card_in_front() {
+    if let Err(why) = crate::windows::raise_shell() {
+        tracing::warn!(reason = %why, "the password card is up, and the shell could not take the keyboard");
+    }
 }
 
 /// The person put the card away with a press, so the next words are for the chat, if it is open. Never after a password, right
