@@ -63,6 +63,33 @@ class TheModelWritesTheCall(Rig):
         self.assertTrue(self.lines(rec).endswith(GIVES_UP), self.lines(rec))
         self.assertEqual(self.bridge(), [])
 
+    def pieces(self, reply):
+        for size in (1, 7, len(reply)):
+            yield {"pieces": [reply[i:i + size] for i in range(0, len(reply), size)]}
+
+    def test_the_code_after_a_sentence_is_never_shown_however_it_arrives(self):
+        for code in (block(NOTE_CALL), json.dumps(NOTE_CALL)):
+            for said in self.pieces("I will do that now.\n\n" + code):
+                _, rec = self.ask(TWO, [said, said])
+                lines = self.lines(rec)
+                self.assertIn("I will do that now.", lines)
+                self.assertTrue(lines.endswith(GIVES_UP), lines)
+                for sign in ("new_note", "```", '"app"', "{"):
+                    self.assertNotIn(sign, lines)
+
+    def test_a_call_after_an_example_is_not_shown_either(self):
+        for said in self.pieces('First {this}:\n```\n{"a": 1}\n```\nand now\n' + block(NOTE_CALL)):
+            _, rec = self.ask(TWO, [said, said])
+            self.assertIn('{"a": 1}', self.lines(rec))
+            self.assertNotIn("new_note", self.lines(rec))
+
+    def test_words_and_examples_that_are_no_call_are_shown_whole(self):
+        for reply in ("Set {name} to `x`.\n\n```json\n{\"a\": 1}\n```\nThat is all, and ``y`` too.", "A line\n  { not json\nand more",
+                      "It ends with a tick `", "One\n\n  two"):
+            for said in self.pieces(reply):
+                _, rec = self.ask("tell me about it", [said])
+                self.assertEqual(self.lines(rec), reply)
+
     def test_the_shape_name_and_arguments_of_a_tool_of_the_list_is_a_call_too(self):
         reply = json.dumps({"name": "os_act", "arguments": {"app": "notes", "action": "new_note", "args": {"title": "A"}}})
         _, rec = self.ask(TWO, [reply, reply])
