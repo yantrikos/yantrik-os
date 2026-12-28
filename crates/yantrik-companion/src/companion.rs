@@ -2644,22 +2644,31 @@ impl CompanionService {
     where
         F: FnMut(&str),
     {
+        self.handle_message_streaming_with_note(user_text, None, on_token)
+    }
+
+    /// The desktop can supply a static note for the system message of one local turn.
+    /// It never becomes part of the conversation, tool selection or an outside ask.
+    pub fn handle_message_streaming_with_note<F>(&mut self, user_text: &str, note: Option<&str>, on_token: F) -> AgentResponse
+    where
+        F: FnMut(&str),
+    {
         let closed = std::mem::take(&mut self.turn_closed);
         if !(std::mem::take(&mut self.turn_outside) || closed) {
-            return self.streaming_turn(user_text, on_token, false, false);
+            return self.streaming_turn(user_text, on_token, false, false, note);
         }
         let persons = std::mem::take(&mut self.conversation_history);
         let _aside = yantrik_companion_core::changes::aside();
         let was_incognito = std::mem::replace(&mut self.incognito, true);
         let ceiling = std::mem::replace(&mut self.turn_ceiling, Some(yantrik_companion_core::taint::OUTSIDE_CEILING));
-        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.streaming_turn(user_text, on_token, true, closed)));
+        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.streaming_turn(user_text, on_token, true, closed, None)));
         self.turn_ceiling = ceiling;
         self.incognito = was_incognito;
         self.conversation_history = persons;
         turn.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
-    fn streaming_turn<F>(&mut self, user_text: &str, mut on_token: F, outside: bool, closed: bool) -> AgentResponse
+    fn streaming_turn<F>(&mut self, user_text: &str, mut on_token: F, outside: bool, closed: bool, note: Option<&str>) -> AgentResponse
     where
         F: FnMut(&str),
     {
@@ -2815,7 +2824,7 @@ impl CompanionService {
             tracing::info!("LLM degraded (streaming) — lightweight prompt and minimal tools");
         }
 
-        let context_messages = if degraded || outside {
+        let mut context_messages = if degraded || outside {
             context::build_messages_lightweight(
                 user_text, &self.config, &memories, &self.conversation_history,
             )
@@ -2872,6 +2881,13 @@ impl CompanionService {
                 personality.as_ref(), Some(&signals), self.use_native_tools,
             )
         };
+
+        if let Some(note) = note {
+            if let Some(system) = context_messages.first_mut().filter(|message| message.role == "system") {
+                system.content.push_str("\n\n");
+                system.content.push_str(note);
+            }
+        }
 
         // Build message array — single system message (Qwen3.5 requires it):
         let max_perm = self.max_permission_now();
@@ -6359,7 +6375,7 @@ mod recipe_placeholder_tests {
         let r = c.handle_message("hi");
         assert_eq!(r.message, yantrik_ml::not_set_up::NOT_SET_UP);
         assert!(r.without_model);
-        let r = c.streaming_turn("hi", |_| {}, false, false);
+        let r = c.streaming_turn("hi", |_| {}, false, false, None);
         assert!(r.without_model);
     }
 
@@ -6686,6 +6702,29 @@ mod native_tool_reply_tests {
             "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
         });
         ("application/json", reply.to_string())
+    }
+
+    #[test]
+    fn a_desktop_note_is_system_context_for_only_the_current_turn() {
+        let (url, requests) = server(|_| words("Noted."));
+        let mut c = companion(url);
+        c.config.tools.enabled = false;
+        let note = "From the desktop. Example directory marker 1765.";
+        let ask = "Where can I change my desktop picture later?";
+        c.handle_message_streaming_with_note(ask, Some(note), |_| {});
+        let first = requests.lock().unwrap().len();
+        assert!(first > 0);
+        c.handle_message_streaming("How do I cook rice?", |_| {});
+        c.set_turn_outside(true);
+        c.handle_message_streaming_with_note("Outside ask", Some(note), |_| {});
+        let seen = requests.lock().unwrap();
+        assert!(seen.len() >= first + 2);
+        assert_eq!(last_user_words(&seen[0]), ask);
+        assert!(seen[0]["messages"].as_array().unwrap().iter()
+            .any(|m| m["role"] == "system" && m["content"].as_str().unwrap_or_default().contains(note)));
+        for request in &seen[first..] {
+            assert!(!request.to_string().contains(note));
+        }
     }
 
     fn native_call(name: &str, arguments: &str) -> (&'static str, String) {

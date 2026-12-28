@@ -82,7 +82,10 @@ fn guide_walk() {
     assert_eq!(ui.get_current_screen(), 1);
     let list = show_where(&ui, &json!({})).unwrap();
     assert_eq!(list["places"].as_array().unwrap().len(), PLACES.len());
-    assert_eq!(list["places"][0]["visible"], false);
+    assert!(serde_json::to_string_pretty(&list).unwrap().len() < 6000);
+    for (row, p) in list["places"].as_array().unwrap().iter().zip(PLACES) {
+        assert_eq!(row, &json!({"id":p.id, "name":p.name}));
+    }
     for (words, status) in [
         ("wallpaper", "matched"),
         ("appearance", "ambiguous"),

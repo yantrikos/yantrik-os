@@ -108,23 +108,39 @@ fn question(text: &str) -> Option<Found> {
     }
 }
 
-/// The fallback mind receives static catalogue labels only. Keep the chat
-/// bubble and the original question unchanged, including on a handover.
-pub fn with_directory(sent: String, text: &str, typed: bool) -> String {
-    if !typed || subject(text).is_none() || question(text).is_some() {
-        return sent;
+// Compare complete words. "ip" inside "recipe" is not the IP address.
+fn mentions_settings(words: &str) -> bool {
+    let padded = format!(" {} ", words.replace(|c: char| !c.is_alphanumeric(), " "));
+    let mentions = |name: &str| {
+        let name = name.to_lowercase().replace(|c: char| !c.is_alphanumeric(), " ");
+        padded.contains(&format!(" {name} "))
+    };
+    ["settings", "desktop", "computer"].into_iter().any(mentions)
+        || PAGES.into_iter().any(mentions)
+        || PLACES.iter().any(|p| {
+            mentions(p.name) || p.words.iter().any(|&word| word != "about" && mentions(word))
+        })
+        || PAIRS.iter().any(|(words, ..)| words.iter().copied().any(mentions))
+}
+
+/// A note from the desktop for this turn alone, never part of the person's words.
+pub fn directory(text: &str, typed: bool) -> Option<String> {
+    if !typed || question(text).is_some() || !mentions_settings(&subject(text)?) {
+        return None;
     }
-    let mut intro =
-        String::from("Yantrik Settings directory (names only, availability varies by device):");
+    let mut note = String::from("From the Yantrik desktop for this turn only. Settings by page (availability varies by device).");
     for (i, page) in PAGES.iter().enumerate() {
-        let names: Vec<_> = PLACES
-            .iter()
-            .filter(|p| p.page == i as i32)
-            .map(|p| p.name)
-            .collect();
-        intro.push_str(&format!("\n{page} — {}", names.join(", ")));
+        let names: Vec<_> = PLACES.iter().filter(|p| p.page == i as i32).map(|p| p.name).collect();
+        note.push_str(&format!("\n{page} - {}", names.join(", ")));
     }
-    format!("{intro}\n\n{sent}")
+    Some(note)
+}
+
+pub fn with_directory(context: String, text: &str, typed: bool) -> String {
+    match directory(text, typed) {
+        Some(note) => crate::briefing::with_note(&context, &note),
+        None => context,
+    }
 }
 
 fn visible(hit: &PlaceBox, port: &PlaceBox, clear: bool) -> bool {
@@ -196,8 +212,14 @@ fn place(ui: &App, p: &Place) -> Value {
            "visible": rect(ui, p).is_some()})
 }
 
-pub fn catalogue(ui: &App) -> Value {
-    json!({"places": PLACES.iter().map(|p| place(ui, p)).collect::<Vec<_>>()})
+pub fn catalogue() -> Value {
+    json!({"places": PLACES.iter().map(|p| json!({"id":p.id, "name":p.name})).collect::<Vec<_>>()})
+}
+
+// A program may never borrow the desktop's outline to ask for a key or sign-in.
+// Add Provider (10) and Add account (50) are for the person's own question only.
+fn program_can_point(target: i32) -> bool {
+    matches!(target, 1..=7 | 11..=16 | 31 | 32 | 40..=42 | 52 | 53 | 70..=74 | 80 | 92)
 }
 
 fn point(ui: &App, p: &Place, navigate: bool) {
@@ -259,7 +281,7 @@ fn show_where(ui: &App, args: &Value) -> Result<Value, String> {
         let p = by_id(id).ok_or("Unknown Settings place id.")?;
         let item = place(ui, p);
         let guide = ui.global::<SettingGuide>();
-        let shown = item["visible"] == true && guide.get_target() == 0 && !guide.get_mind_pointed();
+        let shown = program_can_point(p.target) && item["visible"] == true && guide.get_target() == 0 && !guide.get_mind_pointed();
         if shown {
             guide.set_mind_pointed(true);
             point(ui, p, false);
@@ -267,7 +289,7 @@ fn show_where(ui: &App, args: &Value) -> Result<Value, String> {
         return Ok(json!({"place": item, "pointing": shown}));
     }
     if words.is_empty() {
-        return Ok(catalogue(ui));
+        return Ok(catalogue());
     }
     Ok(match lookup(&words) {
         Found::One(p) => json!({"status":"matched", "place": place(ui, p)}),
