@@ -298,7 +298,15 @@ component ThemeChoice inherits Rectangle {
     SettingRing { place: root.dark ? 2 : 3; width: parent.width + 8px; height: parent.height + 8px; }
 }
 
+// The zero-offset child measures the actual laid out row. A layout
+// child's own absolute position can count its offset twice in Slint 1.17.
+component RowHit inherits Rectangle {
+    out property <PlaceBox> box: {x: self.absolute-position.x, y: self.absolute-position.y, w: self.width, h: self.height};
+}
+
 component SettingRow inherits Rectangle {
+    out property <PlaceBox> hit: row-hit.box;
+    row-hit := RowHit { }
     in property <string> label;
     in property <string> description;
     in property <string> value;
@@ -634,7 +642,7 @@ export component SettingsScreen inherits Rectangle {
     }
 
     // NOTE: the list of categories that actually reaches this screen is built in Rust, in
-    // crates/yantrik-ui/src/wire/settings.rs — `all-categories` below is only what shows before
+    // crates/yantrik-ui/src/setting_index.rs — `all-categories` below is only what shows before
     // that arrives. Adding a category in one place and not the other is how Harnesses came to
     // exist with no way to open it.
     in-out property <string> search-query: "";
@@ -759,42 +767,14 @@ export component SettingsScreen inherits Rectangle {
                 if root.active-category == 0 : appearance := SettingsFlickable {
                     // Use inner, zero-offset children for absolute positions. A layout
                     // child's own offset is counted twice by Slint 1.17 (y_indicator).
-                    property <PlaceLayout> places: {
-                        port: {x: self.absolute-position.x, y: self.absolute-position.y, w: self.width - Theme.sp-3,
-                            h: self.height - (guide-help.visible ? guide-help.height - 38px : 0px)},
+                    places: {
+                        page: 0, port: self.port,
                         wallpaper: {x: wp-layout.absolute-position.x, y: wp-layout.absolute-position.y,
                             w: wp-layout.width, h: wp-layout.height},
                         dark: dark-choice.hit, light: light-choice.hit,
+                        text-size: size-hit.box, accent: accent-hit.box, themes: theme-hit-row.box,
+                        resolution: resolution-hit.box,
                     };
-                    changed places => { SettingGuide.measured(self.places); }
-                    init => { SettingGuide.measured(self.places); }
-                    // Only while guiding. Scroll once from the measured position, then
-                    // remeasure after layout. Never draw over a clipped or stale hit.
-                    Timer {
-                        interval: 100ms;
-                        running: SettingGuide.phase == 1 || SettingGuide.phase == 2;
-                        triggered => {
-                            SettingGuide.measured(parent.places);
-                            if (SettingGuide.phase == 1) {
-                                // Center a complete group. In a very short window show the
-                                // pictures first, then the input row when a picture is asked for.
-                                let spare = parent.places.port.h - SettingGuide.hit.h;
-                                parent.viewport-y = clamp(parent.viewport-y + parent.places.port.y
-                                    + (spare >= 0px ? spare / 2 : SettingGuide.asking ? spare : 0px)
-                                    - SettingGuide.hit.y,
-                                    min(0px, parent.height - parent.viewport-height), 0px);
-                                SettingGuide.phase = 2;
-                            } else if (SettingGuide.phase == 2) {
-                                if (SettingGuide.hit.w > 0px && SettingGuide.hit.h > 0px
-                                    && SettingGuide.hit.x >= parent.places.port.x
-                                    && SettingGuide.hit.y >= parent.places.port.y
-                                    && SettingGuide.hit.x + SettingGuide.hit.w <= parent.places.port.x + parent.places.port.w
-                                    && SettingGuide.hit.y + SettingGuide.hit.h <= parent.places.port.y + parent.places.port.h) {
-                                    SettingGuide.phase = 3;
-                                } else { SettingGuide.unlight(); }
-                            }
-                        }
-                    }
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width: 100%; height: 100%; viewport-width: self.width;
@@ -805,35 +785,43 @@ export component SettingsScreen inherits Rectangle {
 
                         Text { text: "Appearance"; color: Theme.text-primary; font-size: 28px; font-weight: 600; }
                         Text { text: "A workspace that feels like you. Native apps pick up appearance changes when reopened."; color: Theme.text-secondary; font-size: 13px; wrap:word-wrap; }
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-                            Text {
-                                text: "Text size";
-                                color: Theme.text-primary;
-                                font-size: Theme.fs-body;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            for percent in [100, 125, 150] : YButton {
-                                label: percent + "%";
-                                variant: TextScale.factor == percent / 100.0 ? 0 : 1;
-                                accessible-label: "Text size " + percent + "%";
-                                accessible-checked: TextScale.factor == percent / 100.0;
-                                clicked => {
-                                    TextScale.factor = percent / 100.0;
-                                    root.text-scale-changed(TextScale.factor);
+                        Rectangle {
+                            height: size-hit-layout.preferred-height;
+                            size-hit := RowHit { }
+                            size-hit-layout := HorizontalLayout {
+                                spacing: Theme.sp-2;
+                                Text {
+                                    text: "Text size";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-body;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                for percent in [100, 125, 150] : YButton {
+                                    label: percent + "%";
+                                    variant: TextScale.factor == percent / 100.0 ? 0 : 1;
+                                    accessible-label: "Text size " + percent + "%";
+                                    accessible-checked: TextScale.factor == percent / 100.0;
+                                    clicked => {
+                                        TextScale.factor = percent / 100.0;
+                                        root.text-scale-changed(TextScale.factor);
+                                    }
                                 }
                             }
                         }
                         // Themes: a place sets the colours, the accent and the wallpaper together,
                         // and reaches the window frames, the terminal and the lock screen. The
                         // light and dark choice, accent and wallpaper below still work on top.
-                        HorizontalLayout {
-                            spacing: 16px; height: 176px; alignment: start;
-                            for theme in root.themes : ThemeCard {
-                                theme: theme;
-                                selected: root.theme-id == theme.id;
-                                chosen => { root.theme-id = theme.id; root.choose-theme(theme.id); }
+                        Rectangle {
+                            height: root.themes.length == 0 ? 0px : 176px;
+                            theme-hit-row := RowHit { }
+                            HorizontalLayout {
+                                spacing: 16px; height: 176px; alignment: start;
+                                for theme in root.themes : ThemeCard {
+                                    theme: theme;
+                                    selected: root.theme-id == theme.id;
+                                    chosen => { root.theme-id = theme.id; root.choose-theme(theme.id); }
+                                }
                             }
                         }
                         HorizontalLayout {
@@ -856,6 +844,7 @@ export component SettingsScreen inherits Rectangle {
                             border-color: Theme.border-subtle;
                             height: 52px;
 
+                            accent-hit := RowHit { }
                             HorizontalLayout {
                                 padding-left: Theme.sp-4;
                                 padding-right: Theme.sp-4;
@@ -1059,6 +1048,7 @@ export component SettingsScreen inherits Rectangle {
                             border-color: Theme.border-subtle;
                             height: disp-layout.preferred-height;
 
+                            resolution-hit := RowHit { }
                             disp-layout := VerticalLayout {
                                 padding: Theme.sp-4;
                                 spacing: Theme.sp-3;
@@ -1099,6 +1089,9 @@ export component SettingsScreen inherits Rectangle {
                     property <bool> show-model-picker: false;
 
                     SettingsFlickable {
+                        places: {page: 1, port: self.port, provider: provider-hit.box, refresh: refresh-hit.box,
+                            user: user-hit.box, companion: companion-hit.box, history: history-hit.box,
+                            personality: personality-hit.box, memory: memory-hit.box};
                         navigation: root.page-navigation;
                         manual-scroll => { keys.focus(); }
                         width: 100%;
@@ -1578,6 +1571,7 @@ export component SettingsScreen inherits Rectangle {
                                         root.provider-form-url = "";
                                         root.add-provider();
                                     }
+                                    provider-hit := RowHit { }
                                     add-btn-row := HorizontalLayout {
                                         spacing: Theme.sp-1;
                                         Rectangle {
@@ -1925,6 +1919,7 @@ export component SettingsScreen inherits Rectangle {
                                 TouchArea {
                                     width: 28px;
                                     height: 28px;
+                                    refresh-hit := RowHit { }
                                     clicked => { root.refresh-models(); }
                                     Rectangle {
                                         border-radius: 14px;
@@ -2218,49 +2213,53 @@ export component SettingsScreen inherits Rectangle {
                                     spacing: Theme.sp-3;
 
                                     property <bool> editing-user: false;
-                                    HorizontalLayout {
-                                        Text {
-                                            text: "User";
-                                            color: Theme.text-secondary;
-                                            font-size: Theme.fs-body;
-                                            horizontal-stretch: 1;
-                                        }
-                                        if !acct-layout.editing-user: TouchArea {
-                                            width: user-display.preferred-width;
-                                            height: user-display.preferred-height;
-                                            clicked => { acct-layout.editing-user = true; }
-                                            user-display := HorizontalLayout {
-                                                spacing: Theme.sp-2;
-                                                Text {
+                                    Rectangle {
+                                        height: user-layout.preferred-height;
+                                        user-hit := RowHit { }
+                                        user-layout := HorizontalLayout {
+                                            Text {
+                                                text: "User";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.fs-body;
+                                                horizontal-stretch: 1;
+                                            }
+                                            if !acct-layout.editing-user: TouchArea {
+                                                width: user-display.preferred-width;
+                                                height: user-display.preferred-height;
+                                                clicked => { acct-layout.editing-user = true; }
+                                                user-display := HorizontalLayout {
+                                                    spacing: Theme.sp-2;
+                                                    Text {
+                                                        text: root.user-name;
+                                                        color: Theme.text-primary;
+                                                        font-size: Theme.fs-body;
+                                                    }
+                                                    Icon {
+                                                        commands: Icons.pencil;
+                                                        size: 12px;
+                                                        tint: Theme.text-dim;
+                                                        y: (parent.height - self.height) / 2;
+                                                    }
+                                                }
+                                            }
+                                            if acct-layout.editing-user: Rectangle {
+                                                width: 160px;
+                                                height: 28px;
+                                                border-radius: 4px;
+                                                background: Theme.border-subtle;
+                                                border-width: 1px;
+                                                border-color: Theme.accent;
+                                                clip: true;
+                                                user-input := TextInput {
                                                     text: root.user-name;
                                                     color: Theme.text-primary;
                                                     font-size: Theme.fs-body;
-                                                }
-                                                Icon {
-                                                    commands: Icons.pencil;
-                                                    size: 12px;
-                                                    tint: Theme.text-dim;
-                                                    y: (parent.height - self.height) / 2;
-                                                }
-                                            }
-                                        }
-                                        if acct-layout.editing-user: Rectangle {
-                                            width: 160px;
-                                            height: 28px;
-                                            border-radius: 4px;
-                                            background: Theme.border-subtle;
-                                            border-width: 1px;
-                                            border-color: Theme.accent;
-                                            clip: true;
-                                            user-input := TextInput {
-                                                text: root.user-name;
-                                                color: Theme.text-primary;
-                                                font-size: Theme.fs-body;
-                                                vertical-alignment: center;
-                                                accepted => {
-                                                    root.user-name = self.text;
-                                                    root.rename-user(self.text);
-                                                    acct-layout.editing-user = false;
+                                                    vertical-alignment: center;
+                                                    accepted => {
+                                                        root.user-name = self.text;
+                                                        root.rename-user(self.text);
+                                                        acct-layout.editing-user = false;
+                                                    }
                                                 }
                                             }
                                         }
@@ -2269,51 +2268,55 @@ export component SettingsScreen inherits Rectangle {
                                     Rectangle { height: 1px; background: Theme.border-subtle; }
 
                                     property <bool> editing-companion: false;
-                                    HorizontalLayout {
-                                        Text {
-                                            text: "Companion";
-                                            color: Theme.text-secondary;
-                                            font-size: Theme.fs-body;
-                                            horizontal-stretch: 1;
-                                        }
-                                        if !acct-layout.editing-companion: TouchArea {
-                                            width: comp-display.preferred-width;
-                                            height: comp-display.preferred-height;
-                                            clicked => { acct-layout.editing-companion = true; }
-                                            comp-display := HorizontalLayout {
-                                                spacing: Theme.sp-2;
-                                                Text {
+                                    Rectangle {
+                                        height: companion-layout.preferred-height;
+                                        companion-hit := RowHit { }
+                                        companion-layout := HorizontalLayout {
+                                            Text {
+                                                text: "Companion";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.fs-body;
+                                                horizontal-stretch: 1;
+                                            }
+                                            if !acct-layout.editing-companion: TouchArea {
+                                                width: comp-display.preferred-width;
+                                                height: comp-display.preferred-height;
+                                                clicked => { acct-layout.editing-companion = true; }
+                                                comp-display := HorizontalLayout {
+                                                    spacing: Theme.sp-2;
+                                                    Text {
+                                                        text: root.companion-name;
+                                                        color: Theme.amber;
+                                                        font-size: Theme.fs-body;
+                                                        font-weight: 500;
+                                                    }
+                                                    Icon {
+                                                        commands: Icons.pencil;
+                                                        size: 12px;
+                                                        tint: Theme.text-dim;
+                                                        y: (parent.height - self.height) / 2;
+                                                    }
+                                                }
+                                            }
+                                            if acct-layout.editing-companion: Rectangle {
+                                                width: 160px;
+                                                height: 28px;
+                                                border-radius: 4px;
+                                                background: Theme.border-subtle;
+                                                border-width: 1px;
+                                                border-color: Theme.amber;
+                                                clip: true;
+                                                comp-input := TextInput {
                                                     text: root.companion-name;
                                                     color: Theme.amber;
                                                     font-size: Theme.fs-body;
                                                     font-weight: 500;
-                                                }
-                                                Icon {
-                                                    commands: Icons.pencil;
-                                                    size: 12px;
-                                                    tint: Theme.text-dim;
-                                                    y: (parent.height - self.height) / 2;
-                                                }
-                                            }
-                                        }
-                                        if acct-layout.editing-companion: Rectangle {
-                                            width: 160px;
-                                            height: 28px;
-                                            border-radius: 4px;
-                                            background: Theme.border-subtle;
-                                            border-width: 1px;
-                                            border-color: Theme.amber;
-                                            clip: true;
-                                            comp-input := TextInput {
-                                                text: root.companion-name;
-                                                color: Theme.amber;
-                                                font-size: Theme.fs-body;
-                                                font-weight: 500;
-                                                vertical-alignment: center;
-                                                accepted => {
-                                                    root.companion-name = self.text;
-                                                    root.rename-companion(self.text);
-                                                    acct-layout.editing-companion = false;
+                                                    vertical-alignment: center;
+                                                    accepted => {
+                                                        root.companion-name = self.text;
+                                                        root.rename-companion(self.text);
+                                                        acct-layout.editing-companion = false;
+                                                    }
                                                 }
                                             }
                                         }
@@ -2329,6 +2332,7 @@ export component SettingsScreen inherits Rectangle {
                                 border-color: Theme.border-subtle;
                                 height: 52px;
                                 TouchArea { clicked => { root.navigate-to(4); } }
+                                history-hit := RowHit { }
                                 HorizontalLayout {
                                     padding-left: Theme.sp-4;
                                     padding-right: Theme.sp-4;
@@ -2355,6 +2359,7 @@ export component SettingsScreen inherits Rectangle {
                                 border-color: Theme.border-subtle;
                                 height: 52px;
                                 TouchArea { clicked => { root.navigate-to(5); } }
+                                personality-hit := RowHit { }
                                 HorizontalLayout {
                                     padding-left: Theme.sp-4;
                                     padding-right: Theme.sp-4;
@@ -2381,6 +2386,7 @@ export component SettingsScreen inherits Rectangle {
                                 border-color: Theme.border-subtle;
                                 height: 52px;
                                 TouchArea { clicked => { root.navigate-to(6); } }
+                                memory-hit := RowHit { }
                                 HorizontalLayout {
                                     padding-left: Theme.sp-4;
                                     padding-right: Theme.sp-4;
@@ -2446,6 +2452,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // ===== CATEGORY 2: DESKTOP =====
                 if root.active-category == 2 : SettingsFlickable {
+                    places: {page: 2, port: self.port, personalize: personalize-row.hit, find: find-row.hit};
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page2.preferred-height;
@@ -2454,8 +2461,8 @@ export component SettingsScreen inherits Rectangle {
                         Text{text:"Make space for the way you work.";color:Theme.text-secondary;font-size:13px;wrap:word-wrap;}
 
 SettingRow{label:"Your workspace";description:"Everyday keeps the desktop calm. Overview shows active work and system information.";value:root.agent-mode?"Overview":"Everyday";activated=>{root.set-agent-mode(!root.agent-mode);}}
-SettingRow{label:"Wallpaper and appearance";description:"Choose a scene, a light or dark appearance, and your accent color.";value:"Personalize";activated=>{root.active-category=0;}}
-SettingRow{label:"Find a setting";description:"Search by category or by controls such as wallpaper, Wi-Fi, or notifications.";value:"Ctrl + F";interactive:false;}
+personalize-row := SettingRow{label:"Wallpaper and appearance";description:"Choose a scene, a light or dark appearance, and your accent color.";value:"Personalize";activated=>{root.active-category=0;}}
+find-row := SettingRow{label:"Find a setting";description:"Search by category or by controls such as wallpaper, Wi-Fi, or notifications.";value:"Ctrl + F";interactive:false;}
 SettingRow{label:"Clear search";description:"Return to the complete settings list.";value:"Escape";interactive:false;}
 
                         Rectangle{height:24px;}
@@ -2464,6 +2471,7 @@ SettingRow{label:"Clear search";description:"Return to the complete settings lis
 
                 // ===== CATEGORY 3: NETWORK =====
                 if root.active-category == 3 : SettingsFlickable {
+                    places: {page: 3, port: self.port, connection: connection-row.hit, ip: ip-row.hit, network: network-row.hit};
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page3.preferred-height;
@@ -2471,9 +2479,9 @@ SettingRow{label:"Clear search";description:"Return to the complete settings lis
                         Text{text:"Network";color:Theme.text-primary;font-size:28px;font-weight:600;}
                         Text{text:"Connection information from this device.";color:Theme.text-secondary;font-size:13px;wrap:word-wrap;}
 
-SettingRow{label:root.network-label;description:root.network-detail!=""?root.network-detail:"What this machine is connected over, as the network service reports it.";value:root.network-online?"Connected":"Offline";interactive:false;}
-SettingRow{label:"IP address";description:"The address reported by the system monitor.";value:root.ip-address!=""?root.ip-address:"Not available";interactive:false;}
-SettingRow{label:"Network manager";description:"Open the native app to inspect and manage connections.";value:"Open";activated=>{root.open-network();}}
+connection-row := SettingRow{label:root.network-label;description:root.network-detail!=""?root.network-detail:"What this machine is connected over, as the network service reports it.";value:root.network-online?"Connected":"Offline";interactive:false;}
+ip-row := SettingRow{label:"IP address";description:"The address reported by the system monitor.";value:root.ip-address!=""?root.ip-address:"Not available";interactive:false;}
+network-row := SettingRow{label:"Network manager";description:"Open the native app to inspect and manage connections.";value:"Open";activated=>{root.open-network();}}
                         WebSearchSettings { }
 
                         Rectangle{height:24px;}
@@ -2502,6 +2510,7 @@ SettingRow{label:"Permissions";description:"Review the shell's tool permissions 
 
                 // ===== CATEGORY 6: SYSTEM =====
                 if root.active-category == 6 : SettingsFlickable {
+                    places: {page: 6, port: self.port, version: version-row.hit, display: display-row.hit, monitor: monitor-row.hit, notifications: notifications-row.hit, about: about-row.hit};
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page6.preferred-height;
@@ -2509,11 +2518,11 @@ SettingRow{label:"Permissions";description:"Review the shell's tool permissions 
                         Text{text:"System";color:Theme.text-primary;font-size:28px;font-weight:600;}
                         Text{text:"Your device, apps, and system information.";color:Theme.text-secondary;font-size:13px;wrap:word-wrap;}
 
-SettingRow{label:"Yantrik OS";description:"The version of the desktop this computer runs.";value:root.version-text!=""?root.version-text:"unknown";interactive:false;}
-SettingRow{label:"Display";description:"Current display resolution reported by the shell.";value:root.display-resolution!=""?root.display-resolution:"Automatic";interactive:false;}
-SettingRow{label:"System monitor";description:"Inspect processor, memory, storage and running processes.";value:"Open";activated=>{root.navigate-to(10);}}
-SettingRow{label:"Notifications";description:"Review notifications and requests in one place.";value:"Open";activated=>{root.navigate-to(9);}}
-SettingRow{label:"About this device";description:"Detailed information about this installation.";value:"About";activated=>{root.navigate-to(16);}}
+version-row := SettingRow{label:"Yantrik OS";description:"The version of the desktop this computer runs.";value:root.version-text!=""?root.version-text:"unknown";interactive:false;}
+display-row := SettingRow{label:"Display";description:"Current display resolution reported by the shell.";value:root.display-resolution!=""?root.display-resolution:"Automatic";interactive:false;}
+monitor-row := SettingRow{label:"System monitor";description:"Inspect processor, memory, storage and running processes.";value:"Open";activated=>{root.navigate-to(10);}}
+notifications-row := SettingRow{label:"Notifications";description:"Review notifications and requests in one place.";value:"Open";activated=>{root.navigate-to(9);}}
+about-row := SettingRow{label:"About this device";description:"Detailed information about this installation.";value:"About";activated=>{root.navigate-to(16);}}
 
                         Rectangle{height:24px;}
                     }
@@ -2521,6 +2530,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
 
                 // ===== CATEGORY 4: ACCOUNTS & SERVICES =====
                 if root.active-category == 4 : SettingsFlickable {
+                    places: {page: 4, port: self.port, providers: providers-row.hit, minds: minds-row.hit, account: root.accounts-adding ? {x: 0px, y: 0px, w: 0px, h: 0px} : add-hit.box};
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page4.preferred-height;
@@ -2541,9 +2551,13 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                             }
                             VerticalLayout {
                                 alignment: start;
-                                YButton {
-                                    label: root.accounts-adding ? "Done" : "Add account";
-                                    clicked => { root.accounts-adding = !root.accounts-adding; }
+                                Rectangle {
+                                    width: add-account.preferred-width; height: add-account.height;
+                                    add-hit := RowHit { }
+                                    add-account := YButton {
+                                        label: root.accounts-adding ? "Done" : "Add account";
+                                        clicked => { root.accounts-adding = !root.accounts-adding; }
+                                    }
                                 }
                             }
                         }
@@ -2581,14 +2595,14 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                 }
                             }
                         }
-                        SettingRow{
+                        providers-row := SettingRow{
                             label:"AI providers";
                             description: root.account-keys-line != ""
                                 ? root.account-keys-line + ". Keys are managed there, and handed to minds from there; they are separate from these sign-ins."
                                 : "Accounts with OpenAI, NVIDIA NIM, Nous, a local Ollama and more, used by the desktop and handed to minds. They are separate from these sign-ins.";
                             value:"Configure";activated=>{root.active-category=1;}
                         }
-                        SettingRow{label:"Minds";description:"The minds that can answer in the chat, which one does, and what each runs on.";value:"Open";activated=>{root.active-category=8;}}
+                        minds-row := SettingRow{label:"Minds";description:"The minds that can answer in the chat, which one does, and what each runs on.";value:"Open";activated=>{root.active-category=8;}}
 
                         Rectangle{height:24px;}
                     }
@@ -2597,6 +2611,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                 // ===== CATEGORY 7: SKILLS =====
                 // ── Harnesses (category 8) ──
                 if root.active-category == 8 : SettingsFlickable {
+                    places: {page: 8, port: self.port, hours: initiative.hours-hit};
                     navigation: root.page-navigation;
                     manual-scroll => { keys.focus(); }
                     width: 100%;
@@ -2936,7 +2951,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                         // What the minds may put in front of the person on their own
                         // (design/initiative-inbox-2026-10-16.md). On this page because it is the
                         // minds' page; the rows are the person's, whichever mind is answering.
-                        InitiativeSettings { }
+                        initiative := InitiativeSettings { }
                     }
                 }
 
@@ -2972,9 +2987,18 @@ SettingRow{label:"About this device";description:"Detailed information about thi
             Text{text:"Ctrl+F  Search";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
         }
     }
-    // Borrow the existing status strip so closing the offer cannot move a control.
+    // The ring is decoration. Never give it a pointer or focus handler.
+    if SettingGuide.phase == 3 && SettingGuide.target > 3 && SettingGuide.page == root.active-category : SettingRing {
+        place: SettingGuide.target;
+        x: SettingGuide.hit.x - root.absolute-position.x - 4px;
+        y: SettingGuide.hit.y - root.absolute-position.y - 4px;
+        width: SettingGuide.hit.w + 8px;
+        height: SettingGuide.hit.h + 8px;
+    }
+    property <length> help-overlap: guide-help.visible ? max(0px, guide-help.height - 38px) : 0px;
+    changed help-overlap => { SettingGuide.help-overlap = self.help-overlap; }
     guide-help := SettingHelp {
-        visible: SettingGuide.instruction != "" && root.active-category == 0 && !root.save-error;
+        visible: SettingGuide.instruction != "" && root.active-category == SettingGuide.page && !root.save-error;
         x: 0px; y: root.height - self.height; width: root.width;
     }
     }

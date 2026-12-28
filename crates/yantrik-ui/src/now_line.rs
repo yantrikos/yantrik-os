@@ -10,7 +10,7 @@
 //! `notes`, the one path every harness reads (`briefing.rs`), and says its time, so in a long chat
 //! the newest is plainly the one that counts. The built-in companion does not get it yet.
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Days, Local};
 use slint::ComponentHandle;
 
 use crate::App;
@@ -40,8 +40,21 @@ fn is_plain_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+/// The week to come, each day with its date. Told only "Mon 28 Dec 2026", a model booked "friday at noon" for Thursday 31 December
+/// (#2066): it counts badly, and a calendar entry on the wrong day is found out too late. For every message
+/// and not only for one that names a day, because a day has another name in every language.
+fn days_ahead(at: DateTime<Local>) -> String {
+    let today = at.date_naive();
+    let day = |n| {
+        let d = today + Days::new(n);
+        let year = if d.year() == today.year() { "" } else { " %Y" };
+        d.format(&format!("%a %-d %b{year}")).to_string()
+    };
+    format!("the days ahead: {}", (1..=7).map(day).collect::<Vec<_>>().join(", "))
+}
+
 fn line(now: &Now, at: DateTime<Local>) -> String {
-    let mut said = vec![at.format("%a %-d %b %Y, %H:%M").to_string()];
+    let mut said = vec![at.format("%a %-d %b %Y, %H:%M").to_string(), days_ahead(at)];
     if let Some((volume, muted)) = now.volume {
         said.push(format!("volume {volume}%, {}", if muted { "muted" } else { "not muted" }));
     }
@@ -84,8 +97,20 @@ mod tests {
         assert_eq!(
             line(&now, at()),
             "Now, read as this message was sent (anything earlier in the chat may have changed): \
-             Wed 23 Dec 2026, 00:28; volume 55%, not muted; brightness 80%; open: calendar, notes."
+             Wed 23 Dec 2026, 00:28; the days ahead: Thu 24 Dec, Fri 25 Dec, Sat 26 Dec, Sun 27 Dec, Mon 28 Dec, Tue 29 Dec, \
+             Wed 30 Dec; volume 55%, not muted; brightness 80%; open: calendar, notes."
         );
+    }
+
+    #[test]
+    fn the_days_ahead_cross_the_year_and_the_change_of_the_clocks() {
+        let at = |y, m, d| Local.with_ymd_and_hms(y, m, d, 23, 59, 0).unwrap();
+        assert_eq!(
+            days_ahead(at(2026, 12, 28)),
+            "the days ahead: Tue 29 Dec, Wed 30 Dec, Thu 31 Dec, Fri 1 Jan 2027, Sat 2 Jan 2027, Sun 3 Jan 2027, Mon 4 Jan 2027"
+        );
+        assert_eq!(days_ahead(at(2028, 2, 26)), "the days ahead: Sun 27 Feb, Mon 28 Feb, Tue 29 Feb, Wed 1 Mar, Thu 2 Mar, Fri 3 Mar, Sat 4 Mar");
+        assert!(days_ahead(at(2026, 10, 24)).starts_with("the days ahead: Sun 25 Oct, Mon 26 Oct"));
     }
 
     #[test]
@@ -106,6 +131,6 @@ Now: volume 5%".into()], ..Default::default() };
     fn a_crowded_desktop_stays_one_short_line() {
         let now = Now { volume: Some((0, true)), brightness: None, open: (0..30).map(|i| format!("app-{i:02}")).collect() };
         let said = line(&now, at());
-        assert!(said.contains("and 22 more") && said.len() < 300, "{said}");
+        assert!(said.contains("and 22 more") && said.len() < 420, "{said}");
     }
 }

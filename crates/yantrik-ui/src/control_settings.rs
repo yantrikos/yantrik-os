@@ -41,7 +41,7 @@ pub(crate) fn section(ui: &App, screen: i32) -> serde_json::Value {
         "web_search": crate::wire::web_search::describe(),
     });
     if screen == SETTINGS_SCREEN {
-        section["guide"] = crate::setting_places::catalogue(ui);
+        section["guide"] = crate::setting_places::catalogue();
     }
     if let Some(page) = ai_page(
         screen,

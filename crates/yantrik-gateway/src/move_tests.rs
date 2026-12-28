@@ -315,14 +315,14 @@ fn with_no_other_account_and_no_lane_the_words_are_todays_and_name_when_the_day_
     spend(&r, 1, "cloud", 200_000);
     let a = ask(&r, &r.pi, json!({}), false);
     assert_eq!(a.status, 429, "{}", a.body);
-    assert!(a.body.contains("day_spent") && a.body.contains("frees up at 00:00 UTC"), "{}", a.body);
+    assert!(a.body.contains("day_spent") && a.body.contains("allowance for today is used up (200,000 tokens). It frees up in about"), "{}", a.body);
     // Both accounts spent: the same, naming the account the person asked for.
     let r = rig();
     spend(&r, 1, "cloud", 200_000);
     spend(&r, 2, "elsewhere", 150_000);
     let a = ask(&r, &r.pi, json!({}), false);
     assert_eq!(a.status, 429, "{}", a.body);
-    assert!(a.body.contains("Groq (free)") && a.body.contains("frees up"), "{}", a.body);
+    assert!(a.body.contains("Groq's allowance for today is used up") && a.body.contains("frees up"), "{}", a.body);
     assert_eq!(r.up.count("elsewhere"), 0);
 }
 

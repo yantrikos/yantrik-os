@@ -76,6 +76,7 @@ fn come_forward() {
     if shortcut::focus_chat() {
         return;
     }
+    crate::wire::open_screens::note_current(); // the raise is on another thread, which cannot read the page
     std::thread::spawn(|| {
         if let Err(why) = crate::windows::raise_shell() {
             tracing::warn!(reason = %why, "the voice key was pressed, but the Lens could not come in front");

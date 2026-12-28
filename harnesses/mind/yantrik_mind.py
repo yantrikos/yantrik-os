@@ -40,6 +40,7 @@ from yantrik_harness import (  # noqa: E402
     AGENT_TOKEN_ENV, EVERYDAY_LINE, FILES_LINE, Harness, McpTools, PerConversation, Turn,
 )
 from plain_loop import GATEWAY_HOSTS, TOOL_RESULT_CAP, HiddenTool, PlainLoop, ProviderError, redact  # noqa: E402
+import closing  # noqa: E402
 import lean  # noqa: E402
 import mind_memory  # noqa: E402
 
@@ -283,6 +284,8 @@ class MindFront(PlainLoop):
                  opener: Optional[Any] = None) -> None:
         super().__init__(config, tools, log=log, opener=opener)
         self._system_text = system_text()
+        # An act may carry the sentence that ends the turn (#2066); `YANTRIK_MIND_CLOSING=0` for measuring without it.
+        self.closes = closing.enabled()
 
     def __repr__(self) -> str:
         return "MindFront(%d messages)" % len(self.messages)

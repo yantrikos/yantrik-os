@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 use crate::budget::{Daily, Today};
-use crate::cards::{Card, Choice};
+use crate::cards::{Card, Choice, Why};
 use crate::log::Call;
 use crate::policy::Target;
 use crate::route;
@@ -27,10 +27,17 @@ impl Gateway {
     /// models are here too; whether a switch to one is allowed without asking is
     /// [`crate::spent::auto_allowed`]'s question.
     pub(crate) fn spent_options(&self, grant: &Grant, target: &Target, need: u64, body: &Value, mark: Option<&str>) -> Vec<SpentOption> {
+        let same = self.said_standing(target).is_some_and(|s| s.counted != crate::said::Counted::Credit);
         let mut found = Vec::new();
         for (order, m) in self.accounts.models().iter().enumerate() {
-            let Some(r) = route::parse(&m.id).filter(|r| r.account != target.account) else { continue };
-            if !self.accounts.offered(&r.account) || self.health.is_down(&r.account) || self.holds.refusing(&r.account).is_some() || self.minute_spent(&r.account, &r.model) {
+            let Some(r) = route::parse(&m.id) else { continue };
+            // Another model of a typed-in key's own account, whose day is spent: offered, not taken by itself (it may
+            // cost more). Not when the account has no credit: no model of it has any.
+            let itself = r.account == target.account;
+            if itself && (!same || r.model == target.model) {
+                continue;
+            }
+            if !itself && (!self.accounts.offered(&r.account) || self.health.is_down(&r.account) || self.holds.refusing(&r.account).is_some()) || self.minute_spent(&r.account, &r.model) {
                 continue;
             }
             let Some((other, daily, today)) = self.takes_the_call(grant, m, &r, need, body, mark) else { continue };
@@ -74,7 +81,12 @@ impl Gateway {
         if options.is_empty() || !self.accounts.asks_the_person() {
             return Err(options);
         }
-        let card = Card { id: 0, harness: grant.harness.clone(), provider: target.provider.clone(), from_local: target.local, resets_in: today.resets_in, options: options.clone(), need };
+        let (why, named) = match self.said_standing(target) {
+            Some(s) if s.counted == crate::said::Counted::Credit => (Why::NoCredit, false),
+            Some(s) => (Why::Day, s.resets_in.is_some()),
+            None => (Why::FreeDay, true),
+        };
+        let card = Card { id: 0, harness: grant.harness.clone(), provider: target.provider.clone(), from_local: target.local, resets_in: today.resets_in, why, named, options: options.clone(), need };
         tracing::info!(harness = %grant.harness, options = options.len(), end = daily.end.words(), "the day is spent; asking the person where to carry on");
         if let Some(Choice::Switch { model, .. }) = self.holds.cards.ask(card) {
             let chosen = route::parse(&model).and_then(|r| self.accounts.target(&r.account, &r.model).ok());

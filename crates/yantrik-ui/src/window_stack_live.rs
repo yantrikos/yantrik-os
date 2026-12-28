@@ -301,6 +301,12 @@ pub fn screen_shown(screen: Option<i32>, applies: bool) {
     carry_out(plan);
 }
 
+/// The shell shows `screen` and is about to be raised over the apps. Only noted, nothing is asked for: a raise while the stack still has
+/// the screen just left would be taken for that screen's own, and the app window would come back over the panel.
+pub fn screen_noted(screen: Option<i32>, applies: bool) {
+    with(|l| note_screen(l, screen, applies));
+}
+
 /// A screen was closed.
 pub fn screen_closed(screen: i32) {
     let plan = with(|l| {
@@ -519,6 +525,23 @@ mod tests {
 
     const NOTES: u64 = 1;
     const TERM: u64 = 2;
+
+    /// The Terminal over Settings, then the dock's Apps button: the shell goes to the desktop and opens the launcher in one turn, and
+    /// which of the two is heard first is up to Slint. The launcher came up under the Terminal, and the keys went there.
+    #[test]
+    fn a_panel_opened_as_a_screen_is_left_stays_over_the_app() {
+        let mut live = Live::new();
+        note_screen(&mut live, Some(7), true);
+        take_stream(&mut live, &[(TERM, false)], Compositor::App(TERM), false);
+        note_screen(&mut live, None, true); // `screen_noted`, from `raise_shell`
+        live.stack.cover();
+        live.front = Compositor::Shell;
+        note_screen(&mut live, None, true); // the page change, heard after the raise
+        take_stream(&mut live, &[(TERM, false)], Compositor::Shell, false);
+        assert_eq!(settle_with(&mut live, false), (vec![], false));
+        end_cover(&mut live);
+        assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(TERM)), "and the app is back when the panel closes");
+    }
 
     #[test]
     fn a_second_chat_launch_does_not_take_the_keys_even_after_clicking_back() {
