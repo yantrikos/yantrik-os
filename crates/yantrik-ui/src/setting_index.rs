@@ -199,7 +199,8 @@ pub fn search(query: &str) -> Vec<i32> {
 #[cfg(test)]
 mod coverage {
     use super::*;
-    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../yantrik-ui-slint/ui/");
+    // Both crates/yantrik-ui and tests/settings-core compile this module.
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/yantrik-ui-slint/ui/");
     fn check(page: i32, src: &str) {
         for line in src.lines() {
             let code = line.split("//").next().unwrap();
