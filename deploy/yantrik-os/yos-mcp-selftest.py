@@ -1765,7 +1765,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # 15b2. The shell's record of what ran unasked is written by an app's gate, never through the bridge.
     for mode in ("ask", "bypass_all"):
-        for n, spelling in enumerate(("shell", "Shell", " app_shell", "App Shell", "app-shell", "APP-SHELL")):
+        for n, spelling in enumerate(("shell", "Shell", " app_shell", "App Shell", "app-shell", "APP-SHELL", "app-app-shell")):
             module, state = case(tmp, "gate-record-%s-%d" % (mode, n), mode=mode, machine_ceiling="dangerous", ceiling=None)
             text, is_error = act(module, spelling, "record_gate_decision",
                                  {"app": "x", "action": "run", "grade": "sensitive", "args_json": "{}"})
@@ -1959,7 +1959,7 @@ with tempfile.TemporaryDirectory() as d:
           and ("shell", "approvals_test_state") in module.LEAVES_NO_MARK,
           (module.PRIVATE_READS, module.SCREEN_READS))
     # Any spelling yos reaches the shell by is the shell to the taint (security review, #257).
-    for spelling in ("App Shell", " app_shell", "SHELL", "app-shell"):
+    for spelling in ("App Shell", " app_shell", "SHELL", "app-shell", "app-app-shell", "App App_app Shell"):
         module, state = case(tmp, "taint-spelling", mode="auto", machine_ceiling="dangerous",
                              ceiling=None)
         act(module, spelling, "read_mind_view", {})
@@ -1993,6 +1993,9 @@ with tempfile.TemporaryDirectory() as d:
     check("the bridge folds names the way yos does",
           [module.surface_name(n) for n in ("App Shell", "container_manager", "app-notes", " Weather ")]
           == ["shell", "container-manager", "notes", "weather"])
+    check("and one name comes out of it, whatever is in front: what is sent is what the rules saw",
+          [module.surface_name(n) for n in ("app-app-shell", "App App_app Shell", "app-app-terminal#2")] == ["shell", "shell", "terminal"]
+          and all(module.window_name(module.window_name(n)) == module.window_name(n) for n in ("app-app-shell", "app-app-terminal#2", "app-", "app")))
     # 15d'. A calendar read is the person's data, whether it is the Calendar window or, since a
     # mind reaches calendar-service at its door (16 Oct 2026, VM 541, #411), the service: an
     # os_act on it taints the session the way os_describe does, and a refused one does not.
