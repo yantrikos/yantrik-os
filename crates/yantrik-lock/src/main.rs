@@ -647,7 +647,10 @@ impl SessionLockHandler for App {
 
 impl KeyboardHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
+        // Nothing is held on a keyboard that is no longer here; the next one says for itself what is.
+        self.held = Modifiers::default();
+    }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
         self.key(&event);
     }
@@ -705,6 +708,7 @@ impl SeatHandler for App {
             if let Some(k) = self.keyboard.take() {
                 k.release();
             }
+            self.held = Modifiers::default();
         }
         if capability == Capability::Pointer {
             self.pointer = None;
