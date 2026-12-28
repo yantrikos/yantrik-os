@@ -16,7 +16,7 @@ system: true
 # The first request the Mind sends: its rules and its everyday tools (lean.py), 3,000 to 3,700 tokens as Groq and a model at home counted it on
 # 27 December 2026, and some room for a longer question. The default Mind does not take over on an account that takes less, and its
 # row says why. Somebody's own pick is never moved or refused by this number (`harness_request::held_need`).
-request_tokens: 4200
+request_tokens: 4000
 
 requires:
   - file: /opt/yantrik-mind/bin/yantrik-mind

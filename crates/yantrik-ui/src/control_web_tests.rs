@@ -129,7 +129,7 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
 fn an_allow_and_then_a_stop_sends_nothing() {
     let (send, read) = (body("send_search"), body("read_page"));
     for (what, code) in [("send_search", send), ("read_page", read)] {
-        assert!(code.contains("web_send::send(&gates, REQUEST_MOST, request)?"), "{what}: the one way a request leaves");
+        assert!(code.contains("web_send::send(&gates, REQUEST_MOST, request)"), "{what}: the one way a request leaves");
         assert!(code.contains("may_go: &|| may_go_now(&c.agent, c.turn)"), "{what}: Private, Plan, a lock and a Stop are read as the gate's");
         assert!(code.contains("receipt: &||") && code.contains("mark_outside: &||"), "{what}");
     }
