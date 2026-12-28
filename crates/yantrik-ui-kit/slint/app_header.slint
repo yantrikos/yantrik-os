@@ -371,8 +371,11 @@ export component AppHeader inherits Rectangle {
     // The fewest the bar shows: the first (the primary, by convention) while any room is left.
     property <int> inline-fit: max(0, floor((root.width - root.fixed-width - root.title-want - root.more-cost) / root.action-cost));
     property <int> inline-count: root.inline-fit >= root.actions.length ? root.actions.length : min(root.inline-fit, root.actions.length);
+    // The line under a short title may be wider than it ("Make Yantrik yours" under "Settings"): it takes free room only, never an
+    // action's place, and none beside segments, whose width is not counted here.
+    property <length> subtitle-want: root.subtitle == "" || root.segments.length > 0 ? 0px : min(subtitle-measure.preferred-width + 8px, 240px);
     // Give the title the remaining width. On a narrow window the controls take priority.
-    property <length> title-w: min(title-measure.preferred-width + 8px, max(0px, root.width - root.fixed-width - root.inline-count * root.action-cost - (root.has-overflow ? root.more-cost : 0px)));
+    property <length> title-w: min(max(title-measure.preferred-width + 8px, root.subtitle-want), max(0px, root.width - root.fixed-width - root.inline-count * root.action-cost - (root.has-overflow ? root.more-cost : 0px)));
     // A slider at the foot of the More menu, for one setting an app keeps beside its commands
     // (the Terminal's see-through background, #1578). No label, no slider. `menu-slider-value`
     // runs 0..`menu-slider-max`; `menu-slider-readout` is what the person reads beside it.
@@ -419,7 +422,14 @@ export component AppHeader inherits Rectangle {
     background: root.window-bar ? (WindowChrome.active ? Theme.surface-structural-active : Theme.behind-header) : Theme.surface-structural;
     vertical-stretch: 0;
 
-    // The title's own width, unwrapped, for `title-want`: invisible, and out of every layout.
+    // The widths of the title and of the line under it, unwrapped, for `title-w`: invisible, and out of every layout.
+    subtitle-measure := Text {
+        visible: false;
+        text: root.subtitle;
+        font-size: Theme.fs-micro;
+        x: 0px;
+        y: 0px;
+    }
     title-measure := Text {
         visible: false;
         text: root.title;

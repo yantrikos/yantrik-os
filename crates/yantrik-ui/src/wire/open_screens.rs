@@ -140,8 +140,19 @@ pub fn observe(screen: i32, shell_front: Option<bool>) -> Vec<Open> {
 /// The shell shows `screen`: tell the one stack (#1653) before anything reads what is in front. A
 /// window screen, or the desktop; boot, lock and login are not covered by the stack.
 pub fn feed_stack(screen: i32) {
+    let (shown, applies) = for_the_stack(screen);
+    crate::window_stack_live::screen_shown(shown, applies);
+}
+
+/// The same just before a panel raises the shell over the apps, when the page change may not have been heard yet.
+pub fn note_before_a_raise(screen: i32) {
+    let (shown, applies) = for_the_stack(screen);
+    crate::window_stack_live::screen_noted(shown, applies);
+}
+
+fn for_the_stack(screen: i32) -> (Option<i32>, bool) {
     let is_window = crate::control::screen_entry(screen).is_some();
-    crate::window_stack_live::screen_shown(is_window.then_some(screen), is_window || screen == 1);
+    (is_window.then_some(screen), is_window || screen == 1)
 }
 
 /// The list as last observed.
