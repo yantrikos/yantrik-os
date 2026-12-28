@@ -79,7 +79,10 @@ impl Names {
     /// `line` of a reply with the mind's own names. A quote inside a text or an argument is escaped in JSON (`\"name\"`), so only a real
     /// `"name":"…"` is met here.
     fn own(&self, line: Vec<u8>) -> Vec<u8> {
-        let Ok(mut text) = String::from_utf8(line).map_err(|e| e.into_bytes()) else { return Vec::new() };
+        let mut text = match String::from_utf8(line) {
+            Ok(text) => text,
+            Err(broken) => return broken.into_bytes(),
+        };
         if text.contains("\"name\"") {
             for (sent, own) in &self.0 {
                 let own = Value::String(own.clone()).to_string();
@@ -175,6 +178,14 @@ mod tests {
         let mut out = Vec::new();
         Own::new(&mut out, names).write_all(b"no line end \xff").unwrap();
         assert_eq!(out, b"no line end \xff");
+    }
+
+    #[test]
+    fn bytes_that_are_no_text_go_on_as_they_came() {
+        let names = Names::fit(&mut json!({"tools": [tool("a.b")]}));
+        let mut out = Vec::new();
+        Own::new(&mut out, names).write_all(b"one \xff").unwrap();
+        assert_eq!(out, b"one \xff");
     }
 
     #[test]
