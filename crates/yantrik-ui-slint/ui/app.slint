@@ -1530,8 +1530,6 @@ export component App inherits Window {
     // What the first reply was ("", "answered", "failed") and, when it failed, the sentence.
     in property <string> fr-chat-outcome: "";
     in property <string> fr-chat-failure: "";
-    // The first tasks not yet done (#1989): after one is, the others stay there to press.
-    in property <[string]> fr-offers-left: [];
     callback fr-chat-retry();
     // The installer's "Thinking" row opened the first run's provider screens over it.
     in-out property <bool> fr-in-installer: false;
@@ -2082,7 +2080,6 @@ export component App inherits Window {
             first-run-chat: root.fr-chat > 0;
             first-run-chat-outcome: root.fr-chat-outcome;
             first-run-chat-failure: root.fr-chat-failure;
-            first-run-chat-offers: root.fr-offers-left;
             first-run-chat-done => { root.fr-chat-done(); }
             first-run-chat-retry => { root.fr-chat-retry(); }
             launch-app(app-id) => { root.launch-app(app-id); }
