@@ -286,7 +286,7 @@ fn start() -> Result<Running, String> {
     }
     // From here the browser is in a `Running`, so any error below ends it and its group before the profile goes.
     let mut running = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 1, last_used: Instant::now(), keep: Vec::new(), _profile: profile };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + START_STEP;
     let mut pending = Vec::new();
     // A search never downloads a file. A browser that will not say so does not search.
     running
@@ -384,8 +384,10 @@ fn wait_readable(fd: RawFd, within: Duration) -> bool {
     n > 0
 }
 
-/// How long the browser's own start may take, apart from [`BUDGET`] for a page.
-pub(super) const START_BUDGET: Duration = Duration::from_secs(60);
+/// How long each of the two steps inside [`start`] may take (refusing downloads, listing the tabs).
+pub(super) const START_STEP: Duration = Duration::from_secs(30);
+/// How long the browser's own start may take, apart from [`BUDGET`] for a page: its two steps and the spawn.
+pub(super) const START_BUDGET: Duration = Duration::from_secs(START_STEP.as_secs() * 2 + 15);
 
 /// Have the browser running (starting it if need be) within [`START_BUDGET`], before any page is asked of it, so a slow start
 /// is not taken out of an engine's time. A start that is not done in time is let go and ended with its profile.

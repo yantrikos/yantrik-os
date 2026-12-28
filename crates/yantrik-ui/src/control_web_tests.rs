@@ -5,9 +5,9 @@ use yantrik_ipc_transport::gate::{self, Authority, Mode as GateMode};
 use super::*;
 use crate::mind_mode::{Decision, Mode};
 
-/// The most one web action may take, card and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is never given up on
-/// while the shell is still going to send.
-const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + 50);
+/// The most one web action may take, card, the browser's start and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is
+/// never given up on while the shell is still going to send. Ten seconds for the answer to travel.
+const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 10);
 
 fn production() -> &'static str {
     include_str!("control_web.rs").split("#[cfg(test)]").next().unwrap()
@@ -268,13 +268,34 @@ fn the_receipt_comes_first_and_the_outside_text_goes_to_its_own_list() {
 
 #[test]
 fn the_longest_wait_is_pinned_as_mails_is() {
-    assert_eq!(LONGEST, Duration::from_secs(175));
+    assert_eq!(LONGEST, Duration::from_secs(290));
     let yos = include_str!("../../../deploy/yantrik-os/yos");
-    assert!(yos.contains("\"web_search\": 175") && yos.contains("\"web_fetch\": 175"), "yos waits at least as long as the whole of one");
+    assert!(yos.contains("\"web_search\": 290") && yos.contains("\"web_fetch\": 290"), "yos waits at least as long as the whole of one");
     assert!(yos.contains("WEB_ASKED = (\"web_search\", \"web_fetch\")"));
     assert!(LONGEST > WAIT, "the request has time after the card");
-    assert!(WAIT + REQUEST_MOST <= LONGEST, "a card's wait and the request's own time fit in what `yos` waits, so the mind hears the true end");
-    assert_eq!(REQUEST_MOST, Duration::from_secs(45));
+    assert!(WAIT + START_MOST + REQUEST_MOST <= LONGEST, "a card's wait, the browser's start and the request's own time fit in what `yos` waits, so the mind hears the true end");
+}
+
+/// The browser's start has a time of its own, apart from the request's: warmed before the request's clock starts (#2049, round 6), by the
+/// one name each, and the sums fit: the start, both engines and the plain page, then the card, in what the bridge waits.
+#[test]
+fn the_browsers_start_is_warmed_before_the_requests_clock_and_the_times_add_up() {
+    assert_eq!(START_MOST, yantrik_companion::tools::browser::START_MOST);
+    assert_eq!(REQUEST_MOST, yantrik_companion::tools::browser::REQUEST_MOST);
+    assert!(START_MOST > Duration::from_secs(60), "the start is allowed more than the sixty seconds it was never given");
+    assert!(REQUEST_MOST > Duration::from_secs(45), "two engines and the plain page do not fit in forty-five seconds");
+    let asked = body("search_asked");
+    let (warm, answered_at, send_at) = (asked.find("warm_first(").expect("warmed"), asked.find("answered(&c, id").unwrap(), asked.find("send_search(").unwrap());
+    assert!(answered_at < warm && warm < send_at, "warmed after the Allow and before the request leaves, so its clock does not hold the start");
+    assert!(body("warm_first").contains("web_send::within(START_MOST"), "with the start's own time");
+    assert!(!body("send_search").contains("warm"), "the request's own clock never holds the start");
+    let yos = include_str!("../../../deploy/yantrik-os/yos");
+    let bridge: u64 = yos.split("\"web_search\": ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("web_search's wait in yos");
+    assert!(WAIT.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() <= bridge, "card + start + engines + plain page fit in what `yos` waits");
+    // And what the bridge (`yos-mcp`) waits for `yos` is more than `yos` waits, by `yos`'s own margin.
+    let bridge_waits: u64 = include_str!("../../../deploy/yantrik-os/yos-mcp").split("WEB_ASKED_TIMEOUT = ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("WEB_ASKED_TIMEOUT in yos-mcp");
+    assert!(bridge_waits >= bridge + 20, "the bridge waits longer than `yos` does, with its margin: {bridge_waits}");
+    assert!(bridge_waits >= WAIT.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 20);
 }
 
 /// The one desktop-wide gate is the one in `web_turn`, and every search takes it.

@@ -276,6 +276,16 @@ pub struct Verified {
     /// desktop is asking. Set only where the shell builds the card (`control_agents`), never from
     /// a request. Display only (fourth review of #639).
     pub raised_by_desktop: bool,
+    /// The number of the person's turn this agent was answering when the request arrived (`turn_now::persons_turn_number_for`), or
+    /// `None` when no turn of the person's was open for it. The shell's own record, never anything the request says: a no is kept
+    /// for the turn it was said in ([`same_turn`]).
+    pub turn: Option<u64>,
+}
+
+/// Whether two requests are of one turn of the person, for the quiet after a no: the same turn, or no turn of the person's on
+/// either side, is the same (the quiet holds); two different turns are not, and a later turn asks afresh.
+pub fn same_turn(then: Option<u64>, now: Option<u64>) -> bool {
+    !matches!((then, now), (Some(a), Some(b)) if a != b)
 }
 
 impl Verified {
@@ -1028,6 +1038,7 @@ impl Store {
                 && r.action == action
                 && r.canonical == canonical
                 && denied_recently(r, now)
+                && same_turn(r.verified.turn, verified.turn)
         }) {
             let ago = denied.decided.map(|d| now.duration_since(d).as_secs()).unwrap_or(0);
             return Err(format!(
@@ -1540,6 +1551,7 @@ mod approvals_tests {
             agent: String::new(),
             from_terminal: false,
             raised_by_desktop: false,
+            turn: None,
         }
     }
 
@@ -1931,6 +1943,41 @@ mod approvals_tests {
                 "12:03",
             )
             .expect("a denial is not permanent");
+    }
+
+    /// A no is kept for its turn (#2049, round 6): the same words in a later turn of the person are a card, through the real store.
+    #[test]
+    fn approvals_a_no_is_of_its_turn_and_a_later_turn_of_the_person_gets_a_card() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let ask_in = |store: &mut Store, turn: Option<u64>, at: Instant| {
+            store.request(
+                "hermes",
+                Verified { agent: "hermes:main".into(), turn, ..verified() },
+                "shell",
+                "web_search_question",
+                serde_json::json!({"words": "rust news"}),
+                "sensitive",
+                "Search the web.",
+                "",
+                "",
+                at,
+                "12:03",
+            )
+        };
+        let first = ask_in(&mut store, Some(4), now).unwrap();
+        store.deny(&first.id, now, "12:03").unwrap();
+        let soon = now + Duration::from_secs(10);
+        assert!(ask_in(&mut store, Some(4), soon).unwrap_err().contains("denied"), "the same turn: as before");
+        let later = ask_in(&mut store, Some(5), soon).expect("a later turn of the person is a card");
+        assert!(later.fresh && later.status == Status::Pending);
+        // No turn of the person's on either side: as before.
+        let mut store = Store::new();
+        let first = ask_in(&mut store, None, now).unwrap();
+        store.deny(&first.id, now, "12:03").unwrap();
+        assert!(ask_in(&mut store, None, soon).is_err(), "no turn at all: the quiet holds");
+        assert!(ask_in(&mut store, Some(2), soon).is_err(), "a no said outside any turn holds for the turn that now asks");
+        assert!(same_turn(Some(1), Some(1)) && same_turn(None, Some(1)) && same_turn(Some(1), None) && !same_turn(Some(1), Some(2)));
     }
 
     #[test]

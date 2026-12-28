@@ -8,9 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-/// The most the request itself takes, from the moment it leaves. A card's wait is [`crate::control_web`]'s `WAIT` and `yos` waits
-/// longer than both together, so a mind always hears the true end.
-pub const REQUEST_MOST: Duration = Duration::from_secs(45);
+/// The most the request itself takes, from the moment it leaves: both engines and the plain page, named once where they are
+/// (`browser::search`). The browser's own start is no part of it: it is warmed before, within [`START_MOST`]. A card's wait is
+/// [`crate::control_web`]'s `WAIT` and `yos` waits longer than the three together, so a mind always hears the true end.
+pub const REQUEST_MOST: Duration = yantrik_companion::tools::browser::REQUEST_MOST;
+
+/// The most the browser's start takes, before the request's clock starts.
+pub const START_MOST: Duration = yantrik_companion::tools::browser::START_MOST;
 
 /// What each step does, handed in.
 pub struct Gates<'a> {

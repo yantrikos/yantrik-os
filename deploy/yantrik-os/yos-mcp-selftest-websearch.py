@@ -134,8 +134,8 @@ text2, is_error2 = call("web_fetch", {"address": "https://example.com/a"})
 (mcp.mind_mode, mcp.machine_ceiling, mcp.standing_rules, mcp.action_detail, mcp.ask_the_person, mcp.guard_act) = real
 check("in a conversation that has read private things, in ask mode, the bridge raises no card of its own: the shell's is the one",
       cards == [] and not is_error and not is_error2 and "1. A page" in text and "The page." in text2, (cards, text, text2))
-check("and the shell is told not to ask a second time, and is waited for as long as its card and request live",
-      all("--no-ask" in argv for argv, _ in DESK["calls"][-2:]) and TIMEOUTS[-1] >= 175 and TIMEOUTS[-2] >= 175, (DESK["calls"][-2:], TIMEOUTS[-2:]))
+check("and the shell is told not to ask a second time, and is waited for as long as its card, the browser's start and its request live",
+      all("--no-ask" in argv for argv, _ in DESK["calls"][-2:]) and TIMEOUTS[-1] >= 310 and TIMEOUTS[-2] >= 310, (DESK["calls"][-2:], TIMEOUTS[-2:]))
 
 # 4. A page's text stands in the fence of outside content; the line the shell puts first is the shell's and stays outside it.
 forget()

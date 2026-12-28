@@ -9,7 +9,7 @@
 //!   quoted, and where they go (`Place::shown`); the Allow is bound to the words and the place, and `search(&words, &place, wanted)` is
 //!   given the place as it was on the card, so a setting changed meanwhile sends nothing. Right before sending and again before
 //!   answering: Private mode, Plan mode, a lock, a Stop, the turn still open (`web_send::send`, which also gives the request a time of
-//!   its own: at most 45 s). One search at a time for the whole desktop, one card waiting per agent.
+//!   its own: at most [`web_send::REQUEST_MOST`], and the browser's start before it, within [`web_send::START_MOST`]). One search at a time for the whole desktop, one card waiting per agent.
 //! - **Fetch.** A `number`, or an address equal in its parsed form to a result shown, of **this turn's last** search: no card for
 //!   at most three different results, each asked of the site once, while the person's turn is open (`web_turn::Turns::claim`, which
 //!   takes the place before the request leaves and never gives it back, so a page that failed asks next time). `from` reads on in
@@ -28,12 +28,12 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
-use yantrik_companion::tools::browser::{search, Found, PageText, Place, Words};
+use yantrik_companion::tools::browser::{search, warm_browser, Found, PageText, Place, Words};
 
 use crate::agent_asks::{self, Kind, Quiet, State, Waiting as Asking};
 use crate::approvals::{self, Status};
 use crate::receipts::{self, Web};
-use crate::web_send::{self, Gates, NotAsked, Waited, REQUEST_MOST};
+use crate::web_send::{self, Gates, NotAsked, Waited, REQUEST_MOST, START_MOST};
 use crate::web_turn::{Desk, Kept, Plan, Turns, Whose, Why};
 use crate::App;
 
@@ -339,10 +339,20 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
             answered(&c, id, SEARCH_QUESTION, &card, "search")?;
         }
         let allowed = id.is_some();
+        warm_first(&c, &place);
         let (asked, at) = (words.clone(), place.clone());
         send_search(&c, &words, &place, allowed, move |wanted| search(&asked, &at, wanted))
     };
     agent_asks::off_the_ui_thread(work)
+}
+
+/// The browser is up before the request's clock starts, with a time of its own (`START_MOST`): its start is no part of the request's
+/// time. Nothing is sent to the web by it, and it is not done when the turn is no more open. A start that fails is the search's to say:
+/// it asks again, and says so.
+fn warm_first(c: &Caller, place: &Place) {
+    if matches!(place, Place::Browser) && may_go_now(&c.agent, c.turn).is_none() {
+        let _ = web_send::within(START_MOST, warm_browser);
+    }
 }
 
 /// The Allow is given (or nothing needed one): `web_send::send` (the checks, the setting, the receipt, the outside text marked, the

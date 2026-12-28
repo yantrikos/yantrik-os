@@ -1290,6 +1290,8 @@ pub(crate) fn who_is_asking(claimed: &str) -> approvals::Verified {
     if verified.mind_by_pid {
         verified.attached_mind = background_name(&agent, &verified.attached_mind);
     }
+    // The person's turn it answers, from the shell's own record: a no is kept for that turn and no other (`approvals::same_turn`).
+    verified.turn = (!agent.is_empty()).then(|| crate::turn_now::persons_turn_number_for(&agent)).flatten();
     verified.agent = agent;
     verified.discrepancies.extend(doubt);
     verified
@@ -1468,6 +1470,7 @@ fn who_is_calling(claimed: &str) -> approvals::Verified {
         // The rule `CallerIdentity::line` uses for its terminal prefix, kept as a fact.
         from_terminal: !identity.attached_by_pid && identity.via_shell,
         raised_by_desktop: false,
+        turn: None,
     }
 }
 
@@ -3091,6 +3094,7 @@ mod control_approvals_tests {
             agent: String::new(),
             from_terminal: false,
             raised_by_desktop: false,
+            turn: None,
         }));
         assert!(known.verified.contains("pid 696"), "{}", known.verified);
         // Both disagreements survive. Concatenating them into one elided row would have shown

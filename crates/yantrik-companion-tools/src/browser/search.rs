@@ -17,6 +17,8 @@
 //! background research (`yantrik_companion_core::reach`). Once allowed, the browser is no longer
 //! kept from it: it has no DevTools port now, and it runs at low priority (see `headless`).
 
+use std::time::Duration;
+
 use yantrik_web_search::client::Hit as Raw;
 use yantrik_web_search::{SearxUrl, Target};
 
@@ -71,6 +73,11 @@ pub fn search(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result
     )
 }
 
+/// Have the browser up before a request's clock starts, within [`START_MOST`]. It sends nothing to the web.
+pub fn warm_browser() -> Result<(), String> {
+    headless::warm()
+}
+
 /// The routes with the three services handed in, so a test can see which was reached.
 #[allow(clippy::too_many_arguments)]
 fn run(
@@ -98,6 +105,15 @@ fn run(
         Place::Browser => through_the_browser(query, wanted, start, browser, plain),
     }
 }
+
+/// How long the browser's own start may take: before the request's clock, never part of an engine's time.
+pub const START_MOST: Duration = headless::START_BUDGET;
+/// Both engines, a page each.
+pub const ENGINES_MOST: Duration = Duration::from_secs(headless::BUDGET.as_secs() * 2);
+/// The plain page, the last place.
+pub const PLAIN_MOST: Duration = Duration::from_secs(15);
+/// The whole request of a search once the browser is up: both engines, then the plain page, and a margin.
+pub const REQUEST_MOST: Duration = Duration::from_secs(ENGINES_MOST.as_secs() + PLAIN_MOST.as_secs() + 5);
 
 /// What a search says when it is no longer wanted: nothing more was sent.
 const STOPPED: &str = "the search was stopped (a Stop, Private mode, Plan mode, a lock, or the end of the turn), so nothing more was sent.";
@@ -144,6 +160,10 @@ fn through_the_browser(
         if !up {
             break;
         }
+        // The start took its time, and a Stop, a lock, Private mode or the end of the turn may have come in it: nothing is sent first.
+        if !wanted() {
+            return Err(STOPPED.to_string());
+        }
         let verdict = browser(engine, query).and_then(|json| engines::parse(&json)).map(|page| engines::judge(engine, &page));
         match verdict {
             Ok(Verdict::Hits(hits)) => {
@@ -151,8 +171,10 @@ fn through_the_browser(
                 if !found.hits.is_empty() {
                     return Ok(found);
                 }
-                // All of them were its own pages or ads: the other engine may have results.
-                said_none = Some(engine.name());
+                // All of them were its own pages or ads: that page said nothing about the words, so it is unread (the other engine
+                // may have results), never "nothing found".
+                tracing::info!(engine = engine.name(), "the search page showed only ads or its own pages");
+                trouble.push(format!("{}'s page could not be read", engine.name()));
             }
             Ok(Verdict::Challenge) => {
                 tracing::info!(engine = engine.name(), "the search page was a bot check");
@@ -399,8 +421,68 @@ mod tests {
         let (out, hit) = go(Place::Browser, [Ok(ADS_ONLY), Ok(ADS_ONLY)], Ok(vec![raw("A", "https://a.example/")]));
         assert_eq!(out.unwrap().by, "DuckDuckGo's plain page");
         assert!(hit.plain.get());
+        // An engine that shows only ads or its own pages said nothing about the words: unread, so never "nothing found".
         let (out, _) = go(Place::Browser, [Ok(ADS_ONLY), Ok(ADS_ONLY)], nothing());
-        assert!(out.unwrap().hits.is_empty(), "nothing usable anywhere is no results, not a bot check");
+        let said = the_tool_says(out);
+        assert!(said.starts_with("Error: The search could not run: "), "{said}");
+        assert!(said.contains("DuckDuckGo's page could not be read") && said.contains("Google's page could not be read"), "{said}");
+        assert!(!said.contains("No web results"), "{said}");
+        // One engine that said so itself, and the other only ads: the other's page is still unread.
+        let (out, _) = go(Place::Browser, [Ok(EMPTY), Ok(ADS_ONLY)], nothing());
+        assert!(the_tool_says(out).contains("Google's page could not be read"));
+    }
+
+    #[test]
+    fn a_stop_during_the_browsers_start_sends_nothing_anywhere() {
+        let stopped = Cell::new(false);
+        let (engines_asked, plain_asked) = (Cell::new(0), Cell::new(false));
+        let out = through_the_browser(
+            "rust news",
+            &|| !stopped.get(),
+            || {
+                stopped.set(true); // the person's Stop arrives while the browser is starting
+                Ok(())
+            },
+            |_, _| {
+                engines_asked.set(engines_asked.get() + 1);
+                Ok(DDG_PAGE.to_string())
+            },
+            |_| {
+                plain_asked.set(true);
+                Ok(vec![raw("A", "https://a.example/")])
+            },
+        );
+        assert_eq!(out.unwrap_err(), STOPPED);
+        assert_eq!(engines_asked.get(), 0, "no engine is asked after a Stop that came during the start");
+        assert!(!plain_asked.get(), "nor the plain page");
+        // A start that failed after a Stop: the plain page is no more asked.
+        let stopped = Cell::new(false);
+        let plain_asked = Cell::new(false);
+        let out = through_the_browser(
+            "rust news",
+            &|| !stopped.get(),
+            || {
+                stopped.set(true);
+                Err("the search browser did not start".to_string())
+            },
+            |_, _| Err("x".into()),
+            |_| {
+                plain_asked.set(true);
+                Ok(vec![])
+            },
+        );
+        assert_eq!(out.unwrap_err(), STOPPED);
+        assert!(!plain_asked.get());
+    }
+
+    /// Every time a search may take, added up: the start, both engines and the plain page.
+    #[test]
+    fn the_whole_of_a_search_is_the_sum_of_its_named_times() {
+        assert!(headless::START_BUDGET >= headless::START_STEP * 2, "both steps inside the start have the longer limit");
+        assert!(headless::START_STEP > Duration::from_secs(5), "the start's steps had five seconds each, and a first start is slow");
+        assert_eq!(ENGINES_MOST, headless::BUDGET * 2);
+        assert!(REQUEST_MOST >= ENGINES_MOST + PLAIN_MOST, "two engines and the plain page fit in the request's time");
+        assert_eq!(START_MOST, headless::START_BUDGET);
     }
 
     #[test]
@@ -524,18 +606,18 @@ mod tests {
 
     #[test]
     fn a_stop_during_the_first_engine_asks_no_other_engine() {
-        let (wanted, reads) = yes_then_no(1);
+        let (wanted, reads) = yes_then_no(2);
         let (out, hit) = go_wanted(Place::Browser, Place::Browser, &wanted, [Ok(BOT_CHECK), Ok(DDG_PAGE)], Ok(vec![raw("A", "https://a.example/")]));
         let said = out.unwrap_err();
         assert!(said.contains("stopped") && said.contains("nothing more was sent"), "{said}");
         assert_eq!(*hit.browser.borrow(), ["DuckDuckGo"], "Google was not asked after the Stop");
         assert!(!hit.plain.get(), "nor the plain page");
-        assert_eq!(reads.get(), 2, "read before each engine, and the no ended it");
+        assert_eq!(reads.get(), 3, "read before the start, after it, and before the second engine, and the no ended it");
     }
 
     #[test]
     fn a_stop_before_the_plain_page_sends_nothing_to_it_and_is_not_called_a_bot_check() {
-        let (wanted, _) = yes_then_no(2);
+        let (wanted, _) = yes_then_no(4);
         let (out, hit) = go_wanted(Place::Browser, Place::Browser, &wanted, [Ok(BOT_CHECK), Ok(SORRY)], Ok(vec![raw("A", "https://a.example/")]));
         let said = out.unwrap_err();
         assert!(said.contains("stopped") && !said.contains("bot check"), "{said}");
@@ -558,7 +640,7 @@ mod tests {
         let (out, hit) = go_wanted(Place::Browser, Place::Browser, &wanted, [Ok(BOT_CHECK), Ok(DDG_PAGE)], Ok(vec![]));
         assert_eq!(out.unwrap().by, "Google");
         assert_eq!(*hit.browser.borrow(), ["DuckDuckGo", "Google"]);
-        assert_eq!(reads.get(), 2);
+        assert_eq!(reads.get(), 4, "before each engine, and after the start before the first and the second");
     }
 
     #[test]

@@ -117,8 +117,9 @@ fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
 }
 
 #[test]
-fn the_request_has_at_most_forty_five_seconds_and_a_card_and_that_fit_in_what_yos_waits() {
-    assert!(REQUEST_MOST <= Duration::from_secs(45));
+fn the_request_has_time_for_both_engines_and_the_plain_page_and_the_start_is_no_part_of_it() {
+    assert!(REQUEST_MOST >= Duration::from_secs(80), "the engines' sixty seconds and the plain page's fifteen fit in the request's time");
+    assert!(START_MOST >= Duration::from_secs(75), "the start's two steps of thirty seconds and the spawn");
 }
 
 #[test]
