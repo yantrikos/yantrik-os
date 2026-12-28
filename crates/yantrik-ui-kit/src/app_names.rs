@@ -64,6 +64,7 @@ pub fn app_id_for_title(title: &str) -> Option<&'static str> {
 /// Anything not listed keeps its own id, so a third-party app is unaffected and a new app that
 /// happens to match an icon name works without an entry.
 pub fn icon_id_for(app_id: &str) -> String {
+    let app_id = yantrik_ipc_contracts::framework_apps::without_instance(app_id);
     let bare = app_id.strip_prefix("yantrik-").unwrap_or(app_id);
     let mapped = match bare {
         "container-manager" => "containers",
@@ -83,6 +84,13 @@ pub fn icon_id_for(app_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_minds_own_instance_wears_its_apps_icon() {
+        assert_eq!(icon_id_for("yantrik-terminal.i2"), "terminal");
+        assert_eq!(icon_id_for("yantrik-system-monitor.i12"), "sysmonitor");
+        assert_eq!(icon_id_for("org.gnome.i3"), "org.gnome.i3", "nobody else's id is cut");
+    }
 
     #[test]
     fn a_window_of_ours_is_known_by_its_exact_title() {

@@ -12399,6 +12399,7 @@ dependencies = [
  "url",
  "yantrik-design-tokens",
  "yantrik-install-light",
+ "yantrik-ipc-contracts",
 ]
 
 [[package]]
@@ -12481,6 +12482,7 @@ dependencies = [
  "wayland-scanner",
  "yantrik-app-build",
  "yantrik-design-tokens",
+ "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ui-kit",
 ]

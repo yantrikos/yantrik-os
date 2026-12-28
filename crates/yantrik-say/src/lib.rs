@@ -213,6 +213,8 @@ pub trait World {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Do {
     Open,
+    /// "open the <app>", for the apps of [`THE_APPS`] only.
+    OpenThe,
     /// "open the note <title>": the words after `note` are the title.
     OpenNote,
     /// "open the <title> note": `note` said by the person is first tried as part of the title.
@@ -289,7 +291,15 @@ const MORE: &[(Do, &[&str])] = &[
 ];
 
 /// Opening an app said the other ways people say it (#1987): still only an app's whole name that exists.
-const OPENS: &[(Do, &[&str])] = &[(Do::Open, &["open my {app}", "open the {app} app", "open {app} app", "launch|start|show {app}", "show me my {app}"])];
+const OPENS: &[(Do, &[&str])] = &[
+    (Do::Open, &["open my {app}", "open the {app} app", "open {app} app", "launch|start|show {app}", "show me my {app}"]),
+    (Do::OpenThe, &["open the {app}"]),
+];
+
+/// The apps "open the {app}" opens (#2083), by app id. Their name is no word for what is in them: "the terminal" is
+/// the program and never a note's or an event's title, as "the notes", "the calendar", "the files" and "the music"
+/// may be, and those stay with the mind.
+const THE_APPS: &[&str] = &["terminal", "browser", "calculator", "editor", "settings"];
 
 /// Whether the whole sentence is also the title of a note or of an event ("dark mode" is a note's name as well): then
 /// it is for the mind. Not known, because a list could not be read whole, is the same.
@@ -463,13 +473,16 @@ fn is_a_list(title: &str) -> bool {
 fn resolved(what: Do, fit: &Fit, world: &dyn World) -> Result<Answer, Answer> {
     let not = || Answer::NotMine;
     Ok(match what {
-        Do::Open => {
+        Do::Open | Do::OpenThe => {
             let apps = world.apps().ok_or_else(not)?;
             let names: Vec<&str> = apps.iter().map(|(_, n)| n.as_str()).collect();
             // The app's whole name, as it is written: "/notes" and "-notes-" are not "Notes".
             let said = fit.text("app");
             let hits: Vec<usize> = (0..names.len()).filter(|i| words::exact(names[*i]) == words::exact(said)).collect();
             let [i] = hits[..] else { return Err(not()) };
+            if what == Do::OpenThe && !THE_APPS.contains(&apps[i].0.as_str()) {
+                return Err(not());
+            }
             done(vec![step("shell", "open_app", json!({ "name": apps[i].0 }))], format!("{} is open.", apps[i].1), vec![])
         }
         Do::OpenNote | Do::OpenNoteLast => {

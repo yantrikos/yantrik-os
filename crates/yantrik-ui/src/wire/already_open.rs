@@ -19,10 +19,10 @@
 use crate::windows::WindowEntry;
 
 /// What a launch on the person's desktop does, given the windows that are open there.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum OnDesktop {
-    /// The app's window is open: bring the one with this title forward.
-    Focus(String),
+    /// The app's window is open: bring this one forward.
+    Focus(WindowEntry),
     /// No window of the app is listed: start it.
     Start,
 }
@@ -33,13 +33,16 @@ pub(crate) enum OnDesktop {
 /// the window list's merge uses), because the two disagree for a window this shell did not start:
 /// a browser opened before a restart is listed as `chromium`, not `browser`, and the registry
 /// that would have paired them is gone.
+///
+/// Never a mind's own instance ("terminal.i3") for the app itself: "open the terminal" brought that one forward, and the
+/// person's own never started (review of #2084). It declares its number, so it answers to neither name.
 pub(crate) fn on_desktop(app_id: &str, program: Option<&str>, open: &[WindowEntry]) -> OnDesktop {
     open.iter()
         .find(|w| {
             w.app_id == app_id
                 || program.is_some_and(|p| crate::windows::same_program(p, &w.wayland_app_id))
         })
-        .map(|w| OnDesktop::Focus(w.title.clone()))
+        .map(|w| OnDesktop::Focus(w.clone()))
         .unwrap_or(OnDesktop::Start)
 }
 
@@ -53,12 +56,13 @@ pub(crate) fn settle(
     app_id: &str,
     program: Option<&str>,
     open: &[WindowEntry],
-    raise: impl FnOnce(&str) -> bool,
+    raise: impl FnOnce(&WindowEntry) -> bool,
     start: impl FnOnce(),
 ) {
     match on_desktop(app_id, program, open) {
-        OnDesktop::Focus(title) => {
-            if raise(&title) {
+        OnDesktop::Focus(open) => {
+            let title = &open.title;
+            if raise(&open) {
                 tracing::info!(
                     app = app_id, window = %title,
                     "Already open: brought forward, not launched again"
@@ -98,7 +102,7 @@ pub(crate) fn focus_or_start(app_id: &str, program: Option<&str>, start: impl Fn
             &app_id,
             program.as_deref(),
             &crate::windows::list_windows(),
-            crate::windows::present,
+            crate::windows::present_window,
             start,
         )
     });
@@ -132,8 +136,20 @@ mod tests {
         let open = vec![window("Notes", "notes", ""), blender_from_an_earlier_shell()];
         assert_eq!(
             on_desktop("blender", Some("/usr/bin/blender"), &open),
-            OnDesktop::Focus("(Unsaved) - Blender 4.3.2".into())
+            OnDesktop::Focus(blender_from_an_earlier_shell())
         );
+    }
+
+    /// "Open the terminal" with only a mind's own on the desktop: the person's is started.
+    #[test]
+    fn a_minds_own_instance_is_not_the_app_the_person_asks_for() {
+        let minds = crate::windows::window_entry("yantrik-terminal.i3", "Terminal");
+        assert_eq!(minds.app_id, "terminal.i3");
+        let mine = window("Terminal", "terminal", "yantrik-terminal");
+        let program = Some("/opt/yantrik/bin/yantrik-terminal");
+        assert_eq!(on_desktop("terminal", program, std::slice::from_ref(&minds)), OnDesktop::Start);
+        assert_eq!(on_desktop("terminal", program, &[minds.clone(), mine.clone()]), OnDesktop::Focus(mine));
+        assert_eq!(on_desktop("terminal.i3", program, std::slice::from_ref(&minds)), OnDesktop::Focus(minds), "asked for by its own name");
     }
 
     #[test]
@@ -150,7 +166,7 @@ mod tests {
         let open = vec![window("New Tab - Chromium", "chromium", "chromium")];
         assert_eq!(
             on_desktop("browser", Some("chromium"), &open),
-            OnDesktop::Focus("New Tab - Chromium".into())
+            OnDesktop::Focus(open[0].clone())
         );
         assert_eq!(on_desktop("browser", None, &open), OnDesktop::Start);
         // A window that declared no id is never matched by program: every one of ours is such a
@@ -163,8 +179,8 @@ mod tests {
     fn an_open_window_is_raised_and_nothing_is_started() {
         let open = vec![blender_from_an_earlier_shell()];
         let (mut raised, mut started) = (None, false);
-        let raise = |t: &str| {
-            raised = Some(t.to_string());
+        let raise = |w: &WindowEntry| {
+            raised = Some(w.title.clone());
             true
         };
         settle("blender", Some("blender"), &open, raise, || started = true);
@@ -182,7 +198,7 @@ mod tests {
     #[test]
     fn with_no_window_open_the_app_is_started_and_nothing_is_raised() {
         let (mut raised, mut started) = (false, false);
-        let raise = |_: &str| {
+        let raise = |_: &WindowEntry| {
             raised = true;
             true
         };
