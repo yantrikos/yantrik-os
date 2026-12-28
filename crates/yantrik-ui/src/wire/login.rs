@@ -108,6 +108,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 ///     one. It stays locked, nothing is overwritten, and the person can re-wrap it from the
 ///     unlock prompt with the passphrase that does open it.
 ///
+/// On an encrypted machine whose disk was opened by Yantrik's keyscript the same call also makes the vault open at the next start
+/// by itself (`boot_key::adopt_and_wrap`): the key the initramfs makes from this password is derived here, before the vault's lane
+/// is entered, and the second wrapping is made when none opens the vault yet. This is the only place it is made besides the screen's
+/// unlock, which comes here; the card never does, since what opens the vault there may be an earlier password.
+///
 /// Every branch logs at most a state. The password is borrowed for the call and is not put in a
 /// span, a field, or a message; `secret_never_reaches_a_message` in `vault_unlock` covers the
 /// strings this function can reach.
@@ -119,7 +124,8 @@ pub(crate) fn adopt_session_password(bridge: &Arc<crate::bridge::CompanionBridge
     // desktop, and making it one would mean a busy companion could keep someone out of their own
     // machine.
     let timeout = std::time::Duration::from_secs(20);
-    match bridge.vault(Op::Adopt(password.to_string()), timeout) {
+    let key = crate::boot_key::key_for_this_machine(password);
+    match bridge.vault(Op::AdoptAndWrap(password.to_string(), key), timeout) {
         Ok(reply) => match reply.outcome {
             Some(Outcome::Protected) => {
                 tracing::info!("The vault is now wrapped under this account's login password");
@@ -145,6 +151,29 @@ pub(crate) fn adopt_session_password(bridge: &Arc<crate::bridge::CompanionBridge
             tracing::warn!(error = %e, "Could not reach the vault at sign-in");
         }
     }
+}
+
+/// The session started signed in by the disk's password and the root helper handed over the key the initramfs made from it
+/// (`boot_unlock`): open the vault with it, once, without anybody typing again. On its own thread, because the lane may be busy
+/// and the desktop does not wait for it. A failure is one line without the key, and the vault stays shut: the card asks when
+/// something needs a key.
+pub(crate) fn open_with_boot_key(bridge: &Arc<crate::bridge::CompanionBridge>, key: yantrik_boot_key::Key) {
+    use crate::vault_unlock::{Op, Outcome};
+
+    let bridge = bridge.clone();
+    // The vault is about to open: a question asked meanwhile waits for it instead of raising the card.
+    let opening = crate::vault_unlock::Opening::begin();
+    std::thread::spawn(move || {
+        let _opening = opening;
+        match bridge.vault(Op::OpenWith(key), std::time::Duration::from_secs(20)) {
+            Ok(reply) if matches!(reply.outcome, Some(Outcome::Unlocked)) => {
+                tracing::info!("The vault opened at the start with the disk's password");
+                crate::provider_vault::opened();
+            }
+            Ok(reply) => tracing::info!(outcome = ?reply.outcome, "The vault did not open at the start with the disk's password"),
+            Err(e) => tracing::warn!(error = %e, "Could not reach the vault at the start"),
+        }
+    });
 }
 
 /// Verify username/password against the system.
