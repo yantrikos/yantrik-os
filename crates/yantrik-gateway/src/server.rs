@@ -31,8 +31,19 @@ pub struct ModelInfo {
     pub caps: ModelCaps,
     /// On this machine or the local network.
     pub local: bool,
+    /// This model passes what it is sent on elsewhere ([`Target::forwards`]).
+    pub forwards: bool,
     /// What the person chose for this account and private context ([`Sharing`]).
     pub sharing: Sharing,
+    /// A forwarding model the person was not asked about ([`Target::unasked`]).
+    pub unasked: bool,
+}
+
+impl ModelInfo {
+    /// What is sent to it stays at home ([`Target::at_home`]).
+    pub fn at_home(&self) -> bool {
+        self.local && !self.forwards
+    }
 }
 
 /// Scoped to one gateway request. Drop on interruption. Call only on delivery.
@@ -710,6 +721,9 @@ pub struct Routed {
     pub target: Target,
     /// When it goes to the private lane: the `<account>/<model>` it was meant for.
     pub lane_for: Option<String>,
+    /// The call carries private context to a forwarding model the person was not asked about: whatever
+    /// answers it (the private model), the composer asks once.
+    pub unasked: bool,
 }
 
 /// The gateway's one routing decision: what [`Gateway`] does with each call, and what the desktop
@@ -729,9 +743,9 @@ pub fn route_call(accounts: &dyn Accounts, grant: &Grant, asked: &str, parsed: i
     let target = accounts.target(&r.account, &r.model)?;
     if policy::decide(grant, &target, accounts.private_mode())? == Decision::Lane {
         let lane = lane(accounts, &target)?;
-        return Ok(Routed { asked, target: lane, lane_for: Some(format!("{}/{}", r.account, r.model)) });
+        return Ok(Routed { asked, target: lane, lane_for: Some(format!("{}/{}", r.account, r.model)), unasked: false });
     }
-    Ok(Routed { asked, target, lane_for: None })
+    Ok(Routed { asked, target, lane_for: None, unasked: false })
 }
 
 /// The refusal for [`crate::PICKED`] when nothing is picked and nothing usable is there to pick.

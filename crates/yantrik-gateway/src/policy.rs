@@ -63,14 +63,28 @@ pub struct Target {
     pub efforts: Vec<Effort>,
     /// On this machine or the local network.
     pub local: bool,
-    /// What the person chose for this account and private context. A local account is always
-    /// [`Sharing::Share`]: nothing leaves.
+    /// What is sent to this model goes on elsewhere (a model on Ollama's cloud, a proxy that passes
+    /// requests on) though the server is at home. `local` keeps its meaning, the server; see
+    /// [`Target::at_home`].
+    pub forwards: bool,
+    /// What the person chose for this account, model and address, and private context. A model at
+    /// home is always [`Sharing::Share`]: nothing leaves.
     pub sharing: Sharing,
+    /// A forwarding model the person was never asked about: the shell's state of the answer file.
+    /// Never a word in a file. A call with private context to it is not sent ([`decide`]).
+    pub unasked: bool,
     /// The account's name as the person reads it ("OpenAI"), for a refusal's fix.
     pub provider: String,
     /// The account allows few requests (`yantrik_ml::provider::pool::tiers::FreeTier::tight_limit`):
     /// the built-in companion's own calls are kept from it ([`crate::asked`]).
     pub tight: bool,
+}
+
+impl Target {
+    /// What is sent stays at home: the server is, and it passes nothing on.
+    pub fn at_home(&self) -> bool {
+        self.local && !self.forwards
+    }
 }
 
 impl std::fmt::Debug for Target {
@@ -173,6 +187,8 @@ mod tests {
             reasoning: Reasoning::None,
             efforts: vec![],
             local,
+            forwards: false,
+            unasked: false,
             sharing,
             provider: "Ollama Cloud".into(),
             tight: false,

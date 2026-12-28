@@ -27,8 +27,8 @@ const PICKED: yantrik_ml::model_caps::Effort = yantrik_ml::model_caps::Effort::M
 impl Accounts for Fake {
     fn models(&self) -> Vec<ModelInfo> {
         vec![
-            ModelInfo { id: "cloud/gpt-oss-120b".into(), account: "cloud".into(), name: "gpt-oss-120b".into(), caps: caps_for("groq", "gpt-oss-120b", None, None), local: false, sharing: self.cloud },
-            ModelInfo { id: "home/qwen3:8b".into(), account: "home".into(), name: "qwen3:8b".into(), caps: caps_for("ollama", "qwen3:8b", None, None), local: true, sharing: Sharing::Share },
+            ModelInfo { id: "cloud/gpt-oss-120b".into(), account: "cloud".into(), name: "gpt-oss-120b".into(), caps: caps_for("groq", "gpt-oss-120b", None, None), local: false, forwards: false, sharing: self.cloud, unasked: false },
+            ModelInfo { id: "home/qwen3:8b".into(), account: "home".into(), name: "qwen3:8b".into(), caps: caps_for("ollama", "qwen3:8b", None, None), local: true, forwards: false, sharing: Sharing::Share, unasked: false },
         ]
     }
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal> {
@@ -51,6 +51,8 @@ impl Accounts for Fake {
             efforts: reasoning.efforts(),
             reasoning,
             local,
+            forwards: false,
+            unasked: false,
             sharing: if local { Sharing::Share } else { self.cloud },
             provider: format!("{account} provider"), tight: false,
         })
