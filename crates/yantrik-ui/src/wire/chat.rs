@@ -264,6 +264,18 @@ fn hand_over(
     shown: bool,
     typed: bool,
 ) {
+    // Words that were on their way when the change of a model began (the direct lane's, a card's yes) wait for its end too; a New chat
+    // meanwhile lets them go.
+    if crate::picker::choose::changing() {
+        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        let transcript = streaming::transcript();
+        slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+            if transcript == streaming::transcript() {
+                hand_over(&ui_weak, &bridge, &text, &streams, shown, typed);
+            }
+        });
+        return;
+    }
     let words = (!shown).then_some(text);
     let host = super::harness::host();
     let active = host.map(|h| h.active_id()).unwrap_or_else(|| super::harness::BUILTIN_ID.to_string());
@@ -482,11 +494,13 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
     // A queued turn and a reply to an agent question also supersede a held message.
     if crate::turn_source::typed() { supersede(ui_weak); }
     let composer = super::lens_queue::Composer::active();
-    if crate::picker::choose::changing() && composer.agent.is_some() && !text.trim_start().starts_with('/') {
+    let entered = composer.enter(text);
+    // While the mind's model changes a message waits. A typed stop and an answer to an open question are no messages and go at once.
+    if crate::picker::choose::changing() && super::lens_queue::waits_for_the_change(&entered, composer.agent.is_some(), text) {
         if let Some(ui) = ui_weak.upgrade() { super::lens_queue::hold(&ui, text, &composer); }
         return;
     }
-    match composer.enter(text) {
+    match entered {
         super::lens_queue::Enter::Send => {
             if let (Some(why), Some(agent)) = (super::lens_queue::closes_questions(text), composer.agent.as_ref()) {
                 super::lens_queue::close_questions(agent, why);

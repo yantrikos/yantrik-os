@@ -588,6 +588,9 @@ fn pick_role(g: &AgentsState, role: &str) {
 use yantrik_harness::host::RetryControl;
 
 fn press_retry(key: &str, control: RetryControl) -> Result<(), String> {
+    if crate::picker::choose::changing() {
+        return Err("The model is being changed. Press it again in a moment.".into());
+    }
     let host = super::harness::host().ok_or("The desktop is restarting.")?;
     crate::control_agents::retry::press(host, key, control)
 }

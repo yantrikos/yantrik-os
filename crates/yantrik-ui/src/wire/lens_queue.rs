@@ -197,6 +197,12 @@ pub enum Enter {
     Stop,
 }
 
+/// While the answering mind's model changes: whether this waits for the end of it. What would be sent or queued does; a typed stop, an
+/// answer to an open question and a command (`/…`) do not.
+pub fn waits_for_the_change(entered: &Enter, to_a_mind: bool, text: &str) -> bool {
+    to_a_mind && matches!(entered, Enter::Send | Enter::Queue) && !text.trim_start().starts_with('/')
+}
+
 /// Whether `text` is nothing but a stop: "stop", "stop.", "stop!" or "cancel", in any case. Words
 /// after it ("stop the music") make it an ordinary message.
 pub fn is_bare_stop(text: &str) -> bool {

@@ -85,6 +85,11 @@ fn accept(n: u64, ticket: &str, elapsed: Duration, locked: bool, active: Option<
     !locked && active == Some(mind) && elapsed >= Duration::from_millis(300) && ticket == n.to_string()
 }
 
+/// Every message waits while a change runs, so a change always ends: one that breaks is one that failed.
+fn to_its_end(change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(change)).unwrap_or_else(|_| Err("The model could not be changed. Try again.".into()))
+}
+
 fn run(ui: &App, bridge: &Arc<CompanionBridge>, pick: Pick) {
     if BUSY.replace(true) {
         return;
@@ -93,11 +98,12 @@ fn run(ui: &App, bridge: &Arc<CompanionBridge>, pick: Pick) {
     g.set_pick_notice(format!("{} is changing to {}…", pick.name, yantrik_invisible::shown_text(&pick.model.name)).into());
     let (weak, bridge) = (ui.as_weak(), bridge.clone());
     std::thread::spawn(move || {
-        let result = pick.execute();
-        if result.is_ok() {
+        let result = to_its_end(|| {
+            pick.execute()?;
             *lock(&SEEN) = Some((Instant::now(), minds_seen_fresh()));
             crate::wire::harness_provider::pick_changed();
-        }
+            Ok(())
+        });
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             BUSY.set(false);
             let Some(ui) = weak.upgrade() else { return };
@@ -299,6 +305,27 @@ fn choose_here_ignore_old_listing_and_other_endpoints_after_save() {
     added.address.push_str("/other");
     assert!(added.listed().is_none());
     ai_accounts::set_listing_for_test(vec![], Default::default());
+}
+
+#[test]
+fn choose_here_a_change_that_breaks_is_one_that_failed() {
+    assert_eq!(to_its_end(|| Ok(())), Ok(()));
+    assert_eq!(to_its_end(|| Err("no".into())), Err("no".into()));
+    assert!(to_its_end(|| panic!("broke")).unwrap_err().contains("could not be changed"));
+}
+
+#[test]
+fn choose_here_a_typed_stop_does_not_wait_for_the_change() {
+    use crate::wire::lens_queue::{waits_for_the_change as waits, Enter};
+    assert!(waits(&Enter::Send, true, "hello") && waits(&Enter::Queue, true, "hello"));
+    assert!(!waits(&Enter::Stop, true, "stop"));
+    assert!(!waits(&Enter::Send, true, " /new") && !waits(&Enter::Send, false, "hello"));
+    // Every road to a mind: the composer, the hand-over behind the lane and the cards, and Try again.
+    let chat = include_str!("../wire/chat.rs");
+    let hand_over = chat.split_once("fn hand_over(").unwrap().1;
+    assert!(hand_over.find("choose::changing()").unwrap() < hand_over.find("harness::host()").unwrap());
+    let retry = include_str!("../wire/agents.rs").split_once("fn press_retry(").unwrap().1;
+    assert!(retry.find("choose::changing()").unwrap() < retry.find("retry::press(").unwrap());
 }
 
 #[test]
