@@ -52,6 +52,11 @@ pub fn instance_number(app_id: &str, framework_id: &str) -> Option<u32> {
     window_number(app_id.strip_prefix(framework_id)?.strip_prefix(".i")?)
 }
 
+/// Whether `app_id` names a mind's own instance of one of our apps ("terminal.i2").
+pub fn is_instance(app_id: &str) -> bool {
+    app_id.rsplit_once(".i").is_some_and(|(app, n)| framework::by_id(app).is_some() && window_number(n).is_some())
+}
+
 /// The shell's account of what it launched.
 #[derive(Debug, Default)]
 pub struct Seats {
@@ -126,12 +131,12 @@ impl Seats {
 
 /// Whether a launch record may be listed once the desktop's compositor has been asked. The
 /// compositor gives no process for a window, so windows are matched to records by program: a
-/// numbered instance (`is_instance`) is listed only when each of the `records` of its program has
-/// one of the `windows` of that program. Otherwise it cannot be told which window is whose, the
+/// numbered instance (`is_instance`) is listed only when there are as many `windows` of its program
+/// as `records`. One window more is one the shell has no record of (it started again meanwhile). Otherwise it cannot be told which window is whose, the
 /// window is the person's, and the instance is not listed: never a tile that stands for nothing.
 /// The person's own launch is listed before its window maps.
 pub fn instance_listed(is_instance: bool, windows: usize, records: usize) -> bool {
-    !is_instance || windows >= records.max(1)
+    !is_instance || (records > 0 && windows == records)
 }
 
 /// The report the instance of the framework app `app` (default profile) keeps in `dir`, the

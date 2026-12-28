@@ -33,11 +33,14 @@ pub(crate) enum OnDesktop {
 /// the window list's merge uses), because the two disagree for a window this shell did not start:
 /// a browser opened before a restart is listed as `chromium`, not `browser`, and the registry
 /// that would have paired them is gone.
+///
+/// Never a mind's own instance ("terminal.i3") for the app itself: "open the terminal" brought that one forward, and the
+/// person's own never started (review of #2084).
 pub(crate) fn on_desktop(app_id: &str, program: Option<&str>, open: &[WindowEntry]) -> OnDesktop {
     open.iter()
         .find(|w| {
             w.app_id == app_id
-                || program.is_some_and(|p| crate::windows::same_program(p, &w.wayland_app_id))
+                || (!yantrik_shell_core::seats::is_instance(&w.app_id) && program.is_some_and(|p| crate::windows::same_program(p, &w.wayland_app_id)))
         })
         .map(|w| OnDesktop::Focus(w.title.clone()))
         .unwrap_or(OnDesktop::Start)
@@ -134,6 +137,17 @@ mod tests {
             on_desktop("blender", Some("/usr/bin/blender"), &open),
             OnDesktop::Focus("(Unsaved) - Blender 4.3.2".into())
         );
+    }
+
+    /// "Open the terminal" with only a mind's own on the desktop: the person's is started.
+    #[test]
+    fn a_minds_own_instance_is_not_the_app_the_person_asks_for() {
+        let minds = window("Terminal", "terminal.i3", "yantrik-terminal");
+        let mine = window("Terminal", "terminal", "yantrik-terminal");
+        let program = Some("/opt/yantrik/bin/yantrik-terminal");
+        assert_eq!(on_desktop("terminal", program, std::slice::from_ref(&minds)), OnDesktop::Start);
+        assert_eq!(on_desktop("terminal", program, &[minds.clone(), mine]), OnDesktop::Focus("Terminal".into()));
+        assert_eq!(on_desktop("terminal.i3", program, &[minds]), OnDesktop::Focus("Terminal".into()), "asked for by its own name");
     }
 
     #[test]

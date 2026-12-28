@@ -68,5 +68,13 @@ fn an_instance_is_listed_only_when_each_record_of_its_program_has_a_window() {
     assert!(!instance_listed(true, 0, 1), "no window: a tile that stands for nothing");
     assert!(instance_listed(true, 2, 2));
     assert!(instance_listed(true, 1, 1), "one candidate: by name");
+    assert!(!instance_listed(true, 2, 1), "the shell started again and has no record of the person's: it cannot be told which");
     assert!(instance_listed(false, 0, 1), "the person's own launch is listed before its window maps");
+}
+
+#[test]
+fn only_a_numbered_instance_of_an_app_of_ours_is_one() {
+    for (id, is) in [("terminal.i2", true), ("terminal.i9999", true), ("terminal", false), ("terminal.i1", false), ("terminal.i02", false), ("org.gnome.i3", false), ("chromium.i2", false), (".i2", false)] {
+        assert_eq!(crate::seats::is_instance(id), is, "{id}");
+    }
 }

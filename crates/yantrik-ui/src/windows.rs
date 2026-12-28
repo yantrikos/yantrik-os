@@ -926,9 +926,11 @@ pub(crate) fn is_ours(declared_id: &str) -> bool {
 /// started keeps the id it was started under. Without this a Chromium the dock opened as `browser`
 /// was the Browser on the dock and "Chromium" in the window overview.
 pub(crate) fn stream_app_id(declared_id: &str, title: &str) -> String {
-    // The person's own: an instance drawing in Mind View is not on this compositor (#2083).
+    // The person's own: an instance drawing in Mind View is not on this compositor (#2083), and which window is that of one
+    // on the desktop cannot be told from here, so no window is given a mind's name.
     crate::running::persons(&crate::mind_view::app_pids())
         .into_iter()
+        .filter(|app| !yantrik_shell_core::seats::is_instance(&app.app_id))
         .find(|app| same_program(&app.binary, declared_id))
         .map(|app| app.app_id)
         .unwrap_or_else(|| shell_app_id(declared_id, title))
