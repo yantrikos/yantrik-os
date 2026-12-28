@@ -4,7 +4,8 @@
 //! Right before sending: what may stop it now (Private mode, Plan mode, a lock, a Stop), the setting the card showed, the receipt, and the
 //! outside text marked; then the request, with a time of its own; and again what may stop it, before anything is shown.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 /// The most the request itself takes, from the moment it leaves. A card's wait is [`crate::control_web`]'s `WAIT` and `yos` waits
@@ -23,13 +24,16 @@ pub struct Gates<'a> {
     pub receipt: &'a dyn Fn() -> Result<(), String>,
     /// The outside text is marked, before the request leaves: what comes back may be a site's own words even in an error.
     pub mark_outside: &'a dyn Fn(),
+    /// "Still wanted?": the request reads it before each step that would send something more (each engine, each redirect). Owned, so
+    /// that the request's own thread may hold it: it says no after a Stop, Private mode, Plan mode, a lock and the end of the turn.
+    pub wanted: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Run `request` between the steps. Nothing is marked when a step before it refuses.
 pub fn send<T: Send + 'static>(
     gates: &Gates,
     limit: Duration,
-    request: impl FnOnce() -> Result<T, String> + Send + 'static,
+    request: impl FnOnce(&dyn Fn() -> bool) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     if let Some(why) = (gates.may_go)() {
         return Err(why);
@@ -39,8 +43,20 @@ pub fn send<T: Send + 'static>(
     }
     (gates.receipt)()?;
     (gates.mark_outside)();
-    let Some(answered) = within(limit, request) else {
-        return Err(format!("the request took longer than {} seconds, so what it brings, if anything, is not read. Nothing is shown.", limit.as_secs().max(1)));
+    // Told to the request, which reads it before each step that would send more: no after a Stop, Private mode, Plan mode, a lock,
+    // the end of the turn, and once its thread was let go.
+    let let_go = Arc::new(AtomicBool::new(false));
+    let wanted = {
+        let (let_go, still) = (let_go.clone(), gates.wanted.clone());
+        move || !let_go.load(Ordering::SeqCst) && still()
+    };
+    let answered = match within(limit, move || request(&wanted)) {
+        Within::Done(answered) => answered,
+        Within::TooSlow => {
+            let_go.store(true, Ordering::SeqCst);
+            return Err(format!("the request took longer than {} seconds, so what it brings, if anything, is not read. Nothing is shown.", limit.as_secs().max(1)));
+        }
+        Within::Crashed => return Err("the request failed: it stopped without an answer. Nothing is shown.".to_string()),
     };
     let answer = answered.map_err(|why| format!("{} Nothing more was sent.", why.trim_end()))?;
     if let Some(why) = (gates.may_go)() {
@@ -49,13 +65,27 @@ pub fn send<T: Send + 'static>(
     Ok(answer)
 }
 
-/// `work` with at most `limit` to finish; `None` when it did not (its thread is let go, and what it brings is dropped).
-pub fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// How work given a time ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Within<T> {
+    Done(T),
+    /// It did not finish in time: its thread is let go, and what it brings is dropped.
+    TooSlow,
+    /// Its thread ended without an answer (a panic): that is a failure, not a slow one.
+    Crashed,
+}
+
+/// `work` with at most `limit` to finish.
+pub fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Within<T> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
-    rx.recv_timeout(limit).ok()
+    match rx.recv_timeout(limit) {
+        Ok(done) => Within::Done(done),
+        Err(mpsc::RecvTimeoutError::Timeout) => Within::TooSlow,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Within::Crashed,
+    }
 }
 
 /// How a wait for the person's answer ended.

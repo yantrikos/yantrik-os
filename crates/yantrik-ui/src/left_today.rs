@@ -6,6 +6,7 @@
 //! (`seen`), which only root and this desktop's owner may open; where it cannot be read the sentence
 //! says what it knows (the emails) and the caller learns that connections are unknown.
 
+#[cfg(test)]
 use std::io::{BufRead, Write};
 
 /// The most names and hosts a sentence lists before it says how many more.
@@ -115,13 +116,7 @@ pub fn egress_status() -> Option<serde_json::Value> {
 /// One request (`op`) to the proxy's control socket at `socket`, and its one line of answer. The one place the socket is read: the
 /// ledger (`seen`) and the mode (`status`) go through it.
 fn egress_at(socket: &std::path::Path, op: &str) -> Option<serde_json::Value> {
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
-    let limit = Some(std::time::Duration::from_millis(500));
-    stream.set_read_timeout(limit).ok()?;
-    stream.set_write_timeout(limit).ok()?;
-    writeln!(stream, "{}", serde_json::json!({ "op": op })).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(stream).read_line(&mut line).ok()?;
+    let line = crate::egress_line::ask(socket, &serde_json::json!({ "op": op }).to_string(), crate::egress_line::TOTAL, crate::egress_line::MOST)?;
     serde_json::from_str(&line).ok()
 }
 

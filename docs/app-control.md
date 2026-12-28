@@ -1107,7 +1107,17 @@ Web 2b (the security review of the first cut):
   run), `web_since` reads the files renamed the same day, and each search keeps its own answer ("2 searches, to
   DuckDuckGo. You allowed 1 of the 2 searches.").
 - **"Only places I approve"**: the shell reads the proxy's mode from its control socket (`status`, the one
-  function `left_today` reads `seen` with). In that mode, and when the proxy does not answer, every page asks.
+  function `left_today` reads `seen` with, through `egress_line::ask`: 500 ms and 64 KiB for the whole answer, not for
+  each read). In that mode, and when the proxy does not answer, every page not yet read asks; a part of a page already
+  read (the kept text, looked at before the mode) asks nothing, since nothing is sent for it.
+- **The request stops with the person.** `web_send::send` hands the request a "still wanted?" check (a Stop, Private
+  mode, Plan mode, a lock, the end of the turn, and a thread that was let go after 45 s all say no). `search` reads it
+  before each engine (SearXNG, DuckDuckGo, Google, the plain page) and `yantrik_public_fetch::page_while` before each
+  request and each redirect it follows. The companion's own search passes one that always says yes. A request that
+  crashes is said to have failed, not to have taken longer than 45 s.
+- **The card is the answering agent's.** The shell raises it under `hermes:main`, not `hermes:gateway`
+  (`asked_as::answering`, set by the shell's own code for the one call, never by the caller), so a Stop of
+  `hermes:main` takes it back and it is not called "Hermes (background)".
 - **Every lock forgets**: `session_lock::screen_up` (where Super+L, the menu, the idle lock, sleep and logind end
   up) drops what was kept, and a kept text is not read out through a lock.
 - A page read after a card (by its address, or a fourth) is kept like the others, so `from` asks nothing new. An

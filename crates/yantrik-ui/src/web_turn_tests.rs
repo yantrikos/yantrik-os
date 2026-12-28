@@ -127,12 +127,12 @@ fn a_search_in_a_new_turn_replaces_the_old_turns_entry_and_leaves_other_agents_a
 }
 
 #[test]
-fn every_page_asks_under_only_places_i_approve_even_one_read() {
+fn every_page_not_yet_read_asks_under_only_places_i_approve() {
     let (mut turns, now) = (Turns::new(), Instant::now());
     let w = who("pi:main", "scope-a", 7);
     searched(&mut turns, &w, 3, now);
     turns.remember(&w, "https://site1.example/page", page("t"), now);
-    for n in 1..=3 {
+    for n in 2..=3 {
         assert_eq!(turns.plan(Some(&w), &format!("https://site{n}.example/page"), Some(Why::OnlyApproved)), Plan::Card(Why::OnlyApproved));
     }
 }
@@ -276,4 +276,24 @@ fn the_proxys_mode_decides_whether_every_page_asks() {
     assert!(egress_asks(Some(&json!({ "ok": true, "mode": "something-new" }))), "a mode this program does not know");
     assert!(!egress_asks(Some(&json!({ "ok": true, "mode": "audit" }))));
     assert!(!egress_asks(Some(&json!({ "ok": true, "mode": "guarded" }))));
+}
+
+/// #2049 web 2c, point 2: under "Only places I approve" a page already read is read on from the kept text with no card: nothing is
+/// sent for it. The kept text is looked at before the mode, for the same turn only.
+#[test]
+fn under_only_places_i_approve_a_kept_text_is_read_on_with_no_card() {
+    let (mut turns, now) = (Turns::new(), Instant::now());
+    let w = who("pi", "scope", 1);
+    searched(&mut turns, &w, 3, now);
+    let address = "https://site1.example/page";
+    assert_eq!(turns.claim(Some(&w), address, None), Plan::Free);
+    turns.remember(&w, address, page("all the text"), now);
+    let only = Some(Why::OnlyApproved);
+    assert_eq!(turns.plan(Some(&w), address, only), Plan::Kept, "a further part of a page already read sends nothing");
+    assert_eq!(turns.claim(Some(&w), address, only), Plan::Kept);
+    // Everything else still asks: another result, and the same address in another turn or for another agent.
+    assert_eq!(turns.plan(Some(&w), "https://site2.example/page", only), Plan::Card(Why::OnlyApproved));
+    assert_eq!(turns.plan(Some(&who("pi", "scope", 2)), address, only), Plan::Card(Why::OnlyApproved));
+    assert_eq!(turns.plan(Some(&who("other", "scope", 1)), address, only), Plan::Card(Why::OnlyApproved));
+    assert_eq!(turns.plan(None, address, only), Plan::Card(Why::OnlyApproved));
 }

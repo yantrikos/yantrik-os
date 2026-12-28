@@ -77,6 +77,9 @@ pub const PAGE_MOST_BYTES: u64 = 1024 * 1024;
 /// How many redirects a page's fetch follows.
 pub const PAGE_REDIRECTS: usize = 5;
 
+/// What a fetch says when its caller no longer wants it (a Stop, Private mode, the end of the turn): nothing more was sent.
+pub const NOT_WANTED: &str = "the request is no longer wanted (stopped, or the turn ended), so nothing more was sent";
+
 const REFUSED: &str = "this address is on this machine or a private network";
 
 fn permitted(addr: &SocketAddr, also: Option<fn(&SocketAddr) -> bool>) -> bool {
@@ -218,7 +221,18 @@ fn open_with(
     resume_from: u64,
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
 ) -> Result<ureq::Response, String> {
-    let response = hops(location, options, headers, resume_from, lookup)?;
+    open_while(location, options, headers, resume_from, lookup, &|| true)
+}
+
+fn open_while(
+    location: &str,
+    options: &Options,
+    headers: &[(&str, &str)],
+    resume_from: u64,
+    lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
+    wanted: &dyn Fn() -> bool,
+) -> Result<ureq::Response, String> {
+    let response = hops_while(location, options, headers, resume_from, lookup, wanted)?;
     match response.status() {
         400.. => Err(format!("server said HTTP {}", response.status())),
         _ => Ok(response),
@@ -233,9 +247,24 @@ fn hops(
     resume_from: u64,
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
 ) -> Result<ureq::Response, String> {
+    hops_while(location, options, headers, resume_from, lookup, &|| true)
+}
+
+/// [`hops`], asking `wanted` before each request, the first and every redirect's: a no sends nothing more.
+fn hops_while(
+    location: &str,
+    options: &Options,
+    headers: &[(&str, &str)],
+    resume_from: u64,
+    lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
+    wanted: &dyn Fn() -> bool,
+) -> Result<ureq::Response, String> {
     let deadline = options.timeout.map(|limit| (Instant::now() + limit, limit));
     let mut here = parse(location, options)?;
     for hop in 0..=options.redirects {
+        if !wanted() {
+            return Err(NOT_WANTED.to_string());
+        }
         let response = send("GET", &here, options, deadline, headers, resume_from, lookup)?;
         if !(300..400).contains(&response.status()) {
             return Ok(response);
@@ -410,12 +439,23 @@ fn body_through(
     allowed: &[&str],
     lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
 ) -> Result<Body, String> {
+    body_while(location, options, most_bytes, allowed, lookup, &|| true)
+}
+
+fn body_while(
+    location: &str,
+    options: &Options,
+    most_bytes: u64,
+    allowed: &[&str],
+    lookup: fn(&str) -> io::Result<Vec<SocketAddr>>,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Body, String> {
     let headers = [
         ("User-Agent", USER_AGENT),
         ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"),
         ("Accept-Language", "en-US,en;q=0.5"),
     ];
-    let response = open_with(location, options, &headers, 0, lookup)?;
+    let response = open_while(location, options, &headers, 0, lookup, wanted)?;
     if !(200..300).contains(&response.status()) {
         return Err(format!("server said HTTP {}", response.status()));
     }
@@ -453,6 +493,13 @@ pub fn page(location: &str, redirects: usize) -> Result<Page, String> {
 /// [`page`] with the limits given.
 pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<Page, String> {
     let got = body(location, options, most_bytes, &PAGE_TYPES)?;
+    Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut, address: got.address })
+}
+
+/// [`page_with`], asking `wanted` before each request it sends, the first and every redirect's: when it says no, nothing more is
+/// sent and the answer is an error. For a caller whose person can stop it (the shell's `web_fetch`).
+pub fn page_while(location: &str, options: &Options, most_bytes: u64, wanted: &dyn Fn() -> bool) -> Result<Page, String> {
+    let got = body_while(location, options, most_bytes, &PAGE_TYPES, system_lookup, wanted)?;
     Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut, address: got.address })
 }
 

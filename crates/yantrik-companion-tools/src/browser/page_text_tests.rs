@@ -180,3 +180,21 @@ fn an_address_no_card_could_make_readable_is_named_before_one_is_put_up() {
     }
     assert_eq!(PageText::unreadable("https://example.com/a?b=1"), None);
 }
+
+#[test]
+fn a_page_is_not_followed_to_its_redirect_once_it_is_not_wanted() {
+    let server = Server::listed(vec![
+        ("/a", Reply::Redirect("/b".to_string())),
+        ("/b", Reply::Redirect("/c".to_string())),
+        ("/c", html("<p>The end of the redirects, with enough words to be a page that has text in it.</p>")),
+    ]);
+    let looks = std::cell::Cell::new(0);
+    let wanted = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 2
+    };
+    let said = PageText::fetch_with_while(&server.url("/a"), &local(5), &wanted).unwrap_err();
+    assert!(said.contains("no longer wanted"), "{said}");
+    assert_eq!(server.requests().len(), 1, "the redirect was not followed after the Stop");
+    assert!(PageText::fetch_with_while(&server.url("/a"), &local(5), &|| true).unwrap().text.contains("The end of the redirects"));
+}

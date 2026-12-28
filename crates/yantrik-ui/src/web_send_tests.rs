@@ -15,15 +15,22 @@ struct Stand {
     stop_after: RefCell<Option<usize>>,
     setting_changed: bool,
     receipt_fails: bool,
+    /// What the shell says of "still wanted?" (a Stop, Private mode, a lock...): `false` after one of them.
+    wanted: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Stand {
     fn new() -> Stand {
-        Stand { log: Arc::default(), stop_after: RefCell::new(None), setting_changed: false, receipt_fails: false }
+        Stand { log: Arc::default(), stop_after: RefCell::new(None), setting_changed: false, receipt_fails: false, wanted: Arc::new(|| true) }
     }
 
     /// Run `request` (a stand-in for the fetch) between the steps.
     fn run(&self, limit: Duration, request: impl FnOnce() -> Result<&'static str, String> + Send + 'static) -> Result<&'static str, String> {
+        self.run_wanting(limit, move |_| request())
+    }
+
+    /// The same, for a request that asks "still wanted?".
+    fn run_wanting(&self, limit: Duration, request: impl FnOnce(&dyn Fn() -> bool) -> Result<&'static str, String> + Send + 'static) -> Result<&'static str, String> {
         let (log, looked) = (self.log.clone(), RefCell::new(0usize));
         let may_go = || {
             note(&log, "may_go");
@@ -41,11 +48,11 @@ impl Stand {
             if self.receipt_fails { Err("the receipt could not be written.".to_string()) } else { Ok(()) }
         };
         let mark = || note(&l4, "outside");
-        let gates = Gates { may_go: &may_go, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", receipt: &receipt, mark_outside: &mark };
+        let gates = Gates { may_go: &may_go, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
         let log = self.log.clone();
-        send(&gates, limit, move || {
+        send(&gates, limit, move |wanted| {
             note(&log, "request");
-            request()
+            request(wanted)
         })
     }
 
@@ -116,8 +123,8 @@ fn the_request_has_at_most_forty_five_seconds_and_a_card_and_that_fit_in_what_yo
 
 #[test]
 fn work_that_finishes_in_its_time_is_its_answer() {
-    assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
-    assert_eq!(within(Duration::from_millis(10), || std::thread::sleep(Duration::from_millis(300))), None);
+    assert_eq!(within(Duration::from_secs(5), || 7), Within::Done(7));
+    assert_eq!(within(Duration::from_millis(10), || std::thread::sleep(Duration::from_millis(300))), Within::TooSlow);
 }
 
 #[test]
@@ -159,4 +166,47 @@ fn the_companion_and_a_caller_not_believed_never_reach_the_turn() {
     assert_eq!(who_answers(None, attached), Err(NotAsked::NotAnAgent));
     assert_eq!(who_answers(Some(Err("the token is not known.".into())), attached), Err(NotAsked::Why("the token is not known.".into())));
     assert!(!consulted.get(), "a turn is looked at only for a caller the shell believes");
+}
+
+/// #2049 web 2c, point 1: the search and the fetch read "still wanted?" before each step that would send more, and it says no after a
+/// Stop, Private mode, a lock, the end of the turn, and once the thread was let go.
+#[test]
+fn the_request_is_told_it_is_not_wanted_when_the_shell_stops_it() {
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (flag, said) = (stopped.clone(), seen.clone());
+    let stand = Stand { wanted: Arc::new({ let flag = stopped.clone(); move || !flag.load(std::sync::atomic::Ordering::SeqCst) }), ..Stand::new() };
+    let out = stand.run_wanting(Duration::from_secs(5), move |wanted| {
+        said.lock().unwrap().push(wanted());
+        flag.store(true, std::sync::atomic::Ordering::SeqCst); // a Stop, in the middle of the first engine
+        said.lock().unwrap().push(wanted());
+        Ok("x")
+    });
+    assert_eq!(*seen.lock().unwrap(), [true, false], "wanted before the Stop, not wanted after it");
+    let _ = (out, stopped);
+}
+
+#[test]
+fn a_request_that_was_let_go_after_its_time_is_told_it_is_not_wanted_any_more() {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let said = answers.clone();
+    let stand = Stand::new();
+    let out = stand.run_wanting(Duration::from_millis(30), move |wanted| {
+        said.lock().unwrap().push(wanted());
+        std::thread::sleep(Duration::from_millis(200));
+        said.lock().unwrap().push(wanted()); // the next engine, the next redirect
+        Ok("late")
+    });
+    assert!(out.unwrap_err().contains("took longer"));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(*answers.lock().unwrap(), [true, false], "the thread that was let go sends nothing more");
+}
+
+#[test]
+fn a_request_that_crashes_is_a_failure_not_a_slow_one() {
+    let stand = Stand::new();
+    let began = Instant::now();
+    let said = stand.run(Duration::from_secs(5), || panic!("the page reader crashed")).unwrap_err();
+    assert!(began.elapsed() < Duration::from_secs(2), "the end is heard at once, not after the limit: {:?}", began.elapsed());
+    assert!(said.contains("failed") && !said.contains("took longer") && said.contains("Nothing is shown"), "{said}");
 }

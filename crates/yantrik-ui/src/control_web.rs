@@ -6,7 +6,7 @@
 //! tool yet** (web 3); only a test calls these.
 //!
 //! - **Search.** `Words::new` first (what it refuses never reaches a card). The card says "Search the web", the words whole and
-//!   quoted, and where they go (`Place::shown`); the Allow is bound to the words and the place, and `search(&words, &place)` is
+//!   quoted, and where they go (`Place::shown`); the Allow is bound to the words and the place, and `search(&words, &place, wanted)` is
 //!   given the place as it was on the card, so a setting changed meanwhile sends nothing. Right before sending and again before
 //!   answering: Private mode, Plan mode, a lock, a Stop, the turn still open (`web_send::send`, which also gives the request a time of
 //!   its own: at most 45 s). One search at a time for the whole desktop, one card waiting per agent.
@@ -161,6 +161,13 @@ fn may_go_now(agent: &str, turn: u64) -> Option<&'static str> {
     )
 }
 
+/// "Still wanted?" for the request's own thread, read before each engine and each redirect: no after a Stop, Private mode, Plan mode,
+/// a lock and the end of the turn (the same look as `may_go_now`). `web_send::send` adds the no of a thread that was let go.
+fn still_wanted(c: &Caller) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
+    let (agent, turn) = (c.agent.clone(), c.turn);
+    std::sync::Arc::new(move || may_go_now(&agent, turn).is_none())
+}
+
 /// A role that cannot reach the browser does not get the web through `shell` (the reach's surfaces, as `browser` is judged).
 fn reach_refusal(surfaces: &[String]) -> Option<String> {
     (!yantrik_ipc_transport::reach::covers(surfaces, "browser", "go")).then(|| {
@@ -257,6 +264,8 @@ fn fetch_card(address: &str, why: Why) -> serde_json::Value {
 
 /// Where the Allow is: an id to wait on, or none where the mode asks nobody (full bypass).
 fn raise(c: &Caller, action: &str, purpose: &str, card: &serde_json::Value, ui: &slint::Weak<App>) -> Result<Option<String>, String> {
+    // The card is the agent's whose turn it answers (Hermes calls as its gateway), so a Stop of that agent takes it back.
+    let _answering = crate::asked_as::answering(&c.agent);
     let reply = crate::control_approvals::request_approval(
         &serde_json::json!({ "app": "shell", "action": action, "grade": QUESTION_GRADE, "args_json": card, "purpose": purpose, "requester": c.agent }),
         ui,
@@ -320,7 +329,7 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
         }
         let allowed = id.is_some();
         let (asked, at) = (words.clone(), place.clone());
-        send_search(&c, &words, &place, allowed, move || search(&asked, &at))
+        send_search(&c, &words, &place, allowed, move |wanted| search(&asked, &at, wanted))
     };
     agent_asks::off_the_ui_thread(work)
 }
@@ -328,13 +337,14 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
 /// The Allow is given (or nothing needed one): `web_send::send` (the checks, the setting, the receipt, the outside text marked, the
 /// request with its own time, the checks again), then what is remembered, and only then the answer. `request` is the real `search`
 /// (a test hands its own).
-fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request: impl FnOnce() -> Result<Found, String> + Send + 'static) -> Result<serde_json::Value, String> {
+fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<Found, String> + Send + 'static) -> Result<serde_json::Value, String> {
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
         setting_changed: &|| &Place::now() != place,
         setting_said: SETTING_CHANGED,
         receipt: &|| leaving(c, |w| w.searches.push(receipts::Search { words: words.as_str().to_string(), place: place.shown(), allowed })),
         mark_outside: &|| c.outside.mark(SEARCH),
+        wanted: still_wanted(c),
     };
     let found = web_send::send(&gates, REQUEST_MOST, request)?;
     let (text, shown) = found.for_a_mind(words);
@@ -428,7 +438,7 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
             answered(&c, id, FETCH_QUESTION, &card, "page").map_err(|said| if said.contains("said no") { format!("{said} (It asked because {}.)", why_it_asks(why)) } else { said })?;
         }
         let at = address.clone();
-        read_page(&c, &address, from, why.is_some() && id.is_some(), move || PageText::fetch(&at))
+        read_page(&c, &address, from, why.is_some() && id.is_some(), move |wanted| PageText::fetch_while(&at, wanted))
     };
     agent_asks::off_the_ui_thread(work)
 }
@@ -453,7 +463,7 @@ fn part_of(kept: &Kept, from: usize) -> String {
 /// The page is allowed (a card's Allow, or a free result): `web_send::send` (the checks, the receipt, the outside text marked, the
 /// request with its own time, the checks again), the text kept for `from`, and then the answer. `request` is the real
 /// `PageText::fetch` (a test hands its own).
-fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl FnOnce() -> Result<PageText, String> + Send + 'static) -> Result<serde_json::Value, String> {
+fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<PageText, String> + Send + 'static) -> Result<serde_json::Value, String> {
     if let Some(why) = may_go_now(&c.agent, c.turn) {
         return Err(why.to_string());
     }
@@ -472,6 +482,7 @@ fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl
             })
         },
         mark_outside: &|| c.outside.mark(FETCH),
+        wanted: still_wanted(c),
     };
     let page = web_send::send(&gates, REQUEST_MOST, request)?;
     let kept = Kept { address: page.address.clone(), text: page.text.clone(), cut: page.cut };

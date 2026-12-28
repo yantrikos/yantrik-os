@@ -138,8 +138,12 @@ impl Turns {
     }
 
     /// How a request for `address` goes. `ask_always` is the reason every page asks regardless
-    /// ("Only places I approve"); it is read first, so nothing is free then.
+    /// ("Only places I approve"): nothing is free then. A text already read, for this agent, scope and turn, is looked at before it:
+    /// the next part of it sends nothing, so it asks nothing.
     pub fn plan(&self, whose: Option<&Whose>, address: &str, ask_always: Option<Why>) -> Plan {
+        if whose.and_then(|w| self.of(w)).is_some_and(|held| held.kept.iter().any(|(a, _)| a == address)) {
+            return Plan::Kept;
+        }
         if let Some(why) = ask_always {
             return Plan::Card(why);
         }

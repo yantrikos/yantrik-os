@@ -322,3 +322,28 @@ fn a_page_that_was_free_took_its_place_before_the_request_and_the_proxys_mode_is
     let fetch = body("fetch_asked");
     assert!(fetch.find(".claim(").unwrap() < fetch.find("read_page(").unwrap());
 }
+
+/// #2049 web 2c. The wiring (its behaviour is tested where it lives: `web_send`, `web_turn`, `asked_as`, `egress_line`, the search and the fetch).
+#[test]
+fn the_search_and_the_fetch_are_given_the_still_wanted_check_of_the_shell() {
+    let (send, read) = (body("send_search"), body("read_page"));
+    for code in [send, read] {
+        assert!(code.contains("wanted: still_wanted(c)"), "the request's own thread reads the shell's look, by agent and turn");
+    }
+    assert!(body("search_asked").contains("search(&asked, &at, wanted)"), "read before each engine");
+    assert!(body("fetch_asked").contains("PageText::fetch_while(&at, wanted)"), "read before each redirect");
+    let looks = body("still_wanted");
+    assert!(looks.contains("may_go_now(&agent, turn).is_none()"), "a Stop, Private mode, Plan mode, a lock and the end of the turn");
+}
+
+#[test]
+fn a_card_is_the_card_of_the_agent_whose_turn_it_answers() {
+    let raise = body("raise");
+    assert!(raise.find("asked_as::answering(&c.agent)").unwrap() < raise.find("request_approval(").unwrap(), "set before the card is raised");
+    assert!(include_str!("control_approvals.rs").contains("crate::asked_as::card_agent("), "and read where the card's agent is named");
+}
+
+#[test]
+fn a_kept_text_is_looked_at_before_the_mode() {
+    assert!(body("fetch_asked").contains("Plan::Kept = before"), "the plan is asked first, and a kept text answers without a card");
+}
