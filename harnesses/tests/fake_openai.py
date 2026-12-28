@@ -14,6 +14,10 @@ class Upstream:
     def __init__(self, limit=8000):
         self.limit = limit
         self.log = []
+        # Replies to play in order, one a request, before the usual answer (#2066): a str is words; a (name, arguments) is
+        # a call, and a dict {"calls": [(name, arguments), ...]} is several. Every request body is kept in `bodies`.
+        self.script = []
+        self.bodies = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -34,6 +38,9 @@ class Upstream:
 
     def answer(self, h, body, tokens):
         messages = body.get("messages", [])
+        self.bodies.append(body)
+        if self.script:
+            return self.play(h, self.script.pop(0))
         text = json.dumps(messages).lower()
         summary = "context summarization assistant" in text or "<conversation>" in text
         asked = body.get("max_tokens") or body.get("max_completion_tokens")
@@ -66,4 +73,23 @@ class Upstream:
         for chunk in ({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
                       {"choices": [{"index": 0, "delta": {}, "finish_reason": row["finish"]}], "usage": usage}):
             h.wfile.write(("data: " + json.dumps(dict(chunk, id="x", object="chat.completion.chunk", model=body.get("model"))) + "\n\n").encode())
+        h.wfile.write(b"data: [DONE]\n\n")
+
+    def play(self, h, reply):
+        """One scripted reply, streamed as the API does."""
+        if isinstance(reply, tuple):
+            reply = {"call": reply}
+        calls = [] if isinstance(reply, str) else reply.get("calls") or [reply["call"]]
+        delta = ({"role": "assistant", "content": reply} if isinstance(reply, str) else
+                 {"role": "assistant", "content": None, "tool_calls": [
+                     {"index": i, "id": "call_%d_%d" % (len(self.bodies), i), "type": "function",
+                      "function": {"name": name, "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments)}}
+                     for i, (name, arguments) in enumerate(calls)]})
+        self.log.append({"status": 200, "scripted": True})
+        h.send_response(200)
+        h.send_header("content-type", "text/event-stream")
+        h.end_headers()
+        for chunk in ({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                      {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if calls else "stop"}]}):
+            h.wfile.write(("data: " + json.dumps(dict(chunk, id="x", object="chat.completion.chunk")) + "\n\n").encode())
         h.wfile.write(b"data: [DONE]\n\n")
