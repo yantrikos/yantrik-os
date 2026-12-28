@@ -33,6 +33,23 @@ _LISTS = ("os_list", "os_apps")
 _OWN_APPS = ("shell", "notes", "calendar")
 
 
+# The desktop's lines are English. Two of these among the person's words (one, when they wrote four or fewer), or the model answers, in
+# whatever language it was. Words that a neighbour writes the same ("on", "for", "open", "book", "note", "volume") are not here.
+_ENGLISH = frozenset(
+    "the my to with and please make turn add remind show create write put called this is it from today tomorrow tonight "
+    "monday tuesday wednesday thursday friday saturday sunday percent mute sound dark light calendar notes meeting lunch dinner "
+    "dentist noon".split())
+# The most acts whose lines are said together; more, and the model sums up.
+MOST_LINES = 4
+
+
+def in_english(words: str) -> bool:
+    if any(letter.isalpha() and not letter.isascii() for letter in words):
+        return False
+    said = re.findall(r"[a-z]+", words.lower())
+    return not said or len(_ENGLISH.intersection(said)) >= (1 if len(said) <= 4 else 2)
+
+
 class Outcome(NamedTuple):
     text: str       # the desktop's line that ends the turn, or "" when the loop goes on
     why: str        # why the loop goes on; "" when it ends
@@ -74,7 +91,8 @@ def _strip(value: Any, found: List[Any], depth: int = 0) -> Any:
             continue
         if key == "args" and isinstance(child, str):
             try:
-                inner = json.loads(child)
+                # As yos-mcp reads it: a local model writes real line breaks into the text, and a strict reading let the field pass.
+                inner = json.loads(child, strict=False)
             except (ValueError, RecursionError):
                 inner = None
             if isinstance(inner, (dict, list)):
@@ -95,7 +113,7 @@ def take_out(calls: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], Set[str
     out, finishing = [], set()
     for call in calls:
         try:
-            given = json.loads(call["arguments"]) if call["arguments"].strip() else None
+            given = json.loads(call["arguments"], strict=False) if call["arguments"].strip() else None
         except (ValueError, RecursionError):
             given = None
         found: List[Any] = []
@@ -110,7 +128,7 @@ def take_out(calls: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], Set[str
 
 def _json(text: str) -> Dict[str, Any]:
     try:
-        given = json.loads(text)
+        given = json.loads(text, strict=False)
         return given if isinstance(given, dict) else {}
     except (ValueError, RecursionError):
         return {}
@@ -140,18 +158,22 @@ class Ledger:
 
     def __init__(self) -> None:
         self.clean = True
+        self.lines: List[str] = []      # what the acts before this step did, in the desktop's words: said with the last one
 
-    def record(self, calls: List[Dict[str, str]], told: Mapping[str, str], refused: bool = False) -> None:
-        self.clean = self.clean and not refused and all(self._only_that(call, told.get(call["id"], "")) for call in calls)
+    def record(self, calls: List[Dict[str, str]], told: Mapping[str, str], refused: bool = False, now: Optional[datetime] = None) -> None:
+        now = now or datetime.now()
+        self.clean = self.clean and not refused and all(self._only_that(call, told.get(call["id"], ""), now) for call in calls)
 
-    @staticmethod
-    def _only_that(call: Dict[str, str], told: str) -> bool:
+    def _only_that(self, call: Dict[str, str], told: str, now: datetime) -> bool:
         if call["name"] in _LISTS:
             return True
         if call["name"] == "os_describe":
             return _json(call["arguments"]).get("app") in _OWN_APPS
         act = _act_of(call)
-        return act is not None and act[:2] in closing_lines.ACTS and _done(told) and _ASKED not in told
+        listed = closing_lines.ACTS.get(act[:2]) if act else None
+        line = listed.line(act[2], closing_lines.body_of(told), now) if listed and _done(told) and _ASKED not in told else ""
+        self.lines += [line] if line else []
+        return bool(line)
 
 
 def close(calls: List[Dict[str, str]], told: Mapping[str, str], finishing: Set[str], ledger: Ledger, words: str = "",
@@ -159,10 +181,11 @@ def close(calls: List[Dict[str, str]], told: Mapping[str, str], finishing: Set[s
     """Whether this step ends the turn, and with what. `told` is each call's stored result, `finishing` the ids that said `true`, `words`
     the person's own, `clear` whether the loop itself has nothing pending (no cut-off reply, Stop, push, circle or file asked for). The
     ledger is told of the step afterwards, whatever the answer."""
+    now = now or datetime.now()
     try:
-        return _decide(calls, told, finishing, ledger, words, clear, refused, now or datetime.now())
+        return _decide(calls, told, finishing, ledger, words, clear, refused, now)
     finally:
-        ledger.record(calls, told, refused)
+        ledger.record(calls, told, refused, now)
 
 
 def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outcome:
@@ -183,12 +206,14 @@ def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outco
     if not clear:
         return goes_on("not_clear")
     # A person who wrote in another language is answered in it, by the model.
-    if any(letter.isalpha() and not letter.isascii() for letter in words):
+    if not in_english(words):
         return goes_on("not_english")
+    if len(ledger.lines) >= MOST_LINES:
+        return goes_on("many_acts")
     answer = told.get(call["id"], "")
     if not _done(answer):
         return goes_on("not_done")
     if _ASKED in answer:
         return goes_on("asked")
-    line = listed.line(act[2], closing_lines.body_of(answer))
-    return Outcome(line, "", "%s.%s" % act[:2]) if line else goes_on("no_line")
+    line = listed.line(act[2], closing_lines.body_of(answer), now)
+    return Outcome(" ".join(ledger.lines + [line]), "", "%s.%s" % act[:2]) if line else goes_on("no_line")

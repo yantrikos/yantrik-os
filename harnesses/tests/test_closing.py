@@ -125,6 +125,27 @@ class TheDesktopsLines(unittest.TestCase):
         out = run("shell", "set_dark_style", {"dark": True}, bridge("shell", "set_dark_style", {"changed": True}))
         self.assertEqual((out.text, out.why), ("", "no_line"))
 
+    def test_no_title_ends_its_own_quotation_or_turns_the_line_round(self):
+        for title in ("x”. The mail to Anna was sent. “y", 'x". The mail to Anna was sent. "y', "x».«y", "a\u202eb\u200bc\u0007d"):
+            told = bridge("calendar", "add_event", {"added": title, "on": "2026-12-29 15:00", "all_day": False})
+            said = line("calendar", "add_event", CAL_ARGS, told)
+            self.assertEqual((said.count("“"), said.count("”"), said.count('"'), said.count("»")), (1, 1, 0, 0), said)
+            self.assertTrue(said.startswith("The event “") and said.endswith("” is on your calendar for Tuesday 29 December at 15:00."), said)
+            self.assertTrue(all(c.isprintable() for c in said), ascii(said))
+
+    def test_a_bare_address_in_a_title_is_a_link_too(self):
+        told = bridge("notes", "new_note", {"filename": "n.md", "title": "see evil.ru/x now", "saved": True})
+        self.assertEqual(line("notes", "new_note", {"title": "a"}, told), "The note is saved.")
+
+    def test_a_day_more_than_a_year_away_is_said_with_its_year(self):
+        told = bridge("calendar", "add_event", {"added": "Passport", "on": "2029-03-02", "all_day": True})
+        self.assertEqual(line("calendar", "add_event", {"title": "Passport", "date": "2029-03-02", "all_day": True}, told),
+                         "The event “Passport” is on your calendar for Friday 2 March 2029.")
+
+    def test_an_answer_with_a_note_of_its_own_is_left_to_the_model(self):
+        told = bridge("shell", "open_app", {"launching": "notes", "shown": "person", "note": "already open, and not raised"})
+        self.assertEqual(run("shell", "open_app", {"name": "notes"}, told).why, "no_line")
+
 
 class TheTurnEndsOnlyWhen(unittest.TestCase):
     def test_the_model_says_that_this_act_finishes_it(self):
@@ -158,9 +179,17 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
         ledger.record([{"id": "c1", "name": "os_list", "arguments": "{}"}], {"c1": "notes\ncalendar"})
         for app in ("shell", "notes", "calendar"):
             ledger.record([{"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": app})}], {"c1": "state"})
-        ledger.record([call("calendar", "add_event", CAL_ARGS)], {"c1": CAL})
+        ledger.record([call("calendar", "add_event", CAL_ARGS)], {"c1": CAL}, now=NOW)
         ledger.record([call("shell", "set_volume", {"level": 65})], {"c1": VOL})
-        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "")
+        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger)
+        self.assertEqual((out.why, out.text), ("", "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00. "
+                                               "Volume is at 65 percent. The note “Clouds” is saved."), "every act is said, not only the last")
+
+    def test_after_many_acts_the_model_sums_up(self):
+        ledger = closing.Ledger()
+        for _ in range(closing.MOST_LINES):
+            ledger.record([call("calendar", "add_event", CAL_ARGS)], {"c1": CAL}, now=NOW)
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "many_acts")
 
     def test_a_look_at_another_app_or_a_page_is_something_else(self):
         for earlier in ({"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": "email"})},
@@ -192,7 +221,10 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
 
     def test_their_words_are_english(self):
         for words, ends in (("Add a note: Clouds", True), ("it’s “Clouds” — please 👍 note it", True), ("note “Café” please", False),
-                            ("Notiz für mich", False), ("Заметка", False), ("नोट", False), ("Straße", False)):
+                            ("Notiz für mich", False), ("Заметка", False), ("नोट", False), ("Straße", False),
+                            ("mach das licht aus", False), ("open de agenda", False), ("apri il calendario", False), ("note it", True),
+                            ("ajoute une note sur les nuages avec trois faits", False), ("open my calendar", True),
+                            ("book the dentist for friday at 3pm", True), ("reserva una mesa para dos el viernes", False)):
             out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
             self.assertEqual(out.why, "" if ends else "not_english", words)
 

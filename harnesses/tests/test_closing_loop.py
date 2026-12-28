@@ -109,17 +109,20 @@ class TheTurnEndsWithTheAct(Rig):
 
     def test_the_field_reaches_nothing_wherever_the_model_puts_it(self):
         inside_a_text = {"app": "notes", "action": "new_note", "args": json.dumps({"title": "Clouds", "finishes": True})}
+        # As a model at home writes it: a real line break inside the text, which yos-mcp reads and a strict reading does not.
+        loose = {"app": "notes", "action": "new_note", "args": '{"title": "Clouds", "text": "one\ntwo", "finishes": true}'}
         for script in (note(), note(inside=True), ("os_act", inside_a_text),
-                       act("notes", "new_note", {"title": "Clouds", "extra": [{"finishes": True}]}, True)):
+                       act("notes", "new_note", {"title": "Clouds", "extra": [{"finishes": True}]}, True), ("os_act", loose)):
             self.ask(script=[script])
         sent = self.bridge()
-        self.assertEqual(len(sent), 4)
+        self.assertEqual(len(sent), 5)
+        self.assertEqual(json.loads(sent[4]["arguments"]["args"]), {"title": "Clouds", "text": "one\ntwo"})
         for one in sent:
             self.assertNotIn("finishes", json.dumps(one))
         self.assertEqual(sent[0]["arguments"], {"app": "notes", "action": "new_note", "args": {"title": "Clouds"}})
         self.assertEqual(sent[2]["arguments"]["args"], json.dumps({"title": "Clouds"}, ensure_ascii=False))
         self.assertNotIn("finishes", json.dumps(self.mind.messages))
-        self.assertEqual(self.closings(), ["closing: ended (notes.new_note)"] * 4)
+        self.assertEqual(self.closings(), ["closing: ended (notes.new_note)"] * 5)
 
     def test_a_text_that_does_not_parse_goes_on_as_it_is(self):
         broken = {"app": "notes", "action": "new_note", "args": '{"title": "Clouds", "finishes": true'}

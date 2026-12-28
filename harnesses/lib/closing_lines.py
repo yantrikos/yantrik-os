@@ -7,18 +7,20 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+import unicodedata
+from datetime import datetime
 from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Tuple
 
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 MOST_TITLE = 80
-_LINK = re.compile(r"https?://|www\.|\]\(|\b[\w-]+\.(?:com|org|net|io|app|dev)\b", re.I)
+_LINK = re.compile(r"https?://|www\.|\]\(|\b[\w-]+\.(?:com|org|net|io|app|dev)\b|\b[\w-]+\.[a-z]{2,}/", re.I)
+_DOUBLE_QUOTES = dict.fromkeys(map(ord, "\"“”„‟«»″‶〝〞＂"), "’")
 _ON = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?$")
 _COMING_UP = re.compile(r"^(.{1,60}?) is coming up\b")
 _NOT_WITH_THE_PERSON = ("mind-view", "nowhere", "")
 
-Line = Callable[[Mapping[str, Any], Mapping[str, Any]], str]
+Line = Callable[[Mapping[str, Any], Mapping[str, Any], datetime], str]
 
 
 def body_of(told: str) -> Dict[str, Any]:
@@ -39,7 +41,9 @@ def _title(body: Mapping[str, Any], args: Mapping[str, Any], *keys: str) -> str:
     """A title for a line: the answer's, or the arguments' when the answer does not repeat it; one line, at most 80 characters, and none at
     all when it holds a link."""
     raw = next((_text(body[k]) for k in keys if _text(body.get(k))), "") or _text(args.get("title"))
-    raw = " ".join(raw.split())
+    # No title ends its own quotation and says a sentence of the desktop's, and none turns the reading direction round.
+    raw = " ".join(raw.translate(_DOUBLE_QUOTES).split())
+    raw = "".join(c for c in raw if unicodedata.category(c)[0] != "C")
     return "" if _LINK.search(raw) else raw[:MOST_TITLE].strip()
 
 
@@ -55,16 +59,16 @@ def _saved(body: Mapping[str, Any]) -> bool:
     return body.get("saved") is True
 
 
-def _new_note(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _new_note(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     return "The note%s is saved." % _quoted(_title(body, args, "title")) if _saved(body) else ""
 
 
-def _append(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _append(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     title = _title(body, args, "title")
     return "The text is added to %s." % ("“%s”" % title if title else "the note") if _saved(body) else ""
 
 
-def _event(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _event(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     found = _ON.match(_text(body.get("on")))
     try:
         day = datetime.strptime(found.group(1), "%Y-%m-%d").date() if found else None
@@ -72,15 +76,18 @@ def _event(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
         day = None
     if day is None:
         return ""
-    return "The event%s is on your calendar for %s %d %s%s." % (
-        _quoted(_title(body, args, "added", "title")), DAYS[day.weekday()], day.day, MONTHS[day.month - 1],
+    far = not 0 <= (day - now.date()).days <= 365
+    return "The event%s is on your calendar for %s %d %s%s%s." % (
+        _quoted(_title(body, args, "added", "title")), DAYS[day.weekday()], day.day, MONTHS[day.month - 1], " %d" % day.year if far else "",
         " at " + found.group(2) if found.group(2) else "")
 
 
-def _opened(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _opened(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     """Only where the answer says that the app is with the person: `open_app`'s `shown: person`, or `show_to_person`'s receipt that it
     is coming up (an app id in `shown`, never `mind-view` or `nowhere`)."""
     shown = body.get("shown")
+    if _text(body.get("note")):     # "already open, not raised": more to say than one line
+        return ""
     if shown == "person":
         name = " ".join(_text(body.get("launching") or body.get("describe_as")).split())
         verb = "open"
@@ -91,25 +98,25 @@ def _opened(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
     return "" if not name or _LINK.search(name) else "%s is %s." % (name[:1].upper() + name[1:MOST_TITLE], verb)
 
 
-def _volume(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _volume(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     level = _number(body.get("volume"))
     return "" if level is None else "Volume is at %d percent%s." % (level, ", and muted" if body.get("muted") is True else "")
 
 
-def _mute(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _mute(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     muted = body.get("muted")
     if not isinstance(muted, bool):
         return ""
-    return _volume(args, body) or ("Sound is muted." if muted else "Sound is on.")
+    return _volume(args, body, now) or ("Sound is muted." if muted else "Sound is on.")
 
 
-def _brightness(args: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def _brightness(args: Mapping[str, Any], body: Mapping[str, Any], now: datetime) -> str:
     level = _number(body.get("level"))
     return "" if level is None else "Brightness is at %d percent." % level
 
 
 def _flag(key: str, yes: str, no: str) -> Line:
-    return lambda args, body: yes if body.get(key) is True else no if body.get(key) is False else ""
+    return lambda args, body, now: yes if body.get(key) is True else no if body.get(key) is False else ""
 
 
 def _anyway(args: Mapping[str, Any], now: datetime) -> bool:
