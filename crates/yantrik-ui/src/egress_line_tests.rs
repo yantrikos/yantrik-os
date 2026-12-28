@@ -1,5 +1,5 @@
 use std::io::{BufRead, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 use super::*;
 

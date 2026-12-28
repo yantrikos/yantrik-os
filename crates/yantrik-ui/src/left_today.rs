@@ -113,7 +113,8 @@ pub fn egress_status() -> Option<serde_json::Value> {
 /// One request (`op`) to the proxy's control socket at `socket`, and its one line of answer. The one place the socket is read: the
 /// ledger (`seen`) and the mode (`status`) go through it.
 fn egress_at(socket: &std::path::Path, op: &str) -> Option<serde_json::Value> {
-    let line = crate::egress_line::ask(socket, &serde_json::json!({ "op": op }).to_string(), crate::egress_line::TOTAL, crate::egress_line::MOST)?;
+    let most = if op == "seen" { crate::egress_line::MOST_SEEN } else { crate::egress_line::MOST };
+    let line = crate::egress_line::ask(socket, &serde_json::json!({ "op": op }).to_string(), crate::egress_line::TOTAL, most)?;
     serde_json::from_str(&line).ok()
 }
 
@@ -193,7 +194,8 @@ mod tests {
     }
 
     /// A stand-in for the proxy's control socket: answers each line it is asked with the line for its op.
-    fn proxy(name: &str, answers: &'static [(&'static str, &'static str)]) -> std::path::PathBuf {
+    fn proxy(name: &str, answers: &[(&'static str, &str)]) -> std::path::PathBuf {
+        let answers: Vec<(&'static str, String)> = answers.iter().map(|(o, a)| (*o, a.to_string())).collect();
         let dir = std::env::temp_dir().join(format!("yantrik-left-today-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -205,7 +207,7 @@ mod tests {
                 std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
                 let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let op = asked["op"].as_str().unwrap_or_default().to_string();
-                let answer = answers.iter().find(|(o, _)| *o == op).map_or(r#"{"ok":false}"#, |(_, a)| *a);
+                let answer = answers.iter().find(|(o, _)| *o == op).map_or(r#"{"ok":false}"#, |(_, a)| a.as_str());
                 (&stream).write_all(format!("{answer}\n").as_bytes()).unwrap();
             }
         });
@@ -218,6 +220,24 @@ mod tests {
         let socket = proxy("one", &[("status", r#"{"ok":true,"mode":"enforce"}"#), ("seen", r#"{"ok":true,"seen":[{"host":"ollama.com","days":{"2026-12-06":3}}]}"#)]);
         assert_eq!(egress_at(&socket, "status"), Some(json!({ "ok": true, "mode": "enforce" })));
         assert_eq!(connections_at(&socket, "2026-12-06"), Some(vec![("ollama.com".to_string(), 3)]));
+        let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    }
+
+    /// As long as the proxy ever lets it grow: 4,096 destinations, each with 14 days (`yantrik-egress`, `ledger::MOST` and
+    /// `DAYS_KEPT`). With the limit of `status` a few hundred were enough for "Its connections could not be read." (#2080).
+    #[test]
+    fn a_full_ledger_is_read_whole_and_a_status_that_long_is_not() {
+        let days: serde_json::Map<String, serde_json::Value> = (1..=14).map(|d| (format!("2026-12-{d:02}"), json!(1_000_000))).collect();
+        let seen: Vec<serde_json::Value> = (0..4096)
+            .map(|i| json!({ "host": format!("a-rather-long-name-of-a-place-{i}.content.delivery.example.com"), "port": 443, "rule": "seeded from settings.yaml", "days": days }))
+            .collect();
+        let full = json!({ "ok": true, "seen": seen }).to_string();
+        assert!(full.len() > crate::egress_line::MOST * 10 && full.len() < crate::egress_line::MOST_SEEN, "{}", full.len());
+        let socket = proxy("full", &[("seen", &full), ("status", &full)]);
+        let began = std::time::Instant::now();
+        let read = connections_at(&socket, "2026-12-06").expect("the whole ledger");
+        assert_eq!((read.len(), read[4095].1), (4096, 1_000_000), "in {:?}", began.elapsed());
+        assert_eq!(egress_at(&socket, "status"), None);
         let _ = std::fs::remove_dir_all(socket.parent().unwrap());
     }
 
