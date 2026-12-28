@@ -80,6 +80,10 @@ thread_local! {
 pub fn install(ui: &App) {
     if !INSTALLED.with(|i| i.replace(true)) {
         let weak = ui.as_weak();
+        let page = ui.as_weak();
+        crate::wire::open_screens::set_current(move || {
+            page.upgrade().map(|ui| screen_seen(ui.get_current_screen(), crate::session_lock::is_locked()))
+        });
         ui.on_screen_shown(move |shown| {
             // The one way off the lock is `unlocked()`, which takes the lock down first. Anything else that sets a screen while
             // it is up (a worker that ends late, a row left standing) finds the lock again before anything is drawn.
