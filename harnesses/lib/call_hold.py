@@ -62,12 +62,19 @@ class Hold:
             if self._owed.startswith(probe):
                 return ""                                  # still the same words, or nothing yet
             text, self._pending = self._pending, ""
-            if text.lstrip().startswith(self._owed):
-                text = text.lstrip()[len(self._owed):]
+            text = self._less_owed(text)
             self._owed = ""
         if text:
             self._said.append(text)
         return text
+
+    def _less_owed(self, text: str, owed: str = "") -> str:
+        """The text without the sentence of the try before at its start, when that sentence ends where a word ends ("OK" is not the start of "OKAY")."""
+        owed, bare = owed or self._owed, text.lstrip()
+        if not bare.startswith(owed):
+            return text
+        rest = bare[len(owed):]
+        return rest if not owed[-1:].isalnum() or not rest[:1].isalnum() else text
 
     def _step(self, text: str):
         if self._state == "open":
@@ -125,16 +132,15 @@ class Hold:
         if start.startswith(_FENCE):
             at = start.find(_FENCE, 3)
             return at + 3 if at >= 0 else None
-        found = call_shapes.blocks(start)[0]
-        return found[0][1] if found and found[0][0] == 0 else None
+        return call_shapes.whole_at(start)
 
     def end(self, content: str) -> str:
         """What is left to show when the reply is over: what was held, unless the whole of it is a call."""
         held, self._held, self._state = self._held, "", "open"
         last = self._new("" if held and self._looks(content) else held)
         left, owed, self._owed, self._pending = self._pending, self._owed, "", ""
-        if owed and left.lstrip().startswith(owed):
-            left = left.lstrip()[len(owed):]
+        if owed:
+            left = self._less_owed(left, owed)
         if left:
             self._said.append(left)
         return last + left

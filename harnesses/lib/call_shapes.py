@@ -30,6 +30,16 @@ def blocks(content: str) -> Tuple[List[Any], Optional[int]]:
         at = end
 
 
+def whole_at(text: str) -> Optional[int]:
+    """Where the JSON object that the text begins with ends, or None when it does not begin with a whole one: the text is read once."""
+    if not text.startswith("{"):
+        return None
+    try:
+        return _DECODER.raw_decode(text, 0)[1]
+    except (ValueError, RecursionError):
+        return None
+
+
 def shaped(value: Any, names: Set[str]) -> bool:
     """The shape of a call of this turn's own tools: `app` and `action` as `os_act` takes them, or `name` and `arguments` of a tool of the list."""
     if not isinstance(value, dict):
