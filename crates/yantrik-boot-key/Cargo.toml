@@ -7,3 +7,16 @@ description = "The key the disk's password makes for the vault: one derivation, 
 [dependencies]
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 sha2 = { workspace = true }
+libc = { workspace = true }
+
+[features]
+# Stalls and deaths at named points, for the tests of `boot-key`. Never in the shipped program: only
+# the dev-dependency below turns it on.
+fault-injection = []
+
+[dev-dependencies]
+yantrik-boot-key = { path = ".", features = ["fault-injection"] }
+
+[[bin]]
+name = "boot-key"
+path = "src/bin/boot-key/main.rs"
