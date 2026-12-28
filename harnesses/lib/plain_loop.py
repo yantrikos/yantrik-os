@@ -510,10 +510,10 @@ class PlainLoop(Handler):
             decision, step_schemas, tool_choice = self.pick(step, schemas)
             content, calls = self._stream_that_fits(turn, step_schemas, tool_choice)
             self.stepped(step, decision, calls)
-            said_with: Dict[str, Any] = {}
+            finishing: set = set()
             if self.closes:
                 # Before anything is stored, shown or sent: the field is the loop's, and nobody else's.
-                calls, said_with = closing.take_out(calls)
+                calls, finishing = closing.take_out(calls)
             message: Dict[str, Any] = {"role": "assistant", "content": content if content or calls else NO_WORDS}
             if calls:
                 message["tool_calls"] = [
@@ -565,7 +565,7 @@ class PlainLoop(Handler):
                 words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)
                 self.log("nothing of what was asked for is there yet, at step %d" % (step + 1))
                 messages.append({"role": "user", "content": diligence.nothing_yet(self._wanted, step + 1, seconds)})
-            if self.closes and self._closed(turn, messages, calls, said_with, ledger, len(messages) == asked_to_go_on and not circle):
+            if self.closes and self._closed(turn, messages, calls, finishing, ledger, len(messages) == asked_to_go_on and not circle):
                 return
             self._trim(messages)
 
@@ -573,15 +573,15 @@ class PlainLoop(Handler):
                   + "(stopped after %d steps without finishing. Ask again, more narrowly, or "
                     "say /new to start over.)" % self.config.max_steps)
 
-    def _closed(self, turn: Turn, messages: List[Dict[str, Any]], calls: List[Dict[str, str]], said_with: Dict[str, Any],
+    def _closed(self, turn: Turn, messages: List[Dict[str, Any]], calls: List[Dict[str, str]], finishing: set,
                 ledger: "closing.Ledger", pending_nothing: bool) -> bool:
-        """The turn ends here when the act of this step carried its closing sentence and `closing` agrees (#2066): with that sentence,
-        or the desktop's own line, as the assistant's message after the tool's result. One line in the log either way."""
+        """The turn ends here when the model said that this act finishes the request and `closing` agrees (#2066): with the desktop's own
+        line, made from the answer, as the assistant's message after the tool's result. One line in the log either way."""
         ids = {c["id"] for c in calls}
         told = {m["tool_call_id"]: str(m.get("content")) for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids}
         clear = (pending_nothing and not self._ran_out and not turn.cancelled.is_set() and not (self._wanted or self._made or self._changed)
                  and not self._copies)
-        outcome = closing.close(calls, told, said_with, ledger, clear=clear, refused=self._refused)
+        outcome = closing.close(calls, told, finishing, ledger, words=turn.text, clear=clear, refused=self._refused)
         self.log(outcome.log())
         if not outcome.text:
             return False

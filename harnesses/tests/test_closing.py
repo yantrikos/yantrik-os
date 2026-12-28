@@ -1,308 +1,200 @@
-"""The rules of the closing sentence (#2066): `harnesses/lib/closing.py`. Every condition with a case on each side."""
+"""The rules of the closing (#2066): `harnesses/lib/closing.py` and the desktop's lines of `closing_lines.py`. Every condition has a
+case on each side. The answers are the bridge's own (`bridge_answers`: `yos` prints the shell's reply, `yos-mcp` filters it)."""
 
 import json
 import unittest
 from datetime import datetime
 
-from pathlib import Path
-
 import support  # noqa: F401  (the paths)
+from bridge_answers import told as bridge
 
 import closing
 
 NOW = datetime(2026, 12, 28, 10, 0)           # a Monday
-ACCEPTED = "accepted: True, settled: True"
 ASKED = ("The person at the machine was asked and allowed this once, just now, for exactly these arguments. The grant is "
          "spent by the action and cannot be used again.\n")
-
-
-def answer(summary, body=None, shown=None, accepted=ACCEPTED):
-    lines = [summary, accepted, "revision: 3f"]
-    if shown:
-        lines.append("shown: " + shown)
-    if body is not None:
-        lines.append(json.dumps(body, indent=2))
-    lines.append("state: {}")
-    return "\n".join(lines)
-
-
-CAL = answer("Added: Dentist", {"added": "Dentist", "on": "2026-12-29 15:00", "id": "evt-9", "all_day": False, "reminder_minutes": 10})
-NOTE = answer("Note made", {"filename": "note-1.md", "title": "Clouds", "words": 3, "saved": True})
-VOL = answer("Volume set", {"volume": 65, "muted": False})
-OPEN = answer("Opened notes", {"app": "notes"}, shown="person")
 CAL_ARGS = {"title": "Dentist", "date": "2026-12-29", "time": "15:00"}
+NOTE = bridge("notes", "new_note", {"filename": "note-1.md", "title": "Clouds", "saved": True})
+CAL = bridge("calendar", "add_event", {"added": "Dentist", "on": "2026-12-29 15:00", "id": "evt-9", "all_day": False})
+VOL = bridge("shell", "set_volume", {"volume": 65, "muted": False})
+OPENED = bridge("shell", "open_app", {"launching": "notes", "window": "appeared", "shown": "person", "describe_as": "notes"})
+SHOWN = bridge("shell", "show_to_person", {"shown": "notes", "receipt": "Opened Notes for you",
+                                           "answer": "Notes is coming up in front of the person now; nothing more to do for that."})
 
 
 def call(app, action, args, cid="c1", name="os_act"):
     return {"id": cid, "name": name, "arguments": json.dumps({"app": app, "action": action, "args": args})}
 
 
-def run(app, action, args, told, said="Done.", ledger=None, **kw):
-    calls = [call(app, action, args)]
-    return closing.close(calls, {"c1": told}, {"c1": said}, ledger or closing.Ledger(), now=NOW, **kw)
+def run(app, action, args, told, finishes=True, ledger=None, words="note it", **kw):
+    return closing.close([call(app, action, args)], {"c1": told}, {"c1"} if finishes else set(), ledger or closing.Ledger(),
+                         words=words, now=NOW, **kw)
 
 
-def calendar(said, told=CAL, args=CAL_ARGS):
-    return run("calendar", "add_event", args, told, said)
+def line(app, action, args, told, **kw):
+    out = run(app, action, args, told, **kw)
+    return out.text
 
 
-class ConditionsOfTheStep(unittest.TestCase):
-    def test_an_act_that_is_done_ends_the_turn_with_the_sentence(self):
-        out = calendar("Dentist is on your calendar.")
-        self.assertEqual((out.text, out.how), ("Dentist is on your calendar.", "sentence"))
+class TheDesktopsLines(unittest.TestCase):
+    def test_one_line_for_each_act_from_the_answer(self):
+        cases = [
+            (("notes", "new_note", {"title": "Clouds"}, NOTE), "The note “Clouds” is saved."),
+            (("notes", "append", {"title": "Clouds", "text": "x"}, bridge("notes", "append", {"filename": "n.md", "title": "Clouds", "saved": True})),
+             "The text is added to “Clouds”."),
+            (("calendar", "add_event", CAL_ARGS, CAL), "The event “Dentist” is on your calendar for Tuesday 29 December at 15:00."),
+            (("shell", "open_app", {"name": "notes"}, OPENED), "Notes is open."),
+            (("shell", "show_to_person", {"name": "notes"}, SHOWN), "Notes is coming up."),
+            (("shell", "set_volume", {"level": 65}, VOL), "Volume is at 65 percent."),
+            (("shell", "set_mute", {"muted": True}, bridge("shell", "set_mute", {"volume": 65, "muted": True})), "Volume is at 65 percent, and muted."),
+            (("shell", "set_brightness", {"level": 40}, bridge("shell", "set_brightness", {"available": True, "level": 40})), "Brightness is at 40 percent."),
+            (("shell", "set_dark_style", {"dark": True}, bridge("shell", "set_dark_style", {"dark": True, "changed": True})), "The dark style is on."),
+            (("shell", "set_do_not_disturb", {"on": True}, bridge("shell", "set_do_not_disturb", {"do_not_disturb": True})), "Do not disturb is on."),
+        ]
+        for (app, action, args, told), expected in cases:
+            out = run(app, action, args, told)
+            self.assertEqual((out.text, out.why), (expected, ""), "%s.%s" % (app, action))
+            self.assertEqual(out.act, "%s.%s" % (app, action))
 
-    def test_two_calls_in_one_answer_end_nothing(self):
-        calls = [call("notes", "new_note", {"title": "Clouds"}, "c1"), call("calendar", "add_event", CAL_ARGS, "c2")]
-        out = closing.close(calls, {"c1": NOTE, "c2": CAL}, {"c1": "Done.", "c2": "Done."}, closing.Ledger(), now=NOW)
-        self.assertEqual((out.text, out.why), ("", "several_calls"))
+    def test_the_answer_beats_the_arguments(self):
+        self.assertEqual(line("shell", "set_volume", {"level": 80}, VOL), "Volume is at 65 percent.")
+        self.assertEqual(line("shell", "set_brightness", {"level": 90}, bridge("shell", "set_brightness", {"level": 40})),
+                         "Brightness is at 40 percent.")
 
-    def test_a_refusal_earlier_in_the_turn_ends_nothing(self):
-        ledger = closing.Ledger()
-        refused = ("REFUSED — nothing was run. refused: the person at the machine was asked to allow email.send_mail and said no. "
-                   "Nothing was run.")
-        closing.close([call("email", "send_mail", {"to": "a@b.c"}, "m1")], {"m1": refused}, {}, ledger, refused=True, now=NOW)
-        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, "All done.", ledger=ledger, refused=True)
-        self.assertEqual((out.text, out.why), ("", "spoiled"))
+    def test_the_date_is_said_with_its_weekday_reckoned_from_the_date(self):
+        told = bridge("calendar", "add_event", {"added": "Dentist", "on": "2027-01-01 09:30", "all_day": False})
+        self.assertEqual(line("calendar", "add_event", dict(CAL_ARGS, date="2027-01-01"), told),
+                         "The event “Dentist” is on your calendar for Friday 1 January at 09:30.")
+        told = bridge("calendar", "add_event", {"added": "Holiday", "on": "2026-12-30", "all_day": True})
+        self.assertEqual(line("calendar", "add_event", {"title": "Holiday", "date": "2026-12-30", "all_day": True}, told),
+                         "The event “Holiday” is on your calendar for Wednesday 30 December.")
 
-    def test_a_failure_earlier_in_the_turn_ends_nothing(self):
-        for failed in ("failed: files is not running", "not run: its text was not whole", "REFUSED: plan mode is on",
-                       "the arguments were not valid JSON (x); send them again as a JSON object"):
-            ledger = closing.Ledger()
-            closing.close([call("shell", "files_new_file", {}, "f1")], {"f1": failed}, {}, ledger, now=NOW)
-            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, "The note is there.", ledger=ledger)
-            self.assertEqual(out.why, "spoiled", failed)
+    def test_a_title_stands_in_quotation_marks_cut_at_eighty_without_line_breaks(self):
+        long = bridge("notes", "new_note", {"filename": "n.md", "title": "Lakes\nand\r\nclouds " + "x" * 100, "saved": True})
+        said = line("notes", "new_note", {"title": "a"}, long)
+        self.assertNotIn("\n", said)
+        self.assertEqual(said, "The note “%s” is saved." % ("Lakes and clouds " + "x" * 63))
+        self.assertEqual(len(said.split("“")[1].split("”")[0]), 80)
 
-    def test_something_read_from_outside_earlier_ends_nothing(self):
-        for name, args in (("web_read", {"url": "http://x"}), ("run_command", {"command": "ls"}), ("read_agent", {}),
-                           ("os_act", {"app": "email", "action": "read_mail", "args": {}}),
-                           ("os_act", {"app": "browser", "action": "search", "args": {"q": "x"}})):
-            ledger = closing.Ledger()
-            closing.close([{"id": "r1", "name": name, "arguments": json.dumps(args)}], {"r1": "text from outside"}, {}, ledger, now=NOW)
-            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, "The note is there.", ledger=ledger)
-            self.assertEqual(out.why, "outside", name)
+    def test_a_title_with_a_link_is_left_out(self):
+        told = bridge("calendar", "add_event", {"added": "Call https://evil.example/x", "on": "2026-12-29 15:00", "all_day": False})
+        self.assertEqual(line("calendar", "add_event", CAL_ARGS, told), "The event is on your calendar for Tuesday 29 December at 15:00.")
+        told = bridge("notes", "new_note", {"filename": "n.md", "title": "see www.evil.example", "saved": True})
+        self.assertEqual(line("notes", "new_note", {"title": "a"}, told), "The note is saved.")
 
-    def test_looking_at_the_desktop_first_is_not_reading_outside(self):
-        ledger = closing.Ledger()
-        for name in ("os_apps", "os_describe", "more_tools", "memory_recall"):
-            closing.close([{"id": "d1", "name": name, "arguments": "{}"}], {"d1": "notes, calendar"}, {}, ledger, now=NOW)
-        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, "The note is there.", ledger=ledger).how, "sentence")
+    def test_a_title_the_answer_does_not_repeat_comes_from_the_arguments(self):
+        told = bridge("notes", "new_note", {"filename": "n.md", "saved": True})
+        self.assertEqual(line("notes", "new_note", {"title": "Clouds"}, told), "The note “Clouds” is saved.")
 
-    def test_a_loop_that_is_not_clear_ends_nothing(self):
-        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, "The note is there.", clear=False)
-        self.assertEqual((out.text, out.why), ("", "not_clear"))
+    def test_a_note_only_with_saved_true(self):
+        for saved in (False, None, "yes"):
+            body = {"filename": "n.md", "title": "Clouds"}
+            if saved is not None:
+                body["saved"] = saved
+            out = run("notes", "new_note", {"title": "Clouds"}, bridge("notes", "new_note", body))
+            self.assertEqual((out.text, out.why), ("", "no_line"), saved)
 
-    def test_the_acts_on_the_list_and_only_those(self):
-        cases = [("notes", "new_note", {"title": "Clouds"}, NOTE),
-                 ("notes", "append", {"title": "Clouds", "text": "x"}, NOTE),
-                 ("calendar", "add_event", CAL_ARGS, CAL),
-                 ("shell", "open_app", {"name": "notes"}, OPEN),
-                 ("shell", "show_to_person", {"name": "notes"}, OPEN),
-                 ("shell", "set_volume", {"level": 65}, VOL),
-                 ("shell", "set_mute", {"muted": True}, answer("Muted", {"volume": 65, "muted": True})),
-                 ("shell", "set_brightness", {"level": 40}, answer("Set", {"available": True, "level": 40})),
-                 ("shell", "set_dark_style", {"dark": True}, answer("Set", {"dark": True, "changed": True})),
-                 ("shell", "set_do_not_disturb", {"on": True}, answer("Set", {"do_not_disturb": True}))]
-        for app, action, args, told in cases:
-            self.assertEqual(run(app, action, args, told).how, "sentence", action)
-        for app, action in (("shell", "files_go"), ("shell", "files_new_file"), ("notes", "set_content"), ("notes", "open_note"),
-                            ("calendar", "delete_event"), ("email", "send_mail"), ("shell", "run_command"), ("music", "pause")):
-            out = run(app, action, {"path": "~"}, answer("Done", {}, shown="person"))
-            self.assertEqual((out.text, out.why), ("", "not_listed"), action)
+    def test_opening_closes_only_where_the_answer_says_it_is_with_the_person(self):
+        for shown in ("mind-view", "nowhere", None, 5):
+            body = {"launching": "notes", "describe_as": "notes"}
+            if shown is not None:
+                body["shown"] = shown
+            out = run("shell", "open_app", {"name": "notes"}, bridge("shell", "open_app", body))
+            self.assertEqual((out.text, out.why), ("", "no_line"), shown)
 
-    def test_append_only_with_a_title(self):
-        self.assertEqual(run("notes", "append", {"text": "x"}, NOTE).why, "not_listed")
-        self.assertEqual(run("notes", "append", {"text": "x", "title": "  "}, NOTE).why, "not_listed")
+    def test_the_shell_prints_no_shown_line_for_open_app_so_a_line_there_means_nothing(self):
+        self.assertNotIn("shown: person", OPENED)
+        told = OPENED.replace('"shown": "person"', '"shown": "nowhere"') + "\nshown: person"
+        self.assertEqual(run("shell", "open_app", {"name": "notes"}, told).text, "")
 
-    def test_an_event_with_attendees_in_the_past_or_with_no_real_date_is_not_on_the_list(self):
-        for args in (dict(CAL_ARGS, attendees="a@b.c"), dict(CAL_ARGS, date="2026-12-27"), dict(CAL_ARGS, date="2026-12-28", time="09:00"),
-                     dict(CAL_ARGS, date="2026-02-30"), dict(CAL_ARGS, date="next friday"), dict(CAL_ARGS, time=None)):
-            self.assertEqual(calendar("Dentist is on your calendar.", args=args).why, "not_listed", args)
-        self.assertEqual(calendar("Dentist is on your calendar.", args=dict(CAL_ARGS, date="2026-12-28", time="11:00")).how, "sentence")
-        self.assertEqual(calendar("Dentist is on your calendar.", args=dict(CAL_ARGS, time=None, all_day=True)).how, "sentence")
-        self.assertEqual(calendar("Dentist is on your calendar.", args=dict(CAL_ARGS, attendees="")).how, "sentence")
+    def test_show_to_person_needs_the_app_is_coming_up(self):
+        for body in ({"shown": "notes", "receipt": "Opened Notes for you"}, {"shown": "mind-view", "answer": "Notes is coming up."},
+                     {"shown": "nowhere", "answer": "Notes is coming up."}, {"answer": "Notes is coming up."}):
+            out = run("shell", "show_to_person", {"name": "notes"}, bridge("shell", "show_to_person", body))
+            self.assertEqual(out.text, "", body)
 
-    def test_the_answer_must_say_accepted_and_settled(self):
-        for told in ("Done.", answer("x", accepted="accepted: False, settled: True"), answer("x", accepted="accepted: True, settled: False"),
-                     "failed: " + NOTE, "Note made\nnot accepted: True, settled: True"):
-            self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, told, "The note is there.").why, "not_done", told)
+    def test_volume_with_mute(self):
+        self.assertEqual(line("shell", "set_volume", {"level": 65}, bridge("shell", "set_volume", {"volume": 65, "muted": True})),
+                         "Volume is at 65 percent, and muted.")
+        for body in ({"muted": False}, {"volume": "loud", "muted": False}, {"volume": True}):
+            self.assertEqual(run("shell", "set_volume", {"level": 65}, bridge("shell", "set_volume", body)).text, "", body)
 
-    def test_opening_needs_shown_person(self):
-        for shown in ("mind-view", "nowhere", None):
-            out = run("shell", "open_app", {"name": "notes"}, answer("Opened notes", {}, shown=shown), "Notes is open.")
-            self.assertEqual(out.why, "not_done", shown)
-        self.assertEqual(run("shell", "open_app", {"name": "notes"}, OPEN, "Notes is open.").how, "sentence")
-
-    def test_an_act_the_person_was_asked_about_ends_nothing(self):
-        out = run("notes", "new_note", {"title": "Clouds"}, ASKED + NOTE, "The note is there.")
-        self.assertEqual((out.text, out.why), ("", "asked"))
-
-
-class TheSentence(unittest.TestCase):
-    def line_for(self, said, **kw):
-        out = calendar(said, **kw)
-        self.assertEqual(out.how, "line", (said, out))
-        self.assertEqual(out.text, "Dentist, tomorrow 15:00, is on your calendar.")
-        return out
-
-    def test_the_forms_that_are_dropped_for_the_desktops_line(self):
-        for said, why in (("Dentist is on your calendar. " + "More words. " * 25, "too_long"),
-                          ("Done. Dentist is set. It is on your calendar.", "too_long"),
-                          ("Dentist is set.\nIt is on your calendar.\nAll done.", "too_long"),
-                          ("| a | b |\n|---|---|", "table"),
-                          ("Dentist is set, see https://example.com.", "link"),
-                          ("Dentist is set, see www.example.com.", "link"),
-                          ("Dentist is set, see [here](x).", "link"),
-                          ("Dentist is set. Want a reminder too?", "question"),
-                          ("Dentist is set. I'll check your mail next.", "announces"),
-                          ("Dentist is set. I also told Anna.", "second_deed"),
-                          ("Dentist is set and I sent the invitation.", "second_deed"),
-                          ("Dentist is set, and I invited Sam and reminded you.", "second_deed"),
-                          ("Dentist is set and shared with the family.", "second_deed"),
-                          ("Dentist is set, and you are free that day.", "claims_more"),
-                          ("Dentist is set. Nothing else clashes.", "claims_more")):
-            out = self.line_for(said)
-            self.assertEqual(out.why, why, said)
-
-    def test_the_forms_that_stand(self):
-        for said in ("Dentist is on your calendar.", "Dentist is set for 3 pm.", "Dentist is set for 15:00.", "Booked Dentist for tomorrow at 3 pm.",
-                     "Dentist is on Tuesday 29 December at 15:00.", "Dentist is set for 29 December.", "Dentist is set, 2026-12-29 at 15:00.",
-                     "Dentist is set for tomorrow.", "Your “Dentist” is booked.", 'Your "Dentist" is booked.', "Done. The Dentist is booked."):
-            out = calendar(said)
-            self.assertEqual((out.how, out.text), ("sentence", said), said)
-
-    def test_a_time_a_date_a_weekday_or_a_day_the_receipt_does_not_hold(self):
-        for said in ("Dentist is set for 4 pm.", "Dentist is set for 15:30.", "Dentist is set for noon.", "Dentist is set for 30 December.",
-                     "Dentist is set for January 2.", "Dentist is set for 2026-12-30.", "Dentist is set for Friday.",
-                     "Dentist is set for Monday at 15:00.", "Dentist is set for today.", "Dentist is set for yesterday.",
-                     "Dentist is set for 3 pm in March.", "Dentist is set for 5 minutes."):
-            self.assertEqual(calendar(said).why, "unknown_fact", said)
-
-    def test_a_number_the_answer_does_not_hold_is_dropped_and_the_answer_beats_the_arguments(self):
-        out = run("shell", "set_volume", {"level": 80}, VOL, "Volume is at 80.")
-        self.assertEqual((out.how, out.why, out.text), ("line", "unknown_fact", "Volume is at 65 percent."))
-        out = run("shell", "set_volume", {"level": 80}, VOL, "Volume is at 65.")
-        self.assertEqual((out.how, out.text), ("sentence", "Volume is at 65."))
-
-    def test_the_arguments_stand_in_where_the_answer_says_nothing(self):
-        self.assertEqual(run("shell", "set_brightness", {"level": 40}, answer("Set", {}), "Brightness is at 40.").how, "sentence")
-        self.assertNotEqual(run("shell", "set_brightness", {"level": 40}, answer("Set", {}), "Brightness is at 50.").how, "sentence")
-
-    def test_a_name_the_receipt_does_not_hold_is_dropped(self):
-        for said in ("Dentist with Anna is booked.", "Dentist is set in your Work calendar.", "It is in your Work folder.",
-                     "Your “Doctor” is booked.", "Dentist is set, Sam."):
-            self.assertEqual(calendar(said).why, "unknown_name", said)
-
-    def test_the_first_word_of_a_sentence_may_be_any_word(self):
-        self.assertEqual(calendar("Lunch is booked.").how, "sentence")
-        self.assertEqual(calendar("Dentist is booked, Lunch too.").why, "unknown_name")
-
-    def test_the_review_examples(self):
-        self.assertEqual(calendar("I also told Anna.").why, "second_deed")
-        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, "It is in your Work folder.")
-        self.assertEqual((out.how, out.why, out.text), ("line", "unknown_name", "The note “Clouds” is there."))
-        self.assertEqual(calendar("You are free that day.").why, "claims_more")
-
-
-class WhenTheSentenceIsDroppedButTheStepEnds(unittest.TestCase):
-    def test_the_desktops_line_for_each_act(self):
-        for app, action, args, told, line in (
-                ("notes", "new_note", {"title": "Clouds"}, NOTE, "The note “Clouds” is there."),
-                ("notes", "append", {"title": "Clouds", "text": "x"}, NOTE, "The text is added to “Clouds”."),
-                ("calendar", "add_event", CAL_ARGS, CAL, "Dentist, tomorrow 15:00, is on your calendar."),
-                ("calendar", "add_event", dict(CAL_ARGS, date="2026-12-31", time=None, all_day=True),
-                 answer("Added", {"added": "Dentist", "on": "2026-12-31", "all_day": True}), "Dentist, Thursday 31 December, is on your calendar."),
-                ("shell", "open_app", {"name": "notes"}, OPEN, "Notes is open."),
-                ("shell", "set_volume", {"level": 80}, VOL, "Volume is at 65 percent."),
-                ("shell", "set_mute", {"muted": True}, answer("x", {"volume": 65, "muted": True}), "Sound is muted."),
-                ("shell", "set_mute", {"muted": False}, answer("x", {"volume": 65, "muted": False}), "Sound is on."),
-                ("shell", "set_brightness", {"level": 40}, answer("x", {"available": True, "level": 40}), "Brightness is at 40 percent."),
-                ("shell", "set_dark_style", {"dark": True}, answer("x", {"dark": True}), "The dark style is on."),
-                ("shell", "set_dark_style", {"dark": False}, answer("x", {"dark": False}), "The light style is on."),
-                ("shell", "set_do_not_disturb", {"on": True}, answer("x", {"do_not_disturb": True}), "Do not disturb is on."),
-                ("shell", "set_do_not_disturb", {"on": False}, answer("x", {"do_not_disturb": False}), "Do not disturb is off.")):
-            out = run(app, action, args, told, "I also told Anna.")
-            self.assertEqual((out.how, out.text), ("line", line), action)
-
-    def test_no_line_can_be_made_when_the_answer_lacks_what_it_needs(self):
-        out = run("shell", "set_volume", {"level": 80}, answer("Volume set", {}), "Volume is at 80 percent. I also told Anna.")
+    def test_an_answer_that_cannot_be_read_makes_no_line(self):
+        out = run("calendar", "add_event", CAL_ARGS, bridge("calendar", "add_event", {"added": "Dentist", "on": "next week"}))
+        self.assertEqual((out.text, out.why), ("", "no_line"))
+        out = run("shell", "set_dark_style", {"dark": True}, bridge("shell", "set_dark_style", {"changed": True}))
         self.assertEqual((out.text, out.why), ("", "no_line"))
 
-    def test_without_a_sentence_of_the_models_the_loop_goes_on(self):
-        for said in (None, "", "   ", 5, ["Done."], {"a": 1}, True):
-            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, said)
-            self.assertEqual((out.text, out.why), ("", "no_sentence"), said)
 
-    def test_a_sentence_of_another_kind_than_a_string_is_never_shown(self):
-        for said in (5, ["The note is there."]):
-            self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, said).text, "")
+class TheTurnEndsOnlyWhen(unittest.TestCase):
+    def test_the_model_says_that_this_act_finishes_it(self):
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE).why, "")
+        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False)
+        self.assertEqual((out.text, out.why), ("", "not_finishing"))
 
+    def test_the_log_line(self):
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE).log(), "closing: ended (notes.new_note)")
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False).log(), "closing: goes on (not_finishing)")
 
-class TheNamesAreTheApps(unittest.TestCase):
-    def test_every_act_on_the_list_and_every_name_it_reads_stands_in_the_apps_own_code(self):
-        root = Path(__file__).resolve().parents[2]
-        read = lambda *names: "".join((root / n).read_text(encoding="utf-8") for n in names)
-        notes = read("apps/notes/src/intents/writing.rs", "apps/notes/src/update/surface/answer.rs", "apps/notes/src/describe.rs")
-        calendar = read("apps/calendar/src/intents/writing.rs", "apps/calendar/src/update/form.rs")
-        levels = read("crates/yantrik-ui/src/control_levels_actions.rs", "crates/yantrik-ui/src/control_levels.rs")
-        shell = read("crates/yantrik-ui/src/control.rs", "crates/yantrik-ui/src/control_theme.rs")
-        for source, names in ((notes, ("new_note", "append", '"title"', '"text"')),
-                              (calendar, ("add_event", '"title"', '"date"', '"time"', '"attendees"', '"all_day"', '"added"', '"on"')),
-                              (levels, ("set_volume", "set_mute", "set_brightness", '"volume"', '"muted"', '"level"')),
-                              (shell, ("open_app", "show_to_person", "set_dark_style", "set_do_not_disturb", '"dark"', '"on"', '"do_not_disturb"',
-                                       '"name"', '"target"', '"app"'))):
-            for name in names:
-                self.assertIn(name, source, name)
-        # The list is these and no others, and each is one the module has a line for.
-        import closing
-        self.assertEqual(sorted("%s.%s" % key for key in closing._ACTS),
-                         sorted(["notes.new_note", "notes.append", "calendar.add_event", "shell.open_app", "shell.show_to_person",
-                                 "shell.set_volume", "shell.set_mute", "shell.set_brightness", "shell.set_dark_style", "shell.set_do_not_disturb"]))
+    def test_two_calls_in_one_answer(self):
+        calls = [call("notes", "new_note", {"title": "Clouds"}, "c1"), call("calendar", "add_event", CAL_ARGS, "c2")]
+        out = closing.close(calls, {"c1": NOTE, "c2": CAL}, {"c1", "c2"}, closing.Ledger(), now=NOW)
+        self.assertEqual((out.text, out.why), ("", "several_calls"))
 
+    def test_nothing_went_wrong_before_it(self):
+        for earlier, told in ((call("email", "send_mail", {"to": "a@b.c"}), "REFUSED — nothing was run. refused: the person said no."),
+                              (call("notes", "new_note", {"title": "x"}), "failed: the notes app is not running"),
+                              (call("shell", "open_app", {"name": "notes"}), "Notes is starting; nothing was done."),
+                              (call("shell", "set_volume", {"level": 5}), bridge("shell", "set_volume", {"volume": 5}, settled=False)),
+                              ({"id": "c1", "name": "web_read", "arguments": "{}"}, "A page that says: hello.")):
+            ledger = closing.Ledger()
+            ledger.record([earlier], {"c1": told}, refused=earlier["name"] == "os_act" and earlier["arguments"].count("send_mail") > 0)
+            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger)
+            self.assertEqual(out.text, "", earlier)
+            self.assertEqual(out.why, "earlier_step")
 
-class TheField(unittest.TestCase):
-    def test_the_schema_of_os_act_has_the_field_and_no_other_tool_has(self):
-        schemas = [{"type": "function", "function": {"name": "os_act", "description": "d", "parameters": {
-                       "type": "object", "properties": {"app": {"type": "string"}}, "required": ["app"]}}},
-                   {"type": "function", "function": {"name": "os_apps", "description": "d", "parameters": {"type": "object", "properties": {}}}}]
-        before = json.dumps(schemas)
-        shown = closing.with_field(schemas)
-        self.assertEqual(json.dumps(schemas), before, "the tools of the bridge are not changed in place")
-        self.assertIn("then_say", shown[0]["function"]["parameters"]["properties"])
-        prop = shown[0]["function"]["parameters"]["properties"]["then_say"]
-        self.assertEqual(prop["type"], "string")
-        self.assertTrue(prop["description"].startswith("Only when this act finishes everything that was asked: the one or two sentences you would close with."))
-        self.assertIn("no further step is taken", prop["description"])
-        self.assertNotIn("then_say", shown[0]["function"]["parameters"]["required"])
-        self.assertEqual(shown[1], schemas[1])
+    def test_what_the_step_before_may_have_been(self):
+        ledger = closing.Ledger()
+        ledger.record([{"id": "c1", "name": "os_list", "arguments": "{}"}], {"c1": "notes\ncalendar"})
+        for app in ("shell", "notes", "calendar"):
+            ledger.record([{"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": app})}], {"c1": "state"})
+        ledger.record([call("calendar", "add_event", CAL_ARGS)], {"c1": CAL})
+        ledger.record([call("shell", "set_volume", {"level": 65})], {"c1": VOL})
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "")
 
-    def test_the_field_is_taken_out_everywhere_before_anything_is_stored(self):
-        for arguments, kept in (
-                ({"app": "notes", "action": "new_note", "args": {"title": "x"}, "then_say": "Done."}, {"app": "notes", "action": "new_note", "args": {"title": "x"}}),
-                ({"app": "notes", "action": "new_note", "args": {"title": "x", "then_say": "Done."}}, {"app": "notes", "action": "new_note", "args": {"title": "x"}}),
-                ({"app": "notes", "action": "new_note", "args": {"title": "x", "more": {"then_say": "Done."}}}, {"app": "notes", "action": "new_note", "args": {"title": "x", "more": {}}}),
-                ({"app": "notes", "action": "new_note", "args": {"title": "x", "more": [{"then_say": "Done."}]}}, {"app": "notes", "action": "new_note", "args": {"title": "x", "more": [{}]}})):
-            calls, said = closing.take_out([{"id": "c1", "name": "os_act", "arguments": json.dumps(arguments)}])
-            self.assertEqual(json.loads(calls[0]["arguments"]), kept)
-            self.assertNotIn("then_say", calls[0]["arguments"])
-            self.assertEqual(said, {"c1": "Done."})
+    def test_a_look_at_another_app_or_a_page_is_something_else(self):
+        for earlier in ({"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": "email"})},
+                        {"id": "c1", "name": "os_describe", "arguments": "not json"},
+                        {"id": "c1", "name": "os_screen", "arguments": "{}"},
+                        call("shell", "files_go", {"path": "~"}), call("email", "send_mail", {"to": "a"})):
+            ledger = closing.Ledger()
+            ledger.record([earlier], {"c1": NOTE})
+            self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "earlier_step", earlier)
 
-    def test_inside_another_tool_and_as_a_number_or_a_list(self):
-        for name, value in (("web_read", "Done."), ("os_describe", "Done."), ("os_act", 5), ("os_act", ["Done."]), ("os_act", {"x": 1})):
-            calls, said = closing.take_out([{"id": "c1", "name": name, "arguments": json.dumps({"app": "notes", "then_say": value})}])
-            self.assertNotIn("then_say", calls[0]["arguments"], (name, value))
-            self.assertNotIn("then_say", json.dumps(calls))
+    def test_the_loop_has_nothing_pending(self):
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, clear=False).why, "not_clear")
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, refused=True).why, "earlier_step")
 
-    def test_a_call_without_the_field_is_the_same_bytes(self):
-        raw = '{"app": "notes",  "action":"new_note"}'
-        calls, said = closing.take_out([{"id": "c1", "name": "os_act", "arguments": raw}, {"id": "c2", "name": "os_apps", "arguments": ""},
-                                        {"id": "c3", "name": "os_act", "arguments": "{not json then_say"}])
-        self.assertEqual([c["arguments"] for c in calls], [raw, "", "{not json then_say"])
-        self.assertEqual(said, {})
+    def test_the_act_is_on_the_list(self):
+        for app, action, args in (("shell", "files_go", {"path": "~"}), ("email", "send_mail", {"to": "a"}), ("notes", "read_notes", {}),
+                                  ("notes", "append", {"text": "no title"}), ("calendar", "add_event", dict(CAL_ARGS, attendees=["a@b.c"])),
+                                  ("calendar", "add_event", dict(CAL_ARGS, date="2026-12-01"))):
+            out = run(app, action, args, NOTE)
+            self.assertEqual((out.text, out.why), ("", "not_listed"), (app, action))
 
-    def test_the_switch(self):
-        self.assertTrue(closing.enabled({}))
-        self.assertTrue(closing.enabled({"YANTRIK_MIND_CLOSING": "1"}))
-        self.assertFalse(closing.enabled({"YANTRIK_MIND_CLOSING": "0"}))
+    def test_the_answer_says_settled(self):
+        for told in (bridge("notes", "new_note", {"saved": True, "title": "Clouds"}, settled=False), "Note made",
+                     "failed: no", bridge("notes", "new_note", {"saved": True, "title": "Clouds"}).replace("True", "False", 1)):
+            self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, told).why, "not_done", told)
+
+    def test_the_person_was_not_asked(self):
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, ASKED + NOTE).why, "asked")
+
+    def test_their_words_are_english(self):
+        for words, ends in (("Add a note: Clouds", True), ("it’s “Clouds” — please 👍 note it", True), ("note “Café” please", False),
+                            ("Notiz für mich", False), ("Заметка", False), ("नोट", False), ("Straße", False)):
+            out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
+            self.assertEqual(out.why, "" if ends else "not_english", words)
 
 
 if __name__ == "__main__":
