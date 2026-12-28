@@ -16,7 +16,7 @@ use crate::fit::Room;
 use crate::health::Clock;
 use crate::hold::Holds;
 use crate::log::{Call, CallLog};
-use crate::pace::Decided;
+use crate::pace::{Decided, ANSWER_HELD};
 use crate::policy::{Refusal, Target};
 use crate::server::{Accounts, Gateway, ModelInfo};
 use crate::tests::{answer, request, Fake};
@@ -241,15 +241,36 @@ fn numbers_that_make_no_sense_are_not_believed() {
     assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
 }
 
+/// Past its reset everything is there again: the count was dropped at that moment, and the ledger, which holds the whole last
+/// minute, made a person wait 14 s and every step of an agent 56 s before an account that was full (review of #2081).
 #[test]
-fn an_answer_older_than_its_own_reset_is_not_believed() {
+fn an_account_that_is_full_again_is_believed_for_a_minute() {
     let (h, clock) = holds();
-    call(&h, 1, 1_000, &said(500, LIMIT, 30.0));
-    clock.advance(s(29));
-    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
-    clock.advance(s(1));
-    let pace = h.pace(KEY, 7_500, LIMIT, true);
-    assert_eq!((pace.wait, pace.decided, pace.left), (s(30), Decided::Ledger, None));
+    call(&h, 1, 7_800, &said(200, LIMIT, 58.5));
+    h.heard.settle(KEY, 1, 7_700, 20);
+    clock.advance(s(10));
+    assert_eq!(h.until_room(KEY, 5_000, LIMIT), s(50), "by the ledger");
+    let pace = h.pace(KEY, 5_000, LIMIT, true);
+    assert_eq!((pace.wait, pace.left, pace.decided), (Duration::ZERO, Some(LIMIT), Decided::Account));
+    // Full, less what was sent since: never more than the limit, however long ago.
+    h.spend(KEY, 2, 5_000);
+    clock.advance(s(40));
+    let pace = h.pace(KEY, 1_000, LIMIT, true);
+    assert_eq!((pace.left, pace.decided), (Some(LIMIT - 5_000 - ANSWER_HELD), Decided::Account));
+    clock.advance(s(10));
+    assert_eq!(h.pace(KEY, 100, LIMIT, true).decided, Decided::Ledger, "a minute after the answer nothing is known any more");
+}
+
+#[test]
+fn a_call_sent_again_is_counted_though_its_row_is_gone() {
+    let (h, clock) = holds();
+    h.spend(KEY, 1, 3_000);
+    clock.advance(s(61));
+    h.spend("cloud/other", 2, 10);
+    assert_eq!(h.sent(KEY, 1), None);
+    h.resent(KEY, 1, 3_000);
+    h.resent(KEY, 1, 3_000);
+    assert_eq!((h.used_last_minute(KEY), h.sent(KEY, 1)), (3_000, Some((clock.now(), 3_000))));
 }
 
 #[test]

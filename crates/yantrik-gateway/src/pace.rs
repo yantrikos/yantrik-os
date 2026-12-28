@@ -87,6 +87,14 @@ struct Said {
     rid: u64,
 }
 
+impl Said {
+    /// For a minute after the answer, or until its own reset. Past the reset everything is there again, less what was sent
+    /// since: that is when the count is worth most, and the ledger still holds the whole last minute.
+    fn believed_at(&self, now: Duration) -> bool {
+        now.saturating_sub(self.heard) < self.reset.max(MINUTE)
+    }
+}
+
 /// What each `<account>/<model>` last said, and which of them are not believed for a while.
 #[derive(Default)]
 pub(crate) struct Heard {
@@ -107,7 +115,7 @@ impl Heard {
             return;
         }
         let Ok(mut all) = self.said.lock() else { return };
-        all.retain(|_, s| now.saturating_sub(s.heard) < s.reset);
+        all.retain(|_, s| s.believed_at(now));
         if all.get(key).is_some_and(|kept| kept.began > began) || (all.len() >= MAX_ACCOUNTS && !all.contains_key(key)) {
             return;
         }
@@ -147,10 +155,11 @@ impl Heard {
     fn wait(&self, key: &str, now: Duration, need: u64, in_flight: impl Fn(Duration) -> u64) -> Option<(Duration, u64)> {
         let all = self.said.lock().ok()?;
         let said = all.get(key)?;
-        let elapsed = now.saturating_sub(said.heard);
-        if elapsed >= said.reset {
+        if !said.believed_at(now) {
             return None;
         }
+        // No more comes back once it is full.
+        let elapsed = now.saturating_sub(said.heard).min(said.reset);
         let (remaining, limit) = (said.remaining as f64, said.limit as f64);
         let (elapsed, reset) = (elapsed.as_secs_f64(), said.reset.as_secs_f64());
         let sent = in_flight(said.began) as f64;

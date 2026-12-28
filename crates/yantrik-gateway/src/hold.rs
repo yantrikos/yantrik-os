@@ -173,7 +173,9 @@ impl Holds {
     pub(crate) fn resent(&self, key: &str, rid: u64, tokens: u64) {
         let now = self.clock.now();
         let Ok(mut spent) = self.spent.lock() else { return };
-        if let Some(q) = spent.get_mut(key) {
+        // Its row may be gone: it waited a minute, and another call cleaned up meanwhile.
+        if spent.len() < MAX_ACCOUNTS || spent.contains_key(key) {
+            let q = spent.entry(key.to_string()).or_default();
             q.retain(|(_, _, id)| *id != rid);
             q.push_back((now, tokens, rid));
         }

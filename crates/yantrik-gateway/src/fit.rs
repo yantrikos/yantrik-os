@@ -273,7 +273,7 @@ impl Gateway {
         if call.prompt_tokens > 0 {
             let key = format!("{}/{}", target.account, target.model);
             self.holds.correct(&key, call.rid, call.prompt_tokens);
-            self.holds.heard.settle(&key, call.rid, call.cached_tokens, call.completion_tokens);
+            self.holds.heard.settle(&key, call.rid, call.cached_tokens.min(call.prompt_tokens), call.completion_tokens);
         }
     }
 
