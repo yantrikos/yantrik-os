@@ -59,6 +59,8 @@ mod unasked_audit;
 mod approval_command_card_tests;
 mod approval_bounds;
 mod approval_whole;
+mod asked_as;
+mod egress_line;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
 #[allow(dead_code)]
 mod apps;
@@ -86,8 +88,12 @@ mod caller_class;
 mod control_wifi_reconnect;
 mod control_location;
 mod control_research;
+mod control_web;
 mod control_web_search;
 mod control_add_provider;
+mod agent_asks;
+mod web_turn;
+mod web_send;
 mod control_mail;
 mod control_questions;
 mod control_power;

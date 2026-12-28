@@ -26,14 +26,13 @@
 //! refused (`approval_bounds`: "shown whole or not asked about"), never clipped: what the person
 //! cannot read, they cannot allow. The grant is bound to exactly these values.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
 use yantrik_ipc_contracts::email::{method, SendAskedRequest};
 
+use crate::agent_asks::{self, Kind, Quiet, State};
 use crate::approvals::{self, Status};
 use crate::App;
 
@@ -81,58 +80,29 @@ const SERVICE_WAIT: Duration = Duration::from_secs(90);
 /// Mind was told it failed. A test and a selftest pin the ordering.
 pub const LONGEST_SEND: Duration = Duration::from_secs(WAIT.as_secs() + SERVICE_WAIT.as_secs());
 
-/// Why an agent is being left alone, and for how long.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Quiet {
-    /// The person said no: [`approvals::DENIAL_QUIET`].
-    Declined,
-    /// The card expired with no answer: [`UNANSWERED_QUIET`].
-    Unanswered,
-}
+/// Mail's records of who is left alone and who has a card waiting (`agent_asks`).
+struct Mail;
 
-/// After a card nobody answered, the same agent puts up no new mail card for this long: the person is away or
-/// busy, and asking again is how a stack of cards and critical notifications builds up.
-pub const UNANSWERED_QUIET: Duration = Duration::from_secs(300);
-
-impl Quiet {
-    fn lasts(self) -> Duration {
-        match self {
-            Quiet::Declined => approvals::DENIAL_QUIET,
-            Quiet::Unanswered => UNANSWERED_QUIET,
-        }
+impl Kind for Mail {
+    const THING: &'static str = "mail";
+    fn state() -> &'static State {
+        static MAIL: State = State::new();
+        &MAIL
     }
 }
 
-/// When each agent was last told no, or got no answer. After either, nothing from that agent is put up
-/// for the time that kind lasts, whatever the mail says: the store's own quiet is for the identical
-/// request, and one changed character would otherwise be a new card, a new screen grab and a new
-/// critical notification (#1672 review).
-static LEFT_ALONE: Mutex<Option<HashMap<String, (Instant, Quiet)>>> = Mutex::new(None);
+type Waiting = agent_asks::Waiting<Mail>;
 
 fn left_alone(agent: &str, at: Instant, why: Quiet) {
-    LEFT_ALONE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(agent.to_string(), (at, why));
+    agent_asks::left_alone::<Mail>(agent, at, why);
 }
 
-/// How long `agent` is still left alone at `now`, and why.
 fn quiet_left(agent: &str, now: Instant) -> Option<(u64, Quiet)> {
-    let held = LEFT_ALONE.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, why) = *held.as_ref()?.get(agent)?;
-    let over = now.checked_duration_since(at)?;
-    why.lasts().checked_sub(over).map(|left| (left.as_secs() + 1, why))
+    agent_asks::quiet_left::<Mail>(agent, now)
 }
 
-/// The sentence for an agent that is being left alone.
 fn quiet_sentence(left: u64, why: Quiet) -> String {
-    match why {
-        Quiet::Declined => format!(
-            "the person said no to a mail from you a moment ago, so no mail from you is put in front of them for {left} more seconds, \
-             whatever it says. Do not ask again unless they bring it up. Nothing was sent."
-        ),
-        Quiet::Unanswered => format!(
-            "the last card for a mail from you was not answered, so no mail from you is put in front of the person for {left} more seconds, \
-             whatever it says. They are away or busy; do not ask again until they are back. Nothing was sent."
-        ),
-    }
+    agent_asks::quiet_sentence::<Mail>(left, why)
 }
 
 /// Whether the email service answers on its socket, asked before any card: a card for a mail that
@@ -146,32 +116,6 @@ fn service_is_up() -> bool {
     #[cfg(not(unix))]
     {
         true
-    }
-}
-
-/// The agents with a mail waiting on the person: one card at a time each, so a Mind cannot stack
-/// cards or put a declined mail up again while an earlier one is still on screen.
-static WAITING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-struct Waiting(String);
-
-impl Waiting {
-    fn enter(agent: &str) -> Result<Waiting, String> {
-        let mut held = WAITING.lock().unwrap_or_else(|e| e.into_inner());
-        if !held.get_or_insert_with(HashSet::new).insert(agent.to_string()) {
-            return Err("a mail from this agent is already waiting for the person's answer, and only one card is put up at a time. \
-                        Wait for that answer; do not ask again. Nothing was sent."
-                .to_string());
-        }
-        Ok(Waiting(agent.to_string()))
-    }
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        if let Some(held) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            held.remove(&self.0);
-        }
     }
 }
 
@@ -301,11 +245,7 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
     let work = move || {
         let _waiting = waiting;
         if let Some(id) = &id {
-            let until = Instant::now() + WAIT;
-            while approvals::status(id) == Some(Status::Pending) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            let status = approvals::status(id);
+            let status = agent_asks::answer_of(id, WAIT);
             match status {
                 Some(Status::Denied) => left_alone(&agent_name, Instant::now(), Quiet::Declined),
                 Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered),
@@ -331,9 +271,7 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
             Err(e) => Err(refusal_after_allow(e.code, &e.message, has_allow)),
         }
     };
-    yantrik_app_runtime::control::answer_later(work)
-        .map(|()| serde_json::json!({ "answering": "off the UI thread" }))
-        .or_else(|work| work())
+    agent_asks::off_the_ui_thread(work)
 }
 
 pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
@@ -377,6 +315,7 @@ mod tests {
     use yantrik_ipc_transport::gate::{self, Authority, Mode as GateMode};
 
     use super::*;
+    use crate::agent_asks::UNANSWERED_QUIET;
     use crate::mind_mode::{Decision, Mode, Modes};
 
     /// The grade and sentence the surface publishes: read from the declaration itself, so a

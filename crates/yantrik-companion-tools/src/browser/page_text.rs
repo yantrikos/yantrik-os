@@ -33,8 +33,24 @@ impl PageText {
         PageText::fetch_with(address, &Options::page(yantrik_public_fetch::PAGE_REDIRECTS))
     }
 
+    /// [`PageText::fetch`], asking `wanted` before each request it sends, the first and every redirect's (the checked fetch reads it
+    /// before each hop): when it says no, nothing more is sent and the answer is an error.
+    pub fn fetch_while(address: &str, wanted: &dyn Fn() -> bool) -> Result<PageText, String> {
+        PageText::fetch_with_while(address, &Options::page(yantrik_public_fetch::PAGE_REDIRECTS), wanted)
+    }
+
+    /// Why `address` can never be read as a page (not https, a private place, sign-in details in it, a hidden character), or `None`.
+    /// Asked before a person is: a card is never put up for an address that no card could make readable.
+    pub fn unreadable(address: &str) -> Option<String> {
+        yantrik_public_fetch::unreadable(address, &Options::page(yantrik_public_fetch::PAGE_REDIRECTS))
+    }
+
     fn fetch_with(address: &str, options: &Options) -> Result<PageText, String> {
-        let page = yantrik_public_fetch::page_with(address, options, yantrik_public_fetch::PAGE_MOST_BYTES)?;
+        PageText::fetch_with_while(address, options, &|| true)
+    }
+
+    fn fetch_with_while(address: &str, options: &Options, wanted: &dyn Fn() -> bool) -> Result<PageText, String> {
+        let page = yantrik_public_fetch::page_while(address, options, yantrik_public_fetch::PAGE_MOST_BYTES, wanted)?;
         let (laid_out, cut) = read_page(&page.text, page.cut);
         let text = shown_text(&laid_out);
         let visible = text.chars().filter(|c| !c.is_whitespace()).count();

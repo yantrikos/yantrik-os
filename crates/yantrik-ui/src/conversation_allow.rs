@@ -265,7 +265,7 @@ fn turn_with(key: &str, what: Option<&str>) -> Scope {
     let at = match s.turns.iter().position(|(k, _)| k == key) {
         Some(at) => at,
         None => {
-            let scope = Scope { id: taint_scope::fresh_id(), begun: Begun::Person, read: Vec::new() };
+            let scope = Scope { id: taint_scope::fresh_id(), begun: Begun::Person, read: Vec::new(), outside: Vec::new() };
             s.turns.push_back((key.to_string(), scope));
             while s.turns.len() > KEPT {
                 s.turns.pop_front();
@@ -282,16 +282,91 @@ fn turn_with(key: &str, what: Option<&str>) -> Scope {
     s.turns[at].1.clone()
 }
 
+/// The turn `key` has taken in text from outside (`Scope::outside`). Only ever adds.
+pub fn turn_mark_outside(key: &str, what: &str) -> Scope {
+    turn_with(key, None);
+    let mut s = state();
+    let at = s.turns.iter().position(|(k, _)| k == key);
+    let what: String = what.trim().chars().take(80).collect();
+    if let Some(at) = at.filter(|_| !what.is_empty()) {
+        let scope = &mut s.turns[at].1;
+        if !scope.outside.contains(&what) && scope.outside.len() < 64 {
+            scope.outside.push(what);
+        }
+    }
+    let scope = at.map(|at| s.turns[at].1.clone());
+    drop(s);
+    scope.unwrap_or_else(|| turn_scope(key))
+}
+
 /// A non-Lens turn of `harness`'s `main` is over once the Lens conversation is being answered: the
 /// mind still holds what it read, so those reads join the Lens scope (as `mine`, #1522 E).
 pub fn fold_turns(harness: &str) {
     let prefix = format!("{harness}:gateway@turn-");
-    let reads: Vec<String> = {
+    let (reads, outside): (Vec<String>, Vec<String>) = {
         let mut s = state();
-        s.turns.iter_mut().filter(|(k, _)| k.starts_with(&prefix)).flat_map(|(_, sc)| std::mem::take(&mut sc.read)).collect()
+        let turns = s.turns.iter_mut().filter(|(k, _)| k.starts_with(&prefix));
+        turns.fold((Vec::new(), Vec::new()), |(mut reads, mut outside), (_, sc)| {
+            reads.append(&mut sc.read);
+            outside.append(&mut sc.outside);
+            (reads, outside)
+        })
     };
     for r in reads {
         taint_scope::mark(harness, &r);
+    }
+    for o in outside {
+        taint_scope::mark_outside(harness, &o);
+    }
+}
+
+/// Where the caller's conversation keeps what it took in from outside (`Scope::outside`), found while the caller is known (on the
+/// dispatch's thread: a handler that answers later has no caller any more). A caller the shell cannot place has no conversation, so
+/// nothing is recorded for it (its bridge's own flag is all there is).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outside {
+    /// The person's chat with this harness: its Lens scope.
+    Lens(String),
+    /// A gateway turn's own scope, by its key.
+    Turn(String),
+    Nowhere,
+}
+
+pub fn outside_of_caller() -> Outside {
+    match caller_key() {
+        None => Outside::Nowhere,
+        Some(key) => match lens_harness(&key) {
+            Some(harness) => Outside::Lens(harness.to_string()),
+            None => Outside::Turn(key),
+        },
+    }
+}
+
+impl Outside {
+    /// The conversation has taken in text from outside, `what` by name: written before the answer that carries it goes out.
+    pub fn mark(&self, what: &str) {
+        match self {
+            Outside::Lens(harness) => {
+                fold_turns(harness);
+                taint_scope::mark_outside(harness, what);
+            }
+            Outside::Turn(key) => {
+                turn_mark_outside(key, what);
+            }
+            Outside::Nowhere => {}
+        }
+    }
+}
+
+/// Has the caller's conversation taken in text from outside, by the shell's own record?
+pub fn caller_has_outside_text() -> bool {
+    let Some(key) = caller_key() else { return false };
+    match lens_harness(&key) {
+        Some(harness) => {
+            fold_turns(harness);
+            !taint_scope::current(harness).outside.is_empty()
+        }
+        None => !turn_scope(&key).outside.is_empty(),
     }
 }
 
