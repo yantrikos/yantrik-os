@@ -174,6 +174,7 @@ mod tests {
             per_minute: Some(limit),
             context: None,
             requests_per_minute: None,
+            ..yantrik_gateway::Room::default()
         }
     }
 
