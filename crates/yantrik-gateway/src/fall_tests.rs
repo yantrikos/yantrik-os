@@ -34,6 +34,8 @@ pub(crate) enum Out {
     Busy(u16, u64),
     /// This status, with this body.
     Said(u16, &'static str),
+    /// This status, with this body, naming a wait of this many seconds.
+    SaidAfter(u16, &'static str, u64),
     /// An event stream of exactly these events, then its end.
     Events(&'static str),
 }
@@ -109,6 +111,7 @@ impl Upstream for Hosts {
             Out::Cut => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, observed: Default::default(), body: Box::new(Cutting(false, b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n")) }),
             Out::CutMid => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, observed: Default::default(), body: Box::new(Cutting(false, b"data: {\"choices\":[{\"delta\":{\"content\":\"par")) }),
             Out::Said(n, body) => Ok(json(n, body.to_string(), None)),
+            Out::SaidAfter(n, body, s) => Ok(json(n, body.to_string(), Some(s))),
             Out::Events(text) => Ok(Reply { status: 200, content_type: "text/event-stream".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(text.as_bytes().to_vec())) }),
             Out::Busy(n, s) => Ok(json(n, json!({"error": {"message": "overloaded"}}).to_string(), Some(s))),
         }

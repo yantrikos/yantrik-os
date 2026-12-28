@@ -131,7 +131,7 @@ fn a_429_naming_no_wait_goes_to_the_caller_whole() {
     let (g, up, pi) = rig(vec![limited(None)], Meanwhile::Nothing);
     let (status, body) = ask(&g, &pi, false);
     assert_eq!(status, 429);
-    assert!(body.contains("API rate limit exceeded"), "{body}");
+    assert!(body.contains("takes no more requests right now") && !body.contains("API rate limit exceeded"), "{body}");
     assert_eq!((up.waits.lock().unwrap().len(), up.sent.lock().unwrap().len()), (0, 1));
     let row = last(&g);
     assert_eq!((row.status, row.outcome.as_str(), row.waited_ms), (429, "upstream_429", 0));
@@ -142,7 +142,7 @@ fn a_wait_past_the_budget_is_not_waited() {
     let (g, up, pi) = rig(vec![limited(Some(300))], Meanwhile::Nothing);
     let (status, body) = ask(&g, &pi, false);
     assert_eq!(status, 429);
-    assert!(body.contains("API rate limit exceeded"), "{body}");
+    assert!(body.contains("takes no more requests right now") && !body.contains("API rate limit exceeded"), "{body}");
     assert_eq!((up.waits.lock().unwrap().len(), up.sent.lock().unwrap().len()), (0, 1));
 }
 
@@ -151,7 +151,7 @@ fn the_budget_is_for_the_whole_call() {
     let (g, up, pi) = rig(vec![limited(Some(40)), limited(Some(40))], Meanwhile::Nothing);
     let (status, body) = ask(&g, &pi, false);
     assert_eq!(status, 429);
-    assert!(body.contains("API rate limit exceeded"), "{body}");
+    assert!(body.contains("takes no more requests right now") && !body.contains("API rate limit exceeded"), "{body}");
     assert_eq!((secs(&up.waits.lock().unwrap()), up.sent.lock().unwrap().len()), (vec![40], 2));
     let row = last(&g);
     assert_eq!((row.status, row.outcome.as_str()), (429, "upstream_429"));
@@ -172,7 +172,7 @@ fn a_provider_that_keeps_naming_no_time_at_all_is_not_asked_for_ever() {
     let (g, up, pi) = rig((0..50).map(|_| limited(Some(0))).collect(), Meanwhile::Nothing);
     let (status, body) = ask(&g, &pi, false);
     assert_eq!(status, 429);
-    assert!(body.contains("API rate limit exceeded"), "{body}");
+    assert!(body.contains("takes no more requests right now") && !body.contains("API rate limit exceeded"), "{body}");
     let sent = up.sent.lock().unwrap().len();
     assert_eq!((up.waits.lock().unwrap().len(), sent), (crate::wait::MAX_WAITS as usize, crate::wait::MAX_WAITS as usize + 1));
     assert_eq!(last(&g).outcome, "upstream_429");
@@ -185,7 +185,7 @@ fn a_later_wait_near_the_largest_number_is_passed_on_and_not_added_up() {
     let (g, up, pi) = rig(vec![limited(Some(4)), limited(Some(u64::MAX))], Meanwhile::Nothing);
     let (status, body) = ask(&g, &pi, false);
     assert_eq!(status, 429);
-    assert!(body.contains("API rate limit exceeded"), "{body}");
+    assert!(body.contains("takes no more requests right now") && !body.contains("API rate limit exceeded"), "{body}");
     assert_eq!((secs(&up.waits.lock().unwrap()), up.sent.lock().unwrap().len()), (vec![4], 2));
     assert_eq!(g.log.recent().len(), 1);
     assert_eq!(last(&g).outcome, "upstream_429");

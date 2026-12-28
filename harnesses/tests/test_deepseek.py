@@ -31,6 +31,9 @@ def frame(delta):
 
 DONE = "data: [DONE]\n\n"
 
+DAY_SAYS = "Groq's allowance for today is used up (200,000 tokens). It frees up in about 12 minutes."
+NO_CREDIT_SAYS = "OpenAI says this account has no credit left. Add credit there, or pick another model."
+BUSY_SAYS = "Groq takes no more requests right now. Try again in about 40 seconds."
 OFFLINE_SAYS = "You're offline, and this model needs the internet. It will work again when the network is back."
 
 
@@ -57,11 +60,23 @@ class _Chat(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
-        if model in ("401", "402", "429", "500"):
+        if model.startswith("said-"):
+            # What the gateway answers in its own words, with a code (a spent day, a busy minute).
+            code, said = {"said-day": ("day_spent", DAY_SAYS), "said-busy": ("upstream_429", BUSY_SAYS),
+                          "said-credit": ("no_credit", NO_CREDIT_SAYS)}[model]
+            payload = json.dumps({"error": {"code": code, "message": said}}).encode()
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        if model.rsplit("/", 1)[-1] in ("401", "402", "403", "429", "500"):
             # Providers do echo the Authorization header back in debug fields. That is the leak
             # this test exists for.
             payload = json.dumps({"error": {"message": "rejected request with %s" % auth}}).encode()
-            self.send_response(int(model))
+            self.send_response(int(model.rsplit("/", 1)[-1]))
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -410,6 +425,34 @@ class DeepSeekTests(unittest.TestCase):
         self.assertIn('"upstream_413"', fit)
         accounts = (Path(__file__).resolve().parents[2] / "crates/yantrik-ui/src/gateway/accounts.rs").read_text(encoding="utf-8")
         self.assertIn('"pick_too_small"', accounts)
+
+    def _through_the_gateway(self, model):
+        mind = self.mind(model)
+        netloc = mind.config.host
+        mind.gateway_hosts = lambda: (netloc,)
+        turn, _ = recording_turn("hi")
+        with self.assertRaises(ProviderError) as caught:
+            mind.answer(turn)
+        return str(caught.exception)
+
+    def test_the_gateways_sentence_for_a_spent_day_and_a_busy_minute_is_said_as_it_is(self):
+        self.assertEqual(self._through_the_gateway("said-day"), DAY_SAYS)
+        self.assertEqual(self._through_the_gateway("said-busy"), BUSY_SAYS)
+
+    def test_the_gateways_sentence_for_an_account_with_no_credit_is_said_as_it_is(self):
+        self.assertEqual(self._through_the_gateway("said-credit"), NO_CREDIT_SAYS)
+
+    def test_a_refusal_through_the_gateway_names_the_account_and_no_number_or_machine(self):
+        for model, wants in (("groq/401", "rejected the key"), ("groq/402", "cannot be billed"),
+                             ("groq/403", "refused this request"), ("groq/429", "takes no more requests right now")):
+            said = self._through_the_gateway(model)
+            self.assertIn(wants, said)
+            self.assertIn("groq", said, model)
+            for never in ("401", "402", "403", "429", "this machine", "Wait a few seconds", str(self.mind(model).config.host)):
+                self.assertNotIn(never, said, model)
+        # With no account in the model's name, the account is still not "this machine".
+        said = self._through_the_gateway("429")
+        self.assertTrue(said.startswith("The model's account takes no more requests right now."), said)
 
     def test_the_address_of_the_gateway_is_never_shown_to_a_person(self):
         from plain_loop import shown_host

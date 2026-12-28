@@ -14,6 +14,18 @@ pub const HOLD_FOR: Duration = Duration::from_secs(120);
 /// The most cards open at once.
 pub const MAX_OPEN: usize = 16;
 
+/// What happened to the account, for the card's words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Why {
+    /// Our own free row's day is spent.
+    #[default]
+    FreeDay,
+    /// The day of an account on a key the person typed in is spent.
+    Day,
+    /// The account has no credit left.
+    NoCredit,
+}
+
 /// A question waiting on the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -26,6 +38,10 @@ pub struct Card {
     pub from_local: bool,
     /// How long until the day ends.
     pub resets_in: Duration,
+    /// What happened to the account.
+    pub why: Why,
+    /// The account named a time (`resets_in` is its own); without one "wait" is not offered with a clock.
+    pub named: bool,
     /// Ranked: what [`crate::spent::rank`] made of the candidates.
     pub options: Vec<SpentOption>,
     /// About how many tokens the held call needs, for "room for about N more like this".

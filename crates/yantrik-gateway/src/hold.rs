@@ -35,6 +35,8 @@ pub struct Holds {
     pub(crate) heard: crate::pace::Heard,
     /// What each account has been sent today, against its day limits ([`crate::budget`]).
     pub day: crate::budget::Budget,
+    /// The spent days refusals said for keys whose day is not published ([`crate::said`]).
+    pub(crate) said: crate::said::SaidDays,
     /// The open turns (#1407): the gateway's "now", shared with the shell in a running OS.
     pub now: Arc<crate::now::Now>,
     /// The spent-quota cards waiting on the person ([`crate::cards`]).
@@ -64,7 +66,8 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), taking: Mutex::new(()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default(), learned: Arc::default() }
+        let said = crate::said::SaidDays::new(clock.clone());
+        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), taking: Mutex::new(()), heard: Default::default(), day, said, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default(), learned: Arc::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.
