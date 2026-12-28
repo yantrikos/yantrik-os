@@ -1643,6 +1643,7 @@ mod tests {
     fn the_install_carries_the_pick_with_the_other_choices_and_no_key() {
         assert!(CARRIED_CHOICES.contains(&"picker.json"), "the person's model pick reaches the new home");
         assert!(CARRIED_CHOICES.contains(&"ai-accounts.json") && CARRIED_CHOICES.contains(&"first-run.json"));
+        assert!(CARRIED_CHOICES.contains(&"ai-forwarded.json"), "the answer of the first run is not lost (#1938)");
         // Each file as its own module writes it, with a choice in it: no key.
         let mut picks = crate::picker::choices::Choices::default();
         picks.pick_model("", "anthropic/claude-sonnet-4-5");
