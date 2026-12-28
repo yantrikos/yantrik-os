@@ -246,10 +246,18 @@ struct Following {
     /// The conversation row of the bubble the timeline belongs to, bound when the turn is first
     /// seen and let go with it.
     row: Option<usize>,
+    /// The conversation that row is in: after New chat its number is another reply's (`streaming::transcript`).
+    transcript: u64,
     said: Vec<Entry>,
 }
 
 impl Following {
+    /// Whether the reply at `row` of the conversation shown now is the one followed. A turn over before the tick saw it leaves the last
+    /// one here, and in a new chat its reply has the same row: its steps and what it made are not the new reply's (#2122).
+    fn is_at(&self, row: usize) -> bool {
+        self.row == Some(row) && self.transcript == crate::streaming::transcript()
+    }
+
     fn look(&mut self, a: &Agent, t: &Turn, now: u64) {
         let turn = Some((a.meta.id.clone(), t.n));
         if self.tracker.turn() != turn.as_ref() {
@@ -275,8 +283,9 @@ pub fn live(agent: &AgentId, row: Option<usize>, answering: impl Fn(usize) -> bo
             f.look(a, t, now);
             if f.row.is_none() {
                 f.row = row;
+                f.transcript = crate::streaming::transcript();
             }
-            let row = f.row?;
+            let row = f.row.filter(|row| f.is_at(*row))?;
             let entries = of(&f.tracker, a, t, Some(&Live::of(a, t, now, answering(row))));
             f.said = entries.clone();
             Some((row, entries))
@@ -290,7 +299,7 @@ pub fn live(agent: &AgentId, row: Option<usize>, answering: impl Fn(usize) -> bo
 pub fn fold(row: usize) -> Vec<Entry> {
     FOLLOWING.with(|following| {
         let mut f = following.borrow_mut();
-        let Some((id, n)) = f.tracker.turn().cloned().filter(|_| f.row == Some(row)) else {
+        let Some((id, n)) = f.tracker.turn().cloned().filter(|_| f.is_at(row)) else {
             return Vec::new();
         };
         let now = crate::agents::model::now();
@@ -313,7 +322,7 @@ pub fn fold(row: usize) -> Vec<Entry> {
 pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
     FOLLOWING.with(|following| {
         let f = following.borrow();
-        let (id, n) = f.tracker.turn().cloned().filter(|_| f.row == Some(row))?;
+        let (id, n) = f.tracker.turn().cloned().filter(|_| f.is_at(row))?;
         crate::agents::store().read(|s| {
             let a = s.agent(&id)?;
             let t = a.turns.iter().find(|t| t.n == n)?;
@@ -327,7 +336,7 @@ pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
 pub fn in_reply(agent: &AgentId, request: &str) -> bool {
     FOLLOWING.with(|following| {
         let f = following.borrow();
-        f.row.is_some()
+        f.row.is_some_and(|row| f.is_at(row))
             && f.tracker.turn().is_some_and(|(id, _)| id == agent)
             && f.tracker.seen().contains(&Seen::Question(request.to_string()))
     })
@@ -338,7 +347,7 @@ pub fn in_reply(agent: &AgentId, request: &str) -> bool {
 pub fn for_describe(row: usize) -> Option<serde_json::Value> {
     FOLLOWING.with(|following| {
         let f = following.borrow();
-        (f.row == Some(row) && !f.said.is_empty()).then(|| {
+        (f.is_at(row) && !f.said.is_empty()).then(|| {
             f.said
                 .iter()
                 .map(|e| serde_json::json!({ "kind": e.kind(), "text": e.text(), "state": e.state() }))
@@ -568,5 +577,21 @@ mod tests {
         assert_eq!(blocks[0].call.output, "which days?", "the thinking is what the line opens to");
         assert_eq!(blocks[1].call.name, "c1");
         assert!(blocks.iter().all(|b| is_timeline(&b.block_type)));
+    }
+
+    #[test]
+    fn a_new_chat_does_not_show_the_last_chats_steps_under_a_reply_at_the_same_row() {
+        let a = agent(vec![card("c1", "os_act", serde_json::json!({}), CallState::Ok, "saved")], Some(110));
+        let model = slint::VecModel::<crate::MessageData>::default();
+        let mut f = Following { row: Some(1), transcript: crate::streaming::transcript(), ..Default::default() };
+        f.look(&a, &a.turns[0], 120);
+        assert!(f.is_at(1) && !f.is_at(2));
+        crate::streaming::clear(&model);
+        assert!(!f.is_at(1), "the row is another reply's now");
+        // Every reader asks there, and none looks at the row alone.
+        let code = include_str!("lens_timeline.rs").split("
+#[cfg(test)]").next().unwrap();
+        assert_eq!(code.matches(".row == Some(row)").count(), 1, "only the rule itself");
+        assert_eq!(code.matches("is_at(").count(), 6, "the rule, and its five readers");
     }
 }
