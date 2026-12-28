@@ -18,6 +18,7 @@
 pub mod account;
 pub mod added;
 pub mod consent;
+pub mod forwarded;
 pub mod keys;
 pub mod marks;
 pub mod models;

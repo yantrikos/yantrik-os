@@ -78,6 +78,8 @@ mod asked_tests;
 #[cfg(test)]
 mod home_only_tests;
 #[cfg(test)]
+mod ask_once_tests;
+#[cfg(test)]
 mod day_tests;
 #[cfg(test)]
 mod fall_tests;

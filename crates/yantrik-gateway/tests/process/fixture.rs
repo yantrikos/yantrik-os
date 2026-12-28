@@ -258,6 +258,8 @@ impl Accounts for Shell {
             reasoning: Reasoning::None,
             efforts: Vec::new(),
             local: false,
+            forwards: false,
+            unasked: false,
             sharing: if account == "closed" {
                 Sharing::Off
             } else {

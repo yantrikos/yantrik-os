@@ -63,14 +63,28 @@ pub struct Target {
     pub efforts: Vec<Effort>,
     /// On this machine or the local network.
     pub local: bool,
-    /// What the person chose for this account and private context. A local account is always
-    /// [`Sharing::Share`]: nothing leaves.
+    /// What is sent to this model goes on elsewhere (a model on Ollama's cloud, a proxy that passes
+    /// requests on) though the server is at home. `local` keeps its meaning, the server; see
+    /// [`Target::at_home`].
+    pub forwards: bool,
+    /// What the person chose for this account, model and address, and private context. A model at
+    /// home is always [`Sharing::Share`]: nothing leaves.
     pub sharing: Sharing,
+    /// A forwarding model the person was never asked about: the shell's state of the answer file.
+    /// Never a word in a file. A call with private context to it is not sent ([`decide`]).
+    pub unasked: bool,
     /// The account's name as the person reads it ("OpenAI"), for a refusal's fix.
     pub provider: String,
     /// The account allows few requests (`yantrik_ml::provider::pool::tiers::FreeTier::tight_limit`):
     /// the built-in companion's own calls are kept from it ([`crate::asked`]).
     pub tight: bool,
+}
+
+impl Target {
+    /// What is sent stays at home: the server is, and it passes nothing on.
+    pub fn at_home(&self) -> bool {
+        self.local && !self.forwards
+    }
 }
 
 impl std::fmt::Debug for Target {
@@ -140,6 +154,20 @@ pub fn not_shared(provider: &str) -> Refusal {
     )
 }
 
+/// The refusal for a call with private context to a model that passes requests on, when the person has not been
+/// asked yet and there is no private model at home. The composer asks before a message is sent; this is what
+/// everything else (a program, a phone, a helper) is told.
+pub fn not_asked_yet(provider: &str, model: &str) -> Refusal {
+    Refusal::new(
+        403,
+        NOT_ASKED_YET,
+        format!("{model} runs somewhere other than at home ({provider}). Send your mind a message here and Yantrik asks you once whether it may, or choose in Settings → AI accounts."),
+    )
+}
+
+/// The code of [`not_asked_yet`].
+pub const NOT_ASKED_YET: &str = "not_asked_yet";
+
 pub(crate) fn paused() -> Refusal {
     Refusal::new(403, "private_mode", "Private mode is on. Model calls are paused, including local models.")
 }
@@ -150,8 +178,13 @@ pub fn decide(grant: &Grant, target: &Target, private_mode: bool) -> Result<Deci
     if private_mode {
         return Err(paused());
     }
-    if !grant.private_context || target.local {
+    if !grant.private_context || target.at_home() {
         return Ok(Decision::Send);
+    }
+    // A model that passes requests on, and the person was not asked about: answered as for Lane, to the
+    // private model at home if there is one, else refused with its own words. Nothing is held here.
+    if target.unasked {
+        return Ok(Decision::Lane);
     }
     match target.sharing {
         Sharing::Share => Ok(Decision::Send),
@@ -173,6 +206,8 @@ mod tests {
             reasoning: Reasoning::None,
             efforts: vec![],
             local,
+            forwards: false,
+            unasked: false,
             sharing,
             provider: "Ollama Cloud".into(),
             tight: false,

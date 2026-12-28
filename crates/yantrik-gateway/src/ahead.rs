@@ -10,7 +10,7 @@
 //!   memories and parts of the chat into its system text, and DeepSeek the turn's context (review of #1953). What is
 //!   kept is that text, the tools and a dot for a question.
 //! - **Only to a model that runs at home**, where it costs nobody anything: a local account, or one with no key at an
-//!   address of the home network, and never one that forwards what it is given (`Accounts::forwards_elsewhere`). It
+//!   address of the home network, and never one that forwards what it is given (`Target::forwards`). It
 //!   is routed again first, so Private mode, a switched-off account or another pick stops it.
 //! - A question to the same model that comes meanwhile waits for it ([`Gateway::after_reading`]): beside it, the model
 //!   would start from nothing.
@@ -219,14 +219,14 @@ impl Gateway {
             return None;
         }
         let target = crate::server::route_call(self.accounts.as_ref(), &s.grant, &s.named, |_| {}).ok()?.target;
-        (s.is_for(&target) && !self.accounts.forwards_elsewhere(&target) && at_home(&target)).then_some(target)
+        (s.is_for(&target) && !target.forwards && at_home(&target)).then_some(target)
     }
 
     /// A request is about to be sent: wait for the reading of its own beginning, if the same model is at it, and keep
     /// this one's. After a wait the call is routed again, for the person may have closed something meanwhile.
     pub(crate) fn after_reading(&self, grant: &Grant, req: &Request, named: &str, target: Target, body: &Value) -> Result<Target, Refusal> {
         let target = if self.ahead.settle(&grant.harness, &target) { self.resolve_again(grant, named, &target).map(|fresh| Target { reasoning: target.reasoning, efforts: target.efforts.clone(), ..fresh })? } else { target };
-        let may = fixed(grant, req) && (target.local || keyless(&target)) && !self.accounts.forwards_elsewhere(&target);
+        let may = fixed(grant, req) && (target.local || keyless(&target)) && !target.forwards;
         self.ahead.remember(grant, named, &target, body, may);
         Ok(target)
     }

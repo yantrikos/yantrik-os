@@ -34,14 +34,14 @@ impl Gateway {
                 continue;
             }
             let Some((other, daily, today)) = self.takes_the_call(grant, m, &r, need, body, mark) else { continue };
-            let kind = if other.local {
+            let kind = if other.at_home() {
                 Kind::Own
             } else if daily.is_none() {
                 Kind::Paid
             } else {
                 Kind::Free
             };
-            found.push(SpentOption { id: m.id.clone(), provider: other.provider, kind, local: other.local, room: daily.tokens_left(&today), order });
+            found.push(SpentOption { id: m.id.clone(), provider: other.provider.clone(), kind, local: other.at_home(), room: daily.tokens_left(&today), order });
         }
         rank(found)
     }
@@ -61,7 +61,7 @@ impl Gateway {
         // own button follows ([`crate::spent::first_auto`]): a free account with room, off this
         // computer like the one it leaves. Never a paid account, never one with no known day.
         if self.accounts.auto_switch(&grant.harness) {
-            let chosen = first_auto(target.local, &options).and_then(|o| {
+            let chosen = first_auto(target.at_home(), &options).and_then(|o| {
                 let r = route::parse(&o.id)?;
                 let t = self.accounts.target(&r.account, &r.model).ok()?;
                 self.resolve_again(grant, &o.id, &t).ok().map(|t| (o.id.clone(), t))
@@ -74,7 +74,7 @@ impl Gateway {
         if options.is_empty() || !self.accounts.asks_the_person() {
             return Err(options);
         }
-        let card = Card { id: 0, harness: grant.harness.clone(), provider: target.provider.clone(), from_local: target.local, resets_in: today.resets_in, options: options.clone(), need };
+        let card = Card { id: 0, harness: grant.harness.clone(), provider: target.provider.clone(), from_local: target.at_home(), resets_in: today.resets_in, options: options.clone(), need };
         tracing::info!(harness = %grant.harness, options = options.len(), end = daily.end.words(), "the day is spent; asking the person where to carry on");
         if let Some(Choice::Switch { model, .. }) = self.holds.cards.ask(card) {
             let chosen = route::parse(&model).and_then(|r| self.accounts.target(&r.account, &r.model).ok());

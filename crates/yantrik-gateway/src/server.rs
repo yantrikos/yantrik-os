@@ -31,8 +31,19 @@ pub struct ModelInfo {
     pub caps: ModelCaps,
     /// On this machine or the local network.
     pub local: bool,
+    /// This model passes what it is sent on elsewhere ([`Target::forwards`]).
+    pub forwards: bool,
     /// What the person chose for this account and private context ([`Sharing`]).
     pub sharing: Sharing,
+    /// A forwarding model the person was not asked about ([`Target::unasked`]).
+    pub unasked: bool,
+}
+
+impl ModelInfo {
+    /// What is sent to it stays at home ([`Target::at_home`]).
+    pub fn at_home(&self) -> bool {
+        self.local && !self.forwards
+    }
 }
 
 /// Scoped to one gateway request. Drop on interruption. Call only on delivery.
@@ -150,13 +161,6 @@ pub trait Accounts: Send + Sync {
     /// that has gone with no default to use instead.
     fn picked_model(&self, _harness: &str) -> Result<String, Refusal> {
         Err(no_pick())
-    }
-    /// Whether this target sends what it is given somewhere else, though its account is at home: a proxy
-    /// that forwards, a model that runs on a provider's cloud. A call that may be sent only to a model at
-    /// home ([`crate::asked::at_home`]) is refused to one. An implementation that knows more than the model's
-    /// name says so here; the default is the name alone.
-    fn forwards_elsewhere(&self, target: &Target) -> bool {
-        crate::asked::forwards_by_name(&target.model)
     }
     /// The private lane, `<account>/<model>`: the model on this machine or network that a call
     /// carrying private context goes to when the person keeps it on this computer for the account
@@ -352,7 +356,7 @@ impl Gateway {
             .into_iter()
             // An account set to Off would refuse this harness's every call; Private lane answers
             // them on this computer, so it stays listed.
-            .filter(|m| !grant.private_context || m.local || m.sharing != Sharing::Off)
+            .filter(|m| !grant.private_context || m.at_home() || m.unasked || m.sharing != Sharing::Off)
             .map(|m| {
                 json!({
                     "id": m.id,
@@ -415,9 +419,9 @@ impl Gateway {
         let fresh = route_call(self.accounts.as_ref(), grant, asked, |_| {})?.target;
         // A call that may go only to a model at home is checked again here, so that every resend has it.
         if crate::asked::home_only_now() {
-            crate::asked::at_home(self.accounts.as_ref(), &fresh, false)?;
+            crate::asked::at_home(&fresh, false)?;
         }
-        if fresh.account != target.account || fresh.model != target.model || fresh.local != target.local {
+        if fresh.account != target.account || fresh.model != target.model || fresh.local != target.local || fresh.forwards != target.forwards || fresh.unasked != target.unasked {
             return Err(Refusal::new(
                 503,
                 "route_changed",
@@ -515,7 +519,7 @@ impl Gateway {
         // day's move, no fall to another account, and what is resolved again is checked again.
         let home_only = crate::asked::home_only(req);
         if home_only {
-            crate::asked::at_home(self.accounts.as_ref(), &routed.target, to_lane)?;
+            crate::asked::at_home(&routed.target, to_lane)?;
         }
         // What the call named, before any move: what a cut keeps and a press must meet again.
         crate::interrupt::note_requested(format!("{}/{}", call.account, call.model));
@@ -542,7 +546,7 @@ impl Gateway {
         if !to_lane {
             if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
                 if home_only {
-                    crate::asked::at_home(self.accounts.as_ref(), &sibling, true)?;
+                    crate::asked::at_home(&sibling, true)?;
                 }
                 call.moved_from = Some(format!("{}/{}", target.account, target.model));
                 call.moved_why.get_or_insert_with(|| "day".into());
@@ -710,6 +714,9 @@ pub struct Routed {
     pub target: Target,
     /// When it goes to the private lane: the `<account>/<model>` it was meant for.
     pub lane_for: Option<String>,
+    /// The call carries private context to a forwarding model the person was not asked about: whatever
+    /// answers it (the private model), the composer asks once.
+    pub unasked: bool,
 }
 
 /// The gateway's one routing decision: what [`Gateway`] does with each call, and what the desktop
@@ -729,9 +736,9 @@ pub fn route_call(accounts: &dyn Accounts, grant: &Grant, asked: &str, parsed: i
     let target = accounts.target(&r.account, &r.model)?;
     if policy::decide(grant, &target, accounts.private_mode())? == Decision::Lane {
         let lane = lane(accounts, &target)?;
-        return Ok(Routed { asked, target: lane, lane_for: Some(format!("{}/{}", r.account, r.model)) });
+        return Ok(Routed { asked, target: lane, lane_for: Some(format!("{}/{}", r.account, r.model)), unasked: target.unasked });
     }
-    Ok(Routed { asked, target, lane_for: None })
+    Ok(Routed { asked, target, lane_for: None, unasked: false })
 }
 
 /// The refusal for [`crate::PICKED`] when nothing is picked and nothing usable is there to pick.
@@ -744,11 +751,20 @@ pub fn no_pick() -> Refusal {
 /// The private lane's account and model, in place of `meant` for a call that carries private
 /// context. Refused, with the fix named, when there is none or it is not on this machine or
 /// network: a lane never sends anything off it.
+fn refused_lane(meant: &Target) -> Refusal {
+    if meant.unasked {
+        policy::not_asked_yet(&meant.provider, &meant.model)
+    } else {
+        policy::not_shared(&meant.provider)
+    }
+}
+
 fn lane(accounts: &dyn Accounts, meant: &Target) -> Result<Target, Refusal> {
-    let lane = accounts.private_lane().and_then(|id| route::parse(&id)).ok_or_else(|| policy::not_shared(&meant.provider))?;
+    let lane = accounts.private_lane().and_then(|id| route::parse(&id)).ok_or_else(|| refused_lane(meant))?;
     let target = accounts.target(&lane.account, &lane.model)?;
-    if !target.local {
-        return Err(policy::not_shared(&meant.provider));
+    // A lane that passes requests on is no lane.
+    if !target.at_home() {
+        return Err(refused_lane(meant));
     }
     Ok(target)
 }
