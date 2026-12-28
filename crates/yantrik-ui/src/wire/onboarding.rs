@@ -677,7 +677,18 @@ impl Saving {
         }
         if !ATTEMPTS.current(attempt) { return None; }
         *saving = Some(name.into());
-        say("Saving your choice…".into());
+        // The chosen model has answered. Sharing can be read and edited while
+        // the catalogue is rebuilt. The bundled model goes straight to checks
+        // (or installer handover), which really do need the result.
+        let _ = crate::timer_census::upgrade(weak, concat!(file!(), ":", line!()), move |ui| {
+            if !ATTEMPTS.current(attempt) { return; }
+            ui.set_fr_connect_words("Saving your choice…".into());
+            if ui.get_fr_step() == 2 && !ui.get_fr_connect_mode().is_empty()
+                && ui.get_fr_connect_mode() != "this-computer"
+            {
+                ui.set_fr_step(3);
+            }
+        });
         Some(Self)
     }
 }
@@ -1262,8 +1273,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             ui.set_fr_chat(1);
             ui.set_fr_chat_outcome("".into());
             ui.set_fr_chat_failure("".into());
-            lock(&OFFERS_SAID).clear();
-            show_offers_left(&ui);
             hand_over_to_chat(&ui);
             tracing::info!("first run: done, chat opened for the first success");
         }
@@ -1547,19 +1556,6 @@ pub fn first_chat_asked(weak: &slint::Weak<App>, text: &str) {
     *lock(&FIRST_QUESTION) = text.to_string();
     ui.set_fr_chat_outcome("".into());
     ui.set_fr_chat_failure("".into());
-    // One of the first tasks said: the others stay there to press (#1989).
-    lock(&OFFERS_SAID).push(text.to_string());
-    show_offers_left(&ui);
-}
-
-/// What the person has said since the first run's chat opened, for which first tasks are left to offer.
-static OFFERS_SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// The first tasks not yet done, on the chat (`yantrik_say::offers::left`, tested in the crate).
-fn show_offers_left(ui: &App) {
-    let said = lock(&OFFERS_SAID).clone();
-    let left: Vec<SharedString> = yantrik_say::offers::left(&crate::lens::FIRST_TASKS, &said).into_iter().map(SharedString::from).collect();
-    ui.set_fr_offers_left(ModelRc::new(VecModel::from(left)));
 }
 
 /// A chat turn ended: `Ok` only for a model's words. While the first run's chat is open, this

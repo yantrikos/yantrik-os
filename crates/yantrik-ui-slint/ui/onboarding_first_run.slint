@@ -621,7 +621,11 @@ export component FirstRunScreen inherits Rectangle {
         } else { root.step = 3; }
     }
     changed connect-status => {
-        if root.step == 2 && root.connect-mode != "" && root.connect-status == "connected"
+        // Non-bundled models opened sharing when the save began. A later
+        // success must respect Back. Failures belong beside the retry.
+        if root.step == 3 && (root.connect-status == "attention" || root.connect-status == "pick-failed") {
+            root.step = 2;
+        } else if root.step == 2 && root.connect-mode == "this-computer" && root.connect-status == "connected"
             && root.chosen-model != "" && (root.models.length > 0 || root.more-models.length > 0) {
             root.continue-connection();
         }
@@ -1168,7 +1172,10 @@ export component FirstRunScreen inherits Rectangle {
                         }
                         FrButton {
                             primary: true;
-                            label: "Continue";
+                            // The private lane needs the current catalogue, and
+                            // the installer and checks need the committed pick.
+                            label: root.connect-status == "checking" ? "Saving your choice…" : "Continue";
+                            enabled: root.connect-status == "connected";
                             clicked => {
                                 root.sharing-chosen(root.sharing-mode());
                                 if root.in-installer { root.finished(); } else { root.step = 4; root.start-checks(); }
