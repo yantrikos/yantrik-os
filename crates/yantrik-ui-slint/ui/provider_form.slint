@@ -6,7 +6,10 @@ export global ProviderForm {
     in-out property <bool> key-optional: false;
     // "No key needed" is on: the key is not asked for, and nothing is sent as one.
     in-out property <bool> no-key: false;
-    // "Let my helpers use it".
+    // The provider form can open directly above chat.
+    in-out property <bool> from-chat;
+    in-out property <bool> companion-on-gateway;
+    // Set by the save button the person presses.
     in-out property <bool> share: false;
     // What the choice means for this address, said before Save. Empty until an address is given.
     in-out property <string> share-note: "";

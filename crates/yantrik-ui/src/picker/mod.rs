@@ -15,6 +15,10 @@
 pub mod attach;
 pub mod blocked;
 pub mod choices;
+pub(crate) mod choose;
+mod decision;
+#[cfg(test)]
+mod tests_2107;
 pub mod menu;
 pub(crate) mod probe;
 pub(crate) use probe::{keep_probes_of, probe_outcome};
@@ -156,7 +160,7 @@ fn minds_seen_within(units_age: Duration) -> Vec<MindSeen> {
         attached,
         active,
         state,
-        on_gateway: crate::provider_handoff::uses_gateway(&home, id),
+        on_gateway: choose::on_gateway(&home, id),
         private_context: crate::provider_handoff::adapter_for(id).map(|a| a.private_context()).unwrap_or(true),
         builtin_runs_on: builtin.then(companion_runs_on),
         request_need: crate::harness_request::request_need(id),
@@ -363,7 +367,11 @@ fn status_for_with(mind: &MindSeen, gateway_down: Option<String>, fresh: bool) -
         unlocking: ai_accounts::reading_after_unlock(),
         vault_shut: crate::held_question::must_wait(&mind.id),
     };
-    let mut judged = status::judge(&input);
+    let mut judged = if !input.vault_shut && crate::forward_question::pending(&mind.id) {
+        status::asks_first()
+    } else {
+        status::judge(&input)
+    };
     if input.answer.as_ref().is_some_and(|a| a.moved.as_ref().is_some_and(|m| m.automatic)) && judged.state == "connected" {
         judged.fix = Fix::AskNextTime;
     }
@@ -515,6 +523,12 @@ fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
         (true, None) => "Pick a model".into(),
     });
     g.set_model_enabled(true);
+    let now = if mind.on_gateway {
+        format!("Now: {}", g.get_model_label())
+    } else {
+        format!("Now: {}, its own settings", decision::current(&mind))
+    };
+    g.set_now_playing(now.into());
     let efforts: Vec<SharedString> = match picked {
         Some(m) => m.caps.efforts.iter().map(|e| SharedString::from(e.as_str())).collect(),
         // Its own models: the word is sent for it to map as it can.
@@ -605,6 +619,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     g.on_opened(move |_| {
         if let Some(ui) = w.upgrade() {
+            choose::opened(&ui);
+            ai_accounts::away::look_again(&b);
             *lock(&QUERY) = String::new();
             render(&ui, &b);
         }
@@ -630,28 +646,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
         render(&ui, &b);
     });
-    let (w, b) = (ui.as_weak(), bridge.clone());
-    g.on_choose_model(move |id| {
-        let Some(ui) = w.upgrade() else { return };
-        let Some(mind) = crate::wire::harness::host().map(|h| h.active_id()) else { return };
-        {
-            let mut c = lock(&CHOICES);
-            c.pick_model(&mind, &id);
-            // A level the new model does not have is dropped rather than sent.
-            let offered = ai_accounts::catalogue().find(&id).map(|m| m.caps.efforts.clone()).unwrap_or_default();
-            if !offered.iter().any(|e| e.as_str() == c.of(&mind).effort) {
-                let first = offered.get(1).or(offered.first()).map(|e| e.as_str()).unwrap_or("");
-                c.pick_effort(&mind, first);
-            }
-        }
-        // A mind on Yantrik models asks for `picked`, so this is its next call's model, and the
-        // composer's line says where its words go now.
-        save_choices();
-        // Pi is told the room of the model now picked (its files; a restart once it is idle).
-        std::thread::spawn(crate::wire::harness_provider::pick_changed);
-        crate::wire::runs_on_card::publish(&ui);
-        render(&ui, &b);
-    });
+    choose::wire(ui, &bridge);
     let (w, b) = (ui.as_weak(), bridge.clone());
     g.on_choose_effort(move |e| {
         let Some(ui) = w.upgrade() else { return };
@@ -706,6 +701,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let w = ui.as_weak();
     g.on_fix_model(move |fix| {
         let Some(ui) = w.upgrade() else { return };
+        if fix == "add-account" { choose::add(&ui); return; }
         if let Some(section) = section_for_fix(&fix) {
             open_settings(&ui, section);
         }
@@ -741,6 +737,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
         crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = w.upgrade() {
+            choose::poll(&ui);
             render(&ui, &b);
         }
     });
@@ -751,6 +748,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let b = bridge.clone();
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = w.upgrade() {
+                choose::after_listing(&ui, &b);
                 render(&ui, &b);
             }
         });

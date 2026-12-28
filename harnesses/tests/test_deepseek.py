@@ -410,14 +410,25 @@ class DeepSeekTests(unittest.TestCase):
         with self.assertRaises(ProviderError) as caught:
             mind.answer(turn)
         self.assertEqual(str(caught.exception), OFFLINE_SAYS)
+        self.assertEqual(len(self.requests_for("offline")), 1, "being offline is said at once, not after two more tries")
 
     def test_a_request_too_large_for_the_account_is_said_in_the_gateways_words(self):
-        from plain_loop import FOR_A_PERSON, _gateway_sentence
+        from plain_loop import FOR_A_PERSON, NOT_RUNNING_HERE, _gateway_sentence
         says = "Groq cannot take this much at once. A new chat is shorter; if it says this there too, use an account with more room."
         for code in FOR_A_PERSON:
             self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": code, "message": says, "type": "invalid_request_error"}}), 413), says)
             other = _gateway_sentence(json.dumps({"error": {"code": code, "message": says}}), 502)
             self.assertEqual(other, says if code == "offline" else None, code)
+        # What the gateway did not send, and why (#2118): its own sentence, with its own status only.
+        for code, status in (("pick_gone", 404), ("private_context_not_shared", 403), ("not_asked_yet", 403), ("private_mode", 403), ("vault_locked", 423),
+                             ("unreachable", 502), ("account_and_lane_down", 502)):
+            body = json.dumps({"error": {"code": code, "message": says}})
+            self.assertEqual(_gateway_sentence(body, status), says, code)
+            self.assertIsNone(_gateway_sentence(body, 400), code)
+            self.assertIsNone(_gateway_sentence(body, status, "groq/some-model"), "a provider that uses the gateway's own code")
+        for host, wanted in (("127.0.0.1:11434", NOT_RUNNING_HERE), ("localhost:8080", NOT_RUNNING_HERE), ("[::1]:4000", NOT_RUNNING_HERE),
+                             ("127.0.0.1", NOT_RUNNING_HERE), ("192.168.1.9:11434", "Could not reach 192.168.1.9:11434."), ("api.groq.com", "Could not reach api.groq.com.")):
+            self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": "unreachable", "message": "Could not reach %s." % host}}), 502), wanted)
         for body in ('{"error":{"code":"invalid_api_key","message":"gsk_x is wrong"}}', '{"error":"upstream_413"}', "upstream_413", ""):
             self.assertIsNone(_gateway_sentence(body, 413))
         # The two that are the gateway's stand in its source, so that a new name there fails here.

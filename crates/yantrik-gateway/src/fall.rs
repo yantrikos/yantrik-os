@@ -102,7 +102,7 @@ impl Gateway {
     /// it is not on this computer or network, it is the account that is down, or it is not
     /// allowed to take the call. A refusal when the call, routed again, is refused or goes
     /// elsewhere: what policy refused is never turned into a fall.
-    fn lane_to_fall_to(&self, grant: &crate::tokens::Grant, asked: &str, mark: Option<&str>, target: &Target, need: Option<u64>) -> Result<Option<Target>, Refusal> {
+    pub(crate) fn lane_to_fall_to(&self, grant: &crate::tokens::Grant, asked: &str, mark: Option<&str>, target: &Target, need: Option<u64>) -> Result<Option<Target>, Refusal> {
         if !self.accounts.fall_to_lane() {
             return Ok(None);
         }
@@ -111,7 +111,7 @@ impl Gateway {
             return Ok(None);
         }
         let Ok(lane) = self.accounts.target(&lane.account, &lane.model) else { return Ok(None) };
-        if !lane.local || policy::decide(grant, &lane, self.accounts.private_mode()) != Ok(Decision::Send) {
+        if !lane.at_home() || policy::decide(grant, &lane, self.accounts.private_mode()) != Ok(Decision::Send) {
             return Ok(None);
         }
         // The rule that keeps a tight account for what is asked holds for the lane too.

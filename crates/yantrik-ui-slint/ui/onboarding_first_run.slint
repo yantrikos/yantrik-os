@@ -509,6 +509,13 @@ export component FirstRunScreen inherits Rectangle {
     in property <bool> chosen-key-help: false;
 
     // ── 3: what your minds share ──
+    in property <string> forward-line;
+    in property <int> pick;
+    changed pick => {
+        root.share = root.forward-line == "";
+        root.private-lane = false;
+        root.show-shared = false;
+    }
     in-out property <bool> share: true;
     in-out property <bool> private-lane: false;
     in-out property <bool> show-shared: false;
@@ -572,8 +579,8 @@ export component FirstRunScreen inherits Rectangle {
     property <string> minds-words: root.minds.length == 0 ? "No mind is set up yet." : root.minds[0].name + ": " + root.minds[0].words + ".";
     // The built-in companion can talk to the provider chosen here directly (`adopt`), so the choices
     // below do not bind it: they bind the Minds that go through Yantrik's gateway.
-    property <string> companion-note: "This choice controls personal details, but messages sent directly through Companion still go to " + (root.chosen-name == "" ? "your provider" : root.chosen-name) + ".";
-    property <string> share-sentence: "Your minds will send what they remember about you, and where you are, to "
+    property <string> companion-note: root.forward-line != "" ? "This choice applies to models that run elsewhere through this server, including Companion. Change it in Settings, under AI accounts." : "This choice controls personal details, but messages sent directly through Companion still go to " + (root.chosen-name == "" ? "your provider" : root.chosen-name) + ".";
+    property <string> share-sentence: root.forward-line != "" ? root.forward-line + " Let your minds share what they know about you with this service." : "Your minds will send what they remember about you, and where you are, to "
         + (root.chosen-name == "" ? "your provider" : root.chosen-name) + " when they ask it something.";
 
     // The button that has the keyboard focus, by its label; "" when the screen itself holds it.
@@ -621,7 +628,11 @@ export component FirstRunScreen inherits Rectangle {
         } else { root.step = 3; }
     }
     changed connect-status => {
-        if root.step == 2 && root.connect-mode != "" && root.connect-status == "connected"
+        // Non-bundled models opened sharing when the save began. A later
+        // success must respect Back. Failures belong beside the retry.
+        if root.step == 3 && (root.connect-status == "attention" || root.connect-status == "pick-failed") {
+            root.step = 2;
+        } else if root.step == 2 && root.connect-mode == "this-computer" && root.connect-status == "connected"
             && root.chosen-model != "" && (root.models.length > 0 || root.more-models.length > 0) {
             root.continue-connection();
         }
@@ -1153,7 +1164,7 @@ export component FirstRunScreen inherits Rectangle {
                         }
                     }
                     Text {
-                        text: root.companion-note;
+                        text: root.sharing-words != "" ? root.sharing-words : root.companion-note;
                         color: Theme.text-secondary;
                         font-size: Theme.fs-title-2;
                         wrap: word-wrap;
@@ -1168,10 +1179,15 @@ export component FirstRunScreen inherits Rectangle {
                         }
                         FrButton {
                             primary: true;
-                            label: "Continue";
+                            // The private lane needs the current catalogue, and
+                            // the installer and checks need the committed pick.
+                            label: root.connect-status == "checking" ? "Saving your choice…" : "Continue";
+                            enabled: root.connect-status == "connected";
                             clicked => {
                                 root.sharing-chosen(root.sharing-mode());
-                                if root.in-installer { root.finished(); } else { root.step = 4; root.start-checks(); }
+                                if root.sharing-words == "" {
+                                    if root.in-installer { root.finished(); } else { root.step = 4; root.start-checks(); }
+                                }
                             }
                         }
                     }

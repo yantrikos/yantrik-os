@@ -32,6 +32,7 @@ pub(super) fn reset(ui: &App) {
     g.set_key_optional(false);
     g.set_no_key(false);
     g.set_share(false);
+    g.set_companion_on_gateway(crate::direct::uses_gateway(&crate::wire::harness_provider::home_dir()));
     g.set_share_note(SharedString::default());
 }
 
@@ -92,11 +93,16 @@ pub(crate) fn save_and_share(
     let url = form.base_url.clone();
     let saved = save_form_with(providers, editing, form, vault, save)?;
     if editing.is_empty() {
-        let share = share.unwrap_or_else(|| added::initial(&url, &consent::load(consent_path)));
         let entries = providers.lock().map(|s| s.entries.clone()).unwrap_or_default();
-        if let Err(why) = added::record(consent_path, &entries, &saved.id, share) {
-            tracing::warn!(%why, "who may use a new provider was not recorded");
-        }
+        let recorded = if let Some(allow) = share {
+            // Either named button is an answer even when it matches the default.
+            let a = added::account_of(&entries, &saved.id).ok_or("Account saved. Review sharing in AI accounts.")?;
+            let choice = if allow { consent::Sharing::Share } else { consent::Sharing::Off };
+            consent::set(consent_path, &a.id, choice)
+        } else {
+            added::record(consent_path, &entries, &saved.id, added::initial(&url, &consent::load(consent_path)))
+        };
+        recorded.map_err(|_| "Account saved, but sharing could not be saved. Review it in AI accounts.")?;
     }
     Ok(saved)
 }
@@ -189,6 +195,25 @@ mod tests {
             self.0.lock().unwrap().remove(id);
             Ok(())
         }
+    }
+
+    #[test]
+    fn choose_here_both_save_buttons_record_the_answer_even_without_a_previous_choice() {
+        let dir = tmp("choose-here");
+        let vault = Arc::new(Kept::default());
+        for allow in [false, true] {
+            let store = Arc::new(Mutex::new(ProviderStore::default()));
+            let path = dir.join(format!("{allow}.json"));
+            let form = Form {
+                name: "Anthropic".into(), base_url: "https://api.anthropic.com/v1".into(), provider_type: "anthropic".into(),
+                api_key: Some("fake".into()), auth_type: "bearer".into(), ..lan_form("claude-sonnet")
+            };
+            let entry = save_and_share(&store, "", form, Some(allow), Some(vault.clone()), &mut |_| Ok(()), &path).unwrap();
+            assert!(entry.api_key_ref.is_some());
+            let account = added::account_of(&[entry.clone()], &entry.id).unwrap();
+            assert_eq!(consent::load(&path).sharing.get(&account.id), Some(if allow { &consent::Sharing::Share } else { &consent::Sharing::Off }));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

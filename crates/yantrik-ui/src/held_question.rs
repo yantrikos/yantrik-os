@@ -73,7 +73,7 @@ fn needs(active: &str) -> Needs {
     let builtin = active == crate::wire::harness::BUILTIN_ID;
     let store = crate::wire::settings::ProviderStore::load();
     let on_gateway = if builtin {
-        crate::provider_handoff::companion::companion_on_gateway(&home)
+        crate::direct::uses_gateway(&home)
     } else {
         crate::provider_handoff::uses_gateway(&home, active)
     };
@@ -81,7 +81,12 @@ fn needs(active: &str) -> Needs {
         let own_key = builtin && store.primary().is_some_and(|p| p.vault_key_id().is_some());
         return if own_key { Needs::VaultKey } else { Needs::Nothing };
     }
-    let Ok(routed) = crate::gateway::route_for(active, yantrik_gateway::PICKED) else { return Needs::Nothing };
+    let vault = |id: &str| store.entries.iter().any(|e| e.id == id && e.vault_key_id().is_some());
+    if let Some((a, _)) = crate::gateway::requested(active) {
+        if matches!(needs_of(&a.key, vault), Needs::VaultKey) { return Needs::VaultKey; }
+    }
+    let asked = crate::answering::asked_for_fresh(&home, active);
+    let Ok(routed) = crate::gateway::route_for(active, &asked) else { return Needs::Nothing };
     match crate::ai_accounts::accounts().iter().find(|a| a.id == routed.target.account) {
         Some(account) => needs_of(&account.key, |id| store.entries.iter().any(|e| e.id == id && e.vault_key_id().is_some())),
         None => Needs::Nothing,
@@ -91,6 +96,7 @@ fn needs(active: &str) -> Needs {
 /// The question held now.
 struct Held {
     number: u64,
+    press: bool,
     text: String,
     /// The mind the person had chosen when they asked ("" for the default, which may change hands at the very opening).
     chosen: String,
@@ -100,6 +106,7 @@ static HELD: Mutex<Option<Held>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
 /// A hold ended where nobody could say so (a screen lock): the shell's next look says it.
 static UNSAID: AtomicBool = AtomicBool::new(false);
+static CANCELLED_FORWARD: AtomicBool = AtomicBool::new(false);
 
 fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
@@ -123,9 +130,13 @@ pub fn hold(text: &str, chosen: &str, goes: impl FnOnce(Option<&'static str>) + 
 }
 
 fn put(text: &str, chosen: &str, goes: impl FnOnce(Option<&'static str>) + 'static) -> u64 {
+    put_for(text, chosen, false, goes)
+}
+
+pub(crate) fn put_for(text: &str, chosen: &str, press: bool, goes: impl FnOnce(Option<&'static str>) + 'static) -> u64 {
     let number = LAST.fetch_add(1, Ordering::SeqCst) + 1;
     GOES.with(|g| *g.borrow_mut() = Some((number, Box::new(goes))));
-    *held() = Some(Held { number, text: text.to_string(), chosen: chosen.to_string() });
+    *held() = Some(Held { number, press, text: text.to_string(), chosen: chosen.to_string() });
     number
 }
 
@@ -147,27 +158,51 @@ fn when_ready(number: u64) {
 
 /// Question `number` goes out if it is still the one held, and not if the person chose another mind since.
 fn release(number: u64, chosen_now: &str) {
+    finish(number, chosen_now, || None);
+}
+
+pub(crate) fn waiting(number: u64) -> bool {
+    held().as_ref().is_some_and(|h| h.number == number)
+}
+
+/// Take the ticket before doing anything. A stale press cannot write an answer
+/// or take a newer question's continuation.
+pub(crate) fn finish(number: u64, chosen_now: &str, decide: impl FnOnce() -> Option<&'static str>) {
     let Some(question) = held().take_if(|h| h.number == number) else { return };
-    let goes = GOES.with(|g| g.borrow_mut().take()).filter(|(n, _)| *n == number);
+    let goes = GOES.with(|g| g.borrow_mut().take_if(|(n, _)| *n == number));
     if let Some((_, goes)) = goes {
-        goes((question.chosen != chosen_now).then_some(OTHER_MIND));
+        goes(if question.chosen != chosen_now { Some(OTHER_MIND) } else { decide() });
     }
 }
 
 /// End the hold: nothing goes out. Whether a question was held.
 pub fn let_go() -> bool {
-    held().take().is_some()
+    let Some(h) = held().take() else { return false };
+    discard(h.number);
+    true
+}
+
+pub(crate) fn discard(number: u64) {
+    GOES.with(|g| g.borrow_mut().take_if(|(n, _)| *n == number));
 }
 
 /// [`let_go`] from a place that cannot write in the chat: said by [`take_unsaid`].
 pub fn let_go_unsaid() {
-    if let_go() {
-        UNSAID.store(true, Ordering::SeqCst);
+    if let Some(h) = held().take() {
+        discard(h.number);
+        if h.press {
+            CANCELLED_FORWARD.store(true, Ordering::SeqCst);
+        } else {
+            UNSAID.store(true, Ordering::SeqCst);
+        }
     }
 }
 
 /// The sentence owed for a hold that ended behind the screen lock, once.
 pub fn take_unsaid() -> Option<&'static str> {
+    if CANCELLED_FORWARD.swap(false, Ordering::SeqCst) {
+        return Some("Your message was not sent. The screen locked before you answered.");
+    }
     UNSAID.swap(false, Ordering::SeqCst).then_some(NOT_SENT)
 }
 

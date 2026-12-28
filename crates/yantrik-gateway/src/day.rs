@@ -148,7 +148,7 @@ impl Gateway {
     pub(crate) fn model_with_room(&self, grant: &Grant, target: &Target, need: u64, body: &Value, mark: Option<&str>, same_account: bool) -> Option<(String, Target)> {
         // The companion's own calls wait for their account; a call on this computer or network
         // never goes to a less private place; and a model here is the private lane's business.
-        if !same_account && (crate::asked::by_itself(grant, mark) || target.local) {
+        if !same_account && (crate::asked::by_itself(grant, mark) || target.at_home()) {
             return None;
         }
         let lane = self.accounts.private_lane();
@@ -159,7 +159,7 @@ impl Gateway {
             if (r.account == target.account) != same_account || (same_account && r.model == target.model) {
                 continue;
             }
-            if !same_account && (m.local || lane.as_deref() == Some(m.id.as_str()) || self.health.is_down(&r.account)) {
+            if !same_account && (m.at_home() || lane.as_deref() == Some(m.id.as_str()) || self.health.is_down(&r.account)) {
                 continue;
             }
             // An account that just refused a call (its 429's window), or whose minute of requests is
@@ -169,6 +169,10 @@ impl Gateway {
             }
             let Some((other, daily, today)) = self.takes_the_call(grant, &m, &r, need, body, mark) else { continue };
             if same_account {
+                // A free move is never from home to elsewhere, also between two models of one account.
+                if target.at_home() && !other.at_home() {
+                    continue;
+                }
                 return Some((m.id.clone(), other));
             }
             // Never by itself to an account that may cost money or whose day is not known: those

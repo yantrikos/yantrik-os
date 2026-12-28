@@ -39,8 +39,11 @@ pub fn agree_to_share(checked: bool) -> Result<(), String> {
 
 /// The models on this computer or the local network that can keep personal things here.
 pub fn private_lane_choices() -> Vec<CatalogueModel> {
-    let local: Vec<String> = super::accounts().into_iter().filter(|a| a.local).map(|a| a.id).collect();
-    super::catalogue().models().filter(|m| local.contains(&m.account)).cloned().collect()
+    let accounts = super::accounts();
+    let answers = super::forwarded::load(&super::forwarded::path());
+    super::catalogue().models().filter(|m| accounts.iter().any(|a| {
+        a.id == m.account && a.local && !crate::gateway::forwards::listed(a, m, &answers).forwards
+    })).cloned().collect()
 }
 
 /// "Keep personal things on this computer instead": `model` (one of [`private_lane_choices`])

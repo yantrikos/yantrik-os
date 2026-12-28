@@ -492,7 +492,13 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
     let unit = machine.units.get(&manifest.unit).cloned().unwrap_or_default();
     let dir = manifest.dir.as_path();
 
-    let missing_require = manifest.requires.iter().find(|n| !n.met(machine, dir));
+    // The image supplies the Mind. A missing per-user first-attach stamp
+    // does not uninstall it when the person switches to a different mind.
+    let bundled = manifest.id == crate::memory_grants::FIRST_PARTY_MIND && machine.mind_installed;
+    let missing_require = manifest.requires.iter().find(|n| {
+        let supplied = bundled && (n.file == MIND_PROGRAM || n.file == "~/.local/state/yantrik/harnesses/mind/installed");
+        !supplied && !n.met(machine, dir)
+    });
     let missing_setup = manifest.setup.iter().find(|n| !n.met(machine, dir));
 
     // Ordered by what the person has to do next, and attachment first because it is the only
@@ -549,6 +555,7 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
             .filter(|j| j.running && !j.doing.is_empty())
             .map(|j| j.doing.clone())
             .unwrap_or_default(),
+        State::Ready if bundled => "Off. Starts when you choose it".to_owned(),
         State::Ready => {
             if manifest.unit.is_empty() {
                 // Hermes: everything it needs is here, and starting it is its own gateway's
@@ -1580,6 +1587,16 @@ setup:
 
     const MIND: &str = "id: mind\nname: Yantrik Mind\nrequires:\n  - file: /opt/yantrik-mind/bin/yantrik-mind\n    why: the Mind itself\n\
                         install:\n  command: sh {dir}/../lib/install/mind.sh\n";
+
+    #[test]
+    fn choose_here_bundled_mind_is_selectable_after_its_old_install_stamp_disappears() {
+        let fixture = Fixture::new("off-mind");
+        fixture.harness("mind", "id: mind\nname: Yantrik Mind\nunit: yantrik-mind.service\nsystem: true\nrequires:\n  - file: ~/.local/state/yantrik/harnesses/mind/installed\n");
+        let machine = Machine { mind_installed: true, ..fixture.machine() };
+        let stopped = row(&rows(&machine, &[builtin()]), "mind").clone();
+        assert_eq!(stopped.state, State::Ready);
+        assert!(!stopped.need.contains('/') && stopped.need.contains("Starts when you choose it"));
+    }
 
     #[test]
     fn with_no_mind_installed_settings_names_no_mind_that_is_not_there() {

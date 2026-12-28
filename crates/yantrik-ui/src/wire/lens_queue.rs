@@ -197,6 +197,12 @@ pub enum Enter {
     Stop,
 }
 
+/// While the answering mind's model changes: whether this waits for the end of it. What would be sent or queued does; a typed stop, an
+/// answer to an open question and a command (`/…`) do not.
+pub fn waits_for_the_change(entered: &Enter, to_a_mind: bool, text: &str) -> bool {
+    to_a_mind && matches!(entered, Enter::Send | Enter::Queue) && !text.trim_start().starts_with('/')
+}
+
 /// Whether `text` is nothing but a stop: "stop", "stop.", "stop!" or "cancel", in any case. Words
 /// after it ("stop the music") make it an ordinary message.
 pub fn is_bare_stop(text: &str) -> bool {
@@ -229,6 +235,7 @@ pub fn close_questions(agent: &AgentId, why: &str) {
 /// The one message waiting for a mind to finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
+    during_switch: bool,
     pub text: String,
     /// Whose turn ending sends it.
     pub agent: AgentId,
@@ -262,9 +269,10 @@ impl Queue {
             held.mind = mind.to_string();
             held.typed = typed;
             held.bare = false;
+            held.during_switch = crate::picker::choose::changing();
             return true;
         }
-        self.held = Some(Queued { text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, bare: false });
+        self.held = Some(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, bare: false });
         false
     }
 
@@ -293,6 +301,7 @@ impl Queue {
     /// The message to send now that its mind is no longer `working`, taken out so it is sent once.
     /// One whose conversation was emptied since (New chat) is let go, unsent.
     pub fn due(&mut self, working: impl Fn(&AgentId) -> bool, transcript: u64) -> Option<Queued> {
+        if !crate::picker::choose::settled() { return None; }
         if self.held.as_ref().is_some_and(|h| h.transcript != transcript) {
             self.held = None;
         }
@@ -300,6 +309,10 @@ impl Queue {
             return self.held.take();
         }
         None
+    }
+
+    pub(crate) fn after_failed_switch(&mut self) -> Option<Queued> {
+        self.held.take_if(|h| h.during_switch)
     }
 
     pub fn held(&self) -> Option<&Queued> {
@@ -414,6 +427,15 @@ pub fn pending() -> bool {
 pub fn cancel(ui: &App) {
     let held = QUEUE.with(|q| q.borrow_mut().cancel());
     withdraw(ui, held);
+}
+
+/// A failed switch must not release the new message to the old provider.
+pub(crate) fn switch_failed(ui: &App) {
+    let Some(held) = QUEUE.with(|q| q.borrow_mut().after_failed_switch()) else { return };
+    if held.typed && held.transcript == crate::streaming::transcript() {
+        crate::forward_question::restore_draft(ui, &held.text);
+    }
+    withdraw(ui, Some(held));
 }
 
 /// The Stop of `agent`: the message queued for it is taken back and never sent. Whether there was

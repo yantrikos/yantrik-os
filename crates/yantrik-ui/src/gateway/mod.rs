@@ -11,6 +11,7 @@
 pub(crate) mod accounts;
 pub(crate) mod auto;
 pub(crate) mod card;
+pub(crate) mod forwards;
 mod windows;
 
 pub(crate) use accounts::{room_of, sharing};
@@ -160,6 +161,23 @@ pub(crate) fn route_for(harness: &str, asked: &str) -> Result<yantrik_gateway::s
     yantrik_gateway::server::route_call(&accounts, &grant, asked, |_| {})
 }
 
+#[cfg(test)]
+pub(crate) fn accounts_without_keys() -> Arc<dyn yantrik_gateway::Accounts> {
+    Arc::new(accounts::ShellAccounts { keys: accounts::Keys::NotRead })
+}
+
+/// Read the intended account *before* private routing substitutes the lane or refuses.
+pub(crate) fn requested(harness: &str) -> Option<(crate::ai_accounts::account::Account, String)> {
+    let asked = crate::answering::asked_for_fresh(&crate::wire::harness_provider::home_dir(), harness);
+    let accounts = accounts::ShellAccounts { keys: accounts::Keys::NotRead };
+    let grant = yantrik_gateway::Grant { harness: harness.to_owned(), private_context: true };
+    let mut original = None;
+    let _ = yantrik_gateway::server::route_call(&accounts, &grant, &asked, |route| {
+        original = crate::ai_accounts::accounts().into_iter().find(|a| a.id == route.account).map(|a| (a, route.model.clone()));
+    });
+    original
+}
+
 /// What a companion call of its own typically takes of a minute's allowance (26 Nov: about 6,300).
 const OWN_CALL_TOKENS: u64 = 6_300;
 
@@ -225,6 +243,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
         let _ = std::thread::Builder::new().name("resume-paused".into()).spawn(yantrik_ml::asked::turn_closed);
     });
     // The companion given Yantrik models goes back onto them at every start.
+    crate::wire::harness_provider::protect_assignments();
     crate::provider_handoff::start_companion(&home(), bridge.clone());
     // Pi's model and compaction files follow this build's numbers (an update does not rewrite them): at
     // a start with the accounts readable, and again whenever they are read (the shell starts locked,

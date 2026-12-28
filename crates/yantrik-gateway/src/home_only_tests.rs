@@ -35,6 +35,28 @@ impl Accounts for Home {
         self.inner.models()
     }
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal> {
+        let mut t = self.target_plain(account, model)?;
+        t.forwards = self.moved.load(std::sync::atomic::Ordering::SeqCst) || account == self.proxy || crate::asked::forwards_by_name(&t.model);
+        // What the shell does: a forwarding model of an account at home that was not asked about is
+        // decided by its answer; these tests are about where a home-only call goes, so it was shared with.
+        if t.local && t.forwards {
+            t.sharing = Sharing::Share;
+        }
+        Ok(t)
+    }
+    fn private_mode(&self) -> bool {
+        false
+    }
+    fn private_lane(&self) -> Option<String> {
+        self.lane.map(str::to_string)
+    }
+    fn fall_to_lane(&self) -> bool {
+        self.fall
+    }
+}
+
+impl Home {
+    fn target_plain(&self, account: &str, model: &str) -> Result<Target, Refusal> {
         if account == "typedhome" {
             // A local server with the chat-template switch, as `typed` is a hosted one.
             let mut t = self.inner.target("typed", model)?;
@@ -48,18 +70,6 @@ impl Accounts for Home {
             return Ok(t);
         }
         self.inner.target(account, model)
-    }
-    fn forwards_elsewhere(&self, target: &Target) -> bool {
-        self.moved.load(std::sync::atomic::Ordering::SeqCst) || target.account == self.proxy || crate::asked::forwards_by_name(&target.model)
-    }
-    fn private_mode(&self) -> bool {
-        false
-    }
-    fn private_lane(&self) -> Option<String> {
-        self.lane.map(str::to_string)
-    }
-    fn fall_to_lane(&self) -> bool {
-        self.fall
     }
 }
 
@@ -246,12 +256,13 @@ fn resent(model: &str, extra: Value, steps: Vec<(u16, String, Option<u64>)>, hom
     (status, text, sent)
 }
 
-/// The path is reached (a second send is made when the call is not home only), and when it is, the second
-/// send is not made: the call is refused as not at home.
+/// The path is reached (the call is routed again before a second send), and the second send is not made: a
+/// call that is not home only is refused as a changed route, a home only one as not at home.
 fn only_the_first_send(model: &str, extra: Value, steps: Vec<(u16, String, Option<u64>)>) {
     let (status, body, sent) = resent(model, extra.clone(), steps.clone(), false);
-    assert_eq!(status, 200, "without the header: {body}");
-    assert!(sent.len() >= 2, "the path is not reached by this script: {} sends", sent.len());
+    // A change of `forwards` is a changed route (#1938): the path is reached, and the second send is not made.
+    assert_eq!((status, body.contains("route_changed")), (503, true), "without the header: {body}");
+    assert_eq!(sent.len(), 1, "the path is not reached by this script: {} sends", sent.len());
     let (status, body, sent) = resent(model, extra, steps, true);
     refused_as_not_at_home(status, &body);
     assert_eq!(sent.len(), 1, "something more was sent after the first send: {sent:?}");

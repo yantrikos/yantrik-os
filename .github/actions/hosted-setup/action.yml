@@ -11,12 +11,13 @@ runs:
     # The same swap the ISO build has (iso.yml, #606): rustc holds ~14 GB compiling the
     # generated UI crate and a hosted runner has 16 GB. The test job was killed four times on
     # 4 October (exit 143, "the runner has received a shutdown signal", no test failure) as the
-    # shell's UI grew. Swap on the runner's scratch disk lets the peak spill instead.
+    # shell's UI grew. Swap on the runner's scratch disk lets the peak spill instead. 12 GB of it were
+    # full for 48 minutes on 28 December (#2115), and the job was ended again; 28 GB since.
     - name: Swap for the generated UI crate
       shell: bash
       run: |
         sudo swapoff -a || true
-        sudo fallocate -l 12G /mnt/yantrik-swap
+        sudo fallocate -l 28G /mnt/yantrik-swap
         sudo chmod 600 /mnt/yantrik-swap
         sudo mkswap /mnt/yantrik-swap > /dev/null
         sudo swapon /mnt/yantrik-swap

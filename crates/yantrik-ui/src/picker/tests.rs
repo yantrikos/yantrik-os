@@ -37,8 +37,10 @@ pub(super) fn fixture() -> (Catalogue, Vec<crate::ai_accounts::account::Account>
         ProviderStoreEntry {
             id: "a2".into(),
             name: "Home".into(),
-            provider_type: "ollama".into(),
-            base_url: "http://127.0.0.1:11434".into(),
+            // This fixture offers only a compatible list. A private Ollama
+            // model also needs a native answer (tested below).
+            provider_type: "vllm".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
             api_key: None,
             api_key_ref: None,
             unmigrated_key: None,
@@ -50,7 +52,7 @@ pub(super) fn fixture() -> (Catalogue, Vec<crate::ai_accounts::account::Account>
     ];
     let kept: BTreeSet<String> = ["groq".to_string()].into_iter().collect();
     let list = accounts(&saved, FREE_TIERS, &kept, &BTreeSet::new());
-    let listed = |ids: &[&str]| ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0 }).collect::<Vec<_>>();
+    let listed = |ids: &[&str]| ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false, native: false }).collect::<Vec<_>>();
     let catalogue = Catalogue {
         accounts: vec![
             build(&list[0], FREE_TIERS, Some(Ok(listed(&["o4-mini", "gpt-4o"])))),
@@ -95,34 +97,49 @@ fn the_model_menu_groups_by_account_lists_recent_first_and_searches() {
 }
 
 #[test]
+fn origin_review_an_ollama_alias_only_becomes_private_after_its_native_listing() {
+    let _home = crate::test_home::Home::new("picker_origin");
+    let (mut catalogue, mut accounts) = fixture();
+    let home = accounts.iter_mut().find(|a| a.id == "home").unwrap();
+    home.provider_type = "ollama".into();
+    home.base_url = "http://127.0.0.1:11434".into();
+    let home = home.clone();
+    for (body, private) in [(r#"{"data":[{"id":"qwen3:8b"}]}"#, false), (r#"{"models":[{"name":"qwen3:8b"}]}"#, true)] {
+        catalogue.accounts[1] = build(&home, &[], Some(crate::wire::provider_models::parse_models(body)));
+        crate::ai_accounts::set_listing_for_test(accounts.clone(), catalogue.clone());
+        let rows = model_rows(&mind("mind", true, true), &catalogue, &accounts, &Consent::default(), true, "", &[], "");
+        assert_eq!(!rows.iter().find(|r| r.id == "home/qwen3:8b").unwrap().disabled, private);
+    }
+    crate::ai_accounts::set_listing_for_test(vec![], Default::default());
+}
+
+#[test]
 fn models_a_mind_cannot_use_are_disabled_with_the_reason() {
     let (catalogue, accounts) = fixture();
     let the_mind = mind("mind", true, true);
     let rows = model_rows(&the_mind, &catalogue, &accounts, &Consent::default(), false, "", &[], "");
     let o4 = rows.iter().find(|r| r.id == "openai/o4-mini").unwrap();
-    assert!(o4.disabled && o4.reason == "Set up a private lane, or allow sharing with OpenAI in AI accounts.", "{}", o4.reason);
+    assert!(!o4.disabled && o4.fix.is_empty());
     let home = rows.iter().find(|r| r.id == "home/qwen3:8b").unwrap();
     assert!(!home.disabled, "a model on this network takes private context");
     let groq = rows.iter().find(|r| r.id.starts_with("free-groq/")).unwrap();
-    assert!(groq.disabled && groq.reason.contains("allow sharing with Groq"), "{}", groq.reason);
-    // Shared, or kept on this computer through the private lane: usable either way.
+    assert!(!groq.disabled && groq.reason.is_empty());
+    // Shared works at once. A private route must have a destination first.
     use crate::ai_accounts::consent::Sharing;
     let allowed = Consent { sharing: [("openai".to_string(), Sharing::Share), ("free-groq".to_string(), Sharing::Lane)].into_iter().collect(), ..Consent::default() };
     let rows = model_rows(&the_mind, &catalogue, &accounts, &allowed, false, "", &[], "");
     assert!(!rows.iter().find(|r| r.id == "openai/o4-mini").unwrap().disabled);
-    assert!(!rows.iter().find(|r| r.id.starts_with("free-groq/")).unwrap().disabled);
+    assert!(rows.iter().find(|r| r.id.starts_with("free-groq/")).unwrap().disabled);
     let kilo = rows.iter().find(|r| r.id.starts_with("free-kilo/")).unwrap();
-    assert!(kilo.disabled, "no choice made and no default: Off");
+    assert!(kilo.disabled, "a tier that trains on prompts cannot be given private context");
     let shared_by_default = Consent { default: Some(Sharing::Share), ..Consent::default() };
     let rows = model_rows(&the_mind, &catalogue, &accounts, &shared_by_default, false, "", &[], "");
-    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| !r.disabled), "agreed at onboarding: every account is usable");
+    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| r.disabled == r.id.starts_with("free-kilo/")), "sharing never overrides a training restriction");
     // Private mode: only what is on this network.
     let rows = model_rows(&mind("pi", true, false), &catalogue, &accounts, &allowed, true, "", &[], "");
     assert!(rows.iter().find(|r| r.id == "openai/o4-mini").unwrap().reason.starts_with("Private mode"));
-    // Its own models: every model says how to change that.
     let rows = model_rows(&mind("hermes", false, true), &catalogue, &accounts, &allowed, false, "", &[], "");
-    assert!(rows[0].kind == "note" && rows[0].name.contains("uses its own models"));
-    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| r.disabled && r.reason.contains("Use Yantrik models")));
+    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| r.disabled == (r.id.starts_with("free-kilo/") || r.id.starts_with("free-groq/"))));
     assert_eq!(caps_words(&catalogue.find("openai/o4-mini").unwrap().caps), "thinks · 200K context");
 }
 
@@ -138,7 +155,7 @@ fn pressing_a_disabled_row_opens_the_screen_its_typed_fix_names() {
     let (catalogue, accounts) = fixture();
     let rows = model_rows(&mind("mind", true, true), &catalogue, &accounts, &Consent::default(), false, "", &[], "");
     assert!(rows.iter().filter(|r| r.disabled).all(|r| section_for_fix(r.fix) == Some(AI_SECTION)), "fresh install: every greyed row leads to AI accounts");
-    let rows = model_rows(&mind("hermes", false, true), &catalogue, &accounts, &Consent::default(), false, "", &[], "");
+    let rows = model_rows(&mind("unsupported", false, true), &catalogue, &accounts, &Consent::default(), false, "", &[], "");
     assert!(rows.iter().filter(|r| r.disabled).all(|r| section_for_fix(r.fix) == Some(HARNESSES_SECTION)), "its own models: every greyed row leads to Minds");
     let rows = model_rows(&mind("pi", true, false), &catalogue, &accounts, &Consent::default(), true, "", &[], "");
     assert!(rows.iter().filter(|r| r.disabled).all(|r| r.fix.is_empty()), "Private mode presses nowhere");
@@ -146,7 +163,7 @@ fn pressing_a_disabled_row_opens_the_screen_its_typed_fix_names() {
     let lane = Consent { lane: Some("home/qwen3:8b".into()), ..Consent::default() };
     let rows = model_rows(&mind("mind", true, true), &catalogue, &accounts, &lane, false, "", &[], "");
     let o4 = rows.iter().find(|r| r.id == "openai/o4-mini").unwrap();
-    assert!(o4.disabled && !o4.reason.contains("Set up a private lane") && o4.reason.contains("Allow sharing with OpenAI"), "{}", o4.reason);
+    assert!(!o4.disabled && o4.reason.is_empty());
 }
 
 #[test]
@@ -316,7 +333,9 @@ fn the_built_in_companion_says_what_it_runs_on_never_its_own_models() {
     assert_eq!(companion.runs_on_words(), line);
     let (catalogue, accounts) = fixture();
     let notes = model_rows(&companion, &catalogue, &accounts, &Consent::default(), false, "", &[], "");
-    assert!(notes[0].name.contains(&line) && !notes[0].name.contains("its own models"), "{}", notes[0].name);
+    assert_eq!(super::decision::current(&companion), line);
+    assert!(notes.iter().all(|r| !r.name.contains("its own models")));
+    assert!(!notes.iter().find(|r| r.id == "openai/o4-mini").unwrap().disabled);
 
     let input = Input { now: 1_000, on_gateway: false, builtin_runs_on: Some(line.clone()), ..Input::default() };
     let s = judge(&input);
@@ -405,7 +424,7 @@ fn an_installed_stopped_mind_says_it_starts_when_chosen_and_is_selectable() {
     m.state = State::Ready.key().into();
     let rows = mind_rows(&[mind("hermes", false, true), m], |_| false);
     assert!(rows[0].current && rows[0].id == "hermes");
-    assert_eq!(rows[1].words, "starts when you choose it");
+    assert_eq!(rows[1].words, "Off. Starts when you choose it");
     assert!(rows[1].selectable);
     assert!(super::picker_choice_goes_to_choose("mind", false, State::Ready.key()));
 }

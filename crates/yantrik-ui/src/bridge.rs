@@ -1044,6 +1044,11 @@ impl CompanionBridge {
     /// Reload the LLM backend with a new provider config.
     /// Called when user adds/edits a provider in settings.
     pub fn reload_llm(&self, provider_type: String, base_url: String, api_key: Option<String>, model: String) {
+        crate::direct::observe(&provider_type, &base_url, &model);
+        if !crate::direct::allowed(&provider_type, &base_url, &model) {
+            self.stop_llm();
+            return;
+        }
         // Mark online optimistically so UI shows correct status while reload happens
         self.online.store(true, Ordering::Relaxed);
         crate::provider_handoff::companion::note_running_on(&provider_type);
@@ -1864,6 +1869,8 @@ fn worker_loop(
                     // the machine's file, with its comments and its own default, and a re-serialised
                     // copy silently replaced both (#524). A provider chosen in Settings lives in
                     // providers.yaml and is applied from there at every start (wire::settings).
+                    companion.config.llm.forwards = provider_type != crate::provider_handoff::GATEWAY_ID
+                        && crate::direct::destination().is_some();
                     companion.config.llm.backend = "api".into();
                     companion.config.llm.api_base_url = Some(base_url);
                     companion.config.llm.api_model = Some(model);
@@ -3261,7 +3268,7 @@ fn default_embedder() -> Result<CandleEmbedder, String> {
 ///
 /// The OS does not ship models -- a harness brings its own -- so "the embedder is not here"
 /// is a normal state on a fresh machine, not a fault. It has to degrade and say so.
-fn build_companion(config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwitch) -> Result<CompanionService, String> {
+fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwitch) -> Result<CompanionService, String> {
     // Load embedder
     // Identity travels with the embedder so yantrikdb can distinguish a
     // same-model reattach from a different-model-same-dim swap, which would
@@ -3293,6 +3300,14 @@ fn build_companion(config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwitch) 
 
     // Load LLM — select backend based on config
     let cut = yantrik_ml::new_cut_flag();
+    let mut blocked = false;
+    config.llm.tool_model_check = Some(crate::direct::check_tool);
+    if config.llm.is_api_backend() {
+        if let (Some(url), Some(model)) = (config.llm.resolve_api_base_url(), config.llm.api_model.as_deref()) {
+            config.llm.forwards = crate::direct::observe(&config.llm.backend, &url, model);
+            blocked = !crate::direct::allowed(&config.llm.backend, &url, model);
+        }
+    }
     let primary_llm: std::sync::Arc<dyn LLMBackend> = if config.llm.is_claude_cli_backend() {
         // Claude Code CLI backend — uses `claude -p` for inference
         let model = config.llm.api_model.clone();
@@ -3306,7 +3321,7 @@ fn build_companion(config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwitch) 
         #[cfg(not(feature = "claude-cli"))]
         { panic!("claude-cli feature not enabled at compile time") }
     } else if config.llm.is_api_backend()
-        && (yantrik_ml::not_set_up::chosen(config.llm.api_model.as_deref()).is_none()
+        && (blocked || yantrik_ml::not_set_up::chosen(config.llm.api_model.as_deref()).is_none()
             || config.llm.resolve_api_base_url().is_none_or(|u| u.trim().is_empty()))
     {
         // No model chosen (the shipped config names none, and a name nothing serves would be a
@@ -3371,10 +3386,12 @@ fn build_companion(config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwitch) 
 
     // Wrap with fallback if configured
     // A fallback with no model or address chosen is none: never a name nothing serves.
+    let fallback_cut = cut.child();
     let fallback = config.llm.fallback.as_ref().filter(|f| {
         f.backend == "llamacpp"
             || (yantrik_ml::not_set_up::chosen(f.api_model.as_deref()).is_some()
-                && f.api_base_url.as_deref().is_some_and(|u| !u.trim().is_empty()))
+                && f.api_base_url.as_deref().is_some_and(|u| !u.trim().is_empty()
+                    && crate::direct::backup(&f.backend, u, f.api_model.as_deref().unwrap_or_default(), &fallback_cut)))
     });
     let llm: std::sync::Arc<dyn LLMBackend> = if primary_llm.backend_name() == yantrik_ml::not_set_up::BACKEND {
         primary_llm
@@ -3401,7 +3418,7 @@ fn build_companion(config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwitch) 
                 }
             }
         };
-        std::sync::Arc::new(FallbackLLM::new(primary_llm, Some(fallback_cfg)).with_cut(cut.clone()))
+        std::sync::Arc::new(FallbackLLM::new(primary_llm, Some(fallback_cfg)).with_cut(fallback_cut))
     } else {
         primary_llm
     };

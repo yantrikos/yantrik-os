@@ -241,6 +241,8 @@ fn poll_for_requests(ui: &App, ctx: &AppContext) {
         if let Some((reason, first_time)) = yantrik_companion::tools::vault::take_unlock_request() {
             vault_unlock::raise(reason, first_time);
         }
+        crate::forward_question::poll(&ui);
+        if crate::picker::choose::locked() { crate::picker::choose::poll(&ui); }
         if let Some(line) = crate::held_question::take_unsaid() {
             crate::streaming::say(&ui_weak, None, "desktop", line);
         }

@@ -220,6 +220,9 @@ def prove_answer(harness: str, run: Callable[..., subprocess.CompletedProcess] =
     if "error" in answer:
         # Refused because the person's picked account is not shared with: the press that fixes it
         # is in AI accounts, not the harness's wiring.
+        if answer.get("code") == "not_asked_yet":
+            return row("answer", ANSWER, False, "not_asked_yet",
+                       "Yantrik asks you first. Send a message from this desktop.", SHARING_FIX)
         refused = answer.get("code") == "private_context_not_shared"
         return row("answer", ANSWER, False, "failed", "not connected: %s" % one_line(answer["error"]),
                    SHARING_FIX if refused else fix)

@@ -123,10 +123,14 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
         let cpath = crate::ai_accounts::consent::path();
         let allowed = if consent_fresh { crate::ai_accounts::consent::load(&cpath) } else { crate::ai_accounts::consent::load_shown(&cpath) };
         let private = crate::private_mode::is_on();
+        let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
         let mut skipped = false;
         let found = catalogue.models().find(|m| {
             accounts.iter().any(|a| {
-                let usable = a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off && (a.local || !private);
+                if a.id != m.account { return false; }
+                let j = crate::gateway::forwards::listed(a, m, &answers);
+                let usable = (j.unasked || j.sharing.unwrap_or_else(|| crate::gateway::sharing(a, &allowed)) != crate::ai_accounts::consent::Sharing::Off)
+                    && (!private || (a.local && !j.forwards));
                 let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
                 skipped |= usable && !fits;
                 usable && fits
@@ -196,6 +200,7 @@ fn install_offer(harness: &str) -> Result<provider_handoff::Offer, String> {
 /// then would know no room: it is skipped and says so, and runs again when the accounts are read
 /// (`ai_accounts::on_change`). One `info` line says what was decided each time.
 pub(crate) fn pick_changed() {
+    protect_assignments();
     let rooms = catalogue_rooms();
     let no_room = rooms.values().filter(|r| r.per_request().is_none()).count();
     let readable = !crate::ai_accounts::accounts().is_empty() && !rooms.is_empty();
@@ -341,11 +346,77 @@ pub(crate) fn undo_wired(harness: &str) {
     }
 }
 
+fn assigned_account(old: &provider_handoff::Marker) -> Option<crate::ai_accounts::account::Account> {
+    let store = ProviderStore::load();
+    let p = store.entries.iter().find(|p| p.id == old.provider_id)?;
+    crate::gateway::forwards::saved(p, &store.entries)
+}
+
+pub(crate) fn assigned_destination(mind: &str) -> Option<crate::gateway::forwards::Destination> {
+    if mind != "deepseek" { return None; }
+    let old = provider_handoff::marker(&home(), mind).filter(|m| m.provider_id != provider_handoff::GATEWAY_ID)?;
+    crate::gateway::forwards::Destination::new(&assigned_account(&old)?, &old.model)
+}
+
+/// DeepSeek is the only adapter taking a saved provider. Use the model actually
+/// written to its file, which may predate a change of model in Settings.
+pub(crate) fn protect_assignments() {
+    use crate::provider_handoff as hand;
+    let home = home();
+    let id = "deepseek";
+    let Some(old) = hand::marker(&home, id).filter(|m| m.provider_id != hand::GATEWAY_ID) else { return };
+    if let Some(account) = assigned_account(&old) {
+        use crate::ai_accounts::forwarded;
+        let verdict = crate::gateway::forwards::judge(&account, &old.model, &forwarded::load(&forwarded::path()));
+        let declined = !verdict.unasked && matches!(verdict.sharing, Some(yantrik_gateway::Sharing::Off | yantrik_gateway::Sharing::Lane));
+        if !verdict.forwards || (verdict.unknown && !declined) { return; }
+    }
+    // No active pick is needed to remove a direct address. The gateway will
+    // refuse a missing pick or ask for consent when a person sends a message.
+    let move_now = || -> Result<bool, String> {
+        let offer = hand::Offer {
+            token: hand::Token(yantrik_gateway::tokens::mint()?),
+            model: yantrik_gateway::PICKED.into(),
+            models: Vec::new(),
+            rooms: Default::default(),
+        };
+        let adapter = hand::adapter_for(id).ok_or("Missing DeepSeek adapter")?;
+        hand::move_if_current(&home, &old, &adapter.plan_gateway(&home, &offer)?)
+    };
+    let summary = match move_now() {
+        Ok(false) => return,
+        Ok(true) => "DeepSeek now uses Yantrik models to protect your private information.",
+        Err(e) => {
+            tracing::warn!(error = %e, "could not move the earlier DeepSeek assignment");
+            "DeepSeek could not switch to Yantrik models. Check its provider before using it."
+        }
+    };
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+        if let Some(ui) = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade())) {
+            let mut toast = not_wired_toast("DeepSeek", "");
+            toast.id = "local:forwarded:deepseek".into();
+            toast.summary = summary.into();
+            toast.body = "Review sharing in Settings under AI accounts.".into();
+            crate::wire::toast::push(&ui, toast, 1);
+        }
+    });
+}
+
 /// The plan for pointing `harness` at the local model gateway, with a token minted for it now.
 fn plan_gateway(harness: &str) -> Result<Plan, String> {
+    let model = starting_model_chosen(harness).map_err(|u| u.words(harness))?.model().to_string();
+    gateway_with(harness, model)
+}
+
+/// Plan against the model on the card, before either sharing or the pick changes.
+pub(crate) fn plan_pick(harness: &str, model: &str) -> Result<Plan, String> {
+    if !offered(harness) { return Err("This mind is unavailable or busy.".into()); }
+    gateway_with(harness, model.to_owned())
+}
+
+fn gateway_with(harness: &str, model: String) -> Result<Plan, String> {
     let adapter = provider_handoff::adapter_for(harness)
         .ok_or_else(|| format!("{harness} cannot be pointed at Yantrik models from here yet — it keeps its own settings"))?;
-    let model = starting_model_chosen(harness).map_err(|u| u.words(harness))?.model().to_string();
     let offer = provider_handoff::Offer {
         token: provider_handoff::Token(yantrik_gateway::tokens::mint()?),
         model,
@@ -381,6 +452,10 @@ pub(crate) fn plan(harness: &str, provider: &str) -> Result<Plan, String> {
             }
         }
     };
+    // A direct config would bypass the per-model question and survive a later withdrawal.
+    if crate::gateway::forwards::entry_forwards(chosen, &store.entries) {
+        return plan_gateway(harness);
+    }
     // The adapter reads the key from the entry it is given, so it is given a copy that holds it.
     // A shut vault is a refusal here: nothing is written with an empty key.
     let with_key = chosen.with_resolved_key().map_err(|why| why.to_use(&chosen.name))?;
