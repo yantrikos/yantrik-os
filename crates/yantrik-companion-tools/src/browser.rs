@@ -19,7 +19,15 @@ use super::browser_side::{self, CDP_HOST};
 mod duckduckgo;
 mod engines;
 mod headless;
+mod hits;
+mod lookalike;
+mod page_text;
 mod search;
+mod words;
+pub use hits::{Found, Hit};
+pub use page_text::PageText;
+pub use search::search;
+pub use words::{Place, Words};
 use duckduckgo::{duckduckgo_html_search, encode_query};
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
 
@@ -1258,9 +1266,6 @@ impl Tool for WebSearchTool {
         let query = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
         if query.is_empty() {
             return "Error: query is required".to_string();
-        }
-        if query.len() > 500 {
-            return "Error: query too long (max 500 chars)".to_string();
         }
 
         search::web_search(query)

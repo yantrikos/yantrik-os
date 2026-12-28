@@ -154,7 +154,7 @@ fn only(options: &Options) -> &'static str {
 /// `example.com`, the one that connects reads `127.0.0.1`. Whatever passes should still be handed on as
 /// [`parse`] wrote it back, never as it came.
 pub fn ambiguity(location: &str) -> Option<String> {
-    let odd = |c: char| c == '\\' || c.is_control() || c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
+    let odd = |c: char| c == '\\' || c.is_whitespace() || yantrik_invisible::is_hidden(c);
     // Not `%5c`: before the host it can only be part of a user name, which is refused, and after it a search for a Windows path has it.
     location
         .trim_matches([' ', '\t', '\r', '\n']) // as the parser does; nothing else that is white or hidden
@@ -176,18 +176,26 @@ fn shown(url: &url::Url) -> String {
 }
 
 /// Whether an address names a place that is not the internet outright, before anything is queued:
-/// the literals (`127.0.0.1`, `[::1]`, `localhost`) need no lookup. A name that merely resolves to
-/// one is refused when a fetch connects.
+/// the literals (`127.0.0.1`, `[::1]`, `localhost`) and the names that are only ever a local network's
+/// (a name with no dot, `*.local`, `*.lan`, `*.internal`, `*.home.arpa`) need no lookup. A name that
+/// merely resolves to a private address is refused when a fetch connects.
 pub fn literal_refusal(location: &str, options: &Options) -> Option<String> {
     let parsed = url::Url::parse(location).ok()?;
     let port = parsed.port_or_known_default().unwrap_or(80);
     let ip = match parsed.host()? {
         url::Host::Ipv4(ip) => ip.into(),
         url::Host::Ipv6(ip) => ip.into(),
-        url::Host::Domain(name) if name.eq_ignore_ascii_case("localhost") => std::net::Ipv4Addr::LOCALHOST.into(),
+        url::Host::Domain(name) if is_local_name(name) => return Some(format!("{REFUSED}: {name}")),
         url::Host::Domain(_) => return None,
     };
     (!permitted(&SocketAddr::new(ip, port), options.also_allow)).then(|| format!("{REFUSED}: {ip}"))
+}
+
+/// Whether a host name can only be on this machine or a local network. The dot at the end of a name
+/// (`localhost.`) makes no difference.
+fn is_local_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    !name.contains('.') || name == "localhost" || ["local", "lan", "internal", "home.arpa", "localhost"].iter().any(|tld| name.ends_with(&format!(".{tld}")))
 }
 
 /// Send the request for `location` and hand back the response that is not a redirect, from byte
@@ -378,6 +386,8 @@ pub struct Body {
     pub bytes: Vec<u8>,
     pub content_type: String,
     pub cut: bool,
+    /// The address it came from, after the redirects.
+    pub address: String,
 }
 
 /// The body at `location`, at most `most_bytes`, of one of the `allowed` media types (any, if the
@@ -403,6 +413,7 @@ fn body_through(
         return Err(format!("server said HTTP {}", response.status()));
     }
     let content_type = response.header("content-type").unwrap_or_default().to_string();
+    let address = response.get_url().to_string();
     let media = text::media_type(&content_type);
     if !allowed.is_empty() && !allowed.contains(&media.as_str()) {
         return Err(match media.as_str() {
@@ -414,7 +425,7 @@ fn body_through(
     if more && !PAGE_TYPES.contains(&media.as_str()) {
         return Err(format!("the page: {}", larger_than(most_bytes)));
     }
-    Ok(Body { bytes, content_type, cut: more })
+    Ok(Body { bytes, content_type, cut: more, address })
 }
 
 /// A page as text, and whether it goes on past what was read.
@@ -422,6 +433,8 @@ fn body_through(
 pub struct Page {
     pub text: String,
     pub cut: bool,
+    /// The address it came from, after the redirects.
+    pub address: String,
 }
 
 /// The page at `location`: its text (HTML or plain), the first [`PAGE_MOST_BYTES`] of it, in
@@ -433,7 +446,7 @@ pub fn page(location: &str, redirects: usize) -> Result<Page, String> {
 /// [`page`] with the limits given.
 pub fn page_with(location: &str, options: &Options, most_bytes: u64) -> Result<Page, String> {
     let got = body(location, options, most_bytes, &PAGE_TYPES)?;
-    Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut })
+    Ok(Page { text: decode(&got.bytes, &got.content_type, got.cut), cut: got.cut, address: got.address })
 }
 
 /// Fetch `location` into the file `to`: at most `most_bytes`, whatever its type, through the same

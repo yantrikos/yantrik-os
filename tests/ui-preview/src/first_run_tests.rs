@@ -1,9 +1,9 @@
 //! The first run (design/experience-final-2026-10-10.md, "First run, minute by minute"), drawn
 //! from the production FirstRunScreen and the production chat, and driven with real key events:
 //!
-//! - Welcome: on the wallpaper, centred, with what Yantrik is for; focus starts on Make text bigger; Space makes the text bigger live (1.25, 1.5,
+//! - Welcome: on the wallpaper, centred, with what Yantrik is for; focus starts on Get started; Tab then Space makes the text bigger live (1.25, 1.5,
 //!   then back to normal); Tab reaches Read this to me, whose Enter speaks the screen's words;
-//!   Tab reaches Get started, whose Enter goes to "Who should do the thinking?".
+//!   Enter on Get started goes to "Who should do the thinking?".
 //!   A first boot the installer did not set up asks the person's name: one field, Enter goes on.
 //!   Escape is Back on every screen, never closing the first run.
 //! - Who thinks: what works without an account leads (found on the network, this computer, the
@@ -15,7 +15,7 @@
 //!   again; "Show every provider" opens the full list; Advanced needs only the address, and
 //!   Enter on it lists its models.
 //! - What your minds share: the sentence names the provider and is pre-checked; Space unchecks
-//!   it and the screen says what that means; choosing "For your other Minds, use your private model instead"
+//!   it and the screen says what that means; choosing "Use my private model instead"
 //!   shows the sentence unchecked.
 //! - Getting ready and Your minds: the companion's three rows, every one a check that runs, in
 //!   every state; Hermes's own install is said and read out.
@@ -190,8 +190,14 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     // 1. Welcome: on the wallpaper, centred, what Yantrik is for and what the next minutes do.
     render(w, width, height, &still("1-welcome"))?;
+    enter();
+    assert_eq!(ui.get_step(), 2, "Enter starts setup on the welcome screen");
+    assert_eq!(ui.get_scale_now(), 1.0);
+    key(w, slint::platform::Key::Escape.into());
+    assert_eq!(ui.get_step(), 1);
+    tab();
     space();
-    assert_eq!(ui.get_scale_now(), 1.25, "Make text bigger has focus first and applies live");
+    assert_eq!(ui.get_scale_now(), 1.25, "Tab reaches Make text bigger and it applies live");
     render(w, width, height, &still("1-welcome-bigger"))?;
     space();
     assert_eq!(ui.get_scale_now(), 1.5);
@@ -212,9 +218,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     assert_eq!(ui.get_named(), "Asha");
     key(w, slint::platform::Key::Escape.into());
     assert_eq!(ui.get_step(), 1, "Escape is Back, never closing the first run");
-    tab();
-    tab();
-    tab();
     enter();
     assert_eq!(ui.get_step(), 2, "Get started, by keyboard");
 
@@ -230,7 +233,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     render(w, width, height, &still("2-connect"))?;
     enter();
     assert_eq!(ui.get_submitted(), "groq:gsk_test", "the key field had focus and Enter connects");
-    // The account lists its models and the person chooses one: nothing is chosen for them.
+    // The recommendation is visible immediately. No pick is made until a press.
     let model = |id: &str, name: &str| FirstRunModel { id: id.into(), name: name.into() };
     ui.set_models(ModelRc::new(VecModel::from(vec![
         model("openai/gpt-oss-120b", "openai/gpt-oss-120b"),
@@ -238,12 +241,25 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         model("openai/gpt-oss-20b", "openai/gpt-oss-20b"),
     ])));
     ui.set_connect_status("choose-model".into());
-    ui.set_connect_words("It lists 3 models. Choose one.".into());
+    ui.set_chosen_model("openai/gpt-oss-120b".into());
+    ui.set_connect_words("Recommended for conversation and desktop tools.".into());
     render(w, width, height, &still("2-choose-model"))?;
-    assert_eq!(ui.get_chosen_model(), "", "no model is pre-selected");
+    assert_eq!(ui.get_picked(), "", "a suggestion does not start a proof or save the account");
+    assert_eq!(ui.get_chosen_model(), "openai/gpt-oss-120b");
     tab();
     space();
     assert_eq!(ui.get_picked(), "qwen/qwen3.8-27b", "the person picks, by keyboard");
+    ui.set_models(ModelRc::new(VecModel::from((0..28).map(|n| model(&format!("m{n}"), &format!("Model {n}"))).collect::<Vec<_>>())));
+    render(w, width, height, &still("2-many-models"))?;
+    key(w, slint::platform::Key::PageDown.into());
+    let page = ui.get_scroll_offset();
+    assert!(page > 0., "Page Down scrolls a long list");
+    key(w, slint::platform::Key::DownArrow.into());
+    assert!(ui.get_scroll_offset() > page, "Down should advance from {page}, got {}", ui.get_scroll_offset());
+    key(w, slint::platform::Key::UpArrow.into());
+    assert!((ui.get_scroll_offset() - page).abs() < 1.);
+    key(w, slint::platform::Key::Home.into());
+    assert_eq!(ui.get_scroll_offset(), 0.);
     ui.set_connect_status("pick-failed".into());
     ui.set_connect_words("Needs attention: qwen/qwen3.8-27b answered and was saved, but your Minds that use Yantrik models could not be set to use it (not one of the listed models)".into());
     render(w, width, height, &still("2-pick-failed"))?;
@@ -252,7 +268,9 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui.set_connect_status("connected".into());
     ui.set_connect_words("Connected to Groq. Yantrik Companion and your Minds that use Yantrik models will use qwen/qwen3.8-27b.".into());
     ui.set_default_mind_words(HERMES_SETTING_UP.into());
-    render(w, width, height, &still("2-connected"))?;
+    render(w, width, height, &still("3-connected"))?;
+    assert_eq!(ui.get_step(), 3, "a cloud model asks about sharing after a successful retry");
+    ui.set_step(2);
     ui.set_light(true);
     render(w, width, height, &still("2-connected-light"))?;
     ui.set_light(false);
@@ -296,6 +314,12 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     // 3. What your minds share.
     ui.set_step(3);
+    let lane = ui.get_private_lane_words();
+    ui.set_private_lane_words("".into());
+    render(w, width, height, &still("3-without-private-model"))?;
+    ui.invoke_read();
+    assert!(!ui.get_spoken().contains("private model"));
+    ui.set_private_lane_words(lane);
     ui.set_show_shared(true);
     render(w, width, height, &still("3-share"))?;
     assert!(ui.get_share(), "pre-checked");
@@ -304,7 +328,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     render(w, width, height, &still("3-share-off"))?;
     space();
     assert!(ui.get_share());
-    // For your other Minds, use your private model instead: the sharing sentence shows unchecked.
+    // Use my private model instead: the sharing sentence shows unchecked.
     tab();
     tab();
     space();
@@ -315,6 +339,22 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     assert_eq!(ui.get_step(), 2, "Escape on step 3 goes Back");
     ui.set_private_lane(false);
     ui.set_share(true);
+
+    // With no known family, show the actual rows immediately. A suggestion alone saves nothing.
+    ui.set_connect_mode("this-computer".into());
+    ui.set_chosen_model("".into());
+    ui.set_picked("".into());
+    ui.set_more_models(ModelRc::new(VecModel::from(vec![model("llama3.2", "Llama 3.2"), model("gemma3", "Gemma 3")])));
+    ui.set_connect_status("choose-model".into());
+    render(w, width, height, &still("2-unrecognized"))?;
+    assert_eq!(ui.get_picked(), "");
+    space();
+    assert_eq!(ui.get_picked(), "llama3.2", "the first unrecognized model is visible and focused");
+    ui.set_connect_status("connected".into());
+    render(w, width, height, &still("4-local"))?;
+    assert_eq!(ui.get_step(), 4);
+    assert_eq!(ui.get_sharing(), "local");
+    assert_eq!(ui.get_check_starts(), 1);
 
     // 4. Getting your minds ready: every row a check that runs, and Hermes's own install said.
     ui.set_step(4);
@@ -367,8 +407,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui2.set_installer_chose(true);
     ui2.show()?;
     render(w, width, height, &still("1-welcome-installer-chose"))?;
-    tab();
-    tab();
     enter();
     assert_eq!(ui2.get_step(), 4, "Get started goes to the checks when the installer chose");
     assert_eq!(ui2.get_check_starts(), 1, "and starts them");
@@ -386,7 +424,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     render(w, width, height, &still("6-first-success"))?;
     type_text(w, "hello");
     enter();
-    assert_eq!(chat.get_sent(), "hello", "the cursor is in the composer when the chat opens");
+    assert_eq!(chat.get_typed(), "hello", "the cursor is in the composer when the chat opens");
     // Each first task is one press: it is sent as it is.
     for ((x, y), task) in FIRST_TASKS_AT.into_iter().zip([
         "Make a note called Groceries with milk, eggs and bread",
@@ -394,7 +432,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         "Open Files and show me what's in Documents",
     ]) {
         click(w, x, y);
-        assert_eq!(chat.get_sent(), task);
+        assert_eq!(chat.get_task(), task);
+        assert_eq!(chat.get_typed(), "hello", "a suggestion is not a typed command");
     }
     click(w, TALK_AT.0, TALK_AT.1);
     assert_eq!(chat.get_talks(), 1, "Talk reaches the microphone");

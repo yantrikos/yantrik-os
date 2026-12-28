@@ -1241,7 +1241,6 @@ export component IntentLens inherits Rectangle {
     callback approval-allow-session(string);
     callback approval-deny(string);    // request id
     callback query-changed(string);
-    callback submit-query(string);
     callback result-selected(string);    // action-id
     callback close-lens();
     callback send-message(string);
@@ -1277,6 +1276,10 @@ export component IntentLens inherits Rectangle {
 
     // Internal state
     in-out property <string> input-text: "";
+    /// The words of the field as the person typed them. Words that code put there (`open_lens`, a card's Ask) are not
+    /// theirs until they change them, as in the chat's own box (`ComposerField.filled`).
+    property <string> by-hand: "";
+    changed input-text => { if (root.input-text != root.by-hand) { root.by-hand = ""; } }
     in-out property <int> selected-index: 0;   // keyboard-navigable cursor
 
     // cards_for_screen puts records first and at most one pending request last.
@@ -1285,6 +1288,13 @@ export component IntentLens inherits Rectangle {
     property <bool> deciding: root.approvals.length > 0 && root.approvals[root.approvals.length - 1].decision == "";
     property <length> transcript-min: root.deciding ? 0px : root.approvals.length > 0
         || (InboxState.expanded && InboxState.cards.length > 0) ? 96px : 200px;
+
+    /// The first question, before there is a chat: sent as the chat's own box sends it.
+    function ask(words: string, typed: bool) {
+        root.by-hand = "";
+        root.input-text = "";
+        if (typed) { root.typed-message(words); } else { root.send-message(words); }
+    }
 
     /// Move the highlight through the result feed, stepping over divider rows.
     ///
@@ -1559,6 +1569,7 @@ export component IntentLens inherits Rectangle {
                             // to submit with Enter.
                             single-line: true;
                             text <=> root.input-text;
+                            edited => { root.by-hand = self.text; }
 
                             // Escape and the arrows, handled where the focus actually is.
                             //
@@ -1587,13 +1598,14 @@ export component IntentLens inherits Rectangle {
 
                             accepted => {
                                 if root.input-text != "" {
-                                    // Active search: Enter selects the highlighted result.
-                                    if root.results.length > 0 {
+                                    // Active search: Enter selects the highlighted result; on "Ask: …", or with none, it asks.
+                                    if root.results.length > 0
+                                        && root.results[clamp(root.selected-index, 0, root.results.length - 1)].action-id != "ask:" + root.input-text {
                                         root.result-selected(
                                             root.results[clamp(root.selected-index, 0, root.results.length - 1)].action-id
                                         );
                                     } else {
-                                        root.submit-query(root.input-text);
+                                        root.ask(root.input-text, root.by-hand == root.input-text);
                                     }
                                 } else {
                                     // Idle state: Enter executes first suggestion

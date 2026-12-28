@@ -504,6 +504,20 @@ impl Machine for Here {
 /// while the first is still waiting for the internet.
 static STARTING: Mutex<()> = Mutex::new(());
 
+// Include the gap between requesting setup and its worker putting an install on the board.
+static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Setup;
+impl Drop for Setup {
+    fn drop(&mut self) {
+        QUEUED.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub(crate) fn setting_up() -> bool {
+    QUEUED.load(Ordering::Acquire) != 0 || crate::harness_install::running(MIND)
+}
+
 /// Set once the first run's words for the default mind have been put on its screen, whose steps all
 /// draw them: the model step before the pick, and the welcome step when the installer carried the pick.
 static SENTENCE_SHOWN: AtomicBool = AtomicBool::new(false);
@@ -537,7 +551,10 @@ pub fn start(when: When) {
     if crate::lock::live_session() {
         return;
     }
+    QUEUED.fetch_add(1, Ordering::Release);
+    let setup = Setup;
     let spawned = std::thread::Builder::new().name("default-mind".into()).spawn(move || {
+        let _setup = setup;
         let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let here = Here { home: home() };
         let mut outcome = begin(&here, when);

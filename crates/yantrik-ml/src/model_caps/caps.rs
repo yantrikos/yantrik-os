@@ -164,8 +164,13 @@ pub fn caps_for(provider_type: &str, model: &str, listed_context: Option<u32>, l
     let f = family(model);
     let reasoning = reasoning_for(provider_type, model);
     let context = listed_context.filter(|n| *n > 0).unwrap_or_else(|| known_context(&f));
-    // Embedding and speech models are not chat models: no tools, no thinking.
-    let not_chat = any(&f, &["embed", "whisper", "tts", "rerank", "moderation"]);
+    // Speech, images and safety classifiers can share a family prefix with a chat model.
+    // Keep this in the catalogue so the gateway and the first run agree about tools.
+    let not_chat = any(&f, &[
+        "embed", "whisper", "tts", "rerank", "moderation", "orpheus", "prompt-guard",
+        "safeguard", "llama-guard", "transcribe", "dall-e", "gpt-image", "image-generation",
+        "audio-preview", "realtime", "text-to-speech",
+    ]);
     ModelCaps {
         efforts: if not_chat { Vec::new() } else { reasoning.efforts() },
         reasoning: if not_chat { Reasoning::None } else { reasoning },
@@ -178,6 +183,16 @@ pub fn caps_for(provider_type: &str, model: &str, listed_context: Option<u32>, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_related_chat_family_does_not_make_a_voice_or_classifier_a_tool_model() {
+        for id in ["canopylabs/orpheus-v1-english", "meta-llama/llama-prompt-guard-2-22m",
+            "openai/gpt-oss-safeguard-20b", "gpt-4o-transcribe", "gpt-image-1", "whisper-large-v3"] {
+            let caps = caps_for("groq", id, None, None);
+            assert!(!caps.tools && !caps.thinks(), "{id}");
+        }
+        assert!(caps_for("groq", "openai/gpt-oss-120b", None, None).tools);
+    }
 
     #[test]
     fn the_family_drops_the_vendor_and_the_free_suffix() {

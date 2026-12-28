@@ -12,7 +12,7 @@ use slint::{ComponentHandle, Timer};
 use crate::app_context::AppContext;
 use crate::bridge::{CompanionBridge, Served};
 use super::lens_provider;
-use crate::{apps, lens, streaming, App};
+use crate::{streaming, App};
 
 /// What the desktop tells a mind about where a turn came from: facts about the machine, as JSON.
 ///
@@ -734,70 +734,19 @@ fn wire_send_message(ui: &App, ctx: &AppContext) {
     });
 }
 
-/// Lens submit: try app launch first, fall back to AI streaming.
+/// A row of the Lens that asks ("Ask: …", a tool's question): sent to whichever mind is answering, as a message of the
+/// chat is. Never read as the name of a program: until December 2026 a question with the word "files", "browser" or
+/// "terminal" in it started an old program of that name, or none, and was gone.
 fn wire_lens_submit(ui: &App, ctx: &AppContext) {
     let bridge = ctx.bridge.clone();
     let ui_weak = ui.as_weak();
-    let catalogue = ctx.installed_apps.clone();
     // One per entry point, holding the pumps for answers still arriving. Two at once is ordinary:
     // a person answers an approval while the task waiting on it keeps talking.
     let streams = streaming::Streams::new();
-
     ui.on_lens_submit(move |query| {
-        let query = query.to_string();
-        if query.is_empty() {
-            return;
+        if !query.is_empty() {
+            submit(&ui_weak, &bridge, &query, &streams);
         }
-
-        tracing::info!(query = %query, "Lens submit");
-
-        let lower = query.to_lowercase();
-
-        // Check installed .desktop apps first
-        // Bound, not inlined: `get()` hands back an Arc snapshot, and the search borrows
-        // from it, so it has to outlive the call.
-        let installed = catalogue.get();
-        let app_matches = apps::search(&lower, &installed);
-        if let Some(entry) = app_matches.first() {
-            // The Exec line read per the spec: field codes survive parsing now, and a launch
-            // with no file removes them where they stand instead of passing them as words (#304).
-            let argv = apps::exec_argv(&entry.exec, None);
-            if let Some((bin, args)) = argv.split_first() {
-                tracing::info!(exec = %entry.exec, name = %entry.name, "Launching app from Lens");
-                match std::process::Command::new(bin).args(args).spawn() {
-                    Ok(_) => tracing::info!(name = %entry.name, "App started"),
-                    Err(e) => tracing::error!(name = %entry.name, error = %e, "Failed to launch"),
-                }
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_lens_open(false);
-                }
-                return;
-            }
-        }
-
-        // Fallback: hardcoded KNOWN_APPS
-        for (app_id, cmd, _) in lens::KNOWN_APPS {
-            if lower.contains(&format!("open {}", app_id))
-                || lower.contains(app_id)
-                || lower.contains(cmd)
-            {
-                tracing::info!(cmd, "Launching app from Lens (fallback)");
-                match std::process::Command::new(cmd).spawn() {
-                    Ok(_) => tracing::info!(cmd, "App started"),
-                    Err(e) => tracing::error!(cmd, error = %e, "Failed to launch app"),
-                }
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_lens_open(false);
-                }
-                return;
-            }
-        }
-
-        // Not a launch and not a known app, so it is a question — and a question goes to
-        // whichever mind is answering, the same as one typed into chat. This line called the
-        // builtin directly, which meant the Lens (the primary way anyone talks to this desktop)
-        // ignored the mind picker even after chat stopped doing so.
-        submit(&ui_weak, &bridge, &query, &streams);
     });
 }
 
@@ -1081,6 +1030,26 @@ mod tests {
         let starter = LENS.split_once("starter(words) => {").expect("a starter").1;
         assert!(starter.trim_start().starts_with("composer.fill(words);"), "a starter");
         assert!(LENS.contains("composer.fill(root.input-text)"), "words set before the box was made");
+    }
+
+    /// The first words, in the field of the Lens before there is a chat: what a question holds never starts a program, and
+    /// only what the person typed there is sent as typed.
+    #[test]
+    fn the_first_question_is_asked_whatever_words_are_in_it() {
+        let code = SELF_SRC.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let submit = code.split_once("fn wire_lens_submit(").unwrap().1.split_once("\n}\n").unwrap().0;
+        for forbidden in ["Command", "apps::", "launch", "spawn"] {
+            assert!(!submit.contains(forbidden), "asking must not reach `{forbidden}`");
+        }
+        // Super+K is the chat at once, with or without a conversation.
+        let lens = include_str!("lens.rs");
+        let open = lens.split_once("ui.on_open_lens(").unwrap().1.split_once("ui.on_close_lens(").unwrap();
+        assert!(open.0.contains("ui.set_lens_chat_mode(true);") && !open.1.contains("set_lens_chat_mode(false)"));
+        assert!(LENS.contains("edited => { root.by-hand = self.text; }"), "typing, and only typing");
+        assert!(LENS.contains("changed input-text => { if (root.input-text != root.by-hand) { root.by-hand = \"\"; } }"), "words that code put there are not");
+        let ask = LENS.split_once("function ask(words: string, typed: bool) {").unwrap().1.split_once("\n    }").unwrap().0;
+        assert!(ask.find("root.by-hand = \"\";").unwrap() < ask.find("root.typed-message(words)").unwrap(), "cleared before the dispatch");
+        assert!(ask.contains("if (typed) { root.typed-message(words); } else { root.send-message(words); }"));
     }
 
     #[test]

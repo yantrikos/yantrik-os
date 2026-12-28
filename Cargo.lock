@@ -11412,11 +11412,15 @@ dependencies = [
  "syn 2.0.117",
  "tracing",
  "tungstenite",
+ "unicode-normalization",
+ "unicode-script",
  "ureq 2.12.1",
+ "url",
  "yantrik-address-place",
  "yantrik-browser-ports",
  "yantrik-companion-core",
  "yantrik-email-text",
+ "yantrik-invisible",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ml",
@@ -11682,6 +11686,10 @@ dependencies = [
  "serde_json",
  "sha2",
 ]
+
+[[package]]
+name = "yantrik-invisible"
+version = "0.1.0"
 
 [[package]]
 name = "yantrik-ipc-contracts"
@@ -11997,6 +12005,7 @@ dependencies = [
  "ureq 2.12.1",
  "url",
  "yantrik-address-place",
+ "yantrik-invisible",
 ]
 
 [[package]]
@@ -12345,6 +12354,7 @@ dependencies = [
  "yantrik-harness",
  "yantrik-install-light",
  "yantrik-install-target",
+ "yantrik-invisible",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-ml",
