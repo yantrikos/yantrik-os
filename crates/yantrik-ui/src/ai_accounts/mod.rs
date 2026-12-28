@@ -284,8 +284,9 @@ pub(crate) fn origin(account: &Account, model: &str) -> (bool, Option<bool>) {
     let known = |c: &Catalogue| {
         let Some(group) = c.accounts.iter().find(|a| a.account == account.id) else { return (false, None) };
         if group.endpoint != models::endpoint(account) { return (false, None); }
-        let remote = group.models.iter().find(|m| m.model == model).and_then(|m| m.remote)
-            .or_else(|| group.remembered.get(model).copied().flatten());
+        let name = models::ollama_name(model);
+        let remote = group.models.iter().find_map(|m| (models::ollama_name(&m.model) == name).then_some(m.remote).flatten())
+            .or_else(|| group.remembered.get(name).copied().flatten());
         (group.ollama, remote)
     };
     if let Some(c) = CATALOGUE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {

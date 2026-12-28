@@ -250,8 +250,6 @@ fn origin_review_saved_local_assignment_waits_for_evidence_without_moving() {
     assert!(crate::forward_question::pending("deepseek"));
     let destination = crate::wire::harness_provider::assigned_destination("deepseek").unwrap();
     assert!(destination.line.contains("cannot verify"));
-    destination.remember(Sharing::Off).unwrap();
-    assert!(crate::forward_question::destination_line("deepseek").unwrap().contains("Nothing is sent"));
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
     let native = models::build(&a, &[], Some(crate::wire::provider_models::parse_models(r#"{"models":[{"name":"alias"}]}"#)));
     set_listing_for_test(vec![a], store::Catalogue { accounts: vec![native], at: 2 });
@@ -308,4 +306,44 @@ fn origin_review_native_answer_on_a_custom_port_survives_compatible_lists() {
     assert!(!forwards::at_home(&a, "alias"));
     assert!(forwards::listed(&a, &first.models[0], &Default::default()).unknown);
     set_listing_for_test(vec![], Default::default());
+}
+
+#[test]
+fn fourth_review_latest_tag_is_the_same_model_after_a_timeout() {
+    let _home = crate::test_home::Home::new("ollama_latest");
+    let p = provider("http://localhost:11434");
+    let a = forwards::saved(&p, std::slice::from_ref(&p)).unwrap();
+    let first = models::build(&a, &[], Some(crate::wire::provider_models::parse_models(
+        r#"{"models":[{"name":"alias:latest"},{"name":"plain"},{"name":"away:latest","remote_host":"cloud"}]}"#,
+    )));
+    let mut later = models::build(&a, &[], None);
+    later.carry_origins(&first);
+    for group in [first, later] {
+        set_listing_for_test(vec![a.clone()], store::Catalogue { accounts: vec![group], at: 1 });
+        for name in ["alias", "alias:latest", "plain:latest", "plain"] {
+            assert!(forwards::at_home(&a, name), "{name}");
+        }
+        assert!(forwards::judge(&a, "plain:v2", &Default::default()).unknown);
+        let away = forwards::judge(&a, "away", &Default::default());
+        assert!(away.unasked && !away.unknown);
+    }
+    set_listing_for_test(vec![], Default::default());
+}
+
+#[test]
+fn fourth_review_refusal_removes_an_unknown_direct_destination_for_every_caller() {
+    use crate::provider_handoff as hand;
+    for answer in [Sharing::Off, Sharing::Lane] {
+        let h = crate::test_home::Home::new(&format!("denied_assignment_{}", answer.as_str()));
+        let p = provider("http://127.0.0.1:9301/v1");
+        ProviderStore { entries: vec![p.clone()] }.save().unwrap();
+        let old = hand::adapter_for("deepseek").unwrap().plan(h.path(), &p).unwrap();
+        hand::apply(h.path(), &old).unwrap();
+        set_listing_for_test(vec![], Default::default());
+        let to = crate::wire::harness_provider::assigned_destination("deepseek").unwrap();
+        to.remember(answer).unwrap();
+        let bytes = std::fs::read(h.path().join(".config/yantrik/deepseek.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["base_url"], yantrik_gateway::base_url());
+        assert!(hand::uses_gateway(h.path(), "deepseek"));
+    }
 }

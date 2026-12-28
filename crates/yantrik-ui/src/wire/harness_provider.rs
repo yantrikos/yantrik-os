@@ -368,7 +368,8 @@ pub(crate) fn protect_assignments() {
     if let Some(account) = assigned_account(&old) {
         use crate::ai_accounts::forwarded;
         let verdict = crate::gateway::forwards::judge(&account, &old.model, &forwarded::load(&forwarded::path()));
-        if !verdict.forwards || verdict.unknown { return; }
+        let declined = !verdict.unasked && matches!(verdict.sharing, Some(yantrik_gateway::Sharing::Off | yantrik_gateway::Sharing::Lane));
+        if !verdict.forwards || (verdict.unknown && !declined) { return; }
     }
     // No active pick is needed to remove a direct address. The gateway will
     // refuse a missing pick or ask for consent when a person sends a message.

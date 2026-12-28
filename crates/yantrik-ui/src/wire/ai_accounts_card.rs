@@ -215,7 +215,7 @@ pub(crate) fn render(ui: &App) {
     let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     let g = ui.global::<AiAccountsState>();
     let unreadable = forwarded::load(&forwarded::path()).unreadable;
-    g.set_unreadable(unreadable);
+    g.set_unreadable(unreadable && ai_accounts::read());
     if !unreadable { g.set_confirming_reset(false); }
     SHOWN.with(|s| s.replace(accounts));
     let items: Vec<AiAccountRow> = rows
@@ -278,7 +278,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     g.on_start_again(move || {
         let Some(ui) = weak.upgrade() else { return };
         let g = ui.global::<AiAccountsState>();
-        if !g.get_confirming_reset() { return; }
+        if !g.get_confirming_reset() || !ai_accounts::read() { return; }
         g.set_confirming_reset(false);
         if crate::session_lock::lock_asked_or_up() || crate::vault_unlock::screen_locked() { return; }
         let review = settings_accounts().into_iter().filter(|a| a.local).map(|a| a.id).collect();

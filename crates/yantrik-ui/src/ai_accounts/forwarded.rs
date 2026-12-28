@@ -101,7 +101,13 @@ pub fn set_answer(path: &Path, account: &str, address: &str, sharing: Sharing) -
     let mut f = load(path);
     f.answers.retain(|a| a.account != account);
     f.answers.push(Answer { account: account.into(), address: address.into(), sharing });
-    save(path, &f)
+    save(path, &f)?;
+    drop(_writer);
+    // Also protect calls that do not pass through the desktop composer.
+    if sharing != Sharing::Share && path == self::path() {
+        crate::wire::harness_provider::protect_assignments();
+    }
+    Ok(())
 }
 
 /// Settings: "This server passes requests on to other services".

@@ -45,7 +45,10 @@ pub(super) fn prepare(ui: &App, entry: &ProviderStoreEntry) {
     store.entries.retain(|e| e.id != entry.id);
     store.entries.push(entry.clone());
     let pick = forwards::saved(entry, &store.entries).map(|a| {
-        let remote = REMOTE.with(|r| r.borrow().iter().find(|(id, _)| id == &entry.model).map(|(_, remote)| *remote));
+        let remote = REMOTE.with(|r| {
+            use crate::ai_accounts::models::ollama_name;
+            r.borrow().iter().find(|(id, _)| ollama_name(id) == ollama_name(&entry.model)).map(|(_, remote)| *remote)
+        });
         let destination = Destination::with_origin(&a, &entry.model, remote);
         Pick { entry: entry.id.clone(), account: a.id, address: a.base_url, model: entry.model.clone(), destination, remote }
     });

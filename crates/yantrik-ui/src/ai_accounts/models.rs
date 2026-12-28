@@ -117,16 +117,28 @@ pub fn endpoint(account: &Account) -> String {
     format!("{:x}", Sha256::digest(account.base_url.trim_end_matches('/').as_bytes()))
 }
 
+/// Ollama supplies the latest tag when none was given, including for aliases.
+pub fn ollama_name(name: &str) -> &str {
+    name.strip_suffix(":latest").unwrap_or(name)
+}
+
 impl AccountModels {
     /// Only a fresh native answer for the same name supersedes earlier evidence.
     pub fn carry_origins(&mut self, previous: &Self) {
         if self.endpoint != previous.endpoint { return; }
         self.ollama |= previous.ollama;
-        self.remembered.clone_from(&previous.remembered);
-        self.remembered.extend(previous.models.iter().filter(|m| m.remote.is_some()).map(|m| (m.model.clone(), m.remote)));
-        for model in &mut self.models {
-            let earlier = self.remembered.remove(&model.model).flatten();
-            model.remote = model.remote.or(earlier);
+        let mut known = std::collections::BTreeMap::new();
+        for (name, remote) in previous.remembered.iter().map(|(name, &r)| (name, r))
+            .chain(previous.models.iter().map(|m| (&m.model, m.remote)))
+            .chain(self.models.iter().map(|m| (&m.model, m.remote))) {
+            if let Some(away) = remote {
+                known.insert(ollama_name(name).to_owned(), Some(away));
+            }
         }
+        for model in &mut self.models {
+            model.remote = known.get(ollama_name(&model.model)).copied().flatten();
+        }
+        for model in &self.models { known.remove(ollama_name(&model.model)); }
+        self.remembered = known;
     }
 }
