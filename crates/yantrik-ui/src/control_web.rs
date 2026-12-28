@@ -279,6 +279,21 @@ fn raise(c: &Caller, action: &str, purpose: &str, card: &serde_json::Value, ui: 
     }
 }
 
+/// What a card's answer leaves behind for the agent in this turn of the person: a no, or no answer, leaves it alone for a while.
+fn remember_answer(agent: &str, turn: u64, status: Option<Status>) {
+    match status {
+        Some(Status::Denied) => agent_asks::left_alone::<WebAsk>(agent, Instant::now(), Quiet::Declined, Some(turn)),
+        Some(Status::Pending) | Some(Status::Expired) | None => agent_asks::left_alone::<WebAsk>(agent, Instant::now(), Quiet::Unanswered, Some(turn)),
+        _ => {}
+    }
+}
+
+/// The sentence for a call that is held back because of a no, or a card nobody answered, in this same turn of the person; `None`
+/// when the agent is free to put a card up (a later turn of the person asks afresh).
+fn held_back(agent: &str, turn: u64, now: Instant) -> Option<String> {
+    agent_asks::quiet_left::<WebAsk>(agent, now, Some(turn)).map(|(left, why)| agent_asks::quiet_sentence::<WebAsk>(left, why))
+}
+
 /// The person's answer to a card: waited for (and let go of when the agent's turn is gone), remembered for how long the agent is left
 /// alone, and the Allow spent (once, bound to exactly the card's arguments). `Err` is the sentence for the mind; `Ok` is that an Allow
 /// stood behind it.
@@ -295,11 +310,7 @@ fn answered(c: &Caller, id: &str, action: &str, card: &serde_json::Value, what: 
         return Err(STOPPED.to_string());
     }
     let status = approvals::status(id);
-    match status {
-        Some(Status::Denied) => agent_asks::left_alone::<WebAsk>(&agent, Instant::now(), Quiet::Declined),
-        Some(Status::Pending) | Some(Status::Expired) | None => agent_asks::left_alone::<WebAsk>(&agent, Instant::now(), Quiet::Unanswered),
-        _ => {}
-    }
+    remember_answer(&agent, turn, status);
     if let Some(why) = outcome(status, what) {
         return Err(why);
     }
@@ -315,8 +326,8 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
     if let Place::Unusable(_) = place {
         return Err(format!("web search {}. Nothing was sent.", place.shown()));
     }
-    if let Some((left, why)) = agent_asks::quiet_left::<WebAsk>(&c.agent, Instant::now()) {
-        return Err(agent_asks::quiet_sentence::<WebAsk>(left, why));
+    if let Some(held) = held_back(&c.agent, c.turn, Instant::now()) {
+        return Err(held);
     }
     let desk = DESK.mind().map_err(str::to_string)?;
     let asking = Asking::<WebAsk>::enter(&c.agent)?;
@@ -437,8 +448,8 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
         _ => None,
     };
     if why.is_some() {
-        if let Some((left, quiet)) = agent_asks::quiet_left::<WebAsk>(&c.agent, Instant::now()) {
-            return Err(agent_asks::quiet_sentence::<WebAsk>(left, quiet));
+        if let Some(held) = held_back(&c.agent, c.turn, Instant::now()) {
+            return Err(held);
         }
     }
     if let Plan::Kept = plan {

@@ -65,18 +65,21 @@ pub fn search(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result
         &Place::now(),
         wanted,
         yantrik_web_search::client::search,
+        headless::warm,
         |engine, query| headless::read_page(&engine.url(query), engine.script()),
         duckduckgo_html_search,
     )
 }
 
 /// The routes with the three services handed in, so a test can see which was reached.
+#[allow(clippy::too_many_arguments)]
 fn run(
     words: &Words,
     place: &Place,
     now: &Place,
     wanted: &dyn Fn() -> bool,
     searxng: impl Fn(&SearxUrl, &str) -> Result<Vec<Raw>, String>,
+    start: impl Fn() -> Result<(), String>,
     browser: impl Fn(Engine, &str) -> Result<String, String>,
     plain: impl Fn(&str) -> Result<Vec<Raw>, String>,
 ) -> Result<Found, String> {
@@ -92,24 +95,54 @@ fn run(
         Place::Unusable(why) => Err(format!(
             "the saved SearXNG address cannot be used ({why}). The search was not sent anywhere else; the person can fix it in Settings."
         )),
-        Place::Browser => through_the_browser(query, wanted, browser, plain),
+        Place::Browser => through_the_browser(query, wanted, start, browser, plain),
     }
 }
 
 /// What a search says when it is no longer wanted: nothing more was sent.
 const STOPPED: &str = "the search was stopped (a Stop, Private mode, Plan mode, a lock, or the end of the turn), so nothing more was sent.";
 
+/// What went wrong with one place a search was asked, in the words the person and the mind hear.
+fn trouble_words(trouble: &[String]) -> String {
+    let (last, rest) = trouble.split_last().expect("at least one");
+    match rest {
+        [] => last.clone(),
+        _ => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// The answer of a search nothing answered: never a word about results, since none were seen.
+fn could_not_run(trouble: &[String]) -> String {
+    format!("The search could not run: {}. Nothing was found out.", trouble_words(trouble))
+}
+
 fn through_the_browser(
     query: &str,
     wanted: &dyn Fn() -> bool,
+    start: impl Fn() -> Result<(), String>,
     browser: impl Fn(Engine, &str) -> Result<String, String>,
     plain: impl Fn(&str) -> Result<Vec<Raw>, String>,
 ) -> Result<Found, String> {
-    let mut challenged: Vec<&str> = Vec::new();
-    let mut empty = None;
+    // What went wrong at each place asked, in order; and who said, in their own words, that there is nothing.
+    let mut trouble: Vec<String> = Vec::new();
+    let mut said_none = None;
+    // The browser's own start has a limit of its own and is no part of an engine's time. When it does not start, no engine is
+    // asked in it: the plain page is the one place left.
+    let mut started = None;
     for engine in [Engine::DuckDuckGo, Engine::Google] {
         if !wanted() {
             return Err(STOPPED.to_string());
+        }
+        let up = *started.get_or_insert_with(|| match start() {
+            Ok(()) => true,
+            Err(why) => {
+                tracing::info!(%why, "the search browser did not start");
+                trouble.push(format!("the search browser could not be started ({})", why.trim_start_matches("Error: ").trim_end_matches('.')));
+                false
+            }
+        });
+        if !up {
+            break;
         }
         let verdict = browser(engine, query).and_then(|json| engines::parse(&json)).map(|page| engines::judge(engine, &page));
         match verdict {
@@ -119,15 +152,20 @@ fn through_the_browser(
                     return Ok(found);
                 }
                 // All of them were its own pages or ads: the other engine may have results.
-                empty = Some(engine.name());
+                said_none = Some(engine.name());
             }
             Ok(Verdict::Challenge) => {
                 tracing::info!(engine = engine.name(), "the search page was a bot check");
-                challenged.push(engine.name());
+                trouble.push(format!("{} asked for a bot check", engine.name()));
             }
-            Ok(Verdict::Nothing) => empty = Some(engine.name()),
+            Ok(Verdict::Nothing) => said_none = Some(engine.name()),
+            Ok(Verdict::Unread) => {
+                tracing::info!(engine = engine.name(), "the search page had no results and did not say it had none");
+                trouble.push(format!("{}'s page could not be read", engine.name()));
+            }
             Err(why) => {
                 tracing::info!(engine = engine.name(), %why, "the browser could not read the search page");
+                trouble.push(format!("{}'s page could not be read", engine.name()));
                 // No browser at all: the other engine would fail the same way.
                 if why.contains("did not start") || why.contains("no browser found") {
                     break;
@@ -139,18 +177,22 @@ fn through_the_browser(
         return Err(STOPPED.to_string());
     }
     match plain(query) {
-        Ok(hits) => Ok(Found::new("DuckDuckGo's plain page", hits, None)),
-        Err(last) if !challenged.is_empty() => {
-            let mut named = challenged.clone();
-            if last.contains("DuckDuckGo") && !named.contains(&"DuckDuckGo") {
-                named.push("DuckDuckGo");
-            }
-            Err(format!("{} asked for a bot check, so this search could not run.", named.join(" and ")))
+        Ok(hits) if hits.is_empty() && !trouble.is_empty() => {
+            trouble.push("DuckDuckGo's plain page had nothing to read".to_string());
+            Err(could_not_run(&trouble))
         }
-        Err(last) => match empty {
-            Some(by) => Ok(Found::new(by, Vec::new(), None)),
-            None => Err(last),
-        },
+        Ok(hits) => Ok(Found::new("DuckDuckGo's plain page", hits, None)),
+        Err(last) => {
+            trouble.push(if last.contains("bot check") {
+                "DuckDuckGo's plain page asked for a bot check".to_string()
+            } else {
+                "DuckDuckGo's plain page did not answer".to_string()
+            });
+            match said_none {
+                Some(by) if trouble.len() == 1 => Ok(Found::new(by, Vec::new(), None)),
+                _ => Err(could_not_run(&trouble)),
+            }
+        }
     }
 }
 
@@ -205,6 +247,7 @@ mod tests {
                 reached.searxng.set(true);
                 Ok(vec![raw("From the SearXNG", "https://found.example/")])
             },
+            || Ok(()),
             |engine, _| {
                 reached.browser.borrow_mut().push(engine.name());
                 let page = pages[reached.browser.borrow().len() - 1];
@@ -285,6 +328,7 @@ mod tests {
             &Place::Searxng(url),
             &|| true,
             yantrik_web_search::client::search,
+            || Ok(()),
             |_, _| {
                 reached_browser.set(true);
                 Err("x".into())
@@ -375,22 +419,94 @@ mod tests {
     #[test]
     fn a_bot_check_everywhere_is_an_error_that_names_the_engines() {
         let (out, _) = go(Place::Browser, [Ok(BOT_CHECK), Ok(SORRY)], Err(BOT_ERROR));
-        assert_eq!(the_tool_says(out), "Error: DuckDuckGo and Google asked for a bot check, so this search could not run.");
+        assert_eq!(
+            the_tool_says(out),
+            "Error: The search could not run: DuckDuckGo asked for a bot check, Google asked for a bot check, and DuckDuckGo's plain page asked for a bot check. Nothing was found out."
+        );
     }
 
     #[test]
     fn no_browser_goes_straight_to_the_plain_page_and_an_empty_page_is_not_a_bot_check() {
         let (_, hit) = go(Place::Browser, [Err("the search browser did not start: x"), Err("never")], nothing());
         assert_eq!(*hit.browser.borrow(), ["DuckDuckGo"], "no second engine in a browser that is not there");
-        let (out, _) = go(Place::Browser, [Ok(EMPTY), Ok(EMPTY)], nothing());
+        let (out, _) = go(Place::Browser, [Ok(EMPTY), Ok(GOOGLE_NONE)], nothing());
         assert_eq!(the_tool_says(out), "No web results found for: rust news");
         let (out, _) = go(Place::Browser, [Err("the search took too long"), Err("the search took too long")], nothing());
         assert!(the_tool_says(out).starts_with("Error:"));
     }
 
+    /// The three pages of the first walk: DuckDuckGo's not read, Google's without readable results, the plain page's 202 bot check.
+    const UNREAD_GOOGLE: &str = r#"{"title":"Google","url":"https://www.google.com/search?q=x","text":"","hits":[]}"#;
+    const PLAIN_202: &str = "DuckDuckGo asked for a bot check, so this search could not run.";
+
+    #[test]
+    fn a_search_that_could_not_run_never_says_no_results() {
+        let (out, _) = go(Place::Browser, [Err("the page did not finish loading"), Ok(UNREAD_GOOGLE)], Err(PLAIN_202));
+        let said = the_tool_says(out);
+        assert!(said.starts_with("Error: The search could not run: "), "{said}");
+        assert!(said.contains("DuckDuckGo's page could not be read") && said.contains("Google's page could not be read"), "{said}");
+        assert!(said.contains("DuckDuckGo's plain page asked for a bot check"), "{said}");
+        assert!(said.ends_with("Nothing was found out."), "{said}");
+        assert!(!said.to_lowercase().contains("no web results") && !said.to_lowercase().contains("results"), "{said}");
+        // An unread page and an empty plain answer is still not "nothing found".
+        let (out, _) = go(Place::Browser, [Err("the page did not finish loading"), Ok(UNREAD_GOOGLE)], Ok(vec![]));
+        assert!(the_tool_says(out).contains("could not run"));
+        // A bot check on one and the page's own "no results" on the other: refused, so not "nothing found".
+        let (out, _) = go(Place::Browser, [Ok(BOT_CHECK), Ok(GOOGLE_NONE)], nothing());
+        let said = the_tool_says(out);
+        assert!(said.contains("DuckDuckGo asked for a bot check") && said.contains("could not run"), "{said}");
+    }
+
+    const GOOGLE_NONE: &str = r#"{"title":"zz - Google Search","url":"https://www.google.com/search?q=zz","text":"Your search did not match any documents.","hits":[]}"#;
+
+    #[test]
+    fn nothing_found_is_said_only_when_an_engine_said_so_and_none_failed() {
+        let (out, _) = go(Place::Browser, [Ok(EMPTY), Ok(GOOGLE_NONE)], nothing());
+        assert_eq!(the_tool_says(out), "No web results found for: rust news");
+        let (out, _) = go(Place::Browser, [Ok(EMPTY), Ok(UNREAD_GOOGLE)], nothing());
+        assert!(the_tool_says(out).contains("Google's page could not be read"));
+    }
+
+    #[test]
+    fn the_browsers_own_start_is_not_part_of_an_engines_time_and_a_failed_start_is_said() {
+        let started = Cell::new(0);
+        let asked_after_start = Cell::new(false);
+        let out = through_the_browser(
+            "rust news",
+            &|| true,
+            || {
+                started.set(started.get() + 1);
+                Ok(())
+            },
+            |engine, _| {
+                asked_after_start.set(started.get() == 1);
+                Ok(if engine == Engine::DuckDuckGo { DDG_PAGE.to_string() } else { UNREAD_GOOGLE.to_string() })
+            },
+            |_| Ok(vec![]),
+        );
+        assert_eq!(out.unwrap().by, "DuckDuckGo");
+        assert!(asked_after_start.get(), "the browser is started first, once");
+        let engines_asked = Cell::new(0);
+        let out = through_the_browser(
+            "rust news",
+            &|| true,
+            || Err("the search browser did not start: slow".to_string()),
+            |_, _| {
+                engines_asked.set(engines_asked.get() + 1);
+                Err("x".into())
+            },
+            |_| Err(PLAIN_202.to_string()),
+        );
+        let said = out.unwrap_err();
+        assert!(said.contains("the search browser could not be started") && said.contains("Nothing was found out"), "{said}");
+        assert_eq!(engines_asked.get(), 0, "no engine is asked in a browser that did not start");
+    }
+
     #[test]
     fn a_plain_page_with_nothing_on_it_is_no_results_and_a_result_that_is_not_the_web_is_dropped() {
         let (out, _) = go(Place::Browser, [Err("the search took too long"), Err("x")], Ok(vec![]));
+        assert!(the_tool_says(out).contains("could not run"), "no engine read, so nothing can be said of results");
+        let (out, _) = go(Place::Browser, [Ok(EMPTY), Ok(GOOGLE_NONE)], Ok(vec![]));
         assert_eq!(the_tool_says(out), "No web results found for: rust news");
         let (out, _) = go(Place::Browser, [Err("x"), Err("x")], Ok(vec![raw("a", "http://a.example/"), raw("b", "https://10.0.0.1/"), raw("c", "https://c.example/")]));
         assert_eq!(out.unwrap().hits.len(), 1);

@@ -123,6 +123,9 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
         format!("The desktop stopped answering, so it didn\u{2019}t {doing}.")
     } else if r.contains("is in plan mode") {
         format!("Plan mode is on, so it didn\u{2019}t {doing}.")
+    } else if r.contains("said no to a") && r.contains("a moment ago") && r.contains("more seconds") {
+        // Held back with no card (`agent_asks::quiet_sentence`): the no was an earlier one, not an answer to a card of this turn.
+        "Not asked again: you said no a moment ago.".to_string()
     } else if r.contains("denied") || r.contains("declined") || r.contains("said no") || r.contains("not allowed") {
         format!("You said no, so it didn\u{2019}t {doing}.")
     } else if r.contains("expired")
@@ -289,6 +292,16 @@ mod tests {
             ),
             "Couldn\u{2019}t ask you, so it didn\u{2019}t open a web page."
         );
+    }
+
+    /// A call held back for a no without a card says so; only a card declined in this turn is "You said no".
+    #[test]
+    fn a_call_held_back_for_an_earlier_no_is_not_called_a_no_to_a_card() {
+        let held = "the person said no to a search from you a moment ago, so no search from you is put in front of them for 250 more seconds, \
+                    whatever it says. Do not ask again unless they bring it up. Nothing was sent.";
+        assert_eq!(refusal_sentence(held, "use web search"), "Not asked again: you said no a moment ago.");
+        let asked = "the person said no to this search. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up.";
+        assert_eq!(refusal_sentence(asked, "use web search"), "You said no, so it didn\u{2019}t use web search.");
     }
 
     #[test]

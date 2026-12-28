@@ -152,11 +152,11 @@ fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
 #[test]
 fn the_words_are_judged_before_any_card_and_the_card_before_anything_is_sent() {
     let asked = body("search_asked");
-    let order = ["Words::new(", "Place::now()", "quiet_left::<WebAsk>(", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
+    let order = ["Words::new(", "Place::now()", "held_back(&c.agent", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
     let at: Vec<usize> = order.iter().map(|n| asked.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
     let fetch = body("fetch_asked");
-    let order = ["caller()", "address_of(", "PageText::unreadable(", ".plan(", "Asking::<WebAsk>::enter(", ".claim(", "quiet_left::<WebAsk>(", "raise(&c, FETCH_QUESTION", "answered(&c, id", "read_page("];
+    let order = ["caller()", "address_of(", "PageText::unreadable(", ".plan(", "Asking::<WebAsk>::enter(", ".claim(", "held_back(&c.agent", "raise(&c, FETCH_QUESTION", "answered(&c, id", "read_page("];
     let at: Vec<usize> = order.iter().map(|n| fetch.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
 }
@@ -369,4 +369,27 @@ fn the_bridge_says_how_much_it_can_carry_and_a_part_fits_it() {
     let part = part_of(&kept, Slice { from: 0, most: 6_000 });
     assert!(part.len() <= 6_000, "{} bytes", part.len());
     assert!(part.lines().next().unwrap().contains("continue with from="), "it goes on, from where this one ended");
+}
+
+/// The no of one turn is kept for that turn through the real recording (`answered` -> `remember_answer`) and the real check
+/// (`search_asked`, `fetch_asked` -> `held_back`): a new turn of the person is put a card again, and says "a moment ago" only for
+/// the turn the no was given in.
+#[test]
+fn a_no_is_kept_for_its_turn_and_a_later_turn_of_the_person_asks_afresh() {
+    let (agent, now) = ("hermes:test-2049-web-turns", Instant::now());
+    assert!(held_back(agent, 7, now).is_none());
+    remember_answer(agent, 7, Some(Status::Denied));
+    let said = held_back(agent, 7, Instant::now()).expect("held within its turn");
+    assert!(said.contains("said no") && said.contains("a moment ago"), "{said}");
+    assert!(held_back(agent, 8, Instant::now()).is_none(), "the next turn of the person asks again");
+    let other = "hermes:test-2049-web-unanswered";
+    remember_answer(other, 3, Some(Status::Expired));
+    assert!(held_back(other, 3, Instant::now()).is_some() && held_back(other, 4, Instant::now()).is_none());
+    remember_answer("hermes:test-2049-granted", 1, Some(Status::Granted));
+    assert!(held_back("hermes:test-2049-granted", 1, Instant::now()).is_none(), "a yes leaves nothing behind");
+    for name in ["search_asked", "fetch_asked"] {
+        let code = body(name);
+        assert!(code.contains("held_back(&c.agent, c.turn,"), "{name}: the turn of the call is what is asked");
+    }
+    assert!(body("answered").contains("remember_answer(&agent, turn,"), "the turn the card was asked in is what is kept");
 }
