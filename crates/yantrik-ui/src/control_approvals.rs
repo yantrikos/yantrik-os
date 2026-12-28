@@ -39,8 +39,6 @@
 //! so the MCP bridge can decline to *ask* a question the machine will refuse to answer. A person
 //! asked a pointless question learns that the prompt is noise.
 
-#[cfg(test)]
-use crate::asked_as::UNBELIEVED_TOKEN;
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -3205,7 +3203,8 @@ mod control_approvals_tests {
     /// check out puts the card in no pane and says so, in a line that carries nothing of it.
     #[test]
     fn approvals_the_agent_on_a_card_is_the_one_its_token_names_or_none() {
-        use super::{agent_fact, UNBELIEVED_TOKEN};
+        use super::agent_fact;
+        use crate::asked_as::UNBELIEVED_TOKEN;
         use crate::agents::AgentId;
         assert_eq!(agent_fact(None), (String::new(), None), "no token: the Lens alone, as always");
         assert_eq!(agent_fact(Some(Ok(AgentId("pi:c-7f3a91".into())))), ("pi:c-7f3a91".to_string(), None));

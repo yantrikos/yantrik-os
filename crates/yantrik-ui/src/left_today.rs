@@ -6,9 +6,6 @@
 //! (`seen`), which only root and this desktop's owner may open; where it cannot be read the sentence
 //! says what it knows (the emails) and the caller learns that connections are unknown.
 
-#[cfg(test)]
-use std::io::{BufRead, Write};
-
 /// The most names and hosts a sentence lists before it says how many more.
 const LISTED: usize = 3;
 
@@ -128,6 +125,8 @@ fn counts(answer: &serde_json::Value, today: &str) -> Option<Vec<(String, u64)>>
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, Write};
+
     use super::*;
     use serde_json::json;
 
