@@ -72,10 +72,18 @@ pub(crate) fn waiting(harness: &str) -> Option<yantrik_gateway::waiting::Shown> 
     GATEWAY.get()?.holds.waiting(harness)
 }
 
-/// The fewest requests a day any model of `account` has said it takes (`yantrik_gateway::learned`),
-/// when it has said.
-pub(crate) fn learned_day(account: &str) -> Option<u64> {
-    GATEWAY.get()?.holds.learned.per_day_of_account(account)
+/// The requests a day `model` of `account` has said it takes (`yantrik_gateway::learned`), when it has said; with no model
+/// named, the most any of its models said.
+pub(crate) fn learned_day(account: &str, model: &str) -> Option<u64> {
+    let learned = &GATEWAY.get()?.holds.learned;
+    if model.is_empty() { learned.most_said(account) } else { learned.said(&format!("{account}/{model}")) }
+}
+
+/// What was learned of accounts that are gone is forgotten.
+pub(crate) fn learned_keep_only(accounts: &[&str]) {
+    if let Some(gateway) = GATEWAY.get() {
+        gateway.holds.learned.keep_only(accounts);
+    }
 }
 
 pub(crate) fn cancel_agent(agent: &str) {

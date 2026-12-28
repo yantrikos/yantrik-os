@@ -44,8 +44,21 @@ impl Learned {
         if map.get(key) == Some(&entry) || (map.len() >= MOST && !map.contains_key(key)) {
             return;
         }
+        // A new sign-in speaks: what the old one said of any model of this account is not its own.
+        let account = key.split('/').next().unwrap_or(key);
+        map.retain(|k, e| e.who == who || k.split('/').next() != Some(account));
         map.insert(key.to_string(), entry);
         self.save(&map);
+    }
+
+    /// Keep only what belongs to an account that still exists.
+    pub fn keep_only(&self, accounts: &[&str]) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let before = map.len();
+        map.retain(|k, _| k.split('/').next().is_some_and(|a| accounts.contains(&a)));
+        if map.len() != before {
+            self.save(&map);
+        }
     }
 
     /// What `key` last said of its day, if it was said to this sign-in `who`; a number learned with
@@ -61,12 +74,16 @@ impl Learned {
         None
     }
 
-    /// The fewest requests a day any model of `account` has said it takes, whatever sign-in it was
-    /// said to: for words about the account, which has no key in hand.
-    pub fn per_day_of_account(&self, account: &str) -> Option<u64> {
+    /// What `key` last said of its day, to whatever sign-in: for the shell, which has no key in hand. A new sign-in's first
+    /// answer takes the old one's words away ([`Self::note`]).
+    pub fn said(&self, key: &str) -> Option<u64> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|e| e.per_day)
+    }
+
+    /// The most any model of `account` said: for words about an account of which no model is named.
+    pub fn most_said(&self, account: &str) -> Option<u64> {
         let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        let prefix = format!("{account}/");
-        map.iter().filter(|(key, _)| key.starts_with(&prefix)).map(|(_, e)| e.per_day).min()
+        map.iter().filter(|(k, _)| k.split('/').next() == Some(account)).map(|(_, e)| e.per_day).max()
     }
 
     /// Written whole and renamed into place, readable by the person alone.

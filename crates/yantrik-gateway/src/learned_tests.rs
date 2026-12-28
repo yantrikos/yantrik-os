@@ -39,10 +39,22 @@ fn what_an_account_said_is_kept_per_model_and_a_later_answer_replaces_it() {
     assert_eq!((l.per_day("cloud/a", "w1"), l.per_day("cloud/b", "w1"), l.per_day("cloud/c", "w1")), (Some(100), Some(1_000), None));
     l.note("cloud/a", "w1", 1_000);
     assert_eq!(l.per_day("cloud/a", "w1"), Some(1_000), "a later answer that says otherwise replaces it");
-    assert_eq!(l.per_day_of_account("cloud"), Some(1_000));
-    l.note("cloud/b", "w1", 100);
-    assert_eq!(l.per_day_of_account("cloud"), Some(100), "the fewest any model said");
-    assert_eq!(l.per_day_of_account("other"), None);
+    assert_eq!((l.said("cloud/a"), l.said("cloud/b"), l.said("cloud/c")), (Some(1_000), Some(1_000), None), "each model has its own day");
+}
+
+/// A paid key took the place of a free one: what the free one said of another model kept the companion from the account.
+#[test]
+fn a_new_sign_in_that_speaks_takes_everything_the_old_one_said_of_the_account_away() {
+    let l = Learned::default();
+    l.note("cloud/a", "free", 100);
+    l.note("cloud/b", "free", 100);
+    l.note("cloudy/a", "free", 100);
+    l.note("cloud/a", "paid", 1_000);
+    assert_eq!((l.said("cloud/a"), l.said("cloud/b"), l.said("cloudy/a")), (Some(1_000), None, Some(100)));
+    l.note("cloud/b", "paid", 100);
+    assert_eq!((l.most_said("cloud"), l.most_said("nobody")), (Some(1_000), None));
+    l.keep_only(&["cloudy"]);
+    assert_eq!((l.said("cloud/a"), l.said("cloudy/a")), (None, Some(100)), "an account that was removed");
 }
 
 #[test]
@@ -200,7 +212,7 @@ fn a_header_on_an_address_that_is_not_a_tiers_changes_nothing() {
         let r = rig(base, Some(100));
         assert_eq!(person_asks(&r), 200);
         assert!(!companion_kept(&r), "{base}");
-        assert_eq!(r.g.holds.learned.per_day_of_account("cloud"), None, "{base}: nothing was learned");
+        assert_eq!(r.g.holds.learned.said("cloud/gpt-oss-120b"), None, "{base}: nothing was learned");
     }
 }
 
@@ -208,7 +220,7 @@ fn a_header_on_an_address_that_is_not_a_tiers_changes_nothing() {
 fn a_tier_whose_row_does_not_say_what_the_header_counts_is_not_read() {
     let r = rig("https://openrouter.ai/api/v1", Some(50));
     assert_eq!(person_asks(&r), 200);
-    assert_eq!(r.g.holds.learned.per_day_of_account("cloud"), None);
+    assert_eq!(r.g.holds.learned.said("cloud/gpt-oss-120b"), None);
 }
 
 #[test]
@@ -226,7 +238,7 @@ fn a_later_answer_that_says_otherwise_replaces_it_and_a_new_key_forgets_it() {
     *r.accounts.key.lock().unwrap() = "key-2".into();
     *r.says.0.lock().unwrap() = None;
     assert!(!companion_kept(&r), "a new key is not held to what the old one said");
-    assert_eq!(r.g.holds.learned.per_day_of_account("cloud"), None);
+    assert_eq!(r.g.holds.learned.said("cloud/gpt-oss-120b"), None);
 }
 
 #[test]

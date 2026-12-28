@@ -88,10 +88,6 @@ impl Windows {
 
     /// Keep only what belongs to an account that still exists, at the address it still has.
     fn keep_only(&self, live: &[(String, String)]) {
-        // No account at all is a list that is not read yet: at every start of the shell this forgot what was learned.
-        if live.is_empty() {
-            return;
-        }
         let mut sizes = self.sizes.lock().unwrap_or_else(|e| e.into_inner());
         let before = sizes.len();
         sizes.retain(|k, _| {
@@ -204,8 +200,6 @@ mod tests {
         let (t, path) = table("prune");
         t.remember("a", A, "m", 8192, 100);
         t.remember("b", A, "m", 8192, 100);
-        t.keep_only(&[]);
-        assert_eq!(t.get("a", A, "m", 100), Some(8192), "no list of accounts yet, as at every start: nothing is forgotten");
         t.keep_only(&[("a".into(), "http://moved/v1".into()), ("c".into(), A.into())]);
         assert_eq!((t.get("a", A, "m", 100), t.get("b", A, "m", 100)), (None, None));
         assert_eq!(Windows::open(path.clone()).get("a", A, "m", 100), None, "gone from the file too");

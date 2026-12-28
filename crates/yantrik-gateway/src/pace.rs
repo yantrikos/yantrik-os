@@ -32,8 +32,8 @@ use crate::tokens::Grant;
 use crate::upstream::Reply;
 use crate::wait::Sat;
 
-/// The longest reset an answer may name and be believed.
-const LONGEST_RESET: Duration = Duration::from_secs(600);
+/// The longest reset an answer may name and be believed: a minute's tokens that come back evenly are all there after a minute.
+const LONGEST_RESET: Duration = Duration::from_secs(61);
 /// How long an account that refused a call it had said "now" to is left to the ledger alone.
 const DOUBT: Duration = Duration::from_secs(300);
 const MAX_ACCOUNTS: usize = 64;
@@ -233,12 +233,19 @@ impl Gateway {
 
     /// The minute an account says it has, with every good answer, is its minute from then on: a key somebody typed in has
     /// no row of ours, and without a limit nothing is reckoned at all. Only of a server whose headers were measured
-    /// ([`Refill::Steady`]), and told only when it is another number.
-    fn learn_minute(&self, target: &Target, said: &Observed) {
+    /// ([`Refill::Steady`]), never less than the call it answered was, and told only when it is another number.
+    fn learn_minute(&self, target: &Target, key: &str, call: &Call, said: &Observed) {
         let room = self.accounts.room(&target.account, &target.model);
-        if let Some(limit) = said.limit_tokens.filter(|n| *n > 0 && room.refill == Refill::Steady && room.per_minute != Some(*n)) {
+        let Some((_, tokens)) = self.holds.sent(key, call.rid) else { return };
+        if let Some(limit) = said.limit_tokens.filter(|n| *n > 0 && *n >= tokens && room.refill == Refill::Steady && room.per_minute != Some(*n)) {
             self.accounts.learn_minute(&target.account, &target.model, limit);
         }
+    }
+
+    /// Whether a refusal says itself that there were tokens enough for `call`, or that its requests are used up.
+    fn had_the_tokens(&self, key: &str, call: &Call, said: &Observed) -> bool {
+        let Some((_, tokens)) = self.holds.sent(key, call.rid) else { return false };
+        said.remaining_requests == Some(0) || said.remaining_tokens.is_some_and(|left| left >= tokens)
     }
 
     /// What the account's first answer says of its tokens is kept for the next call's wait; a 429
@@ -247,13 +254,16 @@ impl Gateway {
         self.learn_day(target, &reply.observed);
         let key = format!("{}/{}", target.account, target.model);
         match reply.status {
+            // Refused for its requests (Groq takes ten a minute), not for its tokens: what it said of those holds, and this
+            // call took none.
+            429 if self.had_the_tokens(&key, call, &reply.observed) => self.holds.correct(&key, call.rid, 0),
             429 if call.paced.as_ref().is_some_and(|p| p.decided == Decided::Account.as_str()) => {
                 tracing::info!(account = %target.account, "the account refused a call its own count had room for; its count is not believed for five minutes");
                 self.holds.doubt(&key);
             }
             429 => self.holds.unsay(&key),
             200..=299 => {
-                self.learn_minute(target, &reply.observed);
+                self.learn_minute(target, &key, call, &reply.observed);
                 self.holds.hear(&key, call.rid, &reply.observed);
             }
             _ => {}

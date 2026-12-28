@@ -185,9 +185,9 @@ fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() 
     assert_eq!((pace.wait, pace.decided), (s(10), Decided::Account), "500 of 8,000 and 45 s to a full one: 3,000 after 15 s, five of them gone");
     // Never longer than a minute, whatever it says.
     let (h, clock) = holds();
-    call(&h, 1, 1_000, &said(0, LIMIT, 599.0));
-    clock.advance(s(1));
-    assert_eq!(h.pace(KEY, 7_900, LIMIT, true).wait, s(60));
+    call(&h, 1, 1_000, &said(0, LIMIT, 61.0));
+    clock.advance(ms(1));
+    assert_eq!(h.pace(KEY, 8_000, LIMIT, true).wait, s(60));
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn a_count_near_the_largest_number_does_not_wrap() {
 fn numbers_that_make_no_sense_are_not_believed() {
     let table = [
         ("more left than the limit", said(9_000, LIMIT, 20.0)),
-        ("a reset past ten minutes", said(500, LIMIT, 601.0)),
+        ("a reset past the minute it is about", said(500, LIMIT, 62.0)),
         ("a limit under what a call that worked had", said(500, 900, 20.0)),
         ("no limit at all", said(500, 0, 20.0)),
         ("no reset at all", said(500, LIMIT, 0.0)),
@@ -337,6 +337,10 @@ pub(crate) struct Account {
     pub(crate) refuse: AtomicBool,
     /// Refuse the next call only, naming this many seconds.
     pub(crate) refuse_once: Mutex<Option<u64>>,
+    /// That one refusal is for the requests: it says how many tokens there are.
+    has_tokens: AtomicBool,
+    /// The limit it says it has, in place of its own.
+    claims: Mutex<Option<u64>>,
     pub(crate) waits: Mutex<Vec<Duration>>,
     sent: Mutex<Vec<u64>>,
     /// Looked at while a wait is waited.
@@ -353,7 +357,15 @@ impl Upstream for Account {
             Some(_) => (200, json!({"choices": [{"message": {"content": "hello"}}]}), None),
             None => (429, json!({"error": {"message": "Rate limit reached on tokens per minute (TPM)"}}), Some(s(once.unwrap_or(2)))),
         };
-        let observed = taken.filter(|_| self.headers).unwrap_or_default();
+        let mut observed = taken.filter(|_| self.headers).unwrap_or_default();
+        if let Some(limit) = *self.claims.lock().unwrap() {
+            observed.limit_tokens = Some(limit);
+        }
+        if once.is_some() && self.has_tokens.load(Ordering::SeqCst) {
+            let mut bucket = self.bucket.lock().unwrap();
+            bucket.fill(self.clock.now());
+            observed = said(bucket.level as u64, LIMIT, (LIMIT as f64 - bucket.level) * 60.0 / LIMIT as f64 + 0.001);
+        }
         Ok(Reply { status, content_type: "application/json".into(), retry_after, observed, body: Box::new(Cursor::new(text.to_string().into_bytes())) })
     }
     fn wait(&self, d: Duration) {
@@ -377,7 +389,7 @@ pub(crate) fn rig(headers: bool, refill: Refill) -> Rig {
     let pi = mint().unwrap();
     tokens.register(&pi, Grant { harness: "pi".into(), private_context: false }).unwrap();
     let clock = Arc::new(Manual::default());
-    let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), refuse_once: Mutex::default(), waits: Mutex::default(), sent: Mutex::default(), watch: Mutex::default() });
+    let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), refuse_once: Mutex::default(), has_tokens: AtomicBool::new(false), claims: Mutex::default(), waits: Mutex::default(), sent: Mutex::default(), watch: Mutex::default() });
     let g = Gateway {
         tokens,
         accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default(), minute: Mutex::new(Some(LIMIT)) }),
@@ -621,4 +633,38 @@ fn an_account_whose_minute_is_not_known_says_it_with_its_first_answer() {
         let decided = third.paced.map(|p| p.decided);
         assert_eq!(decided.as_deref(), Some(if learned.is_some() { "account" } else { "refusal" }), "{refill:?}");
     }
+}
+
+/// Groq takes ten requests a minute as well. A refusal for that says that the tokens are there: the account's count is
+/// believed as before, where it cost five minutes of waits by the ledger (review of #2081: 59 s for every second call).
+#[test]
+fn a_refusal_for_the_requests_does_not_cost_the_account_its_word() {
+    let r = rig(true, Refill::Steady);
+    ask(&r, 2_000);
+    r.clock.advance(ms(500));
+    r.up.has_tokens.store(true, Ordering::SeqCst);
+    *r.up.refuse_once.lock().unwrap() = Some(2);
+    let (status, row) = ask(&r, 3_000);
+    assert_eq!((status, row.paced.as_ref().map(|p| p.decided.as_str())), (200, Some("refusal")), "waited as it named, and sent again");
+    let mut waits = Vec::new();
+    for _ in 0..6 {
+        r.clock.advance(ms(500));
+        let before = r.clock.now();
+        let (status, row) = ask(&r, 3_000);
+        assert_eq!((status, row.paced.map(|p| p.decided)), (200, Some("account".to_string())));
+        waits.push(r.clock.now() - before);
+    }
+    assert!(waits.iter().all(|w| *w < s(25)), "{waits:?}");
+}
+
+#[test]
+fn a_minute_smaller_than_the_call_it_answered_is_not_learned() {
+    let r = rig(true, Refill::Steady);
+    let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: Default::default(), minute: Mutex::default() });
+    let r = Rig { g: Gateway { accounts: accounts.clone(), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+    r.up.claims.lock().unwrap().replace(1_000);
+    ask(&r, 5_560);
+    assert_eq!(*accounts.minute.lock().unwrap(), None, "the answer itself disproves it");
+    ask(&r, 900);
+    assert_eq!(*accounts.minute.lock().unwrap(), Some(1_000), "nothing speaks against it now");
 }

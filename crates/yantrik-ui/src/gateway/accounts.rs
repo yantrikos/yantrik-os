@@ -182,7 +182,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             local: a.local,
             sharing: sharing(a, &allowed),
             provider: a.name.clone(),
-            tight: a.tight(),
+            tight: a.tight(model),
         })
     }
 
@@ -204,7 +204,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         room_of(account, model)
     }
 
-    fn daily(&self, account: &str, _model: &str) -> yantrik_gateway::budget::Daily {
+    fn daily(&self, account: &str, model: &str) -> yantrik_gateway::budget::Daily {
         use yantrik_gateway::budget::{Daily, DayEnd};
         use yantrik_ml::provider::pool::tiers::{self, Counts, Reset, Scope};
         // Only a free tier publishes what it takes a day. A limit the tier gives each model is
@@ -224,7 +224,8 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         };
         Daily {
             tokens: tokens.map(|l| l.amount),
-            requests: requests.map(|l| l.amount),
+            // The account's own word stands before the row's: a paid key given to the free row says 1,000 and more.
+            requests: requests.map(|l| said_or_row(tier, crate::gateway::learned_day(account, model), l.amount)),
             per_account: [tokens, requests].into_iter().flatten().any(|l| l.scope == Scope::PerAccount),
             end,
         }
@@ -334,6 +335,15 @@ mod tests {
         assert_eq!(refill(&groq), Refill::Fixed);
         assert_eq!(refill(&row("openrouter")), Refill::Fixed);
     }
+
+    /// A paid Groq key in the free row was refused after 100 calls a day.
+    #[test]
+    fn a_free_rows_day_is_what_the_account_says_when_its_header_counts_it() {
+        use yantrik_ml::provider::pool::tiers::tier;
+        let (groq, other) = (tier("groq").unwrap(), tier("openrouter").unwrap());
+        assert_eq!((said_or_row(groq, None, 100), said_or_row(groq, Some(14_400), 100), said_or_row(groq, Some(50), 100)), (100, 14_400, 50));
+        assert_eq!(said_or_row(other, Some(14_400), 50), 50, "nobody knows what its header counts");
+    }
 }
 
 /// A stated minute under this is nonsense (a 0 for "no limit"), and is not taken for one.
@@ -351,9 +361,18 @@ pub(crate) fn learn_minute(account: &str, model: &str, limit: u64) {
 /// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
-    // What was learned of an account that was removed, or pointed at another address, is forgotten.
-    super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
+    // What was learned of an account that was removed, or pointed at another address, is forgotten. Not before the accounts
+    // were read: at every start of the shell the list is empty for a moment, and everything learned was gone.
+    if ai_accounts::read() {
+        super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
+        crate::gateway::learned_keep_only(&accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
+    }
     accounts.iter().find(|a| a.id == account).map(|a| room_for(a, model)).unwrap_or_default()
+}
+
+/// The requests a day of a free tier's account: what it said itself, when its row says that its header counts the day.
+fn said_or_row(tier: &yantrik_ml::provider::pool::tiers::FreeTier, said: Option<u64>, row: u64) -> u64 {
+    said.filter(|_| tier.requests_header == yantrik_ml::provider::pool::tiers::RequestsHeader::Day).unwrap_or(row)
 }
 
 /// The same, for an account already in hand (pure: what the picker marks "too small" is decided by this).
