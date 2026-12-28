@@ -11,8 +11,13 @@ pub fn run(pid: &OsStr) -> i32 {
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
     let got = unsafe { libc::getsockopt(0, libc::SOL_SOCKET, SO_PEERPIDFD, (&mut fd as *mut libc::c_int).cast(), &mut len) };
     if got != 0 {
-        // The process has no task any more: gone. Anything else (no such option, not a socket): not told.
-        return if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) { 1 } else { 2 };
+        // The process has no task any more: gone. The kernel we ship (6.12) says that with EINVAL, others with ESRCH, the newest hand
+        // out a pidfd without a pid; the length above is right, so EINVAL has no other meaning here. A connection with no process
+        // behind it is ENODATA, an older kernel ENOPROTOOPT, no socket ENOTSOCK: not told.
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) | Some(libc::EINVAL) => 1,
+            _ => 2,
+        };
     }
     let Some(peer) = pid_of(fd) else { return 2 };
     if peer != want {
